@@ -342,6 +342,7 @@ name = "fablex-bridge-api"
 version = "0.1.0"
 dependencies = [
  "fablex-abi",
+ "fablex-bridge-api",
  "fablex-sdk",
  "serde",
  "serde_json",
@@ -403,6 +404,7 @@ dependencies = [
  "fablex-abi",
  "fablex-bridge-api",
  "fablex-scene",
+ "fablex-script",
  "fablex-sdk",
  "mlua",
  "serde",

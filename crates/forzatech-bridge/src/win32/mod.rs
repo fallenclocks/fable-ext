@@ -7,7 +7,7 @@ pub(crate) mod signatures;
 
 use std::sync::Arc;
 
-use fablex_bridge_api::{BytePattern, GameBuildInfo, MockEngineBridge};
+use fablex_bridge_api::{BytePattern, GameBuildInfo, OverlayUiRegistry};
 
 use crate::config::BridgeConfig;
 use crate::recon::ReconLogger;
@@ -25,7 +25,7 @@ impl WindowsRuntime {
         config: &BridgeConfig,
         vfs: Arc<VfsOverrideTable>,
         recon: Arc<ReconLogger>,
-        inner: &Arc<MockEngineBridge>,
+        ui: &Arc<OverlayUiRegistry>,
     ) -> Self {
         let (_modules, mut streamline_detected) = signatures::scan_loaded_modules(&recon);
         if config.recon_enabled {
@@ -35,13 +35,12 @@ impl WindowsRuntime {
             }
         }
         dx12_overlay::set_overlay_enabled(config.overlay_enabled);
-        let weak_inner = Arc::downgrade(inner);
+        let weak_ui = Arc::downgrade(ui);
         dx12_overlay::set_ui_pump(Arc::new(move |ctx| {
-            if let Some(strong) = weak_inner.upgrade() {
-                let ui = strong.mock_ui();
+            if let Some(ui) = weak_ui.upgrade() {
                 let titles = ui.panel_titles();
                 ui.render_frame(ctx);
-                let capture = fablex_bridge_api::FableUiBridge::input_capture(ui);
+                let capture = fablex_bridge_api::FableUiBridge::input_capture(&*ui);
                 (titles, capture)
             } else {
                 Default::default()

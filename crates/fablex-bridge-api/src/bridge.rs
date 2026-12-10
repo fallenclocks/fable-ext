@@ -14,7 +14,7 @@ use crate::types::{
 use crate::vpath::VPath;
 
 /// OS- and engine-agnostic core bridge contract implemented by `forzatech-bridge` (live
-/// Windows x64 runtime) and [`crate::MockEngineBridge`] (deterministic headless testing).
+/// Windows x64 runtime) and `MockEngineBridge` (`mock` feature, deterministic headless testing).
 ///
 /// # Callback Priority Ordering Contract
 ///
