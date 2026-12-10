@@ -38,7 +38,7 @@ The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results
 | Scenario | What changes | Passes when |
 | :--- | :--- | :--- |
 | `full` | Everything automated. | Every case passes, canaries fail. |
-| `late-boot` | `FABLEX_PROXY_FORCE_FALLBACK=1`: the proxy skips its import hooks and boots from its fallback thread, after the game may already have made its swapchain. | Same as `full`, and Stage 0 reports `proxy boot path=fallback-thread`. If Steam relaunches the game the switch is lost and the check is `SKIP`. |
+| `late-boot` | `FABLEX_PROXY_FORCE_FALLBACK=1` or the file `FableExtMods/_selftest/force_fallback` (used because the game is started through Steam): the proxy skips its import hooks and boots from its fallback thread, after the game may already have made its swapchain. | Same as `full`, and Stage 0 reports `proxy boot path=fallback-thread`. |
 | `crash` | The native test plugin raises an access violation on its 30th tick (`fault_on_tick = true` in its config). | The game dies, a `crash_report_*.zip` with all seven files and a non-empty `crash.dmp` is written, and it blames `fablex_selftest_native`. |
 | `overlay` | Overlay on; the runner shows a small panel with a frame counter. The script asks the tester yes/no questions with frame generation off and on. | The tester answers yes. |
 | `gamepass` | Point `-GameDir` at a Microsoft Store / Game Pass install. | `FX-E502` is logged and the runtime stays off. |

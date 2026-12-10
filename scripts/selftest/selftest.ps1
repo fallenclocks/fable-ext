@@ -77,7 +77,8 @@ $Profiles = @{
         SteamAppId    = '1091500'
         ExeRel        = 'bin\x64\Cyberpunk2077.exe'
         ProcessName   = 'Cyberpunk2077'
-        Args          = @('-skipStartScreen')
+        # --launcher-skip: Steam starts the CD PROJEKT RED launcher first without it.
+        Args          = @('--launcher-skip', '-skipStartScreen')
         # Files and folders other mod frameworks drop into the game. Any of them can hook
         # DX12 or the loader and would make results meaningless.
         OtherModFiles = @(
@@ -228,6 +229,7 @@ function Get-InstallPaths([string]$exeDir) {
         Proxy   = Join-Path $exeDir 'version.dll'
         Mods    = Join-Path $exeDir 'FableExtMods'
         Marker  = Join-Path (Join-Path $exeDir 'FableExtMods') $MarkerName
+        # Older self-test builds created steam_appid.txt; it is removed if they left it.
         AppId   = Join-Path $exeDir 'steam_appid.txt'
         AppIdOurs = Join-Path (Join-Path $exeDir 'FableExtMods') '.selftest-created-steam_appid'
     }
@@ -271,13 +273,10 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
     Copy-Item -LiteralPath (Join-Path $bin 'version.dll') -Destination $paths.Proxy -Force
     $hash = (Get-FileHash -LiteralPath $paths.Proxy -Algorithm SHA256).Hash
     Write-Utf8 $paths.Marker $hash
-    # A game started outside Steam can exit at once and have Steam start it again
-    # (SteamAPI_RestartAppIfNecessary). That second process loses the environment
-    # switches and is not the one this script watches. steam_appid.txt next to the
-    # EXE tells the Steam API not to do that. Only ours is removed afterwards.
-    if ($scenario -ne 'gamepass' -and -not (Test-Path -LiteralPath $paths.AppId)) {
-        Write-Utf8 $paths.AppId $prof.SteamAppId
-        Write-Utf8 $paths.AppIdOurs 'created by the self-test'
+    if ($scenario -eq 'late-boot') {
+        # Read by version.dll at load. An environment variable would not survive a
+        # launch through Steam.
+        Write-Utf8 (Join-Path $mods '_selftest\force_fallback') "1`r`n"
     }
     foreach ($f in @('fablex_core.dll', 'fablex-crashwatch.exe')) {
         Copy-Item -LiteralPath (Join-Path $bin $f) -Destination (Join-Path $mods "_bin\$f") -Force
@@ -343,16 +342,42 @@ function Find-GameProcess($prof, [string]$exePath, [datetime]$after) {
     return $null
 }
 
+# Hex literals such as 0xC0000000 are negative Int32 values in PowerShell, so these
+# are written in decimal.
+$UInt32Mask = [int64]4294967295
+$NtStatusError = [int64]3221225472   # 0xC0000000
+
 function Format-ExitCode($code) {
     if ($null -eq $code) { return 'unknown' }
-    return ('0x{0:X8}' -f ([int64]$code -band 0xFFFFFFFF))
+    return ('0x{0:X8}' -f ([int64]$code -band $UInt32Mask))
 }
 
 function Test-CrashExitCode($code) {
     # NTSTATUS error codes (0xC0000005 access violation, 0xC0000409 fail-fast and
     # so on) mean the process died; 0 or a small number is a normal exit.
     if ($null -eq $code) { return $true }
-    return (([int64]$code -band 0xFFFFFFFF) -ge 0xC0000000)
+    return (([int64]$code -band $UInt32Mask) -ge $NtStatusError)
+}
+
+function Start-Game($ctx, [string[]]$gameArgs, [datetime]$started) {
+    # Steam copies start through Steam (-applaunch): Cyberpunk2077.exe started on its
+    # own closes again (exit code 0) and hands over to Steam. Returns the game process,
+    # or $null if it never appears.
+    $prof = $ctx.Profile
+    if ($ctx.SteamRoot -and -not $ctx.GamePass) {
+        $steamExe = Join-Path $ctx.SteamRoot 'steam.exe'
+        Start-Process -FilePath $steamExe -ArgumentList (@('-applaunch', $prof.SteamAppId) + $gameArgs) | Out-Null
+        $until = (Get-Date).AddSeconds(120)
+        while ((Get-Date) -lt $until) {
+            $p = Find-GameProcess $prof $ctx.ExePath $started
+            if ($p) { $null = $p.Handle; return $p }
+            Start-Sleep -Seconds 1
+        }
+        return $null
+    }
+    $p = Start-Process -FilePath $ctx.ExePath -ArgumentList $gameArgs -WorkingDirectory (Split-Path $ctx.ExePath) -PassThru
+    $null = $p.Handle   # keeps ExitCode readable after exit (Windows PowerShell 5.1)
+    return $p
 }
 
 function Stop-LeftoverGame($prof, [string]$exePath, [datetime]$after) {
@@ -386,9 +411,19 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $started = Get-Date
     Write-Host "    launching $($prof.Name) ($scenario, attempt $attempt)..."
     try {
-        $proc = Start-Process -FilePath $ctx.ExePath -ArgumentList $gameArgs -WorkingDirectory (Split-Path $ctx.ExePath) -PassThru
+        $proc = Start-Game $ctx $gameArgs $started
     } finally {
         Remove-Item Env:FABLEX_PROXY_FORCE_FALLBACK -ErrorAction SilentlyContinue
+    }
+    if ($null -eq $proc) {
+        $lines = Read-JsonLines $resultsPath
+        return [pscustomobject]@{
+            Scenario = $scenario; Attempt = $attempt; Nonce = $nonce; Outcome = 'no-start'
+            Note = 'the game process never appeared within 2 minutes of asking Steam to start it'
+            Close = ''; Relaunched = $false; TableOk = $tableOk; Lines = @(); LastStarted = $null
+            CrashZips = 0; CrashMod = $null; CrashCheck = $null; Dir = $launchDir
+            Excluded = @($exclude); Dropped = @($dropMods)
+        }
     }
 
     $outcome = 'timeout'
@@ -823,7 +858,7 @@ $importsVersion = $false
 try { $importsVersion = @((($recon -join "`n") | ConvertFrom-Json).pe_imports | Where-Object { $_.dll -ieq 'version.dll' }).Count -gt 0 } catch { }
 if ($importsVersion) { Write-Ok 'version.dll is imported by the EXE' } else { Write-Warn2 'version.dll is not a direct import; it may still load through another DLL' }
 
-$ctx = @{ Profile = $prof; ExePath = $exePath; Paths = $paths; RunDir = $runDir }
+$ctx = @{ Profile = $prof; ExePath = $exePath; Paths = $paths; RunDir = $runDir; SteamRoot = $steamRoot; GamePass = $isGamePassRun }
 $rows = @()
 $rows += New-Row 'setup' 'setup.recon_imports_version_dll' ($(if ($importsVersion) { 'PASS' } else { 'SKIP' })) ($(if ($importsVersion) { 'direct import' } else { 'not a direct import' }))
 
@@ -836,7 +871,7 @@ try {
         Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("launch $sc 1: outcome=$($first.Outcome) note=$($first.Note) close=$($first.Close)")
         if ($sc -eq 'crash') {
             Write-Host "    outcome: $($first.Outcome) $($first.Note)"
-        } elseif ($first.Outcome -eq 'crash' -or $first.Outcome -eq 'hang' -or $first.Outcome -eq 'exited') {
+        } elseif (@('crash', 'hang', 'exited', 'no-start') -contains $first.Outcome) {
             # Relaunch once without whatever was running.
             $exclude = @()
             $drop = @()
@@ -853,7 +888,7 @@ try {
             # Keep the game open for the questions: relaunch interactively.
             Write-Host '    starting the game again for the overlay questions...'
             [void](Install-Scratch $paths $exePath 'overlay' ([guid]::NewGuid().ToString('N')) @() @() $runDir)
-            $p = Start-Process -FilePath $exePath -ArgumentList $prof.Args -WorkingDirectory (Split-Path $exePath) -PassThru
+            $p = Start-Game $ctx @($prof.Args) (Get-Date)
             $rows += Invoke-OverlayQuestions $ctx
             [void](Close-Game $p)
         }
