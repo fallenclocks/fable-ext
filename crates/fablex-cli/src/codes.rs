@@ -377,6 +377,9 @@ pub fn lookup(code: &str) -> Option<&'static CodeHelp> {
     CATALOG.iter().find(|h| h.code.eq_ignore_ascii_case(wanted))
 }
 
+/// Where the full error-code list lives on the docs site.
+pub const DOCS_URL: &str = "https://fablex.dev/reference/error-codes/";
+
 /// Formats one entry for a terminal.
 #[must_use]
 pub fn format_text(help: &CodeHelp) -> String {
@@ -390,6 +393,7 @@ pub fn format_text(help: &CodeHelp) -> String {
     if !help.author_fix.is_empty() {
         out.push_str(&format!("\nFor the mod's author: {}\n", help.author_fix));
     }
+    out.push_str(&format!("\nMore help: {DOCS_URL}\n"));
     out
 }
 

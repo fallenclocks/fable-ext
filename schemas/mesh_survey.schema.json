@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/mesh_survey.schema.json",
+  "$id": "https://fablex.dev/schemas/mesh_survey.schema.json",
   "title": "FableExt mesh survey report",
   "description": "Output of `fablex mesh survey --json`: statistics about every model bundle under a folder. It holds counts, version numbers, 4CC tags and error codes only, so it is safe to share. Every key is constrained here so the report cannot carry file contents; `paths` appears only with --paths.",
   "type": "object",

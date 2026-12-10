@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/mesh_info.schema.json",
+  "$id": "https://fablex.dev/schemas/mesh_info.schema.json",
   "title": "FableExt mesh info report",
   "description": "Output of `fablex mesh info --json`: what one .modelbin ('Grub' bundle) contains. Fields below the blob table appear only once a decoder exists for the bundle's version; until then `decoded.status` is `not_decoded` and nothing is guessed.",
   "type": "object",

@@ -8,8 +8,8 @@ python3 scripts/onboarding/check_examples.py          # build + run every exampl
 fablex run examples/first-lua-mod                      # run one yourself
 ```
 
-The `first-*-mod` folders are the finished code of the [tutorials](https://fable-ext-docs.pages.dev/tutorials/),
-and the docs [gallery page](https://fable-ext-docs.pages.dev/examples/gallery/) is generated from
+The `first-*-mod` folders are the finished code of the [tutorials](https://fablex.dev/tutorials/),
+and the docs [gallery page](https://fablex.dev/examples/gallery/) is generated from
 `gallery.toml`. To add an example, make a mod folder, add an `[[example]]` entry with the log
 lines that prove it works, and run `check_examples.py --write-docs`.
 

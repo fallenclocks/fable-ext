@@ -4,6 +4,8 @@
 
 > **Unofficial.** FableExt is a fan-made project. It is not affiliated with, endorsed by or sponsored by Microsoft, Xbox Game Studios or Playground Games. *Fable* is a trademark of the Microsoft group of companies. FableExt contains no game code or game assets.
 
+**Docs:** [fablex.dev](https://fablex.dev) has tutorials for Lua, Rust and C++, the player install guide and the full reference.
+
 ## Architecture & Strict Crate DAG
 
 FableExt strictly separates cross-platform core logic from Windows x64 / DirectX 12 runtime components and keeps engine binary formats isolated from core scene orchestration:
@@ -36,7 +38,7 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 - **JSON Schemas (Draft 2020-12):** `schemas/manifest.schema.json`, `schemas/patch.schema.json`, and `schemas/load_order.schema.json`.
 - **Mod Organizer 2 & Nexus Integration:** `mo2-plugin/` (`game_fable.py`, `fablex_mo2_sync.py`, `fablex_diagnose.py`) integrates directly with MO2 USVFS, `nxm://`, and `fablex check --json`.
 - **Player install doctor:** `fablex doctor` checks an install (proxy DLL, runtime files, game version vs the ID table, mod folders, mod manager deployment, logs, crash reports) and says what to fix; `fablex explain FX-E304` explains any code. The MO2 plugin and the Vortex extension show its results.
-- **Documentation:** Static Astro + Starlight documentation site in `docs/` configured for Cloudflare Pages.
+- **Documentation:** <https://fablex.dev>. Static Astro + Starlight site in `docs/`, served as Cloudflare Workers static assets (`docs/wrangler.toml`).
 
 ## Building & Testing
 
