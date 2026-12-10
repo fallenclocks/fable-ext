@@ -429,7 +429,6 @@ fn call_tick_guarded(
     }
 }
 
-/// Removes a plugin's hooks unless disarmed (see `load_plugin`).
 unsafe fn host_ctx_ref<'a>(raw: *mut c_void) -> Option<&'a NativeHostContext> {
     if raw.is_null() {
         return None;
