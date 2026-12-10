@@ -167,8 +167,9 @@ impl ProxyVariant {
 /// (helpers that ship next to game executables and load `version.dll` / `winhttp.dll`
 /// from the same folder). Compared case-insensitively against the host EXE file name.
 ///
-/// This is the proxy's coarse first gate. The configurable allowlist that decides
-/// whether a candidate host really is the game lives in `fablex-stage` (Stage 0).
+/// This is the proxy's coarse first gate and, for now, the only host check. A
+/// configurable Stage 0 allowlist in `fablex-stage` is planned to make the final call;
+/// until it exists, every host not listed here is treated as the game.
 pub const DENIED_HOST_EXES: &[&str] = &[
     // Our own watcher: a copy next to the game EXE would otherwise load the proxy,
     // bootstrap the runtime and spawn another watcher.

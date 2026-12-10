@@ -48,6 +48,8 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 
 ## `FX-E4xx` — Runtime Sandbox, SEH & Rollback
 
+> **Not yet enforced.** The `FX-E501` to `FX-E504` checks are implemented in `fablex-stage` (`safety_gate`) but boot does not call them yet; wiring them into Stage 0 and Stage 1 is tracked in issue #17. Until then, setting `FABLEX_DISABLE=1` does **not** stop hooks or mods: to disable fable-ext, remove the proxy DLL (`version.dll` or `winhttp.dll`) from the game folder.
+
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
 | `FX-E401` | `error` | Tier 2 Lua 5.4 syntax or runtime error; offending callback quarantined with file/line traceback while host and healthy mods stay alive. | Fix the Lua error shown in the traceback inside `scripts/*.lua`; hot-reload clears quarantine once fixed. |
@@ -55,8 +57,8 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E405` | `error` | Tier 3 native plugin triggered an SEH hardware fault (e.g. `STATUS_ACCESS_VIOLATION`), attributed at the FFI boundary before fail-fast + crash zip capture. | Inspect `attribution.json` and `crash.dmp` inside `FableExtMods/_runtime/crash_reports/crash_report_*.zip` and disable or fix the attributed DLL. |
 | `FX-E406` | `error` / `warning` | Tier 3 native plugin returned a logical `FablexStatus::Err*` error code. | Check structured logs for the `FablexStatus` code and plugin `mod_id`. |
 | `FX-E407` | `warning` / `error` | Transactional boot rollback executed after preflight or `on_world_pre_init` failure. | Fix the root preflight/initialization error so VFS mounts, callbacks, and VMs can commit cleanly. |
-| `FX-E501` | `error` | Kill switch engaged (`FABLEX_DISABLE=1`, `FableExtMods/_config/DISABLE_FABLEX`, or `[safety] kill_switch = true`). fable-ext stays disabled for this launch. | Remove the kill switch. |
-| `FX-E502` | `error` | Microsoft Store / Game Pass (GDK) build detected (package identity, `WindowsApps`/`XboxGames` install path, or `MicrosoftGame.Config` next to the EXE). Refuses to arm; passive recon only if `[fablex] recon = true`. | Use the Steam build. |
-| `FX-E503` | `error` | Anti-cheat module loaded in the game process (EasyAntiCheat, BattlEye, ...). fable-ext disables itself completely, recon included. | Launch the game offline without anti-cheat; fable-ext is single-player only. |
-| `FX-W503` | `warning` | Anti-cheat files ship next to the game EXE but no anti-cheat module is loaded. fable-ext arms and re-checks on the first frame. | Nothing to do. |
-| `FX-E504` | `error` | Online session detected. fable-ext refuses to arm (or disarms) until the game restarts offline. | Play offline; fable-ext is single-player only. |
+| `FX-E501` (not yet enforced) | `error` | Kill switch engaged (`FABLEX_DISABLE=1`, `FableExtMods/_config/DISABLE_FABLEX`, or `[safety] kill_switch = true`). fable-ext stays disabled for this launch. | Remove the kill switch. |
+| `FX-E502` (not yet enforced) | `error` | Microsoft Store / Game Pass (GDK) build detected (package identity, `WindowsApps`/`XboxGames` install path, or `MicrosoftGame.Config` next to the EXE). Refuses to arm; passive recon only if `[fablex] recon = true`. | Use the Steam build. |
+| `FX-E503` (not yet enforced) | `error` | Anti-cheat module loaded in the game process (EasyAntiCheat, BattlEye, ...). fable-ext disables itself completely, recon included. | Launch the game offline without anti-cheat; fable-ext is single-player only. |
+| `FX-W503` (not yet enforced) | `warning` | Anti-cheat files ship next to the game EXE but no anti-cheat module is loaded. fable-ext arms and re-checks on the first frame. | Nothing to do. |
+| `FX-E504` (not yet enforced) | `error` | Online session detected. fable-ext refuses to arm (or disarms) until the game restarts offline. | Play offline; fable-ext is single-player only. |
