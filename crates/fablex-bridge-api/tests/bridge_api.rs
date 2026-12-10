@@ -22,7 +22,7 @@ use fablex_bridge_api::{
     OverrideHandle, OverrideSource, PriceCalcEvent, PropertyRentEvent, QuestStageEvent,
     RegionStreamEvent, ShopPopulateEvent, ShopStockEntry, SpellUpgradeEvent, UiDrawContext,
     UiPanelHandle, VPath, WardrobeItem, ERROR_CODE_DEVICE_REMOVED, ERROR_CODE_OVERLAY_DISABLED,
-    ERROR_CODE_SIGNATURE_UNRESOLVED,
+    ERROR_CODE_SIGNATURE_AMBIGUOUS, ERROR_CODE_SIGNATURE_UNRESOLVED,
 };
 use fablex_sdk::{KeybindDescriptor, Modifiers};
 
@@ -408,6 +408,47 @@ fn byte_pattern_parsing_canonical_identity_and_panic_free_scanning() {
     // Overlapping matches
     let overlap = BytePattern::parse("AA AA").expect("overlap");
     assert_eq!(overlap.scan(&[0xAA, 0xAA, 0xAA]), vec![0, 1]);
+}
+
+#[test]
+fn byte_pattern_scan_unique_rejects_missing_and_ambiguous_matches() {
+    let pat = BytePattern::parse("48 ?? C0").expect("pat");
+    assert_eq!(
+        pat.scan_unique(&[0x00, 0x48, 0x99, 0xC0]).expect("unique"),
+        1
+    );
+
+    let missing = pat
+        .scan_unique(&[0x00, 0x48, 0x99, 0xC1])
+        .expect_err("missing");
+    assert_eq!(missing.error_code(), Some(ERROR_CODE_SIGNATURE_UNRESOLVED));
+    assert!(missing.to_string().contains("48 ?? C0"), "{missing}");
+
+    let ambiguous = pat
+        .scan_unique(&[0x48, 0x01, 0xC0, 0x90, 0x48, 0x02, 0xC0])
+        .expect_err("ambiguous");
+    assert_eq!(ambiguous.error_code(), Some(ERROR_CODE_SIGNATURE_AMBIGUOUS));
+    assert_eq!(
+        ambiguous.to_abi_status(),
+        fablex_abi::FablexStatus::ErrNotFound
+    );
+    match &ambiguous {
+        BridgeError::SignatureAmbiguous { offsets, .. } => assert_eq!(offsets, &vec![0, 4]),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(ambiguous.to_string().contains("FX-E303"), "{ambiguous}");
+
+    // Reported offsets are capped so a one-byte pattern cannot allocate unboundedly.
+    let tiny = BytePattern::parse("90").expect("tiny");
+    match tiny.scan_unique(&[0x90; 64]).expect_err("many") {
+        BridgeError::SignatureAmbiguous { offsets, .. } => {
+            assert_eq!(
+                offsets.len(),
+                fablex_bridge_api::pattern::MAX_REPORTED_MATCHES
+            );
+        }
+        other => panic!("unexpected {other:?}"),
+    }
 }
 
 // ============================================================================

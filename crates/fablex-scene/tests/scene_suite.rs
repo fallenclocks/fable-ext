@@ -99,6 +99,8 @@ fn diagnostics_catalog_roundtrip_and_serialization() {
         ErrorCode::FxE215,
         ErrorCode::FxE216,
         ErrorCode::FxE302,
+        ErrorCode::FxE303,
+        ErrorCode::FxE304,
         ErrorCode::FxE310,
         ErrorCode::FxE312,
         ErrorCode::FxE401,

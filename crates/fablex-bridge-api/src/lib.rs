@@ -34,7 +34,7 @@ pub use domains::{
 };
 pub use error::{
     BridgeError, BridgeResult, ERROR_CODE_DEVICE_REMOVED, ERROR_CODE_OVERLAY_DISABLED,
-    ERROR_CODE_SIGNATURE_UNRESOLVED,
+    ERROR_CODE_SIGNATURE_AMBIGUOUS, ERROR_CODE_SIGNATURE_UNRESOLVED,
 };
 pub use fablex_abi::FablexDomainId;
 pub use mock::{

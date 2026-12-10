@@ -5,7 +5,8 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 
-use fablex_bridge_api::{BytePattern, GameBuildInfo};
+use fablex_bridge_api::pattern::MAX_REPORTED_MATCHES;
+use fablex_bridge_api::{BridgeError, BridgeResult, BytePattern, GameBuildInfo};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -77,25 +78,33 @@ pub(crate) fn scan_main_module_imports(recon: &ReconLogger) {
 }
 
 /// Scans executable committed pages of the main host executable image for `pattern`.
-pub(crate) fn scan_main_module_signature(pattern: &BytePattern) -> Option<usize> {
+///
+/// The pattern must match exactly once across every executable region of the image:
+/// no match returns `FX-E302` and more than one match returns `FX-E303`, so a pattern
+/// that became ambiguous after a game patch never resolves to the wrong function.
+pub(crate) fn scan_main_module_signature(pattern: &BytePattern) -> BridgeResult<usize> {
+    let unresolved = || BridgeError::SignatureUnresolved {
+        pattern: pattern.to_string(),
+    };
     if pattern.is_empty() {
-        return None;
+        return Err(unresolved());
     }
 
     // SAFETY: Passing NULL retrieves the base handle of the host executable.
     let Ok(exe_mod) = (unsafe { GetModuleHandleW(PCWSTR::null()) }) else {
-        return None;
+        return Err(unresolved());
     };
     let base = exe_mod.0 as usize;
     if base == 0 {
-        return None;
+        return Err(unresolved());
     }
 
-    let size_of_image = unsafe { read_pe_image_size(base) }?;
+    let size_of_image = unsafe { read_pe_image_size(base) }.ok_or_else(unresolved)?;
     let end = base.saturating_add(size_of_image);
     let mut cursor = base;
+    let mut hits: Vec<usize> = Vec::new();
 
-    while cursor < end {
+    while cursor < end && hits.len() < MAX_REPORTED_MATCHES {
         let mut mbi = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: Querying virtual memory attributes of the mapped host image.
         let queried = unsafe {
@@ -120,8 +129,12 @@ pub(crate) fn scan_main_module_signature(pattern: &BytePattern) -> Option<usize>
             let len = region_end - region_start;
             // SAFETY: Region is committed executable memory within the host EXE image bounds.
             let slice = unsafe { core::slice::from_raw_parts(region_start as *const u8, len) };
-            if let Some(rel) = pattern.scan_first(slice) {
-                return Some(region_start + rel);
+            match pattern.scan_unique(slice) {
+                Ok(rel) => hits.push(region_start + rel),
+                Err(BridgeError::SignatureAmbiguous { offsets, .. }) => {
+                    hits.extend(offsets.into_iter().map(|rel| region_start + rel));
+                }
+                Err(_) => {}
             }
         }
 
@@ -131,7 +144,17 @@ pub(crate) fn scan_main_module_signature(pattern: &BytePattern) -> Option<usize>
         cursor = region_end;
     }
 
-    None
+    match hits.as_slice() {
+        [] => Err(unresolved()),
+        [only] => Ok(*only),
+        _ => {
+            hits.truncate(MAX_REPORTED_MATCHES);
+            Err(BridgeError::SignatureAmbiguous {
+                pattern: pattern.to_string(),
+                offsets: hits,
+            })
+        }
+    }
 }
 
 /// Derives host [`GameBuildInfo`] from the live Windows executable when available.

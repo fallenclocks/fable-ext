@@ -7,7 +7,7 @@ pub(crate) mod signatures;
 
 use std::sync::Arc;
 
-use fablex_bridge_api::{BytePattern, GameBuildInfo, MockEngineBridge};
+use fablex_bridge_api::{BridgeResult, BytePattern, GameBuildInfo, MockEngineBridge};
 
 use crate::config::BridgeConfig;
 use crate::recon::ReconLogger;
@@ -58,13 +58,14 @@ impl WindowsRuntime {
         }
     }
 
-    pub fn scan_signature(&self, pattern: &BytePattern) -> Option<usize> {
+    pub fn scan_signature(&self, pattern: &BytePattern) -> BridgeResult<usize> {
         let hit = signatures::scan_main_module_signature(pattern);
-        self.recon.record_signature(format!(
-            "scan len={} hit={:?}",
-            pattern.len(),
-            hit.map(|a| format!("0x{a:X}"))
-        ));
+        let outcome = match &hit {
+            Ok(addr) => format!("hit=0x{addr:X}"),
+            Err(err) => err.to_string(),
+        };
+        self.recon
+            .record_signature(format!("scan len={} {outcome}", pattern.len()));
         hit
     }
 
