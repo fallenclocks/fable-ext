@@ -1,21 +1,43 @@
 ---
 title: CLI Reference (fablex)
-description: Command reference for fablex new, check, inspect, pack, codegen, recon, doctor and explain.
+description: Command reference for fablex new, run, check, inspect, mesh, pack, codegen, recon, doctor and explain.
 ---
 
 The `fablex` executable (`crates/fablex-cli`) is the cross-platform developer and CI tool for FableExt.
 
 ## `fablex new`
 
-Scaffold a new mod directory with `manifest.json`, `config.defaults.toml`, tier templates, `.luarc.json`, and a `MockEngineBridge` test harness:
+Scaffold a mod that builds and runs as generated:
 
 ```bash
-fablex new <mod_id> --tier <asset|script|native> [--dir <path>]
+fablex new <mod_id> --lang <lua|rust|cpp> [--dir <path>] [--sdk-path <checkout>]
+fablex new <mod_id> --tier asset [--dir <path>]
 ```
 
 - `<mod_id>`: Must match `^[a-z0-9][a-z0-9_-]{1,63}$`.
-- `--tier`: `asset` (Tier 1), `script` (Tier 2 Lua 5.4), or `native` (Tier 3 Rust/C ABI).
+- `--lang lua`: Lua script mod (`scripts/init.lua`, `config.defaults.toml`) with editor autocomplete: the API types are copied to `.fablex/types/fablex_api.lua` and wired up in `.luarc.json`, and `.vscode/extensions.json` recommends the Lua extension.
+- `--lang rust`: native plugin crate (`Cargo.toml`, `src/lib.rs`) depending on `fablex-sdk` from the FableExt git repository. `--sdk-path` points it at a local checkout instead.
+- `--lang cpp`: native plugin with `CMakeLists.txt`, `src/plugin.cpp` and a copy of `include/fablex_sdk.h`.
+- `--tier asset`: patches and asset overrides only (`patches/sample.patch.json`, `assets/`). `--tier script` and `--tier native` still work and mean `--lang lua` and `--lang rust`.
 - `--dir`: Optional parent directory (defaults to current working directory).
+
+Native scaffolds list `plugins/<name>.dll` in `manifest.json`; `fablex run` also finds the library in `target/debug`, `target/release` and `build/` while you develop.
+
+## `fablex run`
+
+Run mods in a headless mock game: no game install, no Windows needed.
+
+```bash
+fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame <n>]
+           [--expect <text>]... [--config-dir <dir>] [--verbose]
+```
+
+- Each input is a mod folder (with `manifest.json`) or a mods folder holding several; the default is the current folder. Several mods run together, so cross-mod events work.
+- The mock engine has every RPG domain and the gameplay functions (`fablex.player`, `fablex.inventory`, `fablex.stats`) enabled, backed by in-memory state. Native plugins see no RPG domains yet, as in the game.
+- A session runs `on_init`, `on_world_pre_init`, then `--frames` frames (default 120 at 60 FPS) with `on_world_ready` on frame `--world-ready-frame` (default 1), then `on_shutdown`. Every `fablex.log` line and native log line is printed with its frame number.
+- `--watch` keeps running at about 60 FPS and hot-reloads a mod when you save a `.lua` file under `scripts/`, its `config.defaults.toml`, or its file in `_config/`. A file with a syntax error is reported with its line and the previous version keeps running.
+- `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A plugin that fails to load or a script that stops on an error also fails the run, which makes `fablex run` a one-line CI test for a mod.
+- `fablex run` starts `fablex-mock`, which ships next to `fablex` in the SDK download. From a source checkout, build it with `cargo build -p fablex-stage --features mockgame --bin fablex-mock` (or set `FABLEX_MOCK` to its path).
 
 ## `fablex check`
 
@@ -83,6 +105,24 @@ Supported `forzatech-formats` containers and tables:
 - `.zip` / `.minizip` (ZIP64, Forza LZX method `21` decoding, encrypted method `22` detection, `PGZP` streams)
 - `.slt` / SQLite 3 (schema inspector with clean TFIT-encryption detection)
 
+For a `.modelbin`, `fablex inspect` prints the blob table and points at `fablex mesh info`, which shows more.
+
+## `fablex mesh`
+
+Inspect, survey and lint `.modelbin` meshes. Full guide: [Mesh tools](/reference/mesh-tools/).
+
+```bash
+fablex mesh info <file> [--entry <ARCHIVE_PATH>] [--json]
+fablex mesh survey <dir> [--json] [--out <file>] [--paths] [--all-grub] [--no-archives] [--label <text>]
+fablex mesh survey-diff <a.json> <b.json> [--json]
+fablex mesh check <file|mod_dir|mods_dir> [--json] [--reference <ref.json>] [--family <id>] [--strict]
+```
+
+- `info`: bundle version, blob table (tags, versions, sizes, metadata tags, `Name` metadata) and, once a decoder exists for the bundle's version, meshes, skeleton and morph targets. `--json` follows [`mesh_info.schema.json`](/schemas/mesh_info.schema.json). Fields that are not decoded yet are reported as `not_decoded`, never guessed.
+- `survey`: statistics across a folder and the `.zip` archives in it: blob tags and versions, metadata tags, bundle versions, parse failures by error code. The report holds counts only, no file contents or names, and paths only with `--paths`, so it is safe to share. `--json` follows [`mesh_survey.schema.json`](/schemas/mesh_survey.schema.json).
+- `survey-diff`: compares two survey reports, for example two games or the same game before and after a patch, and lists every counter that changed.
+- `check`: runs the mesh lint rules ([`FX-E220` to `FX-E233`](/reference/error-codes/)). `fablex check` runs the same rules on every mod. Exits `1` on errors (and on warnings with `--strict`).
+
 ## `fablex pack`
 
 Preflight-check a mod and package it into a Nexus-ready `.zip` archive:
@@ -132,6 +172,41 @@ fablex recon ./FableExtMods --json
 fablex recon ./FableExtMods/_runtime/logs/recon_report.json
 fablex recon ./FableExtMods/_runtime/logs/recon.log --json
 ```
+
+### Install survey (`--assets`)
+
+```bash
+fablex recon <install folder> --assets [--json] [--modelbin-samples 50] [--report-md survey.md]
+```
+
+Read-only survey of a game install for release day: file types with their four-byte magics, `.zip` and `.minizip` archives with entry counts, compression methods (0 store, 8 deflate, 21 Forza LZX, 22 encrypted) and encrypted entries, a parsed sample of `.modelbin` meshes, `.slt` databases, middleware DLLs (DirectStorage, Streamline, upscalers, Steam) and anything that looks like anti-cheat. Archives are read through their central directory only. The report holds paths relative to the install folder and counts, never file contents or absolute paths, so the Markdown summary can go into an issue.
+
+## `fablex addrlib`
+
+```bash
+fablex addrlib validate <table>
+fablex addrlib scan  --table <table> --exe <game.exe> [--json]
+fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--exe-version <v>] [--write] [--report-md <file>] [--report-json <file>]
+fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> | --rtti <class> | --self-check [N]) [--json]
+fablex addrlib standin-table --exe <game.exe> --out <table>
+fablex addrlib sample --out <dir> [--variant 0|1|2]
+```
+
+`validate`, `scan` and `regen` are described in [Address Library & Hooks](/reference/address-library/#regenerating-after-a-game-patch).
+
+`find` is for writing new IDs. It reads the EXE on disk and never runs it:
+
+| Query | Shows |
+| :-- | :-- |
+| `--grep <text>` | Strings in the EXE's data sections that contain `text` (case-insensitive), each `lea` that references them and the function it is in (from the exception directory). `--limit` caps the list. |
+| `--string <text>` | The same for one exact string. When exactly one function uses it, proposes signatures for that function. |
+| `--rva <hex>` | Proposes signatures for the function containing that address. Add `--anchor <string>` (repeatable) for strings used inside it. |
+| `--rtti <class>` | The primary vtable of an MSVC RTTI class (`Player`, `ns::Player` or `.?AVPlayer@@`) and its slots (`--slots`). |
+| `--self-check [N]` | Proves the pipeline on this EXE: each of N sample functions must get at least one signature that resolves back to it, and at least 80% must get a byte pattern (a few functions have bytes that repeat elsewhere, such as identical template copies). Exit 2 if not. |
+
+Proposals are a `string_ref` for each anchor string that is unique and used once, then the shortest unique byte pattern (12 to 128 bytes, with call, jump and RIP-relative operands wildcarded), at the function start or, when the start is a duplicate, inside the body with an offset back. Each proposal is resolved against the EXE before it is printed. `--emit-id <id> --into <table>` writes them into a local ID table (created if missing; `--description` sets the text), ready for `regen`.
+
+The output holds RVAs, the game's own strings and short byte patterns: keep it on your PC, and put only reviewed signatures into the ID table pull request.
 
 ## `fablex doctor`
 

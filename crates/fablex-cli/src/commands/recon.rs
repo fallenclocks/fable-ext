@@ -152,6 +152,22 @@ impl Default for ReconReport {
 
 /// Executes `fablex recon <input> [--json]`.
 pub fn execute(args: &ReconArgs) -> Result<(), String> {
+    if args.assets {
+        let s = crate::commands::survey::survey(&args.input, args.modelbin_samples)?;
+        let md = crate::commands::survey::to_markdown(&s);
+        if let Some(path) = &args.report_md {
+            std::fs::write(path, &md)
+                .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+        }
+        if args.json {
+            let out = serde_json::to_string_pretty(&s)
+                .map_err(|e| format!("failed to serialize the survey: {e}"))?;
+            println!("{out}");
+        } else {
+            println!("{md}");
+        }
+        return Ok(());
+    }
     let (resolved_path, mode, report) = load_recon_report(&args.input)?;
 
     if args.json {

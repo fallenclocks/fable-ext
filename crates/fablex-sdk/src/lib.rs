@@ -58,7 +58,7 @@ pub use fablex_abi::{
     FablexVec3,
 };
 pub use ffi::MAX_HOST_BUFFER_BYTES;
-pub use host::{HostActorCoSave, HostApi, HostCoSave};
+pub use host::{HostActorCoSave, HostApi, HostCoSave, KeptHost};
 pub use interop::InterfaceHandler;
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
 pub use plugin::FablexPlugin;

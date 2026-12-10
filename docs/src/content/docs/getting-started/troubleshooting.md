@@ -229,6 +229,132 @@ An earlier mod removed something this mod wanted to change. Nothing broke; the c
 
 *For the mod's author:* Add a `when.mod_not_loaded` guard or document the load order your mod needs.
 
+### `FX-E220`: A mod's mesh is rigged to bones the character does not have
+
+Parts of that mesh would follow the wrong bone or none, so it can stretch or stay behind when the character moves.
+
+1. Check the mod's Nexus page for an update, or disable the mod if the mesh looks wrong.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Rig to the target skeleton and remove extra vertex groups before export.
+
+### `FX-E221`: A mod's mesh has parts that follow no bone
+
+Some vertices of a rigged mesh have no bone weight, so they stay in place or stretch when the character moves.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Weight every vertex to at least one bone.
+
+### `FX-E222`: A mod's mesh uses too many bones per vertex
+
+The game drops the extra bone influences, which bends parts of the mesh the wrong way.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Limit influences per vertex and normalize the weights before export.
+
+### `FX-E223`: A mod's mesh has bone weights that do not add up
+
+Parts of the mesh may shrink or swell slightly when the character moves.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Normalize all weights before export.
+
+### `FX-E224`: A mod's model is missing a detail level
+
+The model has no full-detail version, or skips a detail level, so it may vanish at some distances.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Provide LOD 0 and every LOD in between.
+
+### `FX-E225`: A mod's model looks different at different distances
+
+Its detail levels use different materials or bones, so it can pop or change look as you move away.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Use the same materials and bones on every LOD.
+
+### `FX-E226`: A mod's mesh does not fit its material
+
+The material's shader cannot read the mesh's vertex data, which shows as black or exploded geometry.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Export with the layout the material expects, or bind a matching material.
+
+### `FX-E227`: A mod's mesh has no texture coordinates
+
+Textures on that mesh will look like one flat color.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Unwrap the mesh or transfer UVs from the original before export.
+
+### `FX-E228`: A mod's mesh has no tangents
+
+Surface detail (normal maps) on that mesh will be lit wrongly.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Export tangents.
+
+### `FX-E229`: A body mod does not match the body type it says it is for
+
+Outfits or parts made for that body type may show gaps or not follow the body.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Start from the family's reference body and keep its bones and seam vertices.
+
+### `FX-E230`: A mod's mesh has broken triangles
+
+Some triangles have no area. Usually harmless, but they can cause lighting glitches.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Merge by distance and delete degenerate geometry.
+
+### `FX-E231`: A mod's mesh has invalid data
+
+The mesh contains invalid numbers or indices; the game can crash or draw spikes across the screen.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Re-export the mesh; apply transforms and clean it up.
+
+### `FX-E232`: A mod's mesh has a wrong bounding box
+
+The game may hide the mesh when it is still on screen.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Recompute bounds on export.
+
+### `FX-E233`: Two mods spell the same file differently
+
+Two file paths differ only in capital letters. Windows treats them as one file, so which one wins is unpredictable.
+
+1. If something looks wrong, disable one of the two mods named in the message.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Spell the path exactly like the game's own file.
+
 ### `FX-E302`: FableExt could not find part of the game on this version
 
 The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.
@@ -488,6 +614,10 @@ A test setting is on. Players should not see this.
 
 The message names the key that opens it.
 
+### `FX-I060`: FableExt hooked a game save, load or world-loaded function
+
+Normal. Mod save data and world-ready events now come straight from the game.
+
 ### `FX-W001`: FableExt is staying off inside this program
 
 The program that loaded FableExt is not the game (for example a launcher or crash reporter), or it is not in `boot.allowed_exes`. That is normal for helper programs.
@@ -510,6 +640,12 @@ Scripts will not run. This usually means another overlay or graphics wrapper got
 The key in `ui.console_hotkey` is not valid or is already used, so the default key (Grave / `~`) is used.
 
 1. Fix `console_hotkey` under `[ui]` in FableExtMods/_config/fablex.toml, for example "F1".
+
+### `FX-W060`: Mod save data was skipped for one save
+
+FableExt could not hook a save or load function, or did not know which file the game saved. Your game save is fine; mods that store data in it may start fresh for that save.
+
+1. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
 ### `FX-W110`: A mod published an API it did not declare
 

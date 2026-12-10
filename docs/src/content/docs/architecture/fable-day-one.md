@@ -5,6 +5,8 @@ description: What to prepare before Fable's Early Access (Feb 18, 2027), and wha
 
 Fable's Early Access starts **Feb 18, 2027** (public release Feb 23). The self-test, the address library pipeline and the recon tools are already built and proven on the Cyberpunk 2077 stand-in. Day one is about pointing them at Fable: confirm a handful of values, run the scripts, and commit what was learned.
 
+For the order and timing of the day, and the one-command recon script that runs most of these steps, see the [Release-Day Runbook](/architecture/release-day-runbook/). Rehearse it first with the drill described there.
+
 Nothing from the game goes into the repository or into CI output: no EXE, no game files, no dumps, no logs with paths. Only ID names, offsets, short signatures and the profile values below.
 
 ## Before Feb 18
@@ -55,6 +57,8 @@ The Steam app ID (`2769570`) is already confirmed from the store page.
 
 ### 4. Address library IDs
 
+- [ ] Pick the three lifecycle functions (`game.world_loaded`, `game.save_game`, `game.load_game`) from the recon's `candidates.md` and write them into a candidate table with `fablex addrlib find --emit-id`, as in the [Release-Day Runbook](/architecture/release-day-runbook/#t1-h-pick-the-lifecycle-functions-30-to-90-min-the-one-manual-step). Confirm them in game (`world.hook` passes), then add them to `data/addrlib/fablex-ids.json` in a pull request.
+
 - [ ] Set `FABLE_EXE_NAME` on the runner to the `ExeRel` from step 3, and restart the runner so it picks it up.
 - [ ] Run the **Address library regeneration** workflow (Actions > Address library regeneration > Run workflow on `main`). The `regen` job runs on the PC, reads the Steam build ID from `appmanifest_2769570.acf` and the EXE in place, and opens a pull request that changes only `data/addrlib/fablex-ids.json`.
 - [ ] Review that pull request. IDs reported as **broken** need a new signature before anything that uses them works; until then, mods that need them are disabled with `FX-E304`, which is the designed behaviour.
@@ -69,7 +73,7 @@ The self-test itself does not need this table: it makes a stand-in table from th
 - [ ] If it could not pick the game EXE, run `.\selftest.ps1 -Game fable -ExeRel "<exe>"` from PowerShell in the bundle folder.
 - [ ] Paste the copied pull request comment (summary and `ingame-report.json`) into the tracking issue, or on the pull request from step 8. Attach the newest `local\selftest` folder only if something failed, and only to people you trust.
 
-Expected on day one: `domains.contract` skips (the gameplay domains are still mock-backed), and world-dependent cases rely on `dev.world_ready_after_frames` because there is no Fable world hook yet.
+Expected on day one: `domains.contract` skips (the gameplay domains are still mock-backed). Until the lifecycle IDs from step 4 are in the table, `world.hook` skips and world-dependent cases rely on `dev.world_ready_after_frames`; once they are, `world.hook` must pass.
 
 ### 6. Overlay check (needs you watching)
 

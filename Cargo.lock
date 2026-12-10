@@ -544,6 +544,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "cc",
+ "clap",
  "fablex-abi",
  "fablex-addrlib",
  "fablex-bridge-api",

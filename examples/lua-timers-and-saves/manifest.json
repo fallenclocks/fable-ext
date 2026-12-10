@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "mod_id": "lua-timers-and-saves",
+  "name": "Timers and Saves",
+  "version": "0.1.0",
+  "abi_version": "0.2",
+  "author": "FableExt Contributors",
+  "description": "Small Lua patterns: one-shot and repeating timers, a frame task that spreads work over frames, and a counter kept in the save's co-save.",
+  "license": "MIT",
+  "tiers": {
+    "scripts": [
+      "scripts/init.lua"
+    ]
+  }
+}

@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[command(
     name = "fablex",
     version,
-    about = "Unified FableExt CLI (new, check, inspect, pack, codegen, recon, doctor, explain)",
+    about = "Unified FableExt CLI (new, run, check, inspect, pack, codegen, recon, mesh, doctor, explain)",
     propagate_version = true
 )]
 pub struct Cli {
@@ -21,8 +21,10 @@ pub struct Cli {
 /// Top-level `fablex` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Scaffold a new FableExt mod directory for the requested tier.
+    /// Scaffold a new FableExt mod: `--lang lua`, `--lang rust`, `--lang cpp`, or `--tier asset`.
     New(NewArgs),
+    /// Run mods in a headless mock game (no game install needed), optionally hot-reloading.
+    Run(RunArgs),
     /// Validate mod manifests, load order, patches, Lua 5.4 scripts, and ForzaTech assets.
     Check(CheckArgs),
     /// Inspect ForzaTech binary assets, archives, SQLite `.slt` tables, or `.bxml` patch traces.
@@ -35,6 +37,8 @@ pub enum Commands {
     Addrlib(AddrlibArgs),
     /// Analyze Day-1 Recon Mode reports (`recon_report.json` / `recon.log`) or offline PE32+ binaries.
     Recon(ReconArgs),
+    /// Inspect, survey and lint `.modelbin` meshes.
+    Mesh(MeshArgs),
     /// For players: check a FableExt install and explain, in plain words, why it is not working.
     Doctor(DoctorArgs),
     /// Explain an `FX-*` code in plain words and say what to do about it.
@@ -118,17 +122,60 @@ impl ModTier {
     }
 }
 
+/// Language for `fablex new --lang`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ModLang {
+    /// Lua 5.4 script mod (Tier 2) with editor autocomplete.
+    Lua,
+    /// Native Rust plugin (Tier 3) built with `cargo build`.
+    Rust,
+    /// Native C++ plugin (Tier 3) built with CMake.
+    Cpp,
+}
+
 /// Arguments for `fablex new`.
 #[derive(Debug, Clone, Args)]
 pub struct NewArgs {
     /// Lowercase mod identifier (`^[a-z0-9][a-z0-9_-]{1,63}$`).
     pub mod_id: String,
-    /// Target FableExt authoring tier (`asset`, `script`, or `native`).
+    /// Language of the mod: `lua`, `rust` or `cpp`. Picks the tier for you.
     #[arg(long, value_enum)]
-    pub tier: ModTier,
+    pub lang: Option<ModLang>,
+    /// Authoring tier (`asset`, `script` = Lua, `native` = Rust unless `--lang cpp`).
+    #[arg(long, value_enum)]
+    pub tier: Option<ModTier>,
     /// Parent directory under which `<mod_id>/` will be created (defaults to current directory).
     #[arg(long, value_name = "PATH")]
     pub dir: Option<PathBuf>,
+    /// Rust only: use a local FableExt checkout for the SDK crates instead of the git repository.
+    #[arg(long, value_name = "FABLE_EXT_CHECKOUT")]
+    pub sdk_path: Option<PathBuf>,
+}
+
+/// Arguments for `fablex run`.
+#[derive(Debug, Clone, Args)]
+pub struct RunArgs {
+    /// Mod folders (with manifest.json) or mods folders. Default: the current folder.
+    #[arg(value_name = "MOD_OR_MODS_DIR")]
+    pub inputs: Vec<PathBuf>,
+    /// Frames to run before shutting down.
+    #[arg(long, default_value_t = 120)]
+    pub frames: u32,
+    /// Frame on which `on_world_ready` fires (0 = before the first frame).
+    #[arg(long, default_value_t = 1)]
+    pub world_ready_frame: u32,
+    /// Keep running and hot-reload Lua and config files when you save them.
+    #[arg(long)]
+    pub watch: bool,
+    /// Fail unless some log line contains this text (repeatable).
+    #[arg(long, value_name = "TEXT")]
+    pub expect: Vec<String>,
+    /// Folder with players' `<mod_id>.toml` overrides (default: `_config` next to the mods).
+    #[arg(long, value_name = "DIR")]
+    pub config_dir: Option<PathBuf>,
+    /// Also print framework log lines.
+    #[arg(long, short)]
+    pub verbose: bool,
 }
 
 /// Arguments for `fablex check`.
@@ -234,6 +281,17 @@ pub struct ReconArgs {
     /// Emit structured `ReconReport` JSON (`schema_version: 1`) on stdout with zero log noise.
     #[arg(long)]
     pub json: bool,
+    /// Survey a game install folder instead: archives, compression and encryption,
+    /// `.modelbin` meshes (a parsed sample), middleware DLLs and anti-cheat files.
+    /// Read-only; the report holds relative paths and counts only.
+    #[arg(long)]
+    pub assets: bool,
+    /// With --assets: how many `.modelbin` meshes to parse as a sample.
+    #[arg(long, default_value_t = 50)]
+    pub modelbin_samples: usize,
+    /// With --assets: also write the Markdown summary to this file.
+    #[arg(long)]
+    pub report_md: Option<PathBuf>,
 }
 
 /// Arguments for `fablex addrlib`.
@@ -311,5 +369,136 @@ pub enum AddrlibCommand {
         /// and one ambiguous signature).
         #[arg(long, default_value_t = 0)]
         variant: u8,
+    },
+    /// Find candidate functions in a game EXE and propose signatures for new IDs
+    /// (release-day discovery). Reads the EXE on disk; never runs it.
+    ///
+    /// Give exactly one of --grep, --string, --rva, --rtti or --self-check. Output holds
+    /// RVAs, the game's own strings and short byte patterns: keep it on this PC, except
+    /// for the signatures that go into the ID table pull request.
+    Find {
+        /// Game executable (read locally).
+        #[arg(long)]
+        exe: PathBuf,
+        /// List strings that contain this text (case-insensitive), with the functions
+        /// that reference them.
+        #[arg(long, group = "query")]
+        grep: Option<String>,
+        /// Exact string: show the functions that reference it and propose signatures
+        /// for the function when exactly one function references it.
+        #[arg(long, group = "query")]
+        string: Option<String>,
+        /// RVA inside a function (hex, `0x` optional): propose signatures for the
+        /// function that contains it.
+        #[arg(long, group = "query")]
+        rva: Option<String>,
+        /// RTTI class (`Player`, `ns::Player` or decorated `.?AVPlayer@@`): list its
+        /// vtable slots.
+        #[arg(long, group = "query")]
+        rtti: Option<String>,
+        /// Prove the discovery pipeline on this EXE with N sample strings.
+        #[arg(long, group = "query", value_name = "N", num_args = 0..=1, default_missing_value = "20")]
+        self_check: Option<usize>,
+        /// Extra anchor strings for --rva (each must be referenced once, from inside
+        /// the function).
+        #[arg(long = "anchor")]
+        anchors: Vec<String>,
+        /// Most strings listed by --grep.
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+        /// Most vtable slots listed by --rtti.
+        #[arg(long, default_value_t = 64)]
+        slots: u32,
+        /// Write the proposed signatures into a table as this ID (with --string or --rva).
+        #[arg(long, requires = "into")]
+        emit_id: Option<String>,
+        /// Description stored with --emit-id.
+        #[arg(long, default_value = "")]
+        description: String,
+        /// ID table that --emit-id writes to (created if missing). Use a local
+        /// candidates file, then copy reviewed entries into data/addrlib.
+        #[arg(long)]
+        into: Option<PathBuf>,
+        /// Emit JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Arguments for `fablex mesh`.
+#[derive(Debug, Clone, Args)]
+pub struct MeshArgs {
+    /// Mesh action.
+    #[command(subcommand)]
+    pub command: MeshCommand,
+}
+
+/// `fablex mesh` actions.
+#[derive(Debug, Clone, Subcommand)]
+pub enum MeshCommand {
+    /// Show what is in one `.modelbin`: bundle version, blob table, metadata tags and,
+    /// once a decoder exists for its version, meshes, skeleton and morphs.
+    Info {
+        /// A `.modelbin` file, or a `.zip` archive with `--entry`.
+        file: PathBuf,
+        /// Read this member of a `.zip` archive, in memory.
+        #[arg(long, value_name = "ARCHIVE_PATH")]
+        entry: Option<String>,
+        /// Emit JSON (`schemas/mesh_info.schema.json`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Count blob tags, versions and parse failures across a folder. The report holds
+    /// statistics only (no file contents, no names, no paths unless `--paths`), so it is
+    /// safe to share.
+    Survey {
+        /// Folder (or single file) to survey. Files stay on this machine.
+        dir: PathBuf,
+        /// Emit JSON (`schemas/mesh_survey.schema.json`).
+        #[arg(long)]
+        json: bool,
+        /// Also write the JSON report to this file.
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// List every file with its result (paths make the report specific to your install).
+        #[arg(long)]
+        paths: bool,
+        /// Survey every file that starts with 'Grub' magic, not only `.modelbin`.
+        #[arg(long)]
+        all_grub: bool,
+        /// Do not look inside `.zip` archives.
+        #[arg(long)]
+        no_archives: bool,
+        /// Free-text label stored in the report, such as "game 1.2 patch".
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Compare two `fablex mesh survey --json` reports (two games or two patches).
+    SurveyDiff {
+        /// First report.
+        a: PathBuf,
+        /// Second report.
+        b: PathBuf,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the mesh lint rules (FX-E220 to FX-E233) on a `.modelbin`, a mod folder, or a
+    /// `FableExtMods/` folder. `fablex check` runs the same rules.
+    Check {
+        /// File, mod folder (with `manifest.json`) or mods folder.
+        path: PathBuf,
+        /// Emit the `fablex check --json` envelope.
+        #[arg(long)]
+        json: bool,
+        /// Body family reference data (JSON from the mapping run) to check fit against.
+        #[arg(long, value_name = "PATH")]
+        reference: Option<PathBuf>,
+        /// Body family the mesh is meant for (checked against `--reference`).
+        #[arg(long)]
+        family: Option<String>,
+        /// Fail on warnings too.
+        #[arg(long)]
+        strict: bool,
     },
 }

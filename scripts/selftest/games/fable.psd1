@@ -79,6 +79,18 @@
     # TODO(day one): where frame generation is switched on and off in Fable's settings.
     FrameGenSetting = "the game's graphics settings, frame generation"
 
+    # Release-day recon (recon.ps1, Run-Recon-Fable.cmd). Search terms for the lifecycle
+    # functions FableExt hooks: case-insensitive substrings of strings in the EXE. Guesses
+    # from ForzaTech logging conventions; replace with what works on day one.
+    # TODO(day one): keep the terms that found the real functions, drop the rest.
+    Recon = @{
+        Grep = @{
+            'game.world_loaded' = @('world loaded', 'worldloaded', 'loadworld', 'level loaded', 'streaming complete', 'onworldready')
+            'game.save_game'    = @('savegame', 'save game', 'saving', 'autosave', 'checkpoint', '.sav')
+            'game.load_game'    = @('loadgame', 'load game', 'loading save', 'loadsave', 'restore')
+        }
+    }
+
     # Anything still to confirm. Empty this when the values above are confirmed.
     Todo = @(
         'ExeRel: the game EXE path inside the Steam install folder',
@@ -88,6 +100,7 @@
         'StorePackagePattern and StoreExeRel: the Game Pass package and EXE',
         'CrashMayHang: how the game behaves after a crash',
         'Timeouts: measured first and second launch times',
-        'FrameGenSetting: where frame generation is in the settings'
+        'FrameGenSetting: where frame generation is in the settings',
+        'Recon.Grep: search terms that find the lifecycle functions'
     )
 }

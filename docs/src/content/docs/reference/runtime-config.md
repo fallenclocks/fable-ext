@@ -66,6 +66,12 @@ world_ready_after_frames = 600
 # ids are logged but never compared against game_build_range.
 game_build_override = "1.0.0.0"
 
+[lifecycle]
+# The game's save folder (%VAR% expanded). Used to find the save file when the
+# game.save_game / game.load_game hooks have no path_arg in the ID table: the newest
+# file there (co-saves excluded) is taken as the save that was just written or read.
+save_dir = "%LOCALAPPDATA%\\Fable\\Saves"
+
 [cosave]
 # Keep an uninstalled mod's co-save data for this many saves, in case it comes back
 # (FX-I033 when dropped). Disabled mods count as installed and are never dropped.
@@ -92,4 +98,4 @@ When the game saves to `<save>`, FableExt writes `<save>.fablex` next to it with
 
 Format v2 adds per-actor data: a mod can keep a few values for one NPC or creature, keyed by the actor's persistent ID (`fablex.cosave.actor(id)` in Lua, `host.cosave()?.actor(id)` in Rust, `cosave_actor_get`/`set`/`delete` in C). Older v1 co-saves still load, and every save writes v2. Before each save, FableExt drops per-actor data for actors the engine reports as gone (`FX-I032`); if the engine cannot list live actors yet, nothing is dropped. Data of mods that are no longer installed is kept for `orphan_keep_saves` saves and then dropped (`FX-I033`). The console's `perf` command shows each mod's co-save size against its limits.
 
-The save, load and world-ready hook points in the game are wired through the address library once Fable's build is available.
+The save, load and world-ready events come from three lifecycle IDs in the address library: `game.save_game`, `game.load_game` and `game.world_loaded`. When the ID table defines them for the running build, FableExt hooks those game functions itself (`FX-I060`) and applies each event on the next frame. Until then, `dev.world_ready_after_frames` stands in for world-ready on test beds. See [Lifecycle IDs](/reference/address-library/#lifecycle-ids).

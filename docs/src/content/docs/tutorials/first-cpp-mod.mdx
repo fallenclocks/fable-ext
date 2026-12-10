@@ -1,0 +1,111 @@
+---
+title: Your first C++ mod
+description: Make, run and package a native FableExt plugin in C++ with CMake in about ten minutes, without the game installed.
+---
+
+import { Code, Aside } from '@astrojs/starlight/components';
+import pluginCpp from '../../../../../examples/first-cpp-mod/src/plugin.cpp?raw';
+
+You will make **Milestone Herald**: a native plugin that counts frames and play time and
+announces each second of play to other mods as an event. It uses the plain C API in
+`fablex_sdk.h`, so the same steps work for C or any language that can export a C function.
+
+**You need:** the [FableExt tools](/tutorials/#the-tools), CMake 3.16 or newer, and a C++17
+compiler: Visual Studio 2022 (or its Build Tools) on Windows, GCC or Clang elsewhere.
+
+<Aside>
+  Most mods are quicker to write in [Lua](/tutorials/first-lua-mod/). Reach for a native
+  plugin when you need to hook game functions, do heavy work every frame, or reuse a
+  native library.
+</Aside>
+
+## 1. Create and build the plugin
+
+```bash
+fablex new first-cpp-mod --lang cpp
+cd first-cpp-mod
+cmake -S . -B build
+cmake --build build
+```
+
+```text
+first-cpp-mod/
+├── manifest.json            lists plugins/first_cpp_mod.dll
+├── CMakeLists.txt           builds first_cpp_mod.dll
+├── src/plugin.cpp           your plugin
+├── include/fablex_sdk.h     the FableExt C API
+└── plugins/                 release builds go here for packaging
+```
+
+## 2. Run it without the game
+
+```bash
+fablex run .
+```
+
+```text
+  load   first-cpp-mod 0.1.0
+  plugin first-cpp-mod <- ./build/first_cpp_mod.so
+  [frame    0] first-cpp-mod  info   Hello from first-cpp-mod!
+  [frame    1] first-cpp-mod  info   The world is ready.
+  PASS
+```
+
+`fablex run` found the library in `build/` (Visual Studio puts it in `build/Debug/`, which
+works too), loaded it into a mock game and called your callbacks the way the game does.
+
+## 3. Write the plugin
+
+Replace `src/plugin.cpp` with:
+
+<Code code={pluginCpp} lang="cpp" title="src/plugin.cpp" />
+
+Build and run again:
+
+```bash
+cmake --build build && fablex run .
+```
+
+```text
+  [frame    0] first-cpp-mod  info   Milestone Herald ready
+  [frame    1] first-cpp-mod  info   The world is ready; counting play time
+  [frame   61] first-cpp-mod  info   Second 1 of play (61 frames)
+  [frame  120] first-cpp-mod  info   Goodbye
+  PASS
+```
+
+How it fits together:
+
+- **`fablex_plugin_entry`** is the one function FableExt looks up in your DLL. It checks the
+  host's ABI version, then fills in `FablexPluginVTable`: your callbacks, your `mod_id`
+  (the same as in `manifest.json`), and `plugin_ctx`, a pointer FableExt passes back to every
+  callback. Callbacks you leave null are skipped.
+- **The host table** (`FablexHostApi`) stays valid until `on_unload` returns, so keeping the
+  pointer from `on_register` is safe. Every host function takes `host_ctx` first.
+- **Strings** cross the boundary as `FablexStr` (pointer and length, UTF-8, no terminator).
+  The host copies what it needs during the call.
+- **Return `FablexStatus_Ok`** from each callback. Any other status is logged against your
+  mod; a native crash is caught and attributed to your mod in the crash report.
+
+<Aside type="tip">
+  `MOD_EXPORT` exports the entry point on every compiler. `CXX_VISIBILITY_PRESET hidden` in
+  `CMakeLists.txt` keeps everything else private, and on MSVC the static runtime means
+  players don't need a Visual C++ redistributable.
+</Aside>
+
+## 4. Package it
+
+```bash
+cmake --build build --config Release
+# copy first_cpp_mod.dll from build/ (or build/Release/) into plugins/, then:
+fablex pack . --fomod
+```
+
+## Next steps
+
+- Listen to other mods: `subscribe_event` in `FablexHostApi` takes a topic and a callback,
+  for example `first-rust-mod.milestone` from the [Rust tutorial](/tutorials/first-rust-mod/).
+- Store data in the save with `cosave_get` / `cosave_set`, and read settings with
+  `get_config_toml` (your `config.defaults.toml` merged with the player's overrides).
+- The [ABI reference](/reference/abi-sdk-lua/) lists every host function, and the
+  [example gallery](/examples/gallery/) has more mods.

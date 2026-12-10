@@ -39,3 +39,7 @@ docs/public/schemas/
 
 # In-game self-test output (game logs, crash dumps, local ID tables): never commit
 local/
+
+# Example mods built in place (cargo / CMake)
+examples/*/target/
+examples/*/build/

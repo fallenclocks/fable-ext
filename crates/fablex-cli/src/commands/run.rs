@@ -1,0 +1,75 @@
+//! `fablex run` — starts the headless mock game (`fablex-mock`) shipped next to `fablex`.
+//!
+//! The mock game lives in its own executable so the CLI never links the runtime; this
+//! command finds it and forwards the arguments.
+
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+
+use crate::cli::RunArgs;
+
+const MOCK_EXE: &str = if cfg!(windows) {
+    "fablex-mock.exe"
+} else {
+    "fablex-mock"
+};
+
+/// Where `fablex-mock` is looked for: `FABLEX_MOCK`, next to this executable, then `PATH`.
+fn find_mock() -> Option<PathBuf> {
+    if let Some(explicit) = std::env::var_os("FABLEX_MOCK") {
+        let p = PathBuf::from(explicit);
+        return p.is_file().then_some(p);
+    }
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(PathBuf::from))
+    {
+        let p = dir.join(MOCK_EXE);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|d| d.join(MOCK_EXE))
+            .find(|p| p.is_file())
+    })
+}
+
+/// Executes `fablex run`.
+pub fn execute(args: &RunArgs) -> Result<ExitCode, String> {
+    let mock = find_mock().ok_or_else(|| {
+        format!(
+            "`fablex run` needs {MOCK_EXE}, which ships next to fablex in the SDK download. \
+             From a source checkout, build it with \
+             `cargo build -p fablex-stage --features mockgame --bin fablex-mock`, \
+             or point FABLEX_MOCK at it."
+        )
+    })?;
+    let mut cmd = Command::new(mock);
+    cmd.args(&args.inputs)
+        .arg("--frames")
+        .arg(args.frames.to_string())
+        .arg("--world-ready-frame")
+        .arg(args.world_ready_frame.to_string());
+    if args.watch {
+        cmd.arg("--watch");
+    }
+    for e in &args.expect {
+        cmd.arg("--expect").arg(e);
+    }
+    if let Some(ref dir) = args.config_dir {
+        cmd.arg("--config-dir").arg(dir);
+    }
+    if args.verbose {
+        cmd.arg("--verbose");
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| format!("failed to start {MOCK_EXE}: {e}"))?;
+    Ok(match status.code() {
+        Some(0) => ExitCode::SUCCESS,
+        Some(c) => ExitCode::from(u8::try_from(c).unwrap_or(1)),
+        None => ExitCode::from(1),
+    })
+}

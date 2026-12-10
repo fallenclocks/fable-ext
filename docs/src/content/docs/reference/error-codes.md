@@ -7,7 +7,7 @@ Players: [Troubleshooting](/getting-started/troubleshooting/) explains every cod
 
 Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs, and `mo2-plugin/fablex_diagnose.py`) adheres to a strict six-field structured schema:
 
-- `code`: Identifier matching `^FX-[EWI][1-6][0-9]{2}$` (the character registry codes `FX-?6xx` carry their default severity in the letter; all others use `E`)
+- `code`: Identifier matching `^FX-[EWI][1-6][0-9]{2}$`. Codes `FX-E1xx` to `FX-E4xx` always use the `E` form (warnings carry `severity: "warning"`); the character registry codes `FX-?6xx` carry their default severity in the letter
 - `severity`: `"error"`, `"warning"`, or `"info"`
 - `what`: Concise summary of the failure or conflict
 - `mods`: Array of involved `mod_id` strings
@@ -43,6 +43,27 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E214` | `error` / `warning` | Selector matched zero nodes (`expect_matches` defaulted to `1` and `on_missing` was not `"skip"`). | Fix the keyed selector path, or set `"on_missing": "skip"` / `"expect_matches": 0` for optional compatibility patches. |
 | `FX-E215` | `error` | Selector matched multiple nodes without `"allow_multi_match": true`. | Narrow the predicate (e.g. `[@id='...' and @tier='2']`) or explicitly set `"allow_multi_match": true`. |
 | `FX-E216` | `warning` | Patch targets a subtree removed by an earlier mod's `remove` operation; skipped cleanly. | Reorder mods, add a `"when": { "mod_not_loaded": "..." }` guard, or patch before removal. |
+
+### `FX-E22x`–`FX-E23x` — Mesh lint
+
+Reported by `fablex check` and `fablex mesh check` (see [Mesh tools](/reference/mesh-tools/)). Rules `FX-E220` to `FX-E232` run on decoded meshes, so they only fire once a decoder exists for the file's version; `FX-E233` runs on paths and always fires.
+
+| Code | Severity | Meaning | How to Fix |
+| :--- | :--- | :--- | :--- |
+| `FX-E220` | `error` | A vertex is skinned to a bone index past the end of the skeleton, or to a bone the target skeleton lacks. | Remove or rename the extra vertex groups, or rig the mesh to the target skeleton before export. |
+| `FX-E221` | `error` | A vertex of a skinned mesh has no bone influence. | Weight every vertex to at least one bone. |
+| `FX-E222` | `error` | A vertex has more non-zero bone influences than the format allows (8 when the decoder does not say). | Limit influences per vertex (Blender: Weights > Limit Total) and normalize. |
+| `FX-E223` | `warning` | A vertex's bone weights do not sum to one (tolerance 0.001). | Normalize all weights before export. |
+| `FX-E224` | `error` / `warning` | No mesh is drawn at LOD 0 (`error`), or the LOD chain has a gap (`warning`). | Mark full-detail meshes as LOD 0 and provide every LOD in between. |
+| `FX-E225` | `warning` | A lower LOD uses different materials than the first LOD, or skins to bones it does not use. | Use the same materials on every LOD and a subset of the same bones. |
+| `FX-E226` | `error` | A mesh's vertex layout does not match what its material's shader expects, or the mesh points at a material that does not exist. | Export with the material's layout, or bind a material made for this layout. |
+| `FX-E227` | `warning` | A mesh has no UV set. | Unwrap the mesh or transfer UVs from the original. |
+| `FX-E228` | `warning` | A mesh with normals and UVs has no tangents, so normal maps light it wrongly. | Export tangents. |
+| `FX-E229` | `error` | A body mesh does not fit its body family: wrong declared family, missing family bones, or seam vertices moved. | Start from the family's reference body; keep its bones and seam vertices. |
+| `FX-E230` | `warning` | A mesh has zero-area triangles or triangles that repeat a vertex. | Merge by distance and delete degenerate geometry. |
+| `FX-E231` | `error` | A mesh has NaN or infinite values, negative weights, indices past the last vertex, or buffers of mismatched length. | Re-export; apply transforms and clean up the mesh. |
+| `FX-E232` | `error` | A mesh's bounding box is inverted, non-finite, or does not contain all its vertices. | Recompute bounds on export. |
+| `FX-E233` | `warning` | Two shipped asset paths (or a shipped path and the game's) differ only by letter case. Windows treats them as one file. | Spell the path exactly like the game's own file. |
 
 ## `FX-E3xx` — Engine Bridge & DX12 Overlay
 
@@ -109,6 +130,8 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-W001` | `warn` | This executable is not in `boot.allowed_exes` (or is a known crash reporter/launcher); FableExt stays passive. |
 | `FX-W002` | `warn` | No file version in the game executable; `game_build_range` checks are skipped (any hash or Steam build id is still logged). |
 | `FX-W003` | `warn` | No DX12 Present was seen within `boot.stage1_fallback_seconds`; Stage 1 ran without a frame hook and scripts will not tick. |
+| `FX-I060` | `info` | A lifecycle hook is installed: the game function named by `game.world_loaded`, `game.save_game` or `game.load_game` now drives `on_world_ready`, co-save writes or co-save loads. |
+| `FX-W060` | `warn` | A lifecycle ID is in the table but could not be hooked, or the game saved or loaded and no save path was known (set `path_arg` on the ID or `lifecycle.save_dir`). The co-save is skipped for that save; the game is not affected. |
 | `FX-W050` | `warn` | The in-game console could not use its settings: `ui.console_hotkey` is not a valid key name (the default `Grave` is used), or the window could not be registered (for example the key is already taken by another overlay window). |
 | `FX-W110` | `warn` | A mod called `fablex.interop.provide` (or the native `provide_interface`) for a name its manifest does not list under `provides`. The interface works, but mods cannot declare a dependency on it. Add the name and version to the manifest's `provides`. |
 | `FX-W111` | `warn` | An interface handler raised an error. The caller gets the error back; the provider keeps running. Logged against the providing mod. |

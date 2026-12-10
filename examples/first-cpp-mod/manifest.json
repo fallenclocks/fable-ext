@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "mod_id": "first-cpp-mod",
+  "name": "Milestone Herald (C++)",
+  "version": "0.1.0",
+  "abi_version": "0.2",
+  "author": "FableExt Contributors",
+  "description": "The finished mod from the first C++ mod tutorial: counts frames and announces each second of play to other mods.",
+  "license": "MIT",
+  "tiers": {
+    "plugins": [
+      "plugins/first_cpp_mod.dll"
+    ]
+  }
+}

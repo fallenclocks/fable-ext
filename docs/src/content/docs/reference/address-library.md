@@ -104,6 +104,33 @@ Signature kinds:
 | `string_ref` | The single `lea reg, [rip+X]` that references a unique string | Recompiles that keep the string |
 | `vtable_slot` | Slot `N` of an MSVC RTTI type's primary vtable (`.?AVPlayer@@`) | Anything that keeps the virtual method order |
 
+## Lifecycle IDs
+
+Three reserved IDs connect FableExt's own events to the game. When the ID table defines them for the running build, the runtime hooks those functions itself (`FX-I060`):
+
+| ID | Names the game function that... | After it returns, FableExt fires |
+| :-- | :-- | :-- |
+| `game.world_loaded` | finishes loading a world (new game or save) | `on_world_ready` (Lua, native, `world_ready` hook point) |
+| `game.save_game` | writes a save file | `on_save` and `fablex.game.saving`, then writes the co-save |
+| `game.load_game` | reads a save file | loads the co-save, then `on_load` and `fablex.game.loaded` |
+
+The hooks only queue the event; it runs at the start of the next frame, on the frame thread, like all other mod code. Mods subscribe to the events rather than hooking these functions: a mod that hooks one of them gets a conflict naming `fablex.lifecycle`.
+
+Save and load need the save file's path. `path_arg` on the ID says which argument holds it:
+
+```json
+"game.save_game": {
+  "kind": "function",
+  "description": "Writes a save file",
+  "signatures": [ { "kind": "string_ref", "string": "SaveGame: writing %s", "offset": -96 } ],
+  "path_arg": { "index": 1, "encoding": "utf16" }
+}
+```
+
+`index` counts integer arguments from 0 (`rcx`, `rdx`, `r8`, `r9`, then stack arguments up to 7); `encoding` is `utf8` or `utf16`. Without `path_arg`, `[lifecycle] save_dir` in `fablex.toml` names the save folder and the newest file there is used; with neither, the co-save is skipped with `FX-W060`.
+
+A lifecycle function must take only integer or pointer arguments (at most eight) and return nothing or an integer: the hook forwards exactly that. The IDs are found on release day with [`fablex addrlib find`](/reference/cli/#fablex-addrlib), as described in the [Release-Day Runbook](/architecture/release-day-runbook/).
+
 ## Regenerating after a game patch
 
 `fablex addrlib` validates, scans and regenerates tables:
