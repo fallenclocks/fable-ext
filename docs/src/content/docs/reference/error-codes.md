@@ -43,7 +43,7 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
 | `FX-E302` | `warning` / `error` | Byte-pattern signature failed to resolve on the current Steam build; affected RPG domain is degraded. | Run with `fablex.recon = true` and update signature definitions in `forzatech-bridge` for the new Steam build. |
-| `FX-E310` | `warning` / `info` | DX12 ImGui overlay disabled via safe-mode fallback (`ui.overlay_enabled = false`). | Expected when running in safe mode; remove `ui.overlay_enabled = false` in `_config/fablex.toml` to re-enable the overlay. |
+| `FX-E310` | `warning` / `info` | DX12 ImGui overlay turned off on purpose (safe mode, or explicit `ui.overlay_enabled = false`). The overlay is also off by default without logging this code. | Expected in safe mode; set `ui.overlay_enabled = true` in `_config/fablex.toml` to turn the overlay on. |
 | `FX-E312` | `error` | DX12 device removed or reset (`DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET`). | Check GPU driver stability, disable conflicting third-party overlays, or enable safe mode (`FX-E310`). |
 
 ## `FX-E4xx` — Runtime Sandbox, SEH & Rollback

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use fablex_bridge_api::UiDrawContext;
 use imgui::{DrawCmd, DrawIdx, DrawVert, TextureId};
 use windows::core::{s, Interface, PCSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
     ID3DBlob, ID3DInclude, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -58,7 +58,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGISwapChain, IDXGISwapChain1, IDXGISwapChain3};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use crate::dxgi_classify::{classify_dxgi_format, should_hook_command_queue_type, HdrColorMode};
@@ -167,6 +167,24 @@ pub(crate) type OverlayUiPump = Arc<
     dyn Fn(&mut UiDrawContext) -> (Vec<String>, fablex_bridge_api::InputCaptureState) + Send + Sync,
 >;
 
+/// Longest a frame may wait for the GPU to release that frame's allocator before the
+/// overlay skips drawing for the frame instead of stalling the game.
+const FRAME_WAIT_MS: u32 = 1_000;
+/// Longest `ResizeBuffers` / teardown waits for the overlay's in-flight work.
+const IDLE_WAIT_MS: u32 = 2_000;
+/// Consecutive skipped frames after which the overlay switches itself off.
+const MAX_CONSECUTIVE_SKIPS: u32 = 3;
+/// How many swapchain -> creation-queue bindings to remember.
+const MAX_SWAPCHAIN_QUEUES: usize = 4;
+
+/// Per-backbuffer resources: GPU work for frame N may still be in flight while frame
+/// N+1 records, so allocators and upload buffers are never shared between frames.
+struct FrameContext {
+    alloc: ID3D12CommandAllocator,
+    fence_value: u64,
+    upload: FrameUploadBuffers,
+}
+
 struct FrameUploadBuffers {
     vtx_res: Option<ID3D12Resource>,
     vtx_capacity: usize,
@@ -176,7 +194,7 @@ struct FrameUploadBuffers {
 
 struct OverlayRenderer {
     device: ID3D12Device,
-    cmd_alloc: ID3D12CommandAllocator,
+    frames: Vec<FrameContext>,
     cmd_list: ID3D12GraphicsCommandList,
     rtv_heap: ID3D12DescriptorHeap,
     rtv_inc: u32,
@@ -194,9 +212,9 @@ struct OverlayRenderer {
     fence_value: u64,
     backbuffers: Vec<ID3D12Resource>,
     rtv_handles: Vec<D3D12_CPU_DESCRIPTOR_HANDLE>,
-    upload: FrameUploadBuffers,
     imgui_ctx: imgui::Context,
     swapchain_raw: usize,
+    consecutive_skips: u32,
 }
 
 // SAFETY: `OverlayRenderer` is exclusively accessed under `OVERLAY_STATE` Mutex.
@@ -204,6 +222,8 @@ unsafe impl Send for OverlayRenderer {}
 
 impl Drop for OverlayRenderer {
     fn drop(&mut self) {
+        // Let in-flight overlay work finish before its allocators and buffers are freed.
+        let _ = self.wait_fence(self.fence_value, IDLE_WAIT_MS);
         if !self.fence_event.is_invalid() {
             let _ = unsafe { CloseHandle(self.fence_event) };
         }
@@ -211,7 +231,9 @@ impl Drop for OverlayRenderer {
 }
 
 struct OverlayState {
-    direct_queue: Option<ID3D12CommandQueue>,
+    /// `(swapchain, queue it was created with)`, newest last. The overlay only ever
+    /// submits on the queue that presents the swapchain it draws into.
+    swapchain_queues: Vec<(usize, ID3D12CommandQueue)>,
     active_swapchain_raw: usize,
     current_format: u32,
     current_colorspace: i32,
@@ -224,13 +246,14 @@ struct OverlayState {
 // SAFETY: `OverlayState` is strictly guarded by `Mutex`.
 unsafe impl Send for OverlayState {}
 
-static OVERLAY_ENABLED: AtomicBool = AtomicBool::new(true);
+/// Off by default until the overlay is verified on real hardware (AMD, frame generation).
+static OVERLAY_ENABLED: AtomicBool = AtomicBool::new(false);
 static OVERLAY_STATE: OnceLock<Mutex<OverlayState>> = OnceLock::new();
 
 fn state_lock() -> &'static Mutex<OverlayState> {
     OVERLAY_STATE.get_or_init(|| {
         Mutex::new(OverlayState {
-            direct_queue: None,
+            swapchain_queues: Vec::new(),
             active_swapchain_raw: 0,
             current_format: 0,
             current_colorspace: 0,
@@ -261,45 +284,33 @@ pub(crate) fn set_ui_pump(pump: OverlayUiPump) {
     guard.ui_pump = Some(pump);
 }
 
-pub(crate) fn observe_command_queue(raw_queue: *mut c_void) {
-    if raw_queue.is_null() {
-        return;
-    }
-    // SAFETY: Borrow COM interface pointer temporarily without altering its reference count.
-    let Some(borrowed) = (unsafe { ID3D12CommandQueue::from_raw_borrowed(&raw_queue) }) else {
-        return;
-    };
-    // SAFETY: Query queue descriptor to enforce `D3D12_COMMAND_LIST_TYPE_DIRECT`-only hooking.
-    let desc = unsafe { borrowed.GetDesc() };
-    if !should_hook_command_queue_type(desc.Type.0) {
-        return;
-    }
-    let cloned = borrowed.clone();
-    let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let replace = guard
-        .direct_queue
-        .as_ref()
-        .is_none_or(|existing| existing.as_raw() != raw_queue);
-    if replace {
-        guard.direct_queue = Some(cloned);
-    }
-}
-
 pub(crate) fn observe_swapchain_created(
     raw_queue_or_device: *mut c_void,
     raw_swapchain: *mut c_void,
 ) {
-    if !raw_queue_or_device.is_null() {
-        // SAFETY: Borrow `pDevice` pointer passed to `CreateSwapChainForHwnd`.
+    if !raw_queue_or_device.is_null() && !raw_swapchain.is_null() {
+        // SAFETY: Borrow the `pDevice` argument of `CreateSwapChain*`; for D3D12 it is the
+        // command queue that will present this swapchain.
         if let Some(unk) =
             unsafe { windows_core::IUnknown::from_raw_borrowed(&raw_queue_or_device) }
         {
             if let Ok(q) = unk.cast::<ID3D12CommandQueue>() {
-                // SAFETY: Verify `DIRECT` queue type before caching.
+                // SAFETY: Verify `DIRECT` queue type before binding.
                 let desc = unsafe { q.GetDesc() };
                 if should_hook_command_queue_type(desc.Type.0) {
                     let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-                    guard.direct_queue = Some(q);
+                    let key = raw_swapchain as usize;
+                    guard.swapchain_queues.retain(|(sc, _)| *sc != key);
+                    if guard.swapchain_queues.len() >= MAX_SWAPCHAIN_QUEUES {
+                        guard.swapchain_queues.remove(0);
+                    }
+                    let q_raw = q.as_raw() as usize;
+                    guard.swapchain_queues.push((key, q));
+                    if let Some(ref recon) = guard.recon {
+                        recon.record_dxgi(format!(
+                            "overlay queue bound sc=0x{key:X} queue=0x{q_raw:X} (creation queue)"
+                        ));
+                    }
                 }
             }
         }
@@ -348,9 +359,13 @@ pub(crate) fn on_set_color_space1(raw_swapchain: *mut c_void, color_space: DXGI_
 
 pub(crate) fn before_resize_buffers(raw_swapchain: *mut c_void, new_format: DXGI_FORMAT) {
     let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let _ = raw_swapchain;
     if let Some(ref mut renderer) = guard.renderer {
-        renderer.release_backbuffers_for_resize();
+        if renderer.swapchain_raw == raw_swapchain as usize {
+            // The only place the overlay waits for its own GPU work: backbuffer references
+            // must be dropped before `ResizeBuffers`, and our last frame may still use them.
+            let _ = renderer.wait_fence(renderer.fence_value, IDLE_WAIT_MS);
+            renderer.release_backbuffers_for_resize();
+        }
     }
     if let Some(ref recon) = guard.recon {
         recon.record_dxgi(format!(
@@ -403,7 +418,14 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
     }
 
     let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(queue) = guard.direct_queue.clone() else {
+    let swapchain_key = raw_swapchain as usize;
+    let Some(queue) = guard
+        .swapchain_queues
+        .iter()
+        .find(|(sc, _)| *sc == swapchain_key)
+        .map(|(_, q)| q.clone())
+    else {
+        // Swapchain created before our hooks (or via an unhooked path): never guess a queue.
         return;
     };
     let Ok(device) = (unsafe { sc3.GetDevice::<ID3D12Device>() }) else {
@@ -411,7 +433,6 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
     };
 
     let format = desc1.Format;
-    let swapchain_key = raw_swapchain as usize;
     guard.active_swapchain_raw = swapchain_key;
     guard.current_format = format.0 as u32;
     if !hwnd.0.is_null() {
@@ -421,7 +442,7 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
     let needs_recreate = guard
         .renderer
         .as_ref()
-        .is_none_or(|r| r.device.as_raw() != device.as_raw());
+        .is_none_or(|r| r.device.as_raw() != device.as_raw() || r.swapchain_raw != swapchain_key);
 
     if needs_recreate {
         guard.renderer = OverlayRenderer::create(device, swapchain_key).ok();
@@ -444,8 +465,8 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         .unwrap_or_default();
     input::set_capture_state(capture);
 
+    let mut give_up = false;
     if let Some(ref mut renderer) = guard.renderer {
-        renderer.swapchain_raw = swapchain_key;
         let _ = renderer.ensure_backbuffers(&sc3, desc1.BufferCount);
         let _ = renderer.draw_frame(
             &sc3,
@@ -457,18 +478,30 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
             &panel_titles,
             &ctx.commands,
         );
+        give_up = renderer.consecutive_skips >= MAX_CONSECUTIVE_SKIPS;
+    }
+    if give_up {
+        // The GPU keeps holding our previous frames: stop drawing rather than stall the game.
+        set_overlay_enabled(false);
+        guard.renderer = None;
+        if let Some(ref recon) = guard.recon {
+            recon.record_dxgi(format!(
+                "overlay disabled: GPU did not release overlay frames {MAX_CONSECUTIVE_SKIPS} times in a row"
+            ));
+        }
     }
 }
 
 impl OverlayRenderer {
     fn create(device: ID3D12Device, swapchain_raw: usize) -> windows_core::Result<Self> {
-        let cmd_alloc: ID3D12CommandAllocator =
+        let first_alloc: ID3D12CommandAllocator =
             unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }?;
+        let cmd_alloc = &first_alloc;
         let cmd_list: ID3D12GraphicsCommandList = unsafe {
             device.CreateCommandList(
                 0,
                 D3D12_COMMAND_LIST_TYPE_DIRECT,
-                &cmd_alloc,
+                cmd_alloc,
                 None::<&ID3D12PipelineState>,
             )
         }?;
@@ -521,7 +554,16 @@ impl OverlayRenderer {
 
         Ok(Self {
             device,
-            cmd_alloc,
+            frames: vec![FrameContext {
+                alloc: first_alloc,
+                fence_value: 0,
+                upload: FrameUploadBuffers {
+                    vtx_res: None,
+                    vtx_capacity: 0,
+                    idx_res: None,
+                    idx_capacity: 0,
+                },
+            }],
             cmd_list,
             rtv_heap,
             rtv_inc,
@@ -539,14 +581,9 @@ impl OverlayRenderer {
             fence_value: 0,
             backbuffers: Vec::new(),
             rtv_handles: Vec::new(),
-            upload: FrameUploadBuffers {
-                vtx_res: None,
-                vtx_capacity: 0,
-                idx_res: None,
-                idx_capacity: 0,
-            },
             imgui_ctx,
             swapchain_raw,
+            consecutive_skips: 0,
         })
     }
 
@@ -555,15 +592,28 @@ impl OverlayRenderer {
         self.rtv_handles.clear();
     }
 
-    fn wait_for_gpu(&mut self, queue: &ID3D12CommandQueue) -> windows_core::Result<()> {
-        self.fence_value = self.fence_value.saturating_add(1);
-        unsafe { queue.Signal(&self.fence, self.fence_value) }?;
-        if unsafe { self.fence.GetCompletedValue() } < self.fence_value {
-            unsafe {
-                self.fence
-                    .SetEventOnCompletion(self.fence_value, self.fence_event)
+    /// Waits (bounded) until the overlay fence reaches `value`. Returns `true` when the
+    /// GPU is done with that work. Never waits on the game's own work.
+    fn wait_fence(&self, value: u64, timeout_ms: u32) -> bool {
+        wait_fence(&self.fence, self.fence_event, value, timeout_ms)
+    }
+
+    fn ensure_frames(&mut self, count: usize) -> windows_core::Result<()> {
+        while self.frames.len() < count {
+            let alloc: ID3D12CommandAllocator = unsafe {
+                self.device
+                    .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
             }?;
-            unsafe { WaitForSingleObject(self.fence_event, INFINITE) };
+            self.frames.push(FrameContext {
+                alloc,
+                fence_value: 0,
+                upload: FrameUploadBuffers {
+                    vtx_res: None,
+                    vtx_capacity: 0,
+                    idx_res: None,
+                    idx_capacity: 0,
+                },
+            });
         }
         Ok(())
     }
@@ -574,6 +624,7 @@ impl OverlayRenderer {
         buffer_count: u32,
     ) -> windows_core::Result<()> {
         let count = (buffer_count as usize).clamp(1, 8);
+        self.ensure_frames(count)?;
         if self.backbuffers.len() == count {
             return Ok(());
         }
@@ -739,36 +790,47 @@ impl OverlayRenderer {
             return Ok(());
         }
 
-        // Upload vertex and index data into host-visible upload buffers.
+        let bb_idx = (unsafe { sc3.GetCurrentBackBufferIndex() }) as usize;
+        if bb_idx >= self.backbuffers.len() || bb_idx >= self.frames.len() {
+            return Ok(());
+        }
+        // Reuse this backbuffer's allocator and upload buffers only once the GPU has
+        // finished the overlay work recorded for it last time. Normally that completed
+        // long ago (the swapchain throttles the game); if not, skip this frame's overlay
+        // rather than stall the game thread.
+        if !wait_fence(
+            &self.fence,
+            self.fence_event,
+            self.frames[bb_idx].fence_value,
+            FRAME_WAIT_MS,
+        ) {
+            self.consecutive_skips += 1;
+            return Ok(());
+        }
+        self.consecutive_skips = 0;
+
+        // Upload vertex and index data into this frame's host-visible upload buffers.
+        let device = self.device.clone();
+        let upload = &mut self.frames[bb_idx].upload;
         let vtx_needed = total_vtx.max(4096);
         let idx_needed = total_idx.max(8192);
-        if self.upload.vtx_capacity < vtx_needed || self.upload.vtx_res.is_none() {
-            self.upload.vtx_res = Some(create_upload_buffer(
-                &self.device,
+        if upload.vtx_capacity < vtx_needed || upload.vtx_res.is_none() {
+            upload.vtx_res = Some(create_upload_buffer(
+                &device,
                 (vtx_needed * core::mem::size_of::<DrawVert>()) as u64,
             )?);
-            self.upload.vtx_capacity = vtx_needed;
+            upload.vtx_capacity = vtx_needed;
         }
-        if self.upload.idx_capacity < idx_needed || self.upload.idx_res.is_none() {
-            self.upload.idx_res = Some(create_upload_buffer(
-                &self.device,
+        if upload.idx_capacity < idx_needed || upload.idx_res.is_none() {
+            upload.idx_res = Some(create_upload_buffer(
+                &device,
                 (idx_needed * core::mem::size_of::<DrawIdx>()) as u64,
             )?);
-            self.upload.idx_capacity = idx_needed;
+            upload.idx_capacity = idx_needed;
         }
 
-        let vtx_res = self
-            .upload
-            .vtx_res
-            .as_ref()
-            .expect("vtx buffer exists")
-            .clone();
-        let idx_res = self
-            .upload
-            .idx_res
-            .as_ref()
-            .expect("idx buffer exists")
-            .clone();
+        let vtx_res = upload.vtx_res.as_ref().expect("vtx buffer exists").clone();
+        let idx_res = upload.idx_res.as_ref().expect("idx buffer exists").clone();
         let range = D3D12_RANGE { Begin: 0, End: 0 };
         let mut vtx_ptr: *mut c_void = core::ptr::null_mut();
         let mut idx_ptr: *mut c_void = core::ptr::null_mut();
@@ -793,16 +855,13 @@ impl OverlayRenderer {
             idx_res.Unmap(0, None);
         }
 
-        let bb_idx = (unsafe { sc3.GetCurrentBackBufferIndex() }) as usize;
-        if bb_idx >= self.backbuffers.len() {
-            return Ok(());
-        }
         let backbuffer = self.backbuffers[bb_idx].clone();
         let rtv = self.rtv_handles[bb_idx];
 
         unsafe {
-            self.cmd_alloc.Reset()?;
-            self.cmd_list.Reset(&self.cmd_alloc, Some(&pso))?;
+            self.frames[bb_idx].alloc.Reset()?;
+            self.cmd_list
+                .Reset(&self.frames[bb_idx].alloc, Some(&pso))?;
         }
 
         // Transition backbuffer PRESENT -> RENDER_TARGET (non-owning ManuallyDrop ref).
@@ -913,10 +972,24 @@ impl OverlayRenderer {
 
         let list_base: ID3D12CommandList = self.cmd_list.cast()?;
         unsafe { queue.ExecuteCommandLists(&[Some(list_base)]) };
-        self.wait_for_gpu(queue)?;
+        // Signal only; never wait here. The next use of this frame's resources checks it.
+        self.fence_value = self.fence_value.saturating_add(1);
+        unsafe { queue.Signal(&self.fence, self.fence_value) }?;
+        self.frames[bb_idx].fence_value = self.fence_value;
         let _ = &self.font_tex;
         Ok(())
     }
+}
+
+/// Bounded wait for `fence` to reach `value`; `true` once the GPU got there.
+fn wait_fence(fence: &ID3D12Fence, event: HANDLE, value: u64, timeout_ms: u32) -> bool {
+    if value == 0 || unsafe { fence.GetCompletedValue() } >= value {
+        return true;
+    }
+    if unsafe { fence.SetEventOnCompletion(value, event) }.is_err() {
+        return false;
+    }
+    (unsafe { WaitForSingleObject(event, timeout_ms) }) == WAIT_OBJECT_0
 }
 
 fn transition_barrier(

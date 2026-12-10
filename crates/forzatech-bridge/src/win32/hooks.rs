@@ -7,35 +7,22 @@ use std::collections::HashSet;
 use std::ffi::{c_void, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use minhook::MinHook;
-use windows::core::{s, w, IUnknown, Interface, GUID, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{E_FAIL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
-use windows::Win32::Graphics::Direct3D12::{
-    D3D12CreateDevice, ID3D12CommandQueue, ID3D12CommandQueue_Vtbl, ID3D12Device,
-    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_COMMAND_QUEUE_FLAG_NONE,
-};
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_IGNORE, DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_SAMPLE_DESC,
-};
+use windows::core::{s, w, Interface, GUID, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{E_FAIL, HANDLE, HWND};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory2, IDXGIFactory2_Vtbl, IDXGIFactory4,
-    IDXGIOutput, IDXGISwapChain3, IDXGISwapChain3_Vtbl, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
-    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    CreateDXGIFactory1, IDXGIFactory2, IDXGIFactory2_Vtbl, IDXGISwapChain, IDXGISwapChain3,
+    IDXGISwapChain3_Vtbl, IDXGISwapChain_Vtbl, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
+    DXGI_SWAP_CHAIN_DESC1,
 };
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
     FILE_CREATION_DISPOSITION, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, UnregisterClassW,
-    WINDOW_EX_STYLE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
-};
 
 use crate::recon::ReconLogger;
 use crate::vfs::{InHookGuard, VfsOverrideTable};
@@ -54,7 +41,7 @@ static ORIG_PRESENT1: AtomicUsize = AtomicUsize::new(0);
 static ORIG_RESIZE_BUFFERS: AtomicUsize = AtomicUsize::new(0);
 static ORIG_RESIZE_BUFFERS1: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SET_COLOR_SPACE1: AtomicUsize = AtomicUsize::new(0);
-static ORIG_EXECUTE_COMMAND_LISTS: AtomicUsize = AtomicUsize::new(0);
+static ORIG_CREATE_SWAPCHAIN: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static IN_DXGI_PRESENT: Cell<bool> = const { Cell::new(false) };
@@ -120,7 +107,8 @@ type ResizeBuffers1Fn = unsafe extern "system" fn(
     *const *mut c_void,
 ) -> HRESULT;
 type SetColorSpace1Fn = unsafe extern "system" fn(*mut c_void, DXGI_COLOR_SPACE_TYPE) -> HRESULT;
-type ExecuteCommandListsFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void);
+type CreateSwapChainFn =
+    unsafe extern "system" fn(*mut c_void, *mut c_void, *const c_void, *mut *mut c_void) -> HRESULT;
 
 /// Installs runtime MinHook detours once per process.
 pub(crate) fn install_hooks_once(
@@ -161,20 +149,23 @@ pub(crate) fn hooks_installed() -> bool {
     HOOKS_INSTALLED.load(Ordering::Acquire)
 }
 
+/// Creates (but does not enable) a hook. Returns `true` if a new hook was created.
 fn install_unique_hook(
     seen: &mut HashSet<usize>,
     target: *mut c_void,
     detour: *mut c_void,
     orig_slot: &AtomicUsize,
-) {
+) -> bool {
     let addr = target as usize;
     if addr == 0 || !seen.insert(addr) {
-        return;
+        return false;
     }
     // SAFETY: Creating a MinHook detour on a distinct target function pointer.
     if let Ok(trampoline) = unsafe { MinHook::create_hook(target, detour) } {
         orig_slot.store(trampoline as usize, Ordering::Release);
+        return true;
     }
+    false
 }
 
 fn install_create_file_w_hook(seen: &mut HashSet<usize>) {
@@ -252,154 +243,111 @@ fn install_dynamic_directstorage_hook(seen: &mut HashSet<usize>) {
     }
 }
 
+/// Hooks only the DXGI factory's swapchain-creation methods. No probe device, queue,
+/// window or swapchain is created: Present/ResizeBuffers/SetColorSpace1 are hooked later
+/// from the vtable of the swapchain the game itself creates (see
+/// [`hook_game_swapchain_vtable`]), so a wrapper swapchain (frame generation, Streamline)
+/// or a different adapter's implementation is what we actually hook.
 fn install_dx12_vtable_hooks(seen: &mut HashSet<usize>) {
-    let class_name = w!("FableExtTempDx12ProbeWindow");
-    let wc = WNDCLASSEXW {
-        cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
-        lpfnWndProc: Some(temp_wnd_proc),
-        hInstance: unsafe { GetModuleHandleW(PCWSTR::null()) }
-            .map(|h| HINSTANCE(h.0))
-            .unwrap_or_default(),
-        lpszClassName: class_name,
-        ..Default::default()
-    };
-    let atom = unsafe { RegisterClassExW(&wc) };
-    let hwnd = unsafe {
-        CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            class_name,
-            w!("FableExtProbe"),
-            WS_OVERLAPPEDWINDOW,
-            0,
-            0,
-            64,
-            64,
-            None,
-            None,
-            Some(wc.hInstance),
-            None,
-        )
-    };
-    let Ok(temp_hwnd) = hwnd else {
-        if atom != 0 {
-            let _ = unsafe { UnregisterClassW(class_name, Some(wc.hInstance)) };
-        }
+    // SAFETY: Creating a DXGI factory has no side effects beyond the object itself.
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory2>() }) else {
         return;
     };
-
-    if let Ok(factory4) = unsafe { CreateDXGIFactory1::<IDXGIFactory4>() } {
-        let mut device_opt: Option<ID3D12Device> = None;
-        if unsafe { D3D12CreateDevice(None::<&IUnknown>, D3D_FEATURE_LEVEL_11_0, &mut device_opt) }
-            .is_err()
-        {
-            if let Ok(warp) = unsafe { factory4.EnumWarpAdapter::<IDXGIAdapter>() } {
-                let _ =
-                    unsafe { D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device_opt) };
-            }
-        }
-
-        if let Some(device) = device_opt {
-            let q_desc = D3D12_COMMAND_QUEUE_DESC {
-                Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
-                Priority: 0,
-                Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
-                NodeMask: 0,
-            };
-            if let Ok(queue) = unsafe { device.CreateCommandQueue::<ID3D12CommandQueue>(&q_desc) } {
-                let q_vt: &ID3D12CommandQueue_Vtbl = Interface::vtable(&queue);
-                install_unique_hook(
-                    seen,
-                    q_vt.ExecuteCommandLists as *mut c_void,
-                    execute_command_lists_detour as *mut c_void,
-                    &ORIG_EXECUTE_COMMAND_LISTS,
-                );
-
-                if let Ok(factory2) = factory4.cast::<IDXGIFactory2>() {
-                    let f_vt: &IDXGIFactory2_Vtbl = Interface::vtable(&factory2);
-                    install_unique_hook(
-                        seen,
-                        f_vt.CreateSwapChainForHwnd as *mut c_void,
-                        create_swap_chain_for_hwnd_detour as *mut c_void,
-                        &ORIG_CREATE_SWAPCHAIN_FOR_HWND,
-                    );
-
-                    let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
-                        Width: 64,
-                        Height: 64,
-                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                        Stereo: false.into(),
-                        SampleDesc: DXGI_SAMPLE_DESC {
-                            Count: 1,
-                            Quality: 0,
-                        },
-                        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                        BufferCount: 2,
-                        Scaling: DXGI_SCALING_STRETCH,
-                        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
-                        Flags: 0,
-                    };
-                    if let Ok(sc1) = unsafe {
-                        factory2.CreateSwapChainForHwnd(
-                            &queue,
-                            temp_hwnd,
-                            &sc_desc,
-                            None,
-                            None::<&IDXGIOutput>,
-                        )
-                    } {
-                        if let Ok(sc3) = sc1.cast::<IDXGISwapChain3>() {
-                            let vt3: &IDXGISwapChain3_Vtbl = Interface::vtable(&sc3);
-                            install_unique_hook(
-                                seen,
-                                vt3.base__.base__.base__.Present as *mut c_void,
-                                present_detour as *mut c_void,
-                                &ORIG_PRESENT,
-                            );
-                            install_unique_hook(
-                                seen,
-                                vt3.base__.base__.Present1 as *mut c_void,
-                                present1_detour as *mut c_void,
-                                &ORIG_PRESENT1,
-                            );
-                            install_unique_hook(
-                                seen,
-                                vt3.base__.base__.base__.ResizeBuffers as *mut c_void,
-                                resize_buffers_detour as *mut c_void,
-                                &ORIG_RESIZE_BUFFERS,
-                            );
-                            install_unique_hook(
-                                seen,
-                                vt3.ResizeBuffers1 as *mut c_void,
-                                resize_buffers1_detour as *mut c_void,
-                                &ORIG_RESIZE_BUFFERS1,
-                            );
-                            install_unique_hook(
-                                seen,
-                                vt3.SetColorSpace1 as *mut c_void,
-                                set_color_space1_detour as *mut c_void,
-                                &ORIG_SET_COLOR_SPACE1,
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let _ = unsafe { DestroyWindow(temp_hwnd) };
-    if atom != 0 {
-        let _ = unsafe { UnregisterClassW(class_name, Some(wc.hInstance)) };
-    }
+    let f_vt: &IDXGIFactory2_Vtbl = Interface::vtable(&factory);
+    install_unique_hook(
+        seen,
+        f_vt.CreateSwapChainForHwnd as *mut c_void,
+        create_swap_chain_for_hwnd_detour as *mut c_void,
+        &ORIG_CREATE_SWAPCHAIN_FOR_HWND,
+    );
+    install_unique_hook(
+        seen,
+        f_vt.base__.base__.CreateSwapChain as *mut c_void,
+        create_swap_chain_detour as *mut c_void,
+        &ORIG_CREATE_SWAPCHAIN,
+    );
+    // Remember the factory targets so later swapchain-vtable installs never re-hook them.
+    let mut later = SWAPCHAIN_HOOK_TARGETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    later
+        .get_or_insert_with(HashSet::new)
+        .extend(seen.iter().copied());
 }
 
-unsafe extern "system" fn temp_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+/// Hook targets already installed (shared by the one-time install and the lazy
+/// swapchain-vtable install).
+static SWAPCHAIN_HOOK_TARGETS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
+/// Hooks Present/Present1/ResizeBuffers/ResizeBuffers1/SetColorSpace1 using the vtable of
+/// a swapchain the game just created. Idempotent per target address.
+fn hook_game_swapchain_vtable(raw_swapchain: *mut c_void) {
+    if raw_swapchain.is_null() {
+        return;
+    }
+    // SAFETY: Borrow the freshly created swapchain without changing its refcount.
+    let Some(sc) = (unsafe { IDXGISwapChain::from_raw_borrowed(&raw_swapchain) }) else {
+        return;
+    };
+    let mut guard = SWAPCHAIN_HOOK_TARGETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let seen = guard.get_or_insert_with(HashSet::new);
+    let mut new_targets: Vec<*mut c_void> = Vec::new();
+    let mut add = |seen: &mut HashSet<usize>,
+                   target: *mut c_void,
+                   detour: *mut c_void,
+                   slot: &AtomicUsize| {
+        if install_unique_hook(seen, target, detour, slot) {
+            new_targets.push(target);
+        }
+    };
+
+    let vt0: &IDXGISwapChain_Vtbl = Interface::vtable(sc);
+    add(
+        seen,
+        vt0.Present as *mut c_void,
+        present_detour as *mut c_void,
+        &ORIG_PRESENT,
+    );
+    add(
+        seen,
+        vt0.ResizeBuffers as *mut c_void,
+        resize_buffers_detour as *mut c_void,
+        &ORIG_RESIZE_BUFFERS,
+    );
+    if let Ok(sc3) = sc.cast::<IDXGISwapChain3>() {
+        let vt3: &IDXGISwapChain3_Vtbl = Interface::vtable(&sc3);
+        add(
+            seen,
+            vt3.base__.base__.Present1 as *mut c_void,
+            present1_detour as *mut c_void,
+            &ORIG_PRESENT1,
+        );
+        add(
+            seen,
+            vt3.ResizeBuffers1 as *mut c_void,
+            resize_buffers1_detour as *mut c_void,
+            &ORIG_RESIZE_BUFFERS1,
+        );
+        add(
+            seen,
+            vt3.SetColorSpace1 as *mut c_void,
+            set_color_space1_detour as *mut c_void,
+            &ORIG_SET_COLOR_SPACE1,
+        );
+    }
+    drop(guard);
+    for target in new_targets {
+        // SAFETY: Enabling a hook created above; the trampoline is already published.
+        let _ = unsafe { MinHook::enable_hook(target) };
+    }
+    if let Some(recon) = RECON_HOOK_CONTEXT.get() {
+        recon.record_dxgi(format!(
+            "swapchain vtable hooked from game swapchain sc=0x{:X} vtbl=0x{:X}",
+            raw_swapchain as usize, vt0 as *const IDXGISwapChain_Vtbl as usize
+        ));
+    }
 }
 
 unsafe extern "system" fn create_file_w_detour(
@@ -545,19 +493,26 @@ unsafe extern "system" fn create_swap_chain_for_hwnd_detour(
     if hr.is_ok() && !pp_swapchain.is_null() {
         let sc_raw = unsafe { *pp_swapchain };
         dx12_overlay::observe_swapchain_created(p_device, sc_raw);
+        hook_game_swapchain_vtable(sc_raw);
     }
     hr
 }
 
-unsafe extern "system" fn execute_command_lists_detour(
+unsafe extern "system" fn create_swap_chain_detour(
     this: *mut c_void,
-    num_command_lists: u32,
-    pp_command_lists: *const *mut c_void,
-) {
-    dx12_overlay::observe_command_queue(this);
-    let orig = ORIG_EXECUTE_COMMAND_LISTS.load(Ordering::Acquire);
-    let func = unsafe { core::mem::transmute::<usize, ExecuteCommandListsFn>(orig) };
-    unsafe { func(this, num_command_lists, pp_command_lists) };
+    p_device: *mut c_void,
+    p_desc: *const c_void,
+    pp_swapchain: *mut *mut c_void,
+) -> HRESULT {
+    let orig = ORIG_CREATE_SWAPCHAIN.load(Ordering::Acquire);
+    let func = unsafe { core::mem::transmute::<usize, CreateSwapChainFn>(orig) };
+    let hr = unsafe { func(this, p_device, p_desc, pp_swapchain) };
+    if hr.is_ok() && !pp_swapchain.is_null() {
+        let sc_raw = unsafe { *pp_swapchain };
+        dx12_overlay::observe_swapchain_created(p_device, sc_raw);
+        hook_game_swapchain_vtable(sc_raw);
+    }
+    hr
 }
 
 unsafe extern "system" fn present_detour(

@@ -62,8 +62,12 @@ impl std::fmt::Debug for StageRuntime {
 /// User-level `_config/fablex.toml` flags parsed during bootstrap.
 #[derive(Debug, Clone, Default)]
 pub struct FablexUserFlags {
-    /// `ui.overlay_enabled` (defaults to `true`; `false` triggers safe-mode `FX-E310`).
+    /// `ui.overlay_enabled`. Defaults to `false` until the overlay is verified on real
+    /// hardware; safe mode forces it off.
     pub overlay_enabled: bool,
+    /// Overlay was turned off on purpose (safe mode or explicit `overlay_enabled = false`):
+    /// logs `FX-E310`. Off-by-default alone does not.
+    pub overlay_safe_mode: bool,
     /// `fablex.recon` (defaults to `false`).
     pub recon_enabled: bool,
 }
@@ -72,7 +76,9 @@ impl FablexUserFlags {
     /// Reads `<mods_dir>/_config/fablex.toml` merged with process env and CLI flags.
     #[must_use]
     pub fn load(mods_dir: &Path) -> Self {
-        let mut overlay_enabled = !detect_safe_mode_from_env_and_args();
+        let safe_mode = detect_safe_mode_from_env_and_args();
+        let mut overlay_enabled = false;
+        let mut overlay_explicitly_off = false;
         let mut recon_enabled = std::env::var("FABLEX_RECON")
             .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
             .unwrap_or(false);
@@ -85,7 +91,8 @@ impl FablexUserFlags {
                     .and_then(|t| t.get("overlay_enabled"))
                     .and_then(toml::Value::as_bool)
                 {
-                    overlay_enabled = overlay_enabled && flag;
+                    overlay_enabled = flag;
+                    overlay_explicitly_off = !flag;
                 }
                 if let Some(flag) = val
                     .get("fablex")
@@ -98,7 +105,8 @@ impl FablexUserFlags {
         }
 
         Self {
-            overlay_enabled,
+            overlay_enabled: overlay_enabled && !safe_mode,
+            overlay_safe_mode: safe_mode || overlay_explicitly_off,
             recon_enabled,
         }
     }
@@ -159,6 +167,7 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
     let flags = FablexUserFlags::load(&mods_dir);
     let bridge_cfg = BridgeConfig {
         overlay_enabled: flags.overlay_enabled,
+        overlay_safe_mode: flags.overlay_safe_mode,
         recon_enabled: flags.recon_enabled,
         vfs_hooks_enabled: true,
         dx12_hooks_enabled: true,
@@ -171,8 +180,8 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
     #[cfg(windows)]
     let crashwatch = CrashWatchSession::start(&mods_dir.join("_runtime").join("crash_reports"));
 
-    // Log startup & safe-mode FX-E310 if disabled.
-    if !flags.overlay_enabled {
+    // Log startup & safe-mode FX-E310 if the overlay was turned off on purpose.
+    if flags.overlay_safe_mode {
         let log_line = serde_json::json!({
             "code": FX_E310_CODE,
             "level": "warn",

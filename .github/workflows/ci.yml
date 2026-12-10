@@ -197,6 +197,10 @@ jobs:
             Copy-Item "$stageRoot/dummy-dx12-host.exe" "$runDir/dummy-dx12-host.exe" -Force
             Copy-Item "$stageRoot/version.dll" "$runDir/version.dll" -Force
             Copy-Item "$stageRoot/FableExtMods/_bin/*" "$modsDir/_bin/" -Force
+            if ($mode -eq "hdr-resize") {
+              # The overlay ships off by default; turn it on (with recon) to exercise it.
+              Set-Content -Encoding UTF8 "$modsDir/_config/fablex.toml" "[ui]`noverlay_enabled = true`n[fablex]`nrecon = true`n"
+            }
 
             Push-Location $runDir
             try {
@@ -206,6 +210,16 @@ jobs:
               }
             } finally {
               Pop-Location
+            }
+            if ($mode -eq "hdr-resize") {
+              # Overlay must bind to the swapchain's creation queue and hook Present from the
+              # game's own swapchain vtable (no probe device).
+              $reconText = (Get-ChildItem "$modsDir/_runtime/logs" -File | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
+              foreach ($needle in @("overlay queue bound", "swapchain vtable hooked from game swapchain")) {
+                if ($reconText -notmatch [regex]::Escape($needle)) {
+                  throw "hdr-resize recon logs missing '$needle'"
+                }
+              }
             }
           }
 
@@ -217,6 +231,7 @@ jobs:
           Copy-Item "$stageRoot/dummy-dx12-host.exe" "$fbRun/dummy-dx12-host.exe" -Force
           Copy-Item "$stageRoot/version.dll" "$fbRun/version.dll" -Force
           Copy-Item "$stageRoot/FableExtMods/_bin/*" "$fbMods/_bin/" -Force
+          Set-Content -Encoding UTF8 "$fbMods/_config/fablex.toml" "[ui]`noverlay_enabled = true`n"
           Push-Location $fbRun
           try {
             $env:FABLEX_PROXY_FORCE_FALLBACK = "1"

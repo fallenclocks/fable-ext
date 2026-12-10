@@ -14,8 +14,14 @@ pub const FX_E310_CODE: &str = "FX-E310";
 /// Configuration governing `forzatech-bridge` runtime hooks, overlay, VFS, and recon mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BridgeConfig {
-    /// Controls whether the DX12 ImGui overlay is enabled (`false` triggers safe-mode `FX-E310`).
+    /// Controls whether the DX12 ImGui overlay is enabled. Off by default until the overlay
+    /// is verified on real hardware (AMD, frame generation); the stage logs `FX-E310` only
+    /// when it was turned off on purpose.
     pub overlay_enabled: bool,
+    /// The overlay was turned off on purpose (safe mode or explicit `overlay_enabled = false`);
+    /// the bridge logs `FX-E310` only in that case.
+    #[serde(default)]
+    pub overlay_safe_mode: bool,
     /// Enables Recon Mode logging to `FableExtMods/_runtime/logs/recon.log`.
     pub recon_enabled: bool,
     /// Controls whether USVFS-safe VFS hooks (`CreateFileW`) are installed on Windows.
@@ -31,7 +37,8 @@ pub struct BridgeConfig {
 impl Default for BridgeConfig {
     fn default() -> Self {
         Self {
-            overlay_enabled: true,
+            overlay_enabled: false,
+            overlay_safe_mode: false,
             recon_enabled: false,
             vfs_hooks_enabled: true,
             dx12_hooks_enabled: true,

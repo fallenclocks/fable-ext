@@ -98,7 +98,7 @@ Inspect `streamline_detected`, `dxgi_events`, and `triage.overlay_warnings` in `
 
 - **NVIDIA Streamline (`sl.interposer.dll`):** Confirm `CreateSwapChainForHwnd` captures the wrapped swapchain early without flickering or breaking DLSS/FSR Frame Generation.
 - **HDR10 (`R10G10B10A2_UNORM`) / scRGB (`R16G16B16A16_FLOAT`):** Toggle HDR and resize/Alt-Tab once in-game to verify backbuffer RTV release before `ResizeBuffers` / `ResizeBuffers1`.
-- **Safe-Mode Fallback (`FX-E310`):** If any Day-1 overlay or third-party driver conflict blocks rendering, disable the DX12 ImGui overlay in `FableExtMods/_config/fablex.toml` while keeping Tier 1/2/3 mods active:
+- **Overlay is off by default.** To verify it on Day 1, set `overlay_enabled = true`, then check that recon logs show `overlay queue bound` (the swapchain's creation queue) and `swapchain vtable hooked from game swapchain`, with AMD and with frame generation on and off. If anything conflicts, turn it back off (`FX-E310`) while keeping Tier 1/2/3 mods active:
 
   ```toml
   [ui]
