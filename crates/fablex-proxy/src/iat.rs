@@ -176,7 +176,28 @@ unsafe extern "system" fn fallback_bootstrap_thread(param: *mut c_void) -> u32 {
     0
 }
 
+/// Pins this proxy DLL so it can never be unmapped (idempotent). Called before any
+/// thread that runs our code is started: if a launcher or tool `LoadLibrary`s the proxy
+/// and frees it while the fallback thread sleeps, the thread would return into unmapped code.
+fn pin_self() -> bool {
+    let mut pinned = HMODULE::default();
+    // SAFETY: Pinning by a function address within this module; allowed under the loader lock.
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            PCWSTR::from_raw(pin_self as *const () as *const u16),
+            &mut pinned,
+        )
+    }
+    .is_ok()
+}
+
 fn spawn_fallback_bootstrap_thread(delay_ms: u32) {
+    if !pin_self() {
+        // Without a pin the thread could outlive the module; skip it and rely on the
+        // IAT and export-stub paths.
+        return;
+    }
     // SAFETY: `CreateThread` is permitted under the loader lock; the new thread cannot run
     // its start routine until process initialization releases the lock.
     if let Ok(handle) = unsafe {
@@ -245,15 +266,7 @@ pub(crate) fn ensure_core_bootstrapped(path: BootPath) {
         unsafe { restore_exe_iat_hooks() };
 
         // Pin this proxy DLL in memory so Windows never unloads it early.
-        let mut pinned = HMODULE::default();
-        // SAFETY: Pinning by function address within this module.
-        let _ = unsafe {
-            GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                PCWSTR::from_raw(ensure_core_bootstrapped as *const () as *const u16),
-                &mut pinned,
-            )
-        };
+        let _ = pin_self();
 
         set_env(BOOT_PATH_ENV, path.id());
 
