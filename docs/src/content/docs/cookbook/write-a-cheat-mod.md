@@ -82,7 +82,7 @@ step = 0.25
 ```
 
 :::note
-The in-game settings menu is not built yet; it may ship later as a follow-up mod. Until then `config.ui.toml` is validated by `fablex check` but nothing renders it. Players change values by editing `FableExtMods/_config/friendly_hero.toml`. Also, `fablex.config.set` does not yet validate against `config.ui.toml`, so check ranges in your script (the gameplay API validates its own arguments in any case).
+With the overlay on, the optional [settings menu](/reference/settings-menu/) (F10) shows this file as a page, and `fablex.config.set` clamps values to the bounds declared here. Players without the overlay can still edit `FableExtMods/_config/friendly_hero.toml`.
 :::
 
 ## 4. The script
@@ -99,11 +99,9 @@ local function apply_cheats()
     return
   end
 
-  -- fablex.config.get looks up top-level keys only, so read the [cheats] table
-  -- and pick fields from it. Dotted keys such as "cheats.god_mode" are not supported.
-  local cheats = fablex.config.get("cheats") or {}
-  local god = cheats.god_mode == true
-  local mult = cheats.damage_multiplier or 1.0
+  -- Dotted keys match the `key` fields in config.ui.toml.
+  local god = fablex.config.get("cheats.god_mode", false) == true
+  local mult = fablex.config.get("cheats.damage_multiplier", 1.0)
 
   fablex.player.set_god_mode(god)
   fablex.player.set_damage_multiplier(mult)  -- 0 to 1000, 1 is normal
@@ -115,9 +113,8 @@ function on_world_ready()
   apply_cheats()
 end
 
--- Re-apply when the player edits settings and the config is reloaded.
-fablex.events.on("friendly_hero:reapply", function()
-  fablex.config.reload()
+-- Re-apply whenever a cheat setting changes (settings menu, script or config reload).
+fablex.config.on_change("cheats", function()
   apply_cheats()
 end)
 ```

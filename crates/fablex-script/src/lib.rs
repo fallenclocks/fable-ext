@@ -19,6 +19,7 @@ pub mod host;
 pub mod interop;
 mod interop_lua;
 mod lua_pattern;
+pub mod mod_config;
 mod runtime;
 mod sandbox;
 mod scheduler;
@@ -43,6 +44,7 @@ pub use events::{EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DE
 pub use frame::{FrameEvent, FrameReport, FrameSettings, ModFrameStats};
 pub use host::{ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};
+pub use mod_config::{ConfigChangeSource, ConfigSetError, ModSettings, CONFIG_CHANGED_TOPIC};
 pub use runtime::{ModVmStatus, ScriptLogEntry};
 pub use scheduler::MAX_PENDING_PER_MOD;
 pub use syntax::{check_lua_syntax, check_mod_scripts};

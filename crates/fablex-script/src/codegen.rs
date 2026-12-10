@@ -109,17 +109,31 @@ pub fn generate_luals_stubs() -> String {
         out,
         "---@class FablexConfig\n\
          local FablexConfig = {{}}\n\n\
+         --- Reads a value. `key` may be dotted (`\"cheats.damage_scale\"`).\n\
          ---@param key string\n\
          ---@param default? FablexJsonValue\n\
          ---@return FablexJsonValue\n\
          function FablexConfig.get(key, default) end\n\n\
          ---@return table<string, FablexJsonValue>\n\
          function FablexConfig.get_all() end\n\n\
+         --- Stores a value (dotted keys allowed) and saves it to the player's override file.\n\
+         --- Keys declared in config.ui.toml are checked and clamped; nil resets to the default.\n\
+         --- Raises an error for a value of the wrong type. Returns the value actually stored.\n\
          ---@param key string\n\
          ---@param value FablexJsonValue\n\
+         ---@return FablexJsonValue stored\n\
          function FablexConfig.set(key, value) end\n\n\
+         --- Re-reads config files from disk; fires on_change for every value that changed.\n\
          ---@return boolean\n\
-         function FablexConfig.reload() end\n"
+         function FablexConfig.reload() end\n\n\
+         --- Calls `handler` when one of this mod's values changes (script, settings menu or reload).\n\
+         --- With `key_prefix`, only keys equal to it or under it (`\"cheats\"` matches `\"cheats.scale\"`).\n\
+         --- Returns a subscription id for fablex.events.off.\n\
+         ---@param key_prefix string\n\
+         ---@param handler fun(key: string, value: FablexJsonValue, old_value: FablexJsonValue, source: \"script\"|\"menu\"|\"reload\")\n\
+         ---@return integer subscription_id\n\
+         ---@overload fun(handler: fun(key: string, value: FablexJsonValue, old_value: FablexJsonValue, source: \"script\"|\"menu\"|\"reload\")): integer\n\
+         function FablexConfig.on_change(key_prefix, handler) end\n"
     )
     .expect("in-memory write");
 

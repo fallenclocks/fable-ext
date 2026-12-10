@@ -26,6 +26,7 @@ EXPECTED_CRATES: frozenset[str] = frozenset(
         "fablex-cli",
         "fablex-bxml",
         "fablex-addrlib",
+        "fablex-settings-menu",
     }
 )
 
@@ -56,6 +57,8 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
         {"fablex-abi", "fablex-bridge-api", "forzatech-formats", "fablex-addrlib"}
     ),
     "fablex-proxy": frozenset(),
+    # Optional settings menu: only the runtime depends on it, never a core crate.
+    "fablex-settings-menu": frozenset({"fablex-sdk", "fablex-bridge-api", "fablex-script"}),
     "fablex-stage": frozenset(
         {
             "fablex-abi",
@@ -66,6 +69,7 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
             "forzatech-bridge",
             "fablex-bxml",
             "fablex-addrlib",
+            "fablex-settings-menu",
         }
     ),
 }

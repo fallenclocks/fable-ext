@@ -1,3 +1,13 @@
 # Defaults read back by the self-test (lua.config).
 probe_string = "fablex-selftest"
 probe_number = 42
+
+# Settings menu demo (config.ui.toml): lets the overlay check show a real page.
+# The self-test checks never read these.
+[menu_demo]
+enabled = true
+strength = 1.0
+level = 5
+mode = "normal"
+greeting = "hello"
+hotkey = { key = "F7", modifiers = [] }

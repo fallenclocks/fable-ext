@@ -11,11 +11,14 @@ use fablex_bridge_api::{
     HookValue, InputCaptureState, MenuEvent, MenuEventKind, NpcRelationshipEvent, PriceCalcEvent,
     QuestStageEvent, VPath, WardrobeItem,
 };
-use fablex_sdk::{load_mod_config, save_user_config_override};
+use fablex_sdk::load_mod_config;
 use mlua::{Error as LuaError, Function, Result as LuaResult, Table, Value};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::events::MAX_EVENT_DISPATCH_DEPTH;
+use crate::mod_config::{
+    apply_config_change, key_matches, replace_config, ConfigChangeSource, CONFIG_CHANGED_TOPIC,
+};
 use crate::runtime::{DomainCallbackHandle, HostShared, ModVmHandle};
 use crate::sandbox::{install_thread_quota_hook_on_thread, json_to_lua, lua_to_json};
 
@@ -371,7 +374,7 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 return Ok(default.unwrap_or(Value::Nil));
             };
             let guard = vm_ref.config.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(val) = guard.get(&key) {
+            if let Some(val) = fablex_sdk::get_dotted(&guard, &key) {
                 json_to_lua(lua_ref, val)
             } else {
                 Ok(default.unwrap_or(Value::Nil))
@@ -399,30 +402,20 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     let host_c = Arc::clone(host);
     tbl.raw_set(
         "set",
-        lua.create_function(move |_, (key, value): (String, Value)| {
+        lua.create_function(move |lua_ref, (key, value): (String, Value)| {
             if key.trim().is_empty() {
                 return Err(LuaError::RuntimeError(
                     "fablex.config.set key must not be empty".to_owned(),
                 ));
             }
             let Some(vm_ref) = weak_vm.upgrade() else {
-                return Ok(());
+                return Ok(Value::Nil);
             };
             let json_val = lua_to_json(&value)?;
-            let snapshot_obj = {
-                let mut guard = vm_ref.config.write().unwrap_or_else(|e| e.into_inner());
-                if json_val.is_null() {
-                    guard.remove(&key);
-                } else {
-                    guard.insert(key, json_val);
-                }
-                JsonValue::Object(guard.clone())
-            };
-            if let Some(ref override_dir) = host_c.config_override_dir {
-                save_user_config_override(override_dir, &vm_ref.mod_id, &snapshot_obj)
-                    .map_err(|e| LuaError::RuntimeError(format!("config save failed: {e}")))?;
-            }
-            Ok(())
+            let stored =
+                apply_config_change(&host_c, &vm_ref, &key, json_val, ConfigChangeSource::Script)
+                    .map_err(|e| LuaError::RuntimeError(format!("fablex.config.set: {e}")))?;
+            json_to_lua(lua_ref, &stored)
         })?,
     )?;
 
@@ -440,8 +433,62 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 &vm_ref.mod_id,
             )
             .map_err(|e| LuaError::RuntimeError(format!("config reload failed: {e}")))?;
-            *vm_ref.config.write().unwrap_or_else(|e| e.into_inner()) = loaded;
+            replace_config(&host_c, &vm_ref, loaded, ConfigChangeSource::Reload);
             Ok(true)
+        })?,
+    )?;
+
+    // fablex.config.on_change([key_prefix,] fn(key, value, old_value, source))
+    let weak_vm = Arc::downgrade(vm);
+    let host_on = Arc::clone(host);
+    tbl.raw_set(
+        "on_change",
+        lua.create_function(move |_, args: mlua::MultiValue| {
+            let mut args = args.into_iter();
+            let (filter, func) = match (args.next(), args.next()) {
+                (Some(Value::Function(f)), None) => (None, f),
+                (Some(Value::String(p)), Some(Value::Function(f))) => {
+                    (Some(p.to_str()?.to_owned()), f)
+                }
+                _ => {
+                    return Err(LuaError::RuntimeError(
+                        "fablex.config.on_change expects ([key_prefix,] function)".to_owned(),
+                    ))
+                }
+            };
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            let token = vm_ref.register_lua_callback(func)?;
+            let weak_inner = Arc::downgrade(&vm_ref);
+            let own_id = vm_ref.mod_id.clone();
+            let host_dispatch = Arc::clone(&host_on);
+            let handler = Arc::new(move |_topic: &str, payload: &JsonValue| {
+                if payload.get("mod_id").and_then(JsonValue::as_str) != Some(own_id.as_str()) {
+                    return;
+                }
+                let key = payload.get("key").and_then(JsonValue::as_str).unwrap_or("");
+                if let Some(ref f) = filter {
+                    if !key_matches(f, key) {
+                        return;
+                    }
+                }
+                host_dispatch.invoke_mod_callback(&weak_inner, |v| {
+                    let Some(cb) = v.lookup_lua_callback(token) else {
+                        return Ok(());
+                    };
+                    let field = |name: &str| {
+                        json_to_lua(&v.lua, payload.get(name).unwrap_or(&JsonValue::Null))
+                    };
+                    cb.call::<()>((key, field("value")?, field("old_value")?, field("source")?))
+                });
+            });
+            let sub_id = host_on
+                .event_bus
+                .subscribe(&vm_ref.mod_id, CONFIG_CHANGED_TOPIC, handler)
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            vm_ref.record_handle(DomainCallbackHandle::EventSub(sub_id));
+            Ok(sub_id)
         })?,
     )?;
 

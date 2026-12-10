@@ -69,6 +69,8 @@ pub(crate) struct ModVmHandle {
     pub next_cb_token: AtomicU64,
     pub handles: Mutex<ModOwnedHandles>,
     pub config: RwLock<JsonMap<String, JsonValue>>,
+    /// Defaults and `config.ui.toml`, read once at boot (see `mod_config`).
+    pub config_source: crate::mod_config::ModConfigSource,
     /// Timers and tasks (`fablex.after`, `fablex.every`, `fablex.task`).
     pub scheduler: Mutex<ModScheduler>,
     /// `true` while the mod's entry scripts run (`fablex.interop.provide` is allowed).

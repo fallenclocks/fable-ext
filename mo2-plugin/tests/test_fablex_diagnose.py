@@ -230,6 +230,58 @@ def test_diagnose_scans_dedups_and_acknowledges_crash_reports(
     assert (z2.parent / "acknowledged" / crash_name).is_file()
 
 
+def test_diagnose_surfaces_install_doctor_problems(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    diag, org, dirs = _setup_diag(mo2_env, tmp_path)
+    args_file = tmp_path / "doctor_args.json"
+    cli_path = _write_fake_fablex_cli(
+        dirs["fable_ext_mods"] / "_bin" / "fablex",
+        f"""
+import json, sys
+if sys.argv[1] == "doctor":
+    open({str(args_file)!r}, "w").write(json.dumps(sys.argv[1:]))
+    print(json.dumps({{"schema_version": 1, "ok": False, "summary": {{}}, "checks": [
+        {{"id": "proxy", "status": "fail", "title": "FableExt's version.dll is not next to Fable.exe",
+          "details": ["Found it here instead: FableExtMods/version.dll"], "fix": ["Move it into the game folder."]}},
+        {{"id": "id_table", "status": "warn", "title": "Your game version is newer than this FableExt knows about",
+          "fix": ["Update FableExt."], "codes": ["FX-E302", "FX-E304"]}},
+        {{"id": "store_build", "status": "ok", "title": "Steam install"}},
+        {{"id": "proton", "status": "info", "title": "Proton note"}}
+    ]}}))
+    sys.exit(1)
+print(json.dumps({{"schema_version": 1, "ok": True, "load_order": [], "diagnostics": [], "summary": {{"errors": 0, "warnings": 0, "info": 0}}}}))
+""",
+    )
+    org.set_setting(diag.name(), "fablex_cli_path", str(cli_path))
+
+    problems = diag.activeProblems()
+    shorts = [diag.shortDescription(k) for k in problems]
+    assert shorts == [
+        "FableExt install: FableExt's version.dll is not next to Fable.exe",
+        "FableExt install: Your game version is newer than this FableExt knows about",
+    ]
+    full = diag.fullDescription(problems[1])
+    assert "How to fix:" in full and "1. Update FableExt." in full
+    assert "fablex explain FX-E302 / FX-E304" in full
+
+    sent = json.loads(args_file.read_text(encoding="utf-8"))
+    assert sent[:4] == ["doctor", "--json", "--mod-manager", "mo2"]
+    assert sent[sent.index("--game-dir") + 1] == str(dirs["game_dir"])
+
+    org.set_setting(diag.name(), "run_install_doctor", False)
+    assert diag.activeProblems() == []
+
+
+def test_crash_attribution_reads_runtime_error_code_field(tmp_path: Path, mo2_env: dict[str, Any]) -> None:
+    diag_mod = importlib.import_module("fablex_diagnose")
+    zip_path = tmp_path / "crash_report_1.zip"
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("attribution.json", json.dumps({"error_code": "FX-E405", "mod_id": "real_runtime_mod"}))
+    problem = diag_mod.FablexDiagnose._inspect_crash_zip(zip_path.name, [zip_path])
+    assert "[FX-E405]" in problem.short_desc and "real_runtime_mod" in problem.short_desc
+
+
 def test_diagnose_lists_mature_mods_only_when_asked(
     mo2_env: dict[str, Any], tmp_path: Path
 ) -> None:
@@ -245,6 +297,7 @@ sys.exit(0)
 """,
     )
     org.set_setting(diag.name(), "fablex_cli_path", str(cli_path))
+    org.set_setting(diag.name(), "run_install_doctor", False)
 
     # Default: information only, no entry in MO2's problems.
     assert diag.activeProblems() == []

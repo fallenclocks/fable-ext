@@ -348,6 +348,7 @@ impl ScriptHost {
             next_cb_token: AtomicU64::new(1),
             handles: Mutex::new(ModOwnedHandles::default()),
             config: RwLock::new(config_map),
+            config_source: crate::mod_config::ModConfigSource::load(spec.mod_dir.as_deref()),
             scheduler: Mutex::new(crate::scheduler::ModScheduler::default()),
             loading: AtomicBool::new(true),
         });
@@ -955,6 +956,63 @@ impl ScriptHost {
                 .interop
                 .detach(mod_id, Some(crate::interop::ProviderKind::Lua));
         }
+    }
+
+    /// Returns every live mod that ships a valid `config.ui.toml`, in load order, with its
+    /// defaults and current values. This is what the optional settings menu lists.
+    #[must_use]
+    pub fn mods_with_settings(&self) -> Vec<crate::mod_config::ModSettings> {
+        let vms = self.vms.read().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<(usize, crate::mod_config::ModSettings)> = vms
+            .values()
+            .filter(|vm| vm.alive.load(Ordering::Acquire))
+            .filter_map(|vm| {
+                let ui = vm.config_source.ui.clone()?;
+                Some((
+                    vm.load_order_index,
+                    crate::mod_config::ModSettings {
+                        mod_id: vm.mod_id.clone(),
+                        name: vm.manifest.name.clone(),
+                        ui,
+                        defaults: vm.config_source.defaults.clone(),
+                        values: vm.config.read().unwrap_or_else(|e| e.into_inner()).clone(),
+                    },
+                ))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.mod_id.cmp(&b.1.mod_id)));
+        out.into_iter().map(|(_, m)| m).collect()
+    }
+
+    /// Current effective config of `mod_id` (defaults merged with the user override).
+    #[must_use]
+    pub fn mod_config(&self, mod_id: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+        let vms = self.vms.read().unwrap_or_else(|e| e.into_inner());
+        let vm = vms.get(mod_id)?;
+        let cfg = vm.config.read().unwrap_or_else(|e| e.into_inner()).clone();
+        Some(cfg)
+    }
+
+    /// Sets one config value of `mod_id` the way `fablex.config.set` does: validated and
+    /// clamped against `config.ui.toml`, saved to the user override, and announced on
+    /// [`CONFIG_CHANGED_TOPIC`](crate::mod_config::CONFIG_CHANGED_TOPIC). `null` resets the
+    /// key to its default. Returns the stored value.
+    pub fn set_mod_config_value(
+        &self,
+        mod_id: &str,
+        key: &str,
+        value: serde_json::Value,
+        source: crate::mod_config::ConfigChangeSource,
+    ) -> Result<serde_json::Value, crate::mod_config::ConfigSetError> {
+        let vm = self
+            .vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .filter(|vm| vm.alive.load(Ordering::Acquire))
+            .cloned()
+            .ok_or_else(|| crate::mod_config::ConfigSetError::UnknownMod(mod_id.to_owned()))?;
+        crate::mod_config::apply_config_change(&self.shared, &vm, key, value, source)
     }
 
     /// Returns the sorted `mod_id`s of all registered VMs (active or quarantined).

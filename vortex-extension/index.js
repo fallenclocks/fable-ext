@@ -6,7 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const { selectors, util } = require('vortex-api');
 const check = require('./lib/check');
-const { runCheck } = require('./lib/runner');
+const doctor = require('./lib/doctor');
+const { runCheck, runDoctor } = require('./lib/runner');
 
 const MODS_FOLDER = 'FableExtMods'; // same layout as mo2-plugin/game_fable.py
 const NOTIF_ID = 'fablex-diagnostics';
@@ -65,6 +66,29 @@ function main(context) {
       || (res.problems[0] && { severity: 'warning', short: res.problems[0].short, long: res.problems[0].long });
     return failure ? { description: { short: failure.short, long: failure.long }, severity: failure.severity } : undefined;
   });
+
+  // Install checks (proxy DLL, runtime files, game version vs ID table, mod folders, last
+  // start's log, crash reports). Shown on the Dashboard like any other Vortex health check.
+  const doctorFor = async (api) => {
+    const info = gameInfo(api.getState());
+    if (!info) return null;
+    const s = loadSettings();
+    return runDoctor({ gameDir: info.gameDir, explicitPath: s.cliPath, timeoutMs: Math.max(30, s.timeoutSeconds) * 1000 });
+  };
+
+  context.registerTest('fablex-doctor', 'gamemode-activated', async () => {
+    const res = await doctorFor(context.api);
+    if (!res || !res.report) return undefined; // missing CLI is already reported by fablex-check
+    const failure = doctor.doctorTestResult(res.report);
+    return failure ? { description: { short: failure.short, long: failure.long }, severity: failure.severity } : undefined;
+  });
+
+  context.registerAction('mod-icons', 301, 'health', {}, 'Run FableExt doctor', async () => {
+    const res = await doctorFor(context.api);
+    if (!res) { context.api.sendNotification({ type: 'info', message: 'Select Fable as the active game to run the FableExt doctor.', displayMS: 4000 }); return; }
+    const text = res.report ? doctor.formatDoctorText(res.report) : `${res.problem.short}\n${res.problem.long}`;
+    context.api.showDialog(res.report && !doctor.problemChecks(res.report).length ? 'info' : 'error', 'FableExt doctor', { text }, [{ label: 'Close' }]);
+  }, () => check.isFableGame(selectors.activeGameId(context.api.getState())));
 
   // On-demand action in the Mods page toolbar.
   context.registerAction('mod-icons', 300, 'refresh', {}, 'Check FableExt conflicts', async () => {
