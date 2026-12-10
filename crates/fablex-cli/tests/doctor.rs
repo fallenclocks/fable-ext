@@ -1,0 +1,487 @@
+//! `fablex doctor` and `fablex explain`: fake installs on disk, one per common player mistake.
+
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use fablex_cli::commands::doctor::{run_doctor, DoctorOptions, DoctorReport, Status};
+use fablex_cli::{codes, ModManager};
+use sha2::{Digest, Sha256};
+
+const GAME_EXE: &[u8] = b"MZ not really a game, just bytes for hashing";
+
+fn write(path: &Path, bytes: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+fn sha(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn manifest(mod_id: &str) -> String {
+    let base = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/lua-npc-inspector/manifest.json"),
+    )
+    .unwrap();
+    let mut v: serde_json::Value = serde_json::from_str(&base).unwrap();
+    v["mod_id"] = serde_json::json!(mod_id);
+    serde_json::to_string_pretty(&v).unwrap()
+}
+
+/// A healthy install: game, our proxy, core files, ID table listing this exact build, one mod
+/// and a log from a full start.
+fn healthy_install(root: &Path) -> PathBuf {
+    let game = root.join("Fable");
+    let mods = game.join("FableExtMods");
+    write(&game.join("Fable.exe"), GAME_EXE);
+    write(
+        &game.join("version.dll"),
+        b"MZ ... fablex_core.dll ... FABLEX_PROXY_BOOT",
+    );
+    write(&mods.join("_bin/fablex_core.dll"), b"MZ core");
+    write(&mods.join("_bin/fablex-crashwatch.exe"), b"MZ watch");
+    write(
+        &mods.join("_config/fablex.toml"),
+        b"[ui]\noverlay_enabled = false\n",
+    );
+    write(&mods.join("licenses/LICENSE-MIT"), b"MIT");
+
+    let mut table = fablex_addrlib::IdTable::new("fable");
+    table.builds.insert(
+        sha(GAME_EXE),
+        fablex_addrlib::BuildEntry {
+            exe_version: "1.0.0.0".to_owned(),
+            steam_build_id: Some(1),
+            offsets: Default::default(),
+        },
+    );
+    write(
+        &mods.join("_bin/fablex-ids.json"),
+        table.to_json().unwrap().as_bytes(),
+    );
+
+    write(
+        &mods.join("hello_mod/manifest.json"),
+        manifest("hello_mod").as_bytes(),
+    );
+    write(
+        &mods.join("hello_mod/scripts/init.lua"),
+        b"fablex.log.info('hi')\n",
+    );
+    write(
+        &mods.join("_runtime/logs/fablex.jsonl"),
+        concat!(
+            "{\"code\":\"FX-I001\",\"level\":\"info\",\"message\":\"Stage 0 boot\"}\n",
+            "{\"code\":\"FX-I003\",\"level\":\"info\",\"message\":\"Stage 1\"}\n",
+            "{\"code\":\"FX-I004\",\"level\":\"info\",\"message\":\"World ready\"}\n",
+        )
+        .as_bytes(),
+    );
+    game
+}
+
+fn doctor(game: &Path) -> DoctorReport {
+    doctor_with(game, None)
+}
+
+fn doctor_with(game: &Path, manager: Option<ModManager>) -> DoctorReport {
+    run_doctor(&DoctorOptions {
+        game_dir: Some(game.to_path_buf()),
+        mod_manager: manager,
+        ..DoctorOptions::default()
+    })
+}
+
+fn check<'a>(r: &'a DoctorReport, id: &str) -> &'a fablex_cli::commands::doctor::DoctorCheck {
+    r.checks
+        .iter()
+        .find(|c| c.id == id)
+        .unwrap_or_else(|| panic!("no check '{id}' in {:#?}", r.checks))
+}
+
+fn text(c: &fablex_cli::commands::doctor::DoctorCheck) -> String {
+    format!(
+        "{}\n{}\n{}",
+        c.title,
+        c.details.join("\n"),
+        c.fix.join("\n")
+    )
+}
+
+#[test]
+fn healthy_install_passes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let r = doctor(&game);
+    let bad: Vec<_> = r
+        .checks
+        .iter()
+        .filter(|c| matches!(c.status, Status::Fail | Status::Warn))
+        .collect();
+    assert!(r.ok && bad.is_empty(), "unexpected problems: {bad:#?}");
+    assert_eq!(check(&r, "proxy").status, Status::Ok);
+    assert_eq!(check(&r, "id_table").status, Status::Ok);
+    assert!(check(&r, "id_table").title.contains("1.0.0.0"));
+    assert_eq!(check(&r, "mods").status, Status::Ok);
+    assert_eq!(check(&r, "logs").status, Status::Ok);
+    assert!(r.game_exe.as_deref().unwrap().ends_with("Fable.exe"));
+}
+
+#[test]
+fn game_dir_may_be_given_as_the_mods_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let r = doctor(&game.join("FableExtMods"));
+    assert_eq!(r.game_dir.as_deref(), Some(game.to_str().unwrap()));
+}
+
+#[test]
+fn proxy_in_the_wrong_folder_says_where_to_move_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    fs::rename(
+        game.join("version.dll"),
+        game.join("FableExtMods/version.dll"),
+    )
+    .unwrap();
+    let r = doctor(&game);
+    let c = check(&r, "proxy");
+    assert_eq!(c.status, Status::Fail);
+    assert!(text(c).contains("FableExtMods"), "{c:#?}");
+    assert!(!r.ok);
+}
+
+#[test]
+fn zip_extracted_into_a_subfolder_is_spotted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let sub = game.join("fable-ext-v0.1.0-win64-runtime");
+    fs::create_dir_all(sub.join("FableExtMods")).unwrap();
+    fs::rename(game.join("version.dll"), sub.join("version.dll")).unwrap();
+    let c = doctor(&game)
+        .checks
+        .into_iter()
+        .find(|c| c.id == "proxy")
+        .unwrap();
+    assert_eq!(c.status, Status::Fail);
+    assert!(text(&c).contains("its own subfolder"), "{c:#?}");
+}
+
+#[test]
+fn another_mods_version_dll_gets_chain_advice() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(&game.join("version.dll"), b"MZ some other loader");
+    let r = doctor(&game);
+    let c = check(&r, "proxy");
+    assert_eq!(c.status, Status::Fail);
+    assert!(text(c).contains("version_chain.dll"), "{c:#?}");
+}
+
+#[test]
+fn two_fablex_proxies_fail() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(&game.join("winhttp.dll"), b"MZ FABLEX_PROXY_BOOT");
+    assert_eq!(check(&doctor(&game), "proxy").status, Status::Fail);
+}
+
+#[test]
+fn missing_core_dll_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    fs::remove_file(game.join("FableExtMods/_bin/fablex_core.dll")).unwrap();
+    let r = doctor(&game);
+    assert_eq!(check(&r, "core_files").status, Status::Fail);
+    assert!(text(check(&r, "core_files")).contains("antivirus"));
+}
+
+#[test]
+fn mismatched_release_hash_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let good = sha(b"MZ core");
+    let sums = format!(
+        "{good}  FableExtMods/_bin/fablex_core.dll\n{}  version.dll\n",
+        "0".repeat(64)
+    );
+    write(&game.join("FableExtMods/SHA256SUMS.txt"), sums.as_bytes());
+    let r = doctor(&game);
+    let c = check(&r, "release_hashes");
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(c).contains("version.dll") && !text(c).contains("fablex_core.dll"));
+}
+
+#[test]
+fn kill_switch_file_fails_with_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(&game.join("FableExtMods/_config/DISABLE_FABLEX"), b"");
+    let c = check(&doctor(&game), "config").clone();
+    assert_eq!(c.status, Status::Fail);
+    assert_eq!(c.codes, vec!["FX-E501".to_owned()]);
+}
+
+#[test]
+fn allowed_exes_that_skips_the_game_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(&game.join("Other.exe"), b"MZ");
+    write(
+        &game.join("FableExtMods/_config/fablex.toml"),
+        b"[boot]\nallowed_exes = [\"Fable2.exe\"]\n",
+    );
+    let r = run_doctor(&DoctorOptions {
+        game_dir: Some(game.clone()),
+        exe: Some("Fable.exe".to_owned()),
+        ..DoctorOptions::default()
+    });
+    assert!(check(&r, "config").codes.contains(&"FX-W001".to_owned()));
+}
+
+#[test]
+fn unknown_game_build_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(&game.join("Fable.exe"), b"MZ a patched game");
+    let c = check(&doctor(&game), "id_table").clone();
+    assert_eq!(c.status, Status::Warn);
+    assert!(c.codes.contains(&"FX-E304".to_owned()));
+}
+
+#[test]
+fn store_install_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(&game.join("MicrosoftGame.Config"), b"<Game/>");
+    assert_eq!(check(&doctor(&game), "store_build").status, Status::Fail);
+}
+
+#[test]
+fn nested_mod_folder_is_explained_and_licenses_is_not_a_mod() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let mods = game.join("FableExtMods");
+    write(
+        &mods.join("Cool Mod-123-1-0/cool_mod/manifest.json"),
+        manifest("cool_mod").as_bytes(),
+    );
+    let r = doctor(&game);
+    let c = check(&r, "mod_layout");
+    assert_eq!(c.status, Status::Fail);
+    assert!(text(c).contains("FableExtMods/cool_mod/"), "{c:#?}");
+    let all = r.checks.iter().map(text).collect::<String>();
+    assert!(
+        !all.contains("'licenses'"),
+        "licenses/ was treated as a mod: {all}"
+    );
+}
+
+#[test]
+fn mod_in_game_root_is_spotted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(
+        &game.join("stray_mod/manifest.json"),
+        manifest("stray_mod").as_bytes(),
+    );
+    let c = check(&doctor(&game), "mod_layout").clone();
+    assert_eq!(c.status, Status::Fail);
+    assert!(text(&c).contains("stray_mod"));
+}
+
+#[test]
+fn missing_dependency_is_reported_with_plain_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let mods = game.join("FableExtMods");
+    let mut v: serde_json::Value = serde_json::from_str(&manifest("needs_stuff")).unwrap();
+    v["dependencies"] = serde_json::json!({ "not_installed": ">=1.0.0" });
+    write(
+        &mods.join("needs_stuff/manifest.json"),
+        serde_json::to_string(&v).unwrap().as_bytes(),
+    );
+    let r = doctor(&game);
+    let c = check(&r, "mods");
+    assert_eq!(c.status, Status::Fail, "{c:#?}");
+    assert!(c.codes.contains(&"FX-E102".to_owned()));
+    assert!(text(c).contains("Requirements tab"), "{c:#?}");
+}
+
+#[test]
+fn no_log_after_install_explains_why_fablex_may_not_load() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    fs::remove_file(game.join("FableExtMods/_runtime/logs/fablex.jsonl")).unwrap();
+    let c = check(&doctor(&game), "logs").clone();
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(&c).contains("WINEDLLOVERRIDES"));
+}
+
+#[test]
+fn safety_gate_in_log_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let log = game.join("FableExtMods/_runtime/logs/fablex.jsonl");
+    let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    writeln!(f, "not json").unwrap();
+    writeln!(f, "{{\"code\":\"FX-I001\",\"level\":\"info\"}}").unwrap();
+    writeln!(
+        f,
+        "{{\"code\":\"FX-E503\",\"level\":\"error\",\"message\":\"EasyAntiCheat loaded\"}}"
+    )
+    .unwrap();
+    let c = check(&doctor(&game), "logs").clone();
+    assert_eq!(c.status, Status::Fail);
+    assert!(c.title.contains("stayed off"), "{c:#?}");
+    assert_eq!(c.codes, vec!["FX-E503".to_owned()]);
+}
+
+#[test]
+fn crash_report_names_the_mod() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let zip_path = game.join("FableExtMods/_runtime/crash_reports/crash_report_1.zip");
+    fs::create_dir_all(zip_path.parent().unwrap()).unwrap();
+    let mut zw = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
+    zw.start_file("attribution.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zw.write_all(br#"{"error_code":"FX-E405","mod_id":"bad_dll_mod"}"#)
+        .unwrap();
+    zw.finish().unwrap();
+    let c = check(&doctor(&game), "crash_reports").clone();
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(&c).contains("bad_dll_mod"));
+    assert!(c.codes.contains(&"FX-E405".to_owned()));
+}
+
+#[test]
+fn vortex_missing_files_warn() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(
+        &game.join("FableExtMods/vortex.deployment.json"),
+        br#"{"version":1,"deploymentMethod":"hardlink","files":[{"relPath":"hello_mod/manifest.json","source":"a"},{"relPath":"gone_mod/manifest.json","source":"b"}]}"#,
+    );
+    let c = check(&doctor_with(&game, Some(ModManager::Vortex)), "mod_manager").clone();
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(&c).contains("Deploy"), "{c:#?}");
+}
+
+#[test]
+fn mo2_mods_missing_outside_mo2_say_launch_from_mo2() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(
+        &game.join("FableExtMods/fablex_load_order.json"),
+        br#"{"schema_version":1,"generated_by":"mo2","generated_at":"2026-12-10T00:00:00Z","mods":[{"mod_id":"virtual_mod","enabled":true,"priority":0}]}"#,
+    );
+    let c = check(&doctor(&game), "mod_manager").clone();
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(&c).contains("MO2's Run button"), "{c:#?}");
+
+    // Called from the MO2 plugin, the files are expected to be virtual.
+    let r = doctor_with(&game, Some(ModManager::Mo2));
+    assert_ne!(check(&r, "mod_manager").status, Status::Warn);
+    assert_eq!(check(&r, "mods").status, Status::Info);
+}
+
+#[test]
+fn cli_json_and_exit_codes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let exe = env!("CARGO_BIN_EXE_fablex");
+    let out = Command::new(exe)
+        .args(["doctor", "--json", "--game-dir"])
+        .arg(&game)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let r: DoctorReport = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r.schema_version, 1);
+
+    fs::remove_file(game.join("version.dll")).unwrap();
+    let out = Command::new(exe)
+        .args(["doctor", "--game-dir"])
+        .arg(&game)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("[FAIL]") && stdout.contains("Fix:"),
+        "{stdout}"
+    );
+
+    let out = Command::new(exe)
+        .args(["explain", "fx-e304"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("What you can do"));
+    let out = Command::new(exe)
+        .args(["explain", "FX-E000"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+fn docs_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/src/content/docs")
+}
+
+/// Every code in the technical catalog has plain-language help, and the other way round.
+#[test]
+fn explain_catalog_matches_error_code_docs() {
+    let raw = fs::read_to_string(docs_dir().join("reference/error-codes.md")).unwrap();
+    let mut documented = std::collections::BTreeSet::new();
+    for line in raw.lines().filter(|l| l.starts_with("| `FX-")) {
+        let code = line.trim_start_matches("| `").split('`').next().unwrap();
+        documented.insert(code.to_owned());
+    }
+    let ours: std::collections::BTreeSet<String> =
+        codes::CATALOG.iter().map(|h| h.code.to_owned()).collect();
+    assert_eq!(
+        documented, ours,
+        "reference/error-codes.md and crates/fablex-cli/src/codes.rs list different codes"
+    );
+}
+
+/// The troubleshooting page's code list is generated: `fablex explain --all --markdown`.
+#[test]
+fn troubleshooting_page_matches_catalog() {
+    let raw = fs::read_to_string(docs_dir().join("getting-started/troubleshooting.md")).unwrap();
+    let begin = "<!-- BEGIN GENERATED: fablex explain --all --markdown -->\n";
+    let end = "<!-- END GENERATED -->";
+    let start = raw.find(begin).expect("begin marker") + begin.len();
+    let stop = raw.find(end).expect("end marker");
+    assert_eq!(
+        raw[start..stop].trim(),
+        codes::catalog_markdown().trim(),
+        "regenerate the block with: cargo run -p fablex-cli -- explain --all --markdown"
+    );
+}
+
+/// The doctor tells FableExt's proxy from other mods' `version.dll` by two strings the proxy
+/// carries. If the proxy stops using them, this fails before players get false alarms.
+#[test]
+fn proxy_still_carries_the_marker_strings() {
+    let src = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../fablex-proxy/src/chain.rs"),
+    )
+    .unwrap();
+    assert!(src.contains("pub const BOOT_PATH_ENV: &str = \"FABLEX_PROXY_BOOT\";"));
+    assert!(src.contains(".join(\"fablex_core.dll\")"));
+}

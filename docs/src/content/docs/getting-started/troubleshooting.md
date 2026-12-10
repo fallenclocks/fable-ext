@@ -1,0 +1,454 @@
+---
+title: Troubleshooting (for players)
+description: Run fablex doctor to find out why FableExt or a mod is not working, and what every FX code means in plain words.
+---
+
+Something not working? Run the **doctor** first. It checks your install and tells you, in plain words, what is wrong and how to fix it. It only reads files: it never changes anything, never starts the game and never sends anything anywhere.
+
+## Run the doctor
+
+- **Easiest:** open your game folder, go into `FableExtMods`, and double-click **`Run-FableExt-Doctor.cmd`**. A window opens with the report.
+- **Vortex:** with Fable as the active game, click **Run FableExt doctor** in the Mods toolbar. Vortex also runs it after every deploy and shows problems on its Dashboard.
+- **Mod Organizer 2:** problems appear in MO2's **Problems** list (the warning triangle). MO2 runs the doctor for you.
+- **Command line:** `fablex doctor`, from the game folder or with `--game-dir "<game folder>"`.
+
+Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]` lines first, from the top, then run it again.
+
+### What it checks
+
+| Check | What it looks for |
+| :--- | :--- |
+| Game folder | The game's `.exe` and the `FableExtMods` folder are where they should be, including FableExt extracted into its own subfolder by mistake. |
+| Store build | Microsoft Store / Game Pass installs, which FableExt does not support (`FX-E502`). |
+| Proxy DLL | FableExt's `version.dll` (or the `winhttp.dll` fallback) sits next to the game's `.exe`; another mod's `version.dll` in its place; both proxies installed at once; an empty file left by an antivirus. |
+| Runtime files | `FableExtMods/_bin/fablex_core.dll` and `fablex-crashwatch.exe` exist, and match `SHA256SUMS.txt` from the same release. |
+| Settings | `_config/fablex.toml` parses, the kill switch is off (`FX-E501`), `boot.allowed_exes` includes the game, test settings are off. |
+| Game version | Your game `.exe` is listed in FableExt's game-code table (`_bin/fablex-ids.json`). If not, update FableExt (`FX-E302`, `FX-E304`). |
+| Other wrappers | ReShade, `dxgi.dll`, `dinput8.dll`, `.asi` loaders and anti-cheat files, which are fine but worth knowing about when the game crashes on start. |
+| Mod folders | Mods unpacked one folder too deep, mod files dropped straight into `FableExtMods`, or mods put in the game folder instead of `FableExtMods`. |
+| Mod manager | Files Vortex says it deployed that are now gone, and Mod Organizer 2 mods that only exist when the game is started from MO2. |
+| Mods | The same checks as `fablex check`: missing requirements, conflicts, wrong game version, with plain-language help for each code. |
+| Last game start | Reads `_runtime/logs/fablex.jsonl`: how far FableExt got and which problems it logged. No log at all usually means FableExt never loaded. |
+| Crash reports | Recent `crash_report_*.zip` files and which mod each one blames. |
+
+### Asking for help
+
+Run `fablex doctor --json > doctor.json` (or copy the text from the window) and attach it, plus the newest `crash_report_*.zip` if there is one, to your bug report on the mod's Nexus page. The report contains folder paths from your PC (which can include your Windows user name) and file hashes, but no game files.
+
+## What the codes mean
+
+Every FableExt message carries a code such as `FX-E304`. Run `fablex explain FX-E304` for the same text as below. Mod authors: the technical details are in the [error code catalog](/reference/error-codes/).
+
+<!-- BEGIN GENERATED: fablex explain --all --markdown -->
+### `FX-E101`: A mod's manifest.json is broken or missing
+
+FableExt could not read one mod's manifest.json, or the folder name does not match the mod's id. That mod is not loaded.
+
+1. Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake). `fablex doctor` spots this.
+2. Reinstall the mod with Vortex or MO2 instead of copying files by hand.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Validate with `fablex check`; keep `mod_id` equal to the folder name and `schema_version` at 1.
+
+### `FX-E102`: A mod needs another mod that is missing or the wrong version
+
+A mod lists a requirement that is not installed, is turned off, or is too old or too new. That mod (and anything that needs it) is turned off.
+
+1. Open the mod's Nexus page, check its Requirements tab, and install or update what it lists.
+2. Make sure the required mod is enabled in your mod manager.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Loosen or fix the SemVer range in `dependencies` if your mod really works with the installed version.
+
+### `FX-E103`: A mod was made for a different game version
+
+The mod says which Fable versions it supports, and yours is not one of them. It is turned off so it cannot break your game.
+
+1. Check the mod's Nexus page for an update for your game version.
+2. If you just updated the game, wait for the mod author to update it.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Test on the new build and widen `game_build_range`, or publish an update.
+
+### `FX-E104`: Two or more mods each say they must load after the other
+
+The listed mods have a circular "load after" or dependency rule, so FableExt cannot order them. They are turned off.
+
+1. Disable one of the mods named in the message.
+2. Check those mods' Nexus pages for compatibility notes or patches.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Remove the circular `dependencies` / `load_after` edge between the listed mods.
+
+### `FX-E108`: A mod was built for a different version of FableExt
+
+The mod needs a newer (or older) FableExt than the one installed. It is turned off.
+
+1. Update FableExt to the latest release from its Nexus page.
+2. If FableExt is already up to date, the mod needs an update; check its Nexus page.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Rebuild against the current SDK and set `abi_version` to the host's ABI (while the ABI is 0.x the minor must match).
+
+### `FX-E109`: A mod needs a part of the game FableExt cannot reach on this game version
+
+The mod needs game features (such as characters or the UI) that FableExt has not been able to find on this game version yet. Usually this happens right after a game update.
+
+1. Update FableExt; new game versions are supported through updates.
+2. Until then, disable the mod named in the message.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Mark domains you can live without as optional and check them at runtime with `query_domain`.
+
+### `FX-E112`: The load order file is damaged
+
+FableExtMods/fablex_load_order.json could not be read. FableExt falls back to its own order.
+
+1. Let your mod manager write it again: in MO2, change any mod's priority and back; in Vortex, deploy again.
+2. Or delete fablex_load_order.json; FableExt will order mods by their own rules.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+### `FX-E113`: A mod's settings menu description is broken
+
+The mod's config.ui.toml has a mistake, so its settings do not show in the settings menu. The mod itself may still run.
+
+1. Check the mod's Nexus page for an update.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Fix `config.ui.toml` to match the settings schema; `fablex check` points at the line.
+
+### `FX-E114`: A mod's settings do not match its defaults
+
+A setting in the mod's settings menu does not match its default values, so that setting is skipped.
+
+1. Check the mod's Nexus page for an update.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Align each setting's key, type, bounds or options with `config.defaults.toml`.
+
+### `FX-E201`: A mod's data patch file is broken
+
+One of the mod's .patch.json files is invalid, so FableExt skipped the mod's patches.
+
+1. Check the mod's Nexus page for an update.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Validate against `patch.schema.json`; use keyed selectors such as `[@id='...']`, never positions like `[3]`.
+
+### `FX-E202`: A mod tried to write the wrong kind of value into game data
+
+A mod's patch put, for example, text where the game expects a number. That change was skipped.
+
+1. Check the mod's Nexus page for an update; this often happens after a game update.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Match `value_type` and `value` to the attribute's real type; `fablex inspect --trace` shows it.
+
+### `FX-E203`: A mod ships a damaged game file
+
+A file in the mod's assets folder is damaged or not a real game file. It is not used.
+
+1. Download and reinstall the mod; the download may have been cut short.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Re-export the asset and verify it with `fablex inspect`.
+
+### `FX-E205`: Two mods change the same value; the later one wins
+
+Both mods set the same value. The one lower in your load order (loaded later) wins. This is normal.
+
+1. Nothing to do. To let the other mod win, move it lower in your mod manager's load order.
+
+*For the mod's author:* Prefer `add` / `multiply` operations when you want changes to stack with other mods.
+
+### `FX-E209`: Two mods both claim exclusive control of the same thing
+
+Two mods each say they must be the only one changing a file or value. The one later in your load order is turned off.
+
+1. Choose one of the two mods and disable the other.
+2. Look on both mods' Nexus pages for a compatibility patch.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Only mark a path `exclusive` when a merge truly cannot work.
+
+### `FX-E210`: A mod replaces a whole file and wipes out another mod's changes
+
+A mod later in your load order replaces a whole game file, so an earlier mod's smaller changes to that file are lost.
+
+1. Move the mod that replaces the whole file above (earlier than) the other mod in your load order.
+2. Or keep only one of them.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Ship a `.patch.json` instead of a whole-file override when you only change part of a file.
+
+### `FX-E214`: A mod's patch did not find what it wanted to change
+
+A mod tried to change something that is not there, often because the game was updated or another mod removed it. That change was skipped.
+
+1. Check the mod's Nexus page for an update.
+2. Try moving the mod in your load order.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Fix the selector, or set `"on_missing": "skip"` for optional compatibility patches.
+
+### `FX-E215`: A mod's patch matched more than it meant to
+
+A mod's change would have hit several entries instead of one, so FableExt skipped it to be safe.
+
+1. Check the mod's Nexus page for an update.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Narrow the selector or set `"allow_multi_match": true` if that is intended.
+
+### `FX-E216`: A mod's change was skipped because another mod removed that part
+
+An earlier mod removed something this mod wanted to change. Nothing broke; the change was skipped.
+
+1. If you want both mods' changes, move this mod above the one that removes things.
+2. Check both mods' pages for compatibility notes.
+
+*For the mod's author:* Add a `when.mod_not_loaded` guard or document the load order your mod needs.
+
+### `FX-E302`: FableExt could not find part of the game on this version
+
+The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.
+
+1. Update FableExt to the latest release; game updates are supported through updates.
+2. If you just updated the game, give the FableExt release a day or two to catch up.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Nothing to do in your mod; the address library is updated centrally.
+
+### `FX-E303`: FableExt found more than one possible match for a piece of game code
+
+FableExt refuses to guess, so it did not use that piece of game code. Mods that need it may be switched off.
+
+1. Update FableExt to the latest release.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+### `FX-E304`: A mod was switched off because your game version is not supported yet
+
+The mod needs a piece of game code that FableExt has not found on your game version yet. Only that mod is off; the others keep loading.
+
+1. Update FableExt; its ID table is updated after game patches.
+2. Check the mod's Nexus page for an update.
+3. `fablex doctor` tells you whether your game version is in FableExt's table.
+
+*For the mod's author:* List only the IDs you really need in `requires_ids`.
+
+### `FX-E310`: The in-game overlay is off on purpose
+
+The overlay (console and settings menu) is off because of safe mode or `ui.overlay_enabled = false`. Mods still work.
+
+1. To turn the overlay on, set `overlay_enabled = true` under `[ui]` in FableExtMods/_config/fablex.toml.
+
+### `FX-E312`: The graphics driver reset while the game was running
+
+Windows reported that the GPU was removed or reset. This is usually a driver, overclock or overlay problem rather than a mod.
+
+1. Update your graphics driver and undo any GPU overclock.
+2. Turn off other overlays (ReShade, RivaTuner, Discord, frame generation tools) and try again.
+3. Turn off the FableExt overlay: `overlay_enabled = false` under `[ui]` in FableExtMods/_config/fablex.toml.
+4. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+### `FX-E401`: A Lua mod hit an error and was paused
+
+One script mod crashed. FableExt stopped only that mod; the game and other mods keep running.
+
+1. Check the mod's Nexus page for an update.
+2. Disable the mod if it keeps happening.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Fix the error at the file and line in the traceback; hot reload clears the quarantine.
+
+### `FX-E402`: A Lua mod used too much memory or time and was paused
+
+A script mod was slowing your game down too much, so FableExt stopped it to protect your frame rate.
+
+1. Check the mod's Nexus page for an update.
+2. Disable the mod if it keeps happening.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Spread work across frames with `fablex.task`, or raise `lua_limits` if the cost is justified.
+
+### `FX-E403`: FableExt could not save or load its extra save data
+
+Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.
+
+1. Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.
+2. Keep any `.fablex.corrupt` or `.fablex.unread` file and send it with your bug report.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+### `FX-E405`: A mod's DLL crashed the game
+
+A native (DLL) mod crashed. FableExt wrote a crash report that names the mod.
+
+1. Disable the mod named in the crash report.
+2. Send the crash_report_*.zip from FableExtMods/_runtime/crash_reports/ to that mod's author.
+3. Check the mod's Nexus page for an update.
+
+*For the mod's author:* Open `crash.dmp` from the bundle in a debugger; `attribution.json` names the callback that faulted.
+
+### `FX-E406`: A mod's DLL reported an error
+
+A native (DLL) mod reported that something went wrong. The game keeps running.
+
+1. Check the mod's Nexus page for an update.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Look up the `FablexStatus` code in the log next to your `mod_id`.
+
+### `FX-E407`: A mod was switched off while the game started
+
+FableExt turned off one mod (and mods that need it) because of another problem. The message lists the reason code; the other mods loaded normally.
+
+1. Run `fablex explain <code>` for each code listed in the message and follow its steps.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Fix the cause code listed with the disabled mod.
+
+### `FX-E501`: FableExt is switched off by its kill switch
+
+Someone (maybe you, maybe a troubleshooting guide) turned FableExt off. No mods load.
+
+1. Delete FableExtMods/_config/DISABLE_FABLEX if it exists.
+2. Set `kill_switch = false` under `[safety]` in FableExtMods/_config/fablex.toml.
+3. Remove the FABLEX_DISABLE environment variable if you set one.
+
+### `FX-E502`: This is the Microsoft Store / Game Pass version of the game
+
+FableExt only supports the Steam version of Fable. Store and Game Pass installs are protected and FableExt stays off there.
+
+1. Use the Steam version of the game.
+
+### `FX-E503`: Anti-cheat is running, so FableExt switched itself off
+
+FableExt is single-player only and never runs next to anti-cheat.
+
+1. Start the game in offline / single-player mode without anti-cheat.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+### `FX-W503`: Anti-cheat files are installed but not running
+
+The game ships anti-cheat files, but they were not loaded this session, so FableExt runs normally and keeps checking.
+
+### `FX-E504`: The game is online, so FableExt switched itself off
+
+FableExt is single-player only and turns itself off in online sessions until you restart the game offline.
+
+1. Restart the game and play offline.
+
+### `FX-I001`: FableExt started (stage 0)
+
+The proxy DLL loaded FableExt, read its config and checked your mods. If you see this line, the install is working.
+
+### `FX-I002`: Game version identified
+
+FableExt recorded which game version you have.
+
+### `FX-I003`: FableExt is fully running (stage 1)
+
+Scripts and DLL mods are loaded.
+
+### `FX-I004`: The game world is ready
+
+Mods received their "world ready" event.
+
+### `FX-I005`: Mods were reloaded without a broken DLL mod
+
+A DLL mod failed to load, so FableExt rebuilt the mod set without it. See the FX-E407 line for which mod.
+
+### `FX-I006`: The game exited
+
+FableExt logged the game's exit code and how far it got.
+
+### `FX-I007`: The game replaced the crash handler; FableExt put its own back on top
+
+Normal. FableExt writes its crash report first and then lets the game's own handler run.
+
+### `FX-I010`: Loading a mod's DLL
+
+Normal.
+
+### `FX-I020`: A script mod was reloaded
+
+Normal while a mod author is working on a mod.
+
+### `FX-I030`: Mod save data written
+
+Normal; it happens each time the game saves.
+
+### `FX-I031`: Mod save data loaded
+
+Normal; it happens each time a save is loaded.
+
+### `FX-I040`: The in-game self-test is on
+
+A test setting is on. Players should not see this.
+
+1. Set `enabled = false` under `[selftest]` in FableExtMods/_config/fablex.toml.
+
+### `FX-I050`: The in-game console is ready
+
+The message names the key that opens it.
+
+### `FX-I060`: FableExt hooked a game save, load or world-loaded function
+
+Normal. Mod save data and world-ready events now come straight from the game.
+
+### `FX-W001`: FableExt is staying off inside this program
+
+The program that loaded FableExt is not the game (for example a launcher or crash reporter), or it is not in `boot.allowed_exes`. That is normal for helper programs.
+
+1. If this names the game's own .exe, fix or remove `allowed_exes` under `[boot]` in FableExtMods/_config/fablex.toml.
+
+### `FX-W002`: The game's .exe has no version number
+
+Mods that only support certain game versions cannot be checked, so they all load.
+
+### `FX-W003`: FableExt never saw the game draw a frame
+
+Scripts will not run. This usually means another overlay or graphics wrapper got in the way, or the game is not using DirectX 12.
+
+1. Turn off other overlays and graphics wrappers (ReShade, dxgi.dll / d3d12.dll mods) and try again.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+### `FX-W050`: The console hotkey setting is invalid
+
+The key in `ui.console_hotkey` is not valid or is already used, so the default key (Grave / `~`) is used.
+
+1. Fix `console_hotkey` under `[ui]` in FableExtMods/_config/fablex.toml, for example "F1".
+
+### `FX-W060`: Mod save data was skipped for one save
+
+FableExt could not hook a save or load function, or did not know which file the game saved. Your game save is fine; mods that store data in it may start fresh for that save.
+
+1. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+### `FX-W410`: A Lua mod took too long in one frame
+
+That frame's work for the mod was cut short. The mod keeps running; three of these close together pause it (FX-E402).
+
+1. If your game stutters, try disabling the mod named in the message.
+
+*For the mod's author:* Spread per-frame work with `fablex.task`.
+
+### `FX-W411`: A Lua mod is slow, so it runs less often
+
+To keep your frame rate up, FableExt now runs this mod every 2nd, 4th or 8th frame.
+
+1. Nothing to do unless the mod misbehaves; then disable it or report it.
+
+*For the mod's author:* Profile your `on_tick` and move heavy work into tasks.
+
+### `FX-I411`: A slowed-down Lua mod is fast again
+
+Normal.
+
+### `FX-W412`: Lua mods used the whole frame budget
+
+Some script mods ran a frame late. Normal with many script mods; only a problem if you notice stutter.
+
+1. If the game stutters, try disabling script mods one at a time.
+
+<!-- END GENERATED -->

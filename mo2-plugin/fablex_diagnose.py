@@ -6,6 +6,9 @@ Implements ``mobase.IPlugin`` + ``mobase.IPluginDiagnose`` to:
 2. Scan ``FableExtMods/_runtime/crash_reports/crash_report_*.zip`` (and MO2
    ``Overwrite/_runtime/crash_reports/``) for recent native SEH crash bundles
    and surface attributed ``mod_id`` + ``FX-E*`` diagnostics cleanly.
+3. Run ``fablex doctor --json --mod-manager mo2`` and surface install problems
+   (proxy DLL placement, missing runtime files, game build vs ID table, kill
+   switch, last start's log) with plain-language fixes.
 """
 
 from __future__ import annotations
@@ -97,6 +100,11 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
                 "include_info",
                 "Surface info-severity diagnostics (such as LWW FX-E205) in MO2 Problems",
                 False,
+            ),
+            mobase.PluginSetting(
+                "run_install_doctor",
+                "Run 'fablex doctor' to check the FableExt install itself (proxy DLL, runtime files, game version)",
+                True,
             ),
             mobase.PluginSetting(
                 "max_crash_reports",
@@ -254,7 +262,8 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
         except (OSError, zipfile.BadZipFile, json.JSONDecodeError) as exc:
             parse_note = f"Could not inspect bundle details: {exc}"
 
-        code = str(attribution.get("code") or "FX-E405")
+        # The runtime writes ``error_code``; older bundles and tests use ``code``.
+        code = str(attribution.get("error_code") or attribution.get("code") or "FX-E405")
         mod_id = str(attribution.get("mod_id") or "").strip()
         mods = attribution.get("mods")
         mods_list = [str(m) for m in mods] if isinstance(mods, list) else ([mod_id] if mod_id else [])
@@ -430,6 +439,61 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
 
         return problems
 
+    def _collect_doctor_problems(self, game_dir: Path | None, mods_dir: Path | None) -> list[_DiagnoseProblem]:
+        """Run ``fablex doctor --json`` for the install itself (never the mods: MO2 checks those).
+
+        Stays silent when the CLI is missing, too old to have ``doctor``, or fails: the
+        ``fablex check`` problems already report a broken CLI.
+        """
+        if game_dir is None or not self._get_bool_setting("run_install_doctor", True):
+            return []
+        cli_bin = self._find_fablex_binary(game_dir, mods_dir)
+        if cli_bin is None:
+            return []
+        cmd: list[str] = [str(cli_bin), "doctor", "--json", "--mod-manager", "mo2", "--game-dir", str(game_dir)]
+        timeout_s = float(self._get_int_setting("cli_timeout_seconds", 15, minimum=1))
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_s,
+                check=False,
+            )
+            payload = json.loads((proc.stdout or "").strip())
+        except (subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
+            _LOG.info("fablex doctor unavailable: %s", exc)
+            return []
+        return self.doctor_problems_from_report(payload)
+
+    @staticmethod
+    def doctor_problems_from_report(payload: Any) -> list[_DiagnoseProblem]:
+        """Turn a ``fablex doctor --json`` report into MO2 problems (fail and warn only)."""
+        if not isinstance(payload, dict) or not isinstance(payload.get("checks"), list):
+            return []
+        problems: list[_DiagnoseProblem] = []
+        for check in payload["checks"]:
+            if not isinstance(check, dict) or check.get("status") not in ("fail", "warn"):
+                continue
+            title = str(check.get("title") or "FableExt install problem")
+            status = "Problem" if check.get("status") == "fail" else "Warning"
+            details = [str(d) for d in check.get("details") or []]
+            fixes = [str(f) for f in check.get("fix") or []]
+            codes = [str(c) for c in check.get("codes") or []]
+            lines = [f"{status}: {title}"]
+            lines.extend(details)
+            if fixes:
+                lines.append("How to fix:")
+                lines.extend(f"  {i}. {f}" for i, f in enumerate(fixes, 1))
+            if codes:
+                lines.append(f"More: fablex explain {' / '.join(codes)}")
+            problems.append(
+                _DiagnoseProblem(short_desc=f"FableExt install: {title}", full_desc="\n".join(lines))
+            )
+        return problems
+
     @staticmethod
     def _format_cli_diagnostic(diag: dict[str, Any]) -> _DiagnoseProblem:
         code = str(diag.get("code") or "FX-E000")
@@ -464,6 +528,7 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
         """Scan crash reports and invoke ``fablex check --json``, returning active keys."""
         game_dir, mods_dir, overwrite_dir = self._resolve_paths()
         collected: list[_DiagnoseProblem] = []
+        collected.extend(self._collect_doctor_problems(game_dir, mods_dir))
         collected.extend(self._collect_cli_problems(game_dir, mods_dir, overwrite_dir))
         collected.extend(self._collect_crash_report_problems(mods_dir, overwrite_dir))
 

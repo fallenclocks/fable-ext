@@ -16,6 +16,11 @@ with the real Fable game-support extension's id once one exists).
 - After every deploy (`did-deploy`), re-runs the check and raises a notification
   (error or warning) with a "Details" button that opens a per-mod report dialog.
 - A "Check FableExt conflicts" button in the Mods page toolbar runs it on demand.
+- A second health check runs `fablex doctor --json --mod-manager vortex` on the game
+  folder and reports install problems (proxy DLL, runtime files, game version vs ID
+  table, mod folder layout, deployed files that are gone, last start's log, crash
+  reports). Helpers are in `lib/doctor.js`.
+- A "Run FableExt doctor" button in the Mods page toolbar shows the full report.
 
 ## Locating the fablex CLI
 

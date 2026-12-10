@@ -1,6 +1,6 @@
 ---
 title: CLI Reference (fablex)
-description: Command reference for fablex new, fablex check, fablex inspect, fablex pack, fablex codegen, and fablex recon.
+description: Command reference for fablex new, check, inspect, pack, codegen, recon, doctor and explain.
 ---
 
 The `fablex` executable (`crates/fablex-cli`) is the cross-platform developer and CI tool for FableExt.
@@ -167,3 +167,55 @@ fablex addrlib sample --out <dir> [--variant 0|1|2]
 Proposals are a `string_ref` for each anchor string that is unique and used once, then the shortest unique byte pattern (12 to 128 bytes, with call, jump and RIP-relative operands wildcarded), at the function start or, when the start is a duplicate, inside the body with an offset back. Each proposal is resolved against the EXE before it is printed. `--emit-id <id> --into <table>` writes them into a local ID table (created if missing; `--description` sets the text), ready for `regen`.
 
 The output holds RVAs, the game's own strings and short byte patterns: keep it on your PC, and put only reviewed signatures into the ID table pull request.
+
+## `fablex doctor`
+
+For players: checks a FableExt install and explains, in plain words, why it is not working. It only reads files.
+
+```bash
+fablex doctor [--game-dir <path>] [--mods-dir <path>] [--exe <name>] [--mod-manager <auto|mo2|vortex|none>] [--no-hash] [--json]
+```
+
+- Finds the game folder on its own when run from `FableExtMods/_bin/` (as `Run-FableExt-Doctor.cmd` does), from the game folder, or from `FableExtMods`. `--game-dir` may also point at `FableExtMods`.
+- Checks: the game `.exe` and `FableExtMods` location, Store / Game Pass installs (`FX-E502`), the proxy DLL (missing, misplaced, another mod's `version.dll`, both proxies at once, emptied by an antivirus), `_bin/` runtime files and `SHA256SUMS.txt`, `_config/fablex.toml` (syntax, kill switch, `allowed_exes`, test settings), the game build against `_bin/fablex-ids.json`, anti-cheat files and other DLL wrappers, mod folder layout (one folder too deep, files loose in `FableExtMods`, mods in the game folder), Vortex deployment manifests and MO2 load orders, `fablex check` on the mods, the last start in `_runtime/logs/fablex.jsonl`, and crash reports.
+- Hashing the game `.exe` reuses the runtime's cache (`_runtime/cache/build_identity.json`) when it is still valid; `--no-hash` skips the game version check instead.
+- `--mod-manager mo2` skips the mod checks (MO2's virtual folder only exists while MO2 runs the game; the MO2 plugin checks mods itself).
+- Exits `0` when no check failed, `1` when one did, `2` if the report could not be printed.
+- `--json` prints the envelope the Vortex extension and MO2 plugin read:
+
+```json
+{
+  "schema_version": 1,
+  "ok": false,
+  "game_dir": "C:/Games/Fable",
+  "mods_dir": "C:/Games/Fable/FableExtMods",
+  "game_exe": "C:/Games/Fable/Fable.exe",
+  "game_version": "1.0.0.0",
+  "summary": { "fail": 1, "warn": 0, "info": 1, "ok": 11 },
+  "checks": [
+    {
+      "id": "proxy",
+      "status": "fail",
+      "title": "FableExt's version.dll is not next to Fable.exe",
+      "details": ["Found it here instead: C:/Games/Fable/FableExtMods/version.dll"],
+      "fix": ["Move it into C:/Games/Fable (the folder with Fable.exe)."],
+      "codes": []
+    }
+  ]
+}
+```
+
+`status` is `ok`, `info`, `warn` or `fail`. `details`, `fix` and `codes` are left out when empty. Check `id`s are stable: `game_dir`, `store_build`, `proxy`, `core_files`, `release_hashes`, `config`, `id_table`, `anti_cheat`, `other_wrappers`, `mod_layout`, `mod_manager`, `mods`, `logs`, `crash_reports`, `proton`.
+
+## `fablex explain`
+
+Plain-language help for any `FX-*` code: what it means for the player's game, what they can do, and what the mod's author should do.
+
+```bash
+fablex explain FX-E304          # case does not matter
+fablex explain FX-E304 --json
+fablex explain --all            # one line per code
+fablex explain --all --markdown # the list on the Troubleshooting page
+```
+
+The text lives in `crates/fablex-cli/src/codes.rs`. Tests fail if it and the [error code catalog](/reference/error-codes/) list different codes, or if the [Troubleshooting](/getting-started/troubleshooting/) page is out of date; regenerate that page's block with `cargo run -p fablex-cli -- explain --all --markdown`.
