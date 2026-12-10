@@ -669,7 +669,7 @@ impl MeshRule for DegenerateTriangles {
             let n = part.positions.len();
             let mut count = 0usize;
             let mut first = None;
-            for (t, tri) in part.indices.chunks_exact(3).enumerate() {
+            for (t, tri) in part.indices.as_chunks::<3>().0.iter().enumerate() {
                 let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
                 if a >= n || b >= n || c >= n {
                     continue; // reported by FX-E231
