@@ -73,13 +73,14 @@ test('test result and notification', () => {
 });
 
 test('binary search order and args', () => {
-  const o = c.candidateBinaries({ explicitPath: '/x/f', env: { FABLEX_BIN: '/y/f', PATH: '/p' }, modsDir: '/g/FableExtMods', gameDir: '/g', platform: 'linux' });
+  const o = c.candidateBinaries({ explicitPath: '/x/f', env: { FABLEX_BIN: '/y/f', PATH: '/p' }, modsDir: '/g/FableExtMods', gameDir: '/g', stagingDirs: ['/s/evil'], platform: 'linux' });
   assert.strictEqual(o[0], '/x/f');
   assert.strictEqual(o[1], '/y/f');
-  assert.strictEqual(o[2], path.join('/g/FableExtMods', '_bin', 'fablex'));
   assert.ok(o.includes(path.join('/p', 'fablex')));
+  // Folders mods deploy into must never be searched.
+  assert.ok(!o.some((p) => p.startsWith('/g') || p.startsWith('/s')));
   const r = c.findBinary({ env: {}, modsDir: '/m', platform: 'linux' }, (p) => p === path.join('/m', '_bin', 'fablex.exe'));
-  assert.strictEqual(r.found, path.join('/m', '_bin', 'fablex.exe'));
+  assert.strictEqual(r.found, null);
   assert.deepStrictEqual(c.buildArgs('/m', '/lo.json'), ['check', '/m', '--json', '--load-order', '/lo.json']);
   assert.deepStrictEqual(c.buildArgs('/m'), ['check', '/m', '--json']);
 });

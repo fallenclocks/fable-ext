@@ -27,17 +27,14 @@ function exeNames(platform) {
   return platform === 'win32' ? ['fablex.exe', 'fablex'] : ['fablex', 'fablex.exe'];
 }
 
-// Candidate CLI locations in priority order. Search order matches the MO2
-// plugin: explicit setting, FABLEX_BIN, <mods>/_bin, game dir, then PATH.
-function candidateBinaries({ explicitPath, env = {}, modsDir, gameDir, stagingDirs = [], platform = process.platform }) {
+// Candidate CLI locations in priority order: explicit setting, FABLEX_BIN, then PATH.
+// Folders that mods deploy into (FableExtMods, the game folder, mod staging folders)
+// are deliberately NOT searched: any downloaded mod could ship a fablex.exe there and
+// it would be executed automatically after every deploy.
+function candidateBinaries({ explicitPath, env = {}, platform = process.platform }) {
   const out = [];
   if (explicitPath && explicitPath.trim()) out.push(explicitPath.trim());
   if (env.FABLEX_BIN && env.FABLEX_BIN.trim()) out.push(env.FABLEX_BIN.trim());
-  const dirs = [];
-  if (modsDir) dirs.push(path.join(modsDir, '_bin'));
-  for (const s of stagingDirs) dirs.push(s, path.join(s, '_bin'));
-  if (gameDir) dirs.push(gameDir);
-  for (const d of dirs) for (const n of exeNames(platform)) out.push(path.join(d, n));
   for (const d of (env.PATH || '').split(platform === 'win32' ? ';' : ':')) {
     if (!d) continue;
     for (const n of exeNames(platform)) out.push(path.join(d, n));

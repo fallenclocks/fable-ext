@@ -99,10 +99,13 @@ local function apply_cheats()
     return
   end
 
-  local god = fablex.config.get("cheats.god_mode", false)
-  local mult = fablex.config.get("cheats.damage_multiplier", 1.0)
+  -- fablex.config.get looks up top-level keys only, so read the [cheats] table
+  -- and pick fields from it. Dotted keys such as "cheats.god_mode" are not supported.
+  local cheats = fablex.config.get("cheats") or {}
+  local god = cheats.god_mode == true
+  local mult = cheats.damage_multiplier or 1.0
 
-  fablex.player.set_god_mode(god == true)
+  fablex.player.set_god_mode(god)
   fablex.player.set_damage_multiplier(mult)  -- 0 to 1000, 1 is normal
 
   fablex.log.info(string.format("god_mode=%s damage x%.2f", tostring(god), mult))
@@ -113,7 +116,7 @@ function on_world_ready()
 end
 
 -- Re-apply when the player edits settings and the config is reloaded.
-fablex.events.subscribe("friendly_hero:reapply", function()
+fablex.events.on("friendly_hero:reapply", function()
   fablex.config.reload()
   apply_cheats()
 end)

@@ -22,14 +22,6 @@ function saveSettings(s) {
   try { fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2)); } catch (_) { /* non-fatal */ }
 }
 
-function stagingBinDirs(stagingRoot) {
-  // The CLI may ship inside the framework mod's staging folder.
-  try {
-    return fs.readdirSync(stagingRoot, { withFileTypes: true })
-      .filter((e) => e.isDirectory()).map((e) => path.join(stagingRoot, e.name));
-  } catch (_) { return []; }
-}
-
 function main(context) {
   let last = { diagnostics: [], problems: [], at: null };
 
@@ -38,8 +30,7 @@ function main(context) {
     if (!check.isFableGame(gameId)) return null;
     const discovery = util.getSafe(state, ['settings', 'gameMode', 'discovered', gameId], undefined);
     if (!discovery || !discovery.path) return null;
-    return { gameId, gameDir: discovery.path, modsDir: path.join(discovery.path, MODS_FOLDER),
-      stagingDirs: stagingBinDirs(selectors.installPathForGame(state, gameId)) };
+    return { gameId, gameDir: discovery.path, modsDir: path.join(discovery.path, MODS_FOLDER) };
   };
 
   const run = async (api) => {
@@ -47,7 +38,7 @@ function main(context) {
     if (!info) return null;
     if (!fs.existsSync(info.modsDir)) { last = { diagnostics: [], problems: [], at: new Date() }; return last; }
     const s = loadSettings();
-    const res = await runCheck({ modsDir: info.modsDir, gameDir: info.gameDir, stagingDirs: info.stagingDirs,
+    const res = await runCheck({ modsDir: info.modsDir, gameDir: info.gameDir,
       explicitPath: s.cliPath, includeWarnings: s.includeWarnings, includeInfo: s.includeInfo, timeoutMs: s.timeoutSeconds * 1000 });
     last = { ...res, at: new Date() };
     return last;

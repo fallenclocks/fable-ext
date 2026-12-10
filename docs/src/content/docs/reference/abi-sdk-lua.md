@@ -30,7 +30,7 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
   - `fablex.log.{trace,debug,info,warn,error}`
   - `fablex.config.load()`
   - `fablex.cosave.{get,set,delete}`
-  - `fablex.events.{emit,subscribe,unsubscribe}`
+  - `fablex.events.{on,off,emit}`
   - `fablex.domains.{character,ui,economy,npc_social,combat,world}()` (parked `0.x-experimental`)
   - `fablex.player`, `fablex.inventory`, `fablex.stats` (gameplay API; see [Write a cheat mod](/cookbook/write-a-cheat-mod/). Item and stat IDs are placeholders until the game build is mapped.)
   - Lifecycle hooks: `fablex.on_register`, `fablex.on_world_pre_init`, `fablex.on_world_ready`, `fablex.on_tick`

@@ -19,9 +19,10 @@ with the real Fable game-support extension's id once one exists).
 
 ## Locating the fablex CLI
 
-In order: `cliPath` in the settings file, `FABLEX_BIN` environment variable,
-`<game>/FableExtMods/_bin/`, the staging folder of each installed mod (and its
-`_bin/`; this finds a CLI bundled with the framework mod), the game folder, then `PATH`.
+In order: `cliPath` in the settings file, the `FABLEX_BIN` environment variable,
+then `PATH`. Folders that mods deploy into (`FableExtMods`, the game folder and mod
+staging folders) are never searched, because any downloaded mod could ship its own
+`fablex.exe` there and it would run automatically after every deploy.
 If none is found a warning explains where it looked.
 
 Settings live in `%APPDATA%\Vortex\fablex-diagnostics.json` (no settings UI yet):

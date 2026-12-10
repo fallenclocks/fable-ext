@@ -96,6 +96,15 @@ pub enum ConfigValueError {
     /// Keybind table malformed.
     #[error("invalid keybind value: {0}")]
     InvalidKeybind(String),
+    /// The setting's own `min`/`max` are inverted or not finite, so no value can be
+    /// validated. `fablex check` reports this as FX-E113.
+    #[error("setting has invalid bounds [{min}, {max}]")]
+    InvalidBounds {
+        /// Declared lower bound.
+        min: String,
+        /// Declared upper bound.
+        max: String,
+    },
 }
 
 /// A problem found while validating a [`ConfigUiDocument`].
@@ -448,7 +457,9 @@ impl SettingKind {
     pub fn check(&self, value: &Value) -> Result<(), ConfigValueError> {
         match self {
             Self::Int { min, max, .. } => {
-                let v = as_int(value)?;
+                // Defaults must be real integers: `5.0` is a wrongly typed default
+                // (FX-E114). Integral floats are tolerated only in `coerce`, for Lua.
+                let v = value.as_i64().ok_or_else(|| mismatch("integer", value))?;
                 if v < *min || v > *max {
                     return Err(out_of_range(v, min, max));
                 }
@@ -474,6 +485,9 @@ impl SettingKind {
                 .map(Value::Bool)
                 .ok_or_else(|| mismatch("bool", value)),
             Self::Int { min, max, step } => {
+                if min > max {
+                    return Err(invalid_bounds(min, max));
+                }
                 let v = as_int(value)?;
                 let snapped = if *step > 1 && *max >= *min {
                     let steps = (i128::from(v) - i128::from(*min) + i128::from(*step) / 2)
@@ -486,6 +500,9 @@ impl SettingKind {
                 Ok(Value::from(snapped.clamp(*min, *max)))
             }
             Self::Float { min, max, step } => {
+                if !min.is_finite() || !max.is_finite() || min > max {
+                    return Err(invalid_bounds(min, max));
+                }
                 let v = as_float(value)?;
                 let snapped = match step {
                     Some(s) if *s > 0.0 => min + ((v - min) / s).round() * s,
@@ -564,6 +581,13 @@ fn as_float(value: &Value) -> Result<f64, ConfigValueError> {
         .as_f64()
         .filter(|f| f.is_finite())
         .ok_or_else(|| mismatch("number", value))
+}
+
+fn invalid_bounds(min: impl ToString, max: impl ToString) -> ConfigValueError {
+    ConfigValueError::InvalidBounds {
+        min: min.to_string(),
+        max: max.to_string(),
+    }
 }
 
 fn out_of_range(v: impl ToString, min: impl ToString, max: impl ToString) -> ConfigValueError {
@@ -673,6 +697,48 @@ label = "Toggle"
             "ui": {"mode": "a", "name": "abc"},
             "keys": {"toggle": {"key": "F8", "modifiers": ["ctrl"]}}
         })
+    }
+
+    #[test]
+    fn inverted_or_non_finite_bounds_error_instead_of_panicking() {
+        let int = SettingKind::Int {
+            min: 10,
+            max: 1,
+            step: 1,
+        };
+        assert!(matches!(
+            int.coerce(&json!(5)),
+            Err(ConfigValueError::InvalidBounds { .. })
+        ));
+        for (min, max) in [(5.0, 1.0), (f64::NAN, 1.0), (0.0, f64::INFINITY)] {
+            let float = SettingKind::Float {
+                min,
+                max,
+                step: None,
+            };
+            assert!(matches!(
+                float.coerce(&json!(0.5)),
+                Err(ConfigValueError::InvalidBounds { .. })
+            ));
+        }
+        let text = SAMPLE.replacen("min = 0", "min = 1000", 1);
+        if let Ok(d) = ConfigUiDocument::from_toml_str(&text) {
+            for s in d.settings() {
+                let _ = d.coerce_user_value(&s.key, &json!(1));
+            }
+        }
+    }
+
+    #[test]
+    fn integral_float_default_is_rejected_for_int_but_coerced_from_lua() {
+        let int = SettingKind::Int {
+            min: 0,
+            max: 10,
+            step: 1,
+        };
+        assert!(int.check(&json!(5.0)).is_err());
+        assert!(int.check(&json!(5)).is_ok());
+        assert_eq!(int.coerce(&json!(5.0)).expect("coerce"), json!(5));
     }
 
     #[test]

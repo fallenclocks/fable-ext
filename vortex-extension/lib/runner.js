@@ -6,13 +6,13 @@ const path = require('path');
 const { execFile } = require('child_process');
 const check = require('./check');
 
-function runCheck({ modsDir, gameDir, stagingDirs, explicitPath, includeWarnings = true, includeInfo = false, timeoutMs = 15000, env = process.env, exec = execFile }) {
+function runCheck({ modsDir, explicitPath, includeWarnings = true, includeInfo = false, timeoutMs = 15000, env = process.env, exec = execFile }) {
   const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch (_) { return false; } };
-  const { found, searched } = check.findBinary({ explicitPath, env, modsDir, gameDir, stagingDirs }, isFile);
+  const { found, searched } = check.findBinary({ explicitPath, env }, isFile);
   if (!found) {
     return Promise.resolve({
       problems: [{ severity: 'warning', short: "FableExt CLI ('fablex') not found; conflict checks disabled",
-        long: `Searched: ${searched.slice(0, 8).join(', ')} ...\nInstall fablex into FableExtMods/_bin/, add it to PATH, set FABLEX_BIN, or set the CLI path in the extension settings.` }],
+        long: `Searched: ${searched.slice(0, 8).join(', ')} ...\nSet cliPath in the extension settings file, set FABLEX_BIN, or add fablex to PATH. Mod folders are not searched, so a mod cannot substitute its own fablex.exe.` }],
       diagnostics: [],
     });
   }

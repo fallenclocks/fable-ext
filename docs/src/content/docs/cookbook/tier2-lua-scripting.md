@@ -51,7 +51,7 @@ fablex.on_world_ready(function()
 end)
 
 -- Inter-mod typed event bus (serialization depth cap: 16)
-fablex.events.subscribe("bounty:claimed", function(payload)
+fablex.events.on("bounty:claimed", function(payload)
   local total = (fablex.cosave.get("bounties_completed") or 0) + 1
   fablex.cosave.set("bounties_completed", total)
   fablex.events.emit("economy:grant_reward", {

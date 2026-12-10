@@ -261,7 +261,7 @@ pub struct Console {
     min_level: ConsoleLevel,
     text_filter: String,
     log_cursor: usize,
-    diag_cursor: usize,
+    diag_cursor: u64,
     history: VecDeque<String>,
     history_capacity: usize,
     history_pos: Option<usize>,
@@ -360,8 +360,8 @@ impl Console {
 
     /// Pulls log entries and diagnostics recorded by the host since the last sync.
     ///
-    /// If another consumer drained the host's diagnostics, the cursor resets so new
-    /// ones are still shown.
+    /// Diagnostics are read by sequence number, so new ones are never skipped even if
+    /// another consumer drains the host's diagnostics in between.
     pub fn sync(&mut self) {
         let logs = self.host.logs();
         if logs.len() < self.log_cursor {
@@ -373,15 +373,12 @@ impl Console {
         }
         self.log_cursor = logs.len();
 
-        let diags = self.host.diagnostics();
-        if diags.len() < self.diag_cursor {
-            self.diag_cursor = 0;
-        }
-        for d in &diags[self.diag_cursor..] {
+        let (diags, next) = self.host.diagnostics_since(self.diag_cursor);
+        for d in &diags {
             let (level, text) = format_diagnostic(d);
             self.push_line(LineKind::Diagnostic(level), d.code.as_str(), &text);
         }
-        self.diag_cursor = diags.len();
+        self.diag_cursor = next;
     }
 
     fn line_visible(&self, line: &ConsoleLine) -> bool {
@@ -503,7 +500,7 @@ impl Console {
                 self.dirty = true;
                 // Skip already-recorded host output so it does not reappear.
                 self.log_cursor = self.host.logs().len();
-                self.diag_cursor = self.host.diagnostics().len();
+                self.diag_cursor = self.host.diagnostics_since(u64::MAX).1;
                 return;
             }
             "lua" => self.run_console_lua(rest),
@@ -912,6 +909,28 @@ mod tests {
         assert!(texts(&mut c)
             .iter()
             .any(|t| t.contains("bad2-mod") || t.contains("FX-E401")));
+    }
+
+    #[test]
+    fn drain_then_more_new_diagnostics_than_cursor_skips_none() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        for i in 0..3 {
+            let _ = host.load_inline_mod(&format!("old{i}-mod"), "m.lua", "error('x')", None, None);
+        }
+        let mut c = Console::new(Arc::clone(&host));
+        c.sync();
+        let _ = host.take_diagnostics();
+        for i in 0..4 {
+            let _ = host.load_inline_mod(&format!("new{i}-mod"), "m.lua", "error('y')", None, None);
+        }
+        c.sync();
+        let all = texts(&mut c);
+        for i in 0..4 {
+            assert!(
+                all.iter().any(|t| t.contains(&format!("new{i}-mod"))),
+                "diagnostic for new{i}-mod was skipped"
+            );
+        }
     }
 
     #[test]

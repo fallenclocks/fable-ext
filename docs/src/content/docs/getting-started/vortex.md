@@ -22,7 +22,7 @@ The extension runs `fablex check <FableExtMods> --json` on your deployed mod set
 
 ## Locating the fablex CLI
 
-Searched in order: `cliPath` in the settings file, the `FABLEX_BIN` environment variable, `<game>/FableExtMods/_bin/`, each installed mod's staging folder (and its `_bin/`), the game folder, then `PATH`. If none is found, a warning lists where it looked.
+Searched in order: `cliPath` in the settings file, the `FABLEX_BIN` environment variable, then `PATH`. Mod folders and the game folder are never searched, so a downloaded mod can't get its own `fablex.exe` run after each deploy. If none is found, a warning lists where it looked.
 
 Settings live in `%APPDATA%\Vortex\fablex-diagnostics.json` (there is no settings UI yet):
 
