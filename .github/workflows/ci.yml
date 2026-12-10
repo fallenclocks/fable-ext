@@ -57,6 +57,7 @@ jobs:
             forzatech-formats
             fablex-sdk
             fablex-bridge-api
+            fablex-addrlib
             fablex-scene
             fablex-script
             fablex-cli

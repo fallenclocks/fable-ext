@@ -1,0 +1,19 @@
+[package]
+name = "fablex-addrlib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FableExt address library: stable named IDs, versioned ID table, signature fallback resolver and regeneration diff"
+
+[dependencies]
+fablex-bridge-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

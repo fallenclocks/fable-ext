@@ -338,6 +338,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fablex-addrlib"
+version = "0.1.0"
+dependencies = [
+ "fablex-bridge-api",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "fablex-bridge-api"
 version = "0.1.0"
 dependencies = [

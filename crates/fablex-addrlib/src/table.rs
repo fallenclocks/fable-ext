@@ -1,0 +1,227 @@
+//! The versioned ID table: stable ID names, per-build RVAs and fallback signatures.
+//!
+//! The table ships as its own data file (`fablex-ids.json`), separate from the
+//! FableExt binaries, so a game patch only needs a table update. It contains ID
+//! names, RVAs and short signatures only.
+//!
+//! ```json
+//! {
+//!   "format": 1,
+//!   "game": "fable",
+//!   "table_version": 3,
+//!   "ids": {
+//!     "player.apply_damage": {
+//!       "kind": "function",
+//!       "description": "Applies a damage packet to a character",
+//!       "signatures": [
+//!         { "kind": "pattern", "pattern": "48 89 5C 24 ?? 57 48 83 EC 20 8B FA" },
+//!         { "kind": "string_ref", "string": "ApplyDamage", "offset": -32 }
+//!       ]
+//!     }
+//!   },
+//!   "builds": {
+//!     "<lowercase sha256 of the EXE>": {
+//!       "exe_version": "1.0.0.0",
+//!       "steam_build_id": 12345678,
+//!       "offsets": { "player.apply_damage": "0x1A2B30" }
+//!     }
+//!   }
+//! }
+//! ```
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::AddrlibError;
+use crate::rva::Rva;
+use crate::sig::Signature;
+
+/// Current ID table format version.
+pub const ID_TABLE_FORMAT: u32 = 1;
+
+/// What an ID points at. Drives bounds checks after resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdKind {
+    /// Start of a function; must land in an executable section.
+    Function,
+    /// A global variable or other data; must land in any section.
+    Data,
+    /// A vtable; must land in a data section.
+    Vtable,
+}
+
+/// Definition of one stable ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdEntry {
+    /// What the ID points at.
+    pub kind: IdKind,
+    /// Short description for modders.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Fallback signatures, tried in order on builds the table does not list.
+    pub signatures: Vec<Signature>,
+}
+
+/// RVAs for one exact game build.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildEntry {
+    /// Game executable version string.
+    #[serde(default)]
+    pub exe_version: String,
+    /// Steam depot build ID, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam_build_id: Option<u64>,
+    /// RVA of each ID on this build. IDs missing here fall back to signatures.
+    pub offsets: BTreeMap<String, Rva>,
+}
+
+/// The whole ID table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdTable {
+    /// Table format version ([`ID_TABLE_FORMAT`]).
+    pub format: u32,
+    /// Game identifier, always `"fable"` for now.
+    pub game: String,
+    /// Monotonic table revision, bumped by every regeneration.
+    pub table_version: u32,
+    /// ID definitions keyed by stable name.
+    pub ids: BTreeMap<String, IdEntry>,
+    /// Known builds keyed by lowercase hex SHA-256 of the game EXE.
+    #[serde(default)]
+    pub builds: BTreeMap<String, BuildEntry>,
+}
+
+/// Returns `true` if `name` is a valid stable ID: lowercase dotted segments of
+/// `[a-z0-9_]`, at least two segments, the first starting with a letter, at most
+/// 128 bytes (e.g. `player.apply_damage`).
+#[must_use]
+pub fn is_valid_id_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 128 {
+        return false;
+    }
+    let mut segments = 0;
+    for segment in name.split('.') {
+        if segment.is_empty()
+            || !segment
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return false;
+        }
+        segments += 1;
+    }
+    segments >= 2 && name.as_bytes()[0].is_ascii_lowercase()
+}
+
+/// Returns `true` if `hash` is 64 lowercase hex digits.
+#[must_use]
+pub fn is_valid_sha256(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl IdTable {
+    /// Creates an empty table at `table_version` 1.
+    #[must_use]
+    pub fn new(game: &str) -> Self {
+        Self {
+            format: ID_TABLE_FORMAT,
+            game: game.to_owned(),
+            table_version: 1,
+            ids: BTreeMap::new(),
+            builds: BTreeMap::new(),
+        }
+    }
+
+    /// Parses and validates a table from JSON text.
+    pub fn from_json(text: &str) -> Result<Self, AddrlibError> {
+        let table: Self = serde_json::from_str(text)?;
+        table.validate()?;
+        Ok(table)
+    }
+
+    /// Loads and validates a table from disk.
+    pub fn load(path: &Path) -> Result<Self, AddrlibError> {
+        Self::from_json(&std::fs::read_to_string(path)?)
+    }
+
+    /// Serializes to pretty JSON with a trailing newline (stable key order).
+    pub fn to_json(&self) -> Result<String, AddrlibError> {
+        let mut text = serde_json::to_string_pretty(self)?;
+        text.push('\n');
+        Ok(text)
+    }
+
+    /// Validates semantic rules that serde cannot express.
+    pub fn validate(&self) -> Result<(), AddrlibError> {
+        let bad = |msg: String| Err(AddrlibError::InvalidTable(msg));
+        if self.format != ID_TABLE_FORMAT {
+            return bad(format!(
+                "unsupported format {} (this build reads format {ID_TABLE_FORMAT})",
+                self.format
+            ));
+        }
+        if self.table_version == 0 {
+            return bad("table_version must be at least 1".to_owned());
+        }
+        for (name, entry) in &self.ids {
+            if !is_valid_id_name(name) {
+                return bad(format!(
+                    "ID '{name}' must be lowercase dotted segments like 'player.apply_damage'"
+                ));
+            }
+            if entry.signatures.is_empty() {
+                return bad(format!("ID '{name}' needs at least one fallback signature"));
+            }
+            for (idx, sig) in entry.signatures.iter().enumerate() {
+                if let Err(why) = sig.validate() {
+                    return bad(format!("ID '{name}' signature #{idx}: {why}"));
+                }
+            }
+        }
+        for (hash, build) in &self.builds {
+            if !is_valid_sha256(hash) {
+                return bad(format!(
+                    "build key '{hash}' is not a lowercase SHA-256 hex digest"
+                ));
+            }
+            for id in build.offsets.keys() {
+                if !self.ids.contains_key(id) {
+                    return bad(format!("build {hash} lists unknown ID '{id}'"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Stable fingerprint of the ID definitions, used to invalidate scan caches when
+    /// signatures change. FNV-1a 64 over the canonical JSON of `ids`.
+    #[must_use]
+    pub fn fingerprint(&self) -> String {
+        let canonical = serde_json::to_vec(&self.ids).unwrap_or_default();
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in canonical {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        format!("{hash:016x}")
+    }
+
+    /// Returns the most recent known build by Steam build ID (ties and missing IDs
+    /// fall back to key order), used as the baseline when diffing a new build.
+    #[must_use]
+    pub fn latest_build(&self) -> Option<(&str, &BuildEntry)> {
+        self.builds
+            .iter()
+            .max_by_key(|(_, b)| b.steam_build_id.unwrap_or(0))
+            .map(|(k, b)| (k.as_str(), b))
+    }
+}

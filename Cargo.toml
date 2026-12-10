@@ -5,6 +5,7 @@ members = [
     "crates/forzatech-formats",
     "crates/fablex-sdk",
     "crates/fablex-bridge-api",
+    "crates/fablex-addrlib",
     "crates/fablex-scene",
     "crates/fablex-script",
     "crates/forzatech-bridge",
@@ -27,6 +28,7 @@ fablex-abi = { path = "crates/fablex-abi" }
 forzatech-formats = { path = "crates/forzatech-formats" }
 fablex-sdk = { path = "crates/fablex-sdk" }
 fablex-bridge-api = { path = "crates/fablex-bridge-api" }
+fablex-addrlib = { path = "crates/fablex-addrlib" }
 fablex-scene = { path = "crates/fablex-scene" }
 fablex-script = { path = "crates/fablex-script" }
 forzatech-bridge = { path = "crates/forzatech-bridge" }

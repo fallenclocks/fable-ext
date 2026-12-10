@@ -1,0 +1,377 @@
+//! Signature kinds that locate an ID on an unknown build, and their resolution.
+//!
+//! Every signature must resolve to exactly one location. Three anchor kinds exist:
+//!
+//! * [`Signature::Pattern`]: an IDA-style byte pattern that must match once across
+//!   all executable sections.
+//! * [`Signature::StringRef`]: a unique string in a data section, followed to the one
+//!   `lea reg, [rip+disp32]` instruction that references it. Strings survive
+//!   recompiles far better than instruction bytes.
+//! * [`Signature::VtableSlot`]: an MSVC RTTI type name (for example `.?AVPlayer@@`),
+//!   followed through its complete object locator to the primary vtable, then to a
+//!   slot index. Survives any change that does not reorder virtual methods.
+//!
+//! Pattern and string anchors can then move by `offset` bytes and optionally follow a
+//! RIP-relative operand (`call rel32`, `mov rax, [rip+disp32]`, and so on) to reach
+//! the real target.
+
+use serde::{Deserialize, Serialize};
+
+use fablex_bridge_api::{BridgeError, BytePattern};
+
+use crate::error::SigError;
+use crate::pe::PeImage;
+use crate::rva::Rva;
+
+const MAX_REPORTED: usize = 8;
+
+/// Follows a RIP-relative 32-bit displacement found at the anchor.
+///
+/// `target = anchor + insn_len + i32_at(anchor + disp_at)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RipOperand {
+    /// Offset of the `disp32` field from the anchor (for `E8 rel32` this is `1`).
+    pub disp_at: u8,
+    /// Length of the whole instruction, i.e. where RIP points when it executes.
+    pub insn_len: u8,
+}
+
+/// One way of finding an ID's address on a build the table does not list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Signature {
+    /// Unique byte pattern in executable sections.
+    Pattern {
+        /// IDA-style pattern, e.g. `"48 89 5C 24 ?? 57 48 83 EC 20"`.
+        pattern: BytePattern,
+        /// Bytes to add to the match start to reach the anchor.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        offset: i32,
+        /// Optional RIP-relative operand to follow from the anchor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rip: Option<RipOperand>,
+    },
+    /// The single `lea reg, [rip+disp32]` that references a unique string.
+    StringRef {
+        /// Exact string contents (a NUL terminator is implied).
+        string: String,
+        /// Bytes to add to the `lea` instruction to reach the anchor.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        offset: i32,
+        /// Optional RIP-relative operand to follow from the anchor.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rip: Option<RipOperand>,
+    },
+    /// Slot `slot` of the primary vtable of an MSVC RTTI type.
+    VtableSlot {
+        /// Decorated RTTI type name, e.g. `.?AVPlayerCharacter@@`.
+        type_name: String,
+        /// Zero-based virtual method index.
+        slot: u32,
+    },
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(v: &i32) -> bool {
+    *v == 0
+}
+
+impl Signature {
+    /// Short human-readable description used in error messages and reports.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Pattern { pattern, .. } => format!("pattern '{pattern}'"),
+            Self::StringRef { string, .. } => format!("string ref \"{string}\""),
+            Self::VtableSlot { type_name, slot } => format!("vtable {type_name}[{slot}]"),
+        }
+    }
+
+    /// Resolves this signature against `image`, returning the target RVA.
+    pub fn resolve(&self, image: &PeImage<'_>) -> Result<Rva, SigError> {
+        match self {
+            Self::Pattern {
+                pattern,
+                offset,
+                rip,
+            } => {
+                let hit = scan_code_unique(image, pattern)?;
+                apply(image, &self.describe(), hit, *offset, *rip)
+            }
+            Self::StringRef {
+                string,
+                offset,
+                rip,
+            } => {
+                let text = find_unique_string(image, string)?;
+                let lea = find_unique_lea_ref(image, string, text)?;
+                apply(image, &self.describe(), lea, *offset, *rip)
+            }
+            Self::VtableSlot { type_name, slot } => resolve_vtable_slot(image, type_name, *slot),
+        }
+    }
+
+    /// Checks static invariants (non-empty string, sane RIP operand).
+    pub fn validate(&self) -> Result<(), String> {
+        let check_rip = |rip: &Option<RipOperand>| match rip {
+            Some(r) if usize::from(r.disp_at) + 4 > usize::from(r.insn_len) => Err(format!(
+                "rip operand disp_at {} + 4 exceeds insn_len {}",
+                r.disp_at, r.insn_len
+            )),
+            _ => Ok(()),
+        };
+        match self {
+            Self::Pattern { pattern, rip, .. } => {
+                if pattern.len() < 5 {
+                    return Err(format!(
+                        "pattern '{pattern}' is shorter than 5 bytes and will not stay unique"
+                    ));
+                }
+                check_rip(rip)
+            }
+            Self::StringRef { string, rip, .. } => {
+                if string.len() < 4 {
+                    return Err(format!("string \"{string}\" is shorter than 4 bytes"));
+                }
+                if string.contains('\0') {
+                    return Err("string must not contain NUL".to_owned());
+                }
+                check_rip(rip)
+            }
+            Self::VtableSlot { type_name, .. } => {
+                if !type_name.starts_with(".?A") || !type_name.ends_with("@@") {
+                    return Err(format!(
+                        "type_name '{type_name}' is not a decorated MSVC RTTI name (.?AV...@@)"
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn ambiguous(what: String, mut rvas: Vec<u32>) -> SigError {
+    rvas.truncate(MAX_REPORTED);
+    SigError::Ambiguous { what, rvas }
+}
+
+/// Scans all executable sections for `pattern`, requiring exactly one match overall.
+pub fn scan_code_unique(image: &PeImage<'_>, pattern: &BytePattern) -> Result<Rva, SigError> {
+    let what = format!("pattern '{pattern}'");
+    let mut hits = Vec::new();
+    for (section, bytes) in image.code_sections() {
+        match pattern.scan_unique(bytes) {
+            Ok(rel) => hits.push(section.virtual_address + rel as u32),
+            Err(BridgeError::SignatureAmbiguous { offsets, .. }) => {
+                hits.extend(
+                    offsets
+                        .iter()
+                        .map(|&rel| section.virtual_address + rel as u32),
+                );
+            }
+            Err(_) => {}
+        }
+        if hits.len() >= MAX_REPORTED {
+            break;
+        }
+    }
+    match hits.as_slice() {
+        [] => Err(SigError::NotFound { what }),
+        [only] => Ok(Rva(*only)),
+        _ => Err(ambiguous(what, hits)),
+    }
+}
+
+fn apply(
+    image: &PeImage<'_>,
+    what: &str,
+    anchor: Rva,
+    offset: i32,
+    rip: Option<RipOperand>,
+) -> Result<Rva, SigError> {
+    let oob = |rva: i64, expected| SigError::OutOfBounds {
+        what: what.to_owned(),
+        rva: rva as u64,
+        expected,
+    };
+    let at = i64::from(anchor.0) + i64::from(offset);
+    let at = u32::try_from(at).map_err(|_| oob(at, "the image"))?;
+    let Some(rip) = rip else {
+        return Ok(Rva(at));
+    };
+    let disp_rva = Rva(at + u32::from(rip.disp_at));
+    let disp = image
+        .read_i32(disp_rva)
+        .ok_or_else(|| oob(i64::from(disp_rva.0), "the image"))?;
+    let target = i64::from(at) + i64::from(rip.insn_len) + i64::from(disp);
+    let target_u32 = u32::try_from(target).map_err(|_| oob(target, "the image"))?;
+    if image.section_for(u64::from(target_u32)).is_none() {
+        return Err(oob(target, "any section"));
+    }
+    Ok(Rva(target_u32))
+}
+
+fn find_all(haystack: &[u8], needle: &[u8], limit: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return out;
+    }
+    let first = needle[0];
+    for start in 0..=(haystack.len() - needle.len()) {
+        if haystack[start] == first && &haystack[start..start + needle.len()] == needle {
+            out.push(start);
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Finds the single NUL-terminated occurrence of `text` in data sections.
+fn find_unique_string(image: &PeImage<'_>, text: &str) -> Result<Rva, SigError> {
+    let what = format!("string \"{text}\"");
+    let mut needle = text.as_bytes().to_vec();
+    needle.push(0);
+    let mut hits = Vec::new();
+    for (section, bytes) in image.data_sections() {
+        for rel in find_all(bytes, &needle, MAX_REPORTED) {
+            // Require a string start: previous byte is NUL or the section start.
+            if rel == 0 || bytes[rel - 1] == 0 {
+                hits.push(section.virtual_address + rel as u32);
+            }
+        }
+    }
+    match hits.as_slice() {
+        [] => Err(SigError::NotFound { what }),
+        [only] => Ok(Rva(*only)),
+        _ => Err(ambiguous(what, hits)),
+    }
+}
+
+/// Finds the single `lea r64, [rip+disp32]` (REX.W `8D /r`, mod=00 rm=101) that
+/// references `target`.
+fn find_unique_lea_ref(image: &PeImage<'_>, text: &str, target: Rva) -> Result<Rva, SigError> {
+    let what = format!("lea reference to string \"{text}\"");
+    let mut hits = Vec::new();
+    for (section, bytes) in image.code_sections() {
+        if bytes.len() < 7 {
+            continue;
+        }
+        for i in 0..=(bytes.len() - 7) {
+            if matches!(bytes[i], 0x48 | 0x4C)
+                && bytes[i + 1] == 0x8D
+                && bytes[i + 2] & 0xC7 == 0x05
+            {
+                let disp =
+                    i32::from_le_bytes([bytes[i + 3], bytes[i + 4], bytes[i + 5], bytes[i + 6]]);
+                let insn = i64::from(section.virtual_address) + i as i64;
+                if insn + 7 + i64::from(disp) == i64::from(target.0) {
+                    hits.push(insn as u32);
+                }
+            }
+        }
+    }
+    match hits.as_slice() {
+        [] => Err(SigError::NotFound { what }),
+        [only] => Ok(Rva(*only)),
+        _ => Err(ambiguous(what, hits)),
+    }
+}
+
+/// Resolves slot `slot` of the primary vtable of RTTI type `type_name` (MSVC x64).
+///
+/// x64 layout: `TypeDescriptor { pVFTable: u64, spare: u64, name: [u8] }`, and
+/// `CompleteObjectLocator { signature: u32 = 1, offset: u32, cdOffset: u32,
+/// pTypeDescriptor: rva32, pClassDescriptor: rva32, pSelf: rva32 }`. The vtable is
+/// preceded by an absolute pointer to its locator.
+fn resolve_vtable_slot(image: &PeImage<'_>, type_name: &str, slot: u32) -> Result<Rva, SigError> {
+    let what = format!("vtable {type_name}[{slot}]");
+    let name = find_unique_string(image, type_name).map_err(|e| match e {
+        SigError::NotFound { .. } => SigError::NotFound {
+            what: format!("RTTI type descriptor {type_name}"),
+        },
+        other => other,
+    })?;
+    let type_descriptor = name.0.checked_sub(16).ok_or_else(|| SigError::NotFound {
+        what: format!("RTTI type descriptor {type_name}"),
+    })?;
+
+    // Find the complete object locator for the primary (offset 0) vtable.
+    let mut locators = Vec::new();
+    for (section, bytes) in image.data_sections() {
+        let mut i = 0usize;
+        while i + 24 <= bytes.len() {
+            let word = |o: usize| {
+                u32::from_le_bytes([
+                    bytes[i + o],
+                    bytes[i + o + 1],
+                    bytes[i + o + 2],
+                    bytes[i + o + 3],
+                ])
+            };
+            let here = section.virtual_address + i as u32;
+            if word(0) == 1 && word(4) == 0 && word(12) == type_descriptor && word(20) == here {
+                locators.push(here);
+            }
+            i += 4;
+        }
+    }
+    let locator = match locators.as_slice() {
+        [] => {
+            return Err(SigError::NotFound {
+                what: format!("complete object locator for {type_name}"),
+            })
+        }
+        [only] => *only,
+        _ => {
+            return Err(ambiguous(
+                format!("complete object locator for {type_name}"),
+                locators,
+            ))
+        }
+    };
+
+    // Find the vtable: the slot right after an absolute pointer to the locator.
+    let locator_va = image.image_base().wrapping_add(u64::from(locator));
+    let mut vtables = Vec::new();
+    for (section, bytes) in image.data_sections() {
+        let mut i = 0usize;
+        while i + 8 <= bytes.len() {
+            let mut q = [0u8; 8];
+            q.copy_from_slice(&bytes[i..i + 8]);
+            if u64::from_le_bytes(q) == locator_va {
+                vtables.push(section.virtual_address + i as u32 + 8);
+            }
+            i += 8;
+        }
+    }
+    let vtable = match vtables.as_slice() {
+        [] => {
+            return Err(SigError::NotFound {
+                what: format!("vtable for {type_name}"),
+            })
+        }
+        [only] => *only,
+        _ => return Err(ambiguous(format!("vtable for {type_name}"), vtables)),
+    };
+
+    let slot_rva = Rva(vtable + slot * 8);
+    let pointer = image
+        .read_u64(slot_rva)
+        .ok_or_else(|| SigError::OutOfBounds {
+            what: what.clone(),
+            rva: u64::from(slot_rva.0),
+            expected: "the vtable's section",
+        })?;
+    let target = pointer.wrapping_sub(image.image_base());
+    if target > u64::from(u32::MAX) || !image.is_code(target) {
+        return Err(SigError::OutOfBounds {
+            what,
+            rva: target,
+            expected: "an executable section",
+        });
+    }
+    Ok(Rva(target as u32))
+}
