@@ -39,3 +39,16 @@ for (const file of schemaFiles) {
 }
 
 console.log(`Synced ${schemaFiles.length} JSON schemas into ${publicSchemasDir}`);
+
+// The Lua API reference for tools and coding assistants: /api/fablex_api.json and .lua.
+const publicApiDir = join(docsRoot, 'public', 'api');
+mkdirSync(publicApiDir, { recursive: true });
+for (const file of ['fablex_api.json', 'fablex_api.lua']) {
+  const src = join(repoRoot, 'sdk-types', file);
+  if (!existsSync(src)) {
+    console.error(`Missing ${src}; run \`fablex codegen\` from the repo root`);
+    process.exit(1);
+  }
+  copyFileSync(src, join(publicApiDir, file));
+}
+console.log(`Synced the Lua API reference into ${publicApiDir}`);
