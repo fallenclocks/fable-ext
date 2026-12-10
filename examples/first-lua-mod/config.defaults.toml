@@ -1,0 +1,4 @@
+# Hero Boost settings. Players override these in FableExtMods/_config/first-lua-mod.toml.
+god_mode = true
+damage_multiplier = 2.0
+potions = 3

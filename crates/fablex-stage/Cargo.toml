@@ -14,6 +14,17 @@ crate-type = ["cdylib", "rlib"]
 name = "fablex-crashwatch"
 path = "src/bin/crashwatch.rs"
 
+# Headless mock game for mod authors (`fablex run`). Never part of the shipped runtime DLL:
+# build it on its own, with its own target dir in release jobs, so `mock` stays out of
+# fablex_core.dll.
+[[bin]]
+name = "fablex-mock"
+path = "src/bin/mock.rs"
+required-features = ["mockgame"]
+
+[features]
+mockgame = ["fablex-bridge-api/mock", "dep:clap"]
+
 [dependencies]
 fablex-abi.workspace = true
 fablex-sdk.workspace = true
@@ -35,6 +46,7 @@ notify.workspace = true
 libloading.workspace = true
 zip.workspace = true
 sha2.workspace = true
+clap = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

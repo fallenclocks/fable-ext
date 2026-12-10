@@ -1,0 +1,80 @@
+# Every example mod in this folder, in the order the docs gallery shows them.
+#
+# CI builds each one and runs it in the mock game (`fablex run`), failing if a line in
+# `expect` never appears in its log: scripts/onboarding/check_examples.py.
+# The docs page /examples/gallery/ is generated from this file:
+#   python3 scripts/onboarding/check_examples.py --write-docs
+#
+# To add an example: make the mod folder here, add an [[example]] entry, run the script.
+#
+# language: "Lua" | "Rust" | "C++" | "Data"   (Data = patches and assets only)
+# build:    "cargo" | "cmake" | omitted (nothing to build)
+# level:    "Start here" | "Beginner" | "Intermediate"
+
+[[example]]
+dir = "first-lua-mod"
+title = "Hero Boost"
+language = "Lua"
+level = "Start here"
+summary = "God mode, a damage boost and a few potions, all set from config. The finished mod from the Lua tutorial."
+teaches = ["config", "on_world_ready", "fablex.player", "fablex.inventory", "fablex.every"]
+tutorial = "/tutorials/first-lua-mod/"
+expect = ["Hero Boost loaded", "Gave 3 health potions", "God mode on"]
+
+[[example]]
+dir = "first-rust-mod"
+title = "Playtime Tracker"
+language = "Rust"
+level = "Start here"
+summary = "Counts play time across sessions in the co-save and announces milestones to other mods. The finished mod from the Rust tutorial."
+teaches = ["FablexPlugin", "KeptHost", "typed config", "co-save", "events", "unit tests"]
+tutorial = "/tutorials/first-rust-mod/"
+build = "cargo"
+expect = ["Playtime Tracker ready", "Milestone: 1 s played"]
+
+[[example]]
+dir = "first-cpp-mod"
+title = "Milestone Herald"
+language = "C++"
+level = "Start here"
+summary = "Counts frames and announces each second of play as an event. The finished mod from the C++ tutorial."
+teaches = ["fablex_plugin_entry", "plugin_ctx state", "logging", "events", "CMake"]
+tutorial = "/tutorials/first-cpp-mod/"
+build = "cmake"
+expect = ["Milestone Herald ready", "Second 1 of play", "Goodbye"]
+
+[[example]]
+dir = "lua-timers-and-saves"
+title = "Timers and Saves"
+language = "Lua"
+level = "Beginner"
+summary = "One-shot and repeating timers, a frame task that spreads work over frames, and a counter kept in the save's co-save."
+teaches = ["fablex.after", "fablex.every", "fablex.task", "fablex.cosave", "on_save"]
+expect = ["Visit number 1", "total 15", "Three heartbeats"]
+
+[[example]]
+dir = "lua-npc-inspector"
+title = "NPC Inspector"
+language = "Lua"
+level = "Intermediate"
+summary = "Reads NPC relationship and settlement state and reacts to menu events, checking each RPG domain before using it."
+teaches = ["fablex.domains", "required_domains", "fablex.events", "world_ready hook"]
+expect = ["(world_ready) settlement=bowerstone"]
+
+[[example]]
+dir = "hero-morph-unlocker"
+title = "Hero Morph Unlocker"
+language = "Rust"
+level = "Intermediate"
+summary = "Sets hero morph weights and registers a wardrobe item through the Character domain, and degrades cleanly where the domain is missing (as in the mock today)."
+teaches = ["domain queries", "graceful fallback", "MockEngineBridge tests"]
+build = "cargo"
+expect = ["Hero Morph Unlocker registered"]
+
+[[example]]
+dir = "bxml-economy-rebalance"
+title = "Economy Rebalance"
+language = "Data"
+level = "Beginner"
+summary = "Changes shop prices with a composable patch instead of replacing the game file, so it stacks with other mods. Check it with `fablex inspect --trace`."
+teaches = ["patches", "multiply / add / set / upsert", "provenance tracing"]

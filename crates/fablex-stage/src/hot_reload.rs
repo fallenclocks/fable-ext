@@ -1,8 +1,9 @@
 //! USVFS-safe polling hot-reloader using `notify::PollWatcher`.
 //!
 //! Developer feature: the runtime only starts it with `[dev] hot_reload = true` in
-//! `_config/fablex.toml`. It watches each mod's `scripts/` folder and the top level of
-//! `_config/`, never whole mod folders (which can hold gigabytes of assets).
+//! `_config/fablex.toml`. It watches each mod's `scripts/` folder, its
+//! `config.defaults.toml`, and the top level of `_config/`, never whole mod folders (which
+//! can hold gigabytes of assets).
 //!
 //! Avoids Windows `ReadDirectoryChangesW` OS kernel watchers so MO2 USVFS-virtualized
 //! workspaces reload cleanly by watching `real_path` (from `fablex_load_order.json`)
@@ -132,6 +133,11 @@ impl HotReloader {
             if scripts_dir.is_dir() {
                 let _ = watcher.watch(&scripts_dir, RecursiveMode::Recursive);
             }
+            // The mod folder itself, one level only, for `config.defaults.toml`.
+            let defaults = item.watch_root.join("config.defaults.toml");
+            if defaults.is_file() {
+                let _ = watcher.watch(&defaults, RecursiveMode::NonRecursive);
+            }
         }
         if config_dir.is_dir() {
             let _ = watcher.watch(&config_dir, RecursiveMode::NonRecursive);
@@ -193,8 +199,9 @@ impl HotReloader {
                     warn!(
                         mod_id = %mod_id,
                         code = %diag.code,
-                        "Hot-reload rejected/quarantined for mod: {}",
-                        diag.what
+                        "Hot reload failed: {} {}",
+                        diag.what,
+                        diag.why
                     );
                     results.push((mod_id, false));
                 }

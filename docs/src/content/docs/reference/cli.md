@@ -1,21 +1,43 @@
 ---
 title: CLI Reference (fablex)
-description: Command reference for fablex new, check, inspect, mesh, pack, codegen, recon, doctor and explain.
+description: Command reference for fablex new, run, check, inspect, mesh, pack, codegen, recon, doctor and explain.
 ---
 
 The `fablex` executable (`crates/fablex-cli`) is the cross-platform developer and CI tool for FableExt.
 
 ## `fablex new`
 
-Scaffold a new mod directory with `manifest.json`, `config.defaults.toml`, tier templates, `.luarc.json`, and a `MockEngineBridge` test harness:
+Scaffold a mod that builds and runs as generated:
 
 ```bash
-fablex new <mod_id> --tier <asset|script|native> [--dir <path>]
+fablex new <mod_id> --lang <lua|rust|cpp> [--dir <path>] [--sdk-path <checkout>]
+fablex new <mod_id> --tier asset [--dir <path>]
 ```
 
 - `<mod_id>`: Must match `^[a-z0-9][a-z0-9_-]{1,63}$`.
-- `--tier`: `asset` (Tier 1), `script` (Tier 2 Lua 5.4), or `native` (Tier 3 Rust/C ABI).
+- `--lang lua`: Lua script mod (`scripts/init.lua`, `config.defaults.toml`) with editor autocomplete: the API types are copied to `.fablex/types/fablex_api.lua` and wired up in `.luarc.json`, and `.vscode/extensions.json` recommends the Lua extension.
+- `--lang rust`: native plugin crate (`Cargo.toml`, `src/lib.rs`) depending on `fablex-sdk` from the FableExt git repository. `--sdk-path` points it at a local checkout instead.
+- `--lang cpp`: native plugin with `CMakeLists.txt`, `src/plugin.cpp` and a copy of `include/fablex_sdk.h`.
+- `--tier asset`: patches and asset overrides only (`patches/sample.patch.json`, `assets/`). `--tier script` and `--tier native` still work and mean `--lang lua` and `--lang rust`.
 - `--dir`: Optional parent directory (defaults to current working directory).
+
+Native scaffolds list `plugins/<name>.dll` in `manifest.json`; `fablex run` also finds the library in `target/debug`, `target/release` and `build/` while you develop.
+
+## `fablex run`
+
+Run mods in a headless mock game: no game install, no Windows needed.
+
+```bash
+fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame <n>]
+           [--expect <text>]... [--config-dir <dir>] [--verbose]
+```
+
+- Each input is a mod folder (with `manifest.json`) or a mods folder holding several; the default is the current folder. Several mods run together, so cross-mod events work.
+- The mock engine has every RPG domain and the gameplay functions (`fablex.player`, `fablex.inventory`, `fablex.stats`) enabled, backed by in-memory state. Native plugins see no RPG domains yet, as in the game.
+- A session runs `on_init`, `on_world_pre_init`, then `--frames` frames (default 120 at 60 FPS) with `on_world_ready` on frame `--world-ready-frame` (default 1), then `on_shutdown`. Every `fablex.log` line and native log line is printed with its frame number.
+- `--watch` keeps running at about 60 FPS and hot-reloads a mod when you save a `.lua` file under `scripts/`, its `config.defaults.toml`, or its file in `_config/`. A file with a syntax error is reported with its line and the previous version keeps running.
+- `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A plugin that fails to load or a script that stops on an error also fails the run, which makes `fablex run` a one-line CI test for a mod.
+- `fablex run` starts `fablex-mock`, which ships next to `fablex` in the SDK download. From a source checkout, build it with `cargo build -p fablex-stage --features mockgame --bin fablex-mock` (or set `FABLEX_MOCK` to its path).
 
 ## `fablex check`
 

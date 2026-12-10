@@ -1,6 +1,19 @@
-# FableExt Reference Starter Mods (`examples/`)
+# FableExt Example Mods (`examples/`)
 
-This directory contains three self-contained starter mods—one for each FableExt authoring tier—ready to validate, inspect, and package for Mod Organizer 2 and Nexus Mods.
+Small, complete mods in Lua, Rust, C++ and plain patches. Every one is listed in
+[`gallery.toml`](./gallery.toml), and CI builds each one and runs it in the mock game:
+
+```bash
+python3 scripts/onboarding/check_examples.py          # build + run every example and scaffold
+fablex run examples/first-lua-mod                      # run one yourself
+```
+
+The `first-*-mod` folders are the finished code of the [tutorials](https://fable-ext-docs.pages.dev/tutorials/),
+and the docs [gallery page](https://fable-ext-docs.pages.dev/examples/gallery/) is generated from
+`gallery.toml`. To add an example, make a mod folder, add an `[[example]]` entry with the log
+lines that prove it works, and run `check_examples.py --write-docs`.
+
+## The original starter mods
 
 | Starter Mod | Authoring Tier | Summary |
 | :--- | :--- | :--- |

@@ -1,0 +1,134 @@
+---
+title: Your first Rust mod
+description: Make, test, run and package a native FableExt plugin in Rust in about ten minutes, without the game installed.
+---
+
+import { Code, Aside } from '@astrojs/starlight/components';
+import libRs from '../../../../../examples/first-rust-mod/src/lib.rs?raw';
+import configToml from '../../../../../examples/first-rust-mod/config.defaults.toml?raw';
+
+You will make **Playtime Tracker**: a native plugin that counts play time, keeps the total
+in the save's co-save so it carries over between sessions, and tells other mods (Lua or
+native) each time a milestone passes.
+
+**You need:** the [FableExt tools](/tutorials/#the-tools), Rust from
+[rustup.rs](https://rustup.rs) (stable), and git (Cargo fetches the SDK from the FableExt
+repository). On Windows, rustup also asks for the Visual Studio C++ build tools.
+
+<Aside>
+  Most mods are quicker to write in [Lua](/tutorials/first-lua-mod/). Reach for a native
+  plugin when you need to hook game functions, do heavy work every frame, or reuse a
+  native library.
+</Aside>
+
+## 1. Create and build the plugin
+
+```bash
+fablex new first-rust-mod --lang rust
+cd first-rust-mod
+cargo build
+```
+
+```text
+first-rust-mod/
+├── manifest.json            lists plugins/first_rust_mod.dll
+├── config.defaults.toml     settings players can override
+├── Cargo.toml               depends on fablex-sdk
+├── src/lib.rs               your plugin
+└── plugins/                 release builds go here for packaging
+```
+
+## 2. Run it without the game
+
+```bash
+fablex run .
+```
+
+```text
+  load   first-rust-mod 0.1.0
+  plugin first-rust-mod <- ./target/debug/libfirst_rust_mod.so
+  [frame    0] first-rust-mod  info   Hello from first-rust-mod!
+  [frame    1] first-rust-mod  info   The world is ready.
+  PASS
+```
+
+`fablex run` found the library Cargo just built in `target/debug` (on Windows it is
+`first_rust_mod.dll`), loaded it into a mock game, and called your plugin's callbacks
+the same way the game does. There is nothing to copy while you develop.
+
+## 3. Write the plugin
+
+Add `serde` to `Cargo.toml` for reading settings into a struct:
+
+```toml
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+```
+
+Replace `config.defaults.toml`:
+
+<Code code={configToml} lang="toml" title="config.defaults.toml" />
+
+and `src/lib.rs`:
+
+<Code code={libRs} lang="rust" title="src/lib.rs" />
+
+Then build and run again:
+
+```bash
+cargo build && fablex run .
+```
+
+```text
+  [frame    0] first-rust-mod  info   Playtime Tracker ready (0 s played so far)
+  [frame   61] first-rust-mod  info   Milestone: 1 s played
+  PASS
+```
+
+How it fits together:
+
+- **`FablexPlugin`** is the trait FableExt calls: `on_register` once at load, then
+  `on_world_pre_init`, `on_world_ready`, `on_tick` every frame, and `on_unload`. Each one
+  you don't write does nothing. `export_fablex_plugin!` generates the C entry point.
+- **`host.keep()`** returns a `KeptHost` you can store. Only `on_register` receives the
+  host, so keep it there to log, send events or write the co-save from later callbacks.
+- **`host.config::<Settings>()`** reads `config.defaults.toml` merged with the player's
+  `FableExtMods/_config/first-rust-mod.toml` into your struct.
+- **`cosave()`** stores bytes next to the game's save file, under your mod's name only.
+- **`emit_event`** sends JSON to every subscriber. A Lua mod can listen with
+  `fablex.events.on("first-rust-mod.milestone", function(p) ... end)`.
+
+<Aside type="caution" title="A panic or crash stays in your mod">
+  A Rust panic in a callback is caught at the boundary and reported as an error for your
+  mod only. A native crash (access violation) is attributed to your mod in the crash
+  report. Neither is a reason to skip tests: run `cargo test` for the logic that doesn't
+  need the game, like `milestones_fire_once_per_interval` above.
+</Aside>
+
+## 4. Test it
+
+```bash
+cargo test
+fablex run . --expect "Milestone: 1 s played"
+```
+
+`--expect` makes `fablex run` fail unless that line is logged, which turns it into a
+one-line integration test for CI.
+
+## 5. Package it
+
+```bash
+cargo build --release
+# copy target/release/first_rust_mod.dll into plugins/, then:
+fablex pack . --fomod
+```
+
+Players install the zip with Mod Organizer 2, Vortex or by hand into `FableExtMods/`.
+
+## Next steps
+
+- Run it next to the [Lua tutorial mod](/tutorials/first-lua-mod/):
+  `fablex run first-rust-mod first-lua-mod`.
+- The [`fablex-sdk` reference](/reference/abi-sdk-lua/) covers events, co-saves, config,
+  and RPG domain clients.
+- Browse the [example gallery](/examples/gallery/).

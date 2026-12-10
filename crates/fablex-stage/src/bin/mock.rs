@@ -1,0 +1,65 @@
+//! `fablex-mock`: run mods in a headless mock game (what `fablex run` starts).
+
+#![forbid(unsafe_code)]
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+use fablex_core::mockgame::{run, MockOptions};
+
+/// Run FableExt mods in a headless mock game: no game install needed.
+///
+/// Loads Lua scripts and native plugins against a mock engine with every domain and the
+/// gameplay functions enabled, plays a short session (init, world ready, frames, shutdown)
+/// and prints every mod log line. Exits 1 if a mod fails to load, a script stops on an
+/// error, or an --expect line never appears.
+#[derive(Debug, Parser)]
+#[command(name = "fablex-mock", version)]
+struct Args {
+    /// Mod folders (with manifest.json) or mods folders (holding mod folders). Default: `.`
+    #[arg(value_name = "MOD_OR_MODS_DIR")]
+    inputs: Vec<PathBuf>,
+    /// Frames to run before shutting down.
+    #[arg(long, default_value_t = 120)]
+    frames: u32,
+    /// Frame on which on_world_ready fires (0 = before the first frame).
+    #[arg(long, default_value_t = 1)]
+    world_ready_frame: u32,
+    /// Keep running and hot-reload Lua and config files when you save them.
+    #[arg(long)]
+    watch: bool,
+    /// Fail unless some log line contains this text (repeatable).
+    #[arg(long, value_name = "TEXT")]
+    expect: Vec<String>,
+    /// Folder with players' `<mod_id>.toml` config overrides (default: `_config` next to the mods).
+    #[arg(long, value_name = "DIR")]
+    config_dir: Option<PathBuf>,
+    /// Also print framework log lines.
+    #[arg(long, short)]
+    verbose: bool,
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    let inputs = if args.inputs.is_empty() {
+        vec![PathBuf::from(".")]
+    } else {
+        args.inputs
+    };
+    let report = run(&MockOptions {
+        inputs,
+        frames: args.frames,
+        world_ready_frame: args.world_ready_frame,
+        watch: args.watch,
+        expect: args.expect,
+        config_dir: args.config_dir,
+        verbose: args.verbose,
+        ..MockOptions::default()
+    });
+    if report.passed() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}

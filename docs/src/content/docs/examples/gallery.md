@@ -1,0 +1,102 @@
+---
+title: Example gallery
+description: Small, complete FableExt mods in Lua, Rust and C++ that CI builds and runs on every change.
+---
+
+<!-- Generated from examples/gallery.toml by scripts/onboarding/check_examples.py --write-docs. Do not edit. -->
+
+Every mod here is complete and MIT licensed: copy any of them as a starting point.
+CI builds each one and runs it in the [mock game](/reference/cli/#fablex-run) on every
+change, so the code always works with the current FableExt.
+
+Run one yourself from a FableExt checkout:
+
+```bash
+fablex run examples/first-lua-mod
+```
+
+## Lua
+
+### Hero Boost
+
+**Start here** · [`examples/first-lua-mod`](https://github.com/fallenclocks/fable-ext/tree/main/examples/first-lua-mod) · [Tutorial](/tutorials/first-lua-mod/)
+
+God mode, a damage boost and a few potions, all set from config. The finished mod from the Lua tutorial.
+
+Shows: `config`, `on_world_ready`, `fablex.player`, `fablex.inventory`, `fablex.every`.
+
+### Timers and Saves
+
+**Beginner** · [`examples/lua-timers-and-saves`](https://github.com/fallenclocks/fable-ext/tree/main/examples/lua-timers-and-saves)
+
+One-shot and repeating timers, a frame task that spreads work over frames, and a counter kept in the save's co-save.
+
+Shows: `fablex.after`, `fablex.every`, `fablex.task`, `fablex.cosave`, `on_save`.
+
+### NPC Inspector
+
+**Intermediate** · [`examples/lua-npc-inspector`](https://github.com/fallenclocks/fable-ext/tree/main/examples/lua-npc-inspector)
+
+Reads NPC relationship and settlement state and reacts to menu events, checking each RPG domain before using it.
+
+Shows: `fablex.domains`, `required_domains`, `fablex.events`, `world_ready hook`.
+
+## Rust
+
+### Playtime Tracker
+
+**Start here** · [`examples/first-rust-mod`](https://github.com/fallenclocks/fable-ext/tree/main/examples/first-rust-mod) · [Tutorial](/tutorials/first-rust-mod/)
+
+Counts play time across sessions in the co-save and announces milestones to other mods. The finished mod from the Rust tutorial.
+
+Shows: `FablexPlugin`, `KeptHost`, `typed config`, `co-save`, `events`, `unit tests`.
+
+```bash
+cargo build --manifest-path examples/first-rust-mod/Cargo.toml
+fablex run examples/first-rust-mod
+```
+
+### Hero Morph Unlocker
+
+**Intermediate** · [`examples/hero-morph-unlocker`](https://github.com/fallenclocks/fable-ext/tree/main/examples/hero-morph-unlocker)
+
+Sets hero morph weights and registers a wardrobe item through the Character domain, and degrades cleanly where the domain is missing (as in the mock today).
+
+Shows: `domain queries`, `graceful fallback`, `MockEngineBridge tests`.
+
+```bash
+cargo build --manifest-path examples/hero-morph-unlocker/Cargo.toml
+fablex run examples/hero-morph-unlocker
+```
+
+## C++
+
+### Milestone Herald
+
+**Start here** · [`examples/first-cpp-mod`](https://github.com/fallenclocks/fable-ext/tree/main/examples/first-cpp-mod) · [Tutorial](/tutorials/first-cpp-mod/)
+
+Counts frames and announces each second of play as an event. The finished mod from the C++ tutorial.
+
+Shows: `fablex_plugin_entry`, `plugin_ctx state`, `logging`, `events`, `CMake`.
+
+```bash
+cmake -S examples/first-cpp-mod -B examples/first-cpp-mod/build
+cmake --build examples/first-cpp-mod/build
+fablex run examples/first-cpp-mod
+```
+
+## Patches and assets (no code)
+
+### Economy Rebalance
+
+**Beginner** · [`examples/bxml-economy-rebalance`](https://github.com/fallenclocks/fable-ext/tree/main/examples/bxml-economy-rebalance)
+
+Changes shop prices with a composable patch instead of replacing the game file, so it stacks with other mods. Check it with `fablex inspect --trace`.
+
+Shows: `patches`, `multiply / add / set / upsert`, `provenance tracing`.
+
+## Add your example
+
+Make a mod folder under `examples/`, add an `[[example]]` entry to
+`examples/gallery.toml` with the log lines that prove it works (`expect`), then run
+`python3 scripts/onboarding/check_examples.py --write-docs` to refresh this page.
