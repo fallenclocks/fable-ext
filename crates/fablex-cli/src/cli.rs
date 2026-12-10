@@ -153,6 +153,17 @@ pub struct ReconArgs {
     /// Emit structured `ReconReport` JSON (`schema_version: 1`) on stdout with zero log noise.
     #[arg(long)]
     pub json: bool,
+    /// Survey a game install folder instead: archives, compression and encryption,
+    /// `.modelbin` meshes (a parsed sample), middleware DLLs and anti-cheat files.
+    /// Read-only; the report holds relative paths and counts only.
+    #[arg(long)]
+    pub assets: bool,
+    /// With --assets: how many `.modelbin` meshes to parse as a sample.
+    #[arg(long, default_value_t = 50)]
+    pub modelbin_samples: usize,
+    /// With --assets: also write the Markdown summary to this file.
+    #[arg(long)]
+    pub report_md: Option<PathBuf>,
 }
 
 /// Arguments for `fablex addrlib`.
