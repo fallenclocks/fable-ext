@@ -174,6 +174,9 @@ pub struct SolveOptions {
     pub game_build: Option<String>,
     /// Optional runtime RPG domain availability matrix (`FX-E109`); when `None`, all 6 Phase 0 domains are assumed at `0.1.0`.
     pub available_domains: Option<BTreeMap<DomainId, bool>>,
+    /// Mods the runtime has disabled for this session (failed checks, failed plugins, missing
+    /// address-library IDs). They are treated as not enabled, without an `FX-E112` error.
+    pub excluded_mods: BTreeSet<String>,
 }
 
 /// Single resolved active mod in load order (ascending priority).
@@ -321,6 +324,9 @@ impl LoadOrderSolver {
                 .collect();
             enabled.sort_by_key(|(idx, e)| (e.priority, *idx));
             for (_, entry) in enabled {
+                if options.excluded_mods.contains(&entry.mod_id) {
+                    continue;
+                }
                 if by_id.contains_key(&entry.mod_id) {
                     active_entries.push((entry.mod_id.clone(), Some(entry)));
                 } else if !invalid_mod_ids.contains(&entry.mod_id) {
@@ -345,7 +351,9 @@ impl LoadOrderSolver {
             }
         } else {
             for id in by_id.keys() {
-                active_entries.push((id.clone(), None));
+                if !options.excluded_mods.contains(id) {
+                    active_entries.push((id.clone(), None));
+                }
             }
         }
 

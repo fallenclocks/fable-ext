@@ -1360,8 +1360,13 @@ fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<
                 .map_err(|why| LuaError::RuntimeError(format!("cannot hook '{id}': {why}")))?;
             let token = vm_ref.register_lua_callback(func)?;
             let weak_inner = Arc::downgrade(&vm_ref);
-            let host_dispatch = Arc::clone(&host_c);
+            // Weak: the callback lives in a process-wide hook slot and must not keep the
+            // script host (and through it the addressing host) alive after shutdown.
+            let host_dispatch = Arc::downgrade(&host_c);
             let callback: fablex_addrlib::ScriptedHookFn = Arc::new(move |args, original| {
+                let Some(host_dispatch) = host_dispatch.upgrade() else {
+                    return original(args);
+                };
                 let last = std::cell::Cell::new(None::<u64>);
                 let call_original = |a: [u64; 4]| {
                     let value = original(a);

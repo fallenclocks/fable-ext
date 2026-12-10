@@ -386,6 +386,7 @@ fn load_order_solver_mo2_and_standalone_toposort_and_errors() {
             load_order: None,
             game_build: Some("1.0.5".to_owned()),
             available_domains: Some(domains),
+            ..Default::default()
         },
     );
     let codes: BTreeSet<ErrorCode> = err_solve.diagnostics.iter().map(|d| d.code).collect();

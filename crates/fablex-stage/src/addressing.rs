@@ -175,7 +175,14 @@ fn dispatch(slot: usize, args: [u64; 4]) -> u64 {
     // SAFETY: `original` is the trampoline returned by the backend for a target whose
     // script hook is declared as four integer arguments and an integer return.
     let original: ThunkFn = unsafe { core::mem::transmute::<usize, ThunkFn>(state.original) };
-    let call_original = |a: [u64; 4]| original(a[0], a[1], a[2], a[3]);
+    // Remember the original's result so a callback that panics after calling it does
+    // not run the original (and its side effects) a second time.
+    let last = std::cell::Cell::new(None::<u64>);
+    let call_original = |a: [u64; 4]| {
+        let value = original(a[0], a[1], a[2], a[3]);
+        last.set(Some(value));
+        value
+    };
     let callback = state
         .callback
         .read()
@@ -186,7 +193,7 @@ fn dispatch(slot: usize, args: [u64; 4]) -> u64 {
     };
     match catch_unwind(AssertUnwindSafe(|| callback(args, &call_original))) {
         Ok(value) => value,
-        Err(_) => call_original(args),
+        Err(_) => last.get().unwrap_or_else(|| call_original(args)),
     }
 }
 
@@ -589,13 +596,20 @@ impl Addressing for AddressingHost {
     }
 }
 
-impl Drop for AddressingHost {
-    fn drop(&mut self) {
+impl AddressingHost {
+    /// Removes every hook of every mod (shutdown, failed bootstrap).
+    pub fn remove_all_hooks(&self) {
         let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
         let handles: Vec<u64> = state.by_handle.keys().copied().collect();
         for h in handles {
             let _ = self.remove_locked(&mut state, h);
         }
+    }
+}
+
+impl Drop for AddressingHost {
+    fn drop(&mut self) {
+        self.remove_all_hooks();
     }
 }
 
@@ -607,17 +621,49 @@ pub fn boot_for_runtime(
     bridge: &dyn fablex_bridge_api::EngineBridge,
 ) -> (Arc<AddressingHost>, Vec<String>) {
     let image = forzatech_bridge::copy_main_module_image();
-    let (host, log) = AddressingHost::boot(
+    let mut build = bridge.build_info();
+    let mut hash_log = None;
+    // The EXE hash selects stored offsets and the scan cache. Fill it in here when
+    // the bridge does not report one, so neither is skipped in the real game.
+    if image.is_some() && build.exe_sha256.is_none() {
+        match std::env::current_exe().and_then(|exe| file_sha256(&exe)) {
+            Ok(sha) => build.exe_sha256 = Some(sha),
+            Err(e) => hash_log = Some(format!("could not hash the game EXE: {e}")),
+        }
+    }
+    let (host, mut log) = AddressingHost::boot(
         AddressingBoot {
             mods_dir,
-            build: bridge.build_info(),
+            build,
             image: image
                 .as_ref()
                 .map(|(bytes, base)| (bytes.as_slice(), *base)),
         },
         platform_backend(),
     );
+    log.extend(hash_log);
     (Arc::new(host), log)
+}
+
+/// Lower-case hex SHA-256 of a file, read in chunks.
+pub fn file_sha256(path: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 static ACTIVE: OnceLock<RwLock<Option<Arc<AddressingHost>>>> = OnceLock::new();
@@ -629,6 +675,19 @@ fn active_cell() -> &'static RwLock<Option<Arc<AddressingHost>>> {
 /// Publishes the process-wide addressing host used by the native host API.
 pub fn set_active(host: Option<Arc<AddressingHost>>) {
     *active_cell().write().unwrap_or_else(|e| e.into_inner()) = host;
+}
+
+/// Removes every hook on the active host, then clears it. Called on shutdown and when
+/// bootstrap fails after the host was published, so no target stays patched for the
+/// next boot in the same process (its signature would no longer match).
+pub fn deactivate() {
+    let host = active_cell()
+        .write()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(host) = host {
+        host.remove_all_hooks();
+    }
 }
 
 /// Removes every hook owned by `mod_id` on the active host (before its DLL unloads).
@@ -832,6 +891,69 @@ mod tests {
 
     fn host_with(backend: Arc<RecordingBackend>) -> AddressingHost {
         AddressingHost::from_parts(None, 0, GameBuildInfo::default(), Box::new(backend))
+    }
+
+    static GAME_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    extern "C" fn game_counted(a: u64, _b: u64, _c: u64, _d: u64) -> u64 {
+        GAME_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        a + 1
+    }
+
+    extern "C" fn game_sub(a: u64, b: u64, _c: u64, _d: u64) -> u64 {
+        a - b
+    }
+
+    #[test]
+    fn panicking_callback_after_original_does_not_rerun_it() {
+        let backend = Arc::new(RecordingBackend::default());
+        let host = host_with(Arc::clone(&backend));
+        let target = game_counted as *const () as usize as u64;
+        host.hook_scripted(
+            "panicky",
+            target,
+            Arc::new(|args, original| {
+                let _ = original(args);
+                panic!("callback fault after the original ran");
+            }),
+        )
+        .unwrap();
+        let before = GAME_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+        let detour = backend.detour_for(target as usize).unwrap();
+        assert_eq!(detour(41, 0, 0, 0), 42);
+        assert_eq!(
+            GAME_CALLS.load(std::sync::atomic::Ordering::SeqCst) - before,
+            1,
+            "the original must run exactly once"
+        );
+        host.unhook_all("panicky");
+    }
+
+    #[test]
+    fn remove_all_hooks_unpatches_while_host_is_still_referenced() {
+        let backend = Arc::new(RecordingBackend::default());
+        let host = Arc::new(host_with(Arc::clone(&backend)));
+        let target = game_sub as *const () as usize as u64;
+        host.hook_scripted("lua_mod", target, Arc::new(|a, o| o(a) + 5))
+            .unwrap();
+        // Something else (a script host, a stray callback) still holds the host, so
+        // Drop would not run: shutdown must unpatch explicitly.
+        let _still_held = Arc::clone(&host);
+        assert!(backend.enabled(target as usize));
+        host.remove_all_hooks();
+        assert!(!backend.enabled(target as usize));
+        assert!(host.active_hooks().is_empty());
+    }
+
+    #[test]
+    fn file_sha256_matches_known_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.exe");
+        std::fs::write(&path, b"abc").unwrap();
+        assert_eq!(
+            file_sha256(&path).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]

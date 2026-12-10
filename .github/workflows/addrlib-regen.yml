@@ -76,7 +76,13 @@ jobs:
     env:
       TABLE: data/addrlib/fablex-ids.json
     steps:
+      # Pushes and PRs made with the default GITHUB_TOKEN do not start other
+      # workflows, so the generated table would never get CI. Set the
+      # ADDRLIB_PR_TOKEN secret (fine-grained PAT or GitHub App token with
+      # contents + pull-requests write on this repo) to get CI on regen PRs.
       - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.ADDRLIB_PR_TOKEN || github.token }}
 
       - name: Detect installed Steam build
         id: detect
@@ -130,18 +136,36 @@ jobs:
         if: steps.known.outputs.known != 'true'
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.ADDRLIB_PR_TOKEN || github.token }}
+          HAS_PR_TOKEN: ${{ secrets.ADDRLIB_PR_TOKEN != '' }}
         run: |
           $build = "${{ steps.detect.outputs.steam_build_id }}"
           $branch = "addrlib/steam-build-$build"
+          $repo = "${{ github.repository }}"
           git config user.name "fablex-addrlib-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c $branch
           git add $env:TABLE
           git commit -m "data(addrlib): IDs for Steam build $build"
-          git push -u origin $branch --force-with-lease
+          # The branch belongs to this job alone, and a re-run (while an earlier regen PR
+          # is still open) must replace it. The shallow checkout has no tracking ref for
+          # it, so --force-with-lease would always be rejected.
+          git push --force origin "HEAD:refs/heads/$branch"
+          if ($LASTEXITCODE -ne 0) { throw "push to $branch failed" }
+
+          $owner = $repo.Split('/')[0]
+          $open = gh api "repos/$repo/pulls?state=open&head=${owner}:$branch" --jq 'length'
+          if ($LASTEXITCODE -ne 0) { throw "could not list pull requests" }
+          if ([int]$open -gt 0) {
+            "Updated the existing pull request for ``$branch``." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+            exit 0
+          }
           $title = "Address library: Steam build $build"
           if ("${{ steps.regen.outputs.broken }}" -eq 'true') { $title += " (broken IDs need signatures)" }
-          gh api "repos/${{ github.repository }}/pulls" -f title="$title" -f head="$branch" `
+          gh api "repos/$repo/pulls" -f title="$title" -f head="$branch" `
             -f base="${{ github.event.repository.default_branch }}" `
             -F body=@"${{ steps.regen.outputs.report }}"
+          if ($LASTEXITCODE -ne 0) { throw "could not open the pull request" }
+          if ($env:HAS_PR_TOKEN -ne 'true') {
+            "ADDRLIB_PR_TOKEN is not set: CI will not run on this PR until someone pushes to it." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          }

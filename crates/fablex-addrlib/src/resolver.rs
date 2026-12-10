@@ -110,8 +110,8 @@ pub struct CacheFile {
 /// Options for [`resolve`].
 #[derive(Debug, Clone, Default)]
 pub struct ResolveOptions {
-    /// `FableExtMods/_runtime` directory. When set, unknown builds read and write
-    /// `addrlib/<sha256>.json` beneath it.
+    /// `FableExtMods/_runtime` directory. When set, a scan (on an unknown build, or for
+    /// IDs a known build has no valid offset for) is cached in `addrlib/<sha256>.json`.
     pub runtime_dir: Option<PathBuf>,
     /// Ignore and overwrite any existing cache (used by `fablex addrlib scan`).
     pub ignore_cache: bool,
@@ -222,7 +222,9 @@ pub fn resolve(
     };
 
     let fingerprint = table.fingerprint();
-    let cache_path = if build.is_none() && is_valid_sha256(&exe_sha256) {
+    // Known builds use the cache too: it only matters for IDs whose stored offset is
+    // missing or stale, and keeps a broken ID from being rescanned on every boot.
+    let cache_path = if is_valid_sha256(&exe_sha256) {
         options.cache_path(&exe_sha256)
     } else {
         None

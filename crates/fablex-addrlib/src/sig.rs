@@ -25,6 +25,10 @@ use crate::rva::Rva;
 
 const MAX_REPORTED: usize = 8;
 
+/// Highest vtable slot a signature may name. Real vtables are far smaller; the
+/// bound catches typos before they reach pointer arithmetic.
+pub const MAX_VTABLE_SLOT: u32 = 4096;
+
 /// Follows a RIP-relative 32-bit displacement found at the anchor.
 ///
 /// `target = anchor + insn_len + i32_at(anchor + disp_at)`.
@@ -139,11 +143,14 @@ impl Signature {
                 }
                 check_rip(rip)
             }
-            Self::VtableSlot { type_name, .. } => {
+            Self::VtableSlot { type_name, slot } => {
                 if !type_name.starts_with(".?A") || !type_name.ends_with("@@") {
                     return Err(format!(
                         "type_name '{type_name}' is not a decorated MSVC RTTI name (.?AV...@@)"
                     ));
+                }
+                if *slot > MAX_VTABLE_SLOT {
+                    return Err(format!("vtable slot {slot} exceeds {MAX_VTABLE_SLOT}"));
                 }
                 Ok(())
             }
@@ -200,7 +207,10 @@ fn apply(
     let Some(rip) = rip else {
         return Ok(Rva(at));
     };
-    let disp_rva = Rva(at + u32::from(rip.disp_at));
+    let disp_rva = at
+        .checked_add(u32::from(rip.disp_at))
+        .map(Rva)
+        .ok_or_else(|| oob(at.into(), "the image"))?;
     let disp = image
         .read_i32(disp_rva)
         .ok_or_else(|| oob(i64::from(disp_rva.0), "the image"))?;
@@ -212,14 +222,24 @@ fn apply(
     Ok(Rva(target_u32))
 }
 
-fn find_all(haystack: &[u8], needle: &[u8], limit: usize) -> Vec<usize> {
+/// Returns up to `limit` offsets where `needle` occurs and `accept(offset)` holds.
+/// The filter runs inside the scan, so rejected matches never use up the limit.
+fn find_all(
+    haystack: &[u8],
+    needle: &[u8],
+    limit: usize,
+    accept: impl Fn(usize) -> bool,
+) -> Vec<usize> {
     let mut out = Vec::new();
     if needle.is_empty() || haystack.len() < needle.len() {
         return out;
     }
     let first = needle[0];
     for start in 0..=(haystack.len() - needle.len()) {
-        if haystack[start] == first && &haystack[start..start + needle.len()] == needle {
+        if haystack[start] == first
+            && &haystack[start..start + needle.len()] == needle
+            && accept(start)
+        {
             out.push(start);
             if out.len() >= limit {
                 break;
@@ -236,11 +256,13 @@ fn find_unique_string(image: &PeImage<'_>, text: &str) -> Result<Rva, SigError> 
     needle.push(0);
     let mut hits = Vec::new();
     for (section, bytes) in image.data_sections() {
-        for rel in find_all(bytes, &needle, MAX_REPORTED) {
-            // Require a string start: previous byte is NUL or the section start.
-            if rel == 0 || bytes[rel - 1] == 0 {
-                hits.push(section.virtual_address + rel as u32);
-            }
+        // Require a string start: previous byte is NUL or the section start. Filtering
+        // inside the scan keeps suffix matches ("OnApplyDamage") from hiding the real one.
+        let starts = find_all(bytes, &needle, MAX_REPORTED, |rel| {
+            rel == 0 || bytes[rel - 1] == 0
+        });
+        for rel in starts {
+            hits.push(section.virtual_address + rel as u32);
         }
     }
     match hits.as_slice() {
@@ -357,7 +379,15 @@ fn resolve_vtable_slot(image: &PeImage<'_>, type_name: &str, slot: u32) -> Resul
         _ => return Err(ambiguous(format!("vtable for {type_name}"), vtables)),
     };
 
-    let slot_rva = Rva(vtable + slot * 8);
+    let slot_rva = slot
+        .checked_mul(8)
+        .and_then(|bytes| vtable.checked_add(bytes))
+        .map(Rva)
+        .ok_or_else(|| SigError::OutOfBounds {
+            what: what.clone(),
+            rva: u64::from(vtable) + u64::from(slot) * 8,
+            expected: "the vtable's section",
+        })?;
     let pointer = image
         .read_u64(slot_rva)
         .ok_or_else(|| SigError::OutOfBounds {

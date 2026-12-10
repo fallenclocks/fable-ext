@@ -93,8 +93,8 @@ The table is a separate, versioned data file shipped in `FableExtMods/_bin/`. It
 Resolution order at startup, per ID:
 
 1. **Known build** (EXE hash listed): the stored RVA, after a bounds check.
-2. **Seen before on this machine**: `_runtime/addrlib/<sha256>.json` from an earlier scan.
-3. **Unknown build** (a patch the table has not caught up with): each signature is tried in order. The first one that matches **exactly once** wins. A pattern that matches twice is rejected (`FX-E303`), never guessed.
+2. **Seen before on this machine**: `_runtime/addrlib/<sha256>.json` from an earlier scan, including IDs that failed, so a broken ID is not rescanned on every launch.
+3. **Scan** (an unknown build the table has not caught up with, or an ID the known build has no valid offset for): each signature is tried in order. The first one that matches **exactly once** wins. A pattern that matches twice is rejected (`FX-E303`), never guessed.
 
 Signature kinds:
 
@@ -115,4 +115,4 @@ fablex addrlib regen --table fablex-ids.json --exe "<game>/Fable.exe" \
   --steam-build-id 12345678 --write --report-md report.md
 ```
 
-`regen` rescans every ID, diffs against the last known build and reports each ID as unchanged, moved, added or **broken** (exit code 2 when any ID is broken). The `Address library regeneration` workflow runs this only on a self-hosted runner that has the game installed. It reads the local Steam app manifest (no Steam credentials), reads the EXE in place, and opens a pull request that changes only the ID table. A GitHub-hosted dry run exercises the same pipeline on a synthetic sample game.
+`regen` rescans every ID, diffs against the last known build and reports each ID as unchanged, moved, added or **broken** (exit code 2 when any ID is broken). The `Address library regeneration` workflow runs this only on a self-hosted runner that has the game installed. It reads the local Steam app manifest (no Steam credentials), reads the EXE in place, and opens a pull request that changes only the ID table (or updates the one already open for that build). Set the `ADDRLIB_PR_TOKEN` secret to a token with contents and pull-request write access so CI runs on those pull requests; with the default token GitHub does not start other workflows. A GitHub-hosted dry run exercises the same pipeline on a synthetic sample game.

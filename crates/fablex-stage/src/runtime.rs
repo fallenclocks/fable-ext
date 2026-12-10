@@ -235,24 +235,10 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
         ));
     }
 
-    // Step 4: Materialize patched cache files into `_runtime/cache/` and mount VFS overrides.
-    if let Err(err) = materialize_cache_and_vfs(
-        &mods_dir,
-        &outcome.patched_documents,
-        &outcome.vfs,
-        &bridge,
-        &mut tx,
-    ) {
-        let report = tx.rollback(err.clone(), outcome.report.load_order.clone());
-        bridge.shutdown();
-        return Err(format!(
-            "FX-E407: cache/VFS mount failed ({err}); rolled back {} steps",
-            report.reverted_steps.len()
-        ));
-    }
-
-    // Step 4b: Address library. Resolve every ID for this build, then disable only the
-    // mods whose `requires_ids` did not resolve (FX-E304); everything else keeps loading.
+    // Step 3b: Address library. Resolve every ID for this build, then disable only the
+    // mods whose `requires_ids` did not resolve (FX-E304), with their dependents. This
+    // runs before any file is mounted so a disabled mod contributes no VFS override or
+    // data patch either: the preflight is re-run with those mods excluded.
     let (addressing, addr_log) = crate::addressing::boot_for_runtime(&mods_dir, &*bridge);
     for msg in &addr_log {
         let line = serde_json::json!({
@@ -276,7 +262,55 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
         .to_string();
         append_runtime_log(&mods_dir, &line);
     }
-    let resolved_mods = required.kept;
+    let outcome = if required.disabled.is_empty() {
+        outcome
+    } else {
+        let rerun_opts = SceneCheckOptions {
+            excluded_mods: required.disabled.iter().cloned().collect(),
+            ..check_opts
+        };
+        let rerun = check_mods_dir(&mods_dir, &rerun_opts);
+        if rerun.report.summary.errors > 0 {
+            for diag in &rerun.report.diagnostics {
+                let line = serde_json::json!({
+                    "code": diag.code.as_str(),
+                    "level": diag.severity.to_string(),
+                    "component": "fablex-scene",
+                    "message": diag.what,
+                })
+                .to_string();
+                append_runtime_log(&mods_dir, &line);
+            }
+            let report = tx.rollback(
+                "scene preflight errors after disabling mods with missing IDs",
+                rerun.report.load_order.clone(),
+            );
+            bridge.shutdown();
+            return Err(format!(
+                "FX-E407: scene preflight failed with {} error(s) after FX-E304; rolled back {} steps",
+                rerun.report.summary.errors,
+                report.reverted_steps.len()
+            ));
+        }
+        rerun
+    };
+    let resolved_mods = outcome.resolved_mods.clone();
+
+    // Step 4: Materialize patched cache files into `_runtime/cache/` and mount VFS overrides.
+    if let Err(err) = materialize_cache_and_vfs(
+        &mods_dir,
+        &outcome.patched_documents,
+        &outcome.vfs,
+        &bridge,
+        &mut tx,
+    ) {
+        let report = tx.rollback(err.clone(), outcome.report.load_order.clone());
+        bridge.shutdown();
+        return Err(format!(
+            "FX-E407: cache/VFS mount failed ({err}); rolled back {} steps",
+            report.reverted_steps.len()
+        ));
+    }
     crate::addressing::set_active(Some(Arc::clone(&addressing)));
 
     // Step 5-6: Boot Tier 2 Lua 5.4 VMs (with per-mod quarantine isolation).
@@ -345,6 +379,7 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
 
                 if let Err(err) = native_plugins.load_plugin(&resolved.mod_id, &dll_path) {
                     native_plugins.unload_all();
+                    crate::addressing::deactivate();
                     let rb = tx.rollback(err.clone(), [resolved.mod_id.clone()]);
                     bridge.shutdown();
                     return Err(format!(
@@ -478,7 +513,9 @@ pub fn shutdown_runtime() -> FablexStatus {
             .script_host
             .dispatch_lifecycle_global("on_shutdown", None);
         rt.native_plugins.unload_all();
-        crate::addressing::set_active(None);
+        // Unpatch every hook, Lua ones included, so the next boot in this process sees
+        // the original prologues and the signatures still match.
+        crate::addressing::deactivate();
         if let Some(tx) = rt.transaction_log.take() {
             let _ = tx.rollback("runtime shutdown cleanup", std::iter::empty::<String>());
         }

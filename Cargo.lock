@@ -505,6 +505,7 @@ dependencies = [
  "notify",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "toml 0.8.23",

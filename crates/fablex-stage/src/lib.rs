@@ -302,4 +302,58 @@ mod tests {
             .expect("spawn recon report test thread");
         handle.join().expect("stage recon test thread panicked");
     }
+
+    #[test]
+    fn mod_disabled_for_missing_ids_mounts_no_files() {
+        let _runtime_guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = std::thread::Builder::new()
+            .name("stage_required_ids".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let tmp = tempdir().unwrap();
+                let mods_dir = tmp.path().join("FableExtMods");
+                let write_mod = |id: &str, requires_ids: &[&str]| {
+                    let dir = mods_dir.join(id);
+                    fs::create_dir_all(dir.join("assets/data")).unwrap();
+                    fs::write(dir.join(format!("assets/data/{id}.txt")), id).unwrap();
+                    fs::write(
+                        dir.join("manifest.json"),
+                        serde_json::json!({
+                            "schema_version": 1,
+                            "mod_id": id,
+                            "name": id,
+                            "version": "1.0.0",
+                            "author": "Test",
+                            "abi_version": "1.0",
+                            "requires_ids": requires_ids,
+                        })
+                        .to_string(),
+                    )
+                    .unwrap();
+                };
+                write_mod("mod_keep", &[]);
+                // No game image off Windows, so every ID is unresolved.
+                write_mod("mod_needs_ids", &["player.apply_damage"]);
+
+                let _ = shutdown_runtime();
+                bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+
+                let log_raw =
+                    fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+                assert!(log_raw.contains("FX-E304") && log_raw.contains("mod_needs_ids"));
+                let index: serde_json::Value = serde_json::from_str(
+                    &fs::read_to_string(mods_dir.join("_runtime/cache/cache_index.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    index["vfs_layers"], 1,
+                    "only mod_keep's override may be mounted: {index}"
+                );
+                shutdown_runtime();
+            })
+            .expect("spawn required ids test thread");
+        handle
+            .join()
+            .expect("stage required ids test thread panicked");
+    }
 }

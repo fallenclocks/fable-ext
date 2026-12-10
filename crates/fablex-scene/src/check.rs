@@ -27,6 +27,8 @@ pub struct SceneCheckOptions {
     pub base_documents: BTreeMap<VPath, DataDocument>,
     /// When `true`, warnings fail [`CheckReport::ok`].
     pub strict: bool,
+    /// Mods to treat as disabled (see [`crate::SolveOptions::excluded_mods`]).
+    pub excluded_mods: BTreeSet<String>,
 }
 
 /// Complete scene preflight result returned by [`check_mods_dir`].
@@ -71,6 +73,7 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
         load_order: lo_input,
         game_build: options.game_build.clone(),
         available_domains: options.available_domains.clone(),
+        excluded_mods: options.excluded_mods.clone(),
     };
 
     let solved =

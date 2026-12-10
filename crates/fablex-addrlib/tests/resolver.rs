@@ -208,6 +208,55 @@ fn string_must_be_a_whole_string_not_a_suffix() {
 }
 
 #[test]
+fn unique_string_is_found_after_many_suffix_matches() {
+    let mut text = Blob::code(section_rva(0), 0x100);
+    let mut rdata = Blob::data(section_rva(1), 0x400);
+    // Twelve strings ending in "ApplyDamage" come first; none may use up the scan.
+    for i in 0..12 {
+        rdata.put_cstr(0x10 + i * 0x20, &format!("Pre{i}ApplyDamage"));
+    }
+    let s = rdata.put_cstr(0x300, "ApplyDamage");
+    let lea = text.put_lea_rcx(0x10, s);
+    let bytes = PeBuilder::new()
+        .section(".text", SCN_CODE, text.bytes)
+        .section(".rdata", SCN_RDATA, rdata.bytes)
+        .build_file();
+    let image = PeImage::from_file_bytes(&bytes).unwrap();
+    let sig = Signature::StringRef {
+        string: "ApplyDamage".into(),
+        offset: 0,
+        rip: None,
+    };
+    assert_eq!(sig.resolve(&image).unwrap(), Rva(lea));
+}
+
+#[test]
+fn oversized_vtable_slot_is_rejected_not_wrapped() {
+    let sig = Signature::VtableSlot {
+        type_name: ".?AVPlayer@@".into(),
+        slot: u32::MAX,
+    };
+    assert!(sig.validate().unwrap_err().contains("exceeds"));
+
+    // Even unvalidated, resolving must fail cleanly instead of overflowing.
+    let base = 0x1_4000_0000;
+    let mut text = Blob::code(section_rva(0), 0x100);
+    let method = text.put(0x20, &[0xC3]);
+    let mut rdata = Blob::data(section_rva(1), 0x200);
+    rdata.put_rtti_vtable(0x20, base, ".?AVPlayer@@", &[method]);
+    let bytes = PeBuilder::new()
+        .image_base(base)
+        .section(".text", SCN_CODE, text.bytes)
+        .section(".rdata", SCN_RDATA, rdata.bytes)
+        .build_file();
+    let image = PeImage::from_file_bytes(&bytes).unwrap();
+    assert!(matches!(
+        sig.resolve(&image),
+        Err(SigError::OutOfBounds { .. })
+    ));
+}
+
+#[test]
 fn function_id_landing_in_data_is_rejected() {
     let game = sample_game(0, false, false);
     let bytes = game.builder.build_file();
@@ -262,6 +311,43 @@ fn unknown_build_writes_cache_and_reuses_it() {
         .resolved
         .values()
         .all(|r| matches!(r.source, ResolvedSource::Scan { .. })));
+}
+
+#[test]
+fn known_build_caches_ids_it_had_to_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = ResolveOptions {
+        runtime_dir: Some(dir.path().to_path_buf()),
+        ignore_cache: false,
+    };
+    // Known build with stored offsets for everything except the broken spawn_item.
+    let game = sample_game(0, false, true);
+    let bytes = game.builder.build_file();
+    let image = PeImage::from_file_bytes(&bytes).unwrap();
+    let mut t = table();
+    let mut build = fablex_addrlib::BuildEntry::default();
+    for (id, rva) in &game.expected {
+        if *id != "world.spawn_item" {
+            build.offsets.insert((*id).to_owned(), Rva(*rva));
+        }
+    }
+    t.builds.insert(SHA_A.to_owned(), build);
+
+    let first = resolve(&t, SHA_A, &image, &opts);
+    assert!(first.known_build);
+    assert!(first.failed.contains_key("world.spawn_item"));
+    assert!(dir
+        .path()
+        .join("addrlib")
+        .join(format!("{SHA_A}.json"))
+        .exists());
+
+    let second = resolve(&t, SHA_A, &image, &opts);
+    assert!(second.failed["world.spawn_item"].attempts[0].starts_with("cached failure"));
+    assert!(second
+        .resolved
+        .values()
+        .all(|r| r.source == ResolvedSource::Table));
 }
 
 #[test]
