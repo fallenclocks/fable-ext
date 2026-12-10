@@ -439,6 +439,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     }
 
     $outcome = 'timeout'
+    $doneAt = $null
     $note = ''
     $relaunched = $false
     $firstHeartbeatAt = $null
@@ -459,7 +460,13 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
                 $lastHeartbeatChange = Get-Date
             }
         }
-        if (@($mine | Where-Object { $_.type -eq 'done' }).Count -gt 0) { $outcome = 'done'; break }
+        if (@($mine | Where-Object { $_.type -eq 'done' }).Count -gt 0) {
+            # The crash scenario's few cases finish on the first frame; the test plugin
+            # faults on its 30th tick, so keep watching until the game dies.
+            if ($scenario -ne 'crash') { $outcome = 'done'; break }
+            if ($null -eq $doneAt) { $doneAt = Get-Date }
+            if (((Get-Date) - $doneAt).TotalSeconds -gt 120) { $outcome = 'no-crash'; break }
+        }
 
         if ($proc.HasExited) {
             $exitCode = $null
