@@ -11,6 +11,7 @@
 pub mod bridge;
 pub mod domains;
 pub mod error;
+pub mod gameplay;
 pub mod mock;
 pub mod pattern;
 pub mod types;
@@ -37,6 +38,10 @@ pub use error::{
     ERROR_CODE_SIGNATURE_UNRESOLVED,
 };
 pub use fablex_abi::FablexDomainId;
+pub use gameplay::{
+    GameplayBridge, GameplayIdEntry, GameplayIdKind, InMemoryGameplayBridge, PLACEHOLDER_ITEM_IDS,
+    PLACEHOLDER_STAT_IDS,
+};
 pub use mock::{
     MockCharacterBridge, MockCombatBridge, MockEconomyBridge, MockEngineBridge,
     MockNpcSocialBridge, MockUiBridge, MockWorldBridge, MountedOverride,

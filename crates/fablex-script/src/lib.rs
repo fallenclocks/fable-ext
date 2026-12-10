@@ -13,6 +13,7 @@ mod bindings;
 pub mod codegen;
 pub mod console;
 pub mod events;
+mod gameplay;
 pub mod host;
 mod runtime;
 mod sandbox;

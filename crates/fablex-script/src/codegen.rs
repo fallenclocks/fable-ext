@@ -397,5 +397,6 @@ pub fn generate_luals_stubs() -> String {
     )
     .expect("in-memory write");
 
+    out.push_str(crate::gameplay::GAMEPLAY_LUALS_STUBS);
     out
 }
