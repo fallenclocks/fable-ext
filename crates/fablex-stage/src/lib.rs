@@ -19,9 +19,11 @@ pub use native_loader::{NativeHostContext, NativePluginManager};
 pub use runtime::{
     active_script_host, boot_stage, boot_stage0, boot_stage1, bootstrap_runtime_with_dir,
     disabled_mods, fablex_boot_stage, fablex_bootstrap, fablex_bootstrap_with_mods_dir,
-    fablex_frames_ticked, fablex_is_bootstrapped, fablex_notify_world_ready, fablex_shutdown,
-    fablex_tick, frames_ticked, notify_world_ready, poll_hot_reloads_now, resolve_mods_dir,
-    shutdown_runtime, tick_runtime, BootStage, FablexUserFlags, StageRuntime,
+    fablex_frames_ticked, fablex_is_bootstrapped, fablex_notify_game_loaded,
+    fablex_notify_game_saved, fablex_notify_world_ready, fablex_shutdown, fablex_tick,
+    frames_ticked, notify_game_loaded, notify_game_saved, notify_world_ready, poll_hot_reloads_now,
+    resolve_mods_dir, shutdown_runtime, tick_runtime, BootStage, FablexUserFlags, StageRuntime,
+    TOPIC_GAME_LOADED, TOPIC_GAME_SAVING,
 };
 
 /// Crate identifier constant.
@@ -544,6 +546,59 @@ mod tests {
                 host.eval_json_in_mod("quiet", "rev", "return REV").unwrap(),
                 serde_json::json!(1)
             );
+            shutdown_runtime();
+        });
+    }
+
+    #[test]
+    fn cosave_is_written_next_to_the_save_and_restored_on_load() {
+        run_isolated("stage_cosave", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            let saves = tmp.path().join("saves");
+            fs::create_dir_all(&saves).unwrap();
+            lua_mod(
+                &mods_dir,
+                "keeper",
+                "GOLD = 0\nSAVES = 0\nLOADS = 0\n\
+                 function on_save() SAVES = SAVES + 1; fablex.cosave.set('gold', GOLD) end\n\
+                 function on_load() LOADS = LOADS + 1; GOLD = fablex.cosave.get('gold') or -1 end\n",
+            );
+            let save = saves.join("slot1.sav");
+            fs::write(&save, b"game save bytes").unwrap();
+
+            let _ = shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let host = active_script_host().unwrap();
+            host.exec_in_mod("keeper", "set_gold", "GOLD = 1234")
+                .unwrap();
+            let sidecar = notify_game_saved(&save).unwrap();
+            assert_eq!(sidecar, saves.join("slot1.fablex"));
+            assert!(sidecar.is_file());
+
+            // A fresh session starts empty until the game loads that save.
+            shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let host = active_script_host().unwrap();
+            let eval = |e: &str| host.eval_json_in_mod("keeper", "probe", e).unwrap();
+            assert_eq!(eval("return GOLD"), serde_json::json!(0));
+            notify_game_loaded(&save).unwrap();
+            assert_eq!(eval("return GOLD"), serde_json::json!(1234));
+            assert_eq!(eval("return LOADS"), serde_json::json!(1));
+
+            // A save without a sidecar loads with an empty co-save.
+            let other = saves.join("slot2.sav");
+            fs::write(&other, b"x").unwrap();
+            notify_game_loaded(&other).unwrap();
+            assert_eq!(eval("return GOLD"), serde_json::json!(-1));
+
+            // A corrupt sidecar is moved aside and never blocks the load.
+            fs::write(saves.join("slot1.fablex"), b"garbage").unwrap();
+            notify_game_loaded(&save).unwrap();
+            assert!(saves.join("slot1.fablex.corrupt").is_file());
+            assert_eq!(eval("return GOLD"), serde_json::json!(-1));
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-E403"));
             shutdown_runtime();
         });
     }

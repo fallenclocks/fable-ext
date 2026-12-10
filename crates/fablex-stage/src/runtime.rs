@@ -31,6 +31,7 @@ use fablex_bridge_api::{DomainId, EngineBridge, HookContext, HookPoint, Override
 use fablex_scene::data_doc::DataDocument;
 use fablex_scene::{LoadOrderFile, ResolvedMod, SceneCheckOptions, TransactionLog};
 use fablex_script::{ScriptHost, ScriptHostOptions};
+use fablex_sdk::{cosave_path_for_save, CoSaveStore};
 use forzatech_bridge::{
     detect_safe_mode_from_env_and_args, frame, gating_build_string, probe_current_process,
     BridgeConfig, BuildIdentity, ForzaTechBridge, FX_E310_CODE,
@@ -97,6 +98,7 @@ pub fn boot_stage() -> BootStage {
 /// Stage 1 state: everything that runs mod code.
 struct LiveRuntime {
     script_host: Arc<ScriptHost>,
+    cosave: Arc<Mutex<CoSaveStore>>,
     native_plugins: NativePluginManager,
     hot_reloader: Option<HotReloader>,
 }
@@ -120,6 +122,8 @@ pub struct StageRuntime {
     live: Option<LiveRuntime>,
     frames_ticked: u64,
     world_ready_count: u64,
+    /// Save file the current co-save belongs to (last save written or loaded).
+    current_save: Option<PathBuf>,
     crashwatch: Option<CrashWatchSession>,
 }
 
@@ -386,6 +390,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         live: None,
         frames_ticked: 0,
         world_ready_count: 0,
+        current_save: None,
         crashwatch,
     };
     update_crashwatch_snapshots(&rt);
@@ -435,11 +440,14 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     let mut tx = rt.transaction_log.take().unwrap_or_default();
 
     // Shared script host state (event bus, co-saves) used by both tiers.
+    // The co-save store stays in memory and is written next to the game save when the game
+    // saves (`notify_game_saved`), and replaced when it loads one (`notify_game_loaded`).
     let cfg_override_dir = mods_dir.join("_config");
+    let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
     let script_host = Arc::new(ScriptHost::new(ScriptHostOptions {
         engine_bridge: rt.bridge.clone(),
         multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
-        cosave: Arc::new(Mutex::new(fablex_sdk::CoSaveStore::new())),
+        cosave: Arc::clone(&cosave),
         config_override_dir: cfg_override_dir
             .is_dir()
             .then_some(cfg_override_dir.clone()),
@@ -541,6 +549,7 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     rt.transaction_log = Some(tx);
     rt.live = Some(LiveRuntime {
         script_host: Arc::clone(&script_host),
+        cosave,
         native_plugins,
         hot_reloader,
     });
@@ -735,6 +744,120 @@ fn fire_world_ready_locked(rt: &mut StageRuntime, source: &str) {
     live.native_plugins.fire_world_ready();
 }
 
+/// Event-bus topic emitted (to Lua and native subscribers) right before the co-save is
+/// written, so mods can store their state. Payload: `{"save_path": "..."}`.
+pub const TOPIC_GAME_SAVING: &str = "fablex.game.saving";
+/// Event-bus topic emitted after a save's co-save has been loaded. Payload: `{"save_path": ...,
+/// "had_cosave": bool}`.
+pub const TOPIC_GAME_LOADED: &str = "fablex.game.loaded";
+
+/// The game wrote `save_path`: lets mods update their co-save data (Lua `on_save`,
+/// `fablex.game.saving`), then atomically writes `<save>.fablex` next to it.
+///
+/// Called by the game's save hook once the address library locates it, and by
+/// `fablex_notify_game_saved`.
+pub fn notify_game_saved(save_path: &Path) -> Result<PathBuf, String> {
+    let mut slot = lock_runtime();
+    let Some(rt) = slot.as_mut() else {
+        return Err("runtime not booted".to_owned());
+    };
+    if rt.live.is_none() {
+        boot_stage1_locked(rt, "game-saved");
+    }
+    let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    let payload = serde_json::json!({ "save_path": save_path.to_string_lossy() });
+    let _ = live.script_host.dispatch_lifecycle_global("on_save", None);
+    let _ = live
+        .script_host
+        .event_bus()
+        .emit(TOPIC_GAME_SAVING, &payload);
+
+    let sidecar = cosave_path_for_save(save_path);
+    let result = live
+        .cosave
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .save_to_file(&sidecar);
+    let line = match &result {
+        Ok(()) => serde_json::json!({
+            "code": "FX-I030",
+            "level": "info",
+            "component": "fablex-cosave",
+            "message": "Co-save written",
+            "path": sidecar.to_string_lossy(),
+        }),
+        Err(err) => serde_json::json!({
+            "code": "FX-E403",
+            "level": "error",
+            "component": "fablex-cosave",
+            "message": format!("Co-save write failed: {err}"),
+            "path": sidecar.to_string_lossy(),
+        }),
+    };
+    rt.log(&line.to_string());
+    result.map_err(|e| e.to_string())?;
+    rt.current_save = Some(save_path.to_path_buf());
+    Ok(sidecar)
+}
+
+/// The game loaded `save_path`: replaces the in-memory co-save with `<save>.fablex` (or an
+/// empty one when the save has none), then fires Lua `on_load` and `fablex.game.loaded`.
+///
+/// A corrupt sidecar is renamed to `<save>.fablex.corrupt` and an empty store is used, so a
+/// bad file never blocks loading the game.
+pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
+    let mut slot = lock_runtime();
+    let Some(rt) = slot.as_mut() else {
+        return Err("runtime not booted".to_owned());
+    };
+    if rt.live.is_none() {
+        boot_stage1_locked(rt, "game-loaded");
+    }
+    let sidecar = cosave_path_for_save(save_path);
+    let had_cosave = sidecar.is_file();
+    let (store, line) = match CoSaveStore::load_or_new(&sidecar) {
+        Ok(store) => (
+            store,
+            serde_json::json!({
+                "code": "FX-I031",
+                "level": "info",
+                "component": "fablex-cosave",
+                "message": if had_cosave { "Co-save loaded" } else { "Save has no co-save; starting empty" },
+                "path": sidecar.to_string_lossy(),
+            }),
+        ),
+        Err(err) => {
+            let quarantine = sidecar.with_extension("fablex.corrupt");
+            let _ = fs::rename(&sidecar, &quarantine);
+            (
+                CoSaveStore::new(),
+                serde_json::json!({
+                    "code": "FX-E403",
+                    "level": "error",
+                    "component": "fablex-cosave",
+                    "message": format!("Co-save unreadable, moved aside and starting empty: {err}"),
+                    "path": sidecar.to_string_lossy(),
+                    "moved_to": quarantine.to_string_lossy(),
+                }),
+            )
+        }
+    };
+    rt.log(&line.to_string());
+    rt.current_save = Some(save_path.to_path_buf());
+    let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;
+    let payload = serde_json::json!({
+        "save_path": save_path.to_string_lossy(),
+        "had_cosave": had_cosave,
+    });
+    let _ = live
+        .script_host
+        .event_bus()
+        .emit(TOPIC_GAME_LOADED, &payload);
+    let _ = live.script_host.dispatch_lifecycle_global("on_load", None);
+    Ok(())
+}
+
 /// Number of runtime ticks since Stage 1 (Present-driven or manual).
 #[must_use]
 pub fn frames_ticked() -> u64 {
@@ -842,6 +965,47 @@ pub extern "C" fn fablex_frames_ticked() -> u64 {
 #[no_mangle]
 pub extern "C" fn fablex_notify_world_ready() -> i32 {
     notify_world_ready().as_i32()
+}
+
+unsafe fn path_from_utf8(ptr: *const u8, len: usize) -> Option<PathBuf> {
+    if ptr.is_null() || len == 0 {
+        return None;
+    }
+    // SAFETY: Caller supplies a readable slice of `len` bytes.
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    std::str::from_utf8(slice).ok().map(PathBuf::from)
+}
+
+/// C ABI "the game wrote this save file" notification (UTF-8 path); writes the co-save.
+///
+/// # Safety
+///
+/// `save_path_utf8` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fablex_notify_game_saved(save_path_utf8: *const u8, len: usize) -> i32 {
+    let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
+        return FablexStatus::ErrInvalidArg.as_i32();
+    };
+    match notify_game_saved(&path) {
+        Ok(_) => FablexStatus::Ok.as_i32(),
+        Err(_) => FablexStatus::ErrInternal.as_i32(),
+    }
+}
+
+/// C ABI "the game loaded this save file" notification (UTF-8 path); loads the co-save.
+///
+/// # Safety
+///
+/// `save_path_utf8` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fablex_notify_game_loaded(save_path_utf8: *const u8, len: usize) -> i32 {
+    let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
+        return FablexStatus::ErrInvalidArg.as_i32();
+    };
+    match notify_game_loaded(&path) {
+        Ok(()) => FablexStatus::Ok.as_i32(),
+        Err(_) => FablexStatus::ErrInternal.as_i32(),
+    }
 }
 
 /// C ABI helper allowing host test binaries to pass an explicit UTF-8 `mods_dir` (Stage 0).
