@@ -5,6 +5,7 @@ pub mod crash_protocol;
 pub mod hot_reload;
 pub mod native_loader;
 pub mod runtime;
+pub mod safety_gate;
 
 pub use crash_protocol::{
     pack_crash_report_zip, CrashAttribution, CrashBundleData, CrashSharedMemory, CRASH_SHM_MAGIC,
