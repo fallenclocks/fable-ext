@@ -1,5 +1,5 @@
 //! `fablex check` — validates manifests, load order, `.patch.json`, Lua 5.4 syntax,
-//! and ForzaTech binary asset headers (`FX-E101`–`FX-E401`).
+//! ForzaTech binary asset headers, and mesh lint (`FX-E101`–`FX-E401`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -92,6 +92,7 @@ pub fn run_check_pipeline(
         validate_load_order_json_schema(&schemas, lo_path, &mut diagnostics);
     }
 
+    let mut shipped_assets = Vec::new();
     for resolved in &outcome.resolved_mods {
         if let Some(ref mod_dir) = resolved.mod_dir {
             let mf_path = mod_dir.join("manifest.json");
@@ -116,10 +117,21 @@ pub fn run_check_pipeline(
             // 3. Tier 1 ForzaTech binary asset header validation (FX-E203).
             validate_mod_assets(&resolved.mod_id, mod_dir, &mut diagnostics);
 
+            // 3b. Mesh lint on decoded `.modelbin` files (FX-E220..FX-E232).
+            let (paths, _not_decoded) =
+                crate::mesh::lint_mod_meshes(&resolved.mod_id, mod_dir, &mut diagnostics);
+            shipped_assets.extend(paths);
+
             // 4. Optional config.ui.toml settings description (FX-E113 / FX-E114).
             validate_config_ui(&schemas, &resolved.mod_id, mod_dir, &mut diagnostics);
         }
     }
+
+    // 5. Asset paths that differ only by letter case (FX-E233).
+    diagnostics.extend(crate::mesh::lint::case_only_path_collisions(
+        &shipped_assets,
+        &[],
+    ));
 
     Ok(CheckReport::from_parts(
         outcome.report.load_order,

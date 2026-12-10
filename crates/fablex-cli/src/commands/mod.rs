@@ -4,6 +4,7 @@ pub mod addrlib;
 pub mod check;
 pub mod codegen;
 pub mod inspect;
+pub mod mesh;
 pub mod new;
 pub mod pack;
 pub mod recon;

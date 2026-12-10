@@ -1,6 +1,6 @@
 ---
 title: CLI Reference (fablex)
-description: Command reference for fablex new, fablex check, fablex inspect, fablex pack, fablex codegen, and fablex recon.
+description: Command reference for fablex new, fablex check, fablex inspect, fablex mesh, fablex pack, fablex codegen, and fablex recon.
 ---
 
 The `fablex` executable (`crates/fablex-cli`) is the cross-platform developer and CI tool for FableExt.
@@ -82,6 +82,24 @@ Supported `forzatech-formats` containers and tables:
 - `.str` (`FSTR` / `LSBL` / `LSB2` localization tables)
 - `.zip` / `.minizip` (ZIP64, Forza LZX method `21` decoding, encrypted method `22` detection, `PGZP` streams)
 - `.slt` / SQLite 3 (schema inspector with clean TFIT-encryption detection)
+
+For a `.modelbin`, `fablex inspect` prints the blob table and points at `fablex mesh info`, which shows more.
+
+## `fablex mesh`
+
+Inspect, survey and lint `.modelbin` meshes. Full guide: [Mesh tools](/reference/mesh-tools/).
+
+```bash
+fablex mesh info <file> [--entry <ARCHIVE_PATH>] [--json]
+fablex mesh survey <dir> [--json] [--out <file>] [--paths] [--all-grub] [--no-archives] [--label <text>]
+fablex mesh survey-diff <a.json> <b.json> [--json]
+fablex mesh check <file|mod_dir|mods_dir> [--json] [--reference <ref.json>] [--family <id>] [--strict]
+```
+
+- `info`: bundle version, blob table (tags, versions, sizes, metadata tags, `Name` metadata) and, once a decoder exists for the bundle's version, meshes, skeleton and morph targets. `--json` follows [`mesh_info.schema.json`](/schemas/mesh_info.schema.json). Fields that are not decoded yet are reported as `not_decoded`, never guessed.
+- `survey`: statistics across a folder and the `.zip` archives in it: blob tags and versions, metadata tags, bundle versions, parse failures by error code. The report holds counts only, no file contents or names, and paths only with `--paths`, so it is safe to share. `--json` follows [`mesh_survey.schema.json`](/schemas/mesh_survey.schema.json).
+- `survey-diff`: compares two survey reports, for example two games or the same game before and after a patch, and lists every counter that changed.
+- `check`: runs the mesh lint rules ([`FX-E220` to `FX-E233`](/reference/error-codes/)). `fablex check` runs the same rules on every mod. Exits `1` on errors (and on warnings with `--strict`).
 
 ## `fablex pack`
 
