@@ -86,7 +86,10 @@ $Profiles = @{
             'bin\x64\dinput8.dll', 'bin\x64\global.ini', 'bin\x64\ReShade.ini', 'bin\x64\reshade-shaders',
             'bin\x64\plugins\cyber_engine_tweaks', 'red4ext', 'engine\tools\scc.exe.bak'
         )
-        OtherModDirsNonEmpty = @('archive\pc\mod', 'r6\scripts', 'r6\tweaks', 'mods')
+        OtherModDirsNonEmpty = @('archive\pc\mod', 'r6\scripts', 'r6\tweaks')
+        # REDmod folders: only subfolders with an info.json are mods. The game can create
+        # the folder itself, with other files in it.
+        RedModDirs    = @('mods')
     }
     fable = @{
         Name = 'Fable'
@@ -216,6 +219,14 @@ function Find-OtherMods($prof, [string]$gameDir) {
         $p = Join-Path $gameDir $rel
         if ((Test-Path -LiteralPath $p) -and (Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
             $found += "$rel\ (not empty)"
+        }
+    }
+    foreach ($rel in @($prof.RedModDirs)) {
+        if (-not $rel) { continue }
+        $p = Join-Path $gameDir $rel
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        foreach ($d in @(Get-ChildItem -LiteralPath $p -Directory -Force -ErrorAction SilentlyContinue)) {
+            if (Test-Path -LiteralPath (Join-Path $d.FullName 'info.json')) { $found += "$rel\$($d.Name) (REDmod)" }
         }
     }
     return , $found
