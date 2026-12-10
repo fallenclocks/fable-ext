@@ -30,6 +30,24 @@ use forzatech_formats::{
     FormatError,
 };
 
+/// XMemCompress-framed LZX, as decoded by `forzatech_formats::lzx`.
+fn xmem_lzx_compress(data: &[u8]) -> Vec<u8> {
+    let mut enc = lzxc::Encoder::new(lzxc::WindowSize::KB128);
+    let mut out = Vec::new();
+    for chunk in data.chunks(32 * 1024) {
+        let compressed = enc.encode_chunk(chunk);
+        if chunk.len() == 32 * 1024 {
+            out.extend_from_slice(&(compressed.len() as u16).to_be_bytes());
+        } else {
+            out.push(0xFF);
+            out.extend_from_slice(&(chunk.len() as u16).to_be_bytes());
+            out.extend_from_slice(&(compressed.len() as u16).to_be_bytes());
+        }
+        out.extend_from_slice(&compressed);
+    }
+    out
+}
+
 fn build_realistic_economy_bxml() -> BxmlDocument {
     let mut root = BxmlNode::new("Economy");
     root.set_attr("schema_version", "2");
@@ -570,7 +588,7 @@ fn fh5_multi_table_slt_with_indexes_views_and_tfit_detection() {
 }
 
 #[test]
-fn zip_store_deflate_extraction_lzx_rejection_and_zip_bomb_guards() {
+fn zip_store_deflate_lzx_extraction_encrypted_rejection_and_zip_bomb_guards() {
     let tmp = tempfile::tempdir().expect("tempdir");
 
     let economy_doc = build_realistic_economy_bxml();
@@ -684,7 +702,8 @@ fn zip_store_deflate_extraction_lzx_rejection_and_zip_bomb_guards() {
         "expected CorruptArchive on CRC mismatch, got {crc_err:?}"
     );
 
-    // 3. Forza LZX (method 21), Encrypted Forza LZX (method 22), and bit-0 encrypted entries
+    // 3. Forza LZX (method 21, decoded), encrypted method 22, and bit-0 encrypted entries
+    let lzx_payload = xmem_lzx_compress(&model_bytes);
     let forza_zip = build_synthetic_zip(
         &[
             SyntheticZipEntry {
@@ -699,9 +718,9 @@ fn zip_store_deflate_extraction_lzx_rejection_and_zip_bomb_guards() {
                 name: "Media/Cars/Car.modelbin",
                 method: 21,
                 general_purpose_flags: 0x0800,
-                payload: b"FORZA_LZX21_STREAM",
-                uncompressed_size: 4096,
-                crc32: 0x1122_3344,
+                payload: &lzx_payload,
+                uncompressed_size: model_bytes.len() as u64,
+                crc32: crc32_ieee(&model_bytes),
             },
             SyntheticZipEntry {
                 name: "Media/Db/Content.slt",
@@ -733,9 +752,19 @@ fn zip_store_deflate_extraction_lzx_rejection_and_zip_bomb_guards() {
         economy_bytes
     );
 
+    // Method 21 decodes from memory and from disk.
+    assert_eq!(
+        extract_zip_entry(&forza_zip, "Media/Cars/Car.modelbin", 1024 * 1024).expect("lzx mem"),
+        model_bytes
+    );
+    assert_eq!(
+        extract_zip_entry_from_file(&forza_zip_path, "Media/Cars/Car.modelbin", 1024 * 1024)
+            .expect("lzx file"),
+        model_bytes
+    );
+
     for (entry, expected_phrase) in [
-        ("Media/Cars/Car.modelbin", "Forza LZX (method 21)"),
-        ("Media/Db/Content.slt", "Encrypted Forza LZX (method 22)"),
+        ("Media/Db/Content.slt", "method 22, TransformIT"),
         ("Media/Scripts/Secret.bin", "encrypted storage"),
     ] {
         for err in [
@@ -749,12 +778,30 @@ fn zip_store_deflate_extraction_lzx_rejection_and_zip_bomb_guards() {
             );
             let msg = err.to_string();
             assert!(
-                msg.contains(expected_phrase)
-                    && msg.contains("requires runtime post-decryption extraction"),
+                msg.contains(expected_phrase),
                 "unexpected error message for '{entry}': {msg}"
             );
         }
     }
+
+    // A method-21 entry whose CRC does not match is rejected.
+    let bad_crc_lzx = build_synthetic_zip(
+        &[SyntheticZipEntry {
+            name: "Media/Cars/Car.modelbin",
+            method: 21,
+            general_purpose_flags: 0x0800,
+            payload: &lzx_payload,
+            uncompressed_size: model_bytes.len() as u64,
+            crc32: crc32_ieee(&model_bytes) ^ 1,
+        }],
+        "bad crc",
+        false,
+    )
+    .expect("build bad-crc lzx zip");
+    assert!(matches!(
+        extract_zip_entry(&bad_crc_lzx, "Media/Cars/Car.modelbin", 1024 * 1024),
+        Err(FormatError::CorruptArchive { .. })
+    ));
 
     // 4a. Zip-bomb rejection (declared uncompressed_size > max_uncompressed_bytes)
     let bomb_payload = vec![0u8; 512 * 1024];

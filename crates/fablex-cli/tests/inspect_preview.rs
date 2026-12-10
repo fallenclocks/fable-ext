@@ -479,7 +479,7 @@ fn inspect_trace_game_build_gates_when_build_gte_and_preview_aborts_on_error() {
 }
 
 #[test]
-fn inspect_forza_lzx_entries_return_helpful_error_without_panic() {
+fn inspect_forza_lzx_entries_decode_and_encrypted_entries_fail_cleanly() {
     let tmp = TempDir::new().expect("tempdir");
     let forza_zip = build_synthetic_zip(
         &[
@@ -516,24 +516,76 @@ fn inspect_forza_lzx_entries_return_helpful_error_without_panic() {
         .expect("inspect top-level forza zip");
     assert!(top.status.success());
 
-    // Verify --entry on method 21 & 22 gives helpful error
+    // A corrupt method-21 stream and an encrypted method-22 entry fail cleanly.
     for (entry, expected) in [
-        ("data/car.bxml", "Forza LZX (method 21)"),
-        ("db/content.slt", "Encrypted Forza LZX (method 22)"),
+        ("data/car.bxml", "lzx"),
+        ("db/content.slt", "method 22, TransformIT"),
     ] {
         let res = Command::new(fablex_exe())
             .args(["inspect"])
             .arg(&zip_path)
             .args(["--entry", entry])
             .output()
-            .expect("inspect forza lzx entry");
+            .expect("inspect forza entry");
         assert!(!res.status.success());
         let stderr = String::from_utf8_lossy(&res.stderr);
-        assert!(!stderr.contains("panicked at"));
+        assert!(!stderr.contains("panicked at"), "{stderr}");
         assert!(
-            stderr.contains(expected)
-                && stderr.contains("requires runtime post-decryption extraction"),
-            "stderr missing helpful Forza LZX message for {entry}: {stderr}"
+            stderr.contains(expected),
+            "stderr missing helpful message for {entry}: {stderr}"
         );
     }
+
+    // A valid method-21 entry decodes and inspects like any other .bxml.
+    let doc_bytes = BxmlDocument::new(BxmlNode::new("Items").with_attr("id", "lzx"))
+        .to_bytes()
+        .expect("encode bxml");
+    let mut packed = Vec::new();
+    let compressed = lzxc::Encoder::new(lzxc::WindowSize::KB128).encode_chunk(&doc_bytes);
+    packed.push(0xFF);
+    packed.extend_from_slice(&(doc_bytes.len() as u16).to_be_bytes());
+    packed.extend_from_slice(&(compressed.len() as u16).to_be_bytes());
+    packed.extend_from_slice(&compressed);
+    let crc = {
+        let mut h = 0xFFFF_FFFFu32;
+        for &b in &doc_bytes {
+            h ^= u32::from(b);
+            for _ in 0..8 {
+                h = if h & 1 != 0 {
+                    (h >> 1) ^ 0xEDB8_8320
+                } else {
+                    h >> 1
+                };
+            }
+        }
+        !h
+    };
+    let good_zip = build_synthetic_zip(
+        &[SyntheticZipEntry {
+            name: "data/items.bxml",
+            method: 21,
+            general_purpose_flags: 0x0800,
+            payload: &packed,
+            uncompressed_size: doc_bytes.len() as u64,
+            crc32: crc,
+        }],
+        "ForzaTech",
+        false,
+    )
+    .expect("build lzx zip");
+    let good_path = tmp.path().join("lzx_ok.zip");
+    fs::write(&good_path, &good_zip).expect("write lzx zip");
+    let ok = Command::new(fablex_exe())
+        .args(["inspect"])
+        .arg(&good_path)
+        .args(["--entry", "data/items.bxml", "--json"])
+        .output()
+        .expect("inspect lzx entry");
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let payload: serde_json::Value = serde_json::from_slice(&ok.stdout).expect("json");
+    assert_eq!(payload["summary"]["root_tag"], "Items");
 }

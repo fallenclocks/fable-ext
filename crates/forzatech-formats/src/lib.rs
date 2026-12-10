@@ -10,7 +10,7 @@
 //! - `.materialbin` / `.shaderbin` ([`material`]): `'Grub'`, `MATL`/`MATI`, `DXBC`, and `SHDR`/`DXIL` container inspectors.
 //! - `.bxml` ([`bxml`]): ForzaTech binary XML reader & deterministic writer (layout per ForzaTools).
 //! - `.str` ([`str_table`]): Canonical `FSTR` (UTF-8 / UTF-16LE) and ForzaTech `LSBL`/`LSB2` localization reader.
-//! - `.zip` / `.minizip` ([`archive`]): Pure-Rust ZIP EOCD/ZIP64/Central Directory parser (recognizing ForzaTech LZX methods 21/22) and `PGZP` `.minizip` inspector.
+//! - `.zip` / `.minizip` ([`archive`]): Pure-Rust ZIP EOCD/ZIP64/Central Directory parser and `PGZP` `.minizip` inspector. Extracts Store, Deflate and Forza LZX (method 21, via [`lzx`]); recognizes but never decrypts TransformIT-encrypted entries (method 22).
 //! - `.slt` / SQLite 3 ([`slt`]): Zero-`unsafe` read-only SQLite 3 schema inspector with clean TFIT-encryption detection (no proprietary decryption keys bundled).
 
 #![forbid(unsafe_code)]
@@ -20,6 +20,7 @@ pub mod archive;
 pub mod bxml;
 pub mod detect;
 pub mod error;
+pub mod lzx;
 pub mod material;
 pub mod modelbin;
 mod reader;

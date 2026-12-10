@@ -112,7 +112,7 @@ See [FX-E* Error Code Catalog](/reference/error-codes/) and [Fault Isolation & S
 Use `fablex inspect` directly against live archives extracted or mounted from your Fable installation:
 
 ```bash
-# Check archive compression methods (Store / Deflate / Forza LZX 21 / Encrypted LZX 22)
+# Check archive compression methods (Store / Deflate / Forza LZX 21 / encrypted 22)
 fablex inspect /path/to/Fable/Media/Packages/Data.zip
 
 # Inspect an archived .slt SQLite database or detect TFIT encryption

@@ -48,7 +48,7 @@ fablex inspect <file_or_archive> [--entry <ARCHIVE_PATH>] [--trace] [--patches <
 
 Supported flags:
 
-- `--entry <ARCHIVE_PATH>`: Extract and inspect (or `--trace`) a member path inside a `.zip` archive completely in memory. Forza LZX entries (methods `21`/`22`) return a clear diagnostic without panicking.
+- `--entry <ARCHIVE_PATH>`: Extract and inspect (or `--trace`) a member path inside a `.zip` archive completely in memory. Store, Deflate and Forza LZX (method `21`, `XMemCompress` framing) entries are decoded. Encrypted entries (method `22`, TransformIT in Forza Horizon 5) return a clear diagnostic: FableExt ships no keys and only reads them at runtime after the game decrypts them.
 - `--trace`: Trace patch application and per-node provenance transformations (`base -> mod_a(*1.2) -> mod_b(+10)`) on a `.bxml` file or archive entry.
 - `--patches <MODS_DIR>`: Load `<mod_id>/patches/*.patch.json` from a staging directory during `--trace`.
 - `--diff`: Compute and display semantic before→after `.bxml` diffs (requires `--trace`).
@@ -80,7 +80,7 @@ Supported `forzatech-formats` containers and tables:
 - `.materialbin` / `.shaderbin` (`Grub`, `MATL`/`MATI`, `DXBC`, `SHDR`/`DXIL`)
 - `.bxml` (ForzaTech binary XML, shown as the typed patch view; see [Binary XML format](/reference/bxml-format/); `--trace` / `--diff` / `--write-preview`)
 - `.str` (`FSTR` / `LSBL` / `LSB2` localization tables)
-- `.zip` / `.minizip` (ZIP64 & ForzaTech LZX methods `21`/`22`, `PGZP` streams)
+- `.zip` / `.minizip` (ZIP64, Forza LZX method `21` decoding, encrypted method `22` detection, `PGZP` streams)
 - `.slt` / SQLite 3 (schema inspector with clean TFIT-encryption detection)
 
 ## `fablex pack`

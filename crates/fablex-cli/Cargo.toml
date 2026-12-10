@@ -35,6 +35,7 @@ jsonschema.workspace = true
 cbindgen.workspace = true
 
 [dev-dependencies]
+lzxc.workspace = true
 tempfile.workspace = true
 
 [lints]

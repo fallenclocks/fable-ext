@@ -370,6 +370,7 @@ dependencies = [
  "fablex-sdk",
  "forzatech-formats",
  "jsonschema",
+ "lzxc",
  "semver",
  "serde",
  "serde_json",
@@ -552,7 +553,10 @@ dependencies = [
 name = "forzatech-formats"
 version = "0.1.0"
 dependencies = [
+ "crc32fast",
  "jsonschema",
+ "lzxc",
+ "lzxd",
  "rusqlite",
  "serde",
  "serde_json",
@@ -839,6 +843,18 @@ dependencies = [
  "cc",
  "which",
 ]
+
+[[package]]
+name = "lzxc"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b0cc6c8be21bf14a789c60724ba56dbe7ff2e5ac28a40135ccac3b309655b38e"
+
+[[package]]
+name = "lzxd"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c17f346186eccb574ba5581acefc514f0c70a642db4f96e245034a0a158a7168"
 
 [[package]]
 name = "matchers"
