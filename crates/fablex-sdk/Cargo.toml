@@ -6,6 +6,11 @@ license.workspace = true
 repository.workspace = true
 description = "Safe Rust SDK wrappers, config layering, keybinds, and co-save API for FableExt"
 
+[features]
+# Parked 0.x RPG domain wrappers (character, ui, economy, npc_social, combat, world).
+# Not part of the launch surface: the in-game host returns NULL for every domain.
+experimental-domains = []
+
 [dependencies]
 fablex-abi.workspace = true
 serde.workspace = true
@@ -15,6 +20,7 @@ bitflags.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+fablex-sdk = { path = ".", features = ["experimental-domains"] }
 tempfile.workspace = true
 
 [lints]

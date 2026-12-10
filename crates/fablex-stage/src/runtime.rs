@@ -309,7 +309,7 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
         event_bus: Arc::clone(script_host.event_bus()),
         cosave: Arc::clone(script_host.cosave()),
         merged_configs: Mutex::new(merged_configs),
-        domain_available: [true; 6],
+        domain_available: domain_availability_array(&*bridge),
     });
 
     for resolved in &outcome.resolved_mods {
@@ -374,15 +374,8 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
                 .collect::<Vec<_>>(),
         )
         .unwrap_or_else(|_| "[]".to_string());
-        let domains_json = serde_json::json!({
-            "character": true,
-            "ui": flags.overlay_enabled,
-            "economy": true,
-            "npc_social": true,
-            "combat": true,
-            "world": true,
-        })
-        .to_string();
+        let domains_json = serde_json::to_string(&domain_availability_map(&*bridge))
+            .unwrap_or_else(|_| "{}".to_string());
         let env_json = serde_json::json!({
             "game_build": identity.info,
             "abi_major": FABLEX_ABI_MAJOR,
@@ -645,6 +638,20 @@ fn domain_availability_map(bridge: &dyn EngineBridge) -> BTreeMap<DomainId, bool
         map.insert(dom, avail);
     }
     map
+}
+
+/// `[Character, Ui, Economy, NpcSocial, Combat, World]` availability for the native host.
+fn domain_availability_array(bridge: &dyn EngineBridge) -> [bool; 6] {
+    let map = domain_availability_map(bridge);
+    [
+        DomainId::Character,
+        DomainId::Ui,
+        DomainId::Economy,
+        DomainId::NpcSocial,
+        DomainId::Combat,
+        DomainId::World,
+    ]
+    .map(|d| map.get(&d).copied().unwrap_or(false))
 }
 
 fn append_runtime_log(mods_dir: &Path, json_line: &str) {
