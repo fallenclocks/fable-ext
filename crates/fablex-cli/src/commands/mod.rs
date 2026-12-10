@@ -6,6 +6,7 @@ pub mod codegen;
 pub mod doctor;
 pub mod explain;
 pub mod inspect;
+pub mod mesh;
 pub mod new;
 pub mod pack;
 pub mod recon;

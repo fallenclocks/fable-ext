@@ -47,6 +47,7 @@ export default defineConfig({
           items: [
             { label: 'FX-E* Error Code Catalog', slug: 'reference/error-codes' },
             { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
+            { label: 'Mesh tools (fablex mesh)', slug: 'reference/mesh-tools' },
             { label: 'JSON Schemas', slug: 'reference/schemas' },
             { label: 'Settings Description (config.ui.toml)', slug: 'reference/settings-schema' },
             { label: 'Mod Settings Menu', slug: 'reference/settings-menu' },

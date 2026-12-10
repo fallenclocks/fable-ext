@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[command(
     name = "fablex",
     version,
-    about = "Unified FableExt CLI (new, check, inspect, pack, codegen, recon, doctor, explain)",
+    about = "Unified FableExt CLI (new, check, inspect, pack, codegen, recon, mesh, doctor, explain)",
     propagate_version = true
 )]
 pub struct Cli {
@@ -35,6 +35,8 @@ pub enum Commands {
     Addrlib(AddrlibArgs),
     /// Analyze Day-1 Recon Mode reports (`recon_report.json` / `recon.log`) or offline PE32+ binaries.
     Recon(ReconArgs),
+    /// Inspect, survey and lint `.modelbin` meshes.
+    Mesh(MeshArgs),
     /// For players: check a FableExt install and explain, in plain words, why it is not working.
     Doctor(DoctorArgs),
     /// Explain an `FX-*` code in plain words and say what to do about it.
@@ -293,5 +295,83 @@ pub enum AddrlibCommand {
         /// and one ambiguous signature).
         #[arg(long, default_value_t = 0)]
         variant: u8,
+    },
+}
+
+/// Arguments for `fablex mesh`.
+#[derive(Debug, Clone, Args)]
+pub struct MeshArgs {
+    /// Mesh action.
+    #[command(subcommand)]
+    pub command: MeshCommand,
+}
+
+/// `fablex mesh` actions.
+#[derive(Debug, Clone, Subcommand)]
+pub enum MeshCommand {
+    /// Show what is in one `.modelbin`: bundle version, blob table, metadata tags and,
+    /// once a decoder exists for its version, meshes, skeleton and morphs.
+    Info {
+        /// A `.modelbin` file, or a `.zip` archive with `--entry`.
+        file: PathBuf,
+        /// Read this member of a `.zip` archive, in memory.
+        #[arg(long, value_name = "ARCHIVE_PATH")]
+        entry: Option<String>,
+        /// Emit JSON (`schemas/mesh_info.schema.json`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Count blob tags, versions and parse failures across a folder. The report holds
+    /// statistics only (no file contents, no names, no paths unless `--paths`), so it is
+    /// safe to share.
+    Survey {
+        /// Folder (or single file) to survey. Files stay on this machine.
+        dir: PathBuf,
+        /// Emit JSON (`schemas/mesh_survey.schema.json`).
+        #[arg(long)]
+        json: bool,
+        /// Also write the JSON report to this file.
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// List every file with its result (paths make the report specific to your install).
+        #[arg(long)]
+        paths: bool,
+        /// Survey every file that starts with 'Grub' magic, not only `.modelbin`.
+        #[arg(long)]
+        all_grub: bool,
+        /// Do not look inside `.zip` archives.
+        #[arg(long)]
+        no_archives: bool,
+        /// Free-text label stored in the report, such as "game 1.2 patch".
+        #[arg(long)]
+        label: Option<String>,
+    },
+    /// Compare two `fablex mesh survey --json` reports (two games or two patches).
+    SurveyDiff {
+        /// First report.
+        a: PathBuf,
+        /// Second report.
+        b: PathBuf,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the mesh lint rules (FX-E220 to FX-E233) on a `.modelbin`, a mod folder, or a
+    /// `FableExtMods/` folder. `fablex check` runs the same rules.
+    Check {
+        /// File, mod folder (with `manifest.json`) or mods folder.
+        path: PathBuf,
+        /// Emit the `fablex check --json` envelope.
+        #[arg(long)]
+        json: bool,
+        /// Body family reference data (JSON from the mapping run) to check fit against.
+        #[arg(long, value_name = "PATH")]
+        reference: Option<PathBuf>,
+        /// Body family the mesh is meant for (checked against `--reference`).
+        #[arg(long)]
+        family: Option<String>,
+        /// Fail on warnings too.
+        #[arg(long)]
+        strict: bool,
     },
 }

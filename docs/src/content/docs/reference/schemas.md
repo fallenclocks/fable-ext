@@ -3,7 +3,7 @@ title: JSON Schemas
 description: Locked Draft 2020-12 JSON Schema contracts for mod manifests, declarative patches, MO2/standalone load order, and per-mod settings descriptions.
 ---
 
-FableExt locks four **JSON Schema Draft 2020-12** contracts in `schemas/` (served directly from `/schemas/` on this site and verified in CI by `schema_parity` tests).
+FableExt locks four **JSON Schema Draft 2020-12** input contracts and two output contracts in `schemas/` (served directly from `/schemas/` on this site and verified in CI by `schema_parity` tests).
 
 ## 1. Mod Manifest (`manifest.schema.json`)
 
@@ -34,3 +34,15 @@ FableExt locks four **JSON Schema Draft 2020-12** contracts in `schemas/` (serve
 - **Location in mod:** `<mod_id>/config.ui.toml` (optional; TOML validated as JSON)
 - **Required fields:** `schema_version` (`1`), `pages` (each with `sections`, each with typed `settings` of type `bool`, `int`, `float`, `enum`, `string` or `keybind`).
 - Violations emit `FX-E113`; disagreement with `config.defaults.toml` emits `FX-E114`. The in-game menu that renders it is not built yet. Full guide: [Settings description schema](/reference/settings-schema/).
+
+## 5. Mesh info report (`mesh_info.schema.json`)
+
+- **Schema file:** [`mesh_info.schema.json`](/schemas/mesh_info.schema.json)
+- **Produced by:** `fablex mesh info <file> --json`
+- **Fields:** `schema_version` (`1`), `report` (`"mesh_info"`), `file`, optional `entry`, `bundle` (byte order, version, sizes, blob count), `blobs` (tag, version, offset, size, optional `name`, metadata tags), `tag_counts`, `unknown_tags`, and `decoded`: either `{ "status": "not_decoded", "reason": ... }` or the decoded `meshes`, `skeleton`, `materials` and `morph_targets`.
+
+## 6. Mesh survey report (`mesh_survey.schema.json`)
+
+- **Schema file:** [`mesh_survey.schema.json`](/schemas/mesh_survey.schema.json)
+- **Produced by:** `fablex mesh survey <dir> --json`; compared with `fablex mesh survey-diff`.
+- **Fields:** counts only. Every key is limited by a pattern (4CC tags, version numbers, size buckets, error codes) and every histogram to 257 keys, so the report cannot carry file contents. `paths` appears only with `--paths`. See [Mesh tools](/reference/mesh-tools/).

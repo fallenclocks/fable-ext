@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/mesh_survey.schema.json",
+  "title": "FableExt mesh survey report",
+  "description": "Output of `fablex mesh survey --json`: statistics about every model bundle under a folder. It holds counts, version numbers, 4CC tags and error codes only, so it is safe to share. Every key is constrained here so the report cannot carry file contents; `paths` appears only with --paths.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "report",
+    "fablex_version",
+    "label",
+    "scope",
+    "totals",
+    "extensions",
+    "bundle_versions",
+    "endianness",
+    "blob_tags",
+    "metadata_tags",
+    "blobs_per_bundle",
+    "bundle_sizes",
+    "failures",
+    "decoded"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "report": {
+      "const": "mesh_survey"
+    },
+    "fablex_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"
+    },
+    "label": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 200
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "all_grub",
+        "archives"
+      ],
+      "properties": {
+        "all_grub": {
+          "type": "boolean"
+        },
+        "archives": {
+          "type": "boolean"
+        }
+      }
+    },
+    "totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "files_seen",
+        "candidates",
+        "bundles_parsed",
+        "parse_failures",
+        "archives_opened",
+        "archive_members"
+      ],
+      "properties": {
+        "files_seen": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "candidates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bundles_parsed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parse_failures": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "archives_opened": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "archive_members": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "extensions": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^([a-z0-9]{1,12}|\\(none\\)|other)$"
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "maxProperties": 257
+    },
+    "bundle_versions": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[0-9]{1,3}\\.[0-9]{1,3}$"
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "maxProperties": 257
+    },
+    "endianness": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^(little|big)$"
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "maxProperties": 257
+    },
+    "blob_tags": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^([ -~]{4}|0x[0-9a-f]{8}|other)$"
+      },
+      "maxProperties": 257,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "known",
+          "count",
+          "bundles",
+          "versions"
+        ],
+        "properties": {
+          "known": {
+            "type": "boolean"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bundles": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "versions": {
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^[0-9]{1,3}\\.[0-9]{1,3}$"
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "maxProperties": 257
+          }
+        }
+      }
+    },
+    "metadata_tags": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^([ -~]{4}|0x[0-9a-f]{8}|other)$"
+      },
+      "maxProperties": 257,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "count",
+          "versions"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "versions": {
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^([0-9]|1[0-5])$"
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "maxProperties": 257
+          }
+        }
+      }
+    },
+    "blobs_per_bundle": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^(0|1|2-4|5-8|9-16|17-32|33-64|65\\+)$"
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "maxProperties": 257
+    },
+    "bundle_sizes": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^(<4KiB|4KiB-64KiB|64KiB-1MiB|1MiB-16MiB|16MiB\\+)$"
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "maxProperties": 257
+    },
+    "failures": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z_]{1,32}$"
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "maxProperties": 257
+    },
+    "decoded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "bundles_decoded",
+        "not_decoded",
+        "vertex_layouts",
+        "bone_counts",
+        "max_influences",
+        "morph_target_counts"
+      ],
+      "properties": {
+        "bundles_decoded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_decoded": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxProperties": 257,
+          "propertyNames": {
+            "pattern": "^(other|the bundle has no Modl blob, so it is not a model|no decoder for [ -~]{4} v[0-9]{1,3}\\.[0-9]{1,3} yet|the [ -~]{4} v[0-9]{1,3}\\.[0-9]{1,3} decoder failed: .*)$"
+          }
+        },
+        "vertex_layouts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxProperties": 257,
+          "propertyNames": {
+            "pattern": "^(other|([a-z_]+[0-9]{1,3}:[A-Za-z0-9_]{1,40})(, [a-z_]+[0-9]{1,3}:[A-Za-z0-9_]{1,40})*|)$"
+          }
+        },
+        "bone_counts": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(0|1|2-8|9-32|33-64|65-128|129-256|257\\+)$"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxProperties": 257
+        },
+        "max_influences": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[0-9]{1,3}$"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxProperties": 257
+        },
+        "morph_target_counts": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(0|1|2-8|9-32|33-64|65-128|129-256|257\\+)$"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxProperties": 257
+        }
+      }
+    },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "result"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "result": {
+            "type": "string",
+            "pattern": "^[a-z_]{1,32}$"
+          }
+        }
+      }
+    }
+  }
+}

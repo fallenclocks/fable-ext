@@ -55,7 +55,7 @@ pub enum ErrorCategory {
     RuntimeAndRollback,
 }
 
-/// Complete locked Phase 0 error code catalog (`FX-E101` through `FX-E407`).
+/// Complete error code catalog (`FX-E101` through `FX-E407`; mesh lint uses `FX-E220`–`FX-E233`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ErrorCode {
     /// Invalid `manifest.json` syntax, schema violation, or invalid `mod_id`.
@@ -98,6 +98,34 @@ pub enum ErrorCode {
     FxE215,
     /// Patch targets a node/subtree removed by an earlier mod.
     FxE216,
+    /// A vertex is skinned to a bone the skeleton lacks.
+    FxE220,
+    /// A vertex of a skinned mesh has no bone influence.
+    FxE221,
+    /// A vertex has more bone influences than the format allows.
+    FxE222,
+    /// Bone weights of a vertex do not sum to one.
+    FxE223,
+    /// A model has no LOD 0, or a gap in its LOD chain.
+    FxE224,
+    /// LODs of a model disagree on materials or bone set.
+    FxE225,
+    /// A mesh's vertex layout does not match its bound material.
+    FxE226,
+    /// A mesh has no UV set.
+    FxE227,
+    /// A mesh with normals and UVs has no tangents.
+    FxE228,
+    /// A body mesh does not fit its declared body family.
+    FxE229,
+    /// A mesh has degenerate triangles.
+    FxE230,
+    /// A mesh has non-finite values or out-of-range indices.
+    FxE231,
+    /// A mesh's bounding box is invalid or does not contain its vertices.
+    FxE232,
+    /// An asset path differs from another only by letter case.
+    FxE233,
     /// Byte-pattern signature unresolved on current game build; domain degraded.
     FxE302,
     /// Byte-pattern signature matched more than once; no address is trusted.
@@ -122,7 +150,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 44] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -143,6 +171,20 @@ impl ErrorCode {
         Self::FxE214,
         Self::FxE215,
         Self::FxE216,
+        Self::FxE220,
+        Self::FxE221,
+        Self::FxE222,
+        Self::FxE223,
+        Self::FxE224,
+        Self::FxE225,
+        Self::FxE226,
+        Self::FxE227,
+        Self::FxE228,
+        Self::FxE229,
+        Self::FxE230,
+        Self::FxE231,
+        Self::FxE232,
+        Self::FxE233,
         Self::FxE302,
         Self::FxE303,
         Self::FxE304,
@@ -179,6 +221,20 @@ impl ErrorCode {
             Self::FxE214 => "FX-E214",
             Self::FxE215 => "FX-E215",
             Self::FxE216 => "FX-E216",
+            Self::FxE220 => "FX-E220",
+            Self::FxE221 => "FX-E221",
+            Self::FxE222 => "FX-E222",
+            Self::FxE223 => "FX-E223",
+            Self::FxE224 => "FX-E224",
+            Self::FxE225 => "FX-E225",
+            Self::FxE226 => "FX-E226",
+            Self::FxE227 => "FX-E227",
+            Self::FxE228 => "FX-E228",
+            Self::FxE229 => "FX-E229",
+            Self::FxE230 => "FX-E230",
+            Self::FxE231 => "FX-E231",
+            Self::FxE232 => "FX-E232",
+            Self::FxE233 => "FX-E233",
             Self::FxE302 => "FX-E302",
             Self::FxE303 => "FX-E303",
             Self::FxE304 => "FX-E304",
@@ -215,7 +271,21 @@ impl ErrorCode {
             | Self::FxE210
             | Self::FxE214
             | Self::FxE215
-            | Self::FxE216 => ErrorCategory::VfsAndPatchEngine,
+            | Self::FxE216
+            | Self::FxE220
+            | Self::FxE221
+            | Self::FxE222
+            | Self::FxE223
+            | Self::FxE224
+            | Self::FxE225
+            | Self::FxE226
+            | Self::FxE227
+            | Self::FxE228
+            | Self::FxE229
+            | Self::FxE230
+            | Self::FxE231
+            | Self::FxE232
+            | Self::FxE233 => ErrorCategory::VfsAndPatchEngine,
             Self::FxE302 | Self::FxE303 | Self::FxE304 | Self::FxE310 | Self::FxE312 => {
                 ErrorCategory::BridgeAndOverlay
             }
@@ -230,9 +300,18 @@ impl ErrorCode {
     pub const fn default_severity(self) -> Severity {
         match self {
             Self::FxE205 | Self::FxE310 => Severity::Info,
-            Self::FxE210 | Self::FxE216 | Self::FxE302 | Self::FxE303 | Self::FxE304 => {
-                Severity::Warning
-            }
+            Self::FxE210
+            | Self::FxE216
+            | Self::FxE223
+            | Self::FxE224
+            | Self::FxE225
+            | Self::FxE227
+            | Self::FxE228
+            | Self::FxE230
+            | Self::FxE233
+            | Self::FxE302
+            | Self::FxE303
+            | Self::FxE304 => Severity::Warning,
             Self::FxE101
             | Self::FxE102
             | Self::FxE103
@@ -250,6 +329,13 @@ impl ErrorCode {
             | Self::FxE209
             | Self::FxE214
             | Self::FxE215
+            | Self::FxE220
+            | Self::FxE221
+            | Self::FxE222
+            | Self::FxE226
+            | Self::FxE229
+            | Self::FxE231
+            | Self::FxE232
             | Self::FxE312
             | Self::FxE401
             | Self::FxE402
@@ -283,6 +369,20 @@ impl ErrorCode {
             Self::FxE214 => "Patch selector matched zero target elements or attributes",
             Self::FxE215 => "Patch selector matched multiple targets without allow_multi_match",
             Self::FxE216 => "Patch targets a subtree removed by an earlier mod",
+            Self::FxE220 => "Mesh vertex skinned to a bone missing from the target skeleton",
+            Self::FxE221 => "Skinned mesh vertex has no bone influence",
+            Self::FxE222 => "Too many bone influences on a mesh vertex",
+            Self::FxE223 => "Mesh bone weights do not sum to one",
+            Self::FxE224 => "Missing LOD 0 or gap in the LOD chain",
+            Self::FxE225 => "LODs disagree on materials or bone set",
+            Self::FxE226 => "Vertex layout does not match the bound material",
+            Self::FxE227 => "Mesh has no UV set",
+            Self::FxE228 => "Mesh has no tangents",
+            Self::FxE229 => "Body mesh does not match its body family",
+            Self::FxE230 => "Mesh has degenerate triangles",
+            Self::FxE231 => "Mesh has non-finite values or out-of-range indices",
+            Self::FxE232 => "Mesh bounding box is invalid or too small",
+            Self::FxE233 => "Asset paths differ only by letter case",
             Self::FxE302 => "Byte-pattern signature unresolved; RPG domain degraded",
             Self::FxE303 => "Byte-pattern signature ambiguous (matched more than once)",
             Self::FxE304 => "Mod disabled: a required address-library ID did not resolve",
@@ -354,6 +454,20 @@ impl FromStr for ErrorCode {
             "FX-E214" => Ok(Self::FxE214),
             "FX-E215" => Ok(Self::FxE215),
             "FX-E216" => Ok(Self::FxE216),
+            "FX-E220" => Ok(Self::FxE220),
+            "FX-E221" => Ok(Self::FxE221),
+            "FX-E222" => Ok(Self::FxE222),
+            "FX-E223" => Ok(Self::FxE223),
+            "FX-E224" => Ok(Self::FxE224),
+            "FX-E225" => Ok(Self::FxE225),
+            "FX-E226" => Ok(Self::FxE226),
+            "FX-E227" => Ok(Self::FxE227),
+            "FX-E228" => Ok(Self::FxE228),
+            "FX-E229" => Ok(Self::FxE229),
+            "FX-E230" => Ok(Self::FxE230),
+            "FX-E231" => Ok(Self::FxE231),
+            "FX-E232" => Ok(Self::FxE232),
+            "FX-E233" => Ok(Self::FxE233),
             "FX-E302" => Ok(Self::FxE302),
             "FX-E303" => Ok(Self::FxE303),
             "FX-E304" => Ok(Self::FxE304),
