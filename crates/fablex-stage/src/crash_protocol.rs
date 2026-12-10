@@ -637,7 +637,7 @@ pub(crate) mod win_host {
         MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
     };
     use windows::Win32::System::Threading::{
-        CreateEventW, GetCurrentProcessId, GetCurrentThreadId, SetEvent, Sleep, WaitForSingleObject,
+        CreateEventW, GetCurrentProcessId, GetCurrentThreadId, SetEvent, WaitForSingleObject,
     };
 
     use super::{
@@ -646,8 +646,11 @@ pub(crate) mod win_host {
 
     /// `EXCEPTION_CONTINUE_SEARCH`: let the next filter / WER handle the crash.
     const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
-    /// How long the filter waits for a not-yet-ready watcher to finish its handshake.
-    const HANDSHAKE_GRACE_MS: u32 = 2_000;
+    /// How long the filter waits for a not-yet-ready watcher to finish its handshake
+    /// (covers a cold start where antivirus scans the freshly spawned watcher).
+    const HANDSHAKE_GRACE_MS: u32 = 10_000;
+    /// Poll interval while waiting on the watcher.
+    const POLL_MS: u32 = 50;
     /// How long the filter waits for the watcher to write the dump and bundle.
     const DUMP_WAIT_MS: u32 = 20_000;
 
@@ -979,24 +982,56 @@ pub(crate) mod win_host {
         shm.watcher_state.load(Ordering::Acquire) == WATCHER_STATE_READY
     }
 
-    /// Filter-side check: give a pending watcher a short grace period, then give up and
-    /// mark it dead so we never wait the full dump timeout on a watcher that isn't there.
-    fn watcher_ready_for_crash(shm: &CrashSharedMemory) -> bool {
-        let mut waited = 0u32;
+    /// Filter-side wait for the dump. The trigger was already set, so a watcher that is
+    /// still starting (for example while antivirus scans the fresh exe) finds it as soon as
+    /// its handshake completes. Waits until the dump is done, the watcher exits, the
+    /// handshake grace runs out while still PENDING, or the dump timeout passes once READY.
+    fn wait_for_dump(shm: &CrashSharedMemory, done_raw: usize) {
+        let done = HANDLE(done_raw as *mut c_void);
+        let mut pending_waited = 0u32;
+        let mut ready_waited = 0u32;
         loop {
+            // SAFETY: Short bounded wait on our own manual-reset event.
+            if unsafe { WaitForSingleObject(done, POLL_MS) } == WAIT_OBJECT_0 {
+                return;
+            }
             if watcher_ready_now(shm) {
-                return true;
+                ready_waited += POLL_MS;
+                if ready_waited >= DUMP_WAIT_MS {
+                    return;
+                }
+                continue;
             }
-            if shm.watcher_state.load(Ordering::Acquire) != WATCHER_STATE_PENDING
-                || waited >= HANDSHAKE_GRACE_MS
-            {
-                shm.watcher_state
-                    .store(WATCHER_STATE_DEAD, Ordering::Release);
-                return false;
+            match shm.watcher_state.load(Ordering::Acquire) {
+                WATCHER_STATE_PENDING if pending_waited < HANDSHAKE_GRACE_MS => {
+                    pending_waited += POLL_MS;
+                }
+                _ => {
+                    shm.watcher_state
+                        .store(WATCHER_STATE_DEAD, Ordering::Release);
+                    return;
+                }
             }
-            // SAFETY: No preconditions.
-            unsafe { Sleep(50) };
-            waited += 50;
+        }
+    }
+
+    /// Wait used by a second crashing thread while the first one is still in the filter:
+    /// waits while the watcher is PENDING or READY, bounded by the grace plus dump time.
+    fn wait_for_other_thread_dump(done_raw: usize) {
+        let done = HANDLE(done_raw as *mut c_void);
+        let mut waited = 0u32;
+        while waited < HANDSHAKE_GRACE_MS + DUMP_WAIT_MS {
+            let state = active_shm()
+                .map(|shm| shm.watcher_state.load(Ordering::Acquire))
+                .unwrap_or(WATCHER_STATE_DEAD);
+            if state != WATCHER_STATE_PENDING && state != WATCHER_STATE_READY {
+                return;
+            }
+            // SAFETY: Short bounded wait on our own manual-reset event.
+            if unsafe { WaitForSingleObject(done, POLL_MS) } == WAIT_OBJECT_0 {
+                return;
+            }
+            waited += POLL_MS;
         }
     }
 
@@ -1022,13 +1057,8 @@ pub(crate) mod win_host {
         if FILTER_ENTERED.swap(1, Ordering::AcqRel) != 0 {
             // A second thread crashed while the first is dumping: let that dump finish first.
             let done_raw = DONE_EVENT_HANDLE.load(Ordering::Acquire);
-            let watcher_ready = active_shm().is_some_and(|shm| {
-                shm.watcher_state.load(Ordering::Acquire) == WATCHER_STATE_READY
-            });
-            if done_raw != 0 && watcher_ready {
-                // SAFETY: Bounded wait on our own event handle.
-                let _ =
-                    unsafe { WaitForSingleObject(HANDLE(done_raw as *mut c_void), DUMP_WAIT_MS) };
+            if done_raw != 0 {
+                wait_for_other_thread_dump(done_raw);
             }
             return chain_previous(ep);
         }
@@ -1059,16 +1089,18 @@ pub(crate) mod win_host {
                 }
             }
 
-            if watcher_ready_for_crash(shm) {
-                let trig_raw = TRIGGER_EVENT_HANDLE.load(Ordering::Acquire);
-                let done_raw = DONE_EVENT_HANDLE.load(Ordering::Acquire);
-                if trig_raw != 0 && done_raw != 0 {
-                    // SAFETY: Signalling / waiting on our own event handles.
-                    unsafe {
-                        let _ = SetEvent(HANDLE(trig_raw as *mut c_void));
-                        let _ = WaitForSingleObject(HANDLE(done_raw as *mut c_void), DUMP_WAIT_MS);
-                    }
+            // Signal even while the watcher is PENDING: the trigger is manual-reset, so a
+            // slow-starting watcher still sees it once its handshake completes.
+            let trig_raw = TRIGGER_EVENT_HANDLE.load(Ordering::Acquire);
+            let done_raw = DONE_EVENT_HANDLE.load(Ordering::Acquire);
+            let watcher_alive = shm.watcher_state.load(Ordering::Acquire) != WATCHER_STATE_DEAD
+                && WATCHER_PROCESS_HANDLE.load(Ordering::Acquire) != 0;
+            if watcher_alive && trig_raw != 0 && done_raw != 0 {
+                // SAFETY: Signalling our own event handle.
+                unsafe {
+                    let _ = SetEvent(HANDLE(trig_raw as *mut c_void));
                 }
+                wait_for_dump(shm, done_raw);
             }
         }
 
