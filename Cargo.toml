@@ -54,6 +54,7 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2-z
 rusqlite = { version = "0.43", default-features = false, features = ["bundled", "serialize", "limits", "hooks"] }
 jsonschema = { version = "0.65", default-features = false }
 tempfile = "3"
+sha2 = "0.10"
 
 # Windows-only external dependencies (ONLY referenced under [target.'cfg(windows)'.*])
 windows = "0.62"

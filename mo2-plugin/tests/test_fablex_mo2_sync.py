@@ -19,7 +19,7 @@ def _write_manifest(mod_root: Path, mod_id: str, raw: str | None = None) -> Path
             "mod_id": mod_id,
             "name": mod_id.title(),
             "version": "1.0.0",
-            "abi_version": "1.0",
+            "abi_version": "0.1",
         }
         (sub / "manifest.json").write_text(json.dumps(payload), encoding="utf-8")
     return sub

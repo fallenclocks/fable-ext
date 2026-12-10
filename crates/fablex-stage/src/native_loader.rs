@@ -114,15 +114,51 @@ impl NativePluginManager {
     }
 
     /// Loads and initializes a Tier 3 plugin DLL attributed to `mod_id`.
+    ///
+    /// On failure the DLL is unloaded and any event subscriptions it made during
+    /// `fablex_plugin_entry` / `on_register` are removed first, so nothing keeps pointing
+    /// into unloaded code. Other loaded plugins are untouched.
     pub fn load_plugin(&mut self, mod_id: &str, dll_path: &Path) -> Result<(), String> {
+        // SAFETY: `dll_path` points to a plugin DLL validated in the mod load order.
+        let lib = unsafe { Library::new(dll_path) }
+            .map_err(|e| format!("failed loading plugin '{}': {e}", dll_path.display()))?;
+        match self.init_plugin(mod_id, dll_path, &lib) {
+            Ok((mod_id_c, vtable)) => {
+                self.plugins.push(LoadedNativePlugin {
+                    mod_id: mod_id.to_string(),
+                    mod_id_c,
+                    vtable,
+                    _library: lib,
+                });
+                Ok(())
+            }
+            Err(err) => {
+                // Detach while the DLL is still mapped, so no callback can be invoked into
+                // unloaded code; only then free the library.
+                self.detach_mod_subscriptions(mod_id);
+                drop(lib);
+                Err(err)
+            }
+        }
+    }
+
+    fn detach_mod_subscriptions(&self, mod_id: &str) {
+        if let Some(ref ctx) = self.host_ctx {
+            let _ = ctx.event_bus.detach_mod(mod_id);
+        }
+    }
+
+    /// Runs `fablex_plugin_entry` and `on_register`; the caller owns `lib` for the whole call.
+    fn init_plugin(
+        &self,
+        mod_id: &str,
+        dll_path: &Path,
+        lib: &Library,
+    ) -> Result<(CString, FablexPluginVTable), String> {
         let Some(ref host_api) = self.host_api else {
             return Err("native host API uninitialized".to_string());
         };
         let host_ptr: *const FablexHostApi = &**host_api;
-
-        // SAFETY: `dll_path` points to a plugin DLL validated in the mod load order.
-        let lib = unsafe { Library::new(dll_path) }
-            .map_err(|e| format!("failed loading plugin '{}': {e}", dll_path.display()))?;
 
         type EntryFn =
             unsafe extern "C" fn(*const FablexHostApi, *mut FablexPluginVTable) -> FablexStatus;
@@ -162,10 +198,10 @@ impl NativePluginManager {
 
         if (vtable.struct_size as usize) < core::mem::size_of::<FablexPluginVTable>()
             || !is_abi_compatible(
-                FABLEX_ABI_MAJOR,
-                FABLEX_ABI_MINOR,
                 vtable.abi_major,
                 vtable.abi_minor,
+                FABLEX_ABI_MAJOR,
+                FABLEX_ABI_MINOR,
             )
         {
             return Err(format!(
@@ -193,44 +229,50 @@ impl NativePluginManager {
             }
         }
 
-        if let Some(on_pre) = vtable.on_world_pre_init {
-            let pre_fn = unsafe {
-                core::mem::transmute::<
-                    unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                    unsafe extern "C" fn(*mut c_void) -> i32,
-                >(on_pre)
-            };
-            let _ = call_ptr1_guarded(
-                &mod_id_c,
-                c"on_world_pre_init",
-                Some(pre_fn),
-                vtable.plugin_ctx,
-            );
+        // World lifecycle callbacks are not fired here: the runtime fires them at real game
+        // points (see `fire_world_pre_init` / `fire_world_ready`).
+
+        Ok((mod_id_c, vtable))
+    }
+
+    /// Fires `on_world_pre_init` on every loaded plugin (Stage 1, after all plugins load).
+    pub fn fire_world_pre_init(&self) {
+        for plugin in &self.plugins {
+            if let Some(cb) = plugin.vtable.on_world_pre_init {
+                let f = unsafe {
+                    core::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
+                        unsafe extern "C" fn(*mut c_void) -> i32,
+                    >(cb)
+                };
+                let _ = call_ptr1_guarded(
+                    &plugin.mod_id_c,
+                    c"on_world_pre_init",
+                    Some(f),
+                    plugin.vtable.plugin_ctx,
+                );
+            }
         }
+    }
 
-        if let Some(on_ready) = vtable.on_world_ready {
-            let ready_fn = unsafe {
-                core::mem::transmute::<
-                    unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                    unsafe extern "C" fn(*mut c_void) -> i32,
-                >(on_ready)
-            };
-            let _ = call_ptr1_guarded(
-                &mod_id_c,
-                c"on_world_ready",
-                Some(ready_fn),
-                vtable.plugin_ctx,
-            );
+    /// Fires `on_world_ready` on every loaded plugin (when the game reports a loaded world).
+    pub fn fire_world_ready(&self) {
+        for plugin in &self.plugins {
+            if let Some(cb) = plugin.vtable.on_world_ready {
+                let f = unsafe {
+                    core::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
+                        unsafe extern "C" fn(*mut c_void) -> i32,
+                    >(cb)
+                };
+                let _ = call_ptr1_guarded(
+                    &plugin.mod_id_c,
+                    c"on_world_ready",
+                    Some(f),
+                    plugin.vtable.plugin_ctx,
+                );
+            }
         }
-
-        self.plugins.push(LoadedNativePlugin {
-            mod_id: mod_id.to_string(),
-            mod_id_c,
-            vtable,
-            _library: lib,
-        });
-
-        Ok(())
     }
 
     /// Invokes `on_tick` on every loaded Tier 3 native plugin under the MSVC C SEH attribution shim.
@@ -257,23 +299,46 @@ impl NativePluginManager {
     /// Unloads all Tier 3 native plugins in reverse load order (`on_unload` -> library unload).
     pub fn unload_all(&mut self) {
         while let Some(plugin) = self.plugins.pop() {
-            if let Some(on_unload) = plugin.vtable.on_unload {
-                let unload_fn = unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                        unsafe extern "C" fn(*mut c_void) -> i32,
-                    >(on_unload)
-                };
-                let _ = call_ptr1_guarded(
-                    &plugin.mod_id_c,
-                    c"on_unload",
-                    Some(unload_fn),
-                    plugin.vtable.plugin_ctx,
-                );
-            }
-            drop(plugin);
+            self.unload_one(plugin);
         }
-        let _ = &self.host_ctx;
+    }
+
+    /// Unloads every plugin belonging to `mod_id` (reverse load order), leaving the others.
+    pub fn unload_mod(&mut self, mod_id: &str) {
+        let mut idx = self.plugins.len();
+        while idx > 0 {
+            idx -= 1;
+            if self.plugins[idx].mod_id == mod_id {
+                let plugin = self.plugins.remove(idx);
+                self.unload_one(plugin);
+            }
+        }
+    }
+
+    fn unload_one(&self, plugin: LoadedNativePlugin) {
+        if let Some(on_unload) = plugin.vtable.on_unload {
+            let unload_fn = unsafe {
+                core::mem::transmute::<
+                    unsafe extern "C" fn(*mut c_void) -> FablexStatus,
+                    unsafe extern "C" fn(*mut c_void) -> i32,
+                >(on_unload)
+            };
+            let _ = call_ptr1_guarded(
+                &plugin.mod_id_c,
+                c"on_unload",
+                Some(unload_fn),
+                plugin.vtable.plugin_ctx,
+            );
+        }
+        // Drop subscriptions before the library goes away so nothing calls into unloaded code.
+        self.detach_mod_subscriptions(&plugin.mod_id);
+        drop(plugin);
+    }
+
+    /// Returns the `mod_id`s of loaded plugins, in load order.
+    #[must_use]
+    pub fn loaded_mod_ids(&self) -> Vec<String> {
+        self.plugins.iter().map(|p| p.mod_id.clone()).collect()
     }
 
     /// Returns the count of active loaded native Tier 3 plugins.

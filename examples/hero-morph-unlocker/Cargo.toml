@@ -11,10 +11,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 fablex-abi = { path = "../../crates/fablex-abi" }
-fablex-sdk = { path = "../../crates/fablex-sdk" }
+fablex-sdk = { path = "../../crates/fablex-sdk", features = ["experimental-domains"] }
 serde = { version = "1.0", features = ["derive"] }
 
 [dev-dependencies]
-fablex-bridge-api = { path = "../../crates/fablex-bridge-api" }
+fablex-bridge-api = { path = "../../crates/fablex-bridge-api", features = ["mock"] }
 
 [workspace]

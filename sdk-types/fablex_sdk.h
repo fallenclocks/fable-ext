@@ -16,18 +16,21 @@ extern "C" {
 
 
 /**
- * Major version of the stable FableExt Tier 3 C ABI.
+ * Major version of the FableExt Tier 3 C ABI.
  *
- * Incompatible layout or contract changes increment this value.
+ * `0` means unstable: the ABI stays `0.x` until about a month after the game launches, and
+ * may still change incompatibly. It becomes `1` once frozen.
  */
-#define FABLEX_ABI_MAJOR 1
+#define FABLEX_ABI_MAJOR 0
 
 /**
- * Minor version of the stable FableExt Tier 3 C ABI.
+ * Minor version of the FableExt Tier 3 C ABI.
  *
- * Additive, backward-compatible field extensions increment this value.
+ * While the major version is `0`, a minor bump is a breaking change and plugins must match it
+ * exactly. Purely additive fields need no bump: they are detected through `struct_size`.
+ * From `1.x` on, minor bumps are additive and older plugins keep working.
  */
-#define FABLEX_ABI_MINOR 0
+#define FABLEX_ABI_MINOR 1
 
 /**
  * Packed `0.1` version (`(0 << 16) | 1`) for `0.x-experimental` RPG domain vtables.

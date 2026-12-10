@@ -123,7 +123,11 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
                         fablex_abi::FABLEX_ABI_MAJOR,
                         fablex_abi::FABLEX_ABI_MINOR
                     ),
-                    "Update manifest.abi_version to match host ABI 1.0.",
+                    format!(
+                        "Update manifest.abi_version to match host ABI {}.{}.",
+                        fablex_abi::FABLEX_ABI_MAJOR,
+                        fablex_abi::FABLEX_ABI_MINOR
+                    ),
                 )
                 .with_location(mf_path.display().to_string()),
             );

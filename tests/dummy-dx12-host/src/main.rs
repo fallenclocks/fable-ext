@@ -115,6 +115,28 @@ mod win_host {
         bootstrap: unsafe extern "C" fn() -> i32,
         tick: unsafe extern "C" fn(f32) -> i32,
         shutdown: unsafe extern "C" fn() -> i32,
+        boot_stage: unsafe extern "C" fn() -> i32,
+        frames_ticked: unsafe extern "C" fn() -> u64,
+    }
+
+    impl CoreApi {
+        /// Asserts the runtime reached Stage 1 and ticked from the Present hook alone.
+        fn expect_present_driven(&self, min_frames: u64, context: &str) -> Result<(), String> {
+            let stage = unsafe { (self.boot_stage)() };
+            let frames = unsafe { (self.frames_ticked)() };
+            println!("dummy-dx12-host: {context}: boot_stage={stage} frames_ticked={frames}");
+            if stage != 2 {
+                return Err(format!(
+                    "{context}: expected Stage 1 to run at the first Present, boot_stage={stage}"
+                ));
+            }
+            if frames < min_frames {
+                return Err(format!(
+                    "{context}: expected >= {min_frames} Present-driven ticks, got {frames}"
+                ));
+            }
+            Ok(())
+        }
     }
 
     fn resolve_core_api() -> Result<CoreApi, String> {
@@ -128,6 +150,10 @@ mod win_host {
             unsafe { GetProcAddress(hmod, s!("fablex_tick")) }.ok_or("missing fablex_tick")?;
         let sym_shutdown = unsafe { GetProcAddress(hmod, s!("fablex_shutdown")) }
             .ok_or("missing fablex_shutdown")?;
+        let sym_stage = unsafe { GetProcAddress(hmod, s!("fablex_boot_stage")) }
+            .ok_or("missing fablex_boot_stage")?;
+        let sym_frames = unsafe { GetProcAddress(hmod, s!("fablex_frames_ticked")) }
+            .ok_or("missing fablex_frames_ticked")?;
 
         Ok(CoreApi {
             is_bootstrapped: unsafe {
@@ -143,6 +169,12 @@ mod win_host {
             },
             shutdown: unsafe {
                 core::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(sym_shutdown as usize)
+            },
+            boot_stage: unsafe {
+                core::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(sym_stage as usize)
+            },
+            frames_ticked: unsafe {
+                core::mem::transmute::<usize, unsafe extern "C" fn() -> u64>(sym_frames as usize)
             },
         })
     }
@@ -469,10 +501,19 @@ mod win_host {
         let mut dx12 = WarpDx12Harness::create()?;
         let _keep_iunknown: Option<&IUnknown> = None;
 
+        // The proxy runs Stage 0 only; scripts and plugins wait for the first Present.
+        let stage_before_present = unsafe { (core.boot_stage)() };
+        if stage_before_present != 1 {
+            return Err(format!(
+                "expected boot_stage 1 (Stage 0 only) before any Present, got {stage_before_present}"
+            ));
+        }
+
+        // No mode calls fablex_tick to drive frames: the Present hook must do it.
         match args.mode {
             HostMode::HdrResize => {
                 dx12.submit_both_queues_and_present(2)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                core.expect_present_driven(2, "after first presents")?;
 
                 // SDR -> HDR10 (R10G10B10A2_UNORM)
                 dx12.resize_format(
@@ -482,7 +523,6 @@ mod win_host {
                     DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
                 )?;
                 dx12.submit_both_queues_and_present(2)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
 
                 // HDR10 -> scRGB (R16G16B16A16_FLOAT)
                 dx12.resize_format(
@@ -492,7 +532,6 @@ mod win_host {
                     DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
                 )?;
                 dx12.submit_both_queues_and_present(2)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
 
                 // scRGB -> SDR (R8G8B8A8_UNORM)
                 dx12.resize_format(
@@ -502,6 +541,13 @@ mod win_host {
                     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
                 )?;
                 dx12.submit_both_queues_and_present(2)?;
+                core.expect_present_driven(8, "after HDR resize cycle")?;
+
+                // Hosts without a Present hook can still tick by hand.
+                let rc = unsafe { (core.tick)(1.0 / 60.0) };
+                if rc != 0 {
+                    return Err(format!("manual fablex_tick returned {rc}"));
+                }
                 let _ = unsafe { (core.shutdown)() };
             }
             HostMode::HotReload => {
@@ -513,9 +559,9 @@ mod win_host {
                 }
 
                 dx12.submit_both_queues_and_present(1)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                core.expect_present_driven(1, "after reboot")?;
 
-                // Mutate healthy Lua mod on disk and poll via PollWatcher.
+                // Mutate healthy Lua mod on disk; the PollWatcher is serviced from Present.
                 let main_lua = args.mods_dir.join("ci_lua_hot/scripts/main.lua");
                 fs::write(
                     &main_lua,
@@ -524,10 +570,9 @@ mod win_host {
                 .map_err(|e| format!("failed updating main.lua: {e}"))?;
 
                 std::thread::sleep(Duration::from_millis(450));
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
                 dx12.submit_both_queues_and_present(1)?;
                 std::thread::sleep(Duration::from_millis(300));
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                dx12.submit_both_queues_and_present(1)?;
 
                 let log_path = args.mods_dir.join("_runtime/logs/fablex.jsonl");
                 let log_raw = fs::read_to_string(&log_path)
@@ -543,7 +588,7 @@ mod win_host {
             }
             HostMode::SafeMode => {
                 dx12.submit_both_queues_and_present(3)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                core.expect_present_driven(3, "safe mode (overlay off, Present still hooked)")?;
                 let log_path = args.mods_dir.join("_runtime/logs/fablex.jsonl");
                 let log_raw = fs::read_to_string(&log_path).unwrap_or_default();
                 if !log_raw.contains("FX-E310") {
@@ -552,8 +597,8 @@ mod win_host {
                 let _ = unsafe { (core.shutdown)() };
             }
             HostMode::SehCrash => {
-                dx12.submit_both_queues_and_present(1)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                // The faulty plugin's on_tick runs from the Present hook and must fault there.
+                dx12.submit_both_queues_and_present(2)?;
                 return Err(
                     "seh-crash expected hardware exception inside ci_faulty_native".to_string(),
                 );
@@ -582,6 +627,14 @@ struct CiManifest {
 }
 
 fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String> {
+    // Hot reload is a developer feature, enabled from the config file.
+    std::fs::create_dir_all(mods_dir.join("_config")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        mods_dir.join("_config/fablex.toml"),
+        "[dev]\nhot_reload = true\n",
+    )
+    .map_err(|e| e.to_string())?;
+
     let hot_dir = mods_dir.join("ci_lua_hot");
     let bad_dir = mods_dir.join("ci_lua_faulty");
     std::fs::create_dir_all(hot_dir.join("scripts")).map_err(|e| e.to_string())?;
@@ -593,7 +646,7 @@ fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String>
         name: "CI Hot Reload Lua",
         version: "1.0.0",
         author: "CI",
-        abi_version: "1.0",
+        abi_version: "0.1",
         tiers: CiTiers {
             scripts: vec!["scripts/main.lua"],
         },
@@ -604,7 +657,7 @@ fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String>
         name: "CI Faulty Lua",
         version: "1.0.0",
         author: "CI",
-        abi_version: "1.0",
+        abi_version: "0.1",
         tiers: CiTiers {
             scripts: vec!["scripts/faulty.lua"],
         },

@@ -5,10 +5,7 @@
 //! [`SafetyVerdict`]. [`probe`] gathers the snapshot from the running process (Windows)
 //! or from the file system only (other targets, used by tests and the CLI).
 //!
-//! **Status:** not yet called by boot (tracked in issue #17). Until it is wired in, none
-//! of these checks are enforced.
-//!
-//! Boot is meant to call it twice: once in Stage 0 (before any hook is installed) and again in
+//! Boot calls it twice: once in Stage 0 (before any hook is installed) and again in
 //! Stage 1 (first `Present`), because anti-cheat modules and online sessions can appear
 //! after the proxy bootstrap. Later online-state changes are fed through
 //! [`evaluate`] again; a stricter verdict means "disarm now".

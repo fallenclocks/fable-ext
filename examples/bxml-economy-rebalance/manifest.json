@@ -3,7 +3,7 @@
   "mod_id": "bxml-economy-rebalance",
   "name": "Bowerstone Economy Rebalance",
   "version": "0.1.0",
-  "abi_version": "1.0",
+  "abi_version": "0.1",
   "author": "FableExt Contributors",
   "description": "Tier 1 reference starter mod demonstrating composable keyed-path .bxml patches and canonical binary Economy.bxml asset overrides.",
   "license": "MIT OR Apache-2.0",
