@@ -1,33 +1,29 @@
-// /llms.txt (https://llmstxt.org): a plain-text map of the docs for AI coding
-// assistants, built from the same pages as the site so it never drifts.
 import type { APIRoute } from 'astro';
-import { getCollection } from 'astro:content';
+import { SITE, pageUrl, sections } from '../lib/llms';
 
-const SECTIONS: [prefix: string, heading: string][] = [
-  ['tutorials', 'Tutorials'],
-  ['examples', 'Examples'],
-  ['getting-started', 'Getting started'],
-  ['cookbook', 'Cookbook'],
-  ['reference', 'Reference'],
-  ['architecture', 'Architecture'],
-];
-
-export const GET: APIRoute = async ({ site }) => {
-  const base = (site ?? new URL('https://fablex.dev')).toString().replace(/\/$/, '');
-  const pages = (await getCollection('docs')).sort((a, b) => a.id.localeCompare(b.id));
+export const GET: APIRoute = async () => {
   const lines = [
     '# FableExt',
     '',
-    '> Script extender, address library and mod toolchain for Fable on PC. Mods are written in Lua, Rust or C/C++ and packaged with the `fablex` CLI.',
+    '> FableExt is an open-source modding framework for the PC game Fable: a Lua 5.4 scripting',
+    '> API, a C ABI for native plugins in Rust or C++, an address library, a settings menu and the',
+    '> `fablex` command-line tool. Mods run in a headless mock game (`fablex run`) without the game.',
+    '',
+    'Notes for coding assistants:',
+    '',
+    '- Look up Lua functions with `fablex api <name>` instead of guessing; the whole Lua API is',
+    `  [fablex_api.json](${SITE}/api/fablex_api.json) (LuaLS stubs: [fablex_api.lua](${SITE}/api/fablex_api.lua)).`,
+    '- Check every change with `fablex run . --expect "<log text>"` (add `--json` for a report) and',
+    '  `fablex check ..`. Errors carry `FX-*` codes: `fablex explain <code>` says how to fix them.',
+    '- `fablex new <id> --lang lua|rust|cpp` writes an `AGENTS.md` with the rules for that kind of mod.',
+    `- Every page below as one file: [llms-full.txt](${SITE}/llms-full.txt).`,
     '',
   ];
-  for (const [prefix, heading] of SECTIONS) {
-    const inSection = pages.filter((p) => p.id === prefix || p.id.startsWith(`${prefix}/`));
-    if (inSection.length === 0) continue;
-    lines.push(`## ${heading}`, '');
-    for (const p of inSection) {
-      const desc = p.data.description ? `: ${p.data.description}` : '';
-      lines.push(`- [${p.data.title}](${base}/${p.id}/)${desc}`);
+  for (const section of await sections()) {
+    lines.push(`## ${section.label}`, '');
+    for (const page of section.pages) {
+      const desc = page.data.description ? `: ${page.data.description}` : '';
+      lines.push(`- [${page.data.title}](${pageUrl(page.id)})${desc}`);
     }
     lines.push('');
   }
