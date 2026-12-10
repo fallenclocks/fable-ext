@@ -95,7 +95,9 @@ fn string_list(v: &Value, what: &str) -> Result<Vec<String>, String> {
                     .ok_or_else(|| format!("{what}: every entry must be a string"))
             })
             .collect(),
-        _ => Err(format!("{what}: expected a string or a non-empty list of strings")),
+        _ => Err(format!(
+            "{what}: expected a string or a non-empty list of strings"
+        )),
     }
 }
 
@@ -313,7 +315,10 @@ impl Condition {
         match self {
             // Every child is visited so pre-order numbering matches the compiled program.
             Self::All(c) => c.iter().map(|c| c.naive(ctx, idx)).fold(true, |a, b| a & b),
-            Self::Any(c) => c.iter().map(|c| c.naive(ctx, idx)).fold(false, |a, b| a | b),
+            Self::Any(c) => c
+                .iter()
+                .map(|c| c.naive(ctx, idx))
+                .fold(false, |a, b| a | b),
             Self::Not(c) => !c.naive(ctx, idx),
             Self::Tag(t) => ctx.tags.contains(t),
             Self::WearingTag(t) => ctx.worn.contains(t),
@@ -322,12 +327,14 @@ impl Condition {
                 .iter()
                 .all(|(n, vs)| ctx.facts.fact(n).is_some_and(|v| vs.iter().any(|x| x == v))),
             Self::Chance(p) => {
-                stable::unit(stable::draw(ctx.actor, ctx.rule_hash, ctx.seed, u64::from(me))) < *p
+                stable::unit(stable::draw(
+                    ctx.actor,
+                    ctx.rule_hash,
+                    ctx.seed,
+                    u64::from(me),
+                )) < *p
             }
-            Self::Custom { ty, args } => ctx
-                .custom
-                .get(ty)
-                .is_some_and(|f| f(ctx.facts, args)),
+            Self::Custom { ty, args } => ctx.custom.get(ty).is_some_and(|f| f(ctx.facts, args)),
         }
     }
 }
@@ -545,7 +552,9 @@ impl CompiledCondition {
             Node::Not(k) => !self.eval_node(k, ctx),
             Node::Tag(t) => t.is_some_and(|t| ctx.tags.contains(t)),
             Node::WearingTag(t) => t.is_some_and(|t| ctx.worn.contains(t)),
-            Node::Template { start, len } => self.strs(start, len).any(|s| *s == ctx.facts.template_id),
+            Node::Template { start, len } => {
+                self.strs(start, len).any(|s| *s == ctx.facts.template_id)
+            }
             Node::Fact { start, len } => self.facts[start as usize..(start + len) as usize]
                 .iter()
                 .all(|(name, s, l)| {
@@ -554,7 +563,12 @@ impl CompiledCondition {
                         .is_some_and(|v| self.strs(*s, *l).any(|x| x == v))
                 }),
             Node::Chance(p) => {
-                stable::unit(stable::draw(ctx.actor, self.rule_hash, ctx.seed, u64::from(idx))) < p
+                stable::unit(stable::draw(
+                    ctx.actor,
+                    self.rule_hash,
+                    ctx.seed,
+                    u64::from(idx),
+                )) < p
             }
             Node::Custom(i) => {
                 let (ty, args) = &self.custom[i as usize];

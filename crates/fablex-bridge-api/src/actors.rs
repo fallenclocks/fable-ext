@@ -104,7 +104,9 @@ impl<'de> Deserialize<'de> for ActorHandle {
 
 /// An actor's age class, as the game reports it. A read-only fact: the core makes no decision
 /// from it. Mods read it (and the built-in tag `core:age.<class>`) to include or exclude actors.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AgeClass {
     /// An adult.

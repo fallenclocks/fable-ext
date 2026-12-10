@@ -59,6 +59,7 @@ export default defineConfig({
             { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
             { label: 'Mesh tools (fablex mesh)', slug: 'reference/mesh-tools' },
             { label: 'JSON Schemas', slug: 'reference/schemas' },
+            { label: 'Character Data (tags, rules, bodies)', slug: 'reference/character-data' },
             { label: 'Settings Description (config.ui.toml)', slug: 'reference/settings-schema' },
             { label: 'Mod Settings Menu', slug: 'reference/settings-menu' },
             { label: 'In-game Console', slug: 'reference/console' },

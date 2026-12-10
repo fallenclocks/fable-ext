@@ -110,7 +110,9 @@ fn string_list(v: Value, what: &str) -> LuaResult<Vec<String>> {
             .sequence_values::<String>()
             .collect::<LuaResult<Vec<_>>>()
             .map_err(|_| err(format!("{what}: expected a list of strings"))),
-        _ => Err(err(format!("{what}: expected a string or a list of strings"))),
+        _ => Err(err(format!(
+            "{what}: expected a string or a list of strings"
+        ))),
     }
 }
 
@@ -152,17 +154,28 @@ impl ActorSubject for NamedActor<'_> {
 }
 
 /// Tag names of a loaded actor (cached at load, else computed).
-fn actor_tags(host: &HostShared, world: &dyn ActorWorld, h: ActorHandle) -> Option<(ActorFacts, Vec<String>)> {
+fn actor_tags(
+    host: &HostShared,
+    world: &dyn ActorWorld,
+    h: ActorHandle,
+) -> Option<(ActorFacts, Vec<String>)> {
     let facts = world.facts(h)?;
     if let Some(s) = host.character.actor_state(facts.id) {
         return Some((facts, s.ctx.tag_names.clone()));
     }
     let equipment = world.equipment(h).unwrap_or_default();
-    let ctx = host.character.data().actor_context(facts.clone(), equipment);
+    let ctx = host
+        .character
+        .data()
+        .actor_context(facts.clone(), equipment);
     Some((facts, ctx.tag_names))
 }
 
-pub(crate) fn build_actors_table(_vm: &Arc<ModVmHandle>, host: &Arc<HostShared>, lua: &Lua) -> LuaResult<Table> {
+pub(crate) fn build_actors_table(
+    _vm: &Arc<ModVmHandle>,
+    host: &Arc<HostShared>,
+    lua: &Lua,
+) -> LuaResult<Table> {
     let tbl = lua.create_table()?;
 
     let h = Arc::clone(host);
@@ -198,7 +211,11 @@ pub(crate) fn build_actors_table(_vm: &Arc<ModVmHandle>, host: &Arc<HostShared>,
     tbl.raw_set(
         "loaded",
         lua.create_function(move |lua, filter: Option<Table>| {
-            let filter = filter.as_ref().map(parse_filter).transpose()?.unwrap_or_default();
+            let filter = filter
+                .as_ref()
+                .map(parse_filter)
+                .transpose()?
+                .unwrap_or_default();
             let handles: Vec<ActorHandle> = h
                 .engine_bridge
                 .actor_world()
@@ -233,7 +250,11 @@ pub(crate) fn build_actors_table(_vm: &Arc<ModVmHandle>, host: &Arc<HostShared>,
     Ok(tbl)
 }
 
-pub(crate) fn build_tags_table(_vm: &Arc<ModVmHandle>, host: &Arc<HostShared>, lua: &Lua) -> LuaResult<Table> {
+pub(crate) fn build_tags_table(
+    _vm: &Arc<ModVmHandle>,
+    host: &Arc<HostShared>,
+    lua: &Lua,
+) -> LuaResult<Table> {
     let tbl = lua.create_table()?;
 
     let h = Arc::clone(host);
@@ -269,7 +290,7 @@ pub(crate) fn build_tags_table(_vm: &Arc<ModVmHandle>, host: &Arc<HostShared>, l
     tbl.raw_set(
         "item",
         lua.create_function(move |lua, item: String| {
-            Ok(lua.create_sequence_from(h.character.data().item_tags(&item))?)
+            lua.create_sequence_from(h.character.data().item_tags(&item))
         })?,
     )?;
 
@@ -295,12 +316,19 @@ pub(crate) fn build_tags_table(_vm: &Arc<ModVmHandle>, host: &Arc<HostShared>, l
 fn decision_to_lua(lua: &Lua, d: &fablex_character::Decision) -> LuaResult<Value> {
     let mut v = serde_json::to_value(d).unwrap_or(JsonValue::Null);
     if let JsonValue::Object(m) = &mut v {
-        m.insert("package".into(), d.value.clone().map_or(JsonValue::Null, JsonValue::from));
+        m.insert(
+            "package".into(),
+            d.value.clone().map_or(JsonValue::Null, JsonValue::from),
+        );
     }
     json_to_lua(lua, &v)
 }
 
-pub(crate) fn build_bodies_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>, lua: &Lua) -> LuaResult<Table> {
+pub(crate) fn build_bodies_table(
+    vm: &Arc<ModVmHandle>,
+    host: &Arc<HostShared>,
+    lua: &Lua,
+) -> LuaResult<Table> {
     let tbl = lua.create_table()?;
 
     let h = Arc::clone(host);
@@ -425,12 +453,18 @@ pub(crate) fn build_bodies_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>, 
             if removed {
                 if handle.is_some() {
                     let mut logs = Vec::new();
-                    h.character.reapply(h.engine_bridge.as_ref(), &h.cosave, id, &mut logs);
+                    h.character
+                        .reapply(h.engine_bridge.as_ref(), &h.cosave, id, &mut logs);
                     for (m, level, msg) in logs {
                         h.record_log(&m, level, msg);
                     }
                 } else {
-                    h.character.record_pending(id, PendingWrite::Body { mod_id: mod_id.clone() });
+                    h.character.record_pending(
+                        id,
+                        PendingWrite::Body {
+                            mod_id: mod_id.clone(),
+                        },
+                    );
                 }
             }
             Ok(removed)

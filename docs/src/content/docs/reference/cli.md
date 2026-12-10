@@ -47,6 +47,14 @@ Validate manifests, load order, `.patch.json` selectors/types, Lua 5.4 syntax, F
 fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict]
 ```
 
+Character data in `character/tags.json`, `character/bodies.json` and the player's exclusion list is checked too (`FX-?6xx`). To ask which body rule would win for one actor template, with no game running:
+
+```bash
+fablex check <mods_dir> --explain-template <template> [--explain-fact name=value]... [--explain-wear slot=item]... [--explain-actor-id <id>] [--explain-seed <seed>] [--json]
+```
+
+See [Character data](/reference/character-data/#why-does-this-actor-look-like-this).
+
 - Exits `0` when zero `error`-severity diagnostics exist, or `1` when any error is present (or on warnings when `--strict` is set).
 - `--json` outputs the locked machine-readable envelope consumed by `mo2-plugin/fablex_diagnose.py` and CI:
 

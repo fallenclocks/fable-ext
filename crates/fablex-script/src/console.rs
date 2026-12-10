@@ -551,7 +551,9 @@ impl Console {
         let (sub, arg) = split_word(rest);
         let host = Arc::clone(&self.host);
         let Some(world) = host.engine_bridge().actor_world() else {
-            self.out_error("actors are not available on this game build yet (capability actors.events)");
+            self.out_error(
+                "actors are not available on this game build yet (capability actors.events)",
+            );
             return;
         };
         match sub {
@@ -562,7 +564,12 @@ impl Console {
                 }
                 for h in handles.into_iter().take(200) {
                     if let Some(f) = world.facts(h) {
-                        self.out(&format!("{:<12} {}  (id {})", h.to_raw(), f.template_id, f.id));
+                        self.out(&format!(
+                            "{:<12} {}  (id {})",
+                            h.to_raw(),
+                            f.template_id,
+                            f.id
+                        ));
                     }
                 }
             }
@@ -823,7 +830,11 @@ pub fn explain_lines(info: &JsonValue) -> Vec<String> {
                 .map(|r| format!("rule {r}"))
                 .or_else(|| l["value"].as_str().map(|v| format!("assignment {v}")))
                 .unwrap_or_default();
-            out.push(format!("    lost: {what} ({}) - {}", s(&l["mod_id"]), s(&l["why"])));
+            out.push(format!(
+                "    lost: {what} ({}) - {}",
+                s(&l["mod_id"]),
+                s(&l["why"])
+            ));
         }
     }
     if info["pending_writes"].as_u64().unwrap_or(0) > 0 {

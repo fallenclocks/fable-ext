@@ -20,7 +20,9 @@ use crate::condition::{referenced_tags, Condition, CustomConditions, EvalCtx};
 use crate::exclusions::{ExclusionList, EXCLUSIONS_FILE};
 use crate::ids::{is_own, namespace, split_namespaced, CORE_NAMESPACE};
 use crate::rules::{Decision, Rule};
-use crate::tags::{builtin_tags, is_builtin, TagIndex, TagInterner, TagSet, TagTarget, TagsFile, TAGS_FILE};
+use crate::tags::{
+    builtin_tags, is_builtin, TagIndex, TagInterner, TagSet, TagTarget, TagsFile, TAGS_FILE,
+};
 
 /// One mod's input to [`CharacterData::load`], in load order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -250,15 +252,27 @@ impl CharacterData {
                     Ok(_) => None,
                 };
                 if let Some(why) = bad {
-                    diags.push(diag(ErrorCode::FxE601, Severity::Error,
-                        format!("Invalid tag definition in mod '{}'", m.mod_id), &[&m.mod_id], why,
-                        format!("Define tags as {}:<name>.", m.mod_id), path));
+                    diags.push(diag(
+                        ErrorCode::FxE601,
+                        Severity::Error,
+                        format!("Invalid tag definition in mod '{}'", m.mod_id),
+                        &[&m.mod_id],
+                        why,
+                        format!("Define tags as {}:<name>.", m.mod_id),
+                        path,
+                    ));
                     continue;
                 }
                 if data.defined.contains_key(&def.tag) {
-                    diags.push(diag(ErrorCode::FxE601, Severity::Error,
-                        format!("Tag '{}' is defined twice", def.tag), &[&m.mod_id],
-                        "Each tag is defined once.", "Remove the duplicate definition.", path));
+                    diags.push(diag(
+                        ErrorCode::FxE601,
+                        Severity::Error,
+                        format!("Tag '{}' is defined twice", def.tag),
+                        &[&m.mod_id],
+                        "Each tag is defined once.",
+                        "Remove the duplicate definition.",
+                        path,
+                    ));
                     continue;
                 }
                 data.interner.intern(&def.tag);
@@ -277,15 +291,27 @@ impl CharacterData {
         for (_, m, path, file) in &body_files {
             for fam in &file.families {
                 if let Some(why) = own_id_problem(&fam.id, &m.mod_id) {
-                    diags.push(diag(ErrorCode::FxE601, Severity::Error,
-                        format!("Invalid body family in mod '{}'", m.mod_id), &[&m.mod_id], why,
-                        format!("Name families {}:<name>.", m.mod_id), path));
+                    diags.push(diag(
+                        ErrorCode::FxE601,
+                        Severity::Error,
+                        format!("Invalid body family in mod '{}'", m.mod_id),
+                        &[&m.mod_id],
+                        why,
+                        format!("Name families {}:<name>.", m.mod_id),
+                        path,
+                    ));
                     continue;
                 }
                 if data.bodies.families.contains_key(&fam.id) {
-                    diags.push(diag(ErrorCode::FxE601, Severity::Error,
-                        format!("Body family '{}' is declared twice", fam.id), &[&m.mod_id],
-                        "Each family is declared once.", "Remove the duplicate.", path));
+                    diags.push(diag(
+                        ErrorCode::FxE601,
+                        Severity::Error,
+                        format!("Body family '{}' is declared twice", fam.id),
+                        &[&m.mod_id],
+                        "Each family is declared once.",
+                        "Remove the duplicate.",
+                        path,
+                    ));
                     continue;
                 }
                 family_mods.insert(fam.id.clone(), m.mod_id.clone());
@@ -297,22 +323,42 @@ impl CharacterData {
         for (_, m, path, file) in &body_files {
             for pkg in &file.packages {
                 if let Some(why) = own_id_problem(&pkg.id, &m.mod_id) {
-                    diags.push(diag(ErrorCode::FxE601, Severity::Error,
-                        format!("Invalid body package in mod '{}'", m.mod_id), &[&m.mod_id], why,
-                        format!("Name packages {}:<name>.", m.mod_id), path));
+                    diags.push(diag(
+                        ErrorCode::FxE601,
+                        Severity::Error,
+                        format!("Invalid body package in mod '{}'", m.mod_id),
+                        &[&m.mod_id],
+                        why,
+                        format!("Name packages {}:<name>.", m.mod_id),
+                        path,
+                    ));
                     continue;
                 }
                 if data.bodies.packages.contains_key(&pkg.id) {
-                    diags.push(diag(ErrorCode::FxE601, Severity::Error,
-                        format!("Body package '{}' is declared twice", pkg.id), &[&m.mod_id],
-                        "Each package is declared once.", "Remove the duplicate.", path));
+                    diags.push(diag(
+                        ErrorCode::FxE601,
+                        Severity::Error,
+                        format!("Body package '{}' is declared twice", pkg.id),
+                        &[&m.mod_id],
+                        "Each package is declared once.",
+                        "Remove the duplicate.",
+                        path,
+                    ));
                     continue;
                 }
                 let Some((fam_mod, family)) = data.bodies.families.get(&pkg.family) else {
-                    diags.push(diag(ErrorCode::FxE602, Severity::Error,
-                        format!("Body package '{}' names unknown family '{}'", pkg.id, pkg.family),
-                        &[&m.mod_id], "No installed mod declares that family, so the package is left out.",
-                        "Install the mod that declares the family, or fix the family ID.", path));
+                    diags.push(diag(
+                        ErrorCode::FxE602,
+                        Severity::Error,
+                        format!(
+                            "Body package '{}' names unknown family '{}'",
+                            pkg.id, pkg.family
+                        ),
+                        &[&m.mod_id],
+                        "No installed mod declares that family, so the package is left out.",
+                        "Install the mod that declares the family, or fix the family ID.",
+                        path,
+                    ));
                     continue;
                 };
                 let mut files = Vec::new();
@@ -331,11 +377,21 @@ impl CharacterData {
                         "Ship the files, or fix the paths (relative to the mod folder, forward slashes).", path));
                     continue;
                 }
-                if let Some(mesh_bones) = mod_file(&m.mod_dir, &pkg.mesh).and_then(|p| bones.bones(&p)) {
+                if let Some(mesh_bones) =
+                    mod_file(&m.mod_dir, &pkg.mesh).and_then(|p| bones.bones(&p))
+                {
                     let allowed: BTreeSet<&str> = family.bones.iter().map(String::as_str).collect();
-                    let extra: Vec<&str> = mesh_bones.iter().map(String::as_str).filter(|b| !allowed.contains(b)).collect();
+                    let extra: Vec<&str> = mesh_bones
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|b| !allowed.contains(b))
+                        .collect();
                     if !extra.is_empty() {
-                        let mods: Vec<&str> = if fam_mod == &m.mod_id { vec![&m.mod_id] } else { vec![&m.mod_id, fam_mod] };
+                        let mods: Vec<&str> = if fam_mod == &m.mod_id {
+                            vec![&m.mod_id]
+                        } else {
+                            vec![&m.mod_id, fam_mod]
+                        };
                         diags.push(diag(ErrorCode::FxE603, Severity::Error,
                             format!("Body package '{}' uses bones family '{}' does not declare", pkg.id, pkg.family),
                             &mods, format!("Bones not in the family: {}", extra.join(", ")),
@@ -361,16 +417,27 @@ impl CharacterData {
             for att in &file.attach {
                 for tag in &att.tags {
                     if let Err(why) = split_namespaced(tag) {
-                        diags.push(diag(ErrorCode::FxE601, Severity::Error,
-                            format!("Invalid tag in mod '{}'", m.mod_id), &[&m.mod_id], why,
-                            "Use <mod_id>:<name> tag names.", path));
+                        diags.push(diag(
+                            ErrorCode::FxE601,
+                            Severity::Error,
+                            format!("Invalid tag in mod '{}'", m.mod_id),
+                            &[&m.mod_id],
+                            why,
+                            "Use <mod_id>:<name> tag names.",
+                            path,
+                        ));
                         continue;
                     }
                     if namespace(tag) == CORE_NAMESPACE {
-                        diags.push(diag(ErrorCode::FxE601, Severity::Error,
-                            format!("Mod '{}' attaches built-in tag '{tag}'", m.mod_id), &[&m.mod_id],
+                        diags.push(diag(
+                            ErrorCode::FxE601,
+                            Severity::Error,
+                            format!("Mod '{}' attaches built-in tag '{tag}'", m.mod_id),
+                            &[&m.mod_id],
                             "core: tags come from the game's facts and cannot be attached by mods.",
-                            "Attach a tag in your own namespace instead.", path));
+                            "Attach a tag in your own namespace instead.",
+                            path,
+                        ));
                         continue;
                     }
                     if !data.defined.contains_key(tag) {
@@ -393,9 +460,15 @@ impl CharacterData {
                         if data.bodies.packages.contains_key(p) {
                             data.index.attach(TagTarget::Package, p, id);
                         } else {
-                            diags.push(diag(ErrorCode::FxE602, Severity::Warning,
-                                format!("Mod '{}' tags unknown body package '{p}'", m.mod_id), &[&m.mod_id],
-                                "No installed mod registers that package.", "Fix the package ID.", path));
+                            diags.push(diag(
+                                ErrorCode::FxE602,
+                                Severity::Warning,
+                                format!("Mod '{}' tags unknown body package '{p}'", m.mod_id),
+                                &[&m.mod_id],
+                                "No installed mod registers that package.",
+                                "Fix the package ID.",
+                                path,
+                            ));
                         }
                     }
                 }
@@ -405,23 +478,66 @@ impl CharacterData {
         // 4. Fits.
         for (_, m, path, file) in &body_files {
             for fit in &file.fits {
-                let unknown: Vec<&String> = fit.families.iter().filter(|f| !data.bodies.families.contains_key(*f)).collect();
+                let unknown: Vec<&String> = fit
+                    .families
+                    .iter()
+                    .filter(|f| !data.bodies.families.contains_key(*f))
+                    .collect();
                 if !unknown.is_empty() {
-                    diags.push(diag(ErrorCode::FxE602, Severity::Error,
-                        format!("A fits entry in mod '{}' names unknown families", m.mod_id), &[&m.mod_id],
-                        format!("Unknown: {}", unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")),
-                        "Install the mod that declares the family, or fix the ID.", path));
+                    diags.push(diag(
+                        ErrorCode::FxE602,
+                        Severity::Error,
+                        format!("A fits entry in mod '{}' names unknown families", m.mod_id),
+                        &[&m.mod_id],
+                        format!(
+                            "Unknown: {}",
+                            unknown
+                                .iter()
+                                .map(|s| s.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        "Install the mod that declares the family, or fix the ID.",
+                        path,
+                    ));
                 }
-                let missing: Vec<&String> = fit.assets.iter().filter(|a| mod_file(&m.mod_dir, a).is_none_or(|p| !p.is_file())).collect();
+                let missing: Vec<&String> = fit
+                    .assets
+                    .iter()
+                    .filter(|a| mod_file(&m.mod_dir, a).is_none_or(|p| !p.is_file()))
+                    .collect();
                 if !missing.is_empty() {
-                    diags.push(diag(ErrorCode::FxE602, Severity::Error,
-                        format!("A fits entry in mod '{}' names files that do not exist", m.mod_id), &[&m.mod_id],
-                        format!("Missing: {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")),
-                        "Fix the paths (relative to the mod folder).", path));
+                    diags.push(diag(
+                        ErrorCode::FxE602,
+                        Severity::Error,
+                        format!(
+                            "A fits entry in mod '{}' names files that do not exist",
+                            m.mod_id
+                        ),
+                        &[&m.mod_id],
+                        format!(
+                            "Missing: {}",
+                            missing
+                                .iter()
+                                .map(|s| s.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        "Fix the paths (relative to the mod folder).",
+                        path,
+                    ));
                 }
                 for item in &fit.items {
-                    data.bodies.item_fits.entry(item.clone()).or_default()
-                        .extend(fit.families.iter().filter(|f| data.bodies.families.contains_key(*f)).cloned());
+                    data.bodies
+                        .item_fits
+                        .entry(item.clone())
+                        .or_default()
+                        .extend(
+                            fit.families
+                                .iter()
+                                .filter(|f| data.bodies.families.contains_key(*f))
+                                .cloned(),
+                        );
                 }
             }
         }
@@ -431,7 +547,10 @@ impl CharacterData {
             let mut seen = BTreeSet::new();
             for (order, spec) in file.rules.iter().enumerate() {
                 let local_ok = !spec.id.is_empty()
-                    && spec.id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.'));
+                    && spec
+                        .id
+                        .bytes()
+                        .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.'));
                 if !local_ok || !seen.insert(spec.id.clone()) {
                     diags.push(diag(ErrorCode::FxE601, Severity::Error,
                         format!("Invalid or duplicate rule id '{}' in mod '{}'", spec.id, m.mod_id), &[&m.mod_id],
@@ -440,39 +559,83 @@ impl CharacterData {
                     continue;
                 }
                 if spec.pick.is_empty() {
-                    diags.push(diag(ErrorCode::FxE601, Severity::Error,
-                        format!("Rule '{}:{}' picks nothing", m.mod_id, spec.id), &[&m.mod_id],
-                        "A rule needs at least one entry in 'pick'.", "Add a package to 'pick'.", path));
+                    diags.push(diag(
+                        ErrorCode::FxE601,
+                        Severity::Error,
+                        format!("Rule '{}:{}' picks nothing", m.mod_id, spec.id),
+                        &[&m.mod_id],
+                        "A rule needs at least one entry in 'pick'.",
+                        "Add a package to 'pick'.",
+                        path,
+                    ));
                     continue;
                 }
-                let unknown: Vec<&str> = spec.pick.iter().map(|p| p.value.as_str()).filter(|v| !data.bodies.packages.contains_key(*v)).collect();
+                let unknown: Vec<&str> = spec
+                    .pick
+                    .iter()
+                    .map(|p| p.value.as_str())
+                    .filter(|v| !data.bodies.packages.contains_key(*v))
+                    .collect();
                 if !unknown.is_empty() {
-                    diags.push(diag(ErrorCode::FxE602, Severity::Error,
-                        format!("Rule '{}:{}' picks unknown body packages", m.mod_id, spec.id), &[&m.mod_id],
-                        format!("Not registered by any installed mod: {}. Those entries never win.", unknown.join(", ")),
-                        "Install the mod that registers them, or fix the IDs.", path));
+                    diags.push(diag(
+                        ErrorCode::FxE602,
+                        Severity::Error,
+                        format!(
+                            "Rule '{}:{}' picks unknown body packages",
+                            m.mod_id, spec.id
+                        ),
+                        &[&m.mod_id],
+                        format!(
+                            "Not registered by any installed mod: {}. Those entries never win.",
+                            unknown.join(", ")
+                        ),
+                        "Install the mod that registers them, or fix the IDs.",
+                        path,
+                    ));
                 }
                 let when = spec.when.clone().unwrap_or_else(Condition::match_all);
                 let mut problems = Vec::new();
                 when.for_each_leaf(&mut |leaf| {
                     if let Condition::Custom { ty, .. } = leaf {
                         if !installed.contains(namespace(ty)) && !data.custom.contains(ty) {
-                            problems.push(format!("custom condition '{ty}': mod '{}' is not installed", namespace(ty)));
+                            problems.push(format!(
+                                "custom condition '{ty}': mod '{}' is not installed",
+                                namespace(ty)
+                            ));
                         }
                     }
                 });
                 for (tag, how) in referenced_tags(&when) {
-                    let known = is_builtin(&tag) || data.defined.contains_key(&tag) || data.interner.get(&tag).is_some();
+                    let known = is_builtin(&tag)
+                        || data.defined.contains_key(&tag)
+                        || data.interner.get(&tag).is_some();
                     if !known {
-                        problems.push(format!("{how} '{tag}' is never defined or attached, so it can never match"));
+                        problems.push(format!(
+                            "{how} '{tag}' is never defined or attached, so it can never match"
+                        ));
                     }
                 }
                 if !problems.is_empty() {
-                    diags.push(diag(ErrorCode::FxE602, Severity::Warning,
-                        format!("Rule '{}:{}' refers to things that do not exist", m.mod_id, spec.id), &[&m.mod_id],
-                        problems.join("; "), "Fix the names, or install the mod that provides them.", path));
+                    diags.push(diag(
+                        ErrorCode::FxE602,
+                        Severity::Warning,
+                        format!(
+                            "Rule '{}:{}' refers to things that do not exist",
+                            m.mod_id, spec.id
+                        ),
+                        &[&m.mod_id],
+                        problems.join("; "),
+                        "Fix the names, or install the mod that provides them.",
+                        path,
+                    ));
                 }
-                data.bodies.rules.push(Rule::compile(spec, &m.mod_id, *load_index, order, &mut data.interner));
+                data.bodies.rules.push(Rule::compile(
+                    spec,
+                    &m.mod_id,
+                    *load_index,
+                    order,
+                    &mut data.interner,
+                ));
             }
         }
 
@@ -482,7 +645,9 @@ impl CharacterData {
     }
 
     fn mod_dir_of<'a>(&self, mods: &'a [CharacterModInput], mod_id: &str) -> Option<&'a Path> {
-        mods.iter().find(|m| m.mod_id == mod_id).map(|m| m.mod_dir.as_path())
+        mods.iter()
+            .find(|m| m.mod_id == mod_id)
+            .map(|m| m.mod_dir.as_path())
     }
 
     /// Static `FX-W610` / `FX-E611`: rules of two mods that name the same template or tag, or
@@ -497,8 +662,15 @@ impl CharacterData {
                 let Some(shared) = overlap(&a.source, &b.source) else {
                     continue;
                 };
-                let (win, lose) = if Rule::winner_order(a, b).is_le() { (a, b) } else { (b, a) };
-                let loc = self.mod_dir_of(mods, &lose.mod_id).map(|d| d.join(BODIES_FILE)).unwrap_or_default();
+                let (win, lose) = if Rule::winner_order(a, b).is_le() {
+                    (a, b)
+                } else {
+                    (b, a)
+                };
+                let loc = self
+                    .mod_dir_of(mods, &lose.mod_id)
+                    .map(|d| d.join(BODIES_FILE))
+                    .unwrap_or_default();
                 if a.exclusive || b.exclusive {
                     diags.push(diag(ErrorCode::FxE611, Severity::Error,
                         format!("Exclusive body rule collides: {} and {}", a.full_id, b.full_id),
@@ -525,15 +697,26 @@ impl CharacterData {
             let mut worn = Vec::new();
             positive_wearing_tags(&rule.source, &mut worn);
             for tag in worn {
-                let Some(tag_id) = self.interner.get(&tag) else { continue };
+                let Some(tag_id) = self.interner.get(&tag) else {
+                    continue;
+                };
                 for (item, fams) in &self.bodies.item_fits {
-                    if !self.index.of(TagTarget::Item, item).is_some_and(|s| s.contains(tag_id)) {
+                    if !self
+                        .index
+                        .of(TagTarget::Item, item)
+                        .is_some_and(|s| s.contains(tag_id))
+                    {
                         continue;
                     }
                     for (pkg, _) in &rule.picks {
-                        let Some(family) = self.bodies.family_of(pkg) else { continue };
+                        let Some(family) = self.bodies.family_of(pkg) else {
+                            continue;
+                        };
                         if !fams.contains(family) {
-                            let loc = self.mod_dir_of(mods, &rule.mod_id).map(|d| d.join(BODIES_FILE)).unwrap_or_default();
+                            let loc = self
+                                .mod_dir_of(mods, &rule.mod_id)
+                                .map(|d| d.join(BODIES_FILE))
+                                .unwrap_or_default();
                             diags.push(diag(ErrorCode::FxW604, Severity::Warning,
                                 format!("Rule {} pairs outfit {item} with {pkg}, which it does not fit", rule.full_id),
                                 &[&rule.mod_id],
@@ -596,7 +779,12 @@ impl CharacterData {
         let mut tags = TagSet::new();
         if let Some(attached) = self.index.of(TagTarget::Template, &facts.template_id) {
             tags.extend(attached);
-            names.extend(attached.ids().iter().map(|&t| self.interner.name(t).to_owned()));
+            names.extend(
+                attached
+                    .ids()
+                    .iter()
+                    .map(|&t| self.interner.name(t).to_owned()),
+            );
         }
         for n in &names {
             if let Some(id) = self.interner.get(n) {
@@ -628,7 +816,9 @@ impl CharacterData {
     /// `true` when the actor carries `tag`.
     #[must_use]
     pub fn actor_has_tag(&self, ctx: &ActorContext, tag: &str) -> bool {
-        ctx.tag_names.binary_search_by(|n| n.as_str().cmp(tag)).is_ok()
+        ctx.tag_names
+            .binary_search_by(|n| n.as_str().cmp(tag))
+            .is_ok()
     }
 
     /// Tag names attached to an item.
@@ -636,7 +826,12 @@ impl CharacterData {
     pub fn item_tags(&self, item: &str) -> Vec<String> {
         self.index
             .of(TagTarget::Item, item)
-            .map(|s| s.ids().iter().map(|&t| self.interner.name(t).to_owned()).collect())
+            .map(|s| {
+                s.ids()
+                    .iter()
+                    .map(|&t| self.interner.name(t).to_owned())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -740,7 +935,9 @@ fn overlap(a: &Condition, b: &Condition) -> Option<String> {
 
 fn positive_wearing_tags(c: &Condition, out: &mut Vec<String>) {
     match c {
-        Condition::All(cs) | Condition::Any(cs) => cs.iter().for_each(|c| positive_wearing_tags(c, out)),
+        Condition::All(cs) | Condition::Any(cs) => {
+            cs.iter().for_each(|c| positive_wearing_tags(c, out))
+        }
         Condition::WearingTag(t) => out.push(t.clone()),
         _ => {}
     }

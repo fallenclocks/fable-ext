@@ -47,14 +47,24 @@ fablex check ./FableExtMods
 
 Your replacement may need matching material and texture files, shipped the same way under `assets/`. Morph weights and wardrobe slots exist in the character domain, but that RPG domain API is parked (issue #12) and is not the launch path. Per-actor bodies, morphs and attachments are planned in [Character Extension Points](/architecture/character-extension-points/). Do not build a body replacer on `fablex.domains.character()`; the existing [RPG recipes](/cookbook/rpg-recipes/) page documents it as `0.x-experimental` only.
 
-## 5. Packaging and content rules
+## 5. Per-actor bodies (works on the mock only)
+
+Whole-file replacement changes every actor that uses the file. To give different actors different bodies, ship a **body package** instead: declare a body family and package in `character/bodies.json`, keep the mesh outside `assets/`, and add distribution rules or call `fablex.bodies.assign` from Lua. FableExt serves each package at its own path, picks a package per actor when its model is ready, and keeps the vanilla body when the outfit does not fit (`FX-W604`).
+
+This runs in `fablex check`, `fablex run` and the mock today. On the real game it waits for the `bodies.assign` capability; until then assignments are stored and reported as `"not_applied_yet"`. Full format and rules: [Character data](/reference/character-data/).
+
+```bash
+fablex check ./FableExtMods --explain-template guard
+```
+
+## 6. Packaging and content rules
 
 Package for Nexus following [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/). If your mod contains adult content, you must follow Nexus Mods' rules for adult content: tag it correctly according to Nexus's current adult content policy, and do not publish it where it does not belong. Check those rules before uploading. See [Rules for mods built on these hooks](/architecture/character-extension-points/#rules-for-mods-built-on-these-hooks) for a summary.
 
 ## What to expect next
 
 - Real asset paths and format notes once the game can be inspected.
-- A runtime path for slot meshes, if the character domain graduates from parked status.
+- Per-actor body packages on the real game, once `bodies.assign` is mapped.
 - A tested end-to-end example.
 
 Until then, treat a body replacer as a Tier 1 file override and nothing more.

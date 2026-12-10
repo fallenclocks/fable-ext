@@ -37,6 +37,8 @@ Lines you type run on the next frame, inside the same per-frame Lua budget as mo
 | `mods` | List loaded mods with `active` or `quarantined` status, then a `quarantined:` summary line. |
 | `perf` | Each Lua mod's per-frame cost, slowest first: average, last and peak milliseconds, runs, runs postponed by the shared budget (`late`), per-tick overruns (`over`), throttle interval (`every`), and pending timers and tasks. The first line shows `[lua]` settings. |
 | `ids [filter]` | List IDs from the address-library layer: name, `resolved` or `unresolved`, and address. The filter is a case-insensitive substring. Prints `no ID source available` when none is configured. |
+| `actor list` | List loaded actors (up to 200): handle, template and persistent ID. |
+| `actor explain player` or `actor explain <handle>` | Why the actor looks the way it does: facts, tags, equipment, the body that won with its mod, rule and reason, any code, and every rule that lost. See [Character data](/reference/character-data/#why-does-this-actor-look-like-this). |
 | `clear` | Clear the visible buffer. |
 | `lua <code>` | Run Lua in the console VM. |
 | `run <mod_id> <code>` | Run Lua inside that mod's own VM. Usage error if either argument is missing. |

@@ -198,9 +198,12 @@ pub fn generate_luals_stubs() -> String {
         "---@class FablexEvents\n\
          local FablexEvents = {{}}\n\n\
          ---Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM.\n\
+         ---For `actor.*` topics pass a filter first, so actors you do not care about cost nothing:\n\
+         ---`fablex.events.on(\"actor.model_ready\", {{ templates = {{ \"guard\" }} }}, fn)`.\n\
          ---@param topic string\n\
          ---@param handler fun(payload: FablexJsonValue, topic: string)\n\
          ---@return integer subscription_id\n\
+         ---@overload fun(topic: string, filter: FablexActorFilter, handler: fun(payload: FablexActorEvent, topic: string)): integer\n\
          function FablexEvents.on(topic, handler) end\n\n\
          ---Removes a subscription made with `fablex.events.on`.\n\
          ---@param subscription_id integer\n\
@@ -208,10 +211,111 @@ pub fn generate_luals_stubs() -> String {
          function FablexEvents.off(subscription_id) end\n\n\
          ---Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a\n\
          ---prefix (`\"my_mod.something\"`) so topics from different mods do not collide.\n\
+         ---`actor.*` topics are sent by the core only.\n\
          ---@param topic string\n\
          ---@param payload? FablexJsonValue\n\
          ---@return integer delivered_count\n\
          function FablexEvents.emit(topic, payload) end\n"
+    )
+    .expect("in-memory write");
+
+    // Character data: actors, tags, bodies
+    writeln!(
+        out,
+        "---An actor: a handle (integer, goes stale when the actor unloads), a persistent ID\n\
+         ---(decimal string) or a table with `handle`, `id` or `persistent_id`.\n\
+         ---@alias FablexActorRef integer|string|{{handle?: integer, id?: integer|string, persistent_id?: integer|string}}\n\n\
+         ---@class FablexActorFilter\n\
+         ---@field templates? string[] the actor's template is one of these\n\
+         ---@field tags? string[] same as tags_any\n\
+         ---@field tags_any? string[] the actor carries at least one of these tags\n\
+         ---@field tags_all? string[] the actor carries every one of these tags\n\n\
+         ---@class FablexActorEvent\n\
+         ---@field actor integer handle\n\
+         ---@field id string persistent actor ID\n\
+         ---@field template string\n\n\
+         ---@class FablexActorFacts\n\
+         ---@field handle integer\n\
+         ---@field id string persistent actor ID\n\
+         ---@field persistent_id string same as id\n\
+         ---@field template string\n\
+         ---@field body_type string\n\
+         ---@field species string\n\
+         ---@field faction string\n\
+         ---@field age_class \"adult\"|\"child\"|\"unknown\"\n\
+         ---@field area string\n\n\
+         ---@class FablexActors\n\
+         local FablexActors = {{}}\n\n\
+         ---Read-only facts about a loaded actor, or nil when it is not loaded.\n\
+         ---@param actor FablexActorRef\n\
+         ---@return FablexActorFacts?\n\
+         function FablexActors.get(actor) end\n\n\
+         ---The player's handle, or nil before the player exists.\n\
+         ---@return integer?\n\
+         function FablexActors.player() end\n\n\
+         ---Iterates loaded actors (handles), optionally filtered.\n\
+         ---@param filter? FablexActorFilter\n\
+         ---@return fun(): integer?\n\
+         function FablexActors.loaded(filter) end\n\n\
+         ---@class FablexTagInfo\n\
+         ---@field tag string\n\
+         ---@field mod string\n\
+         ---@field description string\n\n\
+         ---@class FablexTags\n\
+         local FablexTags = {{}}\n\n\
+         ---Every tag the actor carries, built-in `core:` tags included.\n\
+         ---@param actor FablexActorRef\n\
+         ---@return string[]\n\
+         function FablexTags.of(actor) end\n\n\
+         ---@param actor FablexActorRef\n\
+         ---@param tag string `<mod_id>:<name>`\n\
+         ---@return boolean\n\
+         function FablexTags.has(actor, tag) end\n\n\
+         ---Tags attached to an item ID.\n\
+         ---@param item_id string\n\
+         ---@return string[]\n\
+         function FablexTags.item(item_id) end\n\n\
+         ---Every tag any loaded mod defines.\n\
+         ---@return FablexTagInfo[]\n\
+         function FablexTags.defined() end\n\n\
+         ---@class FablexBodyPackageInfo\n\
+         ---@field id string\n\
+         ---@field family string\n\
+         ---@field mod string\n\
+         ---@field description string\n\
+         ---@field mesh string virtual path the package is served at\n\n\
+         ---@class FablexBodyDecision\n\
+         ---@field registry string\n\
+         ---@field value? string package ID, nil for the vanilla body\n\
+         ---@field source \"excluded\"|\"explicit\"|\"rule\"|\"vanilla\"\n\
+         ---@field source_mod? string\n\
+         ---@field rule_id? string\n\
+         ---@field reason string\n\
+         ---@field code? string\n\
+         ---@field losers table[]\n\n\
+         ---@class FablexBodies\n\
+         local FablexBodies = {{}}\n\n\
+         ---Every registered body package.\n\
+         ---@return FablexBodyPackageInfo[]\n\
+         function FablexBodies.list() end\n\n\
+         ---Which body the actor has and why, or nil when it is not loaded.\n\
+         ---@param actor FablexActorRef\n\
+         ---@return FablexBodyDecision?\n\
+         function FablexBodies.get(actor) end\n\n\
+         ---Assigns a body package to one actor, stored in this mod's per-actor co-save.\n\
+         ---Returns \"applied\", \"pending\" (applied when the actor's model is ready) or\n\
+         ---\"not_applied_yet\" (this game build has no `bodies.assign` capability yet), or\n\
+         ---nil and an `FX-E602`, `FX-I613` or `FX-E611` message.\n\
+         ---@param actor FablexActorRef\n\
+         ---@param package string\n\
+         ---@param opts? {{exclusive?: boolean}}\n\
+         ---@return \"applied\"|\"pending\"|\"not_applied_yet\"|nil status\n\
+         ---@return string? error\n\
+         function FablexBodies.assign(actor, package, opts) end\n\n\
+         ---Removes this mod's assignment. Returns true if there was one.\n\
+         ---@param actor FablexActorRef\n\
+         ---@return boolean\n\
+         function FablexBodies.clear(actor) end\n"
     )
     .expect("in-memory write");
 
@@ -510,6 +614,9 @@ pub fn generate_luals_stubs() -> String {
          ---@field domains FablexDomains\n\
          ---@field addr FablexAddr\n\
          ---@field interop FablexInterop\n\
+         ---@field actors FablexActors\n\
+         ---@field tags FablexTags\n\
+         ---@field bodies FablexBodies\n\
          fablex = {{}}\n\
          fablex.log = FablexLog\n\
          fablex.mod = FablexModInfo\n\
@@ -519,7 +626,10 @@ pub fn generate_luals_stubs() -> String {
          fablex.hooks = FablexHooks\n\
          fablex.domains = FablexDomains\n\
          fablex.addr = FablexAddr\n\
-         fablex.interop = FablexInterop\n\n\
+         fablex.interop = FablexInterop\n\
+         fablex.actors = FablexActors\n\
+         fablex.tags = FablexTags\n\
+         fablex.bodies = FablexBodies\n\n\
          ---True when the running engine bridge offers capability `name`\n\
          ---(for example \"core.interop\", \"cosave.actor\", \"actors.identity\").\n\
          ---@param name string\n\

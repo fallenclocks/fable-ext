@@ -40,10 +40,12 @@ pub fn load_character_data(
     let inputs: Vec<fablex_character::CharacterModInput> = resolved
         .iter()
         .filter_map(|m| {
-            m.mod_dir.as_ref().map(|d| fablex_character::CharacterModInput {
-                mod_id: m.mod_id.clone(),
-                mod_dir: d.clone(),
-            })
+            m.mod_dir
+                .as_ref()
+                .map(|d| fablex_character::CharacterModInput {
+                    mod_id: m.mod_id.clone(),
+                    mod_dir: d.clone(),
+                })
         })
         .collect();
     let (exclusions, mut diags) = fablex_character::CharacterData::load_exclusions(mods_dir);
@@ -101,7 +103,13 @@ pub fn explain_facts(
     facts: &[String],
     wear: &[String],
     actor_id: Option<u64>,
-) -> Result<(fablex_bridge_api::ActorFacts, Vec<fablex_bridge_api::EquippedItem>), String> {
+) -> Result<
+    (
+        fablex_bridge_api::ActorFacts,
+        Vec<fablex_bridge_api::EquippedItem>,
+    ),
+    String,
+> {
     let mut f = fablex_bridge_api::ActorFacts {
         template_id: template.to_owned(),
         id: fablex_bridge_api::PersistentActorId(actor_id.unwrap_or(0)),
@@ -162,12 +170,19 @@ fn run_explain_template(args: &CheckArgs, template: &str) -> Result<bool, String
         },
     );
     let (data, _) = load_character_data(&args.mods_dir, &outcome.resolved_mods);
-    let (facts, equipment) =
-        explain_facts(template, &args.explain_facts, &args.explain_wear, args.explain_actor_id)?;
+    let (facts, equipment) = explain_facts(
+        template,
+        &args.explain_facts,
+        &args.explain_wear,
+        args.explain_actor_id,
+    )?;
     let mut out = data.explain_template(facts, equipment, args.explain_seed.unwrap_or(0));
     if args.explain_actor_id.is_none() {
         // Without an actor ID the pick is only an example: say so.
-        if let Some(body) = out.get_mut("body").and_then(serde_json::Value::as_object_mut) {
+        if let Some(body) = out
+            .get_mut("body")
+            .and_then(serde_json::Value::as_object_mut)
+        {
             body.insert(
                 "note".into(),
                 "weighted and chance picks depend on the actor; pass --explain-actor-id for the exact pick".into(),
@@ -195,7 +210,10 @@ fn print_explain_template(out: &serde_json::Value) {
         );
     }
     if !out["excluded_by"].is_null() {
-        println!("Excluded by the user's exclusion list: {}", s(&out["excluded_by"]));
+        println!(
+            "Excluded by the user's exclusion list: {}",
+            s(&out["excluded_by"])
+        );
     }
     let rules = out["body_rules"].as_array().cloned().unwrap_or_default();
     if rules.is_empty() {

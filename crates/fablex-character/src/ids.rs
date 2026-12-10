@@ -17,7 +17,9 @@ pub fn split_namespaced(id: &str) -> Result<(&str, &str), String> {
             .map_err(|e| format!("'{id}': namespace '{ns}' is not a valid mod_id ({e})"))?;
     }
     if name.is_empty() || name.len() > 128 {
-        return Err(format!("'{id}': the name after ':' must be 1 to 128 characters"));
+        return Err(format!(
+            "'{id}': the name after ':' must be 1 to 128 characters"
+        ));
     }
     if !name
         .bytes()

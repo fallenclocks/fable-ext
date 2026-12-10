@@ -40,7 +40,7 @@ pub use bodies::{
     BodiesFile, BodyFamily, BodyPackage, BodyRegistry, ExplicitBody, FitsEntry, ResolvedPackage,
     VariantPool, BODIES_FILE, BODY_SLUG, BODY_VPATH_ROOT,
 };
-pub use condition::{CompiledCondition, Condition, CustomConditions, CustomConditionFn, EvalCtx};
+pub use condition::{CompiledCondition, Condition, CustomConditionFn, CustomConditions, EvalCtx};
 pub use data::{
     ActorContext, CharacterData, CharacterModInput, DefinedTag, MeshBoneSource, NoMeshBones,
 };

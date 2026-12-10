@@ -52,7 +52,11 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let bridge = Arc::new(MockEngineBridge::new().with_all_mock_domains().with_mock_actors());
+        let bridge = Arc::new(
+            MockEngineBridge::new()
+                .with_all_mock_domains()
+                .with_mock_actors(),
+        );
         let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
         cosave.lock().unwrap().set_character_seed(42);
         let host = Arc::new(ScriptHost::new(ScriptHostOptions {
@@ -60,7 +64,11 @@ impl World {
             cosave: Arc::clone(&cosave),
             ..Default::default()
         }));
-        Self { bridge, host, cosave }
+        Self {
+            bridge,
+            host,
+            cosave,
+        }
     }
 
     fn actors(&self) -> &fablex_bridge_api::MockActorWorld {
@@ -76,7 +84,9 @@ impl World {
     }
 
     fn body(&self, h: ActorHandle) -> Option<String> {
-        self.actors().body_override(h).map(|v| v.as_str().to_owned())
+        self.actors()
+            .body_override(h)
+            .map(|v| v.as_str().to_owned())
     }
 
     fn logs_with(&self, needle: &str) -> Vec<String> {
@@ -154,14 +164,19 @@ fn epic_done_when_on_the_mock() {
         tmp.path(),
         "otherdist",
         None,
-        &[("character/bodies.json", OTHER_DIST_BODIES), ("m/heavy.modelbin", "mesh")],
+        &[
+            ("character/bodies.json", OTHER_DIST_BODIES),
+            ("m/heavy.modelbin", "mesh"),
+        ],
     ));
     w.host.load_resolved_mods(&mods, None);
 
     // Static overlap: both mods target guards.
     let diags = w.host.diagnostics();
     assert!(
-        diags.iter().any(|d| d.code.as_str() == "FX-W610" && d.why.contains("otherdist:guards")),
+        diags
+            .iter()
+            .any(|d| d.code.as_str() == "FX-W610" && d.why.contains("otherdist:guards")),
         "{diags:#?}"
     );
     // Both packages are served under synthetic paths.
@@ -171,16 +186,27 @@ fn epic_done_when_on_the_mock() {
         .into_iter()
         .map(|m| m.vpath.as_str().to_owned())
         .collect();
-    assert!(mounted.contains(&"FableExt/bodies/basebody/athletic/bodies/athletic.modelbin".to_owned()));
+    assert!(
+        mounted.contains(&"FableExt/bodies/basebody/athletic/bodies/athletic.modelbin".to_owned())
+    );
 
     // Distribution: 40 villagers get both packages, all by rule.
     let villagers: Vec<(u64, ActorHandle)> = (0..40u64)
         .map(|i| {
             let id = 100 + i;
-            (id, w.actors().spawn(MockActorSpec::template("villager").species("human").with_id(id)))
+            (
+                id,
+                w.actors().spawn(
+                    MockActorSpec::template("villager")
+                        .species("human")
+                        .with_id(id),
+                ),
+            )
         })
         .collect();
-    let guard = w.actors().spawn(MockActorSpec::template("guard").species("human"));
+    let guard = w
+        .actors()
+        .spawn(MockActorSpec::template("guard").species("human"));
     w.frame();
     let picks: std::collections::BTreeSet<String> =
         villagers.iter().filter_map(|(_, h)| w.body(*h)).collect();
@@ -190,7 +216,10 @@ fn epic_done_when_on_the_mock() {
         w.body(guard).as_deref(),
         Some("FableExt/bodies/otherdist/heavy/m/heavy.modelbin")
     );
-    assert!(!w.logs_with("FX-W610").is_empty(), "runtime W610 for the guard");
+    assert!(
+        !w.logs_with("FX-W610").is_empty(),
+        "runtime W610 for the guard"
+    );
     // The filtered subscriber only saw the guard.
     assert_eq!(w.eval("framework", "return seen"), json!(["guard"]));
 
@@ -218,14 +247,24 @@ fn epic_done_when_on_the_mock() {
     let world: &dyn ActorWorld = w.actors();
     let after: Vec<Option<String>> = villagers
         .iter()
-        .map(|(id, _)| w.body(world.handle_of(fablex_bridge_api::PersistentActorId(*id)).unwrap()))
+        .map(|(id, _)| {
+            w.body(
+                world
+                    .handle_of(fablex_bridge_api::PersistentActorId(*id))
+                    .unwrap(),
+            )
+        })
         .collect();
     assert_eq!(before, after);
     let new_target = world
         .handle_of(fablex_bridge_api::PersistentActorId(target_id))
         .unwrap();
     assert_ne!(new_target, target, "handles change across load");
-    assert_eq!(w.body(new_target), soft, "explicit assignment survives save and load");
+    assert_eq!(
+        w.body(new_target),
+        soft,
+        "explicit assignment survives save and load"
+    );
 }
 
 #[test]
@@ -235,7 +274,11 @@ fn rule_picks_survive_save_and_load_by_persistent_id() {
     w.host.load_resolved_mods(&base_mods(tmp.path()), None);
     let ids: Vec<_> = (0..30)
         .map(|i| {
-            let h = w.actors().spawn(MockActorSpec::template("villager").species("human").with_id(1000 + i));
+            let h = w.actors().spawn(
+                MockActorSpec::template("villager")
+                    .species("human")
+                    .with_id(1000 + i),
+            );
             (1000 + i, h)
         })
         .collect();
@@ -248,7 +291,10 @@ fn rule_picks_survive_save_and_load_by_persistent_id() {
     let after: Vec<_> = ids
         .iter()
         .map(|(id, _)| {
-            let h = w.actors().handle_of(fablex_bridge_api::PersistentActorId(*id)).unwrap();
+            let h = w
+                .actors()
+                .handle_of(fablex_bridge_api::PersistentActorId(*id))
+                .unwrap();
             w.body(h)
         })
         .collect();
@@ -264,13 +310,23 @@ fn uninstalling_the_package_mod_falls_back_to_vanilla_with_w612() {
         tmp.path(),
         "otherdist",
         None,
-        &[("character/bodies.json", OTHER_DIST_BODIES), ("m/heavy.modelbin", "mesh")],
+        &[
+            ("character/bodies.json", OTHER_DIST_BODIES),
+            ("m/heavy.modelbin", "mesh"),
+        ],
     ));
     w.host.load_resolved_mods(&mods, None);
-    let h = w.actors().spawn(MockActorSpec::template("villager").species("human").with_id(5));
+    let h = w.actors().spawn(
+        MockActorSpec::template("villager")
+            .species("human")
+            .with_id(5),
+    );
     w.frame();
     assert_eq!(
-        w.eval("framework", &format!("return assign({}, 'otherdist:heavy')", h.to_raw())),
+        w.eval(
+            "framework",
+            &format!("return assign({}, 'otherdist:heavy')", h.to_raw())
+        ),
         json!("applied")
     );
     let bytes = w.cosave.lock().unwrap().to_bytes().unwrap();
@@ -282,7 +338,10 @@ fn uninstalling_the_package_mod_falls_back_to_vanilla_with_w612() {
     w2.host.load_resolved_mods(&base_mods(tmp.path()), None);
     w2.actors().load_save(&save);
     w2.frame();
-    let h2 = w2.actors().handle_of(fablex_bridge_api::PersistentActorId(5)).unwrap();
+    let h2 = w2
+        .actors()
+        .handle_of(fablex_bridge_api::PersistentActorId(5))
+        .unwrap();
     assert_eq!(w2.body(h2), None, "vanilla");
     let ex = w2.host.actor_explain(h2).unwrap();
     assert_eq!(ex["body"]["code"], "FX-W612");
@@ -294,7 +353,11 @@ fn assign_to_unloaded_actor_is_replayed_at_model_ready() {
     let tmp = tempfile::tempdir().unwrap();
     let w = World::new();
     w.host.load_resolved_mods(&base_mods(tmp.path()), None);
-    let h = w.actors().spawn(MockActorSpec::template("villager").species("human").with_id(77));
+    let h = w.actors().spawn(
+        MockActorSpec::template("villager")
+            .species("human")
+            .with_id(77),
+    );
     w.frame();
     w.actors().unload(h);
     w.frame();
@@ -302,7 +365,10 @@ fn assign_to_unloaded_actor_is_replayed_at_model_ready() {
         w.eval("framework", "return assign('77', 'basebody:soft')"),
         json!("pending")
     );
-    let h2 = w.actors().load(fablex_bridge_api::PersistentActorId(77)).unwrap();
+    let h2 = w
+        .actors()
+        .load(fablex_bridge_api::PersistentActorId(77))
+        .unwrap();
     assert_ne!(h, h2);
     w.frame();
     assert_eq!(
@@ -311,12 +377,18 @@ fn assign_to_unloaded_actor_is_replayed_at_model_ready() {
     );
     // Stale handle fails cleanly.
     assert_eq!(
-        w.eval("framework", &format!("return fablex.actors.get({})", h.to_raw())),
+        w.eval(
+            "framework",
+            &format!("return fablex.actors.get({})", h.to_raw())
+        ),
         Value::Null
     );
     // Unknown package and exclusive claims.
     assert_eq!(
-        w.eval("framework", "local ok, e = assign('77', 'nope:x'); return e"),
+        w.eval(
+            "framework",
+            "local ok, e = assign('77', 'nope:x'); return e"
+        ),
         json!("FX-E602: unknown body package 'nope:x'")
     );
 }
@@ -333,13 +405,27 @@ fn exclusive_claims_refuse_other_mods_with_e611() {
         &[],
     ));
     w.host.load_resolved_mods(&mods, None);
-    let h = w.actors().spawn(MockActorSpec::template("villager").species("human"));
+    let h = w
+        .actors()
+        .spawn(MockActorSpec::template("villager").species("human"));
     w.frame();
     assert_eq!(
-        w.eval("framework", &format!("return assign({}, 'basebody:soft', {{ exclusive = true }})", h.to_raw())),
+        w.eval(
+            "framework",
+            &format!(
+                "return assign({}, 'basebody:soft', {{ exclusive = true }})",
+                h.to_raw()
+            )
+        ),
         json!("applied")
     );
-    let err = w.eval("rival", &format!("local ok, e = assign({}, 'basebody:athletic'); return e", h.to_raw()));
+    let err = w.eval(
+        "rival",
+        &format!(
+            "local ok, e = assign({}, 'basebody:athletic'); return e",
+            h.to_raw()
+        ),
+    );
     assert!(err.as_str().unwrap().starts_with("FX-E611"), "{err}");
 }
 
@@ -355,15 +441,27 @@ fn exclusion_list_beats_every_rule_and_assignment() {
     .unwrap();
     let w = World::new();
     w.host.load_resolved_mods(&mods, None);
-    let guard = w.actors().spawn(MockActorSpec::template("guard").species("human"));
-    let child = w.actors().spawn(MockActorSpec::template("kid").species("human").age_class(AgeClass::Child));
+    let guard = w
+        .actors()
+        .spawn(MockActorSpec::template("guard").species("human"));
+    let child = w.actors().spawn(
+        MockActorSpec::template("kid")
+            .species("human")
+            .age_class(AgeClass::Child),
+    );
     w.frame();
     assert_eq!(w.body(guard), None);
     assert_eq!(w.body(child), None);
     let ex = w.host.actor_explain(child).unwrap();
     assert_eq!(ex["body"]["source"], "excluded");
     assert_eq!(ex["body"]["code"], "FX-I613");
-    let e = w.eval("framework", &format!("local ok, e = assign({}, 'basebody:soft'); return e", guard.to_raw()));
+    let e = w.eval(
+        "framework",
+        &format!(
+            "local ok, e = assign({}, 'basebody:soft'); return e",
+            guard.to_raw()
+        ),
+    );
     assert!(e.as_str().unwrap().starts_with("FX-I613"), "{e}");
     // Events still reach filtered subscribers: exclusion is for registries.
     assert_eq!(w.eval("framework", "return seen"), json!(["guard"]));
@@ -393,7 +491,8 @@ fn filters_build_no_payload_when_nobody_matches_and_warn_once_when_unfiltered() 
     let bus = w.host.event_bus();
     let before = bus.actor_payloads_built();
     for _ in 0..10 {
-        w.actors().rebuild_model(w.actors().spawn(MockActorSpec::template("villager")));
+        w.actors()
+            .rebuild_model(w.actors().spawn(MockActorSpec::template("villager")));
     }
     // Drain spawn events (noisy matches those) then count only model_ready.
     w.frame();
@@ -463,14 +562,20 @@ fn equipment_coalesces_and_only_equipment_rules_re_evaluate() {
         &[],
     ));
     w.host.load_resolved_mods(&mods, None);
-    let h = w.actors().spawn(MockActorSpec::template("villager").species("human"));
+    let h = w
+        .actors()
+        .spawn(MockActorSpec::template("villager").species("human"));
     w.frame();
     let resolves = w.host.character_stats().body_resolves;
     for item in ["a", "b", "c"] {
         w.actors().equip(h, "torso", item);
     }
     w.frame();
-    assert_eq!(w.eval("watcher", "return eq"), json!(1), "coalesced per actor per frame");
+    assert_eq!(
+        w.eval("watcher", "return eq"),
+        json!(1),
+        "coalesced per actor per frame"
+    );
     assert_eq!(
         w.host.character_stats().body_resolves,
         resolves,
@@ -492,7 +597,9 @@ fn equipment_coalesces_and_only_equipment_rules_re_evaluate() {
         )],
     ));
     w2.host.load_resolved_mods(&mods2, None);
-    let h2 = w2.actors().spawn(MockActorSpec::template("villager").species("human"));
+    let h2 = w2
+        .actors()
+        .spawn(MockActorSpec::template("villager").species("human"));
     w2.frame();
     let r0 = w2.host.character_stats().body_resolves;
     w2.actors().equip(h2, "torso", "robe");
@@ -522,7 +629,11 @@ fn outfits_that_do_not_fit_fall_back_to_vanilla_with_w604() {
         )],
     ));
     w.host.load_resolved_mods(&mods, None);
-    let h = w.actors().spawn(MockActorSpec::template("guard").species("human").equip("torso", "slim_dress"));
+    let h = w.actors().spawn(
+        MockActorSpec::template("guard")
+            .species("human")
+            .equip("torso", "slim_dress"),
+    );
     w.frame();
     assert_eq!(w.body(h), None);
     let ex = w.host.actor_explain(h).unwrap();
@@ -536,7 +647,13 @@ fn variant_cap_reuses_packages_in_use() {
     w.host.set_body_variant_cap(1);
     w.host.load_resolved_mods(&base_mods(tmp.path()), None);
     let hs: Vec<_> = (0..20)
-        .map(|_| w.actors().spawn(MockActorSpec::template("villager").species("human").area("town")))
+        .map(|_| {
+            w.actors().spawn(
+                MockActorSpec::template("villager")
+                    .species("human")
+                    .area("town"),
+            )
+        })
         .collect();
     w.frame();
     let distinct: std::collections::BTreeSet<_> = hs.iter().filter_map(|h| w.body(*h)).collect();
@@ -548,8 +665,10 @@ fn lua_actor_and_tag_surface() {
     let tmp = tempfile::tempdir().unwrap();
     let w = World::new();
     w.host.load_resolved_mods(&base_mods(tmp.path()), None);
-    w.actors().spawn_player(MockActorSpec::template("hero").species("human"));
-    w.actors().spawn(MockActorSpec::template("guard").species("human"));
+    w.actors()
+        .spawn_player(MockActorSpec::template("hero").species("human"));
+    w.actors()
+        .spawn(MockActorSpec::template("guard").species("human"));
     w.actors().spawn(MockActorSpec::template("villager"));
     w.frame();
     let v = w.eval(
@@ -581,7 +700,10 @@ fn lua_actor_and_tag_surface() {
     assert_eq!(v["bodies"], 2);
     assert_eq!(v["body"], "rule");
     assert_eq!(v["live"], true);
-    assert!(v["tags"].as_array().unwrap().contains(&json!("core:species.human")));
+    assert!(v["tags"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("core:species.human")));
 }
 
 #[test]
@@ -591,7 +713,11 @@ fn assign_records_and_reports_not_applied_yet_without_the_capability() {
     let host = ScriptHost::with_mock_bridge();
     host.load_resolved_mods(&base_mods(tmp.path()), None);
     let v = host
-        .eval_json_in_mod("framework", "test", "return { assign('12', 'basebody:soft'), fablex.has('bodies.assign') }")
+        .eval_json_in_mod(
+            "framework",
+            "test",
+            "return { assign('12', 'basebody:soft'), fablex.has('bodies.assign') }",
+        )
         .unwrap();
     assert_eq!(v, json!(["not_applied_yet", false]));
     assert!(host
@@ -616,21 +742,37 @@ fn console_actor_explain_names_winner_and_loser() {
         tmp.path(),
         "otherdist",
         None,
-        &[("character/bodies.json", OTHER_DIST_BODIES), ("m/heavy.modelbin", "mesh")],
+        &[
+            ("character/bodies.json", OTHER_DIST_BODIES),
+            ("m/heavy.modelbin", "mesh"),
+        ],
     ));
     w.host.load_resolved_mods(&mods, None);
-    let guard = w.actors().spawn(MockActorSpec::template("guard").species("human"));
+    let guard = w
+        .actors()
+        .spawn(MockActorSpec::template("guard").species("human"));
     w.frame();
     let mut console = fablex_script::Console::new(Arc::clone(&w.host));
     console.submit(&format!("actor explain {}", guard.to_raw()));
     let text: Vec<String> = console.view().lines.into_iter().map(|l| l.text).collect();
     let all = text.join("\n");
-    assert!(all.contains("body: otherdist:heavy  mod otherdist  rule otherdist:guards"), "{all}");
-    assert!(all.contains("lost: rule basebody:guards (basebody)"), "{all}");
+    assert!(
+        all.contains("body: otherdist:heavy  mod otherdist  rule otherdist:guards"),
+        "{all}"
+    );
+    assert!(
+        all.contains("lost: rule basebody:guards (basebody)"),
+        "{all}"
+    );
     assert!(all.contains("more specific"), "{all}");
     console.submit("actor list");
     console.submit("help");
-    let all: String = console.view().lines.into_iter().map(|l| l.text + "\n").collect();
+    let all: String = console
+        .view()
+        .lines
+        .into_iter()
+        .map(|l| l.text + "\n")
+        .collect();
     assert!(all.contains("actor explain <who>"));
     assert!(all.contains("guard"));
 }
@@ -654,7 +796,8 @@ fn bench_500_actors_20_filtered_subscribers() {
         ..FrameSettings::default()
     });
     for _ in 0..500 {
-        w.actors().spawn(MockActorSpec::template("villager").species("human"));
+        w.actors()
+            .spawn(MockActorSpec::template("villager").species("human"));
     }
     let start = std::time::Instant::now();
     w.frame();

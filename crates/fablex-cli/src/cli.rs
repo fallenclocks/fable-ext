@@ -206,10 +206,18 @@ pub struct CheckArgs {
     pub explain_template: Option<String>,
     /// With `--explain-template`: an actor fact, `name=value` (body_type, species, faction,
     /// age_class, area). Repeatable.
-    #[arg(long = "explain-fact", value_name = "NAME=VALUE", requires = "explain_template")]
+    #[arg(
+        long = "explain-fact",
+        value_name = "NAME=VALUE",
+        requires = "explain_template"
+    )]
     pub explain_facts: Vec<String>,
     /// With `--explain-template`: an equipped item, `slot=item_id`. Repeatable.
-    #[arg(long = "explain-wear", value_name = "SLOT=ITEM", requires = "explain_template")]
+    #[arg(
+        long = "explain-wear",
+        value_name = "SLOT=ITEM",
+        requires = "explain_template"
+    )]
     pub explain_wear: Vec<String>,
     /// With `--explain-template`: the persistent actor ID, so weighted and `chance` picks
     /// resolve to the value the game would choose.

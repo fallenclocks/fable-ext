@@ -298,11 +298,7 @@ impl ScriptHost {
     /// Registers a native condition type (`<mod_id>:<name>`) for character rules. Must be
     /// called before mods load; the function must be pure and fast. Returns `false` if the name
     /// is invalid or taken.
-    pub fn register_condition(
-        &self,
-        ty: &str,
-        f: fablex_character::CustomConditionFn,
-    ) -> bool {
+    pub fn register_condition(&self, ty: &str, f: fablex_character::CustomConditionFn) -> bool {
         self.shared.character.register_condition(ty, f)
     }
 
@@ -746,11 +742,10 @@ impl ScriptHost {
         // Actor events: core work now, Lua delivery within the frame budget.
         self.pump_actor_events();
         with_frame_mode(|| {
-            report.actor_events_delivered = self.shared.character.deliver(
-                &self.shared.event_bus,
-                start,
-                settings.budget,
-            );
+            report.actor_events_delivered =
+                self.shared
+                    .character
+                    .deliver(&self.shared.event_bus, start, settings.budget);
             let mut ctx = HookContext::tick(dt_seconds);
             self.dispatch_hook(&HookPoint::Tick, &mut ctx);
 

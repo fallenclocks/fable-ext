@@ -16,9 +16,8 @@ use fablex_bridge_api::{
     PersistentActorId,
 };
 use fablex_character::{
-    ActorContext, CharacterData, CharacterModInput, CustomConditionFn, CustomConditions,
-    Decision, ExclusionList, ExplicitBody, NoMeshBones, PendingActorWrites, VariantPool,
-    BODY_SLUG,
+    ActorContext, CharacterData, CharacterModInput, CustomConditionFn, CustomConditions, Decision,
+    ExclusionList, ExplicitBody, NoMeshBones, PendingActorWrites, VariantPool, BODY_SLUG,
 };
 use fablex_scene::Diagnostic;
 use fablex_sdk::CoSaveStore;
@@ -150,7 +149,11 @@ impl CharacterRuntime {
 
     /// Loads every mod's character data and returns the diagnostics.
     pub fn load(&self, mods: &[CharacterModInput], exclusions: ExclusionList) -> Vec<Diagnostic> {
-        let custom = self.custom.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let custom = self
+            .custom
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let (data, diags) = CharacterData::load(mods, exclusions, custom, &NoMeshBones);
         *self.load_order.write().unwrap_or_else(|e| e.into_inner()) =
             mods.iter().map(|m| m.mod_id.clone()).collect();
@@ -175,8 +178,16 @@ impl CharacterRuntime {
     }
 
     /// Explicit body assignments stored for `actor`, by load order.
-    pub fn explicit_bodies(&self, cosave: &Mutex<CoSaveStore>, actor: PersistentActorId) -> Vec<ExplicitBody> {
-        let order = self.load_order.read().unwrap_or_else(|e| e.into_inner()).clone();
+    pub fn explicit_bodies(
+        &self,
+        cosave: &Mutex<CoSaveStore>,
+        actor: PersistentActorId,
+    ) -> Vec<ExplicitBody> {
+        let order = self
+            .load_order
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let store = cosave.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = Vec::new();
         for (load_index, mod_id) in order.iter().enumerate() {
@@ -211,7 +222,12 @@ impl CharacterRuntime {
     }
 
     /// Context for an actor from the world (fresh facts and equipment).
-    fn context(&self, data: &CharacterData, world: &dyn ActorWorld, handle: ActorHandle) -> Option<ActorContext> {
+    fn context(
+        &self,
+        data: &CharacterData,
+        world: &dyn ActorWorld,
+        handle: ActorHandle,
+    ) -> Option<ActorContext> {
         let facts: ActorFacts = world.facts(handle)?;
         let equipment = world.equipment(handle).unwrap_or_default();
         Some(data.actor_context(facts, equipment))
@@ -245,7 +261,9 @@ impl CharacterRuntime {
             inner.pool.acquire(area, pkg);
         }
         self.note_decision(&mut inner, &ctx, &decision, logs);
-        let previous = old.map(|s| s.body).unwrap_or_else(|| Decision::vanilla("body", "not resolved yet"));
+        let previous = old
+            .map(|s| s.body)
+            .unwrap_or_else(|| Decision::vanilla("body", "not resolved yet"));
         inner.actors.insert(
             id,
             ActorState {
@@ -272,7 +290,13 @@ impl CharacterRuntime {
         Some((previous, decision))
     }
 
-    fn note_decision(&self, inner: &mut Inner, ctx: &ActorContext, d: &Decision, logs: &mut Vec<LogLine>) {
+    fn note_decision(
+        &self,
+        inner: &mut Inner,
+        ctx: &ActorContext,
+        d: &Decision,
+        logs: &mut Vec<LogLine>,
+    ) {
         let id = ctx.facts.id;
         if let Some(code) = d.code.as_deref() {
             let code: &'static str = match code {
@@ -289,20 +313,30 @@ impl CharacterRuntime {
                     _ => "warn",
                 };
                 logs.push((
-                    d.source_mod.clone().unwrap_or_else(|| "fablex-character".to_owned()),
+                    d.source_mod
+                        .clone()
+                        .unwrap_or_else(|| "fablex-character".to_owned()),
                     level,
-                    format!("{code}: actor {id} ({}): {}", ctx.facts.template_id, d.reason),
+                    format!(
+                        "{code}: actor {id} ({}): {}",
+                        ctx.facts.template_id, d.reason
+                    ),
                 ));
             }
         }
         // Runtime FX-W610: two mods' rules both matched this actor. Once per pair of rules.
         if let (Some(win_mod), Some(win_rule)) = (&d.source_mod, &d.rule_id) {
             for l in &d.losers {
-                let Some(lose_rule) = &l.rule_id else { continue };
+                let Some(lose_rule) = &l.rule_id else {
+                    continue;
+                };
                 if &l.mod_id == win_mod {
                     continue;
                 }
-                if inner.reported_pairs.insert((win_rule.clone(), lose_rule.clone())) {
+                if inner
+                    .reported_pairs
+                    .insert((win_rule.clone(), lose_rule.clone()))
+                {
                     logs.push((
                         win_mod.clone(),
                         "warn",
@@ -334,16 +368,22 @@ impl CharacterRuntime {
                 .actor_state(id)
                 .map(|s| Arc::new(s.ctx.tag_names.clone()))
                 .unwrap_or_default();
-            let template_id = world.facts(handle).map(|f| f.template_id).unwrap_or_default();
-            self.queue.lock().unwrap_or_else(|e| e.into_inner()).push_back(QueuedEvent {
-                event: ActorEvent {
-                    kind: ActorEventKind::AppearanceChanged,
-                    handle,
-                    id,
-                    template_id,
-                },
-                tags,
-            });
+            let template_id = world
+                .facts(handle)
+                .map(|f| f.template_id)
+                .unwrap_or_default();
+            self.queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(QueuedEvent {
+                    event: ActorEvent {
+                        kind: ActorEventKind::AppearanceChanged,
+                        handle,
+                        id,
+                        template_id,
+                    },
+                    tags,
+                });
         }
         Some(changed)
     }
@@ -370,7 +410,11 @@ impl CharacterRuntime {
                         logs.push((
                             "fablex-character".to_owned(),
                             "debug",
-                            format!("replaying {} pending write(s) for actor {}", writes.len(), ev.id),
+                            format!(
+                                "replaying {} pending write(s) for actor {}",
+                                writes.len(),
+                                ev.id
+                            ),
                         ));
                     }
                     self.refresh_actor(bridge, world, cosave, ev.handle, true, &mut logs);
@@ -408,7 +452,8 @@ impl CharacterRuntime {
                 .map(|s| Arc::new(s.ctx.tag_names.clone()))
                 .or_else(|| {
                     let data = self.data();
-                    self.context(&data, world, ev.handle).map(|c| Arc::new(c.tag_names))
+                    self.context(&data, world, ev.handle)
+                        .map(|c| Arc::new(c.tag_names))
                 })
                 .unwrap_or_default();
             queued.push(QueuedEvent { event: ev, tags });
@@ -428,7 +473,12 @@ impl CharacterRuntime {
             if delivered > 0 && !budget.is_zero() && start.elapsed() >= budget {
                 break;
             }
-            let Some(q) = self.queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else {
+            let Some(q) = self
+                .queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop_front()
+            else {
                 break;
             };
             let ev = &q.event;
@@ -504,7 +554,10 @@ impl CharacterRuntime {
 }
 
 /// `(mod, exclusive package)` of another mod's exclusive claim on `actor`, if any.
-pub(crate) fn exclusive_holder(explicit: &[ExplicitBody], except: &str) -> Option<(String, String)> {
+pub(crate) fn exclusive_holder(
+    explicit: &[ExplicitBody],
+    except: &str,
+) -> Option<(String, String)> {
     explicit
         .iter()
         .find(|e| e.exclusive && e.mod_id != except)

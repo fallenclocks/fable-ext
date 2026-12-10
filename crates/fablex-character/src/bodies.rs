@@ -312,7 +312,10 @@ pub fn resolve_body(
 ) -> Decision {
     const REG: &str = "body";
     if let Some(why) = actor.excluded_by {
-        let mut d = Decision::vanilla(REG, format!("excluded by the user's exclusion list ({why})"));
+        let mut d = Decision::vanilla(
+            REG,
+            format!("excluded by the user's exclusion list ({why})"),
+        );
         d.source = DecisionSource::Excluded;
         d.code = Some("FX-I613".to_owned());
         d.losers = explicit
@@ -387,7 +390,10 @@ pub fn resolve_body(
             reason: if losers.is_empty() {
                 "distribution rule".to_owned()
             } else {
-                format!("distribution rule; {} other rule(s) also matched", losers.len())
+                format!(
+                    "distribution rule; {} other rule(s) also matched",
+                    losers.len()
+                )
             },
             code: None,
             losers,
@@ -442,7 +448,10 @@ fn resolve_explicit(
                 format!("{} is later in the load order", winner.mod_id)
             },
         })
-        .chain(rule_losers(matching_rules, "an explicit assignment wins over rules"))
+        .chain(rule_losers(
+            matching_rules,
+            "an explicit assignment wins over rules",
+        ))
         .collect();
 
     let Some(pkg) = registry.packages.get(&winner.package) else {

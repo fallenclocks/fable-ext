@@ -1392,9 +1392,11 @@ impl EngineBridge for MockEngineBridge {
 
     fn live_actor_ids(&self) -> Option<Vec<PersistentActorId>> {
         // An explicit list set by a test wins over the mock actor world.
-        read_lock(&self.live_actors)
-            .clone()
-            .or_else(|| self.actors.as_ref().and_then(crate::actors::ActorWorld::live_actor_ids))
+        read_lock(&self.live_actors).clone().or_else(|| {
+            self.actors
+                .as_ref()
+                .and_then(crate::actors::ActorWorld::live_actor_ids)
+        })
     }
 
     fn actor_world(&self) -> Option<&dyn crate::actors::ActorWorld> {

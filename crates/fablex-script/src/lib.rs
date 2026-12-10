@@ -41,9 +41,9 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_addrlib::CRATE_NAME,
 ];
 
+pub use character::CharacterStats;
 pub use codegen::generate_luals_stubs;
 pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
-pub use character::CharacterStats;
 pub use events::{
     ActorFilter, ActorSubject, EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH,
 };
