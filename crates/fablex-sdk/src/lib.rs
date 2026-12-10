@@ -9,6 +9,7 @@
 pub mod config;
 pub mod config_ui;
 pub mod cosave;
+#[cfg(feature = "experimental-domains")]
 pub mod domains;
 pub mod error;
 mod ffi;
@@ -37,6 +38,7 @@ pub use cosave::{
     COSAVE_HEADER_LEN, COSAVE_MAGIC, MAX_COSAVE_ENTRIES, MAX_COSAVE_FILE_BYTES,
     MAX_COSAVE_KEY_BYTES, MAX_COSAVE_SLUG_BYTES, MAX_COSAVE_VALUE_BYTES,
 };
+#[cfg(feature = "experimental-domains")]
 pub use domains::{
     CharacterDomain, CharacterDomainClient, CombatDomain, CombatDomainClient, DomainQueries,
     EconomyDomain, EconomyDomainClient, NpcSocialDomain, NpcSocialDomainClient, UiDomain,

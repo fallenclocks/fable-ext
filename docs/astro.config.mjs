@@ -49,6 +49,7 @@ export default defineConfig({
             { label: 'Console Commands', slug: 'reference/console' },
             { label: 'Address Library (preview)', slug: 'reference/address-library' },
             { label: 'ABI, Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
+            { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },
             { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
           ],
         },

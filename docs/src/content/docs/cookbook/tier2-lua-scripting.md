@@ -15,7 +15,7 @@ Declare your entry script and optional sandbox limits in `manifest.json`:
   "mod_id": "guild_bounty_tracker",
   "name": "Guild Bounty Tracker",
   "version": "1.0.0",
-  "abi_version": "1.0",
+  "abi_version": "0.1",
   "required_domains": {
     "economy": ">=0.1, <0.2",
     "world": ">=0.1, <0.2"

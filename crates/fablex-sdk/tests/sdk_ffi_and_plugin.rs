@@ -784,18 +784,25 @@ fn host_api_from_raw_rejects_invalid_vtable_and_negotiates_abi() {
     let mut state = FakeHostState::new_all_domains();
     let mut api = state.host_api();
 
-    // Major mismatch (host 2.0 on plugin 1.0)
-    api.abi_major = 2;
+    // Major mismatch (host 1.x on a 0.x plugin)
+    api.abi_major = 1;
     assert!(matches!(
         unsafe { HostApi::from_raw(&api) },
         Err(SdkError::AbiMismatch { .. })
     ));
 
-    // Newer minor on host (host 1.3 on plugin 1.0) -> accepted!
-    api.abi_major = 1;
-    api.abi_minor = 3;
-    let safe_newer = unsafe { HostApi::from_raw(&api) }.expect("host 1.3 must be compatible");
-    assert_eq!(safe_newer.abi_version(), (1, 3));
+    // While the ABI is 0.x every minor bump is breaking: host 0.(n+1) rejects a 0.n plugin.
+    api.abi_major = 0;
+    api.abi_minor = fablex_abi::FABLEX_ABI_MINOR + 1;
+    assert!(matches!(
+        unsafe { HostApi::from_raw(&api) },
+        Err(SdkError::AbiMismatch { .. })
+    ));
+
+    // Exact match is accepted.
+    api.abi_minor = fablex_abi::FABLEX_ABI_MINOR;
+    let exact = unsafe { HostApi::from_raw(&api) }.expect("exact 0.x match must be compatible");
+    assert_eq!(exact.abi_version(), (0, fablex_abi::FABLEX_ABI_MINOR));
 
     // Missing required fn pointer
     api.query_domain = None;

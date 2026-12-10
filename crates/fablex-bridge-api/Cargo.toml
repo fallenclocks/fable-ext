@@ -6,6 +6,11 @@ license.workspace = true
 repository.workspace = true
 description = "Engine-agnostic bridge traits and deterministic MockEngineBridge for FableExt"
 
+[features]
+# Deterministic in-memory MockEngineBridge for tests, the CLI and mod unit tests.
+# Never enabled by the in-game runtime (fablex-stage); CI checks this.
+mock = []
+
 [dependencies]
 fablex-abi.workspace = true
 fablex-sdk.workspace = true
@@ -13,6 +18,7 @@ serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+fablex-bridge-api = { path = ".", features = ["mock"] }
 serde_json.workspace = true
 
 [lints]

@@ -6,26 +6,25 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::RwLock;
 
-use fablex_sdk::{validate_mod_id, validate_namespaced_key, KeybindDescriptor};
+use fablex_sdk::validate_namespaced_key;
 
 use crate::bridge::{EngineBridge, FableRpgBridge};
 use crate::domains::{
     CharacterSlot, CombatDamageCallback, CombatDamageEvent, CombatFinisherCallback,
     CombatFinisherEvent, DemonDoorCallback, DemonDoorEvent, EncounterSpawnCallback,
     EncounterSpawnEvent, FableCharacterBridge, FableCombatBridge, FableEconomyBridge,
-    FableNpcSocialBridge, FableUiBridge, FableWorldBridge, InputCaptureState, JobRewardCallback,
-    JobRewardEvent, MenuEvent, MenuEventCallback, NpcRelationshipCallback, NpcRelationshipEvent,
-    NpcRoutineCallback, NpcRoutineEvent, PriceCalcCallback, PriceCalcEvent, PropertyRentCallback,
-    PropertyRentEvent, QuestStageCallback, QuestStageEvent, RegionStreamCallback,
-    RegionStreamEvent, ShopPopulateCallback, ShopPopulateEvent, SpellUpgradeCallback,
-    SpellUpgradeEvent, UiDrawCallback, UiDrawContext, WardrobeItem,
+    FableNpcSocialBridge, FableUiBridge, FableWorldBridge, JobRewardCallback, JobRewardEvent,
+    NpcRelationshipCallback, NpcRelationshipEvent, NpcRoutineCallback, NpcRoutineEvent,
+    PriceCalcCallback, PriceCalcEvent, PropertyRentCallback, PropertyRentEvent, QuestStageCallback,
+    QuestStageEvent, RegionStreamCallback, RegionStreamEvent, ShopPopulateCallback,
+    ShopPopulateEvent, SpellUpgradeCallback, SpellUpgradeEvent, WardrobeItem,
 };
 use crate::error::{BridgeError, BridgeResult};
 use crate::gameplay::{GameplayBridge, InMemoryGameplayBridge};
 use crate::pattern::BytePattern;
 use crate::types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
-    HookPoint, OverrideHandle, OverrideSource, UiPanelHandle,
+    HookPoint, OverrideHandle, OverrideSource,
 };
 use crate::vpath::VPath;
 
@@ -235,206 +234,12 @@ impl FableCharacterBridge for MockCharacterBridge {
 }
 
 // ============================================================================
-// MockUiBridge
+// MockUiBridge (the real overlay panel registry; see `crate::overlay_ui`)
 // ============================================================================
 
-struct MockUiPanel {
-    handle: UiPanelHandle,
-    mod_id: String,
-    title: String,
-    draw_cb: UiDrawCallback,
-}
-
-/// Deterministic in-memory mock implementation of [`FableUiBridge`].
-pub struct MockUiBridge {
-    overlay_enabled: AtomicBool,
-    next_panel_id: AtomicU64,
-    next_listener_id: AtomicU64,
-    panels: RwLock<BTreeMap<UiPanelHandle, MockUiPanel>>,
-    input_capture: RwLock<InputCaptureState>,
-    menu_listeners: RwLock<BTreeMap<CallbackHandle, MenuEventCallback>>,
-    keybinds: RwLock<BTreeMap<(String, String), KeybindDescriptor>>,
-}
-
-impl Default for MockUiBridge {
-    fn default() -> Self {
-        Self {
-            overlay_enabled: AtomicBool::new(true),
-            next_panel_id: AtomicU64::new(1),
-            next_listener_id: AtomicU64::new(1),
-            panels: RwLock::new(BTreeMap::new()),
-            input_capture: RwLock::new(InputCaptureState::default()),
-            menu_listeners: RwLock::new(BTreeMap::new()),
-            keybinds: RwLock::new(BTreeMap::new()),
-        }
-    }
-}
-
-impl fmt::Debug for MockUiBridge {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MockUiBridge")
-            .field(
-                "overlay_enabled",
-                &self.overlay_enabled.load(Ordering::Acquire),
-            )
-            .field("panels", &read_lock(&self.panels).len())
-            .field("menu_listeners", &read_lock(&self.menu_listeners).len())
-            .field("keybinds", &read_lock(&self.keybinds).len())
-            .finish()
-    }
-}
-
-impl MockUiBridge {
-    /// Enables or disables the simulated DX12 overlay (when `false`, triggers `FX-E310`).
-    pub fn set_overlay_enabled(&self, enabled: bool) {
-        self.overlay_enabled.store(enabled, Ordering::Release);
-    }
-
-    /// Returns the count of currently registered overlay panels.
-    #[must_use]
-    pub fn panel_count(&self) -> usize {
-        read_lock(&self.panels).len()
-    }
-
-    /// Returns registered panel titles in deterministic handle order.
-    #[must_use]
-    pub fn panel_titles(&self) -> Vec<String> {
-        read_lock(&self.panels)
-            .values()
-            .map(|p| p.title.clone())
-            .collect()
-    }
-
-    /// Returns `(handle, mod_id, title)` tuples for all registered panels in handle order.
-    #[must_use]
-    pub fn registered_panels(&self) -> Vec<(UiPanelHandle, String, String)> {
-        read_lock(&self.panels)
-            .values()
-            .map(|p| (p.handle, p.mod_id.clone(), p.title.clone()))
-            .collect()
-    }
-
-    /// Renders a synthetic frame by invoking all registered panels outside the lock.
-    ///
-    /// Does nothing when the overlay is disabled (`FX-E310` safe mode).
-    pub fn render_frame(&self, ctx: &mut UiDrawContext) {
-        if !self.is_overlay_enabled() {
-            return;
-        }
-        let callbacks: Vec<UiDrawCallback> = read_lock(&self.panels)
-            .values()
-            .map(|p| p.draw_cb.clone())
-            .collect();
-        for cb in callbacks {
-            cb(ctx);
-        }
-    }
-
-    /// Dispatches a native menu event to all registered listeners outside the lock.
-    pub fn emit_menu_event(&self, event: &MenuEvent) {
-        let listeners: Vec<MenuEventCallback> =
-            read_lock(&self.menu_listeners).values().cloned().collect();
-        for listener in listeners {
-            listener(event);
-        }
-    }
-
-    /// Returns a deterministic snapshot of all registered `(mod_id, keybind_id) -> KeybindDescriptor`.
-    #[must_use]
-    pub fn registered_keybinds(&self) -> BTreeMap<(String, String), KeybindDescriptor> {
-        read_lock(&self.keybinds).clone()
-    }
-}
-
-impl FableUiBridge for MockUiBridge {
-    fn is_overlay_enabled(&self) -> bool {
-        self.overlay_enabled.load(Ordering::Acquire)
-    }
-
-    fn register_panel(
-        &self,
-        mod_id: &str,
-        title: &str,
-        draw_cb: UiDrawCallback,
-    ) -> BridgeResult<UiPanelHandle> {
-        if !self.is_overlay_enabled() {
-            return Err(BridgeError::OverlayDisabled {
-                reason: "overlay disabled via safe mode".to_owned(),
-            });
-        }
-        validate_mod_id(mod_id).map_err(|e| BridgeError::InvalidArgument {
-            param: "mod_id",
-            reason: e.to_string(),
-        })?;
-        validate_non_empty("title", title)?;
-
-        let handle = UiPanelHandle(next_id(&self.next_panel_id));
-        write_lock(&self.panels).insert(
-            handle,
-            MockUiPanel {
-                handle,
-                mod_id: mod_id.to_owned(),
-                title: title.to_owned(),
-                draw_cb,
-            },
-        );
-        Ok(handle)
-    }
-
-    fn unregister_panel(&self, handle: UiPanelHandle) -> BridgeResult<()> {
-        let removed = write_lock(&self.panels).remove(&handle);
-        if removed.is_some() {
-            Ok(())
-        } else {
-            Err(BridgeError::UnknownHandle {
-                kind: "ui_panel",
-                handle: handle.raw(),
-            })
-        }
-    }
-
-    fn set_input_capture(&self, capture: InputCaptureState) -> BridgeResult<()> {
-        *write_lock(&self.input_capture) = capture;
-        Ok(())
-    }
-
-    fn input_capture(&self) -> InputCaptureState {
-        *read_lock(&self.input_capture)
-    }
-
-    fn subscribe_menu_event(&self, cb: MenuEventCallback) -> BridgeResult<CallbackHandle> {
-        let handle = CallbackHandle(next_id(&self.next_listener_id));
-        write_lock(&self.menu_listeners).insert(handle, cb);
-        Ok(handle)
-    }
-
-    fn unsubscribe_menu_event(&self, handle: CallbackHandle) -> BridgeResult<()> {
-        let removed = write_lock(&self.menu_listeners).remove(&handle);
-        if removed.is_some() {
-            Ok(())
-        } else {
-            Err(BridgeError::UnknownHandle {
-                kind: "menu_listener",
-                handle: handle.raw(),
-            })
-        }
-    }
-
-    fn register_keybind(&self, mod_id: &str, keybind: &KeybindDescriptor) -> BridgeResult<()> {
-        validate_mod_id(mod_id).map_err(|e| BridgeError::InvalidArgument {
-            param: "mod_id",
-            reason: e.to_string(),
-        })?;
-        keybind
-            .validate()
-            .map_err(|e| BridgeError::InvalidArgument {
-                param: "keybind",
-                reason: e.to_string(),
-            })?;
-        write_lock(&self.keybinds).insert((mod_id.to_owned(), keybind.id.clone()), keybind.clone());
-        Ok(())
-    }
-}
+/// Overlay panel registry used by the mock bridge. It is the same type the live
+/// bridge uses, kept under its old name so existing tests keep compiling.
+pub type MockUiBridge = crate::overlay_ui::OverlayUiRegistry;
 
 // ============================================================================
 // MockEconomyBridge

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use fablex_abi::FABLEX_ABI_MAJOR;
+use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::{
     DomainId, EngineBridge, HookContext, HookControl, HookPoint, MockEngineBridge, OverrideSource,
     VPath,
@@ -42,7 +42,7 @@ fn minimal_manifest_value(mod_id: &str) -> serde_json::Value {
         "name": format!("Test {mod_id}"),
         "version": "1.0.0",
         "author": "TestAuthor",
-        "abi_version": format!("{FABLEX_ABI_MAJOR}.0")
+        "abi_version": format!("{FABLEX_ABI_MAJOR}.{FABLEX_ABI_MINOR}")
     })
 }
 
@@ -148,7 +148,7 @@ fn schema_parity_valid_and_invalid_fixtures() {
         "name": "Combat Overhaul",
         "version": "1.2.3",
         "author": "Author",
-        "abi_version": "1.0",
+        "abi_version": "0.1",
         "required_domains": {
             "combat": "0.1.0",
             "character": "0.1.0"
@@ -187,7 +187,7 @@ fn schema_parity_valid_and_invalid_fixtures() {
         "name": "Bad",
         "version": "1.0.0",
         "author": "A",
-        "abi_version": "1.0"
+        "abi_version": "0.1"
     });
     assert!(!manifest_validator.is_valid(&bad_mod_id));
     let err = ModManifest::from_json_value(bad_mod_id, None, None).unwrap_err();
@@ -386,6 +386,7 @@ fn load_order_solver_mo2_and_standalone_toposort_and_errors() {
             load_order: None,
             game_build: Some("1.0.5".to_owned()),
             available_domains: Some(domains),
+            ..Default::default()
         },
     );
     let codes: BTreeSet<ErrorCode> = err_solve.diagnostics.iter().map(|d| d.code).collect();
@@ -1003,4 +1004,72 @@ fn transaction_log_lifo_rollback_and_commit() {
     ok_tx.record_cache_file(&keep_file);
     ok_tx.commit();
     assert!(keep_file.exists());
+}
+
+#[test]
+fn excluded_mods_are_skipped_and_dependents_report_fx_e102() {
+    let base = candidate_from_value(minimal_manifest_value("base_mod"));
+    let mut dep_val = minimal_manifest_value("dependent_mod");
+    dep_val["dependencies"] = json!({ "base_mod": ">=1.0.0" });
+    let dependent = candidate_from_value(dep_val);
+    let other = candidate_from_value(minimal_manifest_value("other_mod"));
+    let candidates = vec![base, dependent, other];
+
+    let excluded: BTreeSet<String> = ["base_mod".to_owned()].into_iter().collect();
+    let standalone = LoadOrderSolver::solve(
+        &candidates,
+        Vec::new(),
+        &SolveOptions {
+            excluded_mods: excluded.clone(),
+            ..Default::default()
+        },
+    );
+    assert!(!standalone.load_order_ids.contains(&"base_mod".to_owned()));
+    assert!(standalone.load_order_ids.contains(&"other_mod".to_owned()));
+    let e102: Vec<_> = standalone
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == ErrorCode::FxE102)
+        .collect();
+    assert_eq!(e102.len(), 1, "{:?}", standalone.diagnostics);
+    assert_eq!(e102[0].mods, vec!["dependent_mod".to_owned()]);
+
+    // An explicit load order that still lists the excluded mod as enabled must not raise FX-E112.
+    let lo = LoadOrderFile {
+        schema_version: 1,
+        generated_by: LoadOrderGenerator::Mo2,
+        generated_at: "2026-12-10T00:00:00Z".to_owned(),
+        profile: None,
+        game_root: None,
+        mods: ["base_mod", "other_mod"]
+            .iter()
+            .enumerate()
+            .map(|(i, id)| LoadOrderEntry {
+                mod_id: (*id).to_owned(),
+                enabled: true,
+                priority: i as _,
+                staging_dir: None,
+                real_path: None,
+                source_mod_name: None,
+            })
+            .collect(),
+    };
+    let with_lo = LoadOrderSolver::solve(
+        &candidates,
+        Vec::new(),
+        &SolveOptions {
+            load_order: Some(LoadOrderInput::Parsed(lo)),
+            excluded_mods: excluded,
+            ..Default::default()
+        },
+    );
+    assert_eq!(with_lo.load_order_ids, vec!["other_mod".to_owned()]);
+    assert!(
+        with_lo
+            .diagnostics
+            .iter()
+            .all(|d| d.code != ErrorCode::FxE112),
+        "{:?}",
+        with_lo.diagnostics
+    );
 }

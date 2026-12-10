@@ -119,7 +119,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "ab",
                 "name": "AB",
                 "version": "0.1.0",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         (
@@ -130,7 +130,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "albion_combat_overhaul",
                 "name": "Albion Combat Overhaul",
                 "version": "1.2.3-beta.1+build.42",
-                "abi_version": "1.0.0",
+                "abi_version": "0.1.0",
                 "author": "FallenClocks",
                 "description": "Rebalances melee weapons and stamina recovery.",
                 "license": "MIT OR Apache-2.0",
@@ -186,7 +186,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": max_mod_id,
                 "name": "Boundary 64",
                 "version": "1.0.0",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         (
@@ -208,7 +208,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "empty_optionals",
                 "name": "Empty Optionals",
                 "version": "0.1.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "description": "",
                 "dependencies": {},
                 "optional_dependencies": {},
@@ -227,7 +227,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "min_lua_limits",
                 "name": "Min Limits",
                 "version": "0.1.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "lua_limits": {
                     "max_memory_bytes": 65536,
                     "max_instructions_per_call": 1000
@@ -242,7 +242,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "minimal_keybind",
                 "name": "Minimal Keybind",
                 "version": "0.1.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "keybinds": [
                     {
                         "id": "ui.open",
@@ -260,7 +260,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "00_load_first",
                 "name": "Load First",
                 "version": "0.0.1",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         // 18 Invalid cases (M-I01 .. M-I18)
@@ -272,7 +272,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "ab",
                 "name": "AB",
                 "version": "0.1.0",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         (
@@ -283,7 +283,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "a",
                 "name": "Short",
                 "version": "0.1.0",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         (
@@ -294,7 +294,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": too_long_mod_id,
                 "name": "Too Long",
                 "version": "0.1.0",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         (
@@ -305,7 +305,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "MyMod",
                 "name": "Uppercase",
                 "version": "0.1.0",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         (
@@ -316,7 +316,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "../escape",
                 "name": "Traversal",
                 "version": "0.1.0",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         (
@@ -327,7 +327,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "_bin",
                 "name": "Reserved Prefix",
                 "version": "0.1.0",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         (
@@ -338,7 +338,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "mod with spaces",
                 "name": "Spaces",
                 "version": "0.1.0",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         (
@@ -349,7 +349,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "bad_semver",
                 "name": "Bad SemVer",
                 "version": "1.0",
-                "abi_version": "1.0"
+                "abi_version": "0.1"
             }),
         ),
         (
@@ -371,7 +371,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "extra_prop",
                 "name": "Extra",
                 "version": "1.0.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "typo": true
             }),
         ),
@@ -383,7 +383,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "bad_domain",
                 "name": "Bad Domain",
                 "version": "1.0.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "required_domains": { "magic": "^0.1" }
             }),
         ),
@@ -395,7 +395,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "bad_dep_key",
                 "name": "Bad Dep",
                 "version": "1.0.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "dependencies": { "BadMod": "^1.0" }
             }),
         ),
@@ -407,7 +407,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "bad_vpath",
                 "name": "Bad VPath",
                 "version": "1.0.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "exclusive_paths": ["Media/../Secret.bxml"]
             }),
         ),
@@ -419,7 +419,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "low_mem",
                 "name": "Low Mem",
                 "version": "1.0.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "lua_limits": { "max_memory_bytes": 1024 }
             }),
         ),
@@ -431,7 +431,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "bad_uri",
                 "name": "Bad URI",
                 "version": "1.0.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "homepage": "not-a-uri"
             }),
         ),
@@ -443,7 +443,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "bad_modifier",
                 "name": "Bad Modifier",
                 "version": "1.0.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "keybinds": [
                     {
                         "id": "ui.open",
@@ -462,7 +462,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "dup_load_after",
                 "name": "Dup Load After",
                 "version": "1.0.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "load_after": ["core_a", "core_a"]
             }),
         ),
@@ -474,7 +474,7 @@ fn manifest_schema_full_matrix() {
                 "mod_id": "zero_nexus",
                 "name": "Zero Nexus",
                 "version": "1.0.0",
-                "abi_version": "1.0",
+                "abi_version": "0.1",
                 "nexus_mod_id": 0
             }),
         ),
@@ -1372,7 +1372,7 @@ fn regression_c1_d3_manifest_homepage_rejects_empty_host_and_xss_urls() {
             "mod_id": "test_mod",
             "name": "Test Mod",
             "version": "1.0.0",
-            "abi_version": "1.0",
+            "abi_version": "0.1",
             "homepage": url
         })
     };

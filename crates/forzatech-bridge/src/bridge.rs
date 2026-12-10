@@ -3,13 +3,12 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use fablex_bridge_api::{
     BridgeError, BridgeResult, BytePattern, CallbackFn, CallbackHandle, EngineBridge,
-    FableCharacterBridge, FableCombatBridge, FableEconomyBridge, FableNpcSocialBridge,
-    FableRpgBridge, FableUiBridge, FableWorldBridge, GameBuildInfo, HookContext, HookControl,
-    HookPoint, MockEngineBridge, OverrideHandle, OverrideSource, VPath,
+    FableRpgBridge, FableUiBridge, GameBuildInfo, HookContext, HookControl, HookPoint,
+    OverlayUiRegistry, OverrideHandle, OverrideSource, VPath,
 };
 
 use crate::config::{emit_safe_mode_fx_e310, BridgeConfig};
@@ -26,11 +25,17 @@ use crate::win32::WindowsRuntime;
 /// DXGI/DX12 swapchain & `DIRECT`-only command queue hooks, dynamically resolved `XInputGetState`)
 /// and binds live PE memory signature scanning + DX12 ImGui overlay rendering.
 /// On non-Windows hosts (or in headless tests), all bridge invariants, `ArcSwap` chains,
-/// VFS path resolution, Recon logging, and safe-mode `FX-E310` semantics remain 100% testable.
+/// VFS path resolution, Recon logging, and safe-mode `FX-E310` semantics remain testable.
+///
+/// This bridge never wraps `MockEngineBridge`. Game-side RPG domains (character, economy,
+/// combat, ...) report unavailable until they are implemented and verified against a real
+/// build; only the host-owned overlay UI registry is exposed.
 #[derive(Debug)]
 pub struct ForzaTechBridge {
     config: BridgeConfig,
-    inner: Arc<MockEngineBridge>,
+    build_info: GameBuildInfo,
+    signature_cache: RwLock<HashMap<BytePattern, usize>>,
+    ui: Arc<OverlayUiRegistry>,
     vfs: Arc<VfsOverrideTable>,
     recon: Arc<ReconLogger>,
     multiplexers: Mutex<HashMap<HookPoint, Arc<HookMultiplexer<CallbackFn>>>>,
@@ -57,24 +62,24 @@ impl ForzaTechBridge {
             emit_safe_mode_fx_e310(config.mods_dir.as_deref(), "ui.overlay_enabled is false");
         }
 
-        let inner = Arc::new(
-            MockEngineBridge::new()
-                .with_build_info(config.build_info.clone())
-                .with_overlay_enabled(config.overlay_enabled)
-                .with_all_mock_domains(),
-        );
+        let ui = Arc::new(OverlayUiRegistry::default());
+        ui.set_overlay_enabled(config.overlay_enabled);
 
         #[cfg(all(windows, target_arch = "x86_64"))]
         let win32 = Some(WindowsRuntime::initialize(
             &config,
             Arc::clone(&vfs),
             Arc::clone(&recon),
-            &inner,
+            &ui,
         ));
+
+        let build_info = config.build_info.clone();
 
         Self {
             config,
-            inner,
+            build_info,
+            signature_cache: RwLock::new(HashMap::new()),
+            ui,
             vfs,
             recon,
             multiplexers: Mutex::new(HashMap::new()),
@@ -102,9 +107,19 @@ impl ForzaTechBridge {
         &self.recon
     }
 
-    /// Pre-registers a synthetic signature address (delegated to underlying registry for testing).
+    /// Returns the host-owned overlay UI registry (panels, keybinds, menu listeners).
+    #[must_use]
+    pub fn overlay_ui(&self) -> &Arc<OverlayUiRegistry> {
+        &self.ui
+    }
+
+    /// Seeds the resolved-signature cache with a known address (used by the address library
+    /// when it already has a verified offset for this build, and by tests).
     pub fn register_signature(&self, pattern: BytePattern, addr: usize) {
-        self.inner.register_signature(pattern, addr);
+        self.signature_cache
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pattern, addr);
     }
 
     /// Dispatches `hook_point` through the lock-free `ArcSwap` multiplexer in ascending `(priority, seq)` order.
@@ -167,12 +182,10 @@ impl ForzaTechBridge {
 }
 
 impl EngineBridge for ForzaTechBridge {
+    /// Returns the identity probed at Stage 0 (see [`crate::build_id`]) and passed in through
+    /// [`BridgeConfig::build_info`].
     fn build_info(&self) -> GameBuildInfo {
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        if let Some(ref rt) = self.win32 {
-            return rt.probe_build_info();
-        }
-        self.inner.build_info()
+        self.build_info.clone()
     }
 
     fn mount_virtual_override(
@@ -191,7 +204,13 @@ impl EngineBridge for ForzaTechBridge {
     }
 
     fn resolve_signature(&self, pattern: &BytePattern) -> BridgeResult<usize> {
-        if let Ok(addr) = self.inner.resolve_signature(pattern) {
+        let cached = self
+            .signature_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(pattern)
+            .copied();
+        if let Some(addr) = cached {
             self.recon.record_signature(format!(
                 "cached signature len={} -> 0x{addr:X}",
                 pattern.len()
@@ -202,6 +221,7 @@ impl EngineBridge for ForzaTechBridge {
         #[cfg(all(windows, target_arch = "x86_64"))]
         if let Some(ref rt) = self.win32 {
             if let Some(addr) = rt.scan_signature(pattern) {
+                self.register_signature(pattern.clone(), addr);
                 return Ok(addr);
             }
         }
@@ -250,28 +270,10 @@ impl EngineBridge for ForzaTechBridge {
     }
 }
 
+/// Only the host-owned overlay UI is exposed. The game-side domains keep the trait's default
+/// `None` until each is implemented against the real game and verified (see issue #12).
 impl FableRpgBridge for ForzaTechBridge {
-    fn character(&self) -> Option<&dyn FableCharacterBridge> {
-        self.inner.character()
-    }
-
     fn ui(&self) -> Option<&dyn FableUiBridge> {
-        self.inner.ui()
-    }
-
-    fn economy(&self) -> Option<&dyn FableEconomyBridge> {
-        self.inner.economy()
-    }
-
-    fn npc_social(&self) -> Option<&dyn FableNpcSocialBridge> {
-        self.inner.npc_social()
-    }
-
-    fn combat(&self) -> Option<&dyn FableCombatBridge> {
-        self.inner.combat()
-    }
-
-    fn world(&self) -> Option<&dyn FableWorldBridge> {
-        self.inner.world()
+        Some(&*self.ui as &dyn FableUiBridge)
     }
 }

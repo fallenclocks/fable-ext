@@ -1,6 +1,8 @@
 //! Engine-agnostic [`EngineBridge`], capability-gated [`FableRpgBridge`], six
 //! `0.x-experimental` RPG domain traits, schema-aligned [`VPath`], IDA [`BytePattern`],
-//! and deterministic [`MockEngineBridge`] for FableExt.
+//! the host-owned [`OverlayUiRegistry`], and (behind the `mock` feature) the deterministic
+//! `MockEngineBridge` used by tests and the CLI. Release builds of the runtime never enable
+//! `mock`.
 //!
 //! This crate forbids `unsafe` code completely and has zero OS, DX12, or
 //! `forzatech-formats` dependencies.
@@ -12,7 +14,9 @@ pub mod bridge;
 pub mod domains;
 pub mod error;
 pub mod gameplay;
+#[cfg(any(test, feature = "mock"))]
 pub mod mock;
+pub mod overlay_ui;
 pub mod pattern;
 pub mod types;
 pub mod vpath;
@@ -42,10 +46,12 @@ pub use gameplay::{
     GameplayBridge, GameplayIdEntry, GameplayIdKind, InMemoryGameplayBridge, PLACEHOLDER_ITEM_IDS,
     PLACEHOLDER_STAT_IDS,
 };
+#[cfg(any(test, feature = "mock"))]
 pub use mock::{
     MockCharacterBridge, MockCombatBridge, MockEconomyBridge, MockEngineBridge,
     MockNpcSocialBridge, MockUiBridge, MockWorldBridge, MountedOverride,
 };
+pub use overlay_ui::OverlayUiRegistry;
 pub use pattern::BytePattern;
 pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
