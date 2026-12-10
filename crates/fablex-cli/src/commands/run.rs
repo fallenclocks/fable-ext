@@ -64,6 +64,9 @@ pub fn execute(args: &RunArgs) -> Result<ExitCode, String> {
     if args.verbose {
         cmd.arg("--verbose");
     }
+    if args.json {
+        cmd.arg("--json");
+    }
     let status = cmd
         .status()
         .map_err(|e| format!("failed to start {MOCK_EXE}: {e}"))?;
