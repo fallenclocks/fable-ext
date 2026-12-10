@@ -57,6 +57,7 @@ jobs:
             forzatech-formats
             fablex-sdk
             fablex-bridge-api
+            fablex-addrlib
             fablex-scene
             fablex-script
             fablex-cli
@@ -186,6 +187,7 @@ jobs:
           cargo build -p fablex-stage
           cargo build -p dummy-dx12-host
           cargo build -p faulty-test-plugin
+          cargo build -p addr-hook-test-plugin
 
           Copy-Item target/debug/fablex_core.dll _ci_stage/FableExtMods/_bin/fablex_core.dll -Force
           Copy-Item target/debug/fablex-crashwatch.exe _ci_stage/FableExtMods/_bin/fablex-crashwatch.exe -Force
@@ -214,6 +216,29 @@ jobs:
             } finally {
               Pop-Location
             }
+          }
+
+          # Address library + host-owned hooks: a Lua mod and a native plugin hook two
+          # functions in the dummy host by stable ID; a mod requiring a missing ID is
+          # disabled alone (FX-E304).
+          $addrRun = Join-Path $stageRoot "run_addrlib-hook"
+          $addrMods = Join-Path $addrRun "FableExtMods"
+          New-Item -ItemType Directory -Force -Path "$addrMods/_bin", "$addrMods/_config", "$addrMods/_runtime/logs" | Out-Null
+          Copy-Item "$stageRoot/dummy-dx12-host.exe" "$addrRun/dummy-dx12-host.exe" -Force
+          Copy-Item "$stageRoot/version.dll" "$addrRun/version.dll" -Force
+          Copy-Item "$stageRoot/FableExtMods/_bin/*" "$addrMods/_bin/" -Force
+          # Staged outside the mods folder: the host writes the manifest and copies the DLL in
+          # after the first (empty) proxy boot, so that boot never sees a mod without a manifest.
+          Copy-Item target/debug/addr_hook_test_plugin.dll "$addrRun/ci_addr_native.dll" -Force
+          Push-Location $addrRun
+          try {
+            & "$addrRun/dummy-dx12-host.exe" --mode addrlib-hook --mods-dir $addrMods
+            if ($LASTEXITCODE -ne 0) {
+              Get-Content "$addrMods/_runtime/logs/fablex.jsonl" -ErrorAction SilentlyContinue
+              throw "dummy-dx12-host --mode addrlib-hook failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Pop-Location
           }
 
           $sehRun = Join-Path $stageRoot "run_seh-crash"

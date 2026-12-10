@@ -93,6 +93,10 @@ pub enum ErrorCode {
     FxE216,
     /// Byte-pattern signature unresolved on current game build; domain degraded.
     FxE302,
+    /// Byte-pattern signature matched more than once; no address is trusted.
+    FxE303,
+    /// Mod disabled because an address-library ID it requires did not resolve.
+    FxE304,
     /// DX12 UI overlay disabled via safe-mode fallback (`ui.overlay_enabled = false`).
     FxE310,
     /// DX12 graphics device removed or reset.
@@ -110,8 +114,8 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    /// All 26 `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 26] = [
+    /// All locked `FX-E*` diagnostic codes in canonical ascending order.
+    pub const ALL: [Self; 28] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -131,6 +135,8 @@ impl ErrorCode {
         Self::FxE215,
         Self::FxE216,
         Self::FxE302,
+        Self::FxE303,
+        Self::FxE304,
         Self::FxE310,
         Self::FxE312,
         Self::FxE401,
@@ -163,6 +169,8 @@ impl ErrorCode {
             Self::FxE215 => "FX-E215",
             Self::FxE216 => "FX-E216",
             Self::FxE302 => "FX-E302",
+            Self::FxE303 => "FX-E303",
+            Self::FxE304 => "FX-E304",
             Self::FxE310 => "FX-E310",
             Self::FxE312 => "FX-E312",
             Self::FxE401 => "FX-E401",
@@ -195,7 +203,9 @@ impl ErrorCode {
             | Self::FxE214
             | Self::FxE215
             | Self::FxE216 => ErrorCategory::VfsAndPatchEngine,
-            Self::FxE302 | Self::FxE310 | Self::FxE312 => ErrorCategory::BridgeAndOverlay,
+            Self::FxE302 | Self::FxE303 | Self::FxE304 | Self::FxE310 | Self::FxE312 => {
+                ErrorCategory::BridgeAndOverlay
+            }
             Self::FxE401 | Self::FxE402 | Self::FxE405 | Self::FxE406 | Self::FxE407 => {
                 ErrorCategory::RuntimeAndRollback
             }
@@ -207,7 +217,9 @@ impl ErrorCode {
     pub const fn default_severity(self) -> Severity {
         match self {
             Self::FxE205 | Self::FxE310 => Severity::Info,
-            Self::FxE210 | Self::FxE216 | Self::FxE302 => Severity::Warning,
+            Self::FxE210 | Self::FxE216 | Self::FxE302 | Self::FxE303 | Self::FxE304 => {
+                Severity::Warning
+            }
             Self::FxE101
             | Self::FxE102
             | Self::FxE103
@@ -255,6 +267,8 @@ impl ErrorCode {
             Self::FxE215 => "Patch selector matched multiple targets without allow_multi_match",
             Self::FxE216 => "Patch targets a subtree removed by an earlier mod",
             Self::FxE302 => "Byte-pattern signature unresolved; RPG domain degraded",
+            Self::FxE303 => "Byte-pattern signature ambiguous (matched more than once)",
+            Self::FxE304 => "Mod disabled: a required address-library ID did not resolve",
             Self::FxE310 => "DX12 overlay disabled via safe-mode fallback",
             Self::FxE312 => "DX12 graphics device removed or reset",
             Self::FxE401 => "Lua 5.4 syntax or runtime error quarantined per-mod",
@@ -322,6 +336,8 @@ impl FromStr for ErrorCode {
             "FX-E215" => Ok(Self::FxE215),
             "FX-E216" => Ok(Self::FxE216),
             "FX-E302" => Ok(Self::FxE302),
+            "FX-E303" => Ok(Self::FxE303),
+            "FX-E304" => Ok(Self::FxE304),
             "FX-E310" => Ok(Self::FxE310),
             "FX-E312" => Ok(Self::FxE312),
             "FX-E401" => Ok(Self::FxE401),

@@ -1,33 +1,118 @@
 ---
-title: "Address Library (preview)"
-description: Conceptual guide to the FableExt address library for mod authors, covering stable IDs, signature fallback, the ID data file, and game updates. Preview; no final API.
+title: Address Library & Hooks
+description: Stable named IDs instead of raw addresses, the versioned ID table, host-owned hooks, and how mods fail narrowly after a game patch.
 ---
 
-:::caution[Preview]
-The address library is still being built (issues #1 to #5) and its API is **not final**. This page explains the ideas only. It lists no concrete function signatures, IDs, or file formats on purpose, because they will change. Do not code against anything you infer from here.
+Mods never ship raw addresses or their own signature scanner or hook library. They name a **stable ID** such as `player.apply_damage`, and FableExt turns it into an address on whatever game build is running. When a patch moves code, only the ID table changes; mods keep working.
+
+:::caution[Pre-release]
+Fable is not out yet. The resolver, hook registry and regeneration pipeline are tested against synthetic PE images and the dummy DX12 host. The real ID table is built after the game ships.
 :::
 
-## Why it exists
+## Using IDs from a mod
 
-Native code that touches a game needs to find functions and data inside the game executable. Hard-coding raw offsets breaks on every game update. The address library replaces offsets with **stable IDs**: your code asks for a name or ID, and the library tells you where that thing lives in the build that is running.
+Declare every ID your mod needs in `manifest.json`:
 
-## Concepts
+```json
+{
+  "mod_id": "god_mode",
+  "requires_ids": ["player.get_health", "player.apply_damage"]
+}
+```
 
-**Stable IDs instead of offsets.** A mod refers to a thing by ID. The same ID keeps meaning the same thing across builds, even though its location moves. You never store an address in your mod.
+If any listed ID fails to resolve on the running build, **only your mod** (and mods that hard-depend on it) is disabled, with an `FX-E304` warning naming the ID and the build. Every other mod keeps loading.
 
-**Per-ID signature fallback.** Each ID can carry a byte-pattern signature as a fallback. If an ID has no entry for the running build, the library can try to find it by its signature. This is decided per ID, so one unresolvable ID does not take down the rest. An ID that cannot be resolved is reported as unresolved rather than guessed.
+### Lua (`fablex.addr`)
 
-**The ID table is a separate data file.** IDs and their per-build locations ship as a data file, not compiled into the framework. Updating it does not require rebuilding the framework or your mod. Mods do not embed it.
+Scripts may only use IDs listed in their own `requires_ids`.
 
-**Game updates.** A minor game update can usually be handled by refreshing the data file. A major update can invalidate IDs or change what they mean. After a major update, the framework refreshes its IDs and **old mods may be marked incompatible** until their authors verify them (see `game_build_range` and [`FX-E103`](/reference/error-codes/); unresolved signatures are reported as [`FX-E302`](/reference/error-codes/)).
+```lua
+local addr, err = fablex.addr.resolve_id("player.get_health")
+local info = fablex.addr.build_info()   -- steam_build_id, exe_version, table_version, ...
 
-## What you can see today
+-- Always report at least 999 health.
+local handle = fablex.addr.hook("player.get_health", function(args, original)
+  local real = original()          -- run the game's code (same arguments)
+  return math.max(real, 999)
+end)
 
-The console core has an `ids` command that lists IDs with a resolved or unresolved status; see [Console commands](/reference/console/). The Lua gameplay API ([Write a cheat mod](/cookbook/write-a-cheat-mod/)) addresses items and stats by string name for the same reason: the name is the contract, the number behind it is an implementation detail that changes when the build is mapped.
+-- Halve incoming damage: pass a replacement 2nd argument, return nil to pass
+-- the original's result through.
+fablex.addr.hook("player.apply_damage", function(args, original)
+  original(nil, args[2] // 2)
+end)
 
-## What authors should do now
+fablex.addr.unhook(handle)
+```
 
-- Prefer the higher-level APIs (Lua, data patches) over raw native access.
-- Never hard-code addresses or offsets.
-- Treat every resolution as fallible, and check availability first.
-- Declare `game_build_range` honestly so your mod is flagged, not crashed, after a major update.
+Script hooks see the first four integer or pointer arguments and return an integer. Floating-point arguments are not preserved; use a native plugin for those. If a hook callback errors, the mod is quarantined (`FX-E401`), its hooks are removed, and the game's original function runs.
+
+### Native plugins (C ABI / Rust SDK)
+
+`FablexHostApi` exposes `resolve_id`, `get_build_info`, `hook_install` and `hook_remove` (appended after `query_domain`; check `struct_size`). With the Rust SDK:
+
+```rust
+let target = host.resolve_id("player.apply_damage")?;
+let (original, handle) = unsafe { host.hook_install(target, my_detour as *const c_void)? };
+```
+
+Your detour must have exactly the target's signature. Call `original` (cast to that signature) to run the game's code. Hooks are removed automatically before your DLL unloads.
+
+### Conflicts
+
+One mod owns a given target at a time. A second mod that hooks the same function gets `ErrConflict` (Lua: an error naming the owning mod), and the conflict is logged so mod managers can surface it.
+
+## The ID table (`fablex-ids.json`)
+
+The table is a separate, versioned data file shipped in `FableExtMods/_bin/`. It holds only ID names, RVAs and short signatures, never game code.
+
+```json
+{
+  "format": 1,
+  "game": "fable",
+  "table_version": 3,
+  "ids": {
+    "player.apply_damage": {
+      "kind": "function",
+      "signatures": [
+        { "kind": "string_ref", "string": "ApplyDamage", "offset": -32 },
+        { "kind": "pattern", "pattern": "48 89 5C 24 ?? 57 48 83 EC 20 8B FA" }
+      ]
+    }
+  },
+  "builds": {
+    "<sha256 of the game EXE>": {
+      "exe_version": "1.0.0.0",
+      "steam_build_id": 12345678,
+      "offsets": { "player.apply_damage": "0x1A2B30" }
+    }
+  }
+}
+```
+
+Resolution order at startup, per ID:
+
+1. **Known build** (EXE hash listed): the stored RVA, after a bounds check.
+2. **Seen before on this machine**: `_runtime/addrlib/<sha256>.json` from an earlier scan, including IDs that failed, so a broken ID is not rescanned on every launch.
+3. **Scan** (an unknown build the table has not caught up with, or an ID the known build has no valid offset for): each signature is tried in order. The first one that matches **exactly once** wins. A pattern that matches twice is rejected (`FX-E303`), never guessed.
+
+Signature kinds:
+
+| Kind | Finds | Survives |
+| :-- | :-- | :-- |
+| `pattern` | A unique IDA-style byte pattern in code, optional `offset` and RIP-relative `rip: { disp_at, insn_len }` follow | Small code changes |
+| `string_ref` | The single `lea reg, [rip+X]` that references a unique string | Recompiles that keep the string |
+| `vtable_slot` | Slot `N` of an MSVC RTTI type's primary vtable (`.?AVPlayer@@`) | Anything that keeps the virtual method order |
+
+## Regenerating after a game patch
+
+`fablex addrlib` validates, scans and regenerates tables:
+
+```sh
+fablex addrlib validate data/addrlib/fablex-ids.json
+fablex addrlib scan  --table fablex-ids.json --exe "<game>/Fable.exe"
+fablex addrlib regen --table fablex-ids.json --exe "<game>/Fable.exe" \
+  --steam-build-id 12345678 --write --report-md report.md
+```
+
+`regen` rescans every ID, diffs against the last known build and reports each ID as unchanged, moved, added or **broken** (exit code 2 when any ID is broken). The `Address library regeneration` workflow runs this only on a self-hosted runner that has the game installed. It reads the local Steam app manifest (no Steam credentials), reads the EXE in place, and opens a pull request that changes only the ID table (or updates the one already open for that build). Set the `ADDRLIB_PR_TOKEN` secret to a token with contents and pull-request write access so CI runs on those pull requests; with the default token GitHub does not start other workflows. A GitHub-hosted dry run exercises the same pipeline on a synthetic sample game.

@@ -12,6 +12,7 @@ name = "dummy-dx12-host"
 path = "src/main.rs"
 
 [dependencies]
+fablex-abi.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

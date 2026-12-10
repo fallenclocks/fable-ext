@@ -1,0 +1,19 @@
+[package]
+name = "addr-hook-test-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Tier 3 plugin fixture that hooks a dummy-host function through resolve_id + hook_install"
+
+[lib]
+name = "addr_hook_test_plugin"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fablex-abi.workspace = true
+fablex-sdk.workspace = true
+
+[lints]
+workspace = true

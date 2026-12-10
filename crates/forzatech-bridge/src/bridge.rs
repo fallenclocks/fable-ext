@@ -220,10 +220,9 @@ impl EngineBridge for ForzaTechBridge {
 
         #[cfg(all(windows, target_arch = "x86_64"))]
         if let Some(ref rt) = self.win32 {
-            if let Some(addr) = rt.scan_signature(pattern) {
-                self.register_signature(pattern.clone(), addr);
-                return Ok(addr);
-            }
+            let addr = rt.scan_signature(pattern)?;
+            self.register_signature(pattern.clone(), addr);
+            return Ok(addr);
         }
 
         Err(BridgeError::SignatureUnresolved {

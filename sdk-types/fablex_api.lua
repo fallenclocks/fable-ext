@@ -348,6 +348,45 @@ function FablexWorldDomain.on_quest_stage(callback, priority) end
 ---@return integer handle
 function FablexWorldDomain.on_demon_door(callback, priority) end
 
+---Running game build reported by `fablex.addr.build_info()`.
+---@class FablexBuildInfo
+---@field steam_app_id integer
+---@field steam_build_id integer
+---@field exe_version string
+---@field exe_sha256 string?
+---@field table_version integer?
+---@field known_build boolean?
+---@field ids_resolved integer?
+---@field ids_failed integer?
+
+---Stable address IDs and host-owned hooks. Only IDs listed in the mod's
+---`manifest.json` `requires_ids` may be used.
+---@class FablexAddr
+local FablexAddr = {}
+
+---Resolves a stable ID (e.g. `player.apply_damage`) to an absolute address.
+---@param id string
+---@return integer? address
+---@return string? error
+function FablexAddr.resolve_id(id) end
+
+---@return FablexBuildInfo
+function FablexAddr.build_info() end
+
+---Hooks the function behind `id`. The callback receives the first four
+---integer/pointer arguments and `original(...)`, which runs the game's code
+---(pass replacement arguments, or none to reuse the incoming ones). Return the
+---value the call should return, or nil to return the original's result.
+---Floating-point arguments are not supported in script hooks.
+---@param id string
+---@param callback fun(args: integer[], original: fun(a1?: integer, a2?: integer, a3?: integer, a4?: integer): integer): integer?
+---@return integer handle
+function FablexAddr.hook(id, callback) end
+
+---@param handle integer
+---@return boolean removed
+function FablexAddr.unhook(handle) end
+
 ---@class FablexDomains
 ---@field character FablexCharacterDomain?
 ---@field ui FablexUiDomain?
@@ -365,6 +404,7 @@ local FablexDomains = {}
 ---@field events FablexEvents
 ---@field hooks FablexHooks
 ---@field domains FablexDomains
+---@field addr FablexAddr
 fablex = {}
 fablex.log = FablexLog
 fablex.mod = FablexModInfo
@@ -373,6 +413,7 @@ fablex.cosave = FablexCoSave
 fablex.events = FablexEvents
 fablex.hooks = FablexHooks
 fablex.domains = FablexDomains
+fablex.addr = FablexAddr
 
 ---Optional lifecycle callback invoked before world state finishes loading.
 ---@type fun()?

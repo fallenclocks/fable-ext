@@ -132,9 +132,18 @@ pub(crate) struct HostShared {
     /// `diagnostics` lock is held, so `drained + len` is a monotonic sequence number.
     pub diagnostics_drained: std::sync::atomic::AtomicU64,
     pub logs: Mutex<Vec<ScriptLogEntry>>,
+    pub addressing: RwLock<Option<Arc<dyn fablex_addrlib::Addressing>>>,
 }
 
 impl HostShared {
+    /// Returns the address library / hook provider, if the runtime installed one.
+    pub fn addressing(&self) -> Option<Arc<dyn fablex_addrlib::Addressing>> {
+        self.addressing
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     pub fn new(
         engine_bridge: Arc<dyn EngineBridge>,
         multiplexer: Arc<CallbackMultiplexer>,
@@ -153,6 +162,7 @@ impl HostShared {
             diagnostics: Mutex::new(Vec::new()),
             diagnostics_drained: std::sync::atomic::AtomicU64::new(0),
             logs: Mutex::new(Vec::new()),
+            addressing: RwLock::new(None),
         }
     }
 
@@ -203,6 +213,9 @@ impl HostShared {
         };
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
+        if let Some(addressing) = self.addressing() {
+            addressing.unhook_all(&vm.mod_id);
+        }
 
         if let Some(rpg) = self.engine_bridge.query_rpg_domain() {
             for item in items {
