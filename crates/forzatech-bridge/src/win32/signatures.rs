@@ -103,7 +103,7 @@ pub(crate) fn scan_main_module_signature(pattern: &BytePattern) -> Option<usize>
             let len = region_end - region_start;
             // SAFETY: Region is committed executable memory within the host EXE image bounds.
             let slice = unsafe { core::slice::from_raw_parts(region_start as *const u8, len) };
-            if let Some(rel) = pattern.find_in(slice) {
+            if let Some(rel) = pattern.scan_first(slice) {
                 return Some(region_start + rel);
             }
         }

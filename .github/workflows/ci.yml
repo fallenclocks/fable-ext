@@ -91,7 +91,14 @@ jobs:
             return (int)(sizeof(host) + sizeof(vt) - sizeof(host) - sizeof(vt));
           }
           EOF
-          cp "$tmp_c" "$tmp_cpp"
+          cat <<'EOF' > "$tmp_cpp"
+          #include "sdk-types/fablex_sdk.h"
+          int main() {
+            FablexHostApi host{};
+            FablexPluginVTable vt{};
+            return static_cast<int>(sizeof(host) + sizeof(vt) - sizeof(host) - sizeof(vt));
+          }
+          EOF
           gcc -std=c11 -Wall -Wextra -Werror -I. -fsyntax-only "$tmp_c"
           g++ -std=c++17 -Wall -Wextra -Werror -I. -fsyntax-only "$tmp_cpp"
           rm -f "$tmp_c" "$tmp_cpp"

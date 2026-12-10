@@ -32,16 +32,15 @@ static BOOTSTRAP_DONE: AtomicBool = AtomicBool::new(false);
 static BOOTSTRAP_TID: AtomicU32 = AtomicU32::new(0);
 static BOOTSTRAP_ONCE: Once = Once::new();
 
-#[derive(Clone, Copy)]
 struct HookSlot {
     target_name: &'static str,
-    replacement: usize,
+    replacement: fn() -> usize,
     iat_addr: AtomicUsize,
     original: AtomicUsize,
 }
 
 impl HookSlot {
-    const fn new(target_name: &'static str, replacement: usize) -> Self {
+    const fn new(target_name: &'static str, replacement: fn() -> usize) -> Self {
         Self {
             target_name,
             replacement,
@@ -49,6 +48,28 @@ impl HookSlot {
             original: AtomicUsize::new(0),
         }
     }
+}
+
+fn addr_startup_w() -> usize {
+    hook_get_startup_info_w as *const () as usize
+}
+fn addr_startup_a() -> usize {
+    hook_get_startup_info_a as *const () as usize
+}
+fn addr_cmdline_w() -> usize {
+    hook_get_command_line_w as *const () as usize
+}
+fn addr_cmdline_a() -> usize {
+    hook_get_command_line_a as *const () as usize
+}
+fn addr_systime() -> usize {
+    hook_get_system_time_as_file_time as *const () as usize
+}
+fn addr_ver_size_w() -> usize {
+    hook_get_file_version_info_size_w as *const () as usize
+}
+fn addr_ver_size_a() -> usize {
+    hook_get_file_version_info_size_a as *const () as usize
 }
 
 const SLOT_STARTUP_W: usize = 0;
@@ -60,22 +81,13 @@ const SLOT_VER_SIZE_W: usize = 5;
 const SLOT_VER_SIZE_A: usize = 6;
 
 static HOOK_SLOTS: [HookSlot; 7] = [
-    HookSlot::new("GetStartupInfoW", hook_get_startup_info_w as usize),
-    HookSlot::new("GetStartupInfoA", hook_get_startup_info_a as usize),
-    HookSlot::new("GetCommandLineW", hook_get_command_line_w as usize),
-    HookSlot::new("GetCommandLineA", hook_get_command_line_a as usize),
-    HookSlot::new(
-        "GetSystemTimeAsFileTime",
-        hook_get_system_time_as_file_time as usize,
-    ),
-    HookSlot::new(
-        "GetFileVersionInfoSizeW",
-        hook_get_file_version_info_size_w as usize,
-    ),
-    HookSlot::new(
-        "GetFileVersionInfoSizeA",
-        hook_get_file_version_info_size_a as usize,
-    ),
+    HookSlot::new("GetStartupInfoW", addr_startup_w),
+    HookSlot::new("GetStartupInfoA", addr_startup_a),
+    HookSlot::new("GetCommandLineW", addr_cmdline_w),
+    HookSlot::new("GetCommandLineA", addr_cmdline_a),
+    HookSlot::new("GetSystemTimeAsFileTime", addr_systime),
+    HookSlot::new("GetFileVersionInfoSizeW", addr_ver_size_w),
+    HookSlot::new("GetFileVersionInfoSizeA", addr_ver_size_a),
 ];
 
 /// Entry point invoked from the assembly `DllMain` trampoline.
@@ -381,11 +393,12 @@ unsafe fn patch_iat_slot(slot: &HookSlot, iat_ptr: *mut usize) {
 
     // SAFETY: `iat_ptr` is now writable and valid inside the host image IAT.
     let orig = unsafe { core::ptr::read_volatile(iat_ptr) };
-    if orig != 0 && orig != slot.replacement {
+    let replacement_addr = (slot.replacement)();
+    if orig != 0 && orig != replacement_addr {
         slot.original.store(orig, Ordering::Release);
         slot.iat_addr.store(iat_ptr as usize, Ordering::Release);
         // SAFETY: Writing our detour pointer into the IAT slot.
-        unsafe { core::ptr::write_volatile(iat_ptr, slot.replacement) };
+        unsafe { core::ptr::write_volatile(iat_ptr, replacement_addr) };
     }
 
     let mut unused = PAGE_PROTECTION_FLAGS(0);

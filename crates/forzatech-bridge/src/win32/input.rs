@@ -34,18 +34,18 @@ type XInputGetStateFn = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32
 
 /// Updates input-gating flags shared across `WndProc`, RawInput (`WM_INPUT`), and `XInput`.
 pub(crate) fn set_capture_state(capture: InputCaptureState) {
-    CAPTURE_KEYBOARD.store(capture.capture_keyboard, Ordering::Release);
-    CAPTURE_MOUSE.store(capture.capture_mouse, Ordering::Release);
-    CAPTURE_GAMEPAD.store(capture.capture_gamepad, Ordering::Release);
+    CAPTURE_KEYBOARD.store(capture.keyboard, Ordering::Release);
+    CAPTURE_MOUSE.store(capture.mouse, Ordering::Release);
+    CAPTURE_GAMEPAD.store(capture.gamepad, Ordering::Release);
 }
 
 /// Returns the active input capture state.
 #[must_use]
 pub(crate) fn get_capture_state() -> InputCaptureState {
     InputCaptureState {
-        capture_keyboard: CAPTURE_KEYBOARD.load(Ordering::Acquire),
-        capture_mouse: CAPTURE_MOUSE.load(Ordering::Acquire),
-        capture_gamepad: CAPTURE_GAMEPAD.load(Ordering::Acquire),
+        keyboard: CAPTURE_KEYBOARD.load(Ordering::Acquire),
+        mouse: CAPTURE_MOUSE.load(Ordering::Acquire),
+        gamepad: CAPTURE_GAMEPAD.load(Ordering::Acquire),
     }
 }
 

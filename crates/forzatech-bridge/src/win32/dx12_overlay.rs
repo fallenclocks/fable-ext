@@ -15,14 +15,14 @@ use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
-    ID3DBlob, ID3DInclude, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_ROOT_SIGNATURE_VERSION_1,
+    ID3DBlob, ID3DInclude, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
 };
 use windows::Win32::Graphics::Direct3D12::{
     D3D12SerializeRootSignature, ID3D12CommandAllocator, ID3D12CommandList, ID3D12CommandQueue,
     ID3D12DescriptorHeap, ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList,
     ID3D12PipelineState, ID3D12Resource, ID3D12RootSignature, D3D12_BLEND_DESC,
     D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_BLEND_SRC_ALPHA,
-    D3D12_BLEND_ZERO, D3D12_BOX, D3D12_COLOR_WRITE_ENABLE_ALL, D3D12_COMMAND_LIST_TYPE_DIRECT,
+    D3D12_BOX, D3D12_COLOR_WRITE_ENABLE_ALL, D3D12_COMMAND_LIST_TYPE_DIRECT,
     D3D12_COMPARISON_FUNC_ALWAYS, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CULL_MODE_NONE,
     D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DEPTH_STENCIL_DESC, D3D12_DESCRIPTOR_HEAP_DESC,
     D3D12_DESCRIPTOR_HEAP_FLAG_NONE, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
@@ -51,7 +51,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
     D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
     D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_VERTEX_BUFFER_VIEW,
-    D3D12_VIEWPORT,
+    D3D12_VIEWPORT, D3D_ROOT_SIGNATURE_VERSION_1,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32G32_FLOAT,
@@ -292,7 +292,7 @@ pub(crate) fn observe_swapchain_created(
     if !raw_queue_or_device.is_null() {
         // SAFETY: Borrow `pDevice` pointer passed to `CreateSwapChainForHwnd`.
         if let Some(unk) =
-            (unsafe { windows_core::IUnknown::from_raw_borrowed(&raw_queue_or_device) })
+            unsafe { windows_core::IUnknown::from_raw_borrowed(&raw_queue_or_device) }
         {
             if let Ok(q) = unk.cast::<ID3D12CommandQueue>() {
                 // SAFETY: Verify `DIRECT` queue type before caching.
@@ -306,7 +306,7 @@ pub(crate) fn observe_swapchain_created(
     }
     if !raw_swapchain.is_null() {
         // SAFETY: Borrow created `IDXGISwapChain1` to record initial format and HWND.
-        if let Some(sc1) = (unsafe { IDXGISwapChain1::from_raw_borrowed(&raw_swapchain) }) {
+        if let Some(sc1) = unsafe { IDXGISwapChain1::from_raw_borrowed(&raw_swapchain) } {
             let desc1 = unsafe { sc1.GetDesc1() }.ok();
             let hwnd = unsafe { sc1.GetHwnd() }.ok().unwrap_or_default();
             let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -506,17 +506,19 @@ impl OverlayRenderer {
 
         let mut imgui_ctx = imgui::Context::create();
         imgui_ctx.set_ini_filename(None);
-        let font_tex_data = imgui_ctx.fonts().build_rgba32_texture();
+        let (font_w, font_h, font_len) = {
+            let font_tex_data = imgui_ctx.fonts().build_rgba32_texture();
+            (
+                font_tex_data.width.max(1),
+                font_tex_data.height.max(1),
+                font_tex_data.data.len(),
+            )
+        };
         let font_srv_cpu = unsafe { srv_heap.GetCPUDescriptorHandleForHeapStart() };
         let font_srv_gpu = unsafe { srv_heap.GetGPUDescriptorHandleForHeapStart() };
-        let font_tex = create_default_texture2d(
-            &device,
-            font_tex_data.width.max(1),
-            font_tex_data.height.max(1),
-            font_srv_cpu,
-        )?;
+        let font_tex = create_default_texture2d(&device, font_w, font_h, font_srv_cpu)?;
         imgui_ctx.fonts().tex_id = TextureId::from(font_srv_gpu.ptr as usize);
-        let _ = (font_tex_data.data.len(), &cmd_list);
+        let _ = (font_len, &cmd_list);
 
         Ok(Self {
             device,
@@ -723,6 +725,7 @@ impl OverlayRenderer {
                     }
                 });
         }
+        let pso = self.ensure_pso(format)?;
         let draw_data = self.imgui_ctx.render();
 
         let total_vtx = draw_data.total_vtx_count.max(0) as usize;
@@ -785,7 +788,6 @@ impl OverlayRenderer {
             idx_res.Unmap(0, None);
         }
 
-        let pso = self.ensure_pso(format)?;
         let bb_idx = (unsafe { sc3.GetCurrentBackBufferIndex() }) as usize;
         if bb_idx >= self.backbuffers.len() {
             return Ok(());
@@ -1013,7 +1015,9 @@ fn create_root_signature(device: &ID3D12Device) -> windows_core::Result<ID3D12Ro
     };
 
     let mut sig_blob = None;
-    unsafe { D3DSerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut sig_blob, None) }?;
+    unsafe {
+        D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut sig_blob, None)
+    }?;
     let blob = sig_blob.expect("root sig serialized");
     let slice = unsafe {
         core::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
