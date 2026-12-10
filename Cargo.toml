@@ -80,6 +80,18 @@ unused_workspace_dependencies = "allow"
 [profile.dev]
 panic = "unwind"
 
+# The build-identity probe SHA-256s the running executable. Under tests that executable is a
+# ~130 MB debug test binary, and unoptimised sha2 spends ~3 s per runtime boot hashing it.
+# Optimising only the hashing crates keeps debug builds debuggable and cuts that to well under 0.1 s.
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.digest]
+opt-level = 3
+
+[profile.dev.package.block-buffer]
+opt-level = 3
+
 [profile.dev-fast]
 inherits = "release"
 opt-level = 1

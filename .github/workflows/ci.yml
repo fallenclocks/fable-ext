@@ -7,6 +7,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A new push to a PR branch cancels that branch's older run; main runs always finish.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
@@ -32,6 +37,9 @@ jobs:
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
+        with:
+          # PRs restore main's cache but don't spend time writing their own.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Enforce formatting (rustfmt)
         run: cargo fmt --all -- --check
@@ -123,6 +131,16 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The E2E suite drives cargo (test, doc, tree, build) against the workspace. Without a
+      # cache it compiled every dependency from scratch on each run.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - name: Install Python test & lint tooling
         run: python -m pip install --upgrade pip pytest ruff mypy
 
@@ -153,6 +171,9 @@ jobs:
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
+        with:
+          # PRs restore main's cache but don't spend time writing their own.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build proxy variants and inspect DLL exports via dumpbin
         shell: pwsh
