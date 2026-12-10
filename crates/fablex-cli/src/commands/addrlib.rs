@@ -225,6 +225,7 @@ fn emit_into(
             description: description.to_owned(),
             signatures: proposals.iter().map(|p| p.signature.clone()).collect(),
             path_arg: previous_path_arg,
+            field: None,
         },
     );
     table.validate().map_err(|e| e.to_string())?;
@@ -459,6 +460,7 @@ pub fn standin_table(bytes: &[u8]) -> Result<(IdTable, String), String> {
             description: description.to_owned(),
             signatures: vec![sig.clone()],
             path_arg: None,
+            field: None,
         };
         let mut table = IdTable::new("selftest-standin");
         table.ids.insert(
