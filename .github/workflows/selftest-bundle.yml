@@ -119,6 +119,9 @@ jobs:
           foreach ($ps in @("powershell", "pwsh")) {
             & $ps -NoProfile -Command "`$e = `$null; [void][System.Management.Automation.Language.Parser]::ParseFile('scripts/selftest/selftest.ps1', [ref]`$null, [ref]`$e); if (`$e) { `$e | ForEach-Object { `$_.ToString() }; exit 1 }"
             if ($LASTEXITCODE -ne 0) { throw "selftest.ps1 does not parse in $ps" }
+            # Game profiles load and the profile helpers work on fake install folders.
+            & $ps -NoProfile -ExecutionPolicy Bypass -File tests/selftest/profiles.ps1
+            if ($LASTEXITCODE -ne 0) { throw "game profile checks failed in $ps" }
           }
           $dir = Join-Path (Get-Location) "_report_smoke"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -149,7 +152,9 @@ jobs:
           Copy-Item tests/selftest/mods/* "$b/mods" -Recurse -Force
           New-Item -ItemType Directory -Force -Path "$b/mods/fablex_selftest_native/plugins" | Out-Null
           Copy-Item target/release/fablex_selftest_native.dll "$b/mods/fablex_selftest_native/plugins" -Force
-          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/ingame-report.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/README.txt $b -Force
+          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/ingame-report.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/Run-SelfTest-Fable.cmd, scripts/selftest/Run-OverlayCheck-Fable.cmd, scripts/selftest/README.txt $b -Force
+          New-Item -ItemType Directory -Force -Path "$b/games" | Out-Null
+          Copy-Item scripts/selftest/games/*.psd1 "$b/games" -Force
           # sha256sum-format hashes of every binary, relative to the bundle root.
           $root = (Resolve-Path $b).Path
           $sums = Get-ChildItem $root -Recurse -File | Where-Object { @(".dll", ".exe") -contains $_.Extension.ToLower() } | ForEach-Object {
@@ -173,7 +178,7 @@ jobs:
           Copy-Item "$b/BUILD.json", "$b/BUNDLE-FILES.sha256" "_manifest" -Force
 
           # Guard: the bundle may only hold files built or written in this repository.
-          $allowedExt = @(".dll", ".exe", ".ps1", ".cmd", ".txt", ".json", ".lua", ".toml", ".sha256")
+          $allowedExt = @(".dll", ".exe", ".ps1", ".psd1", ".cmd", ".txt", ".json", ".lua", ".toml", ".sha256")
           $ourBinaries = @("version.dll", "fablex_core.dll", "fablex-crashwatch.exe", "fablex.exe", "fablex_selftest_native.dll")
           foreach ($f in Get-ChildItem $b -Recurse -File) {
             if ($allowedExt -notcontains $f.Extension.ToLower()) { throw "unexpected file in bundle: $($f.FullName)" }
