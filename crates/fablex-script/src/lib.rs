@@ -11,6 +11,7 @@
 
 mod bindings;
 pub mod codegen;
+pub mod console;
 pub mod events;
 pub mod host;
 mod runtime;
@@ -29,6 +30,7 @@ pub const WORKSPACE_DEPS: &[&str] = &[
 ];
 
 pub use codegen::generate_luals_stubs;
+pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
 pub use events::{EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH};
 pub use host::{ScriptHost, ScriptHostOptions};
 pub use runtime::{ModVmStatus, ScriptLogEntry};

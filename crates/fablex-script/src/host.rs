@@ -615,6 +615,17 @@ impl ScriptHost {
         }
     }
 
+    /// Returns the sorted `mod_id`s of all registered VMs (active or quarantined).
+    #[must_use]
+    pub fn loaded_mod_ids(&self) -> Vec<String> {
+        self.vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect()
+    }
+
     /// Returns the lifecycle [`ModVmStatus`] for `mod_id`, if registered.
     #[must_use]
     pub fn mod_status(&self, mod_id: &str) -> Option<ModVmStatus> {

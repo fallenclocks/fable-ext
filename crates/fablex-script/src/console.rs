@@ -1,0 +1,1037 @@
+//! UI-agnostic in-game console core.
+//!
+//! [`Console`] owns everything the overlay needs except pixels: a bounded log ring
+//! merging `fablex.log.*` output and structured diagnostics, a level and text filter,
+//! command history, built-in commands, and Lua execution through the existing
+//! [`ScriptHost`] (so per-mod sandboxing, memory and instruction quotas, and
+//! quarantine all still apply). Rendering code reads a plain-data [`ConsoleView`].
+//!
+//! # Commands
+//!
+//! | Input | Effect |
+//! |---|---|
+//! | `help` | list commands |
+//! | `mods` | loaded mods, status, quarantined list |
+//! | `ids [filter]` | resolved IDs from the configured [`IdSource`] |
+//! | `clear` | clear the visible buffer |
+//! | `lua <code>` | run Lua in the console VM (same as plain input) |
+//! | `run <mod_id> <code>` | run Lua inside that mod's VM |
+//! | anything else | run as Lua in the console VM |
+//!
+//! The console VM is an ordinary sandboxed mod VM named [`CONSOLE_MOD_ID`]. Because the
+//! host quarantines a VM on any script error, a failing console line quarantines it and
+//! the console transparently reboots a fresh VM on the next line (console globals are
+//! lost). `run <mod_id>` has the host's normal semantics: an error or quota trip there
+//! quarantines that mod.
+//!
+//! # ImGui wiring sketch (to be done with the overlay work, #16)
+//!
+//! ```text
+//! // once per frame, inside the console window:
+//! console.sync();                                   // pull new logs/diagnostics
+//! let view = console.view();
+//! for line in &view.lines { PushStyleColor(line.color.rgba()); TextUnformatted(&line.text); }
+//! if view.scroll_to_bottom { SetScrollHereY(1.0) }
+//! // InputText callback: Up -> console.history_prev(buf), Down -> console.history_next()
+//! // on Enter: console.submit(buf); buf.clear();
+//! // level combo -> console.set_min_level(..); filter box -> console.set_text_filter(..)
+//! ```
+
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use fablex_scene::{Diagnostic, Severity};
+use serde_json::Value as JsonValue;
+
+use crate::host::ScriptHost;
+use crate::runtime::ModVmStatus;
+
+/// `mod_id` of the sandboxed VM that plain console input runs in.
+pub const CONSOLE_MOD_ID: &str = "fablex-console";
+/// Default ring buffer capacity in lines.
+pub const DEFAULT_LINE_CAPACITY: usize = 2000;
+/// Default command history capacity.
+pub const DEFAULT_HISTORY_CAPACITY: usize = 100;
+/// Maximum accepted input length in bytes; longer input is rejected.
+pub const MAX_INPUT_BYTES: usize = 4096;
+/// Maximum nesting depth rendered when pretty-printing a result.
+pub const MAX_PRINT_DEPTH: usize = 4;
+/// Maximum array elements / object entries rendered per container.
+pub const MAX_PRINT_ITEMS: usize = 32;
+/// Maximum characters rendered per string value.
+pub const MAX_PRINT_STRING: usize = 200;
+/// Maximum lines produced by a single result.
+pub const MAX_PRINT_LINES: usize = 200;
+
+/// Severity of a console line; ordered so it can be used as a minimum-level filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConsoleLevel {
+    /// `fablex.log.trace`.
+    Trace,
+    /// `fablex.log.debug`.
+    Debug,
+    /// `fablex.log.info` and informational diagnostics.
+    Info,
+    /// `fablex.log.warn` and warning diagnostics.
+    Warn,
+    /// `fablex.log.error` and error diagnostics.
+    Error,
+}
+
+impl ConsoleLevel {
+    /// Parses a log level name as emitted by `fablex.log.*` (case-insensitive).
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "trace" => Some(Self::Trace),
+            "debug" => Some(Self::Debug),
+            "info" => Some(Self::Info),
+            "warn" | "warning" => Some(Self::Warn),
+            "error" => Some(Self::Error),
+            _ => None,
+        }
+    }
+
+    /// Lower-case display name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Trace => "trace",
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warn => "warn",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// What produced a console line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    /// Echo of user input (never level-filtered).
+    Input,
+    /// Command or Lua result text (never level-filtered).
+    Output,
+    /// A `fablex.log.*` entry.
+    Log(ConsoleLevel),
+    /// A structured host diagnostic.
+    Diagnostic(ConsoleLevel),
+}
+
+/// Colour hint for the renderer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorHint {
+    /// Echoed input.
+    Input,
+    /// Results.
+    Result,
+    /// Trace/debug.
+    Dim,
+    /// Info.
+    Normal,
+    /// Warnings.
+    Warn,
+    /// Errors.
+    Error,
+}
+
+impl ColorHint {
+    /// Suggested RGBA colour (0..1 floats).
+    #[must_use]
+    pub const fn rgba(self) -> [f32; 4] {
+        match self {
+            Self::Input => [0.55, 0.80, 1.00, 1.0],
+            Self::Result => [0.65, 0.95, 0.65, 1.0],
+            Self::Dim => [0.55, 0.55, 0.55, 1.0],
+            Self::Normal => [0.90, 0.90, 0.90, 1.0],
+            Self::Warn => [1.00, 0.80, 0.30, 1.0],
+            Self::Error => [1.00, 0.40, 0.40, 1.0],
+        }
+    }
+}
+
+impl LineKind {
+    /// Colour hint for this kind.
+    #[must_use]
+    pub const fn color(self) -> ColorHint {
+        match self {
+            Self::Input => ColorHint::Input,
+            Self::Output => ColorHint::Result,
+            Self::Log(l) | Self::Diagnostic(l) => match l {
+                ConsoleLevel::Trace | ConsoleLevel::Debug => ColorHint::Dim,
+                ConsoleLevel::Info => ColorHint::Normal,
+                ConsoleLevel::Warn => ColorHint::Warn,
+                ConsoleLevel::Error => ColorHint::Error,
+            },
+        }
+    }
+
+    fn level(self) -> Option<ConsoleLevel> {
+        match self {
+            Self::Log(l) | Self::Diagnostic(l) => Some(l),
+            Self::Input | Self::Output => None,
+        }
+    }
+}
+
+/// One stored console line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleLine {
+    /// Producer / severity.
+    pub kind: LineKind,
+    /// Source label (mod id, error code, or empty).
+    pub source: String,
+    /// Single-line text.
+    pub text: String,
+}
+
+impl ConsoleLine {
+    fn rendered(&self) -> String {
+        if self.source.is_empty() {
+            self.text.clone()
+        } else {
+            format!("[{}] {}", self.source, self.text)
+        }
+    }
+}
+
+/// Resolution state of an ID reported by an [`IdSource`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdStatus {
+    /// Resolved to an address.
+    Resolved,
+    /// Known but not resolvable (yet).
+    Unresolved,
+}
+
+/// One ID row for the `ids` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdEntry {
+    /// ID name.
+    pub name: String,
+    /// Resolution status.
+    pub status: IdStatus,
+    /// Resolved address, if any.
+    pub address: Option<u64>,
+}
+
+/// Provider of resolved-ID information, implemented by the address library layer.
+pub trait IdSource: Send + Sync {
+    /// Returns entries whose name contains `filter` (case-insensitive; empty = all),
+    /// in a stable order. The console truncates long lists.
+    fn list_ids(&self, filter: &str) -> Vec<IdEntry>;
+}
+
+/// A renderable line in a [`ConsoleView`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewLine {
+    /// Full display text (source prefix included).
+    pub text: String,
+    /// Colour hint.
+    pub color: ColorHint,
+}
+
+/// Plain-data snapshot for the UI layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleView {
+    /// Visible lines after filtering, oldest first.
+    pub lines: Vec<ViewLine>,
+    /// Prompt string.
+    pub prompt: &'static str,
+    /// Active minimum level.
+    pub min_level: ConsoleLevel,
+    /// Active text filter.
+    pub text_filter: String,
+    /// Lines hidden by the filters.
+    pub hidden_count: usize,
+    /// Lines evicted from the ring since start.
+    pub dropped_count: u64,
+    /// True when new lines arrived since the previous [`Console::view`] call.
+    pub scroll_to_bottom: bool,
+}
+
+/// The console state machine.
+pub struct Console {
+    host: Arc<ScriptHost>,
+    ids: Option<Arc<dyn IdSource>>,
+    lines: VecDeque<ConsoleLine>,
+    capacity: usize,
+    dropped: u64,
+    min_level: ConsoleLevel,
+    text_filter: String,
+    log_cursor: usize,
+    diag_cursor: usize,
+    history: VecDeque<String>,
+    history_capacity: usize,
+    history_pos: Option<usize>,
+    draft: String,
+    dirty: bool,
+}
+
+impl std::fmt::Debug for Console {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Console")
+            .field("lines", &self.lines.len())
+            .field("history", &self.history.len())
+            .field("min_level", &self.min_level)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Console {
+    /// Creates a console over `host`. Existing logs/diagnostics are included on first
+    /// [`Console::sync`].
+    #[must_use]
+    pub fn new(host: Arc<ScriptHost>) -> Self {
+        Self::with_capacity(host, DEFAULT_LINE_CAPACITY, DEFAULT_HISTORY_CAPACITY)
+    }
+
+    /// Creates a console with explicit line and history capacities (minimum 1).
+    #[must_use]
+    pub fn with_capacity(
+        host: Arc<ScriptHost>,
+        line_capacity: usize,
+        history_capacity: usize,
+    ) -> Self {
+        Self {
+            host,
+            ids: None,
+            lines: VecDeque::new(),
+            capacity: line_capacity.max(1),
+            dropped: 0,
+            min_level: ConsoleLevel::Trace,
+            text_filter: String::new(),
+            log_cursor: 0,
+            diag_cursor: 0,
+            history: VecDeque::new(),
+            history_capacity: history_capacity.max(1),
+            history_pos: None,
+            draft: String::new(),
+            dirty: true,
+        }
+    }
+
+    /// Sets the provider backing the `ids` command.
+    #[must_use]
+    pub fn with_id_source(mut self, ids: Arc<dyn IdSource>) -> Self {
+        self.ids = Some(ids);
+        self
+    }
+
+    /// Sets the minimum level shown for log and diagnostic lines.
+    pub fn set_min_level(&mut self, level: ConsoleLevel) {
+        self.min_level = level;
+        self.dirty = true;
+    }
+
+    /// Sets the case-insensitive substring filter (empty disables it).
+    pub fn set_text_filter(&mut self, filter: &str) {
+        self.text_filter = filter.to_owned();
+        self.dirty = true;
+    }
+
+    /// Appends a line directly (used for host-side messages).
+    pub fn push_line(&mut self, kind: LineKind, source: &str, text: &str) {
+        for part in text.lines() {
+            self.push_one(ConsoleLine {
+                kind,
+                source: source.to_owned(),
+                text: part.to_owned(),
+            });
+        }
+        if text.is_empty() {
+            self.push_one(ConsoleLine {
+                kind,
+                source: source.to_owned(),
+                text: String::new(),
+            });
+        }
+    }
+
+    fn push_one(&mut self, line: ConsoleLine) {
+        if self.lines.len() >= self.capacity {
+            self.lines.pop_front();
+            self.dropped += 1;
+        }
+        self.lines.push_back(line);
+        self.dirty = true;
+    }
+
+    /// Pulls log entries and diagnostics recorded by the host since the last sync.
+    ///
+    /// If another consumer drained the host's diagnostics, the cursor resets so new
+    /// ones are still shown.
+    pub fn sync(&mut self) {
+        let logs = self.host.logs();
+        if logs.len() < self.log_cursor {
+            self.log_cursor = 0;
+        }
+        for entry in &logs[self.log_cursor..] {
+            let level = ConsoleLevel::parse(entry.level).unwrap_or(ConsoleLevel::Info);
+            self.push_line(LineKind::Log(level), &entry.mod_id, &entry.message);
+        }
+        self.log_cursor = logs.len();
+
+        let diags = self.host.diagnostics();
+        if diags.len() < self.diag_cursor {
+            self.diag_cursor = 0;
+        }
+        for d in &diags[self.diag_cursor..] {
+            let (level, text) = format_diagnostic(d);
+            self.push_line(LineKind::Diagnostic(level), d.code.as_str(), &text);
+        }
+        self.diag_cursor = diags.len();
+    }
+
+    fn line_visible(&self, line: &ConsoleLine) -> bool {
+        if let Some(level) = line.kind.level() {
+            if level < self.min_level {
+                return false;
+            }
+        }
+        if self.text_filter.is_empty() {
+            return true;
+        }
+        let needle = self.text_filter.to_lowercase();
+        line.rendered().to_lowercase().contains(&needle)
+    }
+
+    /// Builds the render snapshot and clears the "new lines" flag.
+    pub fn view(&mut self) -> ConsoleView {
+        let lines: Vec<ViewLine> = self
+            .lines
+            .iter()
+            .filter(|l| self.line_visible(l))
+            .map(|l| ViewLine {
+                text: l.rendered(),
+                color: l.kind.color(),
+            })
+            .collect();
+        let hidden_count = self.lines.len() - lines.len();
+        let scroll_to_bottom = std::mem::take(&mut self.dirty);
+        ConsoleView {
+            lines,
+            prompt: "> ",
+            min_level: self.min_level,
+            text_filter: self.text_filter.clone(),
+            hidden_count,
+            dropped_count: self.dropped,
+            scroll_to_bottom,
+        }
+    }
+
+    /// Returns the number of stored (unfiltered) lines.
+    #[must_use]
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Returns the history, oldest first.
+    #[must_use]
+    pub fn history(&self) -> Vec<String> {
+        self.history.iter().cloned().collect()
+    }
+
+    /// Moves to the previous (older) history entry. `current` is the text currently in
+    /// the input box; it is remembered as a draft when navigation starts.
+    pub fn history_prev(&mut self, current: &str) -> Option<String> {
+        if self.history.is_empty() {
+            return None;
+        }
+        let pos = match self.history_pos {
+            None => {
+                self.draft = current.to_owned();
+                self.history.len() - 1
+            }
+            Some(0) => 0,
+            Some(p) => p - 1,
+        };
+        self.history_pos = Some(pos);
+        self.history.get(pos).cloned()
+    }
+
+    /// Moves to the next (newer) history entry; past the newest, returns the draft.
+    pub fn history_next(&mut self) -> Option<String> {
+        let pos = self.history_pos?;
+        if pos + 1 < self.history.len() {
+            self.history_pos = Some(pos + 1);
+            self.history.get(pos + 1).cloned()
+        } else {
+            self.history_pos = None;
+            Some(std::mem::take(&mut self.draft))
+        }
+    }
+
+    fn remember(&mut self, input: &str) {
+        self.history_pos = None;
+        self.draft.clear();
+        if self.history.back().map(String::as_str) == Some(input) {
+            return;
+        }
+        if self.history.len() >= self.history_capacity {
+            self.history.pop_front();
+        }
+        self.history.push_back(input.to_owned());
+    }
+
+    /// Submits an input line: echoes it, records history, runs the command or Lua, and
+    /// appends the output plus any new host logs/diagnostics. Blank input is ignored.
+    pub fn submit(&mut self, input: &str) {
+        let input = input.trim();
+        if input.is_empty() {
+            return;
+        }
+        if input.len() > MAX_INPUT_BYTES {
+            self.push_line(
+                LineKind::Output,
+                "",
+                &format!("error: input exceeds {MAX_INPUT_BYTES} bytes"),
+            );
+            return;
+        }
+        self.remember(input);
+        self.push_line(LineKind::Input, "", &format!("> {input}"));
+
+        let (cmd, rest) = split_word(input);
+        match cmd {
+            "help" => self.cmd_help(),
+            "mods" => self.cmd_mods(),
+            "ids" => self.cmd_ids(rest),
+            "clear" => {
+                self.lines.clear();
+                self.dirty = true;
+                // Skip already-recorded host output so it does not reappear.
+                self.log_cursor = self.host.logs().len();
+                self.diag_cursor = self.host.diagnostics().len();
+                return;
+            }
+            "lua" => self.run_console_lua(rest),
+            "run" => {
+                let (mod_id, code) = split_word(rest);
+                if mod_id.is_empty() || code.is_empty() {
+                    self.out_error("usage: run <mod_id> <code>");
+                } else {
+                    self.run_in(mod_id, code);
+                }
+            }
+            _ => self.run_console_lua(input),
+        }
+        self.sync();
+    }
+
+    fn out(&mut self, text: &str) {
+        self.push_line(LineKind::Output, "", text);
+    }
+
+    fn out_error(&mut self, text: &str) {
+        self.push_line(LineKind::Diagnostic(ConsoleLevel::Error), "", text);
+    }
+
+    fn cmd_help(&mut self) {
+        self.out("help                  show this help");
+        self.out("mods                  list loaded mods and quarantine state");
+        self.out("ids [filter]          list resolved IDs");
+        self.out("clear                 clear the console");
+        self.out("lua <code>            run Lua in the console VM (plain input does too)");
+        self.out("run <mod_id> <code>   run Lua inside a mod's VM (errors quarantine that mod)");
+    }
+
+    fn cmd_mods(&mut self) {
+        let host = Arc::clone(&self.host);
+        let mut ids: Vec<String> = host.loaded_mod_ids();
+        ids.retain(|id| id != CONSOLE_MOD_ID);
+        ids.sort();
+        ids.dedup();
+        if ids.is_empty() {
+            self.out("no mods loaded");
+        }
+        for id in &ids {
+            let status = match host.mod_status(id) {
+                Some(ModVmStatus::Active) => "active",
+                Some(ModVmStatus::Quarantined) => "quarantined",
+                None => "unknown",
+            };
+            self.out(&format!("{id}  {status}"));
+        }
+        let q: Vec<String> = host
+            .quarantined_mods()
+            .into_iter()
+            .filter(|id| id != CONSOLE_MOD_ID)
+            .collect();
+        if q.is_empty() {
+            self.out("quarantined: none");
+        } else {
+            self.out(&format!("quarantined: {}", q.join(", ")));
+        }
+    }
+
+    fn cmd_ids(&mut self, filter: &str) {
+        let Some(src) = self.ids.clone() else {
+            self.out_error("no ID source available");
+            return;
+        };
+        let entries = src.list_ids(filter.trim());
+        if entries.is_empty() {
+            self.out("no matching ids");
+            return;
+        }
+        for e in entries.iter().take(MAX_PRINT_LINES) {
+            let status = match e.status {
+                IdStatus::Resolved => "resolved",
+                IdStatus::Unresolved => "unresolved",
+            };
+            let addr = e
+                .address
+                .map_or_else(|| "-".to_owned(), |a| format!("0x{a:X}"));
+            self.out(&format!("{}  {status}  {addr}", e.name));
+        }
+        if entries.len() > MAX_PRINT_LINES {
+            self.out(&format!("... {} more", entries.len() - MAX_PRINT_LINES));
+        }
+    }
+
+    fn run_console_lua(&mut self, code: &str) {
+        if code.trim().is_empty() {
+            self.out_error("usage: lua <code>");
+            return;
+        }
+        if self.host.mod_status(CONSOLE_MOD_ID) != Some(ModVmStatus::Active) {
+            if let Err(d) = self
+                .host
+                .load_inline_mod(CONSOLE_MOD_ID, "console.lua", "", None, None)
+            {
+                let (_, text) = format_diagnostic(&d);
+                self.out_error(&text);
+                return;
+            }
+        }
+        self.run_in(CONSOLE_MOD_ID, code);
+    }
+
+    fn run_in(&mut self, mod_id: &str, code: &str) {
+        match self.host.exec_in_mod(mod_id, "console", code) {
+            Ok(value) => {
+                let text = pretty_print(&value);
+                self.out(&text);
+            }
+            Err(d) => {
+                let (_, text) = format_diagnostic(&d);
+                self.out_error(&format!("{}: {text}", d.code));
+            }
+        }
+    }
+}
+
+fn split_word(s: &str) -> (&str, &str) {
+    let s = s.trim_start();
+    match s.split_once(char::is_whitespace) {
+        Some((w, rest)) => (w, rest.trim_start()),
+        None => (s, ""),
+    }
+}
+
+/// Formats a diagnostic as a single line plus its mapped level.
+#[must_use]
+pub fn format_diagnostic(d: &Diagnostic) -> (ConsoleLevel, String) {
+    let level = match d.severity {
+        Severity::Error => ConsoleLevel::Error,
+        Severity::Warning => ConsoleLevel::Warn,
+        Severity::Info => ConsoleLevel::Info,
+    };
+    let mut text = d.what.clone();
+    if !d.why.is_empty() {
+        let _ = write!(text, " - {}", d.why.replace('\n', " "));
+    }
+    if let Some(loc) = &d.location {
+        let _ = write!(text, " ({loc})");
+    }
+    if !d.how_to_fix.is_empty() {
+        let _ = write!(text, " Fix: {}", d.how_to_fix.replace('\n', " "));
+    }
+    (level, text.replace('\n', " "))
+}
+
+/// Pretty-prints a JSON value with bounded depth, width, string length, and line count.
+#[must_use]
+pub fn pretty_print(value: &JsonValue) -> String {
+    let mut lines = Vec::new();
+    print_value(value, 0, 0, &mut lines, String::new());
+    if lines.len() > MAX_PRINT_LINES {
+        let extra = lines.len() - MAX_PRINT_LINES;
+        lines.truncate(MAX_PRINT_LINES);
+        lines.push(format!("... {extra} more lines"));
+    }
+    lines.join("\n")
+}
+
+fn scalar(value: &JsonValue) -> String {
+    match value {
+        JsonValue::Null => "nil".to_owned(),
+        JsonValue::String(s) => {
+            let mut t: String = s.chars().take(MAX_PRINT_STRING).collect();
+            if s.chars().count() > MAX_PRINT_STRING {
+                t.push_str("...");
+            }
+            format!("{:?}", t)
+        }
+        other => other.to_string(),
+    }
+}
+
+fn print_value(
+    value: &JsonValue,
+    depth: usize,
+    indent: usize,
+    out: &mut Vec<String>,
+    prefix: String,
+) {
+    if out.len() > MAX_PRINT_LINES {
+        return;
+    }
+    let pad = "  ".repeat(indent);
+    match value {
+        JsonValue::Array(items) if items.is_empty() => out.push(format!("{pad}{prefix}{{}}")),
+        JsonValue::Object(map) if map.is_empty() => out.push(format!("{pad}{prefix}{{}}")),
+        JsonValue::Array(_) | JsonValue::Object(_) if depth >= MAX_PRINT_DEPTH => {
+            out.push(format!("{pad}{prefix}{{...}}"));
+        }
+        JsonValue::Array(items) => {
+            out.push(format!("{pad}{prefix}{{"));
+            for (i, item) in items.iter().take(MAX_PRINT_ITEMS).enumerate() {
+                print_value(item, depth + 1, indent + 1, out, format!("[{}] = ", i + 1));
+            }
+            if items.len() > MAX_PRINT_ITEMS {
+                out.push(format!("{pad}  ... {} more", items.len() - MAX_PRINT_ITEMS));
+            }
+            out.push(format!("{pad}}}"));
+        }
+        JsonValue::Object(map) => {
+            out.push(format!("{pad}{prefix}{{"));
+            for (k, v) in map.iter().take(MAX_PRINT_ITEMS) {
+                print_value(v, depth + 1, indent + 1, out, format!("{k} = "));
+            }
+            if map.len() > MAX_PRINT_ITEMS {
+                out.push(format!("{pad}  ... {} more", map.len() - MAX_PRINT_ITEMS));
+            }
+            out.push(format!("{pad}}}"));
+        }
+        other => out.push(format!("{pad}{prefix}{}", scalar(other))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeIds;
+    impl IdSource for FakeIds {
+        fn list_ids(&self, filter: &str) -> Vec<IdEntry> {
+            let all = [
+                ("item.sword", IdStatus::Resolved, Some(0x1000)),
+                ("item.shield", IdStatus::Unresolved, None),
+                ("npc.smith", IdStatus::Resolved, Some(0xBEEF)),
+            ];
+            all.iter()
+                .filter(|(n, _, _)| n.contains(&filter.to_lowercase()))
+                .map(|(n, s, a)| IdEntry {
+                    name: (*n).to_owned(),
+                    status: *s,
+                    address: *a,
+                })
+                .collect()
+        }
+    }
+
+    fn console() -> Console {
+        Console::new(Arc::new(ScriptHost::with_mock_bridge()))
+    }
+
+    fn texts(c: &mut Console) -> Vec<String> {
+        c.view().lines.into_iter().map(|l| l.text).collect()
+    }
+
+    #[test]
+    fn plain_input_runs_lua_and_prints() {
+        let mut c = console();
+        c.submit("1 + 2");
+        let t = texts(&mut c);
+        assert_eq!(t, vec!["> 1 + 2", "3"]);
+    }
+
+    #[test]
+    fn lua_table_pretty_printed() {
+        let mut c = console();
+        c.submit("return {a = 1, b = {1, 2}}");
+        let t = texts(&mut c).join("\n");
+        assert!(t.contains("a = 1"), "{t}");
+        assert!(t.contains("[2] = 2"), "{t}");
+    }
+
+    #[test]
+    fn lua_error_prints_diagnostic_and_reboots_console_vm() {
+        let mut c = console();
+        c.submit("error('boom')");
+        let v = c.view();
+        assert!(v
+            .lines
+            .iter()
+            .any(|l| l.color == ColorHint::Error && l.text.contains("FX-E401")));
+        // Next line works again.
+        c.submit("40 + 2");
+        assert_eq!(texts(&mut c).last().unwrap(), "42");
+    }
+
+    #[test]
+    fn console_state_persists_between_lines() {
+        let mut c = console();
+        c.submit("x = 5");
+        c.submit("x * 2");
+        assert_eq!(texts(&mut c).last().unwrap(), "10");
+    }
+
+    #[test]
+    fn run_in_specific_mod() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        host.load_inline_mod("alpha-mod", "m.lua", "answer = 41", None, None)
+            .unwrap();
+        let mut c = Console::new(Arc::clone(&host));
+        c.submit("run alpha-mod answer + 1");
+        assert_eq!(texts(&mut c).last().unwrap(), "42");
+        c.submit("run missing-mod 1");
+        assert!(texts(&mut c).last().unwrap().contains("No loaded Lua VM"));
+        c.submit("run alpha-mod");
+        assert!(texts(&mut c).last().unwrap().contains("usage: run"));
+    }
+
+    #[test]
+    fn instruction_quota_is_enforced() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        let mut c = Console::new(Arc::clone(&host));
+        c.submit("while true do end");
+        let t = texts(&mut c).join("\n");
+        assert!(t.contains("FX-E402"), "{t}");
+    }
+
+    #[test]
+    fn mods_lists_status_and_hides_console_vm() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        host.load_inline_mod("alpha-mod", "m.lua", "x = 1", None, None)
+            .unwrap();
+        let _ = host.load_inline_mod("bad-mod", "m.lua", "error('x')", None, None);
+        let mut c = Console::new(Arc::clone(&host));
+        c.submit("1");
+        c.submit("mods");
+        let t = texts(&mut c).join("\n");
+        assert!(t.contains("alpha-mod  active"), "{t}");
+        assert!(t.contains("bad-mod  quarantined"), "{t}");
+        assert!(t.contains("quarantined: bad-mod"), "{t}");
+        assert!(!t.contains("fablex-console  "), "{t}");
+    }
+
+    #[test]
+    fn ids_command_uses_provider() {
+        let mut c = console().with_id_source(Arc::new(FakeIds));
+        c.submit("ids");
+        let t = texts(&mut c).join("\n");
+        assert!(t.contains("item.sword  resolved  0x1000"), "{t}");
+        assert!(t.contains("item.shield  unresolved  -"), "{t}");
+        c.submit("ids smith");
+        let t = texts(&mut c);
+        assert_eq!(t.last().unwrap(), "npc.smith  resolved  0xBEEF");
+        c.submit("ids zzz");
+        assert_eq!(texts(&mut c).last().unwrap(), "no matching ids");
+    }
+
+    #[test]
+    fn ids_without_provider_errors() {
+        let mut c = console();
+        c.submit("ids");
+        assert_eq!(texts(&mut c).last().unwrap(), "no ID source available");
+    }
+
+    #[test]
+    fn help_and_clear() {
+        let mut c = console();
+        c.submit("help");
+        assert!(texts(&mut c).join("\n").contains("run <mod_id> <code>"));
+        c.submit("clear");
+        assert_eq!(c.line_count(), 0);
+        assert_eq!(c.history(), vec!["help", "clear"]);
+    }
+
+    #[test]
+    fn logs_and_diagnostics_are_merged_once() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        host.load_inline_mod(
+            "alpha-mod",
+            "m.lua",
+            "fablex.log.warn('careful')",
+            None,
+            None,
+        )
+        .unwrap();
+        let _ = host.load_inline_mod("bad-mod", "m.lua", "error('x')", None, None);
+        let mut c = Console::new(Arc::clone(&host));
+        c.sync();
+        c.sync();
+        let v = c.view();
+        let warns: Vec<_> = v
+            .lines
+            .iter()
+            .filter(|l| l.text.contains("careful"))
+            .collect();
+        assert_eq!(warns.len(), 1);
+        assert_eq!(warns[0].color, ColorHint::Warn);
+        assert_eq!(warns[0].text, "[alpha-mod] careful");
+        assert!(v.lines.iter().any(|l| l.text.starts_with("[FX-E401]")));
+    }
+
+    #[test]
+    fn clear_does_not_replay_old_logs() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        host.load_inline_mod("alpha-mod", "m.lua", "fablex.log.info('hi')", None, None)
+            .unwrap();
+        let mut c = Console::new(Arc::clone(&host));
+        c.sync();
+        c.submit("clear");
+        c.submit("1");
+        assert!(!texts(&mut c).iter().any(|t| t.contains("hi")));
+    }
+
+    #[test]
+    fn drained_diagnostics_reset_cursor() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        let _ = host.load_inline_mod("bad-mod", "m.lua", "error('x')", None, None);
+        let mut c = Console::new(Arc::clone(&host));
+        c.sync();
+        let _ = host.take_diagnostics();
+        c.sync();
+        let _ = host.load_inline_mod("bad2-mod", "m.lua", "error('y')", None, None);
+        c.sync();
+        assert!(texts(&mut c)
+            .iter()
+            .any(|t| t.contains("bad2-mod") || t.contains("FX-E401")));
+    }
+
+    #[test]
+    fn level_and_text_filters() {
+        let mut c = console();
+        c.push_line(LineKind::Log(ConsoleLevel::Debug), "m", "dbg line");
+        c.push_line(LineKind::Log(ConsoleLevel::Error), "m", "err line");
+        c.push_line(LineKind::Output, "", "result line");
+        c.set_min_level(ConsoleLevel::Warn);
+        let v = c.view();
+        assert_eq!(v.hidden_count, 1);
+        assert_eq!(v.lines.len(), 2);
+        c.set_text_filter("ERR");
+        let v = c.view();
+        assert_eq!(v.lines.len(), 1);
+        assert_eq!(v.lines[0].text, "[m] err line");
+        assert_eq!(v.lines[0].color, ColorHint::Error);
+        c.set_text_filter("");
+        c.set_min_level(ConsoleLevel::Trace);
+        assert_eq!(c.view().lines.len(), 3);
+    }
+
+    #[test]
+    fn ring_buffer_is_bounded() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        let mut c = Console::with_capacity(host, 3, 10);
+        for i in 0..5 {
+            c.push_line(LineKind::Output, "", &format!("l{i}"));
+        }
+        let v = c.view();
+        assert_eq!(
+            v.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+            ["l2", "l3", "l4"]
+        );
+        assert_eq!(v.dropped_count, 2);
+    }
+
+    #[test]
+    fn scroll_flag_clears_after_view() {
+        let mut c = console();
+        c.push_line(LineKind::Output, "", "a");
+        assert!(c.view().scroll_to_bottom);
+        assert!(!c.view().scroll_to_bottom);
+    }
+
+    #[test]
+    fn history_navigation_with_draft() {
+        let mut c = console();
+        c.submit("1");
+        c.submit("2");
+        c.submit("2"); // consecutive duplicate not stored
+        c.submit("   ");
+        assert_eq!(c.history(), vec!["1", "2"]);
+        assert_eq!(c.history_prev("dra").as_deref(), Some("2"));
+        assert_eq!(c.history_prev("x").as_deref(), Some("1"));
+        assert_eq!(c.history_prev("x").as_deref(), Some("1"));
+        assert_eq!(c.history_next().as_deref(), Some("2"));
+        assert_eq!(c.history_next().as_deref(), Some("dra"));
+        assert_eq!(c.history_next(), None);
+    }
+
+    #[test]
+    fn history_is_bounded_and_empty_prev_is_none() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        let mut c = Console::with_capacity(host, 100, 2);
+        assert_eq!(c.history_prev(""), None);
+        for s in ["1", "2", "3"] {
+            c.submit(s);
+        }
+        assert_eq!(c.history(), vec!["2", "3"]);
+    }
+
+    #[test]
+    fn oversized_input_rejected() {
+        let mut c = console();
+        c.submit(&"1".repeat(MAX_INPUT_BYTES + 1));
+        assert!(texts(&mut c)[0].contains("exceeds"));
+        assert!(c.history().is_empty());
+    }
+
+    #[test]
+    fn multiline_output_is_split() {
+        let mut c = console();
+        c.push_line(LineKind::Output, "", "a\nb");
+        assert_eq!(texts(&mut c), vec!["a", "b"]);
+    }
+
+    #[test]
+    fn pretty_print_bounds() {
+        use serde_json::json;
+        assert_eq!(pretty_print(&json!(null)), "nil");
+        assert_eq!(pretty_print(&json!("hi")), "\"hi\"");
+        assert_eq!(pretty_print(&json!([])), "{}");
+        let long = "x".repeat(500);
+        assert!(pretty_print(&json!(long)).len() < 220);
+        let deep = json!({"a": {"b": {"c": {"d": {"e": 1}}}}});
+        assert!(pretty_print(&deep).contains("{...}"));
+        let wide: Vec<i32> = (0..100).collect();
+        let p = pretty_print(&json!(wide));
+        assert!(p.contains("... 68 more"));
+        let big: Vec<Vec<i32>> = (0..32).map(|_| (0..32).collect()).collect();
+        let p = pretty_print(&json!(big));
+        assert!(p.lines().count() <= MAX_PRINT_LINES + 1);
+        assert!(p.contains("more lines"));
+    }
+
+    #[test]
+    fn level_parse_and_ordering() {
+        assert_eq!(ConsoleLevel::parse("WARN"), Some(ConsoleLevel::Warn));
+        assert_eq!(ConsoleLevel::parse("nope"), None);
+        assert!(ConsoleLevel::Error > ConsoleLevel::Info);
+        assert_eq!(ConsoleLevel::Trace.as_str(), "trace");
+    }
+
+    #[test]
+    fn lua_alias_command() {
+        let mut c = console();
+        c.submit("lua 6 * 7");
+        assert_eq!(texts(&mut c).last().unwrap(), "42");
+        c.submit("lua");
+        assert!(texts(&mut c).last().unwrap().contains("usage: lua"));
+    }
+}
