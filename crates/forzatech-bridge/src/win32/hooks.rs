@@ -11,9 +11,7 @@ use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use minhook::MinHook;
 use windows::core::{s, w, IUnknown, Interface, BOOL, GUID, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{
-    E_FAIL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
-};
+use windows::Win32::Foundation::{E_FAIL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12CreateDevice, ID3D12CommandQueue, ID3D12Device, D3D12_COMMAND_LIST_TYPE_DIRECT,
