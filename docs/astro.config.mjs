@@ -73,6 +73,7 @@ export default defineConfig({
             { label: 'In-Game Self-Test', slug: 'architecture/in-game-self-test' },
             { label: 'Fable Day-One Checklist', slug: 'architecture/fable-day-one' },
             { label: 'Release-Day Runbook', slug: 'architecture/release-day-runbook' },
+            { label: 'Patch-Day Runbook', slug: 'architecture/patch-day-runbook' },
             { label: 'Pause Menu Integration (plan)', slug: 'architecture/pause-menu-integration' },
           ],
         },

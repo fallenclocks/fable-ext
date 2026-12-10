@@ -1,0 +1,102 @@
+---
+title: Patch-Day Runbook
+description: What happens when Fable updates, from the Steam download to a released ID table, with a script, a repair engine and an AI agent doing the work and a maintainer approving it.
+---
+
+When Fable updates, function addresses move. Most FableExt IDs survive on their own because every ID has fallback signatures, and players whose build is not in the table get a clear "game updated" message instead of a crash. Patch day is how the table catches up: one script on the maintainer's PC turns the new build into a pull request, and merging it releases the table to players.
+
+```
+Steam updates the game
+  -> patch-day.ps1 on the maintainer's PC (or the self-hosted runner)
+       regenerate -> check -> repair -> AI agent triage -> pull request
+  -> maintainer: in-game self-test, review, merge
+  -> "Address library publish" workflow: release ids-v<N> (fablex-ids.json,
+     supported-builds.json, SHA256SUMS.txt)
+  -> players: download the new table (fablex update, #118, when it lands)
+```
+
+Nothing reaches players without the maintainer's merge. No game file ever enters the repository, a CI artifact or a log: the EXEs are read in place, and the previous build's EXE is kept in a local folder outside the repository.
+
+## What each step does
+
+| Step | Who | What |
+| :-- | :-- | :-- |
+| Regenerate | `fablex addrlib patch` | Rescans every ID with its signatures on the new build and diffs against the last known build. |
+| Check | `fablex addrlib patch` | Every ID that resolved: do all its signatures agree, and does a function ID still land on a function start? A signature that still matches but now lands a few bytes into a function is the dangerous case, because nothing fails until a hook crashes. Such IDs are marked **suspect**. |
+| Repair | `fablex addrlib patch` | Every broken or suspect ID is looked for on the new build by comparing it with the previous build: pieces of the old function body (with relocations wildcarded), the strings it used, and the shift of the IDs around it. Candidates are scored on body similarity, size, shared strings and agreement with neighbours. Fresh signatures are built for the best ones and checked to resolve back. |
+| Apply | `fablex addrlib patch` | Repairs with **high** confidence (score of 85 or more, at least 10 points clear of the runner-up, body at least 50% similar) are applied to broken IDs automatically. Suspect IDs are never changed automatically. |
+| Triage | AI agent (optional) | Reads the report and decides the remaining IDs with `fablex addrlib find`, following [`scripts/patchday/AGENT.md`](https://github.com/fallenclocks/fable-ext/blob/main/scripts/patchday/AGENT.md). It can only write `accept.txt` and `agent-notes.md` in the run folder; the script restores the table afterwards and re-runs the patch with the accepts, so the result is reproducible. |
+| Pull request | `patch-day.ps1` | Commits only `data/addrlib/fablex-ids.json` on `addrlib/steam-build-<id>` and opens a pull request with the report and the agent's notes. It is a **draft** while any ID still needs review. |
+| Release | maintainer + workflow | In-game self-test on the new build, review, merge. The **Address library publish** workflow then creates the `ids-v<table_version>` release. |
+
+## One-time setup (maintainer PC)
+
+1. A clone of the repository, [Rust](https://rustup.rs), and the GitHub CLI signed in (`gh auth login`) with push access.
+2. Optional, for the agent step: the [Claude Code CLI](https://code.claude.com/docs/en/overview) installed and signed in. `patch-day.ps1 -Agent auto` (the default) uses it when `claude` is on `PATH`; `-AgentModel opus` picks a model. Without it, the pull request lists the IDs that need review.
+3. On Feb 18, after the first table for the launch build is merged, run `scripts\patchday\Run-PatchDay.cmd` once. It finds the build already in the table, saves its EXE to `%LOCALAPPDATA%\FableExt\patchday\builds\<sha256>\` and stops. **That saved EXE is what makes repairs work on the first patch**: without it, only the neighbours' shift is available and nothing is applied automatically.
+4. To run unattended, register the self-hosted runner described in the [Day-One Checklist](/architecture/fable-day-one/) and set the repository variable `PATCHDAY_AGENT` (`claude` or `none`). The **Address library regeneration** workflow detects a new Steam build and runs the same script. Keep the runner's baseline folder with `FABLE_PATCHDAY_STORE` if it should not use `%LOCALAPPDATA%`.
+
+## On patch day
+
+1. Let Steam finish the update. Do not start the game first if you can avoid it (nothing breaks if you do).
+2. Double-click `scripts\patchday\Run-PatchDay.cmd`, or run the regeneration workflow. It prints each step; the run folder is `local\patchday\<time>\`.
+3. Open the pull request it made. The report says how many IDs were unchanged, moved, repaired, suspect, need review or are unresolved.
+4. For anything left (draft pull request): read the candidates in `patch-report.json` (or the agent's notes), decide, and apply your picks from a clean table on the pull request's branch:
+
+   ```powershell
+   .\target\release\fablex.exe addrlib patch --table data\addrlib\fablex-ids.json --exe "<game>\Fable.exe" `
+       --old-exe "$env:LOCALAPPDATA\FableExt\patchday\builds\<old sha>\Fable.exe" --write `
+       --accept game.save_game=#2 --accept player.on_hit=0x1A2B30
+   ```
+
+   Run it on the table as it was before patch day (`git checkout main -- data/addrlib/fablex-ids.json` first), so the numbers match the report. `ID=#N` picks candidate N from the report (1 is the best). `ID=0xRVA` names a function on the new build directly (function IDs only). Commit and push to the same branch.
+5. Run the in-game self-test with the new table (copy it to `FableExtMods\_bin\fablex-ids.json` in the self-test install, then `Run-SelfTest-Fable.cmd`) and post the report on the pull request. The **In-game test** check requires it for `data/addrlib/**`.
+6. Merge. Within a few minutes the `ids-v<N>` release appears with the table, `supported-builds.json` and `SHA256SUMS.txt`.
+7. Upload `fablex-ids.json` to the Nexus page as a new version of the ID table file (until [`fablex update`](https://github.com/fallenclocks/fable-ext/issues/118) fetches it for players).
+
+If an ID cannot be fixed today, merging without it is fine: the build entry simply has no offset for it, the runtime tries its signatures, and only mods that need that ID are blocked, with a message naming it.
+
+## Reading the report
+
+`patch-report.json` follows [`schemas/patch_report.schema.json`](/schemas/patch_report.schema.json). It is safe to paste anywhere: it holds ID names, RVAs, scores, counts, evidence in words and the proposed signatures (the same short patterns and strings the table holds). Resolver messages are scrubbed of the strings and patterns they quote.
+
+| Status | Meaning | Action |
+| :-- | :-- | :-- |
+| `unchanged`, `moved`, `added` | Signatures found it and every check passed. | None. |
+| `repaired` | Signatures broke; a repair was applied (`applied`: `auto` or `accepted`). | Glance at the new signatures in the diff. |
+| `suspect` | Signatures still match, but a check failed (signatures disagree, or not a function start). The recorded RVA is probably wrong. | Accept a candidate, or leave it out. |
+| `needs_review` | Broken; candidates exist but none was clear enough. | Accept one, or leave it out. |
+| `unresolved` | Broken; no candidate. | `fablex addrlib find --grep` with words from the ID's description. |
+
+Exit codes: 0 nothing needs review, 2 something does, anything else an error.
+
+## The agent
+
+The agent step is plain Claude Code in print mode, started by the script with a narrow tool list:
+
+- tools: `Bash`, `Read`, `Write`, `Glob`, `Grep`; Bash pre-approved only for `fablex addrlib find` and `fablex addrlib patch` (never with `--write`); Write pre-approved only for `accept.txt` and `agent-notes.md` in the run folder;
+- the brief, [`scripts/patchday/AGENT.md`](https://github.com/fallenclocks/fable-ext/blob/main/scripts/patchday/AGENT.md), tells it how to decide each status and to leave an ID out rather than guess;
+- `agent-notes.md` is checked for hex dumps and disassembly before it goes into the pull request; the full transcript stays in the run folder (`agent-transcript.local.txt`).
+
+The agent proposes; the maintainer merges. Any other agent that can run commands can follow the same brief.
+
+## The drill
+
+Before Fable ships, rehearse a real patch on two builds of Cyberpunk 2077:
+
+1. Get an older `Cyberpunk2077.exe` (only the EXE is needed). Either keep a copy of today's EXE outside the game folder and wait for the next update, or download an older build of the game's main depot with Steam's `download_depot` console command (find the depot and manifest IDs on [SteamDB's depot page for app 1091500](https://steamdb.info/app/1091500/depots/); the [REDmodding wiki](https://wiki.redmodding.org/cyberpunk-2077-modding/for-mod-users/users-modding-cyberpunk-2077/users-downgrading-preventing-auto-updates) explains the steps). The whole depot is large; copy the EXE out and delete the rest.
+2. Run `scripts\patchday\Run-PatchDrill.cmd -OldExe "D:\old\Cyberpunk2077.exe"`. It scores the repair matcher on 200 sampled functions with known answers, builds a local rehearsal table on the old build, and runs the whole patch day against your installed build, agent included, without a pull request.
+3. Post `local\patchday-drill\<time>\drill-summary.md` on the drill issue. The verdict must be PASS: every high-confidence answer right. A wrong high-confidence answer is a bug to fix before Feb 18.
+
+`Run-PatchDrill.cmd -Synthetic` runs the same steps on the synthetic patch pair, to check the scripts on a new PC without any game. CI runs the synthetic version on every change to the patch-day code.
+
+## Commands
+
+```text
+fablex addrlib patch --table <t> --exe <new.exe> [--old-exe <old.exe>] [--steam-build-id N] [--exe-version V]
+                     [--apply high|none] [--accept ID=#N|ID=0xRVA ...] [--write]
+                     [--report-json <file>] [--report-md <file>]
+fablex addrlib drill --old-exe <old.exe> --new-exe <new.exe> [--samples N] [--json] [--table-out <local file>]
+fablex addrlib manifest --table <t> --out supported-builds.json
+fablex addrlib sample --pair --out <dir>
+```

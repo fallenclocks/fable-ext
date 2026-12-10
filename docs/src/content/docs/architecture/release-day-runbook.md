@@ -98,7 +98,7 @@ A lifecycle function must take only integer or pointer arguments and return noth
 
 ### Then
 
-Upload to Nexus once the self-test passes. After each game update: run `Run-Recon-Fable.cmd -SkipSelfTest` to see whether the build changed shape, then the regeneration workflow.
+Upload to Nexus once the self-test passes. Then run `scripts\patchday\Run-PatchDay.cmd` once so the launch build's EXE is saved locally as the baseline for the first patch. After each game update, follow the [Patch-Day Runbook](/architecture/patch-day-runbook/) (run `Run-Recon-Fable.cmd -SkipSelfTest` first if the update looks large, to see whether the build changed shape).
 
 ## The drill
 

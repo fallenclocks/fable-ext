@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/patch_report.schema.json",
+  "title": "FableExt patch-day report",
+  "description": "Output of `fablex addrlib patch --report-json`: the result of regenerating the ID table for a new game build, checking every ID and repairing broken ones. It holds ID names, RVAs, scores, counts, short evidence in words and the signatures proposed for the ID table, so it is safe to paste into a pull request or an AI chat. Evidence and attempts never quote game strings or bytes; signatures carry the same short patterns and strings the ID table holds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "new_build", "table_version_before", "table_version_after", "counts", "needs_attention", "ids"],
+  "properties": {
+    "schema": { "const": "fablex.patch-report/1" },
+    "new_build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exe_sha256", "exe_version", "steam_build_id"],
+      "properties": {
+        "exe_sha256": { "$ref": "#/$defs/sha256" },
+        "exe_version": { "type": "string", "maxLength": 64 },
+        "steam_build_id": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exe_sha256", "exe_version", "exe_available"],
+      "properties": {
+        "exe_sha256": { "$ref": "#/$defs/sha256" },
+        "exe_version": { "type": "string", "maxLength": 64 },
+        "steam_build_id": { "type": "integer", "minimum": 0 },
+        "exe_available": { "type": "boolean", "description": "A local copy of the previous build's EXE was compared. Without it repairs use the neighbours' shift only and nothing is applied automatically." }
+      }
+    },
+    "table_version_before": { "type": "integer", "minimum": 1 },
+    "table_version_after": { "type": "integer", "minimum": 1 },
+    "counts": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/status" },
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "needs_attention": { "type": "integer", "minimum": 0, "description": "IDs whose status is suspect, needs_review or unresolved." },
+    "ids": { "type": "array", "items": { "$ref": "#/$defs/entry" } }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "rva": { "type": "string", "pattern": "^0x[0-9A-F]+$" },
+    "status": { "enum": ["unchanged", "moved", "added", "repaired", "suspect", "needs_review", "unresolved"] },
+    "words": { "type": "array", "items": { "type": "string", "maxLength": 300 } },
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "status"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$" },
+        "kind": { "enum": ["function", "data", "vtable"] },
+        "status": { "$ref": "#/$defs/status" },
+        "old_rva": { "$ref": "#/$defs/rva" },
+        "new_rva": { "$ref": "#/$defs/rva" },
+        "signature": { "type": "integer", "minimum": 0 },
+        "checks": { "$ref": "#/$defs/words" },
+        "attempts": { "$ref": "#/$defs/words" },
+        "applied": { "enum": ["auto", "accepted"] },
+        "repair": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["candidates"],
+          "properties": {
+            "confidence": { "enum": ["high", "medium", "low"] },
+            "candidates": { "type": "array", "items": { "$ref": "#/$defs/candidate" } },
+            "notes": { "$ref": "#/$defs/words" }
+          }
+        }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "function", "score", "similarity", "sources", "evidence"],
+      "properties": {
+        "target": { "$ref": "#/$defs/rva" },
+        "function": { "$ref": "#/$defs/rva" },
+        "score": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "similarity": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "sources": { "type": "array", "items": { "enum": ["bytes", "strings", "neighbor", "manual"] } },
+        "evidence": { "$ref": "#/$defs/words" },
+        "signatures": { "type": "array", "items": { "type": "object", "required": ["kind"], "properties": { "kind": { "enum": ["pattern", "string_ref", "vtable_slot"] } } } },
+        "notes": { "$ref": "#/$defs/words" }
+      }
+    }
+  }
+}

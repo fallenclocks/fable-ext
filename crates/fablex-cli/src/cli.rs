@@ -284,6 +284,78 @@ pub enum AddrlibCommand {
         #[arg(long, value_name = "PATH")]
         report_json: Option<PathBuf>,
     },
+    /// Patch day: regenerate for a new build, check every ID, repair broken ones by
+    /// comparing with the previous build, and write a paste-safe report. Exits 0 when
+    /// nothing needs review, 2 otherwise.
+    ///
+    /// Give `--old-exe` (a local copy of the previous build's EXE, kept by
+    /// scripts/patchday/patch-day.ps1) for real repairs; without it only the shift of
+    /// neighbouring IDs is used and nothing is applied automatically.
+    Patch {
+        /// Path to `fablex-ids.json`.
+        #[arg(long)]
+        table: PathBuf,
+        /// The new build's game executable (read locally, never uploaded).
+        #[arg(long)]
+        exe: PathBuf,
+        /// The previous build's game executable (read locally, never uploaded).
+        #[arg(long)]
+        old_exe: Option<PathBuf>,
+        /// Steam depot build ID of the new build.
+        #[arg(long)]
+        steam_build_id: Option<u64>,
+        /// New build's EXE version string.
+        #[arg(long, default_value = "")]
+        exe_version: String,
+        /// Apply repairs automatically: `high` (default) or `none`.
+        #[arg(long, default_value = "high", value_parser = ["high", "none"])]
+        apply: String,
+        /// Accept a candidate for an ID: `ID=#N` (candidate number from the report) or,
+        /// for function IDs, `ID=0xRVA` (a function on the new build). Repeatable.
+        #[arg(long = "accept", value_name = "ID=#N|ID=0xRVA")]
+        accept: Vec<String>,
+        /// Write the updated table back to `--table`.
+        #[arg(long)]
+        write: bool,
+        /// Write the JSON report here (`schemas/patch_report.schema.json`).
+        #[arg(long, value_name = "PATH")]
+        report_json: Option<PathBuf>,
+        /// Write the Markdown summary here.
+        #[arg(long, value_name = "PATH")]
+        report_md: Option<PathBuf>,
+    },
+    /// Rehearse patch repair on two real builds of a game, with no ID table: samples
+    /// functions on the old build, finds where they really went, and scores the repair
+    /// matcher. Prints counts only (safe to share).
+    Drill {
+        /// The older build's EXE.
+        #[arg(long)]
+        old_exe: PathBuf,
+        /// The newer build's EXE.
+        #[arg(long)]
+        new_exe: PathBuf,
+        /// Functions to sample.
+        #[arg(long, default_value_t = 60)]
+        samples: usize,
+        /// Also write a local-only rehearsal ID table built on the OLD build (its
+        /// offsets recorded), to run scripts/patchday/patch-day.ps1 against. It holds
+        /// game strings and bytes: keep it under local/, never commit or upload it.
+        #[arg(long, value_name = "PATH")]
+        table_out: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write `supported-builds.json` for a published ID table: one row per known
+    /// build, so players and `fablex update` can tell whether their game is covered.
+    Manifest {
+        /// Path to `fablex-ids.json`.
+        #[arg(long)]
+        table: PathBuf,
+        /// Output path.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Write a local-only ID table for a stand-in test game (for the in-game
     /// self-test): its entry point as `selftest.entry_by_offset` (stored offset) and
     /// `selftest.entry_by_signature` (signature scan). The table holds a short byte
@@ -306,6 +378,10 @@ pub enum AddrlibCommand {
         /// and one ambiguous signature).
         #[arg(long, default_value_t = 0)]
         variant: u8,
+        /// Write the patch-day pair instead: `patch_old.exe`, `patch_new.exe` and a
+        /// table, where the new build breaks signatures the way real patches do.
+        #[arg(long)]
+        pair: bool,
     },
     /// Find candidate functions in a game EXE and propose signatures for new IDs
     /// (release-day discovery). Reads the EXE on disk; never runs it.

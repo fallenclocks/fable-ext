@@ -168,6 +168,10 @@ fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--e
 fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> | --rtti <class> | --self-check [N]) [--json]
 fablex addrlib standin-table --exe <game.exe> --out <table>
 fablex addrlib sample --out <dir> [--variant 0|1|2]
+fablex addrlib patch --table <table> --exe <new.exe> [--old-exe <old.exe>] [--apply high|none] [--accept ID=#N|ID=0xRVA] [--write] [--report-json <file>] [--report-md <file>]
+fablex addrlib drill --old-exe <old.exe> --new-exe <new.exe> [--samples N] [--json] [--table-out <file>]
+fablex addrlib manifest --table <table> --out supported-builds.json
+fablex addrlib sample --pair --out <dir>
 ```
 
 `validate`, `scan` and `regen` are described in [Address Library & Hooks](/reference/address-library/#regenerating-after-a-game-patch).
