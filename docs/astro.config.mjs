@@ -43,6 +43,7 @@ export default defineConfig({
             { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
             { label: 'JSON Schemas', slug: 'reference/schemas' },
             { label: 'ABI, Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
+            { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },
             { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
           ],
         },

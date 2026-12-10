@@ -9,7 +9,7 @@ FableExt locks three **JSON Schema Draft 2020-12** contracts in `schemas/` (serv
 
 - **Schema file:** [`manifest.schema.json`](/schemas/manifest.schema.json)
 - **Location in mod:** `<mod_id>/manifest.json`
-- **Required fields:** `schema_version` (`1`), `mod_id` (`^[a-z0-9][a-z0-9_-]{1,63}$`), `name`, `version` (strict SemVer 2.0.0), `abi_version` (`"1.0"`).
+- **Required fields:** `schema_version` (`1`), `mod_id` (`^[a-z0-9][a-z0-9_-]{1,63}$`), `name`, `version` (strict SemVer 2.0.0), `abi_version` (`"0.1"`).
 - **Optional fields:** `author`, `description`, `license`, `homepage`, `nexus_mod_id`, `game_build_range`, `dependencies`, `optional_dependencies`, `load_after`, `required_domains` (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`), `exclusive_paths`, `tiers` (`assets`, `patches`, `scripts`, `plugins`), `lua_limits` (`max_memory_bytes`, `max_instructions_per_call`), and `keybinds`.
 
 ## 2. Declarative Data Patch (`patch.schema.json`)

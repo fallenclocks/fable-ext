@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 description = "Per-mod sandboxed Lua 5.4 runtime, quotas, event bus, hot-reload, and LuaLS codegen"
 
+[features]
+# MockEngineBridge-backed defaults for tests and the CLI. Never enabled in-game.
+mock = ["fablex-bridge-api/mock"]
+
 [dependencies]
 fablex-abi.workspace = true
 fablex-sdk.workspace = true
@@ -18,6 +22,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+fablex-script = { path = ".", features = ["mock"] }
 tempfile.workspace = true
 
 [lints]

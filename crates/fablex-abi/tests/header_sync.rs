@@ -110,8 +110,8 @@ fn sdk_header_is_in_sync_with_rust_abi() {
 
     // Verify symbol completeness across constants, enums, handles, core vtables, and 6 domain vtables
     let required_tokens = [
-        "#define FABLEX_ABI_MAJOR 1",
-        "#define FABLEX_ABI_MINOR 0",
+        "#define FABLEX_ABI_MAJOR 0",
+        "#define FABLEX_ABI_MINOR 1",
         "#define FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 1",
         "#define FABLEX_DOMAIN_CHARACTER 1",
         "#define FABLEX_DOMAIN_UI 2",

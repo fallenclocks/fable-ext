@@ -1,35 +1,107 @@
-//! 10-step FableExt runtime bootstrap orchestrator, cache materializer, rollback,
-//! and C ABI lifecycle exports (`fablex_bootstrap`, `fablex_tick`, `fablex_shutdown`, `fablex_is_bootstrapped`).
+//! Two-stage FableExt runtime boot, the per-frame tick, and the C ABI lifecycle exports
+//! (`fablex_bootstrap`, `fablex_tick`, `fablex_shutdown`, `fablex_is_bootstrapped`,
+//! `fablex_boot_stage`, `fablex_notify_world_ready`).
+//!
+//! * **Stage 0** runs from the proxy's IAT hook, before the game's own code: executable
+//!   allowlist, logging, build identity, bridge hooks (file/VFS, DirectStorage, DX12 Present,
+//!   ExitProcess), mod preflight with per-mod isolation, and the VFS mounts the game needs
+//!   from its very first file open. It may run on a worker thread, so it assumes nothing
+//!   about thread affinity.
+//! * **Stage 1** runs on the game's render thread at the first DX12 Present: co-saves, native
+//!   plugins, Lua, hot reload, then `on_init` and `on_world_pre_init`. If no Present arrives
+//!   within `boot.stage1_fallback_seconds`, a watchdog runs Stage 1 anyway (`FX-W003`).
+//! * Every Present after that drives [`tick_runtime`]. Hosts without a Present hook can call
+//!   `fablex_tick` themselves; it runs Stage 1 first if needed.
+//! * `ExitProcess` runs [`shutdown_runtime`] so plugins unload and logs flush on a normal exit.
+//! * `on_world_ready` fires only when the game reports a loaded world
+//!   ([`notify_world_ready`]), never at DLL load.
 
 #![allow(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::time::{Duration, Instant};
 
 use fablex_abi::{FablexStatus, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::{DomainId, EngineBridge, HookContext, HookPoint, OverrideSource, VPath};
 use fablex_scene::data_doc::DataDocument;
-use fablex_scene::{check_mods_dir, LoadOrderFile, SceneCheckOptions, TransactionLog};
+use fablex_scene::{LoadOrderFile, ResolvedMod, SceneCheckOptions, TransactionLog};
 use fablex_script::{ScriptHost, ScriptHostOptions};
+use fablex_sdk::{cosave_path_for_save, CoSaveError, CoSaveStore};
 use forzatech_bridge::{
-    detect_safe_mode_from_env_and_args, BridgeConfig, ForzaTechBridge, FX_E310_CODE,
+    detect_safe_mode_from_env_and_args, frame, gating_build_string, probe_current_process,
+    BridgeConfig, BuildIdentity, ForzaTechBridge, FX_E310_CODE,
 };
 use tracing::{error, info, warn};
 
+use crate::boot::{current_exe_file_name, exe_allowed, BootConfig};
 #[cfg(windows)]
 use crate::crash_protocol::win_host::CrashWatchSession;
 use crate::hot_reload::HotReloader;
+use crate::isolation::{check_with_isolation, dependents_closure};
 use crate::native_loader::{NativeHostContext, NativePluginManager};
 
-static IS_BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
+/// No-op stand-in so the boot code reads the same on every OS.
+#[cfg(not(windows))]
+#[derive(Debug)]
+struct CrashWatchSession;
+
+#[cfg(not(windows))]
+impl CrashWatchSession {
+    fn push_log(&self, _line: &str) {}
+    fn update_snapshots(&self, _lo: &str, _graph: &str, _domains: &str, _env: &str) {}
+}
+
+/// Boot progress reported by [`boot_stage`] / `fablex_boot_stage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum BootStage {
+    /// Not booted (or shut down, or this executable is not allowed).
+    NotBooted = 0,
+    /// Stage 0 done: hooks and VFS are live, scripts and plugins not loaded yet.
+    Stage0 = 1,
+    /// Stage 1 done: scripts and plugins loaded and ticking.
+    Running = 2,
+}
+
+static BOOT_STAGE: AtomicU8 = AtomicU8::new(0);
+/// Bumped on every Stage 0 and shutdown, so a stale fallback watchdog does nothing.
+static BOOT_GENERATION: AtomicU64 = AtomicU64::new(0);
 static RUNTIME_CELL: OnceLock<Mutex<Option<StageRuntime>>> = OnceLock::new();
 
 fn runtime_lock() -> &'static Mutex<Option<StageRuntime>> {
     RUNTIME_CELL.get_or_init(|| Mutex::new(None))
+}
+
+fn lock_runtime() -> MutexGuard<'static, Option<StageRuntime>> {
+    runtime_lock().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Only call while holding the runtime lock.
+fn set_stage(stage: BootStage) {
+    BOOT_STAGE.store(stage as u8, Ordering::Release);
+}
+
+/// Current boot stage.
+#[must_use]
+pub fn boot_stage() -> BootStage {
+    match BOOT_STAGE.load(Ordering::Acquire) {
+        1 => BootStage::Stage0,
+        2 => BootStage::Running,
+        _ => BootStage::NotBooted,
+    }
+}
+
+/// Stage 1 state: everything that runs mod code.
+struct LiveRuntime {
+    script_host: Arc<ScriptHost>,
+    cosave: Arc<Mutex<CoSaveStore>>,
+    native_plugins: NativePluginManager,
+    hot_reloader: Option<HotReloader>,
 }
 
 /// Complete active runtime instance managed by `fablex_core.dll`.
@@ -38,15 +110,25 @@ pub struct StageRuntime {
     pub mods_dir: PathBuf,
     /// Active ForzaTech bridge (Win32 hooks, VFS, DX12 overlay, Recon).
     pub bridge: Arc<ForzaTechBridge>,
-    /// Active Tier 2 Lua 5.4 script host.
-    pub script_host: Arc<ScriptHost>,
-    /// Active Tier 3 native C ABI plugin manager (wrapped in MSVC C SEH shim).
-    pub native_plugins: NativePluginManager,
-    /// USVFS-safe polling hot-reloader (`notify::PollWatcher`).
-    pub hot_reloader: Option<HotReloader>,
-    /// Transactional rollback handles committed during bootstrap.
+    /// Game build probed at Stage 0.
+    pub identity: BuildIdentity,
+    /// Mods disabled for this session (failed checks, failed plugins, their dependents).
+    pub disabled_mods: BTreeSet<String>,
+    /// Transactional rollback handles committed during boot.
     pub transaction_log: Option<TransactionLog>,
-    #[cfg(windows)]
+    flags: FablexUserFlags,
+    boot_cfg: BootConfig,
+    resolved_mods: Vec<ResolvedMod>,
+    load_order: Vec<String>,
+    live: Option<LiveRuntime>,
+    frames_ticked: u64,
+    world_ready_count: u64,
+    /// Preflight options from Stage 0, reused to remount without mods disabled in Stage 1.
+    check_opts: SceneCheckOptions,
+    /// Save file the current co-save belongs to (last save written or loaded).
+    current_save: Option<PathBuf>,
+    /// A co-save that failed to read this session (I/O error); moved aside before the next save.
+    unread_cosave: Option<PathBuf>,
     crashwatch: Option<CrashWatchSession>,
 }
 
@@ -54,8 +136,26 @@ impl std::fmt::Debug for StageRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StageRuntime")
             .field("mods_dir", &self.mods_dir)
-            .field("native_plugins", &self.native_plugins.loaded_count())
+            .field("live", &self.live.is_some())
+            .field(
+                "native_plugins",
+                &self.live.as_ref().map(|l| l.native_plugins.loaded_count()),
+            )
+            .field("frames_ticked", &self.frames_ticked)
             .finish_non_exhaustive()
+    }
+}
+
+impl StageRuntime {
+    fn log(&self, line: &str) {
+        emit_log(&self.mods_dir, self.crashwatch.as_ref(), line);
+    }
+}
+
+fn emit_log(mods_dir: &Path, cw: Option<&CrashWatchSession>, line: &str) {
+    append_runtime_log(mods_dir, line);
+    if let Some(cw) = cw {
+        cw.push_log(line);
     }
 }
 
@@ -66,6 +166,9 @@ pub struct FablexUserFlags {
     pub overlay_enabled: bool,
     /// `fablex.recon` (defaults to `false`).
     pub recon_enabled: bool,
+    /// `dev.game_build_override`: pretend to be this game build for `game_build_range`
+    /// checks (for testing mods against a future build). Not for players.
+    pub game_build_override: Option<String>,
 }
 
 impl FablexUserFlags {
@@ -77,6 +180,7 @@ impl FablexUserFlags {
             .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
             .unwrap_or(false);
 
+        let mut game_build_override = None;
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
         if let Ok(raw) = fs::read_to_string(&cfg_path) {
             if let Ok(val) = raw.parse::<toml::Value>() {
@@ -94,12 +198,18 @@ impl FablexUserFlags {
                 {
                     recon_enabled = recon_enabled || flag;
                 }
+                game_build_override = val
+                    .get("dev")
+                    .and_then(|t| t.get("game_build_override"))
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_owned);
             }
         }
 
         Self {
             overlay_enabled,
             recon_enabled,
+            game_build_override,
         }
     }
 }
@@ -135,107 +245,129 @@ pub fn resolve_mods_dir(explicit: Option<&Path>) -> PathBuf {
     PathBuf::from("FableExtMods")
 }
 
-/// Executes the full 10-step FableExt bootstrap pipeline for `mods_dir` cleanly.
+/// Runs Stage 0 and Stage 1 back to back (tools, tests and hosts without a Present hook).
 ///
-/// Performs transactional rollback (`FX-E407`) if preflight validation, cache materialization,
-/// or Tier 3 native plugin loading fails.
+/// Mods that fail preflight or whose plugin fails to load are disabled with their dependents
+/// (`FX-E407` per mod); the rest still boot.
 pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
+    boot_stage0(explicit_mods_dir)?;
+    boot_stage1()
+}
+
+/// Stage 0: allowlist, logging, build identity, hooks, preflight and VFS mounts.
+///
+/// Idempotent: returns `Ok` if a runtime already exists.
+pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .try_init();
 
-    let mut slot = runtime_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = lock_runtime();
     if slot.is_some() {
-        IS_BOOTSTRAPPED.store(true, Ordering::Release);
         return Ok(());
     }
 
     let mods_dir = resolve_mods_dir(explicit_mods_dir);
+    let boot_cfg = BootConfig::load(&mods_dir);
+    let exe_name = current_exe_file_name();
+    if let Err(reason) = exe_allowed(&exe_name, &boot_cfg) {
+        // Not the game: stay completely passive (no hooks, no files beyond this note).
+        info!("FableExt not booting: {reason}");
+        return Err(format!("FX-W001: not booting in this executable: {reason}"));
+    }
+    // Store/anti-cheat/online safety verdict goes here (Stage 0) and again in Stage 1.
+
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("cache"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("crash_reports"));
 
     let flags = FablexUserFlags::load(&mods_dir);
+    let identity = probe_current_process(Some(&mods_dir.join("_runtime").join("cache")));
     let bridge_cfg = BridgeConfig {
+        build_info: identity.info.clone(),
         overlay_enabled: flags.overlay_enabled,
         recon_enabled: flags.recon_enabled,
         vfs_hooks_enabled: true,
         dx12_hooks_enabled: true,
         mods_dir: Some(mods_dir.clone()),
-        ..BridgeConfig::default()
     };
-
     let bridge = Arc::new(ForzaTechBridge::new(bridge_cfg));
 
     #[cfg(windows)]
     let crashwatch = CrashWatchSession::start(&mods_dir.join("_runtime").join("crash_reports"));
+    #[cfg(not(windows))]
+    let crashwatch: Option<CrashWatchSession> = None;
+    let cw = crashwatch.as_ref();
 
-    // Log startup & safe-mode FX-E310 if disabled.
-    if !flags.overlay_enabled {
-        let log_line = serde_json::json!({
-            "code": FX_E310_CODE,
-            "level": "warn",
+    emit_log(
+        &mods_dir,
+        cw,
+        &serde_json::json!({
+            "code": "FX-I001",
+            "level": "info",
             "component": "fablex-stage",
-            "message": "Safe mode active: DX12 ImGui overlay disabled"
+            "message": "Stage 0 boot",
+            "mods_dir": mods_dir.to_string_lossy(),
+            "exe": exe_name,
+            "boot_thread": std::thread::current().name().unwrap_or("unnamed"),
         })
-        .to_string();
-        append_runtime_log(&mods_dir, &log_line);
-        #[cfg(windows)]
-        if let Some(ref cw) = crashwatch {
-            cw.push_log(&log_line);
-        }
+        .to_string(),
+    );
+    emit_log(&mods_dir, cw, &build_identity_log_line(&identity));
+    if !flags.overlay_enabled {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": FX_E310_CODE,
+                "level": "warn",
+                "component": "fablex-stage",
+                "message": "Safe mode active: DX12 ImGui overlay disabled"
+            })
+            .to_string(),
+        );
     }
 
-    let startup_log = serde_json::json!({
-        "code": "FX-I001",
-        "level": "info",
-        "component": "fablex-stage",
-        "mods_dir": mods_dir.to_string_lossy(),
-    })
-    .to_string();
-    append_runtime_log(&mods_dir, &startup_log);
-    #[cfg(windows)]
-    if let Some(ref cw) = crashwatch {
-        cw.push_log(&startup_log);
-    }
-
-    // Steps 1-3: Discovery, manifest/schema checks, load-order solver, VFS + patch dry-run.
+    // Discovery, manifest/schema checks, load-order solver, VFS + patch dry-run.
+    // A failing mod is disabled together with its dependents; the rest still boot.
     let mut tx = TransactionLog::new();
     let check_opts = SceneCheckOptions {
         available_domains: Some(domain_availability_map(&*bridge)),
+        game_build: flags
+            .game_build_override
+            .clone()
+            .or_else(|| gating_build_string(&identity.info)),
         ..SceneCheckOptions::default()
     };
-    let outcome = check_mods_dir(&mods_dir, &check_opts);
+    let isolated = check_with_isolation(&mods_dir, &check_opts);
+    let outcome = isolated.outcome;
+    let check_opts_for_stage1 = check_opts.clone();
+    let disabled_mods: BTreeSet<String> =
+        isolated.disabled.iter().map(|d| d.mod_id.clone()).collect();
     for diag in &outcome.report.diagnostics {
-        let line = serde_json::json!({
-            "code": diag.code.as_str(),
-            "level": diag.severity.to_string(),
-            "component": "fablex-scene",
-            "message": diag.what,
-        })
-        .to_string();
-        append_runtime_log(&mods_dir, &line);
-        #[cfg(windows)]
-        if let Some(ref cw) = crashwatch {
-            cw.push_log(&line);
-        }
-    }
-
-    if outcome.report.summary.errors > 0 {
-        let report = tx.rollback(
-            "scene preflight validation errors",
-            outcome.report.load_order.clone(),
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": diag.code.as_str(),
+                "level": diag.severity.to_string(),
+                "component": "fablex-scene",
+                "message": diag.what,
+                "mods": diag.mods,
+            })
+            .to_string(),
         );
-        bridge.shutdown();
-        return Err(format!(
-            "FX-E407: scene preflight failed with {} error(s); rolled back {} steps",
-            outcome.report.summary.errors,
-            report.reverted_steps.len()
-        ));
+    }
+    for disabled in &isolated.disabled {
+        emit_log(
+            &mods_dir,
+            cw,
+            &mod_disabled_log_line(&disabled.mod_id, &disabled.codes, &disabled.reason),
+        );
     }
 
-    // Step 4: Materialize patched cache files into `_runtime/cache/` and mount VFS overrides.
+    // Patched cache files and VFS overrides must be live before the game opens any file.
     if let Err(err) = materialize_cache_and_vfs(
         &mods_dir,
         &outcome.patched_documents,
@@ -251,39 +383,90 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
         ));
     }
 
-    // Step 5-6: Boot Tier 2 Lua 5.4 VMs (with per-mod quarantine isolation).
+    let rt = StageRuntime {
+        mods_dir,
+        check_opts: check_opts_for_stage1,
+        bridge,
+        identity,
+        disabled_mods,
+        transaction_log: Some(tx),
+        flags,
+        boot_cfg,
+        resolved_mods: outcome.resolved_mods,
+        load_order: outcome.report.load_order,
+        live: None,
+        frames_ticked: 0,
+        world_ready_count: 0,
+        current_save: None,
+        unread_cosave: None,
+        crashwatch,
+    };
+    update_crashwatch_snapshots(&rt);
+    let fallback_secs = rt.boot_cfg.stage1_fallback_seconds;
+    *slot = Some(rt);
+    // Stage and generation change only under the runtime lock, so a Present or fallback
+    // timer that takes the lock next always sees Stage 0 and never races it backwards.
+    let generation = BOOT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    set_stage(BootStage::Stage0);
+    drop(slot);
+    frame::set_frame_callback(Some(Arc::new(on_present_frame)));
+    frame::set_exit_callback(Some(Arc::new(on_process_exit)));
+    if fallback_secs > 0 {
+        spawn_stage1_fallback(generation, Duration::from_secs(fallback_secs));
+    }
+    info!("FableExt Stage 0 complete; waiting for the first Present");
+    Ok(())
+}
+
+/// Stage 1: co-saves, native plugins, Lua, hot reload, `on_init` and `on_world_pre_init`.
+///
+/// Idempotent. Errors only if Stage 0 has not run.
+pub fn boot_stage1() -> Result<(), String> {
+    let mut slot = lock_runtime();
+    let Some(rt) = slot.as_mut() else {
+        return Err("Stage 1 requested before Stage 0".to_owned());
+    };
+    boot_stage1_locked(rt, "explicit");
+    Ok(())
+}
+
+fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
+    if rt.live.is_some() {
+        return;
+    }
+    rt.log(
+        &serde_json::json!({
+            "code": "FX-I003",
+            "level": "info",
+            "component": "fablex-stage",
+            "message": "Stage 1 boot",
+            "trigger": trigger,
+            "frames_presented": frame::frames_presented(),
+        })
+        .to_string(),
+    );
+    let mods_dir = rt.mods_dir.clone();
+    let mut tx = rt.transaction_log.take().unwrap_or_default();
+
+    // Shared script host state (event bus, co-saves) used by both tiers.
+    // The co-save store stays in memory and is written next to the game save when the game
+    // saves (`notify_game_saved`), and replaced when it loads one (`notify_game_loaded`).
     let cfg_override_dir = mods_dir.join("_config");
+    let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
     let script_host = Arc::new(ScriptHost::new(ScriptHostOptions {
-        engine_bridge: bridge.clone(),
+        engine_bridge: rt.bridge.clone(),
         multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
-        cosave: Arc::new(Mutex::new(fablex_sdk::CoSaveStore::new())),
+        cosave: Arc::clone(&cosave),
         config_override_dir: cfg_override_dir
             .is_dir()
             .then_some(cfg_override_dir.clone()),
     }));
-    script_host.load_resolved_mods(&outcome.resolved_mods, Some(&mut tx));
-    let lua_diags = script_host.take_diagnostics();
-    for diag in &lua_diags {
-        let line = serde_json::json!({
-            "code": diag.code.as_str(),
-            "level": diag.severity.to_string(),
-            "component": "fablex-script",
-            "message": diag.what,
-        })
-        .to_string();
-        append_runtime_log(&mods_dir, &line);
-        #[cfg(windows)]
-        if let Some(ref cw) = crashwatch {
-            cw.push_log(&line);
-        }
-    }
 
-    // Step 7: Load Tier 3 native plugins under C SEH guard (atomic rollback on registration error).
+    // Native plugins load before Lua so a failing plugin disables its dependents before any
+    // of their scripts run.
     let mut merged_configs = BTreeMap::new();
-    for resolved in &outcome.resolved_mods {
-        let user_toml = mods_dir
-            .join("_config")
-            .join(format!("{}.toml", resolved.mod_id));
+    for resolved in &rt.resolved_mods {
+        let user_toml = cfg_override_dir.join(format!("{}.toml", resolved.mod_id));
         if let Ok(raw) = fs::read_to_string(&user_toml) {
             merged_configs.insert(resolved.mod_id.clone(), raw);
         }
@@ -292,125 +475,218 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
         event_bus: Arc::clone(script_host.event_bus()),
         cosave: Arc::clone(script_host.cosave()),
         merged_configs: Mutex::new(merged_configs),
-        domain_available: [true; 6],
+        domain_available: domain_availability_array(&*rt.bridge),
     });
-
-    for resolved in &outcome.resolved_mods {
-        if let (Some(ref mod_dir), Some(ref tiers)) = (&resolved.mod_dir, &resolved.manifest.tiers)
-        {
-            for rel_dll in &tiers.plugins {
-                let dll_path = mod_dir.join(rel_dll.as_str());
-                let init_log = serde_json::json!({
+    let resolved_mods = rt.resolved_mods.clone();
+    let disabled_before_plugins = rt.disabled_mods.len();
+    for resolved in &resolved_mods {
+        if rt.disabled_mods.contains(&resolved.mod_id) {
+            continue;
+        }
+        let (Some(mod_dir), Some(tiers)) = (&resolved.mod_dir, &resolved.manifest.tiers) else {
+            continue;
+        };
+        for rel_dll in &tiers.plugins {
+            let dll_path = mod_dir.join(rel_dll.as_str());
+            rt.log(
+                &serde_json::json!({
                     "code": "FX-I010",
                     "level": "info",
                     "component": "fablex-stage",
                     "mod_id": resolved.mod_id,
                     "plugin": dll_path.to_string_lossy(),
                 })
-                .to_string();
-                append_runtime_log(&mods_dir, &init_log);
-                #[cfg(windows)]
-                if let Some(ref cw) = crashwatch {
-                    cw.push_log(&init_log);
+                .to_string(),
+            );
+            if let Err(err) = native_plugins.load_plugin(&resolved.mod_id, &dll_path) {
+                // Disable this mod and everything that requires it; keep the rest.
+                for id in dependents_closure(&resolved.mod_id, &resolved_mods) {
+                    if !rt.disabled_mods.insert(id.clone()) {
+                        continue;
+                    }
+                    native_plugins.unload_mod(&id);
+                    let (codes, reason) = if id == resolved.mod_id {
+                        (
+                            vec!["FX-E406".to_owned()],
+                            format!("native plugin '{}' failed: {err}", dll_path.display()),
+                        )
+                    } else {
+                        (
+                            vec!["FX-E102".to_owned()],
+                            format!("requires '{}', which was disabled", resolved.mod_id),
+                        )
+                    };
+                    rt.log(&mod_disabled_log_line(&id, &codes, &reason));
                 }
-
-                if let Err(err) = native_plugins.load_plugin(&resolved.mod_id, &dll_path) {
-                    native_plugins.unload_all();
-                    let rb = tx.rollback(err.clone(), [resolved.mod_id.clone()]);
-                    bridge.shutdown();
-                    return Err(format!(
-                        "FX-E407: failed loading Tier 3 plugin '{}' ({err}); rolled back {} steps",
-                        dll_path.display(),
-                        rb.reverted_steps.len()
-                    ));
-                }
+                break;
             }
         }
     }
 
-    // Step 8: Start USVFS-safe PollWatcher hot-reloader (supporting `real_path`).
-    let lo_file = load_order_if_present(&mods_dir);
-    let resolved_dirs: Vec<(String, PathBuf)> = outcome
-        .resolved_mods
+    // Stage 0 already mounted every enabled mod's data patches and VFS files. If a plugin
+    // failure disabled mods here, remount without them so the game never reads half a mod.
+    if rt.disabled_mods.len() != disabled_before_plugins {
+        tx = remount_without_disabled(rt, tx);
+    }
+
+    // Tier 2 Lua 5.4 VMs (with per-mod quarantine isolation) for enabled mods.
+    let lua_mods: Vec<ResolvedMod> = resolved_mods
         .iter()
-        .filter_map(|m| m.mod_dir.as_ref().map(|d| (m.mod_id.clone(), d.clone())))
+        .filter(|m| !rt.disabled_mods.contains(&m.mod_id))
+        .cloned()
         .collect();
-    let watch_roots = HotReloader::resolve_watch_roots(&mods_dir, lo_file.as_ref(), &resolved_dirs);
-    let hot_reloader = HotReloader::start(&mods_dir, watch_roots).ok();
-
-    // Step 9: Update CrashWatch shared memory snapshots.
-    #[cfg(windows)]
-    if let Some(ref cw) = crashwatch {
-        let load_order_json = serde_json::to_string_pretty(&outcome.report.load_order)
-            .unwrap_or_else(|_| "[]".to_string());
-        let mod_graph_json = serde_json::to_string_pretty(
-            &outcome
-                .resolved_mods
-                .iter()
-                .map(|m| {
-                    serde_json::json!({
-                        "mod_id": m.mod_id,
-                        "version": m.manifest.version,
-                        "dependencies": m.manifest.dependencies,
-                    })
-                })
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_else(|_| "[]".to_string());
-        let domains_json = serde_json::json!({
-            "character": true,
-            "ui": flags.overlay_enabled,
-            "economy": true,
-            "npc_social": true,
-            "combat": true,
-            "world": true,
-        })
-        .to_string();
-        let env_json = serde_json::json!({
-            "abi_major": FABLEX_ABI_MAJOR,
-            "abi_minor": FABLEX_ABI_MINOR,
-            "mods_dir": mods_dir.to_string_lossy(),
-            "recon_enabled": flags.recon_enabled,
-            "overlay_enabled": flags.overlay_enabled,
-        })
-        .to_string();
-        cw.update_snapshots(&load_order_json, &mod_graph_json, &domains_json, &env_json);
-    }
-    let _ = (FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR);
-
-    // Step 10: Fire Tier 2 `on_init` lifecycle global hook and commit transaction.
-    let _ = script_host.dispatch_lifecycle_global("on_init", None);
-
-    if flags.recon_enabled {
-        if let Err(err) = bridge.recon().write_report_json() {
-            warn!("Failed writing recon_report.json during bootstrap: {err}");
-        }
+    script_host.load_resolved_mods(&lua_mods, Some(&mut tx));
+    for diag in script_host.take_diagnostics() {
+        rt.log(
+            &serde_json::json!({
+                "code": diag.code.as_str(),
+                "level": diag.severity.to_string(),
+                "component": "fablex-script",
+                "message": diag.what,
+            })
+            .to_string(),
+        );
     }
 
-    *slot = Some(StageRuntime {
-        mods_dir,
-        bridge,
-        script_host,
-        native_plugins,
-        hot_reloader,
-        transaction_log: Some(tx),
-        #[cfg(windows)]
-        crashwatch,
-    });
-    IS_BOOTSTRAPPED.store(true, Ordering::Release);
-    info!("FableExt runtime bootstrapped successfully");
-    Ok(())
-}
-
-/// Executes one runtime frame tick (`PollWatcher` hot-reload, Lua tick, and SEH-guarded native tick).
-pub fn tick_runtime(dt_seconds: f32) -> FablexStatus {
-    let mut slot = runtime_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(ref mut rt) = *slot else {
-        return FablexStatus::ErrNotFound;
+    // USVFS-safe PollWatcher hot-reloader (supporting `real_path`): developers only.
+    let hot_reloader = if rt.boot_cfg.dev_hot_reload {
+        let lo_file = load_order_if_present(&mods_dir);
+        let resolved_dirs: Vec<(String, PathBuf)> = lua_mods
+            .iter()
+            .filter_map(|m| m.mod_dir.as_ref().map(|d| (m.mod_id.clone(), d.clone())))
+            .collect();
+        let watch_roots =
+            HotReloader::resolve_watch_roots(&mods_dir, lo_file.as_ref(), &resolved_dirs);
+        HotReloader::start(&mods_dir, watch_roots).ok()
+    } else {
+        None
     };
 
-    if let Some(ref mut reloader) = rt.hot_reloader {
-        let events = reloader.process_reloads(&rt.script_host);
+    rt.transaction_log = Some(tx);
+    rt.live = Some(LiveRuntime {
+        script_host: Arc::clone(&script_host),
+        cosave,
+        native_plugins,
+        hot_reloader,
+    });
+    update_crashwatch_snapshots(rt);
+
+    // Lifecycle: the renderer is up and every mod is loaded; the world is not loaded yet.
+    let _ = script_host.dispatch_lifecycle_global("on_init", None);
+    let mut pre_ctx = HookContext::new(HookPoint::WorldPreInit);
+    script_host.dispatch_hook(&HookPoint::WorldPreInit, &mut pre_ctx);
+    rt.bridge
+        .dispatch_hook(HookPoint::WorldPreInit, &mut pre_ctx);
+    let _ = script_host.dispatch_lifecycle_global("on_world_pre_init", None);
+    if let Some(ref live) = rt.live {
+        live.native_plugins.fire_world_pre_init();
+    }
+
+    if rt.flags.recon_enabled {
+        if let Err(err) = rt.bridge.recon().write_report_json() {
+            warn!("Failed writing recon_report.json during boot: {err}");
+        }
+    }
+    set_stage(BootStage::Running);
+    info!("FableExt Stage 1 complete ({trigger})");
+}
+
+fn spawn_stage1_fallback(generation: u64, after: Duration) {
+    let _ = std::thread::Builder::new()
+        .name("fablex-stage1-fallback".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || {
+            let deadline = Instant::now() + after;
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(200));
+                if BOOT_GENERATION.load(Ordering::Acquire) != generation
+                    || boot_stage() != BootStage::Stage0
+                {
+                    return;
+                }
+            }
+            let mut slot = lock_runtime();
+            if BOOT_GENERATION.load(Ordering::Acquire) != generation {
+                return;
+            }
+            if let Some(rt) = slot.as_mut() {
+                if rt.live.is_none() {
+                    rt.log(
+                        &serde_json::json!({
+                            "code": "FX-W003",
+                            "level": "warn",
+                            "component": "fablex-stage",
+                            "message": "No DX12 Present seen; running Stage 1 without a frame hook. Scripts will not tick until a Present is seen.",
+                            "after_seconds": after.as_secs(),
+                        })
+                        .to_string(),
+                    );
+                    boot_stage1_locked(rt, "fallback-timer");
+                }
+            }
+        });
+}
+
+/// Frame callback installed on the bridge's Present hook.
+fn on_present_frame(dt_seconds: f32) {
+    // Never block the render thread on the runtime lock: skip the frame if it is busy.
+    let mut slot = match runtime_lock().try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(TryLockError::WouldBlock) => return,
+    };
+    let Some(rt) = slot.as_mut() else {
+        return;
+    };
+    if rt.live.is_none() {
+        boot_stage1_locked(rt, "present");
+    }
+    tick_locked(rt, dt_seconds);
+}
+
+/// Exit callback installed on the bridge's `ExitProcess` hook.
+fn on_process_exit() {
+    // Give a frame in flight up to two seconds to finish, then shut down.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match runtime_lock().try_lock() {
+            Ok(guard) => {
+                drop(guard);
+                break;
+            }
+            Err(TryLockError::Poisoned(_)) => break,
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(TryLockError::WouldBlock) => return,
+        }
+    }
+    let _ = shutdown_runtime();
+}
+
+/// Executes one runtime frame: hot reload, Lua tick, native tick, world-ready fallback.
+///
+/// Runs Stage 1 first if it has not run yet. Returns `ErrNotFound` before Stage 0.
+pub fn tick_runtime(dt_seconds: f32) -> FablexStatus {
+    let mut slot = lock_runtime();
+    let Some(rt) = slot.as_mut() else {
+        return FablexStatus::ErrNotFound;
+    };
+    if rt.live.is_none() {
+        boot_stage1_locked(rt, "tick");
+    }
+    tick_locked(rt, dt_seconds);
+    FablexStatus::Ok
+}
+
+fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
+    let Some(live) = rt.live.as_mut() else {
+        return;
+    };
+    rt.frames_ticked += 1;
+
+    if let Some(ref mut reloader) = live.hot_reloader {
+        let events = reloader.process_reloads(&live.script_host);
         for (mod_id, ok) in events {
             let line = serde_json::json!({
                 "code": if ok { "FX-I020" } else { "FX-E401" },
@@ -420,35 +696,246 @@ pub fn tick_runtime(dt_seconds: f32) -> FablexStatus {
                 "reloaded": ok,
             })
             .to_string();
-            append_runtime_log(&rt.mods_dir, &line);
-            #[cfg(windows)]
-            if let Some(ref cw) = rt.crashwatch {
-                cw.push_log(&line);
-            }
+            emit_log(&rt.mods_dir, rt.crashwatch.as_ref(), &line);
         }
     }
 
     let mut hook_ctx = HookContext::tick(dt_seconds);
-    rt.script_host
+    live.script_host
         .dispatch_hook(&HookPoint::Tick, &mut hook_ctx);
     rt.bridge.dispatch_hook(HookPoint::Tick, &mut hook_ctx);
-    let _ = rt
+    let _ = live
         .script_host
         .dispatch_lifecycle_global("on_tick", Some(f64::from(dt_seconds)));
+    live.native_plugins.tick_all(dt_seconds);
 
-    rt.native_plugins.tick_all(dt_seconds);
+    if rt.world_ready_count == 0 {
+        if let Some(n) = rt.boot_cfg.dev_world_ready_after_frames {
+            if rt.frames_ticked >= n {
+                fire_world_ready_locked(rt, "dev.world_ready_after_frames");
+            }
+        }
+    }
+}
+
+/// Fires `on_world_ready` (Lua global, `WorldReady` hook point, native plugins).
+///
+/// Called by the game hook for "world loaded" once the address library locates it, and by
+/// `fablex_notify_world_ready`. Fires again on each new world (for example loading a save).
+pub fn notify_world_ready() -> FablexStatus {
+    let mut slot = lock_runtime();
+    let Some(rt) = slot.as_mut() else {
+        return FablexStatus::ErrNotFound;
+    };
+    if rt.live.is_none() {
+        boot_stage1_locked(rt, "world-ready");
+    }
+    fire_world_ready_locked(rt, "notify");
     FablexStatus::Ok
 }
 
-/// Shuts down the active FableExt runtime, unloading native plugins, Lua VMs, and bridge hooks cleanly.
+fn fire_world_ready_locked(rt: &mut StageRuntime, source: &str) {
+    let Some(live) = rt.live.as_ref() else {
+        return;
+    };
+    rt.world_ready_count += 1;
+    rt.log(
+        &serde_json::json!({
+            "code": "FX-I004",
+            "level": "info",
+            "component": "fablex-stage",
+            "message": "World ready",
+            "source": source,
+            "count": rt.world_ready_count,
+        })
+        .to_string(),
+    );
+    let mut ctx = HookContext::new(HookPoint::WorldReady);
+    live.script_host
+        .dispatch_hook(&HookPoint::WorldReady, &mut ctx);
+    rt.bridge.dispatch_hook(HookPoint::WorldReady, &mut ctx);
+    let _ = live
+        .script_host
+        .dispatch_lifecycle_global("on_world_ready", None);
+    live.native_plugins.fire_world_ready();
+}
+
+/// Event-bus topic emitted (to Lua and native subscribers) right before the co-save is
+/// written, so mods can store their state. Payload: `{"save_path": "..."}`.
+pub const TOPIC_GAME_SAVING: &str = "fablex.game.saving";
+/// Event-bus topic emitted after a save's co-save has been loaded. Payload: `{"save_path": ...,
+/// "had_cosave": bool}`.
+pub const TOPIC_GAME_LOADED: &str = "fablex.game.loaded";
+
+/// The game wrote `save_path`: lets mods update their co-save data (Lua `on_save`,
+/// `fablex.game.saving`), then atomically writes `<save>.fablex` next to it.
+///
+/// Called by the game's save hook once the address library locates it, and by
+/// `fablex_notify_game_saved`.
+pub fn notify_game_saved(save_path: &Path) -> Result<PathBuf, String> {
+    let mut slot = lock_runtime();
+    let Some(rt) = slot.as_mut() else {
+        return Err("runtime not booted".to_owned());
+    };
+    if rt.live.is_none() {
+        boot_stage1_locked(rt, "game-saved");
+    }
+    let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    let payload = serde_json::json!({ "save_path": save_path.to_string_lossy() });
+    let _ = live.script_host.dispatch_lifecycle_global("on_save", None);
+    let _ = live
+        .script_host
+        .event_bus()
+        .emit(TOPIC_GAME_SAVING, &payload);
+
+    let sidecar = cosave_path_for_save(save_path);
+    if rt.unread_cosave.as_deref() == Some(sidecar.as_path()) && sidecar.exists() {
+        // This sidecar failed to load earlier; keep the original instead of overwriting it.
+        let kept = sidecar.with_extension("fablex.unread");
+        if fs::rename(&sidecar, &kept).is_ok() {
+            rt.unread_cosave = None;
+        }
+    }
+    let result = live
+        .cosave
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .save_to_file(&sidecar);
+    let line = match &result {
+        Ok(()) => serde_json::json!({
+            "code": "FX-I030",
+            "level": "info",
+            "component": "fablex-cosave",
+            "message": "Co-save written",
+            "path": sidecar.to_string_lossy(),
+        }),
+        Err(err) => serde_json::json!({
+            "code": "FX-E403",
+            "level": "error",
+            "component": "fablex-cosave",
+            "message": format!("Co-save write failed: {err}"),
+            "path": sidecar.to_string_lossy(),
+        }),
+    };
+    rt.log(&line.to_string());
+    result.map_err(|e| e.to_string())?;
+    rt.current_save = Some(save_path.to_path_buf());
+    Ok(sidecar)
+}
+
+/// The game loaded `save_path`: replaces the in-memory co-save with `<save>.fablex` (or an
+/// empty one when the save has none), then fires Lua `on_load` and `fablex.game.loaded`.
+///
+/// A corrupt sidecar is renamed to `<save>.fablex.corrupt` and an empty store is used, so a
+/// bad file never blocks loading the game.
+pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
+    let mut slot = lock_runtime();
+    let Some(rt) = slot.as_mut() else {
+        return Err("runtime not booted".to_owned());
+    };
+    if rt.live.is_none() {
+        boot_stage1_locked(rt, "game-loaded");
+    }
+    let sidecar = cosave_path_for_save(save_path);
+    let file_present = sidecar.is_file();
+    rt.unread_cosave = None;
+    let mut had_cosave = false;
+    let (store, line) = match load_cosave_with_retry(&sidecar) {
+        Ok(store) => {
+            had_cosave = file_present;
+            (
+                store,
+                serde_json::json!({
+                    "code": "FX-I031",
+                    "level": "info",
+                    "component": "fablex-cosave",
+                    "message": if had_cosave { "Co-save loaded" } else { "Save has no co-save; starting empty" },
+                    "path": sidecar.to_string_lossy(),
+                }),
+            )
+        }
+        Err(CoSaveError::Io { source, .. }) => {
+            // Locked or unreadable right now (antivirus scan, sharing violation): the file
+            // may be fine, so leave it where it is. The next save moves it aside before
+            // writing, so the player's data is never overwritten with an empty store.
+            rt.unread_cosave = Some(sidecar.clone());
+            (
+                CoSaveStore::new(),
+                serde_json::json!({
+                    "code": "FX-E403",
+                    "level": "error",
+                    "component": "fablex-cosave",
+                    "message": format!("Co-save could not be read, left in place; starting empty this session: {source}"),
+                    "path": sidecar.to_string_lossy(),
+                }),
+            )
+        }
+        Err(err) => {
+            let quarantine = sidecar.with_extension("fablex.corrupt");
+            let _ = fs::rename(&sidecar, &quarantine);
+            (
+                CoSaveStore::new(),
+                serde_json::json!({
+                    "code": "FX-E403",
+                    "level": "error",
+                    "component": "fablex-cosave",
+                    "message": format!("Co-save corrupt, moved aside and starting empty: {err}"),
+                    "path": sidecar.to_string_lossy(),
+                    "moved_to": quarantine.to_string_lossy(),
+                }),
+            )
+        }
+    };
+    rt.log(&line.to_string());
+    rt.current_save = Some(save_path.to_path_buf());
+    let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;
+    let payload = serde_json::json!({
+        "save_path": save_path.to_string_lossy(),
+        "had_cosave": had_cosave,
+    });
+    let _ = live
+        .script_host
+        .event_bus()
+        .emit(TOPIC_GAME_LOADED, &payload);
+    let _ = live.script_host.dispatch_lifecycle_global("on_load", None);
+    Ok(())
+}
+
+/// Reads a co-save, retrying briefly on I/O errors (scanners and sync tools hold files open).
+fn load_cosave_with_retry(sidecar: &Path) -> Result<CoSaveStore, CoSaveError> {
+    let mut attempt = 0;
+    loop {
+        match CoSaveStore::load_or_new(sidecar) {
+            Err(CoSaveError::Io { .. }) if attempt < 3 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(50 * attempt));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Number of runtime ticks since Stage 1 (Present-driven or manual).
+#[must_use]
+pub fn frames_ticked() -> u64 {
+    lock_runtime().as_ref().map_or(0, |rt| rt.frames_ticked)
+}
+
+/// Shuts down the active runtime: `on_shutdown`, native plugins, Lua VMs, bridge hooks.
+/// Safe to call more than once.
 pub fn shutdown_runtime() -> FablexStatus {
-    IS_BOOTSTRAPPED.store(false, Ordering::Release);
-    let mut slot = runtime_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = lock_runtime();
+    // Under the lock, so a Stage 1 already running cannot set Running after this.
+    BOOT_GENERATION.fetch_add(1, Ordering::AcqRel);
+    set_stage(BootStage::NotBooted);
     if let Some(mut rt) = slot.take() {
-        let _ = rt
-            .script_host
-            .dispatch_lifecycle_global("on_shutdown", None);
-        rt.native_plugins.unload_all();
+        if let Some(mut live) = rt.live.take() {
+            let _ = live
+                .script_host
+                .dispatch_lifecycle_global("on_shutdown", None);
+            live.native_plugins.unload_all();
+        }
         if let Some(tx) = rt.transaction_log.take() {
             let _ = tx.rollback("runtime shutdown cleanup", std::iter::empty::<String>());
         }
@@ -457,31 +944,43 @@ pub fn shutdown_runtime() -> FablexStatus {
     FablexStatus::Ok
 }
 
-/// Evaluates an expression/inspect call on the active `ScriptHost` (useful in tests & host checks).
+/// The active Lua [`ScriptHost`], once Stage 1 has run.
 #[must_use]
 pub fn active_script_host() -> Option<Arc<ScriptHost>> {
-    let slot = runtime_lock().lock().unwrap_or_else(|e| e.into_inner());
-    slot.as_ref().map(|rt| Arc::clone(&rt.script_host))
+    let slot = lock_runtime();
+    slot.as_ref()
+        .and_then(|rt| rt.live.as_ref())
+        .map(|live| Arc::clone(&live.script_host))
+}
+
+/// Mods disabled for this session.
+#[must_use]
+pub fn disabled_mods() -> BTreeSet<String> {
+    lock_runtime()
+        .as_ref()
+        .map(|rt| rt.disabled_mods.clone())
+        .unwrap_or_default()
 }
 
 /// Triggers an immediate poll cycle and reload check on the active [`HotReloader`].
 pub fn poll_hot_reloads_now() -> Vec<(String, bool)> {
-    let mut slot = runtime_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(ref mut rt) = *slot else {
+    let mut slot = lock_runtime();
+    let Some(live) = slot.as_mut().and_then(|rt| rt.live.as_mut()) else {
         return Vec::new();
     };
-    let host = Arc::clone(&rt.script_host);
-    if let Some(ref mut reloader) = rt.hot_reloader {
-        reloader.process_reloads(&host)
+    let host = Arc::clone(&live.script_host);
+    if let Some(ref mut reloader) = live.hot_reloader {
+        reloader.process_reloads_now(&host)
     } else {
         Vec::new()
     }
 }
 
-/// C ABI entry point called by `fablex-proxy` post-loader-lock bootstrap.
+/// C ABI entry point called by `fablex-proxy` after the loader lock: runs Stage 0 only.
+/// Stage 1 follows at the first DX12 Present (or the fallback timer, or `fablex_tick`).
 #[no_mangle]
 pub extern "C" fn fablex_bootstrap() -> i32 {
-    match bootstrap_runtime_with_dir(None) {
+    match boot_stage0(None) {
         Ok(()) => FablexStatus::Ok.as_i32(),
         Err(err) => {
             error!("{err}");
@@ -490,7 +989,8 @@ pub extern "C" fn fablex_bootstrap() -> i32 {
     }
 }
 
-/// C ABI per-frame tick hook (`dt_seconds` elapsed frame delta).
+/// C ABI per-frame tick for hosts that drive frames themselves (`dt_seconds` frame delta).
+/// Not needed in-game: the Present hook ticks the runtime.
 #[no_mangle]
 pub extern "C" fn fablex_tick(dt_seconds: f32) -> i32 {
     tick_runtime(dt_seconds).as_i32()
@@ -502,13 +1002,72 @@ pub extern "C" fn fablex_shutdown() -> i32 {
     shutdown_runtime().as_i32()
 }
 
-/// C ABI predicate returning `1` when [`fablex_bootstrap`] has completed successfully, or `0` otherwise.
+/// C ABI predicate returning `1` once Stage 0 has completed (hooks and VFS live), else `0`.
 #[no_mangle]
 pub extern "C" fn fablex_is_bootstrapped() -> i32 {
-    i32::from(IS_BOOTSTRAPPED.load(Ordering::Acquire))
+    i32::from(boot_stage() >= BootStage::Stage0)
 }
 
-/// C ABI helper allowing host test binaries to pass an explicit UTF-8 `mods_dir` before rebooting.
+/// C ABI boot stage: `0` not booted, `1` Stage 0 done, `2` Stage 1 done (mods running).
+#[no_mangle]
+pub extern "C" fn fablex_boot_stage() -> i32 {
+    i32::from(BOOT_STAGE.load(Ordering::Acquire))
+}
+
+/// C ABI count of runtime ticks since Stage 1 (lets test hosts check the Present path).
+#[no_mangle]
+pub extern "C" fn fablex_frames_ticked() -> u64 {
+    frames_ticked()
+}
+
+/// C ABI "a game world finished loading" notification; fires `on_world_ready`.
+#[no_mangle]
+pub extern "C" fn fablex_notify_world_ready() -> i32 {
+    notify_world_ready().as_i32()
+}
+
+unsafe fn path_from_utf8(ptr: *const u8, len: usize) -> Option<PathBuf> {
+    if ptr.is_null() || len == 0 {
+        return None;
+    }
+    // SAFETY: Caller supplies a readable slice of `len` bytes.
+    let slice = unsafe { core::slice::from_raw_parts(ptr, len) };
+    std::str::from_utf8(slice).ok().map(PathBuf::from)
+}
+
+/// C ABI "the game wrote this save file" notification (UTF-8 path); writes the co-save.
+///
+/// # Safety
+///
+/// `save_path_utf8` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fablex_notify_game_saved(save_path_utf8: *const u8, len: usize) -> i32 {
+    let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
+        return FablexStatus::ErrInvalidArg.as_i32();
+    };
+    match notify_game_saved(&path) {
+        Ok(_) => FablexStatus::Ok.as_i32(),
+        Err(_) => FablexStatus::ErrInternal.as_i32(),
+    }
+}
+
+/// C ABI "the game loaded this save file" notification (UTF-8 path); loads the co-save.
+///
+/// # Safety
+///
+/// `save_path_utf8` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fablex_notify_game_loaded(save_path_utf8: *const u8, len: usize) -> i32 {
+    let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
+        return FablexStatus::ErrInvalidArg.as_i32();
+    };
+    match notify_game_loaded(&path) {
+        Ok(()) => FablexStatus::Ok.as_i32(),
+        Err(_) => FablexStatus::ErrInternal.as_i32(),
+    }
+}
+
+/// C ABI helper allowing host test binaries to pass an explicit UTF-8 `mods_dir` (Stage 0).
 ///
 /// # Safety
 ///
@@ -525,13 +1084,81 @@ pub unsafe extern "C" fn fablex_bootstrap_with_mods_dir(
         let slice = unsafe { core::slice::from_raw_parts(mods_dir_utf8, len) };
         std::str::from_utf8(slice).ok().map(PathBuf::from)
     };
-    match bootstrap_runtime_with_dir(path_opt.as_deref()) {
+    match boot_stage0(path_opt.as_deref()) {
         Ok(()) => FablexStatus::Ok.as_i32(),
         Err(err) => {
             error!("{err}");
             FablexStatus::ErrInternal.as_i32()
         }
     }
+}
+
+fn update_crashwatch_snapshots(rt: &StageRuntime) {
+    let Some(ref cw) = rt.crashwatch else {
+        return;
+    };
+    let load_order_json =
+        serde_json::to_string_pretty(&rt.load_order).unwrap_or_else(|_| "[]".to_string());
+    let mod_graph_json = serde_json::to_string_pretty(
+        &rt.resolved_mods
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "mod_id": m.mod_id,
+                    "version": m.manifest.version,
+                    "dependencies": m.manifest.dependencies,
+                    "disabled": rt.disabled_mods.contains(&m.mod_id),
+                })
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_else(|_| "[]".to_string());
+    let domains_json = serde_json::to_string(&domain_availability_map(&*rt.bridge))
+        .unwrap_or_else(|_| "{}".to_string());
+    let env_json = serde_json::json!({
+        "game_build": rt.identity.info,
+        "boot_stage": BOOT_STAGE.load(Ordering::Acquire),
+        "abi_major": FABLEX_ABI_MAJOR,
+        "abi_minor": FABLEX_ABI_MINOR,
+        "mods_dir": rt.mods_dir.to_string_lossy(),
+        "recon_enabled": rt.flags.recon_enabled,
+        "overlay_enabled": rt.flags.overlay_enabled,
+    })
+    .to_string();
+    cw.update_snapshots(&load_order_json, &mod_graph_json, &domains_json, &env_json);
+}
+
+/// `FX-I002` line for the probed game build, or `FX-W002` when no file version was found
+/// (in which case `game_build_range` checks are skipped; any hash or Steam build id found is
+/// still logged).
+fn build_identity_log_line(identity: &BuildIdentity) -> String {
+    let line = if gating_build_string(&identity.info).is_none() {
+        serde_json::json!({
+            "code": "FX-W002",
+            "level": "warn",
+            "component": "fablex-stage",
+            "message": "No game file version found; game_build_range checks are skipped",
+            "exe_path": identity.exe_path,
+            "exe_sha256": identity.info.exe_sha256,
+            "steam_app_id": identity.info.steam_app_id,
+            "steam_build_id": identity.info.steam_build_id,
+        })
+    } else {
+        serde_json::json!({
+            "code": "FX-I002",
+            "level": "info",
+            "component": "fablex-stage",
+            "message": "Game build identified",
+            "exe_path": identity.exe_path,
+            "exe_version": identity.info.exe_version,
+            "exe_sha256": identity.info.exe_sha256,
+            "steam_app_id": identity.info.steam_app_id,
+            "steam_build_id": identity.info.steam_build_id,
+            "appmanifest": identity.appmanifest,
+            "hash_from_cache": identity.hash_from_cache,
+        })
+    };
+    line.to_string()
 }
 
 fn materialize_cache_and_vfs(
@@ -581,6 +1208,73 @@ fn materialize_cache_and_vfs(
     Ok(())
 }
 
+/// Recomputes patches and VFS layers with `rt.disabled_mods` excluded and swaps the mounts:
+/// the new plan is computed first, then the Stage 0 mounts are rolled back and the new ones
+/// mounted, keeping the window without overrides as short as possible.
+fn remount_without_disabled(rt: &mut StageRuntime, old_tx: TransactionLog) -> TransactionLog {
+    let opts = SceneCheckOptions {
+        excluded_mods: rt.disabled_mods.clone(),
+        ..rt.check_opts.clone()
+    };
+    let isolated = check_with_isolation(&rt.mods_dir, &opts);
+    for extra in &isolated.disabled {
+        if rt.disabled_mods.insert(extra.mod_id.clone()) {
+            rt.log(&mod_disabled_log_line(
+                &extra.mod_id,
+                &extra.codes,
+                &extra.reason,
+            ));
+        }
+    }
+    let _ = old_tx.rollback(
+        "remount without mods disabled in Stage 1",
+        rt.disabled_mods.iter().cloned(),
+    );
+    let mut tx = TransactionLog::new();
+    let line = match materialize_cache_and_vfs(
+        &rt.mods_dir,
+        &isolated.outcome.patched_documents,
+        &isolated.outcome.vfs,
+        &rt.bridge,
+        &mut tx,
+    ) {
+        Ok(()) => serde_json::json!({
+            "code": "FX-I005",
+            "level": "info",
+            "component": "fablex-stage",
+            "message": "Data patches and VFS files remounted without disabled mods",
+            "disabled": rt.disabled_mods,
+        }),
+        Err(err) => {
+            let _ = std::mem::take(&mut tx).rollback(err.clone(), std::iter::empty::<String>());
+            serde_json::json!({
+                "code": "FX-E407",
+                "level": "error",
+                "component": "fablex-stage",
+                "message": format!("Remount failed; running with no data patches or VFS files: {err}"),
+            })
+        }
+    };
+    rt.log(&line.to_string());
+    rt.resolved_mods = isolated.outcome.resolved_mods;
+    rt.load_order = isolated.outcome.report.load_order;
+    tx
+}
+
+/// `FX-E407` line for one mod disabled for this session (its dependents get their own line).
+fn mod_disabled_log_line(mod_id: &str, codes: &[String], reason: &str) -> String {
+    serde_json::json!({
+        "code": "FX-E407",
+        "level": "warn",
+        "component": "fablex-stage",
+        "message": format!("Mod '{mod_id}' disabled for this session: {reason}"),
+        "mod_id": mod_id,
+        "disabled": true,
+        "cause_codes": codes,
+    })
+    .to_string()
+}
+
 fn load_order_if_present(mods_dir: &Path) -> Option<LoadOrderFile> {
     let candidate = mods_dir.join("fablex_load_order.json");
     if candidate.is_file() {
@@ -598,6 +1292,20 @@ fn domain_availability_map(bridge: &dyn EngineBridge) -> BTreeMap<DomainId, bool
         map.insert(dom, avail);
     }
     map
+}
+
+/// `[Character, Ui, Economy, NpcSocial, Combat, World]` availability for the native host.
+fn domain_availability_array(bridge: &dyn EngineBridge) -> [bool; 6] {
+    let map = domain_availability_map(bridge);
+    [
+        DomainId::Character,
+        DomainId::Ui,
+        DomainId::Economy,
+        DomainId::NpcSocial,
+        DomainId::Combat,
+        DomainId::World,
+    ]
+    .map(|d| map.get(&d).copied().unwrap_or(false))
 }
 
 fn append_runtime_log(mods_dir: &Path, json_line: &str) {

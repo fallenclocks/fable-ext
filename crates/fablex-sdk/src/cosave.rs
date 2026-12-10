@@ -17,7 +17,10 @@ pub const COSAVE_EXTENSION: &str = "fablex";
 /// 4-byte file header magic (`"FXCS"`).
 pub const COSAVE_MAGIC: [u8; 4] = *b"FXCS";
 
-/// Binary container format version supported by Phase 0 (`1`).
+/// Container revision written into the header (`1`).
+///
+/// The co-save format as a whole is `0.x` (unstable) until about a month after launch: a
+/// breaking change bumps this number and older sidecars are rejected, not migrated.
 pub const COSAVE_FORMAT_VERSION: u16 = 1;
 
 /// Fixed 16-byte header length (`magic[4] + version[2] + flags[2] + entry_count[4] + crc32[4]`).

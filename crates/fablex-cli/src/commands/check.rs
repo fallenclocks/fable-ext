@@ -65,6 +65,7 @@ pub fn run_check_pipeline(
         available_domains: None,
         base_documents: BTreeMap::new(),
         strict,
+        excluded_mods: Default::default(),
     };
 
     let initial_outcome = check_mods_dir(mods_dir, &base_opts);
