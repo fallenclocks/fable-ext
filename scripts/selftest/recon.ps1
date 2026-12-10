@@ -119,6 +119,14 @@ function Invoke-Fablex([string[]]$argv, [switch]$AllowNonZero) {
     return @{ Text = ($out -join "`n"); Code = $code }
 }
 
+function ConvertFrom-JsonArray([string]$text) {
+    # Windows PowerShell 5.1 emits a JSON array as ONE object down the pipeline; unroll it.
+    $parsed = ConvertFrom-Json -InputObject $text
+    $out = New-Object System.Collections.ArrayList
+    foreach ($x in $parsed) { [void]$out.Add($x) }
+    return , $out
+}
+
 function Get-FileSha256([string]$path) {
     $sha = [System.Security.Cryptography.SHA256]::Create()
     $fs = [System.IO.File]::OpenRead($path)
@@ -203,7 +211,7 @@ Invoke-Step 'tools' 'Prove the ID tools on this EXE' {
     # One sample ID through emit + regen, so the full ID pipeline has run on this build.
     # 'e' matches most strings; an empty argument is dropped by Windows PowerShell 5.1.
     $g = Invoke-Fablex @('addrlib', 'find', '--exe', $exePath, '--grep', 'e', '--limit', '3000', '--json')
-    $pick = @($g.Text | ConvertFrom-Json) | Where-Object { $_.unique -and @($_.refs).Count -eq 1 -and (Get-Prop $_.refs[0] 'function') -and $_.text.Length -ge 12 } | Select-Object -First 1
+    $pick = (ConvertFrom-JsonArray $g.Text) | Where-Object { $_.unique -and @($_.refs).Count -eq 1 -and (Get-Prop $_.refs[0] 'function') -and $_.text.Length -ge 12 } | Select-Object -First 1
     if (-not $pick) { return @{ Status = 'failed'; Note = "$note; no sample string for the pipeline run" } }
     $e = Invoke-Fablex @('addrlib', 'find', '--exe', $exePath, '--string', $pick.text, '--emit-id', 'recon.sample_function', '--description', 'Recon pipeline check (not a real ID)', '--into', $candidateTable) -AllowNonZero
     if ($e.Code -ne 0) { return @{ Status = 'failed'; Note = "$note; emitting the sample ID failed" } }
@@ -231,7 +239,7 @@ Invoke-Step 'ids' 'Search for the lifecycle functions' {
         foreach ($t in @($terms[$id])) {
             if (-not $t) { continue }
             $r = Invoke-Fablex @('addrlib', 'find', '--exe', $exePath, '--grep', $t, '--limit', '60', '--json')
-            foreach ($h in @($r.Text | ConvertFrom-Json)) {
+            foreach ($h in (ConvertFrom-JsonArray $r.Text)) {
                 foreach ($ref in @($h.refs)) {
                     $f = Get-Prop $ref 'function'
                     if (-not $f) { continue }
