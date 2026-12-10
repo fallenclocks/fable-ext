@@ -57,7 +57,7 @@ pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;
 pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
-    HookPoint, HookValue, OverrideHandle, OverrideSource, UiPanelHandle,
+    HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, UiPanelHandle,
 };
 pub use vpath::VPath;
 pub use widgets::{
