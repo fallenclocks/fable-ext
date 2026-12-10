@@ -7,6 +7,8 @@ pub mod console_window;
 pub mod crash_protocol;
 pub mod hot_reload;
 pub mod isolation;
+#[cfg(feature = "mockgame")]
+pub mod mockgame;
 pub mod native_loader;
 pub mod runtime;
 pub mod safety_gate;

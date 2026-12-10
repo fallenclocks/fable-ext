@@ -86,6 +86,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-stage failed" }
           cargo build --release --locked -p fablex-cli
           if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-cli failed" }
+          # The mock game (`fablex run`) enables the mock engine bridge. Its own target dir keeps
+          # that feature out of the fablex_core.dll shipped to players.
+          cargo build --release --locked -p fablex-stage --features mockgame --bin fablex-mock --target-dir target/mockgame
+          if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-mock failed" }
+          Copy-Item target/mockgame/release/fablex-mock.exe _stage_win64/bin/fablex-mock.exe -Force
 
           Copy-Item target/release/fablex_core.dll _stage_win64/bin/fablex_core.dll -Force
           Copy-Item target/release/fablex-crashwatch.exe _stage_win64/bin/fablex-crashwatch.exe -Force
@@ -200,6 +205,7 @@ jobs:
 
           # 2. SDK & CLI bundle
           Copy-Item _stage_win64/bin/fablex.exe "$sdkStage/fablex.exe" -Force
+          Copy-Item _stage_win64/bin/fablex-mock.exe "$sdkStage/fablex-mock.exe" -Force
           Copy-Item -Recurse sdk-types "$sdkStage/sdk-types" -Force
           Copy-Item -Recurse schemas "$sdkStage/schemas" -Force
           if (Test-Path "examples") {
@@ -250,6 +256,7 @@ jobs:
           )
           Assert-ZipEntries $sdkZip @(
             "fablex.exe",
+            "fablex-mock.exe",
             "sdk-types/fablex_sdk.h",
             "sdk-types/fablex_api.lua",
             "schemas/manifest.schema.json",

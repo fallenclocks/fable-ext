@@ -66,7 +66,7 @@ end)
 
 - **Stripped Unsafe Globals:** `io`, `os`, `debug`, `package.loadlib`, `dofile`, and `loadfile` are stripped; `require` is confined strictly to the mod's own `scripts/` directory.
 - **Deterministic Quotas (`FX-E401` / `FX-E402`):** Runtime/syntax errors emit `FX-E401` with file/line tracebacks; exceeding `max_memory_bytes` or `max_instructions_per_call` aborts cleanly with `FX-E402`. Pattern matching in `string.find`/`match`/`gmatch`/`gsub` counts toward the instruction budget too, so a catastrophic backtracking pattern is stopped like any runaway loop. In both cases, **only the offending mod is quarantined** (its callbacks are detached)—healthy mods and Fable continue running.
-- **Atomic Hot-Reload:** `fablex-stage` runs a USVFS-safe `PollWatcher` (250–500ms) over `real_path` directories. Saving `scripts/*.lua` detaches the mod's callbacks from `ArcSwap` multiplexers, drops the old Lua VM cleanly, and boots a fresh VM with zero leaked closures.
+- **Atomic Hot-Reload:** with `[dev] hot_reload = true` in `_config/fablex.toml` (or `fablex run --watch` outside the game), saving a file under `scripts/`, the mod's `config.defaults.toml` or its `_config/<mod_id>.toml` reloads that mod. The new scripts are syntax-checked first: if one has an error, the file and line are reported and the **previous version keeps running**. Otherwise the old VM's callbacks are detached and a fresh VM boots with zero leaked closures, then receives `on_init`, `on_world_pre_init` and `on_world_ready` again (only those the game has reached) and finally `on_reload()` if you define it.
 
 ## Keep frames smooth
 

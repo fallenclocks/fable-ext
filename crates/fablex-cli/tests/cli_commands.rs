@@ -420,3 +420,134 @@ fn shipped_example_settings_files_pass_check() {
         assert!(examples.join(name).join("config.ui.toml").is_file());
     }
 }
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("repo root")
+        .to_path_buf()
+}
+
+#[test]
+fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mods_dir = tmp.path().join("mods");
+    fs::create_dir_all(&mods_dir).expect("mkdir mods");
+
+    for (mod_id, lang) in [
+        ("lua_demo", "lua"),
+        ("rust-demo", "rust"),
+        ("cpp_demo", "cpp"),
+    ] {
+        let mut cmd = Command::new(fablex_exe());
+        cmd.args(["new", mod_id, "--lang", lang, "--dir"])
+            .arg(&mods_dir);
+        if lang == "rust" {
+            cmd.arg("--sdk-path").arg(repo_root());
+        }
+        let out = cmd.output().expect("run fablex new");
+        assert!(
+            out.status.success(),
+            "fablex new {mod_id} --lang {lang} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Lua: correct API calls, editor types shipped with the mod and wired into LuaLS.
+    let lua = mods_dir.join("lua_demo");
+    let init = fs::read_to_string(lua.join("scripts/init.lua")).unwrap();
+    assert!(init.contains("fablex.log.info") && !init.contains("__MOD_ID__"));
+    assert_eq!(
+        fs::read_to_string(lua.join(".fablex/types/fablex_api.lua")).unwrap(),
+        fs::read_to_string(repo_root().join("sdk-types/fablex_api.lua")).unwrap(),
+        "scaffolded Lua types must match sdk-types/fablex_api.lua"
+    );
+    let luarc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(lua.join(".luarc.json")).unwrap()).unwrap();
+    assert_eq!(luarc["workspace.library"][0], ".fablex/types");
+
+    // Rust: path dependency on this checkout, cdylib named after the plugin in the manifest.
+    let rust = mods_dir.join("rust-demo");
+    let cargo = fs::read_to_string(rust.join("Cargo.toml")).unwrap();
+    assert!(cargo.contains("fablex-sdk = { path = '") && cargo.contains("name = \"rust_demo\""));
+    let mf: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(rust.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(mf["tiers"]["plugins"][0], "plugins/rust_demo.dll");
+
+    // C++: the C header ships with the mod.
+    let cpp = mods_dir.join("cpp_demo");
+    assert_eq!(
+        fs::read_to_string(cpp.join("include/fablex_sdk.h")).unwrap(),
+        fs::read_to_string(repo_root().join("sdk-types/fablex_sdk.h")).unwrap()
+    );
+    assert!(fs::read_to_string(cpp.join("src/plugin.cpp"))
+        .unwrap()
+        .contains("fablex_plugin_entry"));
+
+    let chk = Command::new(fablex_exe())
+        .arg("check")
+        .arg(&mods_dir)
+        .output()
+        .expect("run fablex check");
+    assert!(
+        chk.status.success(),
+        "fablex check failed: {}",
+        String::from_utf8_lossy(&chk.stdout)
+    );
+
+    // Pack leaves the editor-only files out.
+    let zip_path = tmp.path().join("lua_demo.zip");
+    let pack = Command::new(fablex_exe())
+        .arg("pack")
+        .arg(&lua)
+        .arg("--out")
+        .arg(&zip_path)
+        .output()
+        .expect("run fablex pack");
+    assert!(
+        pack.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pack.stderr)
+    );
+    let mut zf = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
+    let names: Vec<String> = (0..zf.len())
+        .map(|i| zf.by_index(i).unwrap().name().unwrap().into_owned())
+        .collect();
+    assert!(names.iter().any(|n| n.ends_with("scripts/init.lua")));
+    assert!(
+        !names.iter().any(|n| n.contains(".fablex/")
+            || n.contains(".vscode/")
+            || n.ends_with(".luarc.json")),
+        "editor files must not be packed: {names:?}"
+    );
+}
+
+#[test]
+fn cli_new_requires_a_language_or_tier_and_rejects_mismatches() {
+    let tmp = TempDir::new().expect("tempdir");
+    for args in [
+        vec!["new", "no_lang"],
+        vec!["new", "mismatch", "--lang", "lua", "--tier", "native"],
+        vec!["new", "sdk_on_lua", "--lang", "lua", "--sdk-path", "."],
+    ] {
+        let out = Command::new(fablex_exe())
+            .args(&args)
+            .arg("--dir")
+            .arg(tmp.path())
+            .output()
+            .expect("run fablex new");
+        assert!(!out.status.success(), "{args:?} should fail");
+    }
+}
+
+#[test]
+fn cli_run_explains_how_to_get_the_mock_game_when_missing() {
+    let out = Command::new(fablex_exe())
+        .args(["run", "."])
+        .env("FABLEX_MOCK", "/definitely/not/here")
+        .output()
+        .expect("run fablex run");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("fablex-mock"));
+}

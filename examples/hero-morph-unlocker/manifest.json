@@ -11,6 +11,8 @@
     "character": ">=0.1, <0.2"
   },
   "tiers": {
-    "plugins": []
+    "plugins": [
+      "plugins/hero_morph_unlocker.dll"
+    ]
   }
 }

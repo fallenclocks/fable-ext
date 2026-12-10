@@ -81,7 +81,13 @@ pub struct ScriptHost {
     vms: RwLock<BTreeMap<String, Arc<ModVmHandle>>>,
     specs: RwLock<BTreeMap<String, RegisteredModSpec>>,
     frame: Mutex<FrameState>,
+    /// Boot lifecycle callbacks already dispatched to every mod, in order. A hot-reloaded
+    /// mod gets these again, then `on_reload`, so it ends up in the same state as at boot.
+    lifecycle_seen: Mutex<Vec<&'static str>>,
 }
+
+/// Boot lifecycle callbacks that a hot reload replays, in dispatch order.
+const REPLAYED_LIFECYCLE: [&str; 3] = ["on_init", "on_world_pre_init", "on_world_ready"];
 
 impl std::fmt::Debug for ScriptHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -114,6 +120,7 @@ impl ScriptHost {
             vms: RwLock::new(BTreeMap::new()),
             specs: RwLock::new(BTreeMap::new()),
             frame: Mutex::new(FrameState::default()),
+            lifecycle_seen: Mutex::new(Vec::new()),
         }
     }
 
@@ -462,6 +469,15 @@ impl ScriptHost {
     /// `on_world_post_init`, `on_tick`) across all active, non-quarantined mod VMs
     /// in load order, isolating faults per mod.
     pub fn dispatch_lifecycle_global(&self, func_name: &str, arg: Option<f64>) -> Vec<Diagnostic> {
+        if let Some(name) = REPLAYED_LIFECYCLE.iter().find(|n| **n == func_name) {
+            let mut seen = self
+                .lifecycle_seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !seen.contains(name) {
+                seen.push(name);
+            }
+        }
         let ordered_ids = self
             .shared
             .active_load_order
@@ -882,6 +898,14 @@ impl ScriptHost {
     /// Atomically hot-reloads `mod_id`: drops its old VM, detaches all of its
     /// callbacks/event subscriptions/domain hooks, and boots a completely clean VM
     /// reading fresh scripts from disk (if backed by `mod_dir`) with zero leaked state.
+    ///
+    /// Before anything is torn down, every entry script is read and syntax-checked. If one
+    /// fails, the old VM keeps running untouched and the returned `FX-E401` names the file
+    /// and line, so a typo saved mid-edit never takes a working mod down.
+    ///
+    /// After a successful reload the new VM receives the boot lifecycle callbacks the host
+    /// has already dispatched (`on_init`, `on_world_pre_init`, `on_world_ready`, in that
+    /// order and only those already fired), then `on_reload()` if the mod defines it.
     #[allow(clippy::result_large_err)]
     pub fn reload_mod(&self, mod_id: &str) -> Result<(), Diagnostic> {
         let spec = self
@@ -901,7 +925,78 @@ impl ScriptHost {
                 )
             })?;
 
-        self.boot_mod_spec(spec)
+        let old_alive = self
+            .vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .is_some_and(|vm| vm.alive.load(Ordering::Acquire));
+        if old_alive {
+            if let Err(mut diag) = preflight_entry_scripts(&spec) {
+                diag.why = format!(
+                    "{} The previous version of '{mod_id}' is still running.",
+                    diag.why
+                );
+                self.shared.push_diagnostic(diag.clone());
+                return Err(diag);
+            }
+        }
+
+        self.boot_mod_spec(spec)?;
+        self.replay_lifecycle(mod_id)
+    }
+
+    /// Calls the already-dispatched boot lifecycle globals, then `on_reload`, in one mod.
+    #[allow(clippy::result_large_err)]
+    fn replay_lifecycle(&self, mod_id: &str) -> Result<(), Diagnostic> {
+        let seen: Vec<&'static str> = self
+            .lifecycle_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for name in seen.into_iter().chain(std::iter::once("on_reload")) {
+            self.call_optional_global_in_mod(mod_id, name)?;
+        }
+        Ok(())
+    }
+
+    /// Calls global `func_name()` in `mod_id` if it is a function; a missing global is fine.
+    #[allow(clippy::result_large_err)]
+    fn call_optional_global_in_mod(&self, mod_id: &str, func_name: &str) -> Result<(), Diagnostic> {
+        let Some(vm) = self
+            .vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        if !vm.alive.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let diag_before = self
+            .shared
+            .diagnostics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        let weak_vm = Arc::downgrade(&vm);
+        self.shared.invoke_mod_callback(&weak_vm, |v| {
+            if let Value::Function(func) = v.lua.globals().get::<Value>(func_name)? {
+                func.call::<()>(())?;
+            }
+            Ok(())
+        });
+        let diags = self
+            .shared
+            .diagnostics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match diags.get(diag_before..).and_then(|d| d.first()) {
+            Some(d) if !vm.alive.load(Ordering::Acquire) => Err(d.clone()),
+            _ => Ok(()),
+        }
     }
 
     /// Cleanly tears down and unloads `mod_id`'s VM, detaching all callbacks and events.
@@ -1054,6 +1149,15 @@ fn has_any_entry_scripts(resolved: &ResolvedMod) -> bool {
         }
     }
     false
+}
+
+/// Reads and syntax-checks every entry script of `spec` without running anything.
+#[allow(clippy::result_large_err)]
+fn preflight_entry_scripts(spec: &RegisteredModSpec) -> Result<(), Diagnostic> {
+    for (chunk_label, source) in collect_entry_scripts(spec)? {
+        crate::syntax::check_lua_syntax(&source, &chunk_label, &spec.mod_id)?;
+    }
+    Ok(())
 }
 
 #[allow(clippy::result_large_err)]

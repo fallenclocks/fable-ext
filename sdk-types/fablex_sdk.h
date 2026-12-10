@@ -429,6 +429,10 @@ typedef void (*FablexEventCallbackFn)(void *user_data,
  *
  * Consumers MUST validate `struct_size >= sizeof(FablexHostApi)` at offset 0 and
  * check ABI compatibility (`abi_major` / `abi_minor`) before dereferencing fields.
+ *
+ * The host keeps this table and `host_ctx` valid and unchanged from `fablex_plugin_entry`
+ * until the plugin's `on_unload` returns, so a plugin may store the pointer and call host
+ * functions from any later callback.
  */
 typedef struct FablexHostApi {
   /**

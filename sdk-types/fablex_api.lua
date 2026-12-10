@@ -56,18 +56,23 @@
 ---@class FablexLog
 local FablexLog = {}
 
+---Writes a trace line to this mod's log (`[mod_id]` is added for you).
 ---@param message string
 function FablexLog.trace(message) end
 
+---Writes a debug line to this mod's log.
 ---@param message string
 function FablexLog.debug(message) end
 
+---Writes an info line to this mod's log. `fablex run` prints these.
 ---@param message string
 function FablexLog.info(message) end
 
+---Writes a warning to this mod's log.
 ---@param message string
 function FablexLog.warn(message) end
 
+---Writes an error to this mod's log. Does not stop the script; use `error()` for that.
 ---@param message string
 function FablexLog.error(message) end
 
@@ -77,13 +82,17 @@ function FablexLog.error(message) end
 ---@field load_order_index integer Zero-based load-order index
 local FablexModInfo = {}
 
+---IDs of every mod loaded this session, in load order.
 ---@return string[]
 function FablexModInfo.active_mods() end
 
+---Whether another mod is loaded, for optional integrations.
 ---@param mod_id string
 ---@return boolean
 function FablexModInfo.is_mod_loaded(mod_id) end
 
+---Whether an RPG domain (`"character"`, `"ui"`, `"economy"`, `"npc_social"`, `"combat"`, `"world"`)
+---is usable on this game build. Check before calling `fablex.domains.<name>`.
 ---@param domain_name string
 ---@return boolean
 function FablexModInfo.has_domain(domain_name) end
@@ -91,51 +100,65 @@ function FablexModInfo.has_domain(domain_name) end
 ---@class FablexConfig
 local FablexConfig = {}
 
+---Reads a top-level key from `config.defaults.toml`, overlaid by the player's
+---`FableExtMods/_config/<mod_id>.toml`. A TOML table comes back as a Lua table.
 ---@param key string
 ---@param default? FablexJsonValue
 ---@return FablexJsonValue
 function FablexConfig.get(key, default) end
 
+---Every config key as one table.
 ---@return table<string, FablexJsonValue>
 function FablexConfig.get_all() end
 
+---Sets a key and saves it to the player's `_config/<mod_id>.toml`. `nil` removes it.
 ---@param key string
 ---@param value FablexJsonValue
 function FablexConfig.set(key, value) end
 
+---Re-reads the config files from disk. Returns true when they loaded.
 ---@return boolean
 function FablexConfig.reload() end
 
 ---@class FablexCoSave
 local FablexCoSave = {}
 
+---Reads a value this mod stored in the current save's co-save (`nil` if absent).
 ---@param key string
 ---@return FablexJsonValue
 function FablexCoSave.get(key) end
 
+---Stores a JSON-like value in the co-save. It is written next to the game save when
+---the game saves, and only this mod can read it.
 ---@param key string
 ---@param value FablexJsonValue
 function FablexCoSave.set(key, value) end
 
+---Removes a co-save key. Returns true if it existed.
 ---@param key string
 ---@return boolean
 function FablexCoSave.delete(key) end
 
+---Every co-save key this mod has stored.
 ---@return string[]
 function FablexCoSave.list_keys() end
 
 ---@class FablexEvents
 local FablexEvents = {}
 
+---Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM.
 ---@param topic string
 ---@param handler fun(payload: FablexJsonValue, topic: string)
 ---@return integer subscription_id
 function FablexEvents.on(topic, handler) end
 
+---Removes a subscription made with `fablex.events.on`.
 ---@param subscription_id integer
 ---@return boolean
 function FablexEvents.off(subscription_id) end
 
+---Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a
+---prefix (`"my_mod.something"`) so topics from different mods do not collide.
 ---@param topic string
 ---@param payload? FablexJsonValue
 ---@return integer delivered_count
@@ -152,12 +175,16 @@ function FablexEvents.emit(topic, payload) end
 ---@class FablexHooks
 local FablexHooks = {}
 
+---Runs `callback` at a game hook point. Lower `priority` runs first (default 0); equal
+---priorities run in registration order. Return `"cancel"` or `"stop_propagation"` to
+---change what happens next, or nothing to continue.
 ---@param hook_point FablexHookPoint
 ---@param callback fun(ctx: FablexHookContext): FablexHookControl?
 ---@param priority? integer
 ---@return integer handle
 function FablexHooks.on(hook_point, callback, priority) end
 
+---Removes a hook registered with `fablex.hooks.on`.
 ---@param handle integer
 ---@return boolean
 function FablexHooks.off(handle) end
@@ -451,6 +478,10 @@ function fablex.wait(seconds) end
 ---@return number
 function fablex.now() end
 
+---Optional lifecycle callback invoked once, after every mod's scripts have loaded.
+---@type fun()?
+on_init = nil
+
 ---Optional lifecycle callback invoked before world state finishes loading.
 ---@type fun()?
 on_world_pre_init = nil
@@ -458,6 +489,25 @@ on_world_pre_init = nil
 ---Optional lifecycle callback invoked once the world is ready.
 ---@type fun()?
 on_world_ready = nil
+
+---Optional callback invoked after this mod is hot-reloaded. Before it runs, the new
+---scripts get `on_init`, `on_world_pre_init` and `on_world_ready` again (only those the
+---game has already reached), so most mods need nothing here.
+---@type fun()?
+on_reload = nil
+
+---Optional callback invoked just before the game writes a save (co-save values set here
+---are included).
+---@type fun()?
+on_save = nil
+
+---Optional callback invoked after the game loads a save and its co-save.
+---@type fun()?
+on_load = nil
+
+---Optional callback invoked when the game exits.
+---@type fun()?
+on_shutdown = nil
 
 ---Optional per-frame callback. Counts toward `lua_limits.max_instructions_per_tick` and the
 ---shared frame budget; `dt_seconds` covers every frame since the last call.

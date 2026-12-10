@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "mod_id": "first-lua-mod",
+  "name": "Hero Boost",
+  "version": "0.1.0",
+  "abi_version": "0.1",
+  "author": "FableExt Contributors",
+  "description": "The finished mod from the first Lua mod tutorial: god mode, a damage boost and a few potions, all set from config.",
+  "license": "MIT",
+  "tiers": {
+    "scripts": [
+      "scripts/init.lua"
+    ]
+  }
+}

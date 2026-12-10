@@ -731,9 +731,12 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     // of their scripts run.
     let mut merged_configs = BTreeMap::new();
     for resolved in &rt.resolved_mods {
-        let user_toml = cfg_override_dir.join(format!("{}.toml", resolved.mod_id));
-        if let Ok(raw) = fs::read_to_string(&user_toml) {
-            merged_configs.insert(resolved.mod_id.clone(), raw);
+        if let Some(merged) = crate::native_loader::merged_config_toml(
+            resolved.mod_dir.as_deref(),
+            &cfg_override_dir,
+            &resolved.mod_id,
+        ) {
+            merged_configs.insert(resolved.mod_id.clone(), merged);
         }
     }
     let mut native_plugins = NativePluginManager::new(NativeHostContext {

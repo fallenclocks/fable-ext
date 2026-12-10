@@ -20,6 +20,16 @@ export default defineConfig({
       plugins: [starlightLinksValidator()],
       sidebar: [
         {
+          label: 'Tutorials',
+          items: [
+            { label: 'Start here', slug: 'tutorials' },
+            { label: 'Your first Lua mod', slug: 'tutorials/first-lua-mod' },
+            { label: 'Your first Rust mod', slug: 'tutorials/first-rust-mod' },
+            { label: 'Your first C++ mod', slug: 'tutorials/first-cpp-mod' },
+            { label: 'Example gallery', slug: 'examples/gallery' },
+          ],
+        },
+        {
           label: 'Getting Started',
           items: [
             { label: 'Installation & Proton', slug: 'getting-started/installation' },

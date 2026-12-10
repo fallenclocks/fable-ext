@@ -1,0 +1,734 @@
+//! Headless mock game loop for mod authors (`fablex run`, the `fablex-mock` binary).
+//!
+//! Loads one or more mods (Lua scripts and native plugins) against a [`MockEngineBridge`] with
+//! every RPG domain and the in-memory gameplay bridge enabled, then plays a short scripted
+//! session: `on_init`, `on_world_pre_init`, a number of frames with `on_world_ready` partway
+//! through, and `on_shutdown`. Every `fablex.log` line and native plugin log line is printed
+//! as it happens, so authors see their mod run in seconds without the game.
+//!
+//! With `watch`, the loop keeps running at about 60 frames a second and hot-reloads Lua and
+//! config files on save, exactly like `[dev] hot_reload = true` in the game.
+//!
+//! Nothing here touches a game process, game files or Win32 hooks; it runs the same on Linux,
+//! macOS and Windows.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use fablex_bridge_api::{EngineBridge, HookContext, HookPoint, MockEngineBridge};
+use fablex_scene::{
+    discover_mods_dir, CallbackMultiplexer, Diagnostic, LoadOrderSolver, ModCandidate, ModManifest,
+    ResolvedMod, Severity, SolveOptions,
+};
+use fablex_script::{ScriptHost, ScriptHostOptions};
+use fablex_sdk::CoSaveStore;
+
+use crate::hot_reload::{HotReloader, WatchedModRoot};
+use crate::native_loader::{NativeHostContext, NativePluginManager};
+
+/// Options for one mock session.
+#[derive(Debug, Clone)]
+pub struct MockOptions {
+    /// Mod folders (containing `manifest.json`) or mods folders (containing mod folders).
+    pub inputs: Vec<PathBuf>,
+    /// Frames to run before shutting down (ignored with `watch`).
+    pub frames: u32,
+    /// Frame on which `on_world_ready` fires (0 = before the first frame).
+    pub world_ready_frame: u32,
+    /// Seconds per simulated frame.
+    pub dt_seconds: f32,
+    /// Keep running and hot-reload Lua and config files until the process is stopped.
+    pub watch: bool,
+    /// Text that must appear in at least one log line for the run to pass.
+    pub expect: Vec<String>,
+    /// Folder for players' config overrides (`<mod_id>.toml`); defaults to `_config/` next
+    /// to the mods.
+    pub config_dir: Option<PathBuf>,
+    /// Print framework log lines too, not only mod logs.
+    pub verbose: bool,
+}
+
+impl Default for MockOptions {
+    fn default() -> Self {
+        Self {
+            inputs: Vec::new(),
+            frames: 120,
+            world_ready_frame: 1,
+            dt_seconds: 1.0 / 60.0,
+            watch: false,
+            expect: Vec::new(),
+            config_dir: None,
+            verbose: false,
+        }
+    }
+}
+
+/// One line of mod output captured during the session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MockLogLine {
+    /// Frame the line was written in (0 = during load).
+    pub frame: u64,
+    /// Mod that wrote it.
+    pub mod_id: String,
+    /// `trace`, `debug`, `info`, `warn` or `error`.
+    pub level: String,
+    /// The text.
+    pub message: String,
+}
+
+/// What a mock session did.
+#[derive(Debug, Default)]
+pub struct MockReport {
+    /// Mods loaded, in load order.
+    pub loaded: Vec<String>,
+    /// Native plugin files that loaded, by mod.
+    pub plugins: Vec<(String, PathBuf)>,
+    /// Every mod log line, in order.
+    pub logs: Vec<MockLogLine>,
+    /// Problems found: load-order errors, quarantined scripts, plugins that failed to load.
+    pub errors: Vec<String>,
+    /// `expect` strings that never appeared.
+    pub missing_expectations: Vec<String>,
+    /// Frames run.
+    pub frames: u64,
+}
+
+impl MockReport {
+    /// True when nothing failed and every expectation was met.
+    #[must_use]
+    pub fn passed(&self) -> bool {
+        self.errors.is_empty() && self.missing_expectations.is_empty()
+    }
+}
+
+/// Native plugin log lines captured from the `tracing` events of `native_loader`.
+#[derive(Clone, Default)]
+struct NativeLogSink {
+    lines: Arc<Mutex<Vec<(String, String, String)>>>,
+}
+
+impl std::fmt::Debug for NativeLogSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeLogSink").finish_non_exhaustive()
+    }
+}
+
+static NATIVE_SINK: std::sync::OnceLock<NativeLogSink> = std::sync::OnceLock::new();
+
+fn native_sink() -> &'static NativeLogSink {
+    NATIVE_SINK.get_or_init(NativeLogSink::default)
+}
+
+struct FieldGrab {
+    mod_id: Option<String>,
+    message: Option<String>,
+    rest: String,
+}
+
+impl tracing::field::Visit for FieldGrab {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "mod_id" => self.mod_id = Some(value.to_owned()),
+            "message" => self.message = Some(value.to_owned()),
+            other => {
+                let _ = write!(self.rest, " {other}={value}");
+            }
+        }
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "mod_id" => self.mod_id = Some(format!("{value:?}").trim_matches('"').to_owned()),
+            "message" => self.message = Some(format!("{value:?}")),
+            other => {
+                let _ = write!(self.rest, " {other}={value:?}");
+            }
+        }
+    }
+}
+
+/// Routes plugin log lines (and, when verbose, framework lines) to the mock's output.
+struct MockTracing {
+    verbose: bool,
+}
+
+impl tracing::Subscriber for MockTracing {
+    fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+        meta.target().contains("native_loader")
+            || meta.target().contains("hot_reload")
+            || (self.verbose && *meta.level() <= tracing::Level::INFO)
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut grab = FieldGrab {
+            mod_id: None,
+            message: None,
+            rest: String::new(),
+        };
+        event.record(&mut grab);
+        let meta = event.metadata();
+        let level = meta.level().as_str().to_ascii_lowercase();
+        let message = grab.message.unwrap_or_default();
+        if meta.target().contains("native_loader") {
+            if let Some(mod_id) = grab.mod_id {
+                native_sink()
+                    .lines
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((mod_id, level, message));
+                return;
+            }
+        }
+        if meta.target().contains("hot_reload") {
+            // The watch loop prints reload results and the script host's diagnostics.
+            return;
+        }
+        if self.verbose {
+            eprintln!("  [fablex] {level:<5} {message}{}", grab.rest);
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// Finds a mod's built plugin: the path in `manifest.json` first, then the usual build output
+/// folders, using this platform's library name (`foo.dll`, `libfoo.so`, `libfoo.dylib`).
+#[must_use]
+pub fn find_plugin_file(mod_dir: &Path, declared: &str) -> Option<PathBuf> {
+    let direct = mod_dir.join(declared);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let stem = Path::new(declared).file_stem()?.to_str()?.to_owned();
+    let names: Vec<String> = if cfg!(windows) {
+        vec![format!("{stem}.dll")]
+    } else if cfg!(target_os = "macos") {
+        vec![format!("lib{stem}.dylib"), format!("{stem}.dylib")]
+    } else {
+        vec![format!("lib{stem}.so"), format!("{stem}.so")]
+    };
+    let dirs = [
+        "plugins",
+        "target/debug",
+        "target/release",
+        "build",
+        "build/Debug",
+        "build/Release",
+        "build/RelWithDebInfo",
+    ];
+    for dir in dirs {
+        for name in &names {
+            let candidate = mod_dir.join(dir).join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn format_diag(d: &Diagnostic) -> String {
+    let mods = if d.mods.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", d.mods.join(", "))
+    };
+    format!(
+        "{}{mods} {}: {} Fix: {}",
+        d.code, d.what, d.why, d.how_to_fix
+    )
+}
+
+/// Collects candidates from mod folders and mods folders, then solves the load order.
+fn resolve_inputs(inputs: &[PathBuf]) -> (Vec<ResolvedMod>, Vec<String>) {
+    let mut candidates = Vec::new();
+    let mut diags = Vec::new();
+    for input in inputs {
+        let manifest = input.join("manifest.json");
+        if manifest.is_file() {
+            let fallback = input.file_name().and_then(|n| n.to_str());
+            match ModManifest::from_file(&manifest, fallback) {
+                Ok(m) => candidates.push(ModCandidate {
+                    manifest: m,
+                    mod_dir: Some(input.clone()),
+                    manifest_path: Some(manifest),
+                }),
+                Err(d) => diags.push(d),
+            }
+            continue;
+        }
+        match discover_mods_dir(input) {
+            Ok(found) => {
+                candidates.extend(found.candidates);
+                diags.extend(found.diagnostics);
+            }
+            Err(d) => diags.push(d),
+        }
+    }
+    let solved = LoadOrderSolver::solve(&candidates, diags, &SolveOptions::default());
+    let errors = solved
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(format_diag)
+        .collect();
+    (solved.ordered_mods, errors)
+}
+
+fn default_config_dir(inputs: &[PathBuf]) -> Option<PathBuf> {
+    let first = inputs.first()?;
+    let mods_root = if first.join("manifest.json").is_file() {
+        first.parent()?.to_path_buf()
+    } else {
+        first.clone()
+    };
+    let dir = mods_root.join("_config");
+    dir.is_dir().then_some(dir)
+}
+
+/// Prints lines as they arrive and keeps them for the report.
+struct Printer {
+    script_cursor: usize,
+    native_cursor: usize,
+    diag_seq: u64,
+    width: usize,
+}
+
+impl Printer {
+    fn drain(&mut self, host: &ScriptHost, frame: u64, report: &mut MockReport) {
+        let (lua, next) = host.logs_since(self.script_cursor);
+        self.script_cursor = next;
+        for entry in lua {
+            self.emit(
+                report,
+                MockLogLine {
+                    frame,
+                    mod_id: entry.mod_id,
+                    level: entry.level.to_owned(),
+                    message: entry.message,
+                },
+            );
+        }
+        let native: Vec<(String, String, String)> = {
+            let lines = native_sink()
+                .lines
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let out = lines.get(self.native_cursor..).unwrap_or_default().to_vec();
+            self.native_cursor = lines.len();
+            out
+        };
+        for (mod_id, level, message) in native {
+            self.emit(
+                report,
+                MockLogLine {
+                    frame,
+                    mod_id,
+                    level,
+                    message,
+                },
+            );
+        }
+        let (diags, seq) = host.diagnostics_since(self.diag_seq);
+        self.diag_seq = seq;
+        for d in diags.iter().filter(|d| d.severity == Severity::Error) {
+            let line = format_diag(d);
+            eprintln!("  error  {line}");
+            report.errors.push(line);
+        }
+    }
+
+    fn emit(&self, report: &mut MockReport, line: MockLogLine) {
+        println!(
+            "  [frame {:>4}] {:<width$}  {:<5}  {}",
+            line.frame,
+            line.mod_id,
+            line.level,
+            line.message,
+            width = self.width
+        );
+        report.logs.push(line);
+    }
+}
+
+/// Runs one mock session and returns what happened. Prints progress to stdout/stderr.
+#[must_use]
+pub fn run(options: &MockOptions) -> MockReport {
+    let _ = tracing::subscriber::set_global_default(MockTracing {
+        verbose: options.verbose,
+    });
+    let mut report = MockReport::default();
+
+    let (mods, solve_errors) = resolve_inputs(&options.inputs);
+    for e in solve_errors {
+        eprintln!("  error  {e}");
+        report.errors.push(e);
+    }
+    if mods.is_empty() {
+        report
+            .errors
+            .push("no mods to run: pass a mod folder (with manifest.json) or a mods folder".into());
+        eprintln!(
+            "  error  {}",
+            report.errors.last().map_or("", String::as_str)
+        );
+        return report;
+    }
+
+    let config_dir = options
+        .config_dir
+        .clone()
+        .or_else(|| default_config_dir(&options.inputs));
+    let bridge: Arc<dyn EngineBridge> = Arc::new(
+        MockEngineBridge::new()
+            .with_all_mock_domains()
+            .with_mock_gameplay(),
+    );
+    let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
+    let host = Arc::new(ScriptHost::new(ScriptHostOptions {
+        engine_bridge: bridge,
+        multiplexer: Arc::new(CallbackMultiplexer::new()),
+        cosave: Arc::clone(&cosave),
+        config_override_dir: config_dir.clone(),
+    }));
+
+    let width = mods
+        .iter()
+        .map(|m| m.mod_id.len())
+        .max()
+        .unwrap_or(8)
+        .max(8);
+    let mut printer = Printer {
+        script_cursor: 0,
+        native_cursor: native_sink()
+            .lines
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len(),
+        diag_seq: 0,
+        width,
+    };
+
+    println!(
+        "fablex mock game: {} mod(s), mock bridge with every domain and gameplay enabled",
+        mods.len()
+    );
+    for m in &mods {
+        println!("  load   {} {}", m.mod_id, m.manifest.version);
+        report.loaded.push(m.mod_id.clone());
+    }
+
+    // Native plugins first, as in the game.
+    let mut merged_configs = BTreeMap::new();
+    let override_dir = config_dir
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("_no_config_overrides_"));
+    for m in &mods {
+        if let Some(merged) =
+            crate::native_loader::merged_config_toml(m.mod_dir.as_deref(), &override_dir, &m.mod_id)
+        {
+            merged_configs.insert(m.mod_id.clone(), merged);
+        }
+    }
+    let mut natives = NativePluginManager::new(NativeHostContext {
+        event_bus: Arc::clone(host.event_bus()),
+        cosave: Arc::clone(&cosave),
+        merged_configs: Mutex::new(merged_configs),
+        domain_available: [true; 6],
+    });
+    for m in &mods {
+        let (Some(dir), Some(tiers)) = (&m.mod_dir, &m.manifest.tiers) else {
+            continue;
+        };
+        for declared in &tiers.plugins {
+            let Some(file) = find_plugin_file(dir, declared.as_str()) else {
+                let msg = format!(
+                    "[{}] plugin '{}' not found. Build it first (cargo build, or cmake --build build); \
+                     fablex run also looks in target/debug, target/release and build/",
+                    m.mod_id,
+                    declared.as_str()
+                );
+                eprintln!("  error  {msg}");
+                report.errors.push(msg);
+                continue;
+            };
+            println!("  plugin {} <- {}", m.mod_id, file.display());
+            match natives.load_plugin(&m.mod_id, &file) {
+                Ok(()) => report.plugins.push((m.mod_id.clone(), file)),
+                Err(err) => {
+                    let msg = format!("[{}] {err}", m.mod_id);
+                    eprintln!("  error  {msg}");
+                    report.errors.push(msg);
+                }
+            }
+        }
+    }
+    printer.drain(&host, 0, &mut report);
+
+    host.load_resolved_mods(&mods, None);
+    printer.drain(&host, 0, &mut report);
+    let _ = host.dispatch_lifecycle_global("on_init", None);
+    let _ = host.dispatch_lifecycle_global("on_world_pre_init", None);
+    natives.fire_world_pre_init();
+    printer.drain(&host, 0, &mut report);
+
+    let mut reloader = if options.watch {
+        let roots: Vec<WatchedModRoot> = mods
+            .iter()
+            .filter_map(|m| {
+                m.mod_dir.as_ref().map(|d| WatchedModRoot {
+                    mod_id: m.mod_id.clone(),
+                    watch_root: d.clone(),
+                })
+            })
+            .collect();
+        let anchor = config_dir
+            .as_ref()
+            .and_then(|d| d.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+        match HotReloader::start(&anchor, roots) {
+            Ok(r) => Some(r),
+            Err(err) => {
+                eprintln!("  error  could not start the file watcher: {err}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if options.watch {
+        println!(
+            "  watch  hot reload on: save a .lua or .toml file to reload its mod (Ctrl+C to stop)"
+        );
+    }
+
+    let world_ready = |host: &ScriptHost, natives: &NativePluginManager| {
+        let mut ctx = HookContext::new(HookPoint::WorldReady);
+        host.dispatch_hook(&HookPoint::WorldReady, &mut ctx);
+        let _ = host.dispatch_lifecycle_global("on_world_ready", None);
+        natives.fire_world_ready();
+    };
+    if options.world_ready_frame == 0 {
+        world_ready(&host, &natives);
+        printer.drain(&host, 0, &mut report);
+    }
+
+    let frame_time = Duration::from_secs_f32(options.dt_seconds.max(0.001));
+    let mut frame: u64 = 0;
+    loop {
+        if !options.watch && frame >= u64::from(options.frames) {
+            break;
+        }
+        frame += 1;
+        let started = Instant::now();
+        if let Some(ref mut r) = reloader {
+            for (mod_id, ok) in r.process_reloads(&host) {
+                if ok {
+                    println!("  reload {mod_id}: ok");
+                } else {
+                    println!("  reload {mod_id}: failed, the previous version keeps running");
+                }
+            }
+        }
+        let _ = host.run_frame(options.dt_seconds);
+        natives.tick_all(options.dt_seconds);
+        if frame == u64::from(options.world_ready_frame) {
+            world_ready(&host, &natives);
+        }
+        printer.drain(&host, frame, &mut report);
+        if options.watch {
+            if let Some(rest) = frame_time.checked_sub(started.elapsed()) {
+                std::thread::sleep(rest);
+            }
+        }
+    }
+    report.frames = frame;
+
+    let _ = host.dispatch_lifecycle_global("on_shutdown", None);
+    printer.drain(&host, frame, &mut report);
+    natives.unload_all();
+    printer.drain(&host, frame, &mut report);
+
+    for q in host.quarantined_mods() {
+        let msg = format!("[{q}] scripts were stopped after an error (see above)");
+        if !report.errors.iter().any(|e| e.contains(&q)) {
+            report.errors.push(msg);
+        }
+    }
+    for want in &options.expect {
+        if !report
+            .logs
+            .iter()
+            .any(|l| l.message.contains(want.as_str()))
+        {
+            report.missing_expectations.push(want.clone());
+        }
+    }
+
+    println!(
+        "fablex mock game: {} frame(s), {} log line(s), {} error(s)",
+        report.frames,
+        report.logs.len(),
+        report.errors.len()
+    );
+    for missing in &report.missing_expectations {
+        println!("  FAIL   expected a log line containing {missing:?}");
+    }
+    if report.passed() {
+        println!("  PASS");
+    }
+    report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lua_mod(root: &Path, id: &str, script: &str) -> PathBuf {
+        let dir = root.join(id);
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "mod_id": id,
+                "name": id,
+                "version": "1.0.0",
+                "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
+                "tiers": { "scripts": ["scripts/init.lua"] }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("scripts/init.lua"), script).unwrap();
+        dir
+    }
+
+    fn opts(inputs: Vec<PathBuf>, expect: &[&str]) -> MockOptions {
+        MockOptions {
+            inputs,
+            frames: 5,
+            expect: expect.iter().map(|s| (*s).to_owned()).collect(),
+            ..MockOptions::default()
+        }
+    }
+
+    #[test]
+    fn lua_mod_runs_with_lifecycle_and_gameplay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(
+            tmp.path(),
+            "cheat_demo",
+            r#"
+            fablex.log.info("loaded")
+            function on_world_ready()
+              fablex.player.set_god_mode(true)
+              fablex.inventory.add_item("fable:health_potion", 3)
+              fablex.log.info("potions=" .. fablex.inventory.get_count("fable:health_potion"))
+            end
+            local frames = 0
+            function on_tick() frames = frames + 1 end
+            function on_shutdown() fablex.log.info("frames=" .. frames) end
+            "#,
+        );
+        let report = run(&opts(vec![dir], &["loaded", "potions=3", "frames=5"]));
+        assert!(report.passed(), "{report:?}");
+        assert_eq!(report.loaded, vec!["cheat_demo".to_owned()]);
+        let ready = report
+            .logs
+            .iter()
+            .find(|l| l.message == "potions=3")
+            .unwrap();
+        assert_eq!(ready.frame, 1, "world ready fires on frame 1 by default");
+    }
+
+    #[test]
+    fn mods_folder_loads_every_mod_and_events_cross_mods() {
+        let tmp = tempfile::tempdir().unwrap();
+        lua_mod(
+            tmp.path(),
+            "listener",
+            r#"fablex.events.on("talker.hi", function(p) fablex.log.info("heard " .. p.n) end)"#,
+        );
+        lua_mod(
+            tmp.path(),
+            "talker",
+            r#"function on_world_ready() fablex.events.emit("talker.hi", { n = 7 }) end"#,
+        );
+        let report = run(&opts(vec![tmp.path().to_path_buf()], &["heard 7"]));
+        assert!(report.passed(), "{report:?}");
+        assert_eq!(report.loaded.len(), 2);
+    }
+
+    #[test]
+    fn script_error_and_missing_expectation_fail_the_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(tmp.path(), "broken", "error('boom')");
+        let report = run(&opts(vec![dir], &["never printed"]));
+        assert!(!report.passed());
+        assert!(
+            report.errors.iter().any(|e| e.contains("broken")),
+            "{report:?}"
+        );
+        assert_eq!(
+            report.missing_expectations,
+            vec!["never printed".to_owned()]
+        );
+    }
+
+    #[test]
+    fn missing_plugin_is_an_error_with_a_build_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("native_demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("manifest.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "mod_id": "native_demo",
+                "name": "Native demo",
+                "version": "1.0.0",
+                "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
+                "tiers": { "plugins": ["plugins/native_demo.dll"] }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let report = run(&opts(vec![dir], &[]));
+        assert!(!report.passed());
+        assert!(report.errors[0].contains("Build it first"), "{report:?}");
+    }
+
+    #[test]
+    fn plugin_search_uses_platform_names_and_build_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let built = if cfg!(windows) {
+            "target/debug/my_mod.dll"
+        } else if cfg!(target_os = "macos") {
+            "target/debug/libmy_mod.dylib"
+        } else {
+            "target/debug/libmy_mod.so"
+        };
+        let file = tmp.path().join(built);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(
+            find_plugin_file(tmp.path(), "plugins/my_mod.dll"),
+            Some(file)
+        );
+        assert_eq!(find_plugin_file(tmp.path(), "plugins/other.dll"), None);
+    }
+}
