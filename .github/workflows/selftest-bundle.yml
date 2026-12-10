@@ -79,6 +79,10 @@ jobs:
           [boot]
           allowed_exes = ["dummy-dx12-host.exe"]
           stage1_fallback_seconds = 0
+          [ui]
+          # The console cases need the overlay: they open the console on the host's own
+          # window and check input capture and release.
+          overlay_enabled = true
           [dev]
           hot_reload = true
           world_ready_after_frames = 600
