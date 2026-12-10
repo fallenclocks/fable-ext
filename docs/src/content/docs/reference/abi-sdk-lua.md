@@ -31,5 +31,33 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
   - `fablex.config.load()`
   - `fablex.cosave.{get,set,delete}`
   - `fablex.events.{emit,subscribe,unsubscribe}`
-  - `fablex.domains.{character,ui,economy,npc_social,combat,world}()`
+  - `fablex.domains.{character,ui,economy,npc_social,combat,world}()` (parked `0.x-experimental`)
+  - `fablex.player`, `fablex.inventory`, `fablex.stats` (gameplay API; see [Write a cheat mod](/cookbook/write-a-cheat-mod/). Item and stat IDs are placeholders until the game build is mapped.)
   - Lifecycle hooks: `fablex.on_register`, `fablex.on_world_pre_init`, `fablex.on_world_ready`, `fablex.on_tick`
+
+### Using the stubs in VS Code (LuaLS)
+
+1. Install the **Lua** extension (sumneko / LuaLS) in VS Code.
+2. Make sure `sdk-types/fablex_api.lua` is visible to the language server. A mod scaffolded with `fablex new <id> --tier script` already contains a `.luarc.json` that does this:
+
+```json
+{
+  "runtime.version": "Lua 5.4",
+  "workspace.library": ["sdk-types"],
+  "workspace.checkThirdParty": false,
+  "diagnostics.globals": ["fablex"]
+}
+```
+
+3. Adjust the `workspace.library` path if `sdk-types` is not next to your mod. Open `scripts/init.lua` and type `fablex.` to get completion, signatures and type checking.
+
+## Keeping generated files in sync
+
+Both artifacts are generated from Rust and checked by tests, so they cannot silently drift:
+
+```bash
+cargo test -p fablex-script luals   # fablex_api.lua matches the generator
+cargo test -p fablex-abi            # fablex_sdk.h matches cbindgen output
+```
+
+If either fails, regenerate the file and commit it.

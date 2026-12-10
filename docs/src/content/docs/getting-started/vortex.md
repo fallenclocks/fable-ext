@@ -1,0 +1,33 @@
+---
+title: Vortex Diagnostics Extension
+description: A standalone Vortex extension that runs fablex check on your deployed mods and shows conflicts inside Vortex. Post-launch status.
+---
+
+:::note[Status: post-launch]
+The Vortex extension is a companion tool that lives in `vortex-extension/` in the repository. It is not part of the launch download and is not a Vortex game-support extension. Treat it as a post-launch add-on.
+:::
+
+The extension runs `fablex check <FableExtMods> --json` on your deployed mod set and shows conflicts, schema errors, missing domains and dependency cycles inside Vortex. It mirrors the MO2 diagnostics plugin: same CLI invocation, same defaults (errors and warnings shown, info hidden). It activates only when the active game id is `fable`.
+
+## What it does
+
+- A health check when Fable becomes the active game.
+- After every deploy, it re-runs the check and raises a notification (error or warning) with a **Details** button that opens a per-mod report.
+- A **Check FableExt conflicts** button on the Mods page runs it on demand.
+
+## Install
+
+1. In `vortex-extension/`, run `npm run package` to create `dist/fablex-vortex-diagnostics-<version>.zip`.
+2. In Vortex open Extensions, choose **Install From File**, and pick the zip. Alternatively copy the files into `%APPDATA%\Vortex\plugins\fablex-diagnostics\` so `info.json` and `index.js` sit directly in that folder, and restart Vortex.
+
+## Locating the fablex CLI
+
+Searched in order: `cliPath` in the settings file, the `FABLEX_BIN` environment variable, `<game>/FableExtMods/_bin/`, each installed mod's staging folder (and its `_bin/`), the game folder, then `PATH`. If none is found, a warning lists where it looked.
+
+Settings live in `%APPDATA%\Vortex\fablex-diagnostics.json` (there is no settings UI yet):
+
+```json
+{ "cliPath": "C:\\tools\\fablex.exe", "timeoutSeconds": 15, "includeWarnings": true, "includeInfo": false }
+```
+
+See also [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/) and the [error code catalog](/reference/error-codes/). The full source README is `vortex-extension/README.md`.
