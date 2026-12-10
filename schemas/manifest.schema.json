@@ -34,7 +34,7 @@
     },
     "abi_version": {
       "$ref": "#/$defs/abiVersion",
-      "description": "Target FableExt C ABI version (major.minor or major.minor.patch, e.g. \"1.0\" or \"1.0.0\"). Syntax-validated here; runtime compatibility is negotiated by fablex-scene (FX-E108)."
+      "description": "Target FableExt C ABI version (major.minor or major.minor.patch, e.g. \"0.1\" or \"0.1.0\"). Syntax-validated here; runtime compatibility is negotiated by fablex-scene (FX-E108)."
     },
     "author": {
       "type": "string",

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use fablex_abi::FABLEX_ABI_MAJOR;
-use fablex_bridge_api::{EngineBridge, HookContext, HookPoint, MockEngineBridge};
+use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
+use fablex_bridge_api::{EngineBridge, HookContext, HookPoint};
 use fablex_scene::{
     CallbackMultiplexer, Diagnostic, ErrorCode, LuaLimits, ModManifest, ResolvedMod, Severity,
     TransactionLog,
@@ -53,10 +53,14 @@ impl std::fmt::Debug for ScriptHostOptions {
     }
 }
 
+/// Test/CLI default backed by a `MockEngineBridge` with every domain enabled (`mock` feature).
+#[cfg(feature = "mock")]
 impl Default for ScriptHostOptions {
     fn default() -> Self {
         Self {
-            engine_bridge: Arc::new(MockEngineBridge::new().with_all_mock_domains()),
+            engine_bridge: Arc::new(
+                fablex_bridge_api::MockEngineBridge::new().with_all_mock_domains(),
+            ),
             multiplexer: Arc::new(CallbackMultiplexer::new()),
             cosave: Arc::new(Mutex::new(CoSaveStore::new())),
             config_override_dir: None,
@@ -105,8 +109,9 @@ impl ScriptHost {
         }
     }
 
-    /// Convenience constructor backed by a fresh [`MockEngineBridge`] with all 6 RPG
-    /// domains enabled.
+    /// Convenience constructor backed by a fresh `MockEngineBridge` with all 6 RPG
+    /// domains enabled (`mock` feature only).
+    #[cfg(feature = "mock")]
     #[must_use]
     pub fn with_mock_bridge() -> Self {
         Self::new(ScriptHostOptions::default())
@@ -230,7 +235,7 @@ impl ScriptHost {
             "mod_id": mod_id,
             "name": mod_id,
             "version": "1.0.0",
-            "abi_version": format!("{FABLEX_ABI_MAJOR}.0"),
+            "abi_version": format!("{FABLEX_ABI_MAJOR}.{FABLEX_ABI_MINOR}"),
         });
         let mut manifest = ModManifest::from_json_value(manifest_val, Some(mod_id), None)?;
         manifest.lua_limits = limits;

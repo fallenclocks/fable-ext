@@ -5,6 +5,8 @@ description: Copy-pasteable recipes across character meshes, DX12 UI overlays, e
 
 Practical recipes combining Tier 1 `.patch.json` edits, Tier 2 Lua 5.4 scripts, and the six capability-gated `0.x-experimental` RPG domains (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`).
 
+> **Parked for launch:** these domains are not available in-game yet (see [RPG Domains](/reference/rpg-domains/)). The recipes show the planned shape and run against `MockEngineBridge` in tests.
+
 ## Recipe 1: Character Meshes & Runtime Morph Weights (`character`)
 
 Override a hero slot `.modelbin` via `assets/` and adjust `Mrph` morph weights from Lua when the `character` domain is available:

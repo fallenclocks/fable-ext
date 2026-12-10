@@ -400,6 +400,7 @@ name = "fablex-bridge-api"
 version = "0.1.0"
 dependencies = [
  "fablex-abi",
+ "fablex-bridge-api",
  "fablex-sdk",
  "serde",
  "serde_json",
@@ -465,6 +466,7 @@ dependencies = [
  "fablex-addrlib",
  "fablex-bridge-api",
  "fablex-scene",
+ "fablex-script",
  "fablex-sdk",
  "mlua",
  "serde",
@@ -480,6 +482,7 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "fablex-abi",
+ "fablex-sdk",
  "serde",
  "serde_json",
  "tempfile",
@@ -596,6 +599,7 @@ dependencies = [
  "minhook",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tracing",

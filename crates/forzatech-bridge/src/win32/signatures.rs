@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 
 use fablex_bridge_api::pattern::MAX_REPORTED_MATCHES;
-use fablex_bridge_api::{BridgeError, BridgeResult, BytePattern, GameBuildInfo};
+use fablex_bridge_api::{BridgeError, BridgeResult, BytePattern};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HMODULE};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -155,17 +155,6 @@ pub(crate) fn scan_main_module_signature(pattern: &BytePattern) -> BridgeResult<
             })
         }
     }
-}
-
-/// Derives host [`GameBuildInfo`] from the live Windows executable when available.
-pub(crate) fn probe_host_build_info() -> GameBuildInfo {
-    let mut info = GameBuildInfo::default();
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(stem) = exe_path.file_name().and_then(|n| n.to_str()) {
-            info.exe_version = format!("win32-host:{stem}");
-        }
-    }
-    info
 }
 
 unsafe fn read_pe_image_size(base: usize) -> Option<usize> {

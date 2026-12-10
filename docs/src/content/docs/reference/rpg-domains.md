@@ -5,7 +5,9 @@ description: Reference for FableExt's six capability-gated gameplay domains expo
 
 FableExt exposes six gameplay domains behind versioned capability queries (`FablexHostApi::query_domain` in C/Rust, `FableRpgBridge` in `fablex-bridge-api`, and `fablex.domains.*` in Lua 5.4).
 
-> **Pre-Launch Stability Policy:** Core lifecycle, VFS, patch engine, Lua runtime, and co-save contracts freeze at `v1.0` in Phase 0. All six RPG domains below remain explicitly **`0.x-experimental`** (`FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1`) until verified against Fable's live Steam binary, promoting individually to `v1` as adapters stabilize.
+> **Parked for launch.** The six RPG domains below are not part of the launch surface. The in-game host answers every `query_domain` call with `NULL` (and `fablex.domains.*` returns `nil`), except the host-owned overlay `ui` registry, until each domain is implemented and verified against the released game. The Rust SDK wrappers sit behind the `experimental-domains` feature of `fablex-sdk`, and the `MockEngineBridge` that simulates them is only built with the `mock` feature of `fablex-bridge-api` (tests and the CLI). The C ABI as a whole is `0.x` until about a month after launch, so breaking changes are still allowed. Core boot, VFS, patching, Lua and co-saves do not depend on any domain.
+>
+> Write mods so they work when a domain is missing: check for `nil` / `None` instead of listing the domain in `required_domains`, which fails with `FX-E109` on today's builds.
 
 Mods declare required domains under `"required_domains"` in `manifest.json`; missing or signature-degraded domains (`FX-E302`) emit `FX-E109` for hard requirements or return `None` / `nil` for graceful degradation.
 

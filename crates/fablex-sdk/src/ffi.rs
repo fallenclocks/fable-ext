@@ -5,9 +5,10 @@ use core::ffi::c_void;
 use std::fmt;
 use std::sync::Mutex;
 
+use fablex_abi::{has_valid_struct_size, FablexStatus};
+#[cfg(feature = "experimental-domains")]
 use fablex_abi::{
-    has_valid_struct_size, is_domain_version_compatible, unpack_domain_version, FablexStatus,
-    FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
+    is_domain_version_compatible, unpack_domain_version, FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
 };
 
 use crate::error::SdkError;
@@ -74,6 +75,7 @@ pub(crate) unsafe fn validate_vtable_ptr<'a, T>(
 ///
 /// Prevents safe callers from requesting major `>= 1` (which would cause V0/V1 vtable
 /// layout type confusion if a host served a breaking V1 struct) or accepting a `0.0` vtable.
+#[cfg(feature = "experimental-domains")]
 pub(crate) fn validate_v0_min_version(
     domain: &'static str,
     min_version: u32,
@@ -91,6 +93,7 @@ pub(crate) fn validate_v0_min_version(
 
 /// Validates that a returned domain vtable version shares the expected major version
 /// and satisfies `actual_minor >= min_minor`.
+#[cfg(feature = "experimental-domains")]
 pub(crate) fn validate_domain_version(
     domain: &'static str,
     actual_version: u32,

@@ -42,7 +42,7 @@ pub struct AbiVersion {
 }
 
 impl AbiVersion {
-    /// Returns `true` if this manifest's ABI target is compatible with the host ABI (`1.0`).
+    /// Returns `true` if this manifest's ABI target is compatible with the host ABI (`0.1`).
     #[must_use]
     pub const fn is_compatible_with_host(self) -> bool {
         is_abi_compatible(self.major, self.minor, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR)

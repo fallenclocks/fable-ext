@@ -19,6 +19,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+fablex-bridge-api = { workspace = true, features = ["mock"] }
 jsonschema.workspace = true
 tempfile.workspace = true
 

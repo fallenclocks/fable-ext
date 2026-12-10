@@ -75,6 +75,13 @@ jobs:
               exit 1
             fi
           done
+          # The in-game runtime must never be built with the MockEngineBridge.
+          for target in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu; do
+            if cargo tree -p fablex-stage -e features,normal --target "$target" | grep -q 'fablex-bridge-api feature "mock"'; then
+              echo "fablex-stage ($target) pulls in fablex-bridge-api/mock"
+              exit 1
+            fi
+          done
 
       - name: Verify C11/C++17 header compilation & codegen sync (Linux)
         if: runner.os == 'Linux'
@@ -250,7 +257,7 @@ jobs:
             "mod_id": "ci_faulty_native",
             "name": "CI Faulty Native Plugin",
             "version": "0.1.0",
-            "abi_version": "1.0",
+            "abi_version": "0.1",
             "tiers": {
               "plugins": ["plugins/ci_faulty_native.dll"]
             }

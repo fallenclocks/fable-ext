@@ -1,0 +1,54 @@
+---
+title: Runtime Boot & Config
+description: How fablex_core boots inside the game, and the keys in FableExtMods/_config/fablex.toml that control it.
+---
+
+All runtime settings live in `FableExtMods/_config/fablex.toml`. FableExt does not read environment variables for these, because Steam relaunches the game and drops them.
+
+## Two-stage boot
+
+The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starting, under the loader lock. Only safe work happens there.
+
+1. **Stage 0** (inside the proxy's bootstrap): checks the executable against the allowlist, reads config, identifies the game build, resolves mods, disables only the mods that fail checks, materializes the VFS and installs hooks. Logs `FX-I001`.
+2. **Stage 1** (on the first DX12 Present, on the render thread): opens the co-save store, loads native plugins, then Lua mods, then runs `on_init` and `on_world_pre_init`. Logs `FX-I003`.
+3. **Every frame**: each Present ticks the runtime with the real frame time (clamped to 0.25 s). Scripts never tick from a timer.
+4. **World ready**: fires once when the game reports the world is loaded (`FX-I004`).
+5. **Exit**: an `ExitProcess` hook runs `on_shutdown` and unloads mods (bounded to 2 seconds). It does not write a co-save: co-saves are written only when the game saves, so a co-save always matches its save file.
+
+If a native plugin fails to load in Stage 1, that mod and its dependents are disabled and the data patches and VFS files mounted in Stage 0 are rebuilt without them (`FX-I005`).
+
+In safe mode (`ui.overlay_enabled = false` with recon off) only the Present hooks are installed, which is all the runtime needs to tick. The resize, color-space, command-queue and XInput hooks are only installed for the overlay or recon.
+
+If no Present arrives within `boot.stage1_fallback_seconds`, Stage 1 runs anyway so the logs show what happened (`FX-W003`).
+
+## Keys
+
+```toml
+[boot]
+# Only boot inside these executables (case-insensitive). Omit to allow any
+# executable except known crash reporters and launchers.
+allowed_exes = ["Fable.exe"]
+# Seconds to wait for the first Present before running Stage 1 anyway. 0 disables.
+stage1_fallback_seconds = 30
+
+[ui]
+overlay_enabled = false   # FX-E310 when off
+
+[dev]
+# Watch mods' scripts/ folders and hot-reload Lua on change. Off for players.
+hot_reload = true
+# Test beds only: fire world-ready after this many frames.
+world_ready_after_frames = 600
+# Pretend to be this game build when checking game_build_range. Without this or a
+# file version in the game executable, build gating is skipped (FX-W002); Steam build
+# ids are logged but never compared against game_build_range.
+game_build_override = "1.0.0.0"
+```
+
+The executable name for Fable is not confirmed until Early Access, so the shipped config leaves `allowed_exes` unset (any executable except the built-in deny list).
+
+## Co-saves
+
+When the game saves to `<save>`, FableExt writes `<save>.fablex` next to it with an atomic replace. When the game loads `<save>`, the matching co-save is loaded; a missing one starts empty and a corrupt one is renamed to `<save>.fablex.corrupt` (`FX-E403`). If the file exists but cannot be read (for example a virus scanner holds it), it is retried briefly and then left in place; the session starts empty and the next save first moves it to `<save>.fablex.unread`, so it is never overwritten. The co-save format is `0.x` and may change before 1.0.
+
+The save, load and world-ready hook points in the game are wired through the address library once Fable's build is available.

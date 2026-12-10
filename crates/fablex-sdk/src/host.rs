@@ -8,6 +8,9 @@ use std::sync::Mutex;
 use fablex_abi::{
     is_abi_compatible, FablexBytes, FablexCallbackHandle, FablexEventCallbackFn, FablexHostApi,
     FablexLogLevel, FablexStatus, FablexStr, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR,
+};
+#[cfg(feature = "experimental-domains")]
+use fablex_abi::{
     FABLEX_DOMAIN_CHARACTER, FABLEX_DOMAIN_COMBAT, FABLEX_DOMAIN_ECONOMY, FABLEX_DOMAIN_NPC_SOCIAL,
     FABLEX_DOMAIN_UI, FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1, FABLEX_DOMAIN_WORLD,
 };
@@ -16,14 +19,17 @@ use serde::Serialize;
 
 use crate::config::{validate_mod_id, ConfigError};
 use crate::cosave::{validate_cosave_slug, CoSaveError, MAX_COSAVE_VALUE_BYTES};
+#[cfg(feature = "experimental-domains")]
 use crate::domains::{
     CharacterDomainClient, CombatDomainClient, DomainQueries, EconomyDomainClient,
     NpcSocialDomainClient, UiDomainClient, WorldDomainClient,
 };
 use crate::error::SdkError;
+#[cfg(feature = "experimental-domains")]
+use crate::ffi::validate_v0_min_version;
 use crate::ffi::{
-    catch_void_ffi_panic, check_host_status, read_host_bytes, retain_callback,
-    validate_v0_min_version, validate_vtable_ptr, OwnedCallback,
+    catch_void_ffi_panic, check_host_status, read_host_bytes, retain_callback, validate_vtable_ptr,
+    OwnedCallback,
 };
 
 type EventHandlerFn = Box<dyn Fn(&str, &str) + Send + Sync>;
@@ -585,7 +591,16 @@ impl<'a> HostApi<'a> {
             })
         })
     }
+}
 
+/// Parked RPG domain queries (`experimental-domains` feature).
+///
+/// The six game-side domains (character, ui, economy, npc_social, combat, world) are not part
+/// of the launch surface: the in-game host answers every query with `NULL` until a domain is
+/// implemented and verified against the real game. The shapes are kept so the work can resume
+/// after launch.
+#[cfg(feature = "experimental-domains")]
+impl<'a> HostApi<'a> {
     #[allow(unsafe_code)]
     fn raw_query_domain(
         &self,

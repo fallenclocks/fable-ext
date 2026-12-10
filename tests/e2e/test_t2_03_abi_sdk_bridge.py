@@ -13,7 +13,7 @@ from _helpers import compile_c_probe, find_tool, run_fablex
 CLANG_C11_PROBE = r"""
 #include "fablex_sdk.h"
 #include <stdint.h>
-_Static_assert(FABLEX_ABI_MAJOR == 1 && FABLEX_ABI_MINOR == 0, "ABI version");
+_Static_assert(FABLEX_ABI_MAJOR == 0 && FABLEX_ABI_MINOR == 1, "ABI version");
 _Static_assert(sizeof(FablexStatus) == 4, "status size");
 int clang_c11_check(const FablexHostApi *h) { return h != 0 ? (int)h->struct_size : 0; }
 """
@@ -21,7 +21,7 @@ int clang_c11_check(const FablexHostApi *h) { return h != 0 ? (int)h->struct_siz
 CLANG_CPP17_PROBE = r"""
 #include "fablex_sdk.h"
 #include <cstdint>
-static_assert(FABLEX_ABI_MAJOR == 1 && FABLEX_ABI_MINOR == 0, "ABI version");
+static_assert(FABLEX_ABI_MAJOR == 0 && FABLEX_ABI_MINOR == 1, "ABI version");
 static_assert(sizeof(FablexStatus) == 4, "status size");
 int clang_cpp17_check(const FablexHostApi *h) { return h != nullptr ? static_cast<int>(h->struct_size) : 0; }
 """
