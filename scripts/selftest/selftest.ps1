@@ -228,6 +228,8 @@ function Get-InstallPaths([string]$exeDir) {
         Proxy   = Join-Path $exeDir 'version.dll'
         Mods    = Join-Path $exeDir 'FableExtMods'
         Marker  = Join-Path (Join-Path $exeDir 'FableExtMods') $MarkerName
+        AppId   = Join-Path $exeDir 'steam_appid.txt'
+        AppIdOurs = Join-Path (Join-Path $exeDir 'FableExtMods') '.selftest-created-steam_appid'
     }
 }
 
@@ -254,6 +256,9 @@ function Assert-CanInstall($paths) {
 
 function Uninstall-Scratch($paths) {
     if (-not (Test-OurInstall $paths)) { return }
+    if ((Test-Path -LiteralPath $paths.AppIdOurs) -and (Test-Path -LiteralPath $paths.AppId)) {
+        Remove-Item -LiteralPath $paths.AppId -Force
+    }
     if (Test-Path -LiteralPath $paths.Proxy) { Remove-Item -LiteralPath $paths.Proxy -Force }
     if (Test-Path -LiteralPath $paths.Mods) { Remove-Item -LiteralPath $paths.Mods -Recurse -Force }
 }
@@ -266,6 +271,14 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
     Copy-Item -LiteralPath (Join-Path $bin 'version.dll') -Destination $paths.Proxy -Force
     $hash = (Get-FileHash -LiteralPath $paths.Proxy -Algorithm SHA256).Hash
     Write-Utf8 $paths.Marker $hash
+    # A game started outside Steam can exit at once and have Steam start it again
+    # (SteamAPI_RestartAppIfNecessary). That second process loses the environment
+    # switches and is not the one this script watches. steam_appid.txt next to the
+    # EXE tells the Steam API not to do that. Only ours is removed afterwards.
+    if ($scenario -ne 'gamepass' -and -not (Test-Path -LiteralPath $paths.AppId)) {
+        Write-Utf8 $paths.AppId $prof.SteamAppId
+        Write-Utf8 $paths.AppIdOurs 'created by the self-test'
+    }
     foreach ($f in @('fablex_core.dll', 'fablex-crashwatch.exe')) {
         Copy-Item -LiteralPath (Join-Path $bin $f) -Destination (Join-Path $mods "_bin\$f") -Force
     }
@@ -330,6 +343,25 @@ function Find-GameProcess($prof, [string]$exePath, [datetime]$after) {
     return $null
 }
 
+function Format-ExitCode($code) {
+    if ($null -eq $code) { return 'unknown' }
+    return ('0x{0:X8}' -f ([int64]$code -band 0xFFFFFFFF))
+}
+
+function Test-CrashExitCode($code) {
+    # NTSTATUS error codes (0xC0000005 access violation, 0xC0000409 fail-fast and
+    # so on) mean the process died; 0 or a small number is a normal exit.
+    if ($null -eq $code) { return $true }
+    return (([int64]$code -band 0xFFFFFFFF) -ge 0xC0000000)
+}
+
+function Stop-LeftoverGame($prof, [string]$exePath, [datetime]$after) {
+    # A game this launch started (or that Steam started for it) must not outlive it.
+    $p = Find-GameProcess $prof $exePath $after
+    if ($p) { return (Close-Game $p) }
+    return $null
+}
+
 function Close-Game($proc) {
     if ($null -eq $proc -or $proc.HasExited) { return 'already exited' }
     try { [void]$proc.CloseMainWindow() } catch { }
@@ -383,15 +415,31 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
         if (@($mine | Where-Object { $_.type -eq 'done' }).Count -gt 0) { $outcome = 'done'; break }
 
         if ($proc.HasExited) {
+            $exitCode = $null
+            try { $exitCode = $proc.ExitCode } catch { }
             # Steam can restart the game through itself; follow the new process once.
-            $other = Find-GameProcess $prof $ctx.ExePath $started
-            if (-not $relaunched -and $other -and $other.Id -ne $proc.Id) {
+            # Steam takes a few seconds to start it, so wait for it.
+            $other = $null
+            if (-not $relaunched) {
+                $waitUntil = (Get-Date).AddSeconds(60)
+                while ((Get-Date) -lt $waitUntil) {
+                    $other = Find-GameProcess $prof $ctx.ExePath $started
+                    if ($other -and $other.Id -ne $proc.Id) { break }
+                    $other = $null
+                    Start-Sleep -Seconds 2
+                }
+            }
+            if ($other) {
                 $proc = $other
                 $relaunched = $true
-                $note = 'Steam relaunched the game; environment-based switches were lost.'
+                $note = "The game exited (code $(Format-ExitCode $exitCode)) and Steam started it again; environment-based switches were lost."
                 continue
             }
-            if ($scenario -eq 'crash') { $outcome = 'crashed-as-planned' } else { $outcome = 'crash' }
+            $isCrash = Test-CrashExitCode $exitCode
+            if (-not $isCrash) { $outcome = 'exited' }
+            elseif ($scenario -eq 'crash') { $outcome = 'crashed-as-planned' }
+            else { $outcome = 'crash' }
+            $note = ($note + " Exit code $(Format-ExitCode $exitCode).").Trim()
             break
         }
         $sinceStart = ((Get-Date) - $started).TotalSeconds
@@ -401,6 +449,8 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     }
 
     $closeNote = Close-Game $proc
+    $left = Stop-LeftoverGame $prof $ctx.ExePath $started
+    if ($left) { $closeNote += "; another game process was still running: $left" }
     if ($scenario -eq 'crash') {
         # The watcher writes the dump and the bundle after the game dies.
         Start-Sleep -Seconds 10
@@ -507,7 +557,7 @@ function Get-CaseRows($launch) {
         } else {
             # A planned case with no result from this run's nonce is a failure.
             $why = 'no result'
-            if ($launch.Outcome -ne 'done') { $why = "no result (game outcome: $($launch.Outcome))" }
+            if ($launch.Outcome -ne 'done') { $why = "no result (game outcome: $($launch.Outcome); $($launch.Note))" }
             if ($launch.LastStarted -eq $id) { $why = "running when the game stopped ($($launch.Outcome))" }
             $rows += New-Row $launch.Scenario $id 'FAIL' $why
         }
@@ -563,6 +613,7 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
                 } elseif ($detail -match 'proxy boot path=fallback-thread') {
                     $rows += New-Row $scenario 'late_boot.fallback_thread' 'PASS' 'booted from the fallback thread'
                 } else {
+                    if (-not $detail) { $detail = 'no boot.stage0 result from this launch' }
                     $rows += New-Row $scenario 'late_boot.fallback_thread' 'FAIL' "boot path: $detail"
                 }
             }
@@ -776,18 +827,21 @@ try {
         $launches = @()
         $first = Invoke-Launch $ctx $sc @() @() 1
         $launches += $first
+        Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("launch $sc 1: outcome=$($first.Outcome) note=$($first.Note) close=$($first.Close)")
         if ($sc -eq 'crash') {
-            Write-Host "    outcome: $($first.Outcome)"
-        } elseif ($first.Outcome -eq 'crash' -or $first.Outcome -eq 'hang') {
+            Write-Host "    outcome: $($first.Outcome) $($first.Note)"
+        } elseif ($first.Outcome -eq 'crash' -or $first.Outcome -eq 'hang' -or $first.Outcome -eq 'exited') {
             # Relaunch once without whatever was running.
             $exclude = @()
             $drop = @()
             if ($first.CrashMod -and $first.CrashMod -like 'fablex_selftest_*') { $drop += $first.CrashMod }
             elseif ($first.LastStarted) { $exclude += $first.LastStarted }
-            Write-Warn2 "game $($first.Outcome) during $($first.LastStarted) $($first.CrashMod); relaunching once without it"
+            $during = (@($first.LastStarted, $first.CrashMod) | Where-Object { $_ }) -join ', '
+            if (-not $during) { $during = 'start-up, before any case ran' }
+            Write-Warn2 "game $($first.Outcome) during $during ($($first.Note)); relaunching once"
             $launches += Invoke-Launch $ctx $sc $exclude $drop 2
         } else {
-            Write-Host "    outcome: $($first.Outcome)"
+            Write-Host "    outcome: $($first.Outcome) $($first.Note)"
         }
         if ($sc -eq 'overlay' -and $first.Outcome -eq 'done') {
             # Keep the game open for the questions: relaunch interactively.

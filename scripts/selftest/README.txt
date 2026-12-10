@@ -7,7 +7,8 @@ Double-click Run-SelfTest.cmd. It starts Cyberpunk 2077 three times (normal, lat
 boot, deliberate crash), FableExt checks itself inside the game each time, the game
 closes by itself, and a report opens in your browser. It takes about 10-20 minutes and
 you do not need to touch anything while it runs. Everything it puts in the game folder
-is removed at the end.
+(FableExtMods, version.dll and, if it was not there already, steam_appid.txt) is
+removed at the end.
 
 Nothing is uploaded. The report stays in the local\selftest folder next to this file.
 
