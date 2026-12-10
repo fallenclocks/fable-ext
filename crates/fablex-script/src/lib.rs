@@ -15,8 +15,10 @@ pub mod console;
 pub mod events;
 mod gameplay;
 pub mod host;
+mod lua_pattern;
 mod runtime;
 mod sandbox;
+mod string_guard;
 pub mod syntax;
 
 /// Canonical workspace crate name for `fablex-script`.

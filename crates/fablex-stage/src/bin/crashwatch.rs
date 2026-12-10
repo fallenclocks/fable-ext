@@ -10,7 +10,9 @@ mod win_crashwatch {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
 
-    use fablex_core::crash_protocol::{pack_crash_report_zip, CrashSharedMemory, CRASH_SHM_MAGIC};
+    use fablex_core::crash_protocol::{
+        pack_crash_report_zip, CrashSharedMemory, CRASH_SHM_MAGIC, WATCHER_STATE_READY,
+    };
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Storage::FileSystem::{
@@ -20,7 +22,8 @@ mod win_crashwatch {
         MiniDumpNormal, MiniDumpWriteDump, EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION,
     };
     use windows::Win32::System::Memory::{
-        MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
+        MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE,
+        MEMORY_MAPPED_VIEW_ADDRESS,
     };
     use windows::Win32::System::Threading::{
         OpenEventW, OpenProcess, SetEvent, WaitForMultipleObjects, EVENT_ALL_ACCESS, INFINITE,
@@ -96,7 +99,11 @@ mod win_crashwatch {
         let done_wide = to_wide_null(&args.done_event);
 
         let Ok(shm_map) = (unsafe {
-            OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR::from_raw(shm_wide.as_ptr()))
+            OpenFileMappingW(
+                (FILE_MAP_READ | FILE_MAP_WRITE).0,
+                false,
+                PCWSTR::from_raw(shm_wide.as_ptr()),
+            )
         }) else {
             let _ = unsafe { CloseHandle(host_proc) };
             return 1;
@@ -105,7 +112,7 @@ mod win_crashwatch {
         let view = unsafe {
             MapViewOfFile(
                 shm_map,
-                FILE_MAP_READ,
+                FILE_MAP_READ | FILE_MAP_WRITE,
                 0,
                 0,
                 core::mem::size_of::<CrashSharedMemory>(),
@@ -148,11 +155,27 @@ mod win_crashwatch {
             return 1;
         };
 
+        // Handshake: only once the mapping, both events and the host handle are open do we
+        // tell the host we are ready. Until then its crash filter will not wait on us.
+        let shm = unsafe { &*view.Value.cast::<CrashSharedMemory>() };
+        if shm.magic.load(Ordering::Acquire) != CRASH_SHM_MAGIC {
+            eprintln!("fablex-crashwatch: shared memory magic mismatch (version skew?)");
+            unsafe {
+                let _ = CloseHandle(done_ev);
+                let _ = CloseHandle(trig_ev);
+                let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view.Value });
+                let _ = CloseHandle(shm_map);
+                let _ = CloseHandle(host_proc);
+            }
+            return 1;
+        }
+        shm.watcher_state
+            .store(WATCHER_STATE_READY, Ordering::Release);
+
         // Wait until either the host signals an unhandled exception OR exits normally.
         let handles = [trig_ev, host_proc];
         let wait_res = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
         if wait_res == WAIT_OBJECT_0 {
-            let shm = unsafe { &*view.Value.cast::<CrashSharedMemory>() };
             if shm.magic.load(Ordering::Acquire) == CRASH_SHM_MAGIC {
                 let tid = shm.faulting_thread_id.load(Ordering::Acquire);
                 let exc_ptrs_addr = shm.exception_pointers_addr.load(Ordering::Acquire);
