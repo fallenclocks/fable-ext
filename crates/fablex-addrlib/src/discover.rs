@@ -472,6 +472,10 @@ pub struct SelfCheckReport {
     pub string_ref_ok: usize,
     /// Samples whose pattern proposal resolved back to the function.
     pub pattern_ok: usize,
+    /// Samples with at least one working signature of either kind.
+    pub covered: usize,
+    /// The verdict of [`SelfCheckReport::passed`], for JSON readers.
+    pub passed: bool,
     /// Pattern lengths that worked, shortest to longest.
     pub pattern_lengths: Vec<usize>,
     /// Why samples failed (no bytes from the EXE).
@@ -479,11 +483,13 @@ pub struct SelfCheckReport {
 }
 
 impl SelfCheckReport {
-    /// `true` when at least one sample was tried and all of them produced both a
-    /// working `string_ref` and a working pattern.
+    /// `true` when at least one sample was tried, every sample got at least one
+    /// working signature, and at least 80% got a pattern. Real EXEs hold some
+    /// functions whose bytes repeat elsewhere (identical template instances, thunks),
+    /// so a pattern miss on a few is expected: their `string_ref` still finds them.
     #[must_use]
     pub fn passed(&self) -> bool {
-        self.sampled > 0 && self.string_ref_ok == self.sampled && self.pattern_ok == self.sampled
+        self.sampled > 0 && self.covered == self.sampled && self.pattern_ok * 5 >= self.sampled * 4
     }
 }
 
@@ -541,10 +547,15 @@ pub fn self_check(image: &PeImage<'_>, samples: usize) -> SelfCheckReport {
         };
         let (proposals, notes) = propose_signatures(image, function, &[hit]);
         let mut sref = false;
+        let mut any = false;
         for p in &proposals {
             match &p.signature {
-                Signature::StringRef { .. } => sref = true,
+                Signature::StringRef { .. } => {
+                    sref = true;
+                    any = true;
+                }
                 Signature::Pattern { .. } => {
+                    any = true;
                     report.pattern_ok += 1;
                     if let Some(len) = p
                         .note
@@ -561,6 +572,9 @@ pub fn self_check(image: &PeImage<'_>, samples: usize) -> SelfCheckReport {
         if sref {
             report.string_ref_ok += 1;
         }
+        if any {
+            report.covered += 1;
+        }
         for note in notes {
             // Keep failure reasons free of strings and bytes from the EXE.
             let kind = if note.contains("pattern") {
@@ -574,6 +588,7 @@ pub fn self_check(image: &PeImage<'_>, samples: usize) -> SelfCheckReport {
         }
     }
     report.pattern_lengths.sort_unstable();
+    report.passed = report.passed();
     report
 }
 
@@ -698,6 +713,32 @@ mod tests {
         assert!(report.passed(), "{report:?}");
         let json = serde_json::to_string(&report).unwrap();
         assert!(!json.contains("SaveGame"), "report must not leak strings");
+    }
+
+    #[test]
+    fn self_check_tolerates_a_few_pattern_misses() {
+        let r = |covered, pattern_ok| SelfCheckReport {
+            sampled: 20,
+            string_ref_ok: covered,
+            covered,
+            pattern_ok,
+            ..SelfCheckReport::default()
+        };
+        assert!(r(20, 20).passed());
+        assert!(
+            r(20, 19).passed(),
+            "one function with repeated bytes is normal"
+        );
+        assert!(r(20, 16).passed());
+        assert!(
+            !r(20, 15).passed(),
+            "under 80% patterns means the pattern tool is off"
+        );
+        assert!(
+            !r(19, 20).passed(),
+            "every sample needs a working signature"
+        );
+        assert!(!SelfCheckReport::default().passed());
     }
 
     #[test]

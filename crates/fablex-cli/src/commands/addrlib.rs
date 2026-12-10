@@ -274,8 +274,8 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
                 report.runtime_functions, report.strings, report.candidates
             );
             println!(
-                "sampled {}: string_ref ok {}, pattern ok {}",
-                report.sampled, report.string_ref_ok, report.pattern_ok
+                "sampled {}: string_ref ok {}, pattern ok {}, covered {}",
+                report.sampled, report.string_ref_ok, report.pattern_ok, report.covered
             );
             if !report.pattern_lengths.is_empty() {
                 let l = &report.pattern_lengths;

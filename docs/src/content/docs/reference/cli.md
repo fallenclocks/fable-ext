@@ -162,7 +162,7 @@ fablex addrlib sample --out <dir> [--variant 0|1|2]
 | `--string <text>` | The same for one exact string. When exactly one function uses it, proposes signatures for that function. |
 | `--rva <hex>` | Proposes signatures for the function containing that address. Add `--anchor <string>` (repeatable) for strings used inside it. |
 | `--rtti <class>` | The primary vtable of an MSVC RTTI class (`Player`, `ns::Player` or `.?AVPlayer@@`) and its slots (`--slots`). |
-| `--self-check [N]` | Proves the pipeline on this EXE: N sample functions must each get a `string_ref` and a pattern that resolve back to them. Exit 2 if not. |
+| `--self-check [N]` | Proves the pipeline on this EXE: each of N sample functions must get at least one signature that resolves back to it, and at least 80% must get a byte pattern (a few functions have bytes that repeat elsewhere, such as identical template copies). Exit 2 if not. |
 
 Proposals are a `string_ref` for each anchor string that is unique and used once, then the shortest unique byte pattern (12 to 128 bytes, with call, jump and RIP-relative operands wildcarded), at the function start or, when the start is a duplicate, inside the body with an offset back. Each proposal is resolved against the EXE before it is printed. `--emit-id <id> --into <table>` writes them into a local ID table (created if missing; `--description` sets the text), ready for `regen`.
 

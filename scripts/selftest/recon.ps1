@@ -206,6 +206,8 @@ Invoke-Step 'tools' 'Prove the ID tools on this EXE' {
     $j = $r.Text | ConvertFrom-Json
     $sampled = [int](Get-Prop $j 'sampled' 0)
     $note = "functions $(Get-Prop $j 'runtime_functions' 0), anchors $(Get-Prop $j 'candidates' 0), string_ref $(Get-Prop $j 'string_ref_ok' 0)/$sampled, pattern $(Get-Prop $j 'pattern_ok' 0)/$sampled"
+    $miss = $sampled - [int](Get-Prop $j 'pattern_ok' 0)
+    if ($sampled -gt 0 -and $miss -gt 0) { $note += " ($miss without a unique pattern: their bytes repeat elsewhere in the EXE; string_ref still finds them)" }
     if ([int](Get-Prop $j 'runtime_functions' 0) -eq 0) { [void]$Findings.Add('The EXE has no exception directory: function starts must be found by hand (packed or protected EXE?).') }
 
     # One sample ID through emit + regen, so the full ID pipeline has run on this build.
@@ -219,7 +221,8 @@ Invoke-Step 'tools' 'Prove the ID tools on this EXE' {
     # Windows PowerShell 5.1 drops an empty argument, so never pass ''.
     $verArg = if ($facts.ExeVersion) { $facts.ExeVersion } else { 'unknown' }
     $g2 = Invoke-Fablex @('addrlib', 'regen', '--table', $candidateTable, '--exe', $exePath, '--steam-build-id', $buildArg, '--exe-version', $verArg, '--write', '--report-md', (Join-Path $runDir 'regen.md')) -AllowNonZero
-    $ok = ($j.sampled -gt 0) -and ($j.string_ref_ok -eq $j.sampled) -and ($j.pattern_ok -eq $j.sampled) -and ($g2.Code -eq 0)
+    # Pass rule lives in fablex (SelfCheckReport::passed): every sample covered, 80%+ patterns.
+    $ok = [bool](Get-Prop $j 'passed' $false) -and ($g2.Code -eq 0)
     @{ Status = $(if ($ok) { 'ok' } else { 'failed' }); Note = "$note; sample ID emitted and regenerated (exit $($g2.Code))" }
 }
 

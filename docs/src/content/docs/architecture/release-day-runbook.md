@@ -48,7 +48,7 @@ Times are from the moment the game unlocks. They are targets taken from the dril
 | `find` | Install folder, EXE, Steam build ID, file version, short hash | Pass `-GameDir`; check the Steam app ID |
 | `pe` | Whether `version.dll` loads the runtime | Decision Tree A in the [Triage Playbook](/architecture/day1-recon-playbook/): `winhttp.dll` fallback |
 | `assets` | Archive formats, encrypted entries, `.modelbin` parse rate, DirectStorage/Streamline, anti-cheat | File an asset-loading issue with the survey section of the summary |
-| `tools` | The ID tools work on this EXE: 20 sample functions each get a `string_ref` and a pattern that resolve back, and one sample ID goes through `emit` and `regen` | No exception directory means a packed or protected EXE: stop and look before running anything injected |
+| `tools` | The ID tools work on this EXE: 20 sample functions each get a signature that resolves back (at least 16 of them a byte pattern), and one sample ID goes through `emit` and `regen` | No exception directory means a packed or protected EXE: stop and look before running anything injected |
 | `ids` | Candidate functions for `game.world_loaded`, `game.save_game`, `game.load_game` (in `candidates.md`, local only) | No candidates: add search terms to `Recon.Grep` in `games/fable.psd1` and run again with `-SkipSelfTest` |
 | `test` | The in-game self-test: boot, frame hook, Lua and native mods, crash capture | See the [In-Game Self-Test](/architecture/in-game-self-test/) page |
 
@@ -108,7 +108,7 @@ The drill is the release day on a game we already have: Cyberpunk 2077 (Steam, D
 2. Double-click **`Run-ReconDrill.cmd`**. It runs every step against Cyberpunk and says whether the total fits the 45-minute target.
 3. Post `recon-summary.md` on the drill issue. The lines that matter:
    - every step `ok` except `ids`, which may find nothing useful (the search terms are Fable guesses; the drill times the pipeline, not Cyberpunk's functions),
-   - `tools`: `string_ref 20/20, pattern 20/20`, and the sample ID regenerated,
+   - `tools`: `string_ref 20/20`, `pattern` 16/20 or better (one or two misses are normal), and the sample ID regenerated,
    - `test`: the self-test verdict, with `world.hook` SKIP,
    - the total time, and any step that took much longer than the others.
 4. To rehearse the manual step too, pick any function from `candidates.md`, emit it as `drill.example` into the candidate table and run `fablex addrlib scan --table <table> --exe <exe>`: it must resolve.
