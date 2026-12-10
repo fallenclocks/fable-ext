@@ -93,6 +93,21 @@ jobs:
           $mo2Stage = "_stage_win64/mo2-plugin"
 
           New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+
+          # Per-binary checksums shipped inside each archive, in sha256sum format
+          # ("<hash>  <path>", LF, no BOM), so installed DLLs/EXEs can be checked after extracting.
+          # Paths are relative to $BaseDir, which is where the user runs the check from.
+          function Write-BinarySums([string]$BaseDir, [string]$OutFile) {
+            $base = (Resolve-Path $BaseDir).Path.TrimEnd('\', '/')
+            $lines = Get-ChildItem $base -Recurse -File |
+              Where-Object { @(".dll", ".exe") -contains $_.Extension.ToLower() } |
+              ForEach-Object {
+                $rel = $_.FullName.Substring($base.Length + 1) -replace '\\', '/'
+                "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $rel
+              } | Sort-Object { $_.Substring(66) }
+            if (@($lines).Count -eq 0) { throw "no binaries found under $BaseDir" }
+            [System.IO.File]::WriteAllText((Join-Path $base $OutFile), (($lines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+          }
           New-Item -ItemType Directory -Force -Path "$runtimeStage/FableExtMods/_bin", "$runtimeStage/FableExtMods/_config", "$runtimeStage/fallback-winhttp" | Out-Null
           New-Item -ItemType Directory -Force -Path $sdkStage | Out-Null
           New-Item -ItemType Directory -Force -Path "$mo2Stage/fablex" | Out-Null
@@ -140,13 +155,23 @@ jobs:
                WINEDLLOVERRIDES="version=n,b" %command%
              (Or if using the fallback winhttp.dll proxy: WINEDLLOVERRIDES="winhttp=n,b" %command%)
 
-          3. Safe-Mode & Recon Mode:
+          3. Verifying the files (optional):
+             FableExt binaries are not code-signed. FableExtMods\SHA256SUMS.txt lists the
+             SHA-256 hash of every DLL and EXE in this archive; the release page lists the
+             hash of the archive itself. Windows Defender may hold a new DLL for a few
+             seconds on first launch while it runs a cloud check. See "Verifying downloads"
+             in the FableExt docs.
+
+          4. Safe-Mode & Recon Mode:
              Edit FableExtMods\_config\fablex.toml:
                - The DX12 overlay is off by default. Set [ui] overlay_enabled = true to try it.
                - Set [fablex] recon = true to enable Launch-Day Recon Mode logging to
                  FableExtMods\_runtime\logs\recon.log and recon_report.json.
           "@
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $runtimeStage).Path "INSTALL.txt"), $installTxt + "`n", $utf8NoBom)
+
+          # Paths are relative to the game root, so `sha256sum -c FableExtMods/SHA256SUMS.txt` works there.
+          Write-BinarySums $runtimeStage "FableExtMods/SHA256SUMS.txt"
 
           $runtimeZip = "$distDir/fable-ext-$tag-win64-runtime.zip"
           Compress-Archive -Path "$runtimeStage/*" -DestinationPath $runtimeZip -CompressionLevel Optimal -Force
@@ -159,6 +184,8 @@ jobs:
             Copy-Item -Recurse examples "$sdkStage/examples" -Force
           }
           Copy-Item README.md "$sdkStage/README.md" -Force
+
+          Write-BinarySums $sdkStage "SHA256SUMS.txt"
 
           $sdkZip = "$distDir/fable-ext-$tag-win64-sdk-cli.zip"
           Compress-Archive -Path "$sdkStage/*" -DestinationPath $sdkZip -CompressionLevel Optimal -Force
@@ -190,6 +217,7 @@ jobs:
             "FableExtMods/_bin/fablex_core.dll",
             "FableExtMods/_bin/fablex-crashwatch.exe",
             "FableExtMods/_config/fablex.toml",
+            "FableExtMods/SHA256SUMS.txt",
             "fallback-winhttp/winhttp.dll",
             "INSTALL.txt"
           )
@@ -200,6 +228,7 @@ jobs:
             "schemas/manifest.schema.json",
             "schemas/patch.schema.json",
             "schemas/load_order.schema.json",
+            "SHA256SUMS.txt",
             "README.md"
           )
           Assert-ZipEntries $mo2Zip @(
@@ -253,8 +282,10 @@ jobs:
           cp -R schemas "$stage_dir/schemas"
           cp README.md "$stage_dir/README.md"
 
+          (cd "$stage_dir" && sha256sum fablex > SHA256SUMS.txt)
+
           tarball="_dist/fable-ext-${tag}-linux-x64-cli.tar.gz"
-          tar -C "$stage_dir" -czf "$tarball" fablex sdk-types schemas README.md
+          tar -C "$stage_dir" -czf "$tarball" fablex sdk-types schemas README.md SHA256SUMS.txt
           tar -tzf "$tarball"
 
       - name: Upload Linux x64 CLI bundle
@@ -313,5 +344,6 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --generate-notes --title "FableExt $TAG" "${prerelease_flag[@]}"
+            notes="FableExt binaries are not code-signed (like SKSE, RED4ext and Cyber Engine Tweaks). Check your downloads against \`SHA256SUMS.txt\` before installing: https://fable-ext-docs.pages.dev/getting-started/verifying-downloads/"
+            gh release create "$TAG" dist/* --notes "$notes" --generate-notes --title "FableExt $TAG" "${prerelease_flag[@]}"
           fi

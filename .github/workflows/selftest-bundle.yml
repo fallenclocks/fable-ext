@@ -141,6 +141,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$b/mods/fablex_selftest_native/plugins" | Out-Null
           Copy-Item target/release/fablex_selftest_native.dll "$b/mods/fablex_selftest_native/plugins" -Force
           Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/README.txt $b -Force
+          # sha256sum-format hashes of every binary, relative to the bundle root.
+          $root = (Resolve-Path $b).Path
+          $sums = Get-ChildItem $root -Recurse -File | Where-Object { @(".dll", ".exe") -contains $_.Extension.ToLower() } | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), ($_.FullName.Substring($root.Length + 1) -replace '\\', '/')
+          } | Sort-Object { $_.Substring(66) }
+          [System.IO.File]::WriteAllText((Join-Path $root "SHA256SUMS.txt"), (($sums -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
           "$env:GITHUB_SHA".Substring(0, 12) + " " + (Get-Date -Format "yyyy-MM-dd") | Set-Content "$b/BUILD.txt" -Encoding ascii
 
           # Guard: the bundle may only hold files built or written in this repository.

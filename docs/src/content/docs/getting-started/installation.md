@@ -18,19 +18,7 @@ Download the archives for your platform from the [GitHub Releases](https://githu
 
 ### Verifying Checksums (`SHA256SUMS.txt`)
 
-Every release publishes a sorted `SHA256SUMS.txt` alongside the archives. Verify your downloads before extracting:
-
-```bash
-# Linux / macOS / SteamOS
-sha256sum -c SHA256SUMS.txt --ignore-missing
-```
-
-```powershell
-# Windows (PowerShell)
-Get-FileHash .\fable-ext-<tag>-win64-runtime.zip -Algorithm SHA256
-```
-
-Compare the output hash against the corresponding line in `SHA256SUMS.txt`.
+FableExt binaries are not code-signed. Every release publishes a `SHA256SUMS.txt` next to the archives, and each archive carries hashes for the DLLs and EXEs inside it. See [Verifying Downloads](/getting-started/verifying-downloads/) for how to check them and what to do if Windows Defender holds a new DLL.
 
 ## Game Directory Layout
 
