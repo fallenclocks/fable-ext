@@ -1,5 +1,10 @@
-FableExt self-test (Cyberpunk 2077 stand-in)
-============================================
+FableExt self-test (Cyberpunk 2077 stand-in, and Fable from Early Access)
+=========================================================================
+
+Until Fable is out, the test game is Cyberpunk 2077: use Run-SelfTest.cmd and
+Run-OverlayCheck.cmd. From Fable's Early Access (Feb 18 2027) use
+Run-SelfTest-Fable.cmd and Run-OverlayCheck-Fable.cmd instead; the steps below are the
+same, and the "Fable" section near the end lists what differs.
 
 What this does
 --------------
@@ -76,6 +81,23 @@ address bar, type powershell, press Enter):
   (point -GameDir at the folder that contains bin\x64\Cyberpunk2077.exe)
 
 - One scenario only: .\selftest.ps1 -Scenario full   (or late-boot, crash)
+
+
+Fable (from Early Access)
+-------------------------
+- Same preparation: Steam offline, no other mods (ReShade or any DLL loader next to the
+  game EXE counts), HDR, frame generation and dynamic resolution off, one save.
+- The first launch after an install or update compiles shaders, so a run can take
+  longer than with Cyberpunk. The watchdog waits up to 15 minutes for the first frame.
+- Until the Fable profile is confirmed, the window lists "values to confirm" before it
+  starts. That is expected: the run carries on. If it says it could not pick the game
+  EXE, run it again from PowerShell with the EXE it lists, for example:
+    .\selftest.ps1 -Game fable -ExeRel "Fable.exe"
+- Loading straight into a save (-Save) is not supported for Fable yet.
+- Game Pass copy (FableExt must refuse it):
+    .\selftest.ps1 -Game fable -Scenario gamepass
+  It finds the copy in the Xbox app's XboxGames folder; if not, add
+  -GameDir "C:\XboxGames\Fable\Content".
 
 
 If something goes wrong
