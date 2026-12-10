@@ -1,0 +1,12 @@
+{
+  "name": "fablex-vortex-diagnostics",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Vortex diagnostic extension surfacing fablex check conflicts",
+  "license": "MIT",
+  "author": "fable-ext contributors",
+  "scripts": {
+    "test": "node --test",
+    "package": "node scripts/package.js"
+  }
+}
