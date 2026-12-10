@@ -29,7 +29,7 @@ The gameplay API is not an RPG domain, so no `required_domains` entry is needed.
   "mod_id": "friendly_hero",
   "name": "Friendly Hero",
   "version": "0.1.0",
-  "abi_version": "1.0",
+  "abi_version": "0.2",
   "description": "God mode toggle and a damage multiplier.",
   "tiers": {
     "scripts": ["scripts/init.lua"]

@@ -1197,3 +1197,28 @@ fn persistent_actor_id_is_opaque_and_json_safe() {
     ids.sort();
     assert_eq!(ids, vec![PersistentActorId(1), PersistentActorId(3)]);
 }
+
+#[test]
+fn capability_reference_table_lists_every_known_capability() {
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/src/content/docs/reference/abi-sdk-lua.md");
+    let text = std::fs::read_to_string(&page).expect("reference page readable");
+    let section = text
+        .split("## Capability flags")
+        .nth(1)
+        .and_then(|s| s.split("\n## ").next())
+        .expect("capability section present");
+    let documented: std::collections::BTreeSet<&str> = section
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .filter_map(|l| l.split('`').next())
+        .collect();
+    let known: std::collections::BTreeSet<&str> = fablex_bridge_api::KNOWN_CAPABILITIES
+        .iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(
+        documented, known,
+        "docs capability table out of sync with KNOWN_CAPABILITIES"
+    );
+}
