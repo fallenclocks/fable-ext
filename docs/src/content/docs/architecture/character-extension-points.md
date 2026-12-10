@@ -20,9 +20,8 @@ These rules apply to every extension point below. Most of them exist because ano
 3. **The core reapplies.** The game rebuilds an actor's model when it streams in or changes equipment. The core reapplies its own registries after every rebuild. A mod sets a value once and never needs a reapply loop.
 4. **Rules are data, evaluated natively.** Distribution, visibility and animation rules are data files read once at boot and evaluated in native code when an actor loads. Script callbacks are for exceptions, not for touching every actor. No Lua runs inside an asset, model or animation hook.
 5. **Control is leased.** Anything that takes an actor over (AI lock, hidden equipment, camera, input) is a lease owned by one mod. The core releases it when the mod asks, when the mod is quarantined or unloaded, and when a save is loaded.
-6. **Protected actors fail closed.** Child-class actors are excluded from every per-actor write API by the core, for every mod. See [Protected actors](#protected-actors).
-7. **Capabilities, not versions.** Engine-side pieces will arrive one at a time after Early Access. Each one is a named capability (`fablex.has("bodies.assign")`), so a framework can ship early and switch features on as they land.
-8. **Every result is explainable.** For any actor, the core can list which mod and which rule chose its body, morphs, attachments, animations and locks.
+6. **Capabilities, not versions.** Engine-side pieces will arrive one at a time after Early Access. Each one is a named capability (`fablex.has("bodies.assign")`), so a framework can ship early and switch features on as they land.
+7. **Every result is explainable.** For any actor, the core can list which mod and which rule chose its body, morphs, attachments, animations and locks.
 
 ## What the framework layer needs
 
@@ -59,9 +58,9 @@ Each row is a problem that established character mod ecosystems still live with,
 | Actors stuck, or equipment lost, after an interrupted scene | Locks and unequips were real game state owned by a script | Design rule 5; equipment is hidden, not removed (item 16) |
 | Two scene frameworks with incompatible animation pack formats, so every pack is published twice | Each framework defined its own registry | One neutral multi-actor animation set format in the core (item 15) |
 | Animation priority numbers that collide between packs | Priority was a bare number in a folder name | Namespaced IDs, explicit priority, reported ties (item 15) |
-| "Why does this NPC look like this?" has no answer | No record of which mod did what | Design rule 8: `actor explain` in the console and crash bundle (item 5) |
+| "Why does this NPC look like this?" has no answer | No record of which mod did what | Design rule 7: `actor explain` in the console and crash bundle (item 5) |
 | Every mod ships its own NPC exclusion list | No shared one | One shared exclusion list every registry honors (item 3) |
-| Child-safety checks done by each mod, by matching names | No core-level guard | Design rule 6: engine-derived class, enforced once, in the core |
+| Child-safety checks done by each mod, by matching names | No reliable way to tell an actor's age class | Age class as an engine-derived fact and built-in tag, so one rule line excludes them (item 3) |
 
 ## Recommended extension points, in priority order
 
@@ -84,7 +83,7 @@ Launch day is five days after first access to the game. The realistic launch set
 - *Current code:* `CoSaveStore` (`fablex-sdk/src/cosave.rs`), `fablex.cosave.{get,set,delete}`. Only the actor key and cleanup are new.
 
 **3. Tags, the shared condition engine and the exclusion list (new issue).** One vocabulary and one rule evaluator, used by body distribution, attachment visibility, material rules and animation replacement, so each framework does not invent its own.
-- **Tags** are namespaced strings (`<mod_id>:<tag>`) that data files attach to actor templates, equipment items, body packages and animations. The core supplies a small set of facts as built-in tags (body type, species, faction, equipment slot covered). The core defines no content vocabulary.
+- **Tags** are namespaced strings (`<mod_id>:<tag>`) that data files attach to actor templates, equipment items, body packages and animations. The core supplies a small set of facts as built-in tags (body type, species, faction, age class, equipment slot covered). The core defines no content vocabulary.
 - **Conditions** are a data format over actor facts, tags, equipment, state and weighted random choice, with explicit priority. Native plugins can register extra condition types.
 - **Exclusion list.** One user-editable file, and a settings-menu page, lists actors, templates or tags that no registry may touch. Every registry honors it.
 - Rule results are computed when an actor loads and cached per actor.
@@ -97,7 +96,7 @@ Launch day is five days after first access to the game. The realistic launch set
 **5. Conflict reporting and `actor explain` (#80).** Every registry reports overlaps the same way the VFS does: a diagnostic code, shown in `fablex check`, the crash bundle, and MO2 or Vortex. The console command `actor explain <actor>` lists, for one actor, the body, shape values, attachments, material layers, animations, bone claims and leases in effect, each with the mod and rule that set it.
 - *Current code:* `fablex-scene/src/diagnostics.rs`, `FX-E209` / `FX-E407`.
 
-**6. Content rating and the protected-actor guard, mock side (#81).** See [Protected actors](#protected-actors). The guard is part of the first per-actor write API that ships, not a later addition.
+**6. Content rating (#81).** An optional, information-only `content_rating` in the manifest. See [Content rating and child characters](#content-rating-and-child-characters).
 
 **7. Actor events, bus side (#70).** Events on the existing bus: `actor.model_ready` (fires after every model build or rebuild, the point where appearance can be changed), `actor.unloaded`, `actor.spawned`, `actor.equipment_changed`, `actor.appearance_changed`, `actor.died`.
 - Subscriptions take a filter (tags or templates) that the core checks natively before any payload is built, because a town can stream in hundreds of actors and the bus serializes JSON per subscriber. Payloads carry IDs only.
@@ -105,7 +104,7 @@ Launch day is five days after first access to the game. The realistic launch set
 
 ### Tier B: first engine work after recon
 
-**8. Actor identity and facts (#70).** A stable, save-persistent actor ID (not just the per-session `EntityHandle`), and read-only facts: base template ID, body type, species, faction, and the actor class used by the guard. Actors the game generates at runtime may have no stable ID of their own; the core then issues one and stores the mapping in the co-save.
+**8. Actor identity and facts (#70).** A stable, save-persistent actor ID (not just the per-session `EntityHandle`), and read-only facts: base template ID, body type, species, faction, and an age class. Actors the game generates at runtime may have no stable ID of their own; the core then issues one and stores the mapping in the co-save.
 - *Current code:* `EntityHandle` in `fablex-bridge-api/src/types.rs` (player is `1`), lifecycle hooks `on_world_ready` / `on_tick`.
 - *Recon:* the actor class, its load and unload functions, the model build function, the equipment change function, and where persistent IDs live. All become address-library entries.
 
@@ -156,28 +155,17 @@ These depend on engine systems nobody outside the studio has seen. If the game p
 - Leases are never saved. Loading a save starts with none.
 - *Recon:* AI pause, the reaction and witness system, teleport and align functions, camera control, facial animation.
 
-## Protected actors
+## Content rating and child characters
 
-Fable lets the player have children, so child actors exist in this game and this section is not hypothetical.
+**Content rating.** `manifest.json` gains an optional `content_rating` (`"general"` by default, or `"mature"`). It is information only: it is passed to mod managers so a collection or profile can see which mods are mature-rated, and it is shown in `fablex check`. The host's own adult tag remains the authority for what a mod page must be tagged as.
 
-**The rule.** An actor whose class is child is a protected actor. For protected actors the core refuses, for every mod and whatever its rating: body assignment, morph and bone-offset writes, attachments, material and overlay changes, hiding equipment, control leases, animation play and replacement by mods, and inclusion in the pose callback. Rules and distribution never match them. Read-only facts and events still work. There is no opt-in at launch.
+**Child characters.** Fable lets the player have children, so child actors exist in this game. The core does not restrict what a mod may do to them: like the script extenders in other ecosystems, it is neutral tooling, and it cannot see what a mesh, texture or animation depicts. Responsibility sits with mod authors and with the host's rules, summarised in [Rules for mods built on these hooks](#rules-for-mods-built-on-these-hooks).
 
-Why it does not depend on a mod's declared rating:
+The core gives authors what they need to meet those rules:
 
-- A rating is self-declared. A guard that only applies to mods that label themselves is skipped by leaving the label off.
-- Calls can be relayed. A mature-rated mod can call a general-rated framework through the interop registry, and the framework makes the write.
-- Hosts judge the result, not the label.
-
-Details:
-
-- **The class comes from the engine,** never from a mod: an age or class field on the actor, or failing that the template or skeleton the actor uses. If recon finds no such field, the address-library data carries a list of child templates, and that list is a launch blocker for item 9.
-- **Unknown means protected.** If the class of an actor cannot be determined, per-actor writes to it are refused.
-- **Checked at apply time.** The check runs when a change is applied and again on every model rebuild and save load, not only when the assignment is made, so an actor whose class changes is covered and stored data is never applied to a protected actor.
-- **One place.** The check lives in the core's apply path, under both the Lua and the C ABI entry points. It has its own diagnostic code and appears in `actor explain`.
-- **What it cannot do.** A native plugin has full access to the process, and a whole-file override changes every actor that uses the file. The guard makes the supported APIs safe by default and keeps the core from being the mechanism; it cannot make a hostile mod impossible. Host rules also cover adult characters made to look like children, which no automatic check can see. Authors remain responsible.
-- A later, narrower opt-in for general-audience changes to protected actors (for example an outfit recolour) can be considered after launch. It would never cover hiding equipment, attachments, body assignment or leases.
-
-**Content rating.** `manifest.json` gains an optional `content_rating` (`"general"` by default, or `"mature"`). It is information only: it is passed to mod managers so a collection or profile can see which mods are mature-rated, and it is shown in `fablex check`. The host's own adult tag remains the authority. The core makes no safety decision from it.
+- **Age class is a read-only actor fact** (item 8) and a built-in tag (item 3), so a framework can exclude child actors in one line of a rule, or check before an API call.
+- **The shared exclusion list** (item 3) lets a player or a framework keep any actor, template or tag out of every registry.
+- **Framework authors should exclude child-class actors by default** from anything that is not suitable for them, and say so in their own documentation.
 
 ## Baseline support for physics and collision
 
@@ -190,7 +178,7 @@ Soft-body and collision mods are among the most demanding native plugins in any 
 5. **Budget.** Native code cannot be interrupted, so the budget is measured, not enforced mid-call. A plugin that runs over is reported, then called on fewer actors (nearest first), then skipped for a number of frames. The core passes distance and on-screen state, and applies a configurable cap on simulated actors.
 6. **Queries.** Ground height and a simple ray or sphere test against the world, if recon finds the engine functions.
 
-Native only: Lua is too slow for this and may not run on the right thread. SEH isolation applies as for any native hook. Protected actors are never passed to the callback.
+Native only: Lua is too slow for this and may not run on the right thread. SEH isolation applies as for any native hook.
 
 - *Recon:* the animation update and skinning functions, threading, whether the engine ships cloth or secondary physics (if it does, also expose its per-bone parameters as data), and world collision queries.
 
@@ -218,7 +206,7 @@ FableExt's own Nexus page, docs, examples, test assets and issue tracker stay ge
 - **Requiring FableExt is fine; the reverse is not.** A mature mod lists FableExt as a requirement. FableExt's page, docs and examples do not link to, bundle, or show mature mods.
 - **No links to content the host would not accept.** Nexus does not allow linking to files hosted elsewhere because they could not be hosted on Nexus. FableExt's page and docs carry no such links, and a mod page on Nexus must not either.
 - **Images.** Nudity, very revealing outfits or sexual implication are not allowed in the regular image share or on non-adult pages; such images go on the adult-tagged mod page or the supporter image share, and videos with adult content are not allowed at all ([file submission guidelines](https://help.nexusmods.com/article/28-file-submission-guidelines)). Do not attach such screenshots to FableExt GitHub issues; describe the problem in text, and attach crash bundles and logs as usual.
-- **Child and childlike characters.** Host rules forbid sexual features, removable clothing, romance and sexual functions for any character that is a child, or an adult whose body looks like a child's. FableExt's [protected-actor guard](#protected-actors) enforces the part it can see; authors remain responsible for the rest.
+- **Child and childlike characters.** Host rules forbid sexual features, removable clothing, romance and sexual functions for any character that is a child, or an adult whose body looks like a child's. FableExt does not enforce this; authors are responsible. The core exposes each actor's age class so a mod can exclude child actors (see [Content rating and child characters](#content-rating-and-child-characters)).
 
 ## Open questions for Early Access
 
