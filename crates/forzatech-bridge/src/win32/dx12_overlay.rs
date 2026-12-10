@@ -425,6 +425,27 @@ pub(crate) fn after_resize_buffers(raw_swapchain: *mut c_void) {
     }
 }
 
+/// Last overlay outcome recorded to recon, so each change is logged once, not per frame.
+static LAST_OVERLAY_OUTCOME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Records why the overlay did (or did not) draw, once per change of outcome.
+fn note_overlay_outcome(recon: Option<&Arc<ReconLogger>>, id: u8, detail: impl FnOnce() -> String) {
+    if LAST_OVERLAY_OUTCOME.swap(id, Ordering::AcqRel) == id {
+        return;
+    }
+    if let Some(recon) = recon {
+        recon.record_dxgi(format!("overlay: {}", detail()));
+    }
+}
+
+fn overlay_recon() -> Option<Arc<ReconLogger>> {
+    state_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .recon
+        .clone()
+}
+
 pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
     if !is_overlay_enabled() || raw_swapchain.is_null() {
         return;
@@ -435,9 +456,15 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         return;
     };
     let Ok(sc3) = sc.cast::<IDXGISwapChain3>() else {
+        note_overlay_outcome(overlay_recon().as_ref(), 1, || {
+            "skipped: presented swapchain is not an IDXGISwapChain3".to_owned()
+        });
         return;
     };
     let Ok(desc1) = (unsafe { sc3.GetDesc1() }) else {
+        note_overlay_outcome(overlay_recon().as_ref(), 2, || {
+            "skipped: GetDesc1 failed on the presented swapchain".to_owned()
+        });
         return;
     };
     let hwnd = unsafe { sc3.GetHwnd() }.ok().unwrap_or_default();
@@ -454,9 +481,23 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         .map(|(_, q)| q.clone())
     else {
         // Swapchain created before our hooks (or via an unhooked path): never guess a queue.
+        let known: Vec<String> = guard
+            .swapchain_queues
+            .iter()
+            .map(|(sc, _)| format!("0x{sc:X}"))
+            .collect();
+        note_overlay_outcome(guard.recon.as_ref(), 3, || {
+            format!(
+                "skipped: no creation queue for presented swapchain 0x{swapchain_key:X}; swapchains seen at creation: [{}]",
+                known.join(", ")
+            )
+        });
         return;
     };
     let Ok(device) = (unsafe { sc3.GetDevice::<ID3D12Device>() }) else {
+        note_overlay_outcome(guard.recon.as_ref(), 4, || {
+            "skipped: presented swapchain has no ID3D12Device".to_owned()
+        });
         return;
     };
 
@@ -473,7 +514,15 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         .is_none_or(|r| r.device.as_raw() != device.as_raw() || r.swapchain_raw != swapchain_key);
 
     if needs_recreate {
-        guard.renderer = OverlayRenderer::create(device, swapchain_key).ok();
+        match OverlayRenderer::create(device, swapchain_key) {
+            Ok(r) => guard.renderer = Some(r),
+            Err(e) => {
+                guard.renderer = None;
+                note_overlay_outcome(guard.recon.as_ref(), 5, || {
+                    format!("renderer creation failed: {e}")
+                });
+            }
+        }
     }
 
     static FRAME_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -494,9 +543,10 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
     input::set_capture_state(capture);
 
     let mut give_up = false;
+    let recon = guard.recon.clone();
     if let Some(ref mut renderer) = guard.renderer {
-        let _ = renderer.ensure_backbuffers(&sc3, desc1.BufferCount);
-        let _ = renderer.draw_frame(
+        let bb = renderer.ensure_backbuffers(&sc3, desc1.BufferCount);
+        let drawn = renderer.draw_frame(
             &sc3,
             &queue,
             format,
@@ -506,6 +556,20 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
             &panel_titles,
             &ctx.commands,
         );
+        match (&bb, &drawn) {
+            (Err(e), _) => note_overlay_outcome(recon.as_ref(), 6, || {
+                format!("backbuffer setup failed: {e}")
+            }),
+            (Ok(()), Err(e)) => {
+                note_overlay_outcome(recon.as_ref(), 7, || format!("draw failed: {e}"))
+            }
+            (Ok(()), Ok(())) => note_overlay_outcome(recon.as_ref(), 8, || {
+                format!(
+                    "drawing on swapchain 0x{swapchain_key:X} format={} {}x{} buffers={}",
+                    format.0, desc1.Width, desc1.Height, desc1.BufferCount
+                )
+            }),
+        }
         give_up = renderer.consecutive_skips >= MAX_CONSECUTIVE_SKIPS;
     }
     if give_up {

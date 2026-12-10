@@ -315,6 +315,10 @@ stage1_fallback_seconds = 90
 [ui]
 overlay_enabled = $overlay
 
+[fablex]
+# Recon records why the overlay did or did not draw (logs\recon_report.json).
+recon = $overlay
+
 [dev]
 hot_reload = true
 world_ready_after_frames = 900
@@ -912,6 +916,12 @@ try {
             $p = Start-Game $ctx @($prof.Args) (Get-Date)
             $rows += Invoke-OverlayQuestions $ctx
             [void](Close-Game $p)
+            Start-Sleep -Seconds 2
+            $ilogs = Join-Path $paths.Mods '_runtime\logs'
+            if (Test-Path -LiteralPath $ilogs) {
+                New-Item -ItemType Directory -Force -Path (Join-Path $runDir 'overlay-interactive') | Out-Null
+                Copy-Item -LiteralPath $ilogs -Destination (Join-Path $runDir 'overlay-interactive\logs') -Recurse -Force
+            }
         }
         $rows += Get-ScenarioRows $sc $launches $ctx
     }
