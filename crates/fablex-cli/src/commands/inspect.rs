@@ -579,6 +579,11 @@ fn print_inspection_human(path: &Path, entry: Option<&str>, inspection: &AssetIn
                     chunk.metadata_count
                 );
             }
+            println!(
+                "More detail (metadata, names, decoded meshes, JSON schema): fablex mesh info {}{}",
+                path.display(),
+                entry.map(|e| format!(" --entry {e}")).unwrap_or_default()
+            );
         }
         AssetInspection::SwatchBin(s) => {
             println!(

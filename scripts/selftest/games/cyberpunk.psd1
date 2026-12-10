@@ -62,6 +62,17 @@
     # Wording for the overlay questions.
     FrameGenSetting = 'Settings > Graphics, AMD FSR frame generation'
 
+    # Release-day recon (recon.ps1). Search terms for the lifecycle functions FableExt
+    # hooks; case-insensitive substrings of strings in the EXE. On the drill these are
+    # generic guesses: the point is timing the pipeline, not finding Cyberpunk's functions.
+    Recon = @{
+        Grep = @{
+            'game.world_loaded' = @('world loaded', 'loadworld', 'worldloaded', 'level loaded')
+            'game.save_game'    = @('savegame', 'save game', 'saving game')
+            'game.load_game'    = @('loadgame', 'load game', 'loading save')
+        }
+    }
+
     # Anything still to confirm. Empty: the profile is ready.
     Todo = @()
 }

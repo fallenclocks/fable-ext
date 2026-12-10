@@ -61,7 +61,26 @@ pub struct PeImage<'a> {
     image_base: u64,
     size_of_image: u32,
     sections: Vec<PeSection>,
+    /// Exception directory (`.pdata`): RVA and size, when present.
+    exception_dir: Option<(u32, u32)>,
 }
+
+/// One x64 `RUNTIME_FUNCTION` entry from the exception directory: the bounds of a
+/// function (or of a chained fragment of one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuntimeFunction {
+    /// RVA of the first byte.
+    pub begin: u32,
+    /// RVA one past the last byte.
+    pub end: u32,
+    /// RVA of the `UNWIND_INFO`.
+    pub unwind: u32,
+}
+
+/// `UNW_FLAG_CHAININFO`: the unwind info continues another function's entry.
+const UNW_FLAG_CHAININFO: u8 = 0x4;
+/// Chained fragments followed before giving up (real chains are 1 or 2 deep).
+const MAX_CHAIN_DEPTH: usize = 32;
 
 fn read_u16(data: &[u8], at: usize) -> Option<u16> {
     let b = data.get(at..at.checked_add(2)?)?;
@@ -125,6 +144,20 @@ impl<'a> PeImage<'a> {
         let size_of_image =
             read_u32(data, optional + 56).ok_or_else(|| bad("truncated optional header"))?;
 
+        // DataDirectory[3] (exception table) of a PE32+ optional header is at +112 + 3*8.
+        let dir_count = read_u32(data, optional + 108).unwrap_or(0);
+        let exception_dir = if dir_count > 3 && optional_size >= 112 + 4 * 8 {
+            match (
+                read_u32(data, optional + 136),
+                read_u32(data, optional + 140),
+            ) {
+                (Some(rva), Some(size)) if rva != 0 && size >= 12 => Some((rva, size)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         let table = optional + optional_size;
         let mut sections = Vec::with_capacity(section_count);
         for idx in 0..section_count {
@@ -151,6 +184,7 @@ impl<'a> PeImage<'a> {
             image_base: load_base.unwrap_or(preferred_base),
             size_of_image,
             sections,
+            exception_dir,
         };
         for section in &image.sections {
             if image.section_bytes(section).is_none() {
@@ -260,5 +294,79 @@ impl<'a> PeImage<'a> {
     #[must_use]
     pub fn read_u64(&self, rva: Rva) -> Option<u64> {
         read_u64(self.read(rva, 8)?, 0)
+    }
+
+    fn read_u32_rva(&self, rva: u32) -> Option<u32> {
+        read_u32(self.read(Rva(rva), 4)?, 0)
+    }
+
+    /// Number of `RUNTIME_FUNCTION` entries in the exception directory (0 if none).
+    #[must_use]
+    pub fn runtime_function_count(&self) -> usize {
+        self.exception_dir.map_or(0, |(_, size)| size as usize / 12)
+    }
+
+    /// Returns `RUNTIME_FUNCTION` entry `index`, if it is readable and sane.
+    #[must_use]
+    pub fn runtime_function(&self, index: usize) -> Option<RuntimeFunction> {
+        let (dir, _) = self.exception_dir?;
+        if index >= self.runtime_function_count() {
+            return None;
+        }
+        let at = dir.checked_add(u32::try_from(index * 12).ok()?)?;
+        let begin = self.read_u32_rva(at)?;
+        let end = self.read_u32_rva(at + 4)?;
+        let unwind = self.read_u32_rva(at + 8)?;
+        (begin < end).then_some(RuntimeFunction { begin, end, unwind })
+    }
+
+    /// Finds the `RUNTIME_FUNCTION` whose range contains `rva` (binary search: the
+    /// table is sorted by `begin`, as the x64 ABI requires).
+    #[must_use]
+    pub fn runtime_function_for(&self, rva: u32) -> Option<RuntimeFunction> {
+        let count = self.runtime_function_count();
+        let (mut lo, mut hi) = (0usize, count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let f = self.runtime_function(mid)?;
+            if rva < f.begin {
+                hi = mid;
+            } else if rva >= f.end {
+                lo = mid + 1;
+            } else {
+                return Some(f);
+            }
+        }
+        None
+    }
+
+    /// Start RVA of the function containing `rva`, from the exception directory.
+    ///
+    /// Chained fragments (`UNW_FLAG_CHAININFO`, used for shrink-wrapped and split
+    /// functions) are followed back to the primary entry, so the result is the real
+    /// function start. `None` for leaf functions without unwind data, or when the
+    /// image has no exception directory.
+    #[must_use]
+    pub fn function_start(&self, rva: u32) -> Option<Rva> {
+        let mut f = self.runtime_function_for(rva)?;
+        for _ in 0..MAX_CHAIN_DEPTH {
+            let header = self.read(Rva(f.unwind), 4)?;
+            let flags = header[0] >> 3;
+            if flags & UNW_FLAG_CHAININFO == 0 {
+                return Some(Rva(f.begin));
+            }
+            // UNWIND_INFO: 4-byte header, CountOfCodes u16 slots (padded to even),
+            // then the parent RUNTIME_FUNCTION.
+            let codes = u32::from(header[2]);
+            let parent = f.unwind + 4 + (codes + (codes & 1)) * 2;
+            let begin = self.read_u32_rva(parent)?;
+            let end = self.read_u32_rva(parent + 4)?;
+            let unwind = self.read_u32_rva(parent + 8)?;
+            if begin >= end {
+                return None;
+            }
+            f = RuntimeFunction { begin, end, unwind };
+        }
+        None
     }
 }

@@ -7,6 +7,7 @@ pub mod console_window;
 pub mod crash_protocol;
 pub mod hot_reload;
 pub mod isolation;
+pub mod lifecycle;
 #[cfg(feature = "mockgame")]
 pub mod mockgame;
 pub mod native_interop;
@@ -541,6 +542,78 @@ mod tests {
             assert_eq!(boot_stage(), BootStage::NotBooted);
             forzatech_bridge::frame::on_present();
             assert!(active_script_host().is_none());
+        });
+    }
+
+    #[test]
+    fn lifecycle_hook_events_drive_world_ready_and_cosaves() {
+        use crate::lifecycle::{push_event, LifecycleEvent, LifecycleKind};
+        run_isolated("stage_lifecycle", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            let saves = tmp.path().join("Saves");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::create_dir_all(&saves).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                format!(
+                    "[boot]\nstage1_fallback_seconds = 0\n[lifecycle]\nsave_dir = '{}'\n",
+                    saves.display()
+                ),
+            )
+            .unwrap();
+            lua_mod(
+                &mods_dir,
+                "events",
+                "READY = 0\nSAVED = 0\nLOADED = 0\n\
+                 function on_world_ready() READY = READY + 1 end\n\
+                 function on_save() SAVED = SAVED + 1 end\n\
+                 function on_load() LOADED = LOADED + 1 end\n",
+            );
+            let _ = shutdown_runtime();
+            let _ = crate::lifecycle::drain_events();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+            let host = active_script_host().unwrap();
+            let eval = |expr: &str| host.eval_json_in_mod("events", "probe", expr).unwrap();
+
+            // A world-loaded hook call is applied on the next frame, not on the game thread.
+            push_event(LifecycleEvent {
+                kind: LifecycleKind::WorldLoaded,
+                path: None,
+            });
+            assert_eq!(eval("return READY"), serde_json::json!(0));
+            forzatech_bridge::frame::on_present();
+            assert_eq!(eval("return READY"), serde_json::json!(1));
+
+            // A save with a path from the hooked call writes the co-save next to it.
+            let slot1 = saves.join("slot1.sav");
+            fs::write(&slot1, b"save").unwrap();
+            push_event(LifecycleEvent {
+                kind: LifecycleKind::Saved,
+                path: Some(slot1.clone()),
+            });
+            forzatech_bridge::frame::on_present();
+            assert_eq!(eval("return SAVED"), serde_json::json!(1));
+            assert!(saves.join("slot1.fablex").is_file());
+
+            // Without a path, the newest file in lifecycle.save_dir is used.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            fs::write(saves.join("slot2.sav"), b"save").unwrap();
+            push_event(LifecycleEvent {
+                kind: LifecycleKind::Saved,
+                path: None,
+            });
+            push_event(LifecycleEvent {
+                kind: LifecycleKind::Loaded,
+                path: Some(slot1),
+            });
+            forzatech_bridge::frame::on_present();
+            assert!(saves.join("slot2.fablex").is_file());
+            assert_eq!(eval("return SAVED"), serde_json::json!(2));
+            assert_eq!(eval("return LOADED"), serde_json::json!(1));
+
+            forzatech_bridge::frame::on_process_exit();
         });
     }
 

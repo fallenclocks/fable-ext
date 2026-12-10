@@ -17,6 +17,12 @@ pub const LOAD_ORDER_SCHEMA_JSON: &str = include_str!("../../../schemas/load_ord
 /// Raw source of `schemas/config_ui.schema.json`.
 pub const CONFIG_UI_SCHEMA_JSON: &str = include_str!("../../../schemas/config_ui.schema.json");
 
+/// Raw source of `schemas/mesh_info.schema.json`.
+pub const MESH_INFO_SCHEMA_JSON: &str = include_str!("../../../schemas/mesh_info.schema.json");
+
+/// Raw source of `schemas/mesh_survey.schema.json`.
+pub const MESH_SURVEY_SCHEMA_JSON: &str = include_str!("../../../schemas/mesh_survey.schema.json");
+
 /// Which locked schema contract to validate against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SchemaKind {
@@ -28,6 +34,10 @@ pub enum SchemaKind {
     LoadOrder,
     /// `schemas/config_ui.schema.json`
     ConfigUi,
+    /// `schemas/mesh_info.schema.json` (`fablex mesh info --json` output)
+    MeshInfo,
+    /// `schemas/mesh_survey.schema.json` (`fablex mesh survey --json` output)
+    MeshSurvey,
 }
 
 impl SchemaKind {
@@ -39,6 +49,8 @@ impl SchemaKind {
             Self::Patch => PATCH_SCHEMA_JSON,
             Self::LoadOrder => LOAD_ORDER_SCHEMA_JSON,
             Self::ConfigUi => CONFIG_UI_SCHEMA_JSON,
+            Self::MeshInfo => MESH_INFO_SCHEMA_JSON,
+            Self::MeshSurvey => MESH_SURVEY_SCHEMA_JSON,
         }
     }
 
@@ -50,6 +62,8 @@ impl SchemaKind {
             Self::Patch => "schemas/patch.schema.json",
             Self::LoadOrder => "schemas/load_order.schema.json",
             Self::ConfigUi => "schemas/config_ui.schema.json",
+            Self::MeshInfo => "schemas/mesh_info.schema.json",
+            Self::MeshSurvey => "schemas/mesh_survey.schema.json",
         }
     }
 }
@@ -60,6 +74,8 @@ pub struct SchemaSuite {
     patch: Validator,
     load_order: Validator,
     config_ui: Validator,
+    mesh_info: Validator,
+    mesh_survey: Validator,
 }
 
 impl fmt::Debug for SchemaSuite {
@@ -76,6 +92,8 @@ impl SchemaSuite {
             patch: compile_one(SchemaKind::Patch)?,
             load_order: compile_one(SchemaKind::LoadOrder)?,
             config_ui: compile_one(SchemaKind::ConfigUi)?,
+            mesh_info: compile_one(SchemaKind::MeshInfo)?,
+            mesh_survey: compile_one(SchemaKind::MeshSurvey)?,
         })
     }
 
@@ -87,6 +105,8 @@ impl SchemaSuite {
             SchemaKind::Patch => &self.patch,
             SchemaKind::LoadOrder => &self.load_order,
             SchemaKind::ConfigUi => &self.config_ui,
+            SchemaKind::MeshInfo => &self.mesh_info,
+            SchemaKind::MeshSurvey => &self.mesh_survey,
         };
         validator
             .iter_errors(instance)

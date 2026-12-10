@@ -64,6 +64,34 @@ pub struct IdEntry {
     pub description: String,
     /// Fallback signatures, tried in order on builds the table does not list.
     pub signatures: Vec<Signature>,
+    /// For functions that take a file path (the lifecycle save and load IDs): which
+    /// integer argument holds it and how it is encoded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_arg: Option<PathArg>,
+}
+
+/// Highest argument index a [`PathArg`] may name (lifecycle hooks forward eight).
+pub const MAX_PATH_ARG_INDEX: u8 = 7;
+
+/// Text encoding of a path argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathEncoding {
+    /// NUL-terminated UTF-8 / ANSI bytes.
+    Utf8,
+    /// NUL-terminated UTF-16LE (`wchar_t*`).
+    Utf16,
+}
+
+/// Where a hooked function receives a file path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathArg {
+    /// Zero-based integer argument index (0 = `rcx`, 1 = `rdx`, 2 = `r8`, 3 = `r9`,
+    /// 4..=7 = stack arguments).
+    pub index: u8,
+    /// How the string is encoded.
+    pub encoding: PathEncoding,
 }
 
 /// RVAs for one exact game build.
@@ -177,6 +205,14 @@ impl IdTable {
                 return bad(format!(
                     "ID '{name}' must be lowercase dotted segments like 'player.apply_damage'"
                 ));
+            }
+            if let Some(p) = entry.path_arg {
+                if p.index > MAX_PATH_ARG_INDEX {
+                    return bad(format!(
+                        "ID '{name}' path_arg.index {} is above {MAX_PATH_ARG_INDEX}",
+                        p.index
+                    ));
+                }
             }
             if entry.signatures.is_empty() {
                 return bad(format!("ID '{name}' needs at least one fallback signature"));

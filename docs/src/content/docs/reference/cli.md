@@ -1,6 +1,6 @@
 ---
 title: CLI Reference (fablex)
-description: Command reference for fablex new, run, check, inspect, pack, codegen, recon, doctor and explain.
+description: Command reference for fablex new, run, check, inspect, mesh, pack, codegen, recon, doctor and explain.
 ---
 
 The `fablex` executable (`crates/fablex-cli`) is the cross-platform developer and CI tool for FableExt.
@@ -105,6 +105,24 @@ Supported `forzatech-formats` containers and tables:
 - `.zip` / `.minizip` (ZIP64, Forza LZX method `21` decoding, encrypted method `22` detection, `PGZP` streams)
 - `.slt` / SQLite 3 (schema inspector with clean TFIT-encryption detection)
 
+For a `.modelbin`, `fablex inspect` prints the blob table and points at `fablex mesh info`, which shows more.
+
+## `fablex mesh`
+
+Inspect, survey and lint `.modelbin` meshes. Full guide: [Mesh tools](/reference/mesh-tools/).
+
+```bash
+fablex mesh info <file> [--entry <ARCHIVE_PATH>] [--json]
+fablex mesh survey <dir> [--json] [--out <file>] [--paths] [--all-grub] [--no-archives] [--label <text>]
+fablex mesh survey-diff <a.json> <b.json> [--json]
+fablex mesh check <file|mod_dir|mods_dir> [--json] [--reference <ref.json>] [--family <id>] [--strict]
+```
+
+- `info`: bundle version, blob table (tags, versions, sizes, metadata tags, `Name` metadata) and, once a decoder exists for the bundle's version, meshes, skeleton and morph targets. `--json` follows [`mesh_info.schema.json`](/schemas/mesh_info.schema.json). Fields that are not decoded yet are reported as `not_decoded`, never guessed.
+- `survey`: statistics across a folder and the `.zip` archives in it: blob tags and versions, metadata tags, bundle versions, parse failures by error code. The report holds counts only, no file contents or names, and paths only with `--paths`, so it is safe to share. `--json` follows [`mesh_survey.schema.json`](/schemas/mesh_survey.schema.json).
+- `survey-diff`: compares two survey reports, for example two games or the same game before and after a patch, and lists every counter that changed.
+- `check`: runs the mesh lint rules ([`FX-E220` to `FX-E233`](/reference/error-codes/)). `fablex check` runs the same rules on every mod. Exits `1` on errors (and on warnings with `--strict`).
+
 ## `fablex pack`
 
 Preflight-check a mod and package it into a Nexus-ready `.zip` archive:
@@ -154,6 +172,41 @@ fablex recon ./FableExtMods --json
 fablex recon ./FableExtMods/_runtime/logs/recon_report.json
 fablex recon ./FableExtMods/_runtime/logs/recon.log --json
 ```
+
+### Install survey (`--assets`)
+
+```bash
+fablex recon <install folder> --assets [--json] [--modelbin-samples 50] [--report-md survey.md]
+```
+
+Read-only survey of a game install for release day: file types with their four-byte magics, `.zip` and `.minizip` archives with entry counts, compression methods (0 store, 8 deflate, 21 Forza LZX, 22 encrypted) and encrypted entries, a parsed sample of `.modelbin` meshes, `.slt` databases, middleware DLLs (DirectStorage, Streamline, upscalers, Steam) and anything that looks like anti-cheat. Archives are read through their central directory only. The report holds paths relative to the install folder and counts, never file contents or absolute paths, so the Markdown summary can go into an issue.
+
+## `fablex addrlib`
+
+```bash
+fablex addrlib validate <table>
+fablex addrlib scan  --table <table> --exe <game.exe> [--json]
+fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--exe-version <v>] [--write] [--report-md <file>] [--report-json <file>]
+fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> | --rtti <class> | --self-check [N]) [--json]
+fablex addrlib standin-table --exe <game.exe> --out <table>
+fablex addrlib sample --out <dir> [--variant 0|1|2]
+```
+
+`validate`, `scan` and `regen` are described in [Address Library & Hooks](/reference/address-library/#regenerating-after-a-game-patch).
+
+`find` is for writing new IDs. It reads the EXE on disk and never runs it:
+
+| Query | Shows |
+| :-- | :-- |
+| `--grep <text>` | Strings in the EXE's data sections that contain `text` (case-insensitive), each `lea` that references them and the function it is in (from the exception directory). `--limit` caps the list. |
+| `--string <text>` | The same for one exact string. When exactly one function uses it, proposes signatures for that function. |
+| `--rva <hex>` | Proposes signatures for the function containing that address. Add `--anchor <string>` (repeatable) for strings used inside it. |
+| `--rtti <class>` | The primary vtable of an MSVC RTTI class (`Player`, `ns::Player` or `.?AVPlayer@@`) and its slots (`--slots`). |
+| `--self-check [N]` | Proves the pipeline on this EXE: each of N sample functions must get at least one signature that resolves back to it, and at least 80% must get a byte pattern (a few functions have bytes that repeat elsewhere, such as identical template copies). Exit 2 if not. |
+
+Proposals are a `string_ref` for each anchor string that is unique and used once, then the shortest unique byte pattern (12 to 128 bytes, with call, jump and RIP-relative operands wildcarded), at the function start or, when the start is a duplicate, inside the body with an offset back. Each proposal is resolved against the EXE before it is printed. `--emit-id <id> --into <table>` writes them into a local ID table (created if missing; `--description` sets the text), ready for `regen`.
+
+The output holds RVAs, the game's own strings and short byte patterns: keep it on your PC, and put only reviewed signatures into the ID table pull request.
 
 ## `fablex doctor`
 

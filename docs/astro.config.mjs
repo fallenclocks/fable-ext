@@ -57,6 +57,7 @@ export default defineConfig({
           items: [
             { label: 'FX-E* Error Code Catalog', slug: 'reference/error-codes' },
             { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
+            { label: 'Mesh tools (fablex mesh)', slug: 'reference/mesh-tools' },
             { label: 'JSON Schemas', slug: 'reference/schemas' },
             { label: 'Settings Description (config.ui.toml)', slug: 'reference/settings-schema' },
             { label: 'Mod Settings Menu', slug: 'reference/settings-menu' },
@@ -81,6 +82,7 @@ export default defineConfig({
             { label: 'Day-1 Recon Triage Playbook', slug: 'architecture/day1-recon-playbook' },
             { label: 'In-Game Self-Test', slug: 'architecture/in-game-self-test' },
             { label: 'Fable Day-One Checklist', slug: 'architecture/fable-day-one' },
+            { label: 'Release-Day Runbook', slug: 'architecture/release-day-runbook' },
             { label: 'Pause Menu Integration (plan)', slug: 'architecture/pause-menu-integration' },
           ],
         },
