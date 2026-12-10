@@ -612,6 +612,7 @@ dependencies = [
  "arc-swap",
  "fablex-abi",
  "fablex-bridge-api",
+ "fablex-sdk",
  "forzatech-formats",
  "imgui",
  "minhook",
