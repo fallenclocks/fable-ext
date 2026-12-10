@@ -719,9 +719,8 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         engine_bridge: rt.bridge.clone(),
         multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
         cosave: Arc::clone(&cosave),
-        config_override_dir: cfg_override_dir
-            .is_dir()
-            .then_some(cfg_override_dir.clone()),
+        // Always set: `fablex.config.set` and the settings menu create `_config/` on first save.
+        config_override_dir: Some(cfg_override_dir.clone()),
     }));
     script_host.set_addressing(
         crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
@@ -846,6 +845,29 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         hot_reloader,
     });
     update_crashwatch_snapshots(rt);
+
+    // Optional mod settings menu (overlay window; native pause-menu adapter once one exists).
+    let (menu_outcome, menu_warning) = crate::settings_menu::install_from_config(
+        &mods_dir,
+        rt.flags.overlay_enabled,
+        &rt.bridge,
+        &script_host,
+        None,
+    );
+    if let Some(w) = menu_warning {
+        rt.log(
+            &serde_json::json!({"level": "warn", "component": "settings-menu", "message": w})
+                .to_string(),
+        );
+    }
+    rt.log(
+        &serde_json::json!({
+            "level": "info",
+            "component": "settings-menu",
+            "message": format!("{menu_outcome:?}"),
+        })
+        .to_string(),
+    );
 
     // Lifecycle: the renderer is up and every mod is loaded; the world is not loaded yet.
     let _ = script_host.dispatch_lifecycle_global("on_init", None);
@@ -1536,6 +1558,7 @@ pub fn shutdown_runtime() -> FablexStatus {
     set_stage(BootStage::NotBooted);
     crate::selftest::stop();
     if let Some(mut rt) = slot.take() {
+        crate::settings_menu::uninstall();
         if let Some(mut live) = rt.live.take() {
             let _ = live
                 .script_host

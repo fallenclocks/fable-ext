@@ -21,6 +21,7 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 | **T3** | `crates/forzatech-bridge` | DX12 ImGui overlay (SDR/HDR10/scRGB, `DIRECT` queue filter, input gating), USVFS-safe VFS & recon mode | Windows x64 (`cfg(windows)`) |
 | **T4** | `crates/fablex-script` | Per-mod sandboxed Lua 5.4 (`mlua`) VMs, RAM/instruction quotas, `fablex.events` bus, atomic hot-reload, LuaLS stub generator | Cross-platform (zero `forzatech-formats` dep) |
 | **T4** | `crates/fablex-bxml` | Shared `.bxml` ↔ `DataDocument` adapter with lossless typed view, used by the CLI and the runtime | Cross-platform |
+| **T5** | `crates/fablex-settings-menu` | Optional in-game mod settings menu (MCM-style) built from each mod's `config.ui.toml`; overlay window now, native pause-menu adapter later | Cross-platform |
 | **T5** | `crates/fablex-cli` | Unified `fablex` CLI (`new`, `check --json`, `inspect --trace`, `pack --fomod`, `codegen`) | Cross-platform |
 | **T5** | `crates/fablex-stage` | `fablex_core.dll` runtime orchestrator, MSVC C SEH attribution shim, `fablex-crashwatch.exe`, USVFS-safe `PollWatcher` | Windows x64 (`cfg(windows)`) |
 

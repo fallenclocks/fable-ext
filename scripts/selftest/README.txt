@@ -46,11 +46,17 @@ Run it
    itself up to four times (once more if a run crashes).
    During the crash run the game is crashed on purpose. If Cyberpunk's own crash
    reporter window pops up, close it without sending.
-3. The report opens in your browser. A pull request comment with the summary and a
-   small machine-readable report (ingame-report.json) is copied to your clipboard:
-   paste it as a comment on the pull request you tested, or into the chat. The report
-   names the commit and bundle you tested, so use the bundle built for that pull
-   request's latest commit. Trusted testers can sign it: see "In-game test reports" in
+3. The report opens in your browser. The window then offers to post the result as a
+   comment on the pull request you tested. It shows the pull request and the GitHub
+   account it will post as, and posts only if you type y. This needs the GitHub CLI,
+   signed in as you (one time: winget install --id GitHub.cli, then gh auth login);
+   no password or token is stored in this folder. Wrong account? Type n, run
+   gh auth switch, then: .\selftest.ps1 -PostReport "local\selftest\<folder>"
+   Either way the same comment (a summary plus a small machine-readable report,
+   ingame-report.json) is copied to your clipboard, so you can paste it on the pull
+   request or into the chat yourself. The report names the commit and bundle you
+   tested, so use the bundle linked in the "Self-test bundle" comment on the pull
+   request: it always points at the latest commit. Trusted testers can sign it: see "In-game test reports" in
    CONTRIBUTING.md. If something failed, also attach the newest folder in
    local\selftest (it has the logs; it contains no personal files, but it does show
    your folder names, so only share it with people you trust).

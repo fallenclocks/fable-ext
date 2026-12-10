@@ -45,9 +45,9 @@ Those that change a path listed in [`.github/ingame-test/required-paths.txt`](.g
 
 ### How to make a report
 
-1. Open the pull request's checks, find the **Self-test bundle** workflow run for the latest commit, and download the `fable-ext-selftest-win64` artifact. Use the bundle from that run, not an older one: the report names the commit and the exact bundle it was built from.
+1. Download the bundle from the **Self-test bundle** comment on the pull request. CI keeps that one comment up to date with a direct link to the `fable-ext-selftest-win64` artifact built for the latest commit (it says "building" while a new push builds). Use that bundle, not an older one: the report names the commit and the exact bundle it was built from. Without the comment, the same artifact is on the pull request's **Self-test bundle** workflow run.
 2. Follow `README.txt` in the bundle and double-click `Run-SelfTest.cmd`. Until Fable is out, the test game is Cyberpunk 2077 (Steam).
-3. When it finishes, a ready-made pull request comment is on your clipboard (also saved as `pr-comment.md` in `local\selftest\<time>`). Paste it as a comment on the pull request without editing it.
+3. When it finishes, it offers to post the report comment to the pull request for you. It shows the pull request and the GitHub account it will post as, and posts only if you answer `y`. It posts with your own [GitHub CLI](https://cli.github.com/) login (`winget install --id GitHub.cli`, then `gh auth login`); no token comes from the bundle or this repository. Wrong account? Answer `n`, run `gh auth switch` or `gh auth login`, then `.\selftest.ps1 -PostReport "local\selftest\<time>"`. Without `gh`, or if you'd rather not, the same comment is on your clipboard (also saved as `pr-comment.md` in `local\selftest\<time>`): paste it on the pull request without editing it. `-NoPost` skips the question.
 
 The comment holds a one-line JSON report (`ingame-report.json`) with the commit, the bundle hash, the game build, the game EXE's SHA-256 and each check's result. It contains no file paths or user names. The "In-game test" status then checks that:
 
