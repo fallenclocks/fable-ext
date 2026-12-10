@@ -51,7 +51,7 @@ fablex.on_world_ready(function()
 end)
 
 -- Inter-mod typed event bus (serialization depth cap: 16)
-fablex.events.subscribe("bounty:claimed", function(payload)
+fablex.events.on("bounty:claimed", function(payload)
   local total = (fablex.cosave.get("bounties_completed") or 0) + 1
   fablex.cosave.set("bounties_completed", total)
   fablex.events.emit("economy:grant_reward", {
@@ -64,5 +64,7 @@ end)
 ## Sandbox Guarantees & Hot-Reload
 
 - **Stripped Unsafe Globals:** `io`, `os`, `debug`, `package.loadlib`, `dofile`, and `loadfile` are stripped; `require` is confined strictly to the mod's own `scripts/` directory.
-- **Deterministic Quotas (`FX-E401` / `FX-E402`):** Runtime/syntax errors emit `FX-E401` with file/line tracebacks; exceeding `max_memory_bytes` or `max_instructions_per_call` aborts cleanly with `FX-E402`. Pattern matching in `string.find`/`match`/`gmatch`/`gsub` counts toward the instruction budget too, so a catastrophic backtracking pattern is stopped like any runaway loop. In both cases, **only the offending callback is quarantined**—healthy mods and Fable continue running.
+- **Deterministic Quotas (`FX-E401` / `FX-E402`):** Runtime/syntax errors emit `FX-E401` with file/line tracebacks; exceeding `max_memory_bytes` or `max_instructions_per_call` aborts cleanly with `FX-E402`. Pattern matching in `string.find`/`match`/`gmatch`/`gsub` counts toward the instruction budget too, so a catastrophic backtracking pattern is stopped like any runaway loop. In both cases, **only the offending mod is quarantined** (its callbacks are detached)—healthy mods and Fable continue running.
 - **Atomic Hot-Reload:** `fablex-stage` runs a USVFS-safe `PollWatcher` (250–500ms) over `real_path` directories. Saving `scripts/*.lua` detaches the mod's callbacks from `ArcSwap` multiplexers, drops the old Lua VM cleanly, and boots a fresh VM with zero leaked closures.
+
+For a worked example using the gameplay API, see [Write a cheat mod](/cookbook/write-a-cheat-mod/).

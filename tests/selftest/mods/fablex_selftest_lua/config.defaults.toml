@@ -1,0 +1,3 @@
+# Defaults read back by the self-test (lua.config).
+probe_string = "fablex-selftest"
+probe_number = 42

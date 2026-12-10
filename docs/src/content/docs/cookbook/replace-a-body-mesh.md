@@ -1,0 +1,60 @@
+---
+title: "Replace a body mesh (preview)"
+description: Preview recipe for shipping a replacement body or character mesh as a Tier 1 virtual asset override. Details will change once the game is out.
+---
+
+:::caution[Preview: this page will change]
+Runtime mesh replacement is still being built (tracked as issues #22, #23 and #25). This recipe describes only what exists today: **Tier 1 virtual asset overrides** and the packaging rules around them. The file layout, asset formats, and any runtime hooks may change once the game is out and its assets can be inspected. Treat everything here as a sketch, not a contract.
+:::
+
+A body replacer swaps a character's model file for yours. In FableExt the mechanism is the same as any other whole-file replacement: you ship the new file under `assets/` at the same virtual path as the original, and FableExt's virtual file system presents your file to the game in its place. No code is required.
+
+## 1. Find the virtual path
+
+Virtual paths mirror the game's own `Media/...` layout. Work out the path of the model you want to replace from the game's own data, then confirm your file is a well-formed asset with the CLI:
+
+```bash
+fablex inspect path/to/your_model.modelbin
+```
+
+The CLI verifies headers of ForzaTech binary assets (`.modelbin`, `.swatchbin`, `.bxml` and others). A corrupt or mislabeled file is reported as [`FX-E203`](/reference/error-codes/) by `fablex check`.
+
+:::note
+This page deliberately does not list game file names. Take the exact virtual path from your own copy of the game or from a documented community source, not from this guide.
+:::
+
+## 2. Lay out the mod
+
+```text
+my_body_replacer/
+├── manifest.json
+└── assets/
+    └── Media/
+        └── <path to the model, mirroring the original>
+```
+
+Scaffold with `fablex new my_body_replacer --tier asset`, and set `"tiers": { "assets": true }` in `manifest.json`. See [Tier 1: Patches & Assets](/cookbook/tier1-patches-and-assets/).
+
+## 3. Avoid conflicts
+
+Two body replacers cannot both own the same file. Declare the path in `exclusive_paths` if you require sole ownership; a collision is reported as `FX-E209`. If you leave it unclaimed, the later mod in load order wins. Remember that a whole-file override also discards earlier `.patch.json` edits to the same target (`FX-E210`), so keep data patches and mesh replacements on separate files.
+
+```bash
+fablex check ./FableExtMods
+```
+
+## 4. Materials and morphs
+
+Your replacement may need matching material and texture files, shipped the same way under `assets/`. Morph weights and wardrobe slots exist in the character domain, but that RPG domain API is parked (issue #12) and is not the launch path. Do not build a body replacer on `fablex.domains.character()`; the existing [RPG recipes](/cookbook/rpg-recipes/) page documents it as `0.x-experimental` only.
+
+## 5. Packaging and content rules
+
+Package for Nexus following [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/). If your mod contains adult content, you must follow Nexus Mods' rules for adult content: tag it correctly according to Nexus's current adult content policy, and do not publish it where it does not belong. Check those rules before uploading.
+
+## What to expect next
+
+- Real asset paths and format notes once the game can be inspected.
+- A runtime path for slot meshes, if the character domain graduates from parked status.
+- A tested end-to-end example.
+
+Until then, treat a body replacer as a Tier 1 file override and nothing more.

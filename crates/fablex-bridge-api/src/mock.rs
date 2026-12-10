@@ -20,6 +20,7 @@ use crate::domains::{
     ShopPopulateEvent, SpellUpgradeCallback, SpellUpgradeEvent, WardrobeItem,
 };
 use crate::error::{BridgeError, BridgeResult};
+use crate::gameplay::{GameplayBridge, InMemoryGameplayBridge};
 use crate::pattern::BytePattern;
 use crate::types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
@@ -970,6 +971,7 @@ pub struct MockEngineBridge {
     npc_social: MockNpcSocialBridge,
     combat: MockCombatBridge,
     world: MockWorldBridge,
+    gameplay: Option<InMemoryGameplayBridge>,
 }
 
 impl Default for MockEngineBridge {
@@ -1034,7 +1036,23 @@ impl MockEngineBridge {
             npc_social: MockNpcSocialBridge::default(),
             combat: MockCombatBridge::default(),
             world: MockWorldBridge::default(),
+            gameplay: None,
         }
+    }
+
+    /// Attaches an [`InMemoryGameplayBridge`] backed by the placeholder ID tables, so
+    /// [`EngineBridge::query_gameplay`] returns `Some`. Off by default, matching a
+    /// live build whose gameplay functions are not mapped yet.
+    #[must_use]
+    pub fn with_mock_gameplay(mut self) -> Self {
+        self.gameplay = Some(InMemoryGameplayBridge::new());
+        self
+    }
+
+    /// Direct typed accessor for the in-memory gameplay bridge, if attached.
+    #[must_use]
+    pub fn mock_gameplay(&self) -> Option<&InMemoryGameplayBridge> {
+        self.gameplay.as_ref()
     }
 
     /// Configures custom [`GameBuildInfo`].
@@ -1307,6 +1325,10 @@ impl EngineBridge for MockEngineBridge {
         } else {
             None
         }
+    }
+
+    fn query_gameplay(&self) -> Option<&dyn GameplayBridge> {
+        self.gameplay.as_ref().map(|g| g as &dyn GameplayBridge)
     }
 }
 

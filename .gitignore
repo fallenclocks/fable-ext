@@ -36,3 +36,6 @@ docs/dist/
 docs/.astro/
 docs/.wrangler/
 docs/public/schemas/
+
+# In-game self-test output (game logs, crash dumps, local ID tables): never commit
+local/

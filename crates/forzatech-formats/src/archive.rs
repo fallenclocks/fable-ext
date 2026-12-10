@@ -1,4 +1,4 @@
-//! Pure-Rust ZIP (including ZIP64 & ForzaTech LZX method 21/22) and `.minizip` (`PGZP`) inspectors,
+//! Pure-Rust ZIP (including ZIP64, Forza LZX method 21 and encrypted method 22) and `.minizip` (`PGZP`) inspectors,
 //! plus bounded safe extraction for Store (`0`) and Deflate (`8`) ZIP entries.
 //!
 //! Inspection parses archive metadata directly from byte slices without attempting decompression
@@ -52,9 +52,10 @@ pub enum ZipCompressionMethod {
     Store,
     /// Standard DEFLATE (`8`).
     Deflate,
-    /// ForzaTech proprietary LZX stream (`21`).
+    /// Forza LZX stream (`21`), `XMemCompress` framing; decoded by [`crate::lzx`].
     ForzaLzx,
-    /// ForzaTech proprietary encrypted LZX stream (`22`).
+    /// Encrypted entry (`22`). In FH5 this is TransformIT-encrypted Deflate (per ForzaTools);
+    /// the variant name predates that finding. FableExt never decrypts it.
     ForzaLzxEncrypted,
     /// Any other ZIP compression method number preserved verbatim.
     Other(u16),
@@ -120,7 +121,7 @@ pub struct ZipArchiveSummary {
     pub comment: String,
     /// `true` if any entry uses ForzaTech LZX method `21`.
     pub has_forza_lzx: bool,
-    /// `true` if any entry uses ForzaTech encrypted LZX method `22`.
+    /// `true` if any entry uses method `22` (encrypted; TransformIT Deflate in FH5).
     pub has_forza_lzx_encrypted: bool,
     /// Count of entries flagged as encrypted (flag bit `0x0001` or method `22`).
     pub encrypted_entry_count: usize,
@@ -733,7 +734,7 @@ pub fn normalize_zip_entry_path(path: &str) -> String {
 ///
 /// Normalizes lookup paths (`\` -> `/`, stripping leading `./` and `/`), strictly caps
 /// uncompressed output at `max_uncompressed_bytes` during streaming inflation, verifies
-/// CRC-32 and declared size bounds, and rejects Forza LZX (`21`/`22`) or bit-0 encrypted
+/// CRC-32 and declared size bounds, decodes Forza LZX (`21`), and rejects method `22` or bit-0 encrypted
 /// entries with [`FormatError::EncryptedNoKeys`].
 pub fn extract_zip_entry(
     bytes: &[u8],
@@ -772,7 +773,7 @@ pub fn extract_zip_entry(
 /// Extracts a single Store (`0`) or Deflate (`8`) entry directly from an on-disk `.zip` file.
 ///
 /// Streams only the target member without reading the entire archive into memory, enforcing
-/// `max_uncompressed_bytes`, CRC-32 checks, and Forza LZX / encrypted entry rejection.
+/// `max_uncompressed_bytes`, CRC-32 checks, Forza LZX (`21`) decoding and encrypted entry rejection.
 pub fn extract_zip_entry_from_file(
     path: &Path,
     entry_name: &str,
@@ -831,15 +832,7 @@ fn validate_extractable_entry_meta(
             return Err(FormatError::EncryptedNoKeys {
                 format: "zip",
                 detail: format!(
-                    "entry '{entry_display_name}' uses Encrypted Forza LZX (method 22) and requires runtime post-decryption extraction"
-                ),
-            });
-        }
-        ZipCompressionMethod::ForzaLzx => {
-            return Err(FormatError::EncryptedNoKeys {
-                format: "zip",
-                detail: format!(
-                    "entry '{entry_display_name}' uses Forza LZX (method 21) compression and requires runtime post-decryption extraction"
+                    "entry '{entry_display_name}' is encrypted (method 22, TransformIT) and is only readable at runtime after the game decrypts it"
                 ),
             });
         }
@@ -855,11 +848,13 @@ fn validate_extractable_entry_meta(
             return Err(FormatError::UnsupportedVersion {
                 format: "zip",
                 version: format!(
-                    "compression method {other} for entry '{entry_display_name}' (only Store=0 and Deflate=8 are supported)"
+                    "compression method {other} for entry '{entry_display_name}' (only Store=0, Deflate=8 and Forza LZX=21 are supported)"
                 ),
             });
         }
-        ZipCompressionMethod::Store | ZipCompressionMethod::Deflate => {
+        ZipCompressionMethod::Store
+        | ZipCompressionMethod::Deflate
+        | ZipCompressionMethod::ForzaLzx => {
             if is_flag_encrypted {
                 return Err(FormatError::EncryptedNoKeys {
                     format: "zip",
@@ -937,6 +932,16 @@ fn extract_from_zip_archive<R: Read + Seek>(
         max_uncompressed_bytes,
     )?;
 
+    if method == ZipCompressionMethod::ForzaLzx {
+        return extract_lzx_entry(
+            archive,
+            idx,
+            &entry_display_name,
+            declared_uncompressed,
+            max_uncompressed_bytes,
+        );
+    }
+
     let mut entry_reader = archive.by_index(idx).map_err(map_zip_err)?;
     let initial_cap = usize::try_from(declared_uncompressed)
         .unwrap_or(max_uncompressed_bytes)
@@ -991,6 +996,63 @@ fn extract_from_zip_archive<R: Read + Seek>(
     Ok(out)
 }
 
+/// Reads a method-21 entry's raw bytes and decodes them with [`crate::lzx`], then checks the
+/// CRC-32 from the central directory.
+fn extract_lzx_entry<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    idx: usize,
+    entry_display_name: &str,
+    declared_uncompressed: u64,
+    max_uncompressed_bytes: usize,
+) -> Result<Vec<u8>, FormatError> {
+    let mut raw_entry = archive.by_index_raw(idx).map_err(map_zip_err)?;
+    let expected_crc = raw_entry.crc32();
+    let compressed_size = raw_entry.compressed_size();
+    // LZX never expands input by more than a few bytes per 32 KiB frame, so a compressed
+    // size far beyond the output cap is malformed.
+    let compressed_cap = u64::try_from(max_uncompressed_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(64 * 1024);
+    if compressed_size > compressed_cap {
+        return Err(FormatError::BoundsOverflow {
+            context: "zip.extract.lzx.compressed_size",
+            detail: format!(
+                "ZIP entry '{entry_display_name}' compressed size {compressed_size} exceeds cap {compressed_cap}"
+            ),
+        });
+    }
+    let mut compressed =
+        Vec::with_capacity(usize::try_from(compressed_size).unwrap_or(0).min(1 << 20));
+    (&mut raw_entry)
+        .take(compressed_size)
+        .read_to_end(&mut compressed)
+        .map_err(|e| map_extract_read_io_err(e, entry_display_name, max_uncompressed_bytes))?;
+    drop(raw_entry);
+
+    let expected_len =
+        usize::try_from(declared_uncompressed).map_err(|_| FormatError::BoundsOverflow {
+            context: "zip.extract.max_uncompressed_bytes",
+            detail: format!("ZIP entry '{entry_display_name}' declared size overflows usize"),
+        })?;
+    let out = crate::lzx::decompress_xmem_lzx(
+        &compressed,
+        expected_len,
+        crate::lzx::DEFAULT_LZX_WINDOW,
+        max_uncompressed_bytes,
+    )?;
+
+    let actual_crc = crc32fast::hash(&out);
+    if actual_crc != expected_crc {
+        return Err(FormatError::CorruptArchive {
+            context: "zip.extract.crc32",
+            detail: format!(
+                "CRC-32 mismatch extracting '{entry_display_name}': expected {expected_crc:08x}, got {actual_crc:08x}"
+            ),
+        });
+    }
+    Ok(out)
+}
+
 fn map_zip_err(err: ZipError) -> FormatError {
     match err {
         ZipError::FileNotFound => FormatError::EntryNotFound {
@@ -1004,13 +1066,9 @@ fn map_zip_err(err: ZipError) -> FormatError {
                     .to_owned(),
             }
         }
-        ZipError::CompressionMethodNotSupported(21) => FormatError::EncryptedNoKeys {
-            format: "zip",
-            detail: "entry uses Forza LZX (method 21) compression and requires runtime post-decryption extraction".to_owned(),
-        },
         ZipError::CompressionMethodNotSupported(22) => FormatError::EncryptedNoKeys {
             format: "zip",
-            detail: "entry uses Encrypted Forza LZX (method 22) and requires runtime post-decryption extraction".to_owned(),
+            detail: "entry is encrypted (method 22, TransformIT) and is only readable at runtime after the game decrypts it".to_owned(),
         },
         ZipError::CompressionMethodNotSupported(id) => FormatError::UnsupportedVersion {
             format: "zip",

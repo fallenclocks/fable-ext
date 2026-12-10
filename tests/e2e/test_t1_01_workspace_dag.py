@@ -12,7 +12,7 @@ import pytest
 
 from _helpers import load_toml, run_cargo
 
-EXPECTED_TEN_CRATES: frozenset[str] = frozenset(
+EXPECTED_CRATES: frozenset[str] = frozenset(
     {
         "fablex-abi",
         "forzatech-formats",
@@ -24,6 +24,7 @@ EXPECTED_TEN_CRATES: frozenset[str] = frozenset(
         "fablex-proxy",
         "fablex-stage",
         "fablex-cli",
+        "fablex-bxml",
         "fablex-addrlib",
     }
 )
@@ -46,9 +47,11 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
             "fablex-bridge-api",
             "fablex-scene",
             "fablex-script",
+            "fablex-bxml",
             "fablex-addrlib",
         }
     ),
+    "fablex-bxml": frozenset({"fablex-scene", "forzatech-formats"}),
     "forzatech-bridge": frozenset(
         {"fablex-abi", "fablex-bridge-api", "forzatech-formats", "fablex-addrlib"}
     ),
@@ -61,6 +64,7 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
             "fablex-scene",
             "fablex-script",
             "forzatech-bridge",
+            "fablex-bxml",
             "fablex-addrlib",
         }
     ),
@@ -121,7 +125,7 @@ def test_workspace_members_complete(
 ) -> None:
     pkgs = cargo_metadata_no_deps.get("packages", [])
     names = {pkg["name"] for pkg in pkgs}
-    missing = EXPECTED_TEN_CRATES - names
+    missing = EXPECTED_CRATES - names
     assert not missing, f"Workspace missing required crates: {sorted(missing)}"
 
     manifest_paths = {Path(pkg["manifest_path"]).resolve() for pkg in pkgs}
@@ -139,9 +143,9 @@ def test_strict_crate_dependency_dag(cargo_metadata_no_deps: dict[str, Any]) -> 
     workspace_names = set(pkgs.keys())
 
     adj: dict[str, set[str]] = {}
-    indegree: dict[str, int] = dict.fromkeys(EXPECTED_TEN_CRATES, 0)
+    indegree: dict[str, int] = dict.fromkeys(EXPECTED_CRATES, 0)
 
-    for crate in EXPECTED_TEN_CRATES:
+    for crate in EXPECTED_CRATES:
         assert crate in pkgs, f"Missing workspace crate {crate}"
         internal_deps = {
             dep["name"]
@@ -154,7 +158,7 @@ def test_strict_crate_dependency_dag(cargo_metadata_no_deps: dict[str, Any]) -> 
             f"Crate {crate!r} violates DAG with disallowed internal deps: {sorted(unexpected)} "
             f"(allowed: {sorted(allowed)})"
         )
-        adj[crate] = internal_deps & EXPECTED_TEN_CRATES
+        adj[crate] = internal_deps & EXPECTED_CRATES
 
     for crate in ("fablex-abi", "forzatech-formats", "fablex-proxy"):
         assert not adj[crate], f"Leaf crate {crate!r} must have zero internal deps, got {adj[crate]}"
@@ -173,7 +177,7 @@ def test_strict_crate_dependency_dag(cargo_metadata_no_deps: dict[str, Any]) -> 
             indegree[dep] -= 1
             if indegree[dep] == 0:
                 queue.append(dep)
-    assert visited == len(EXPECTED_TEN_CRATES), "Cycle detected in workspace crate DAG"
+    assert visited == len(EXPECTED_CRATES), "Cycle detected in workspace crate DAG"
 
 
 @pytest.mark.tier1

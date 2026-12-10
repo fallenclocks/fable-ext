@@ -128,6 +128,9 @@ pub(crate) struct HostShared {
     pub active_load_order: RwLock<Vec<String>>,
     pub quarantined: RwLock<BTreeSet<String>>,
     pub diagnostics: Mutex<Vec<Diagnostic>>,
+    /// Number of diagnostics removed by `take_diagnostics`. Only changed while the
+    /// `diagnostics` lock is held, so `drained + len` is a monotonic sequence number.
+    pub diagnostics_drained: std::sync::atomic::AtomicU64,
     pub logs: Mutex<Vec<ScriptLogEntry>>,
     pub addressing: RwLock<Option<Arc<dyn fablex_addrlib::Addressing>>>,
 }
@@ -157,6 +160,7 @@ impl HostShared {
             active_load_order: RwLock::new(Vec::new()),
             quarantined: RwLock::new(BTreeSet::new()),
             diagnostics: Mutex::new(Vec::new()),
+            diagnostics_drained: std::sync::atomic::AtomicU64::new(0),
             logs: Mutex::new(Vec::new()),
             addressing: RwLock::new(None),
         }

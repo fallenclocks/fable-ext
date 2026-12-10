@@ -1,0 +1,365 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/config_ui.schema.json",
+  "title": "FableExt Mod Settings Description",
+  "description": "Draft 2020-12 contract for a mod's optional config.ui.toml (parsed as data and validated as JSON). Declares pages, sections, and typed settings that map onto keys of the mod's config.defaults.toml so a future in-game menu can render and validate them (violations emit FX-E113; mismatches against config.defaults.toml emit FX-E114).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "pages"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Settings-description schema version (locked to 1)."
+    },
+    "title": {
+      "$ref": "#/$defs/label",
+      "description": "Optional title shown at the top of the mod's settings menu (defaults to the manifest name)."
+    },
+    "pages": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/page"
+      },
+      "description": "Ordered menu pages (tabs)."
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+      "description": "Stable lowercase identifier unique within its parent."
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Human-readable label."
+    },
+    "tooltip": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "description": "Hover text."
+    },
+    "configKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+      "description": "Dotted path into config.defaults.toml (e.g. \"economy.iron_sword_price_multiplier\"); every segment is a TOML table key."
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "sections"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "description": {
+          "$ref": "#/$defs/tooltip"
+        },
+        "sections": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/section"
+          }
+        }
+      }
+    },
+    "section": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "settings"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "description": {
+          "$ref": "#/$defs/tooltip"
+        },
+        "settings": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/setting"
+          }
+        }
+      }
+    },
+    "setting": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/boolSetting"
+        },
+        {
+          "$ref": "#/$defs/intSetting"
+        },
+        {
+          "$ref": "#/$defs/floatSetting"
+        },
+        {
+          "$ref": "#/$defs/enumSetting"
+        },
+        {
+          "$ref": "#/$defs/stringSetting"
+        },
+        {
+          "$ref": "#/$defs/keybindSetting"
+        }
+      ]
+    },
+    "boolSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "key",
+        "label"
+      ],
+      "properties": {
+        "type": {
+          "const": "bool",
+          "description": "Toggle."
+        },
+        "key": {
+          "$ref": "#/$defs/configKey"
+        },
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "tooltip": {
+          "$ref": "#/$defs/tooltip"
+        },
+        "requires_restart": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when a change only takes effect after restarting the game."
+        }
+      }
+    },
+    "intSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "key",
+        "label",
+        "min",
+        "max"
+      ],
+      "properties": {
+        "type": {
+          "const": "int",
+          "description": "Integer slider."
+        },
+        "key": {
+          "$ref": "#/$defs/configKey"
+        },
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "tooltip": {
+          "$ref": "#/$defs/tooltip"
+        },
+        "requires_restart": {
+          "type": "boolean",
+          "default": false
+        },
+        "min": {
+          "type": "integer"
+        },
+        "max": {
+          "type": "integer"
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        }
+      }
+    },
+    "floatSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "key",
+        "label",
+        "min",
+        "max"
+      ],
+      "properties": {
+        "type": {
+          "const": "float",
+          "description": "Floating-point slider."
+        },
+        "key": {
+          "$ref": "#/$defs/configKey"
+        },
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "tooltip": {
+          "$ref": "#/$defs/tooltip"
+        },
+        "requires_restart": {
+          "type": "boolean",
+          "default": false
+        },
+        "min": {
+          "type": "number"
+        },
+        "max": {
+          "type": "number"
+        },
+        "step": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Slider increment; omitted means continuous."
+        }
+      }
+    },
+    "enumSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "key",
+        "label",
+        "options"
+      ],
+      "properties": {
+        "type": {
+          "const": "enum",
+          "description": "Dropdown over string values."
+        },
+        "key": {
+          "$ref": "#/$defs/configKey"
+        },
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "tooltip": {
+          "$ref": "#/$defs/tooltip"
+        },
+        "requires_restart": {
+          "type": "boolean",
+          "default": false
+        },
+        "options": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "label"
+            ],
+            "properties": {
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "Value stored in the config file."
+              },
+              "label": {
+                "$ref": "#/$defs/label"
+              }
+            }
+          }
+        }
+      }
+    },
+    "stringSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "key",
+        "label"
+      ],
+      "properties": {
+        "type": {
+          "const": "string",
+          "description": "Single-line text box."
+        },
+        "key": {
+          "$ref": "#/$defs/configKey"
+        },
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "tooltip": {
+          "$ref": "#/$defs/tooltip"
+        },
+        "requires_restart": {
+          "type": "boolean",
+          "default": false
+        },
+        "max_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096,
+          "default": 256,
+          "description": "Maximum length in Unicode characters."
+        }
+      }
+    },
+    "keybindSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "key",
+        "label"
+      ],
+      "properties": {
+        "type": {
+          "const": "keybind",
+          "description": "Key chord picker; the config value is a table { key = \"F8\", modifiers = [\"ctrl\"] } matching manifest keybind fields."
+        },
+        "key": {
+          "$ref": "#/$defs/configKey"
+        },
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "tooltip": {
+          "$ref": "#/$defs/tooltip"
+        },
+        "requires_restart": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  }
+}

@@ -26,55 +26,55 @@ use forzatech_formats::swatchbin::{
     DxgiFormat, SwatchBinSpec, SwatchContainerKind,
 };
 use forzatech_formats::{
-    detect_format, inspect_bytes, AssetFormat, AssetInspection, BxmlDocument, BxmlNode, BxmlValue,
-    Endianness, FormatError,
+    detect_format, inspect_bytes, AssetFormat, AssetInspection, BxmlDocument, BxmlNode, Endianness,
+    FormatError,
 };
+
+/// XMemCompress-framed LZX, as decoded by `forzatech_formats::lzx`.
+fn xmem_lzx_compress(data: &[u8]) -> Vec<u8> {
+    let mut enc = lzxc::Encoder::new(lzxc::WindowSize::KB128);
+    let mut out = Vec::new();
+    for chunk in data.chunks(32 * 1024) {
+        let compressed = enc.encode_chunk(chunk);
+        if chunk.len() == 32 * 1024 {
+            out.extend_from_slice(&(compressed.len() as u16).to_be_bytes());
+        } else {
+            out.push(0xFF);
+            out.extend_from_slice(&(chunk.len() as u16).to_be_bytes());
+            out.extend_from_slice(&(compressed.len() as u16).to_be_bytes());
+        }
+        out.extend_from_slice(&compressed);
+    }
+    out
+}
 
 fn build_realistic_economy_bxml() -> BxmlDocument {
     let mut root = BxmlNode::new("Economy");
-    root.attributes
-        .insert("schema_version".into(), BxmlValue::I32(2));
-    root.attributes
-        .insert("world".into(), BxmlValue::String("albion".into()));
+    root.set_attr("schema_version", "2");
+    root.set_attr("world", "albion");
 
     let mut shop = BxmlNode::new("Shop");
-    shop.attributes
-        .insert("id".into(), BxmlValue::String("bowerstone".into()));
-    shop.attributes
-        .insert("region".into(), BxmlValue::String("albion_central".into()));
-    shop.attributes
-        .insert("tax_rate".into(), BxmlValue::F32(0.05));
-    shop.attributes.insert("open".into(), BxmlValue::Bool(true));
+    shop.set_attr("id", "bowerstone");
+    shop.set_attr("region", "albion_central");
+    shop.set_attr("tax_rate", "0.05");
+    shop.set_attr("open", "true");
 
     let mut sword = BxmlNode::new("Item");
-    sword
-        .attributes
-        .insert("id".into(), BxmlValue::String("iron_sword".into()));
-    sword.attributes.insert("price".into(), BxmlValue::I32(120));
-    sword
-        .attributes
-        .insert("damage".into(), BxmlValue::F32(25.5));
-    sword
-        .attributes
-        .insert("rarity".into(), BxmlValue::String("common".into()));
-    sword
-        .attributes
-        .insert("pivot".into(), BxmlValue::Vec3([0.0, 0.25, 0.0]));
-    sword
-        .attributes
-        .insert("asset_hash".into(), BxmlValue::Hash(0x1122_3344_5566_7788));
+    sword.set_attr("id", "iron_sword");
+    sword.set_attr("price", "120");
+    sword.set_attr("damage", "25.5");
+    sword.set_attr("rarity", "common");
+    sword.set_attr("pivot", "0.0,0.25,0.0");
+    sword.set_attr("asset_hash", "0x1122334455667788");
 
     let mut bow = BxmlNode::new("Item");
-    bow.attributes
-        .insert("id".into(), BxmlValue::String("oak_longbow".into()));
-    bow.attributes.insert("price".into(), BxmlValue::I32(240));
-    bow.attributes.insert("damage".into(), BxmlValue::F32(38.0));
+    bow.set_attr("id", "oak_longbow");
+    bow.set_attr("price", "240");
+    bow.set_attr("damage", "38.0");
 
     let mut dagger = BxmlNode::new("Item");
-    dagger
-        .attributes
-        .insert("id".into(), BxmlValue::String("rusty_dagger".into()));
-    dagger.attributes.insert("price".into(), BxmlValue::I32(15));
+    dagger.set_attr("id", "rusty_dagger");
+    dagger.set_attr("price", "15");
 
     shop.children.push(sword);
     shop.children.push(bow);
@@ -83,36 +83,22 @@ fn build_realistic_economy_bxml() -> BxmlDocument {
 
     let mut morphs = BxmlNode::new("HeroMorphs");
     let mut strength = BxmlNode::new("Morph");
-    strength
-        .attributes
-        .insert("name".into(), BxmlValue::String("strength_bulge".into()));
-    strength
-        .attributes
-        .insert("weight".into(), BxmlValue::F32(0.35));
+    strength.set_attr("name", "strength_bulge");
+    strength.set_attr("weight", "0.35");
     let mut will = BxmlNode::new("Morph");
-    will.attributes
-        .insert("name".into(), BxmlValue::String("will_glow".into()));
-    will.attributes
-        .insert("weight".into(), BxmlValue::F32(0.10));
+    will.set_attr("name", "will_glow");
+    will.set_attr("weight", "0.10");
     morphs.children.push(strength);
     morphs.children.push(will);
     root.children.push(morphs);
 
     let mut flags = BxmlNode::new("QuestFlags");
     let mut flag0 = BxmlNode::new("Flag");
-    flag0
-        .attributes
-        .insert("flag_id".into(), BxmlValue::I32(101));
-    flag0
-        .attributes
-        .insert("active".into(), BxmlValue::Bool(false));
+    flag0.set_attr("flag_id", "101");
+    flag0.set_attr("active", "false");
     let mut flag1 = BxmlNode::new("Flag");
-    flag1
-        .attributes
-        .insert("flag_id".into(), BxmlValue::I32(102));
-    flag1
-        .attributes
-        .insert("active".into(), BxmlValue::Bool(true));
+    flag1.set_attr("flag_id", "102");
+    flag1.set_attr("active", "true");
     flags.children.push(flag0);
     flags.children.push(flag1);
     root.children.push(flags);
@@ -381,35 +367,28 @@ fn rpg_economy_bxml_trees_round_trip_and_semantic_diff() {
     {
         let shop = &mut after.root.children[0];
         let sword = &mut shop.children[0];
-        sword.attributes.insert("price".into(), BxmlValue::I32(150));
-        sword
-            .attributes
-            .insert("enchant".into(), BxmlValue::String("fire".into()));
-        sword.attributes.remove("rarity");
+        sword.set_attr("price", "150");
+        sword.set_attr("enchant", "fire");
+        sword.remove_attr("rarity");
 
         // Remove rusty_dagger (index 2)
         shop.children.remove(2);
 
         // Add silver_greatsword
         let mut gs = BxmlNode::new("Item");
-        gs.attributes
-            .insert("id".into(), BxmlValue::String("silver_greatsword".into()));
-        gs.attributes.insert("price".into(), BxmlValue::I32(650));
+        gs.set_attr("id", "silver_greatsword");
+        gs.set_attr("price", "650");
         shop.children.push(gs);
     }
     // 2. Mutate HeroMorphs/Morph[@name="strength_bulge"]
     {
         let strength = &mut after.root.children[1].children[0];
-        strength
-            .attributes
-            .insert("weight".into(), BxmlValue::F32(0.85));
+        strength.set_attr("weight", "0.85");
     }
     // 3. Mutate QuestFlags/Flag[0] (unkeyed fallback Tag[index])
     {
         let flag0 = &mut after.root.children[2].children[0];
-        flag0
-            .attributes
-            .insert("active".into(), BxmlValue::Bool(true));
+        flag0.set_attr("active", "true");
     }
 
     // Verify round-trip parity on after document too
@@ -431,20 +410,20 @@ fn rpg_economy_bxml_trees_round_trip_and_semantic_diff() {
                 kind: BxmlDiffKind::AddedAttribute,
                 attribute: Some("enchant".to_owned()),
                 before: None,
-                after: Some(BxmlValue::String("fire".to_owned())),
+                after: Some("fire".to_owned()),
             },
             BxmlDiffEntry {
                 path: r#"Economy/Shop[@id="bowerstone"]/Item[@id="iron_sword"]"#.to_owned(),
                 kind: BxmlDiffKind::ChangedAttribute,
                 attribute: Some("price".to_owned()),
-                before: Some(BxmlValue::I32(120)),
-                after: Some(BxmlValue::I32(150)),
+                before: Some("120".to_owned()),
+                after: Some("150".to_owned()),
             },
             BxmlDiffEntry {
                 path: r#"Economy/Shop[@id="bowerstone"]/Item[@id="iron_sword"]"#.to_owned(),
                 kind: BxmlDiffKind::RemovedAttribute,
                 attribute: Some("rarity".to_owned()),
-                before: Some(BxmlValue::String("common".to_owned())),
+                before: Some("common".to_owned()),
                 after: None,
             },
             BxmlDiffEntry {
@@ -465,15 +444,15 @@ fn rpg_economy_bxml_trees_round_trip_and_semantic_diff() {
                 path: r#"Economy/HeroMorphs[0]/Morph[@name="strength_bulge"]"#.to_owned(),
                 kind: BxmlDiffKind::ChangedAttribute,
                 attribute: Some("weight".to_owned()),
-                before: Some(BxmlValue::F32(0.35)),
-                after: Some(BxmlValue::F32(0.85)),
+                before: Some("0.35".to_owned()),
+                after: Some("0.85".to_owned()),
             },
             BxmlDiffEntry {
                 path: "Economy/QuestFlags[0]/Flag[0]".to_owned(),
                 kind: BxmlDiffKind::ChangedAttribute,
                 attribute: Some("active".to_owned()),
-                before: Some(BxmlValue::Bool(false)),
-                after: Some(BxmlValue::Bool(true)),
+                before: Some("false".to_owned()),
+                after: Some("true".to_owned()),
             },
         ]
     );
@@ -485,13 +464,9 @@ fn rpg_economy_bxml_trees_round_trip_and_semantic_diff() {
 
     // Iterative stack-safety test at depth 2000 (no stack overflow!)
     let mut deep_before = BxmlNode::new("Leaf");
-    deep_before
-        .attributes
-        .insert("val".into(), BxmlValue::I32(1));
+    deep_before.set_attr("val", "1");
     let mut deep_after = BxmlNode::new("Leaf");
-    deep_after
-        .attributes
-        .insert("val".into(), BxmlValue::I32(2));
+    deep_after.set_attr("val", "2");
     for _ in 1..2000 {
         let mut p_b = BxmlNode::new("N");
         p_b.children.push(deep_before);
@@ -613,7 +588,7 @@ fn fh5_multi_table_slt_with_indexes_views_and_tfit_detection() {
 }
 
 #[test]
-fn zip_store_deflate_extraction_lzx_rejection_and_zip_bomb_guards() {
+fn zip_store_deflate_lzx_extraction_encrypted_rejection_and_zip_bomb_guards() {
     let tmp = tempfile::tempdir().expect("tempdir");
 
     let economy_doc = build_realistic_economy_bxml();
@@ -727,7 +702,8 @@ fn zip_store_deflate_extraction_lzx_rejection_and_zip_bomb_guards() {
         "expected CorruptArchive on CRC mismatch, got {crc_err:?}"
     );
 
-    // 3. Forza LZX (method 21), Encrypted Forza LZX (method 22), and bit-0 encrypted entries
+    // 3. Forza LZX (method 21, decoded), encrypted method 22, and bit-0 encrypted entries
+    let lzx_payload = xmem_lzx_compress(&model_bytes);
     let forza_zip = build_synthetic_zip(
         &[
             SyntheticZipEntry {
@@ -742,9 +718,9 @@ fn zip_store_deflate_extraction_lzx_rejection_and_zip_bomb_guards() {
                 name: "Media/Cars/Car.modelbin",
                 method: 21,
                 general_purpose_flags: 0x0800,
-                payload: b"FORZA_LZX21_STREAM",
-                uncompressed_size: 4096,
-                crc32: 0x1122_3344,
+                payload: &lzx_payload,
+                uncompressed_size: model_bytes.len() as u64,
+                crc32: crc32_ieee(&model_bytes),
             },
             SyntheticZipEntry {
                 name: "Media/Db/Content.slt",
@@ -776,9 +752,19 @@ fn zip_store_deflate_extraction_lzx_rejection_and_zip_bomb_guards() {
         economy_bytes
     );
 
+    // Method 21 decodes from memory and from disk.
+    assert_eq!(
+        extract_zip_entry(&forza_zip, "Media/Cars/Car.modelbin", 1024 * 1024).expect("lzx mem"),
+        model_bytes
+    );
+    assert_eq!(
+        extract_zip_entry_from_file(&forza_zip_path, "Media/Cars/Car.modelbin", 1024 * 1024)
+            .expect("lzx file"),
+        model_bytes
+    );
+
     for (entry, expected_phrase) in [
-        ("Media/Cars/Car.modelbin", "Forza LZX (method 21)"),
-        ("Media/Db/Content.slt", "Encrypted Forza LZX (method 22)"),
+        ("Media/Db/Content.slt", "method 22, TransformIT"),
         ("Media/Scripts/Secret.bin", "encrypted storage"),
     ] {
         for err in [
@@ -792,12 +778,30 @@ fn zip_store_deflate_extraction_lzx_rejection_and_zip_bomb_guards() {
             );
             let msg = err.to_string();
             assert!(
-                msg.contains(expected_phrase)
-                    && msg.contains("requires runtime post-decryption extraction"),
+                msg.contains(expected_phrase),
                 "unexpected error message for '{entry}': {msg}"
             );
         }
     }
+
+    // A method-21 entry whose CRC does not match is rejected.
+    let bad_crc_lzx = build_synthetic_zip(
+        &[SyntheticZipEntry {
+            name: "Media/Cars/Car.modelbin",
+            method: 21,
+            general_purpose_flags: 0x0800,
+            payload: &lzx_payload,
+            uncompressed_size: model_bytes.len() as u64,
+            crc32: crc32_ieee(&model_bytes) ^ 1,
+        }],
+        "bad crc",
+        false,
+    )
+    .expect("build bad-crc lzx zip");
+    assert!(matches!(
+        extract_zip_entry(&bad_crc_lzx, "Media/Cars/Car.modelbin", 1024 * 1024),
+        Err(FormatError::CorruptArchive { .. })
+    ));
 
     // 4a. Zip-bomb rejection (declared uncompressed_size > max_uncompressed_bytes)
     let bomb_payload = vec![0u8; 512 * 1024];

@@ -1,0 +1,14 @@
+[package]
+name = "fablex-bxml"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Adapter between ForzaTech .bxml documents and the engine-agnostic DataDocument patch model"
+
+[dependencies]
+fablex-scene.workspace = true
+forzatech-formats.workspace = true
+
+[lints]
+workspace = true

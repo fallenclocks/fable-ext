@@ -77,6 +77,24 @@ pub enum BridgeError {
         reason: String,
     },
 
+    /// A gameplay call is not mapped to an engine function on the active build.
+    #[error("gameplay feature '{feature}' is unavailable: {reason}")]
+    GameplayUnavailable {
+        /// Feature name (`"player"`, `"inventory"`, `"stats"`, or a finer-grained name).
+        feature: &'static str,
+        /// Reason the feature is unavailable.
+        reason: String,
+    },
+
+    /// A well-formed item or stat ID is not present in the active ID table.
+    #[error("unknown {kind} ID '{id}' (not in the ID table for this build)")]
+    UnknownGameplayId {
+        /// ID kind (`"item"` or `"stat"`).
+        kind: &'static str,
+        /// The namespaced ID that failed to resolve.
+        id: String,
+    },
+
     /// Virtual override mount failed.
     #[error("failed to mount virtual override at '{vpath}': {reason}")]
     MountFailed {
@@ -133,6 +151,8 @@ impl BridgeError {
             Self::InvalidVPath { .. }
             | Self::InvalidBytePattern { .. }
             | Self::DomainUnavailable { .. }
+            | Self::GameplayUnavailable { .. }
+            | Self::UnknownGameplayId { .. }
             | Self::MountFailed { .. }
             | Self::UnknownHandle { .. }
             | Self::InvalidArgument { .. }
@@ -150,10 +170,11 @@ impl BridgeError {
             | Self::InvalidArgument { .. } => FablexStatus::ErrInvalidArg,
             Self::SignatureUnresolved { .. }
             | Self::SignatureAmbiguous { .. }
-            | Self::UnknownHandle { .. } => FablexStatus::ErrNotFound,
-            Self::OverlayDisabled { .. } | Self::DomainUnavailable { .. } => {
-                FablexStatus::ErrDomainUnavailable
-            }
+            | Self::UnknownHandle { .. }
+            | Self::UnknownGameplayId { .. } => FablexStatus::ErrNotFound,
+            Self::OverlayDisabled { .. }
+            | Self::DomainUnavailable { .. }
+            | Self::GameplayUnavailable { .. } => FablexStatus::ErrDomainUnavailable,
             Self::MountFailed { .. } => FablexStatus::ErrIo,
             Self::DeviceRemoved { .. } | Self::CallbackFailed { .. } | Self::Internal { .. } => {
                 FablexStatus::ErrInternal

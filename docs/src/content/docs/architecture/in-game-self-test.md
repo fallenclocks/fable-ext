@@ -1,0 +1,56 @@
+---
+title: In-Game Self-Test
+description: How FableExt checks every capability inside a real DX12 game with one double-click, and how to read the report.
+---
+
+The self-test verifies what FableExt claims inside a real game process: boot, the Present-driven tick, mod isolation, the address library and hooks, co-saves, hot reload, native plugins and crash dumps. Until Fable's Early Access build is out, it runs in **Cyberpunk 2077** (DX12, single player, no anti-cheat) as a stand-in. Nothing from the game leaves the PC.
+
+## Pieces
+
+| Piece | Where | What it does |
+| :--- | :--- | :--- |
+| Runner | `fablex-stage/src/selftest.rs` | Runs inside the shipped `fablex_core.dll`, driven by the runtime tick. Turned on only by `[selftest] enabled = true` in `_config/fablex.toml`. |
+| Test mods | `tests/selftest/mods/` | A Lua mod, a native Tier 3 plugin, a mod that requires a missing address-library ID, and a deliberately broken mod. They report on the `fablex.selftest.result` event topic. |
+| Stand-in ID table | `fablex addrlib standin-table` | Made on the tester's PC from the game EXE: the entry point as one stored-offset ID and one signature-only ID. Never committed. |
+| Orchestrator | `scripts/selftest/selftest.ps1` | Checks the PC, installs a scratch copy next to the game EXE, launches, watches, closes, retries once after a crash, removes everything and writes the report. |
+| Bundle | `Self-test bundle` workflow | Builds the binaries and test mods into a downloadable zip after running the same self-test in the WARP dummy DX12 host. |
+
+## Results format
+
+The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results.jsonl`. Every line carries the run's nonce; lines from an older run are ignored.
+
+```json
+{"type":"run_start","nonce":"…","scenario":"full","cases":["boot.stage0","…"]}
+{"type":"case","nonce":"…","id":"boot.stage0","status":"started","frame":0}
+{"type":"case","nonce":"…","id":"boot.stage0","status":"PASS","detail":"exe=Cyberpunk2077.exe, proxy boot path=iat","frame":0}
+{"type":"heartbeat","nonce":"…","frame":120,"presented":121,"t_ms":2041}
+{"type":"done","nonce":"…","frame":2400,"counts":{"PASS":30,"SKIP":2,"FAIL":3}}
+```
+
+* A case is marked `started` only when the runner begins work on it, so if the game dies the last started case without a result names what was running.
+* World-dependent cases wait for `on_world_ready`, otherwise they `SKIP` with "world not loaded". The stand-in has no real world hook yet, so `dev.world_ready_after_frames` fires it.
+* Each layer (runtime, Lua, native) has a **canary** that must `FAIL`. The report shows a failed canary as "OK (canary)"; a passing canary means the harness is broken.
+* A planned case with no result for the run's nonce counts as `FAIL`. The game's exit code is ignored.
+* `domains.contract` reports `SKIP` while the gameplay domains are mock-backed, so an in-game run never passes against mock state.
+
+## Scenarios
+
+| Scenario | What changes | Passes when |
+| :--- | :--- | :--- |
+| `full` | Everything automated. | Every case passes, canaries fail. |
+| `late-boot` | `FABLEX_PROXY_FORCE_FALLBACK=1`: the proxy skips its import hooks and boots from its fallback thread, after the game may already have made its swapchain. | Same as `full`, and Stage 0 reports `proxy boot path=fallback-thread`. If Steam relaunches the game the switch is lost and the check is `SKIP`. |
+| `crash` | The native test plugin raises an access violation on its 30th tick (`fault_on_tick = true` in its config). | The game dies, a `crash_report_*.zip` with all seven files and a non-empty `crash.dmp` is written, and it blames `fablex_selftest_native`. |
+| `overlay` | Overlay on; the runner shows a small panel with a frame counter. The script asks the tester yes/no questions with frame generation off and on. | The tester answers yes. |
+| `gamepass` | Point `-GameDir` at a Microsoft Store / Game Pass install. | `FX-E502` is logged and the runtime stays off. |
+
+## Safety rules the orchestrator enforces
+
+* Steam must be running in offline mode (override: `-SkipOfflineCheck`).
+* No other mod framework may be installed in the game folder (Cyber Engine Tweaks, RED4ext, ReShade, redscript, archive mods): they hook DX12 or the loader and make results meaningless (override: `-AllowOtherMods`).
+* It never overwrites a `version.dll` or `FableExtMods` folder it did not create, and removes its own files when the run ends (`-KeepInstalled` keeps them).
+* It closes the game with `WM_CLOSE` and kills only the process it launched.
+* Results, logs, crash dumps and the stand-in table stay under `local/selftest/` on the PC. `summary.txt` holds only case IDs, statuses, counts and short reasons, with paths removed, so it is safe to paste into an issue.
+
+## Running it
+
+See `README.txt` in the bundle. In short: download the `fable-ext-selftest-win64` artifact from the **Self-test bundle** workflow run, unblock and extract the zip, switch Steam to offline mode, make sure the game folder has no other mods, and double-click `Run-SelfTest.cmd`.

@@ -8,17 +8,17 @@ use std::path::{Path, PathBuf};
 
 use fablex_bridge_api::VPath;
 use fablex_scene::{
-    discover_mods_dir, Diagnostic, LoadOrderInput, LoadOrderSolver, ModPatch, PatchDocument,
-    PatchEngine, ProvenanceTrace, Severity, SolveOptions, VfsRegistry,
+    discover_mods_dir, DataDocument, Diagnostic, LoadOrderInput, LoadOrderSolver, ModPatch,
+    PatchDocument, PatchEngine, ProvenanceTrace, Severity, SolveOptions, TypedValue, VfsRegistry,
 };
 use forzatech_formats::{
     diff_bxml_documents, extract_zip_entry_from_file, inspect_bytes, inspect_file,
     normalize_zip_entry_path, AssetInspection, BxmlDiffEntry, BxmlDiffKind, BxmlDocument,
-    BxmlSummary, BxmlValue, SltInspection, ZipCompressionMethod, DEFAULT_MAX_ZIP_ENTRY_BYTES,
+    BxmlSummary, SltInspection, ZipCompressionMethod, DEFAULT_MAX_ZIP_ENTRY_BYTES,
 };
 use serde::Serialize;
 
-use crate::bxml_adapter::{bxml_to_data_document, data_to_bxml_document};
+use crate::bxml_adapter::{bxml_to_data_document, data_to_bxml_document_with_base};
 use crate::cli::InspectArgs;
 use crate::commands::check::collect_mod_patch_files;
 
@@ -29,7 +29,31 @@ struct BxmlInspectPayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     entry: Option<String>,
     summary: BxmlSummary,
-    document: BxmlDocument,
+    /// Typed patch view of the document (what `.patch.json` selectors and ops act on).
+    document: DataDocument,
+}
+
+/// One `--diff` entry with values shown in the same typed view as `document`.
+#[derive(Debug, Serialize)]
+struct DiffJsonEntry {
+    path: String,
+    kind: BxmlDiffKind,
+    attribute: Option<String>,
+    before: Option<TypedValue>,
+    after: Option<TypedValue>,
+}
+
+impl From<BxmlDiffEntry> for DiffJsonEntry {
+    fn from(e: BxmlDiffEntry) -> Self {
+        let typed = |v: Option<String>| v.map(|s| TypedValue::infer_from_attr_string(&s));
+        Self {
+            path: e.path,
+            kind: e.kind,
+            attribute: e.attribute,
+            before: typed(e.before),
+            after: typed(e.after),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -41,10 +65,11 @@ struct BxmlTracePayload {
     target: String,
     load_order: Vec<String>,
     summary: BxmlSummary,
-    document: BxmlDocument,
+    /// Typed patch view of the patched document.
+    document: DataDocument,
     provenance: ProvenanceTrace,
     #[serde(skip_serializing_if = "Option::is_none")]
-    diff: Option<Vec<BxmlDiffEntry>>,
+    diff: Option<Vec<DiffJsonEntry>>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -139,7 +164,8 @@ pub fn execute(args: &InspectArgs) -> Result<(), String> {
                     file: path.display().to_string(),
                     entry: entry_norm,
                     summary,
-                    document: doc,
+                    document: bxml_to_data_document(&doc)
+                        .map_err(|e| format!("failed to build typed view: {e}"))?,
                 };
                 let out = serde_json::to_string_pretty(&payload)
                     .map_err(|e| format!("failed to serialize BXML inspection JSON: {e}"))?;
@@ -298,7 +324,7 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
     diagnostics.extend(apply_res.diagnostics);
 
     let patched_data_doc = apply_res.document.unwrap_or(base_data_doc);
-    let patched_bxml = data_to_bxml_document(&patched_data_doc)
+    let patched_bxml = data_to_bxml_document_with_base(&patched_data_doc, Some(&bxml_doc))
         .map_err(|e| format!("failed to convert patched DataDocument back to BXML: {e}"))?;
     let diff_entries = args
         .diff
@@ -349,9 +375,9 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
             target: resolved_vpath.as_str().to_owned(),
             load_order: load_order_ids,
             summary,
-            document: patched_bxml,
+            document: patched_data_doc,
             provenance: apply_res.provenance,
-            diff: diff_entries,
+            diff: diff_entries.map(|d| d.into_iter().map(DiffJsonEntry::from).collect()),
             diagnostics: diagnostics.clone(),
         };
         let out = serde_json::to_string_pretty(&payload)
@@ -453,7 +479,7 @@ fn print_bxml_diff_human(diffs: &[BxmlDiffEntry]) {
                 let after = entry
                     .after
                     .as_ref()
-                    .map(format_bxml_value_compact)
+                    .map(|v| format_bxml_value_compact(v))
                     .unwrap_or_else(|| "<none>".to_owned());
                 println!("  + {}/@{attr} = {after}", entry.path);
             }
@@ -462,7 +488,7 @@ fn print_bxml_diff_human(diffs: &[BxmlDiffEntry]) {
                 let before = entry
                     .before
                     .as_ref()
-                    .map(format_bxml_value_compact)
+                    .map(|v| format_bxml_value_compact(v))
                     .unwrap_or_else(|| "<none>".to_owned());
                 println!("  - {}/@{attr} = {before}", entry.path);
             }
@@ -471,12 +497,12 @@ fn print_bxml_diff_human(diffs: &[BxmlDiffEntry]) {
                 let before = entry
                     .before
                     .as_ref()
-                    .map(format_bxml_value_compact)
+                    .map(|v| format_bxml_value_compact(v))
                     .unwrap_or_else(|| "<none>".to_owned());
                 let after = entry
                     .after
                     .as_ref()
-                    .map(format_bxml_value_compact)
+                    .map(|v| format_bxml_value_compact(v))
                     .unwrap_or_else(|| "<none>".to_owned());
                 println!("  - {}/@{attr} = {before}", entry.path);
                 println!("  + {}/@{attr} = {after}", entry.path);
@@ -485,15 +511,10 @@ fn print_bxml_diff_human(diffs: &[BxmlDiffEntry]) {
     }
 }
 
-fn format_bxml_value_compact(val: &BxmlValue) -> String {
-    match val {
-        BxmlValue::I32(v) => format!("{v}"),
-        BxmlValue::F32(v) => format!("{v}"),
-        BxmlValue::Bool(v) => format!("{v}"),
-        BxmlValue::Vec3([x, y, z]) => format!("[{x}, {y}, {z}]"),
-        BxmlValue::String(s) => format!("{s:?}"),
-        BxmlValue::Hash(h) => format!("0x{h:016x}"),
-    }
+fn format_bxml_value_compact(val: &str) -> String {
+    // Show numbers and booleans bare and other text quoted, using the same lossless
+    // inference the patch engine sees.
+    fablex_scene::TypedValue::infer_from_attr_string(val).display_compact()
 }
 
 fn print_bxml_human(path: &Path, entry: Option<&str>, summary: &BxmlSummary, doc: &BxmlDocument) {
@@ -519,7 +540,7 @@ fn print_bxml_node_tree(node: &forzatech_formats::BxmlNode, indent: usize) {
     let attrs: Vec<String> = node
         .attributes
         .iter()
-        .map(|(k, v)| format!("{k}={v:?}"))
+        .map(|a| format!("{}={:?}", a.name, a.value))
         .collect();
     if attrs.is_empty() {
         println!("{pad}<{}>", node.tag);

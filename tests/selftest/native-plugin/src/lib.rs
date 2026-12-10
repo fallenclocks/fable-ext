@@ -1,0 +1,410 @@
+//! Tier 3 native test plugin for the in-game self-test (`fablex_selftest_native`).
+//!
+//! Reports on the `fablex.selftest.result` event topic, like the Lua test mod:
+//!
+//! * `native.handshake`: the host API passed ABI and size checks.
+//! * `native.build_info`: `get_build_info` returns JSON.
+//! * `native.resolve_unknown`: an ID no table defines is refused with `ErrNotFound`.
+//! * `native.resolve_id`: the local stand-in ID resolves.
+//! * `native.hook_roundtrip`: `hook_install` patches real game code and `hook_remove`
+//!   restores the original bytes. The stand-in ID is the EXE's entry point, which
+//!   never runs again once the game is up, so the detour is never called.
+//! * `native.hook_outside_exe_refused`: hooking an address outside the game EXE fails.
+//! * `native.tick`: `on_tick` fires.
+//! * `canary.native`: always FAIL.
+//!
+//! With `fault_on_tick = true` in `_config/fablex_selftest_native.toml` it raises an
+//! access violation on its 30th tick instead, for the crash-dump launch.
+
+#![allow(unsafe_code)]
+
+use core::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
+
+use fablex_abi::{
+    FablexHostApi, FablexLogLevel, FablexPluginVTable, FablexStatus, FablexStr, FABLEX_ABI_MAJOR,
+    FABLEX_ABI_MINOR,
+};
+
+/// Mod ID of this plugin (matches its folder and manifest).
+pub const MOD_ID: &str = "fablex_selftest_native";
+/// Topic results are reported on.
+pub const RESULT_TOPIC: &str = "fablex.selftest.result";
+/// Stand-in ID written by the orchestrator into the local ID table.
+pub const STANDIN_ID: &str = "selftest.entry_by_offset";
+/// Tick on which the crash launch faults.
+pub const FAULT_TICK: u32 = 30;
+
+struct HostCopy(FablexHostApi);
+// SAFETY: The host API is a table of thread-safe host functions plus an opaque context
+// pointer the host keeps alive while the plugin is loaded.
+unsafe impl Send for HostCopy {}
+
+static HOST: Mutex<Option<HostCopy>> = Mutex::new(None);
+static TICKS: AtomicU32 = AtomicU32::new(0);
+static FAULT_ON_TICK: AtomicBool = AtomicBool::new(false);
+
+fn host() -> Option<FablexHostApi> {
+    HOST.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|h| h.0)
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn report(h: &FablexHostApi, id: &str, status: &str, detail: &str) {
+    let payload = format!(
+        r#"{{"id":"{}","status":"{}","detail":"{}"}}"#,
+        json_escape(id),
+        status,
+        json_escape(detail)
+    );
+    if let Some(emit) = h.emit_event {
+        // SAFETY: Strings outlive the call; host_ctx comes from the host.
+        let _ = unsafe {
+            emit(
+                h.host_ctx,
+                FablexStr::from_str(MOD_ID),
+                FablexStr::from_str(RESULT_TOPIC),
+                FablexStr::from_str(&payload),
+            )
+        };
+    }
+}
+
+fn log(h: &FablexHostApi, msg: &str) {
+    if let Some(log_fn) = h.log {
+        // SAFETY: Strings outlive the call.
+        let _ = unsafe {
+            log_fn(
+                h.host_ctx,
+                FablexStr::from_str(MOD_ID),
+                FablexLogLevel::Info,
+                FablexStr::from_str(msg),
+            )
+        };
+    }
+}
+
+/// Reads a host buffer with the two-call sizing protocol.
+fn read_buf(call: impl Fn(*mut u8, usize, *mut usize) -> FablexStatus) -> Option<String> {
+    let mut len = 0usize;
+    let mut buf = vec![0u8; 512];
+    let mut status = call(buf.as_mut_ptr(), buf.len(), &mut len);
+    if status == FablexStatus::ErrBufferTooSmall {
+        buf = vec![0u8; len];
+        status = call(buf.as_mut_ptr(), buf.len(), &mut len);
+    }
+    (status == FablexStatus::Ok)
+        .then(|| String::from_utf8_lossy(&buf[..len.min(buf.len())]).into_owned())
+}
+
+fn resolve(h: &FablexHostApi, id: &str) -> Result<u64, FablexStatus> {
+    let Some(f) = h.resolve_id else {
+        return Err(FablexStatus::ErrNotFound);
+    };
+    let mut addr = 0u64;
+    // SAFETY: `addr` is a valid out pointer; strings outlive the call.
+    let st = unsafe {
+        f(
+            h.host_ctx,
+            FablexStr::from_str(MOD_ID),
+            FablexStr::from_str(id),
+            &mut addr,
+        )
+    };
+    if st == FablexStatus::Ok {
+        Ok(addr)
+    } else {
+        Err(st)
+    }
+}
+
+/// Detour for the hook round trip. Never runs: the hooked entry point is not called again.
+unsafe extern "C" fn entry_detour() -> i32 {
+    0
+}
+
+/// A function inside this plugin, used as a target that must be refused.
+#[inline(never)]
+extern "C" fn plugin_local_target(x: i32) -> i32 {
+    x.wrapping_mul(3).wrapping_add(1)
+}
+
+fn read_bytes(addr: u64) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    // SAFETY: `addr` is the start of a function in a loaded executable image (readable).
+    unsafe {
+        core::ptr::copy_nonoverlapping(addr as *const u8, out.as_mut_ptr(), out.len());
+    }
+    out
+}
+
+fn hook_roundtrip(h: &FablexHostApi, target: u64) -> Result<String, String> {
+    let (Some(install), Some(remove)) = (h.hook_install, h.hook_remove) else {
+        return Err("host has no hook API".to_owned());
+    };
+    let before = read_bytes(target);
+    let mut original: *const c_void = core::ptr::null();
+    let mut handle = 0u64;
+    // SAFETY: Out pointers are valid; the detour has the "no args, returns int" shape
+    // and is never called.
+    let st = unsafe {
+        install(
+            h.host_ctx,
+            FablexStr::from_str(MOD_ID),
+            target,
+            entry_detour as *const c_void,
+            &mut original,
+            &mut handle,
+        )
+    };
+    if st != FablexStatus::Ok {
+        return Err(format!("hook_install returned {st:?}"));
+    }
+    let during = read_bytes(target);
+    // SAFETY: `handle` came from `hook_install` for this mod.
+    let st = unsafe { remove(h.host_ctx, FablexStr::from_str(MOD_ID), handle) };
+    let after = read_bytes(target);
+    if st != FablexStatus::Ok {
+        return Err(format!("hook_remove returned {st:?}"));
+    }
+    if original.is_null() {
+        return Err("no trampoline returned".to_owned());
+    }
+    if during == before {
+        return Err("code bytes unchanged while hooked".to_owned());
+    }
+    if after != before {
+        return Err("original bytes not restored after hook_remove".to_owned());
+    }
+    Ok("patched while hooked, restored after removal".to_owned())
+}
+
+fn run_register_checks(h: &FablexHostApi) {
+    let size_ok = h.struct_size as usize >= core::mem::size_of::<FablexHostApi>();
+    let abi_ok = h.abi_major == FABLEX_ABI_MAJOR && h.abi_minor == FABLEX_ABI_MINOR;
+    report(
+        h,
+        "native.handshake",
+        if size_ok && abi_ok { "PASS" } else { "FAIL" },
+        &format!(
+            "host ABI {}.{}, struct_size {}",
+            h.abi_major, h.abi_minor, h.struct_size
+        ),
+    );
+
+    match h.get_build_info {
+        Some(f) => {
+            // SAFETY: Buffers are sized by `read_buf`.
+            let got = read_buf(|buf, cap, len| unsafe { f(h.host_ctx, buf, cap, len) });
+            match got {
+                Some(json) if json.trim_start().starts_with('{') => report(
+                    h,
+                    "native.build_info",
+                    "PASS",
+                    &format!("{} bytes of JSON", json.len()),
+                ),
+                Some(_) => report(h, "native.build_info", "FAIL", "not JSON"),
+                None => report(h, "native.build_info", "FAIL", "call failed"),
+            }
+        }
+        None => report(h, "native.build_info", "FAIL", "get_build_info missing"),
+    }
+
+    match resolve(h, "selftest.id_that_does_not_exist") {
+        Err(FablexStatus::ErrNotFound) => {
+            report(h, "native.resolve_unknown", "PASS", "ErrNotFound");
+        }
+        Err(st) => report(h, "native.resolve_unknown", "FAIL", &format!("{st:?}")),
+        Ok(_) => report(h, "native.resolve_unknown", "FAIL", "unknown ID resolved"),
+    }
+
+    match resolve(h, STANDIN_ID) {
+        Ok(addr) => {
+            report(h, "native.resolve_id", "PASS", "stand-in ID resolved");
+            match hook_roundtrip(h, addr) {
+                Ok(d) => report(h, "native.hook_roundtrip", "PASS", &d),
+                Err(e) => report(h, "native.hook_roundtrip", "FAIL", &e),
+            }
+        }
+        Err(st) => {
+            let why = format!("stand-in ID did not resolve ({st:?}); no local ID table?");
+            report(h, "native.resolve_id", "SKIP", &why);
+            report(h, "native.hook_roundtrip", "SKIP", &why);
+        }
+    }
+
+    match h.hook_install {
+        Some(install) => {
+            let mut original: *const c_void = core::ptr::null();
+            let mut handle = 0u64;
+            let target = plugin_local_target as *const () as u64;
+            // SAFETY: Out pointers valid; the host must refuse this target.
+            let st = unsafe {
+                install(
+                    h.host_ctx,
+                    FablexStr::from_str(MOD_ID),
+                    target,
+                    entry_detour as *const c_void,
+                    &mut original,
+                    &mut handle,
+                )
+            };
+            if st == FablexStatus::Ok {
+                if let Some(remove) = h.hook_remove {
+                    // SAFETY: Undo the unexpected hook.
+                    let _ = unsafe { remove(h.host_ctx, FablexStr::from_str(MOD_ID), handle) };
+                }
+                report(
+                    h,
+                    "native.hook_outside_exe_refused",
+                    "FAIL",
+                    "host hooked a plugin address",
+                );
+            } else {
+                report(
+                    h,
+                    "native.hook_outside_exe_refused",
+                    "PASS",
+                    &format!("refused with {st:?}"),
+                );
+            }
+        }
+        None => report(
+            h,
+            "native.hook_outside_exe_refused",
+            "FAIL",
+            "hook_install missing",
+        ),
+    }
+
+    report(h, "canary.native", "FAIL", "deliberate canary failure");
+}
+
+/// Tier 3 C ABI entry point.
+///
+/// # Safety
+///
+/// `out_vtable` must be a valid writable pointer to a `FablexPluginVTable`.
+#[no_mangle]
+pub unsafe extern "C" fn fablex_plugin_entry(
+    _host: *const FablexHostApi,
+    out_vtable: *mut FablexPluginVTable,
+) -> FablexStatus {
+    if out_vtable.is_null() {
+        return FablexStatus::ErrInvalidArg;
+    }
+    // SAFETY: Caller guarantees `out_vtable` is valid writable storage.
+    unsafe {
+        *out_vtable = FablexPluginVTable {
+            struct_size: core::mem::size_of::<FablexPluginVTable>() as u32,
+            abi_major: FABLEX_ABI_MAJOR,
+            abi_minor: FABLEX_ABI_MINOR,
+            plugin_ctx: core::ptr::null_mut(),
+            mod_id: FablexStr::from_str(MOD_ID),
+            on_register: Some(on_register),
+            on_world_pre_init: None,
+            on_world_ready: None,
+            on_tick: Some(on_tick),
+            on_unload: Some(on_unload),
+        };
+    }
+    FablexStatus::Ok
+}
+
+unsafe extern "C" fn on_register(_ctx: *mut c_void, host: *const FablexHostApi) -> FablexStatus {
+    if host.is_null() {
+        return FablexStatus::ErrInvalidArg;
+    }
+    // SAFETY: Host pointer is valid for this call; validate the size before copying.
+    let h = unsafe { &*host };
+    if (h.struct_size as usize) < core::mem::size_of::<FablexHostApi>() {
+        return FablexStatus::ErrAbiMismatch;
+    }
+    let h = *h;
+    *HOST.lock().unwrap_or_else(|e| e.into_inner()) = Some(HostCopy(h));
+
+    if let Some(f) = h.get_config_toml {
+        // SAFETY: Buffers are sized by `read_buf`.
+        let cfg = read_buf(|buf, cap, len| unsafe {
+            f(h.host_ctx, FablexStr::from_str(MOD_ID), buf, cap, len)
+        });
+        let fault = cfg.is_some_and(|t| {
+            t.lines()
+                .map(|l| l.split('#').next().unwrap_or("").replace(' ', ""))
+                .any(|l| l == "fault_on_tick=true")
+        });
+        FAULT_ON_TICK.store(fault, Ordering::Relaxed);
+    }
+    if FAULT_ON_TICK.load(Ordering::Relaxed) {
+        log(&h, "crash launch: will fault on purpose on tick 30");
+    }
+    run_register_checks(&h);
+    FablexStatus::Ok
+}
+
+unsafe extern "C" fn on_tick(_ctx: *mut c_void, _dt: f32) -> FablexStatus {
+    let n = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 10 {
+        if let Some(h) = host() {
+            report(&h, "native.tick", "PASS", "10 ticks");
+        }
+    }
+    if n == FAULT_TICK && FAULT_ON_TICK.load(Ordering::Relaxed) {
+        fault_now();
+    }
+    FablexStatus::Ok
+}
+
+#[allow(clippy::missing_const_for_fn)]
+fn fault_now() {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    // SAFETY: Deliberate access violation for the crash-dump launch (address 0x10 is
+    // never mapped). Inline asm so debug-mode null checks cannot abort first.
+    unsafe {
+        core::arch::asm!(
+            "mov byte ptr [rax], 0xAA",
+            in("rax") 0x10usize,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+unsafe extern "C" fn on_unload(_ctx: *mut c_void) -> FablexStatus {
+    *HOST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    FablexStatus::Ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entry_populates_vtable() {
+        let mut vt = FablexPluginVTable::empty();
+        let st = unsafe { fablex_plugin_entry(core::ptr::null(), &mut vt) };
+        assert_eq!(st, FablexStatus::Ok);
+        assert_eq!(unsafe { vt.mod_id.as_str() }.unwrap(), MOD_ID);
+        assert!(vt.on_register.is_some() && vt.on_tick.is_some());
+    }
+
+    #[test]
+    fn json_escape_keeps_payload_valid() {
+        assert_eq!(json_escape(r#"a"b\c"#), r#"a\"b\\c"#);
+        assert_eq!(plugin_local_target(2), 7);
+    }
+}
