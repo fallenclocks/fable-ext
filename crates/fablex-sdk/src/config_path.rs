@@ -204,7 +204,10 @@ mod tests {
             set_dotted(&mut m, "cheats.scale", json!(2.0)).expect("set"),
             Some(json!(1.5))
         );
-        assert_eq!(set_dotted(&mut m, "ui.mode.x", json!("a")).expect("set"), None);
+        assert_eq!(
+            set_dotted(&mut m, "ui.mode.x", json!("a")).expect("set"),
+            None
+        );
         assert_eq!(m["ui"]["mode"]["x"], json!("a"));
         assert_eq!(
             set_dotted(&mut m, "cheats.scale", Value::Null).expect("rm"),

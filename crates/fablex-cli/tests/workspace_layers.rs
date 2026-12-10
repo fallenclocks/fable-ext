@@ -59,6 +59,7 @@ fn core_crates_have_zero_os_dx12_or_forbidden_deps() {
         "fablex-addrlib",
         "fablex-scene",
         "fablex-script",
+        "fablex-settings-menu",
         "fablex-cli",
     ];
     let forbidden = [
@@ -166,6 +167,11 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
             ]),
         ),
         ("fablex-proxy", BTreeSet::new()),
+        // Optional settings menu: only the runtime depends on it, never a core crate.
+        (
+            "fablex-settings-menu",
+            BTreeSet::from(["fablex-sdk", "fablex-bridge-api", "fablex-script"]),
+        ),
         (
             "fablex-stage",
             BTreeSet::from([
@@ -177,6 +183,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-script",
                 "forzatech-bridge",
                 "fablex-bxml",
+                "fablex-settings-menu",
             ]),
         ),
     ]);

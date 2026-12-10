@@ -403,14 +403,9 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 return Ok(Value::Nil);
             };
             let json_val = lua_to_json(&value)?;
-            let stored = apply_config_change(
-                &host_c,
-                &vm_ref,
-                &key,
-                json_val,
-                ConfigChangeSource::Script,
-            )
-            .map_err(|e| LuaError::RuntimeError(format!("fablex.config.set: {e}")))?;
+            let stored =
+                apply_config_change(&host_c, &vm_ref, &key, json_val, ConfigChangeSource::Script)
+                    .map_err(|e| LuaError::RuntimeError(format!("fablex.config.set: {e}")))?;
             json_to_lua(lua_ref, &stored)
         })?,
     )?;

@@ -163,9 +163,7 @@ pub(crate) fn apply_config_change(
         }
         if let Some(ref dir) = shared.config_override_dir {
             let diff = diff_against_defaults(&guard, &vm.config_source.defaults);
-            if let Err(e) =
-                save_user_config_override(dir, &vm.mod_id, &JsonValue::Object(diff))
-            {
+            if let Err(e) = save_user_config_override(dir, &vm.mod_id, &JsonValue::Object(diff)) {
                 let _ = set_dotted(&mut guard, key, old.clone().unwrap_or(JsonValue::Null));
                 return Err(ConfigSetError::Save(e.to_string()));
             }
@@ -203,7 +201,9 @@ pub(crate) fn replace_config(
     let after = vm.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     for key in changed {
         let new = get_dotted(&after, &key).cloned().unwrap_or(JsonValue::Null);
-        let old = get_dotted(&before, &key).cloned().unwrap_or(JsonValue::Null);
+        let old = get_dotted(&before, &key)
+            .cloned()
+            .unwrap_or(JsonValue::Null);
         emit_change(shared, &vm.mod_id, &key, &new, &old, source);
     }
 }

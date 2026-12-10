@@ -104,7 +104,11 @@ fn lua_reads_and_writes_dotted_keys_with_clamping() {
         assert(fablex.config.set("cheats.damage_scale", nil) == 1.0)
     "#,
     );
-    assert!(!f.host.is_quarantined("cheaty"), "{:?}", f.host.diagnostics());
+    assert!(
+        !f.host.is_quarantined("cheaty"),
+        "{:?}",
+        f.host.diagnostics()
+    );
     // Only values that differ from the defaults are written.
     let saved = override_file(&f);
     assert_eq!(saved.get("cheats"), None, "{saved}");
@@ -145,7 +149,10 @@ fn on_change_fires_for_script_and_menu_changes_with_prefix_filter() {
             ConfigChangeSource::Menu,
         )
         .unwrap();
-    let report = f.host.call_global_in_mod("cheaty", "report", &Value::Null).unwrap();
+    let report = f
+        .host
+        .call_global_in_mod("cheaty", "report", &Value::Null)
+        .unwrap();
     assert_eq!(
         report,
         json!("cheats.enabled=false from script was true;cheats.mode=hard from menu was easy|1")
@@ -215,7 +222,10 @@ fn other_mods_can_listen_to_config_changed_and_reload_emits_diffs() {
             .unwrap(),
         json!(true)
     );
-    let last = f.host.call_global_in_mod("watcher", "last", &Value::Null).unwrap();
+    let last = f
+        .host
+        .call_global_in_mod("watcher", "last", &Value::Null)
+        .unwrap();
     assert_eq!(
         last,
         json!({

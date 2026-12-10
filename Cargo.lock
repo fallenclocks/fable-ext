@@ -509,6 +509,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "fablex-settings-menu"
+version = "0.1.0"
+dependencies = [
+ "fablex-bridge-api",
+ "fablex-script",
+ "fablex-sdk",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "toml 0.8.23",
+ "tracing",
+]
+
+[[package]]
 name = "fablex-stage"
 version = "0.1.0"
 dependencies = [
@@ -521,6 +536,7 @@ dependencies = [
  "fablex-scene",
  "fablex-script",
  "fablex-sdk",
+ "fablex-settings-menu",
  "forzatech-bridge",
  "libloading",
  "minhook",
