@@ -1,0 +1,8 @@
+# Default configuration for Lua NPC Inspector (lua-npc-inspector)
+# Users override these values in FableExtMods/_config/lua-npc-inspector.toml
+
+enabled = true
+target_settlement = "bowerstone"
+tracked_npc_id = "npc_blacksmith_bowerstone"
+tracked_memory_flag = "greeted_hero"
+log_menu_transitions = true

@@ -301,12 +301,13 @@ Every diagnostic emits **What failed**, **Mod(s) involved**, **Why**, and **How 
 ### Phase 1: Live Fixture Validation, Recon Mode & Pre-Launch Hardening (Dec 24, 2026 – Feb 17, 2027)
 - [x] *(Late Dec – Early Jan)* Validate `forzatech-formats` against expanded community ForzaTech sample fixtures and wire live patch previews into `fablex inspect` (`--entry`, `--diff`, `--write-preview`, `--game-build`).
 - [x] *(Early Jan)* Stress-test `forzatech-bridge` **Recon Mode** (automated dump of module imports, `CreateFileW` / `IDStorageFactory::OpenFile` traces, DX12 swapchain/Streamline state, `recon_report.json` Day-1 triage, and `fablex recon` live/offline PE64 CLI analyzer).
-- [ ] *(Mid Jan – Feb 17)* Stress-test MO2 USVFS + Steam AppID launch + Steam Deck/Proton `WINEDLLOVERRIDES` + ReShade/FrameGen coexistence on test DX12 titles, polish FOMOD/Nexus packaging, and finalize Phase 2 triage playbooks.
+- [x] *(Mid Jan)* Build and automate CLI validation + FOMOD packaging tests for the 3 reference starter mods across all three authoring tiers (`examples/bxml-economy-rebalance`, `examples/lua-npc-inspector`, `examples/hero-morph-unlocker`), and publish the Astro Starlight **Day-1 Recon Triage Playbook** (`docs/src/content/docs/architecture/day1-recon-playbook.md`) for Cloudflare Pages docs.
+- [ ] *(Late Jan – Feb 17)* Stress-test MO2 USVFS + Steam AppID launch + Steam Deck/Proton `WINEDLLOVERRIDES` + ReShade/FrameGen coexistence on live test DX12 titles end-to-end.
 
 ### Phase 2: Launch-Week Rapid Triage & Core Bring-Up (Feb 18–23, 2027)
 - [ ] **Day 1 (Feb 18 Early Access — Recon & Decision Tree):** Run Recon Mode on Steam build; confirm `version.dll` (or instant swap to `winhttp.dll`); assess archive encryption/DirectStorage usage and pick VFS hook path (*internal ForzaTech mount layer* vs. *post-decryption in-memory loader* vs. *OS fallback*).
 - [ ] **Days 2–3 (Feb 19–20 — Tier 1 & Tier 2 Live):** Land `ForzaTechBridge` VFS overrides + `.bxml`/`.slt` patching, confirm DX12 ImGui overlay + input gating live in-game, and validate MO2 `fablex_mo2_sync.py` + `fablex_diagnose.py` end-to-end.
-- [ ] **Days 4–6 (Feb 21–23 Public Launch — First RPG Domains & Starter Mods):** Run AI-assisted signature/struct discovery for initial **`character`** (morphs/slots) and **`economy`** (vendors/pricing) adapters, and ship reference starter mods across all three tiers (`bxml-economy-rebalance`, `lua-npc-inspector`, `hero-morph-unlocker`) packaged for MO2 + Nexus Mods.
+- [ ] **Days 4–6 (Feb 21–23 Public Launch — First RPG Domains & Starter Mods):** Run AI-assisted signature/struct discovery for initial **`character`** (morphs/slots) and **`economy`** (vendors/pricing) adapters, and ship verified releases of the three starter mods (`bxml-economy-rebalance`, `lua-npc-inspector`, `hero-morph-unlocker`) packaged for MO2 + Nexus Mods.
 
 ### Phase 3: Post-Launch RPG Domain Expansion & Stabilization (Feb 24, 2027+)
 - [ ] Bring online remaining RPG domains (`npc_social`, `combat`, `world`) and game-save co-save hooks incrementally, promoting verified domain vtables from `0.x-experimental` → `v1`.

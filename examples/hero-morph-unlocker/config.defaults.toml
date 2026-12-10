@@ -1,0 +1,11 @@
+# Default configuration for Hero Morph Unlocker (hero-morph-unlocker)
+# Users override these values in FableExtMods/_config/hero-morph-unlocker.toml
+
+[general]
+enabled = true
+
+[morphs]
+strength_weight = 0.65
+will_lines_weight = 0.40
+hero_cloak_vpath = "Media/Characters/Hero/Wardrobe/guild_cloak.modelbin"
+hero_cloak_material_vpath = "Media/Characters/Hero/Materials/guild_cloak.materialbin"

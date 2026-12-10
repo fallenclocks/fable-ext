@@ -1,0 +1,10 @@
+# Default economy tuning settings for Bowerstone Economy Rebalance (bxml-economy-rebalance)
+# Users override these values in FableExtMods/_config/bxml-economy-rebalance.toml
+
+[general]
+enabled = true
+
+[economy]
+iron_sword_price_multiplier = 1.25
+guild_hammer_surcharge = 30
+blacksmith_restock_hours = 24

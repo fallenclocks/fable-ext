@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "target": "Media/Data/Economy.bxml",
+  "description": "Composable Bowerstone market rebalance demonstrating multiply, add, set, and upsert operations with provenance comments.",
+  "operations": [
+    {
+      "op": "multiply",
+      "path": "Economy/Shop[@id='bowerstone_blacksmith']/Item[@id='sword_iron']/@base_price",
+      "value": 1.25,
+      "value_type": "i32",
+      "comment": "Scale Iron Sword base price by 1.25x (120 -> 150) so later balance mods compose multiplicatively."
+    },
+    {
+      "op": "add",
+      "path": "Economy/Shop[@id='bowerstone_blacksmith']/Item[@id='hammer_guild']/@base_price",
+      "value": 30,
+      "value_type": "i32",
+      "comment": "Add +30 gold craftsman surcharge to Guild Hammer (240 -> 270) without overwriting other mods."
+    },
+    {
+      "op": "set",
+      "path": "Economy/Shop[@id='bowerstone_blacksmith']/@restock_hours",
+      "value": 24,
+      "value_type": "i32",
+      "comment": "Shorten Bowerstone Blacksmith restock interval from 48h to 24h."
+    },
+    {
+      "op": "upsert",
+      "path": "Economy/Shop[@id='bowerstone_blacksmith']/Item[@id='whetstone_oil']",
+      "value": {
+        "tag": "Item",
+        "attrs": {
+          "id": "whetstone_oil",
+          "name": "Bowerstone Whetstone Oil",
+          "base_price": 65,
+          "stock": 5,
+          "rarity": "common"
+        }
+      },
+      "comment": "Ensure Bowerstone Whetstone Oil is stocked at the blacksmith (insert if missing, update attrs if already present)."
+    }
+  ]
+}

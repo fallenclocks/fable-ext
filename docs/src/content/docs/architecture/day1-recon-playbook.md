@@ -1,0 +1,151 @@
+---
+title: Day-1 Recon Triage Playbook
+description: Step-by-step launch-day procedure for inspecting Fable's live Steam PE64 imports, DirectStorage/encryption posture, DX12 Streamline/HDR state, and verifying the three starter mods.
+---
+
+When *Fable* launches on Steam (Early Access **Feb 18, 2027** / Public **Feb 23, 2027**), use this repeatable **Recon Mode** runbook to confirm proxy injection, VFS hook strategy, DX12 overlay compatibility, and live `.bxml`/`.slt` asset tooling within minutes.
+
+## Step 0: Offline PE64 Import Scan (Before Booting the Game)
+
+Before launching `Fable.exe`, run `fablex recon` directly against the downloaded Steam executable on disk. The pure-Rust PE32+ scanner inspects the static Import Address Table (`DataDirectory[1]`) without executing any game code:
+
+```bash
+fablex recon /path/to/Fable.exe --json
+```
+
+Check the emitted `pe_imports` and `triage` fields right away:
+
+- **Proxy preview:** Checks whether `version.dll` or `winhttp.dll` is statically imported.
+- **DirectStorage preview:** Flags `dstorage.dll` / `dstoragecore.dll`.
+- **Streamline & Steamworks preview:** Flags `sl.interposer.dll` and `steam_api64.dll`.
+
+## Step 1: Enable Recon Mode & Launch (Windows + Steam Deck / Proton)
+
+Enable Recon Mode using **either** configuration file or environment variable:
+
+1. **Config file (`FableExtMods/_config/fablex.toml`):**
+
+   ```toml
+   [fablex]
+   recon = true
+   ```
+
+2. **Environment variable:**
+
+   ```text
+   FABLEX_RECON=1
+   ```
+
+On **Steam Deck / SteamOS / Proton**, Wine ignores local proxy DLLs unless overridden in **Steam → Fable → Properties → Launch Options** (see [Installation & Proton Setup](/getting-started/installation/)):
+
+```text
+WINEDLLOVERRIDES="version=n,b" %command%
+```
+
+*(If Step 2 recommends switching to `winhttp.dll`, update Launch Options to `WINEDLLOVERRIDES="winhttp=n,b" %command%`.)*
+
+Boot the game to the main menu, wait 5–10 seconds for initial archive streaming and swapchain presentation, then exit cleanly so `forzatech-bridge` flushes `FableExtMods/_runtime/logs/recon_report.json` (and `recon.log`).
+
+## Step 2: Analyze `recon_report.json` & Follow the Decision Trees
+
+Point [`fablex recon`](/reference/cli/#fablex-recon) at your staging directory to parse `FableExtMods/_runtime/logs/recon_report.json` and print the automated Day-1 triage decision:
+
+```bash
+fablex recon ./FableExtMods
+# Or emit machine-readable JSON for bug reports:
+fablex recon ./FableExtMods --json
+```
+
+### Decision Tree A: Win32 Proxy Selection
+
+```text
+Does Fable.exe import version.dll (directly or delay-loaded) and boot fablex_core.dll cleanly?
+  ├── YES ──▶ Keep primary `version.dll` proxy.
+  └── NO  ──▶ Does Fable.exe import `winhttp.dll`?
+                ├── YES ──▶ Swap to `fablex-proxy` built with `--features proxy-winhttp` as `winhttp.dll`.
+                └── NO  ──▶ Inspect `recon_report.json` `modules` for transitive `version.dll` / `winhttp.dll`
+                            loaders, and verify `FableExtMods/_bin/fablex_core.dll` path resolution.
+```
+
+- **Third-party DLL coexistence:** Never replace `dxgi.dll` or `dinput8.dll`. If another mod or wrapper ships its own `version.dll` (or `winhttp.dll`), rename that third-party DLL to `version_chain.dll` (or `winhttp_chain.dll`) next to `Fable.exe` so `fablex-proxy` chains to it automatically.
+- **Steam restart guard:** If `steam_api_detected = true` and `Fable.exe` relaunches outside Mod Organizer 2's USVFS, verify `steam_appid.txt` / MO2 force-load configuration (see [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/)).
+
+### Decision Tree B: VFS Hook Strategy (`recommended_vfs_strategy`)
+
+Inspect `directstorage_detected`, `encrypted_archives_detected`, `vfs_events`, and `directstorage_events`:
+
+```text
+Does Recon observe TFIT / ZIP method 22 encrypted archives (`encrypted_archives_detected = true`)?
+  ├── YES ──▶ Use `post_decryption_loader`
+  │           (Raw OS file hooks see ciphertext; hook ForzaTech's post-decryption in-memory loader
+  │            and serve pre-merged `OverrideSource::InMemory` buffers.)
+  └── NO  ──▶ Are DirectStorage (`dstorage.dll` / `IDStorageFactory::OpenFile`) or `.zip`/`.minizip`
+              streams active (`directstorage_detected = true`)?
+                ├── YES ──▶ Use `internal_forzatech_mount`
+                │           (IoRing reads bypass `CreateFileW`; hook ForzaTech's logical `Media\...`
+                │            mount layer or `IDStorageFactory::OpenFile` above USVFS.)
+                └── NO  ──▶ Use `os_create_file_w_fallback`
+                            (Loose `CreateFileW` redirection strictly above USVFS with `TL_IN_HOOK`.)
+```
+
+For full USVFS / DirectStorage layering invariants, see [USVFS & DirectStorage Layering](/architecture/vfs-and-directstorage/).
+
+## Step 3: Verify DX12 Overlay, Live Assets & Starter Mods
+
+### 1. Check Streamline, HDR10 / scRGB, and Safe-Mode (`FX-E310`)
+
+Inspect `streamline_detected`, `dxgi_events`, and `triage.overlay_warnings` in `recon_report.json`:
+
+- **NVIDIA Streamline (`sl.interposer.dll`):** Confirm `CreateSwapChainForHwnd` captures the wrapped swapchain early without flickering or breaking DLSS/FSR Frame Generation.
+- **HDR10 (`R10G10B10A2_UNORM`) / scRGB (`R16G16B16A16_FLOAT`):** Toggle HDR and resize/Alt-Tab once in-game to verify backbuffer RTV release before `ResizeBuffers` / `ResizeBuffers1`.
+- **Safe-Mode Fallback (`FX-E310`):** If any Day-1 overlay or third-party driver conflict blocks rendering, disable the DX12 ImGui overlay in `FableExtMods/_config/fablex.toml` while keeping Tier 1/2/3 mods active:
+
+  ```toml
+  [ui]
+  overlay_enabled = false
+  ```
+
+See [FX-E* Error Code Catalog](/reference/error-codes/) and [Fault Isolation & SEH Crash Bundles](/architecture/fault-isolation-and-seh/) if any runtime fault or SEH bundle (`_runtime/crash_reports/crash_report_<timestamp>.zip`) appears.
+
+### 2. Inspect Live `.bxml` & `.slt` Game Files
+
+Use `fablex inspect` directly against live archives extracted or mounted from your Fable installation:
+
+```bash
+# Check archive compression methods (Store / Deflate / Forza LZX 21 / Encrypted LZX 22)
+fablex inspect /path/to/Fable/Media/Packages/Data.zip
+
+# Inspect an archived .slt SQLite database or detect TFIT encryption
+fablex inspect /path/to/Fable/Media/Packages/Data.zip --entry Media/Data/GameDb.slt
+
+# Preview Tier 1 patches against an archived .bxml with semantic before->after diff
+fablex inspect /path/to/Fable/Media/Packages/Data.zip \
+  --entry Media/Data/Economy.bxml \
+  --trace \
+  --patches ./examples \
+  --diff \
+  --write-preview ./previews/Economy.patched.bxml
+```
+
+### 3. Smoke-Test All Three Reference Starter Mods (`examples/`)
+
+Validate, diff, and package the three bundled starter mods across Tier 1, Tier 2, and Tier 3:
+
+```bash
+# 1. Validate manifests, patch schemas, Lua 5.4 syntax, and ForzaTech binary headers
+fablex check examples --json
+
+# 2. Trace and diff the Tier 1 Economy.bxml starter mod
+fablex inspect examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml \
+  --trace \
+  --patches examples \
+  --diff
+
+# 3. Package all 3 starter mods as MO2 / Nexus FOMOD zips
+fablex pack examples/bxml-economy-rebalance --fomod --out bxml-economy-rebalance.zip
+fablex pack examples/lua-npc-inspector --fomod --out lua-npc-inspector.zip
+fablex pack examples/hero-morph-unlocker --fomod --out hero-morph-unlocker.zip
+
+# 4. Run Tier 3 native plugin unit tests against MockEngineBridge
+cargo test --manifest-path examples/hero-morph-unlocker/Cargo.toml
+```

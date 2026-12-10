@@ -1,0 +1,316 @@
+name: FableExt Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag or snapshot label for dry-run packaging"
+        required: false
+        type: string
+        default: "v0.0.0-snapshot"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  RELEASE_TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.tag_name || 'v0.0.0-snapshot' }}
+
+jobs:
+  build-win64:
+    name: Build & Package Windows x64 Bundles
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up MSVC Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release proxy variants & verify exports via dumpbin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path _stage_win64/bin | Out-Null
+
+          cargo build --release --locked -p fablex-proxy --no-default-features --features proxy-winhttp
+          if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-proxy (proxy-winhttp) failed" }
+          Copy-Item target/release/fablex_proxy.dll _stage_win64/bin/winhttp.dll -Force
+          $winhttpExports = (dumpbin /exports _stage_win64/bin/winhttp.dll | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for winhttp.dll" }
+          foreach ($sym in @("WinHttpOpen", "WinHttpConnect", "WinHttpSendRequest", "WinHttpCloseHandle")) {
+            if ($winhttpExports -notmatch "\b$sym\b") {
+              throw "Missing expected winhttp.dll export: $sym"
+            }
+          }
+
+          cargo build --release --locked -p fablex-proxy
+          if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-proxy (version.dll) failed" }
+          Copy-Item target/release/fablex_proxy.dll _stage_win64/bin/version.dll -Force
+          $versionExports = (dumpbin /exports _stage_win64/bin/version.dll | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for version.dll" }
+          foreach ($sym in @("GetFileVersionInfoA", "GetFileVersionInfoW", "GetFileVersionInfoSizeW", "VerQueryValueW")) {
+            if ($versionExports -notmatch "\b$sym\b") {
+              throw "Missing expected version.dll export: $sym"
+            }
+          }
+
+      - name: Build release runtime & CLI binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --locked -p fablex-stage
+          if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-stage failed" }
+          cargo build --release --locked -p fablex-cli
+          if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-cli failed" }
+
+          Copy-Item target/release/fablex_core.dll _stage_win64/bin/fablex_core.dll -Force
+          Copy-Item target/release/fablex-crashwatch.exe _stage_win64/bin/fablex-crashwatch.exe -Force
+          Copy-Item target/release/fablex.exe _stage_win64/bin/fablex.exe -Force
+
+      - name: Package Windows x64 release archives
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = $env:RELEASE_TAG
+          if ([string]::IsNullOrWhiteSpace($tag) -or $tag -match '[/\\]' -or $tag.Contains("..")) {
+            throw "Invalid RELEASE_TAG: '$tag'"
+          }
+
+          $distDir = "_dist"
+          $runtimeStage = "_stage_win64/runtime"
+          $sdkStage = "_stage_win64/sdk-cli"
+          $mo2Stage = "_stage_win64/mo2-plugin"
+
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          New-Item -ItemType Directory -Force -Path "$runtimeStage/FableExtMods/_bin", "$runtimeStage/FableExtMods/_config", "$runtimeStage/fallback-winhttp" | Out-Null
+          New-Item -ItemType Directory -Force -Path $sdkStage | Out-Null
+          New-Item -ItemType Directory -Force -Path "$mo2Stage/fablex" | Out-Null
+
+          # 1. Runtime bundle
+          Copy-Item _stage_win64/bin/version.dll "$runtimeStage/version.dll" -Force
+          Copy-Item _stage_win64/bin/fablex_core.dll "$runtimeStage/FableExtMods/_bin/fablex_core.dll" -Force
+          Copy-Item _stage_win64/bin/fablex-crashwatch.exe "$runtimeStage/FableExtMods/_bin/fablex-crashwatch.exe" -Force
+          Copy-Item _stage_win64/bin/winhttp.dll "$runtimeStage/fallback-winhttp/winhttp.dll" -Force
+
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $fablexToml = @"
+          # FableExt Runtime Configuration
+          # User overrides placed in FableExtMods/_config/ route cleanly into MO2 Overwrite/_config/.
+
+          [ui]
+          # Set to false to enable DX12 Overlay Safe-Mode (FX-E310) while keeping Tier 1/2/3 mods active.
+          overlay_enabled = true
+
+          [fablex]
+          # Set to true for Launch-Day Recon Mode (logs modules, PE imports, file/DirectStorage paths, DXGI swapchain).
+          recon = false
+          "@
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods/_config").Path "fablex.toml"), $fablexToml + "`n", $utf8NoBom)
+
+          $installTxt = @"
+          FableExt ($tag) - Windows x64 Runtime Installation
+          ==================================================
+
+          1. Windows (Steam):
+             Extract the contents of this archive directly into your Fable game root
+             (the folder containing Fable.exe), so you have:
+               <GameRoot>\version.dll
+               <GameRoot>\FableExtMods\_bin\fablex_core.dll
+               <GameRoot>\FableExtMods\_bin\fablex-crashwatch.exe
+               <GameRoot>\FableExtMods\_config\fablex.toml
+
+             Fallback proxy: ONLY if version.dll conflicts with another wrapper, remove
+             version.dll and copy fallback-winhttp\winhttp.dll next to Fable.exe instead.
+             Never place both version.dll and winhttp.dll in the game root together.
+
+          2. Steam Deck / Linux Proton:
+             In Steam -> Fable -> Properties -> Launch Options, set:
+               WINEDLLOVERRIDES="version=n,b" %command%
+             (Or if using the fallback winhttp.dll proxy: WINEDLLOVERRIDES="winhttp=n,b" %command%)
+
+          3. Safe-Mode & Recon Mode:
+             Edit FableExtMods\_config\fablex.toml:
+               - Set [ui] overlay_enabled = false to disable the DX12 overlay (Safe-Mode FX-E310).
+               - Set [fablex] recon = true to enable Launch-Day Recon Mode logging to
+                 FableExtMods\_runtime\logs\recon.log and recon_report.json.
+          "@
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $runtimeStage).Path "INSTALL.txt"), $installTxt + "`n", $utf8NoBom)
+
+          $runtimeZip = "$distDir/fable-ext-$tag-win64-runtime.zip"
+          Compress-Archive -Path "$runtimeStage/*" -DestinationPath $runtimeZip -CompressionLevel Optimal -Force
+
+          # 2. SDK & CLI bundle
+          Copy-Item _stage_win64/bin/fablex.exe "$sdkStage/fablex.exe" -Force
+          Copy-Item -Recurse sdk-types "$sdkStage/sdk-types" -Force
+          Copy-Item -Recurse schemas "$sdkStage/schemas" -Force
+          if (Test-Path "examples") {
+            Copy-Item -Recurse examples "$sdkStage/examples" -Force
+          }
+          Copy-Item README.md "$sdkStage/README.md" -Force
+
+          $sdkZip = "$distDir/fable-ext-$tag-win64-sdk-cli.zip"
+          Compress-Archive -Path "$sdkStage/*" -DestinationPath $sdkZip -CompressionLevel Optimal -Force
+
+          # 3. Mod Organizer 2 plugin bundle
+          Get-ChildItem -Path "mo2-plugin" -Filter "*.py" -File | Copy-Item -Destination "$mo2Stage/fablex/" -Force
+
+          $mo2Zip = "$distDir/fable-ext-$tag-mo2-plugin.zip"
+          Compress-Archive -Path "$mo2Stage/fablex" -DestinationPath $mo2Zip -CompressionLevel Optimal -Force
+
+          # Verify expected archive contents
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          function Assert-ZipEntries([string]$ZipPath, [string[]]$Required) {
+            $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $ZipPath).Path)
+            try {
+              $entries = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+              foreach ($req in $Required) {
+                if ($entries -notcontains $req) {
+                  throw "Archive $ZipPath missing expected entry '$req' (entries: $($entries -join ', '))"
+                }
+              }
+            } finally {
+              $zip.Dispose()
+            }
+          }
+
+          Assert-ZipEntries $runtimeZip @(
+            "version.dll",
+            "FableExtMods/_bin/fablex_core.dll",
+            "FableExtMods/_bin/fablex-crashwatch.exe",
+            "FableExtMods/_config/fablex.toml",
+            "fallback-winhttp/winhttp.dll",
+            "INSTALL.txt"
+          )
+          Assert-ZipEntries $sdkZip @(
+            "fablex.exe",
+            "sdk-types/fablex_sdk.h",
+            "sdk-types/fablex_api.lua",
+            "schemas/manifest.schema.json",
+            "schemas/patch.schema.json",
+            "schemas/load_order.schema.json",
+            "README.md"
+          )
+          Assert-ZipEntries $mo2Zip @(
+            "fablex/game_fable.py",
+            "fablex/fablex_mo2_sync.py",
+            "fablex/fablex_diagnose.py"
+          )
+
+          Get-ChildItem $distDir
+
+      - name: Upload Windows x64 release bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: fable-ext-win64-bundles
+          path: _dist/*.zip
+          if-no-files-found: error
+
+  build-linux-cli:
+    name: Build & Package Linux x64 CLI Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release CLI & verify SDK codegen sync
+        run: cargo run --release --locked -p fablex-cli -- codegen --check
+
+      - name: Package Linux x64 CLI tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG}"
+          if [[ -z "$tag" || "$tag" == */* || "$tag" == *\\* || "$tag" == *..* ]]; then
+            echo "Invalid RELEASE_TAG: '$tag'" >&2
+            exit 1
+          fi
+
+          stage_dir="_dist/stage-linux-cli"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+
+          cp target/release/fablex "$stage_dir/fablex"
+          chmod +x "$stage_dir/fablex"
+          cp -R sdk-types "$stage_dir/sdk-types"
+          cp -R schemas "$stage_dir/schemas"
+          cp README.md "$stage_dir/README.md"
+
+          tarball="_dist/fable-ext-${tag}-linux-x64-cli.tar.gz"
+          tar -C "$stage_dir" -czf "$tarball" fablex sdk-types schemas README.md
+          tar -tzf "$tarball"
+
+      - name: Upload Linux x64 CLI bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: fable-ext-linux-cli-bundle
+          path: _dist/*.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    name: Checksums & GitHub Release
+    needs:
+      - build-win64
+      - build-linux-cli
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            rm -f SHA256SUMS.txt
+            LC_ALL=C find . -maxdepth 1 -type f -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt
+          )
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload SHA256SUMS.txt artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fable-ext-sha256sums
+          path: dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          prerelease_flag=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease_flag+=(--prerelease)
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --generate-notes --title "FableExt $TAG" "${prerelease_flag[@]}"
+          fi

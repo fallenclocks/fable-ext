@@ -1,0 +1,3 @@
+# Build this crate (`cargo build --release --manifest-path examples/hero-morph-unlocker/Cargo.toml`),
+# copy the compiled `hero_morph_unlocker.dll` into `plugins/`, and add
+# `"plugins/hero_morph_unlocker.dll"` to `manifest.json` under `tiers.plugins`.

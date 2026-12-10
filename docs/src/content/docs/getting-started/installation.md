@@ -5,6 +5,33 @@ description: How to install FableExt into Fable (Steam) on Windows x64 and Steam
 
 FableExt installs non-destructively alongside the **Steam** release of *Fable* without modifying base game archives or root game executables.
 
+## Pre-Built Release Archives
+
+Download the archives for your platform from the [GitHub Releases](https://github.com/fallenclocks/fable-ext/releases) page:
+
+| Archive | Contents & Target Location |
+| :--- | :--- |
+| `fable-ext-<tag>-win64-runtime.zip` | Runtime shim (`version.dll`), `FableExtMods/_bin/` (`fablex_core.dll`, `fablex-crashwatch.exe`), default `FableExtMods/_config/fablex.toml`, `fallback-winhttp/winhttp.dll`, and `INSTALL.txt`. Extract into `<SteamGameRoot>/`. |
+| `fable-ext-<tag>-win64-sdk-cli.zip` | Windows `fablex.exe` CLI, `sdk-types/` (`fablex_sdk.h`, `fablex_api.lua`), `schemas/`, and `README.md` for mod authors. |
+| `fable-ext-<tag>-mo2-plugin.zip` | `fablex/` Mod Organizer 2 plugin suite (`game_fable.py`, `fablex_mo2_sync.py`, `fablex_diagnose.py`). Extract into your MO2 `plugins/` directory. |
+| `fable-ext-<tag>-linux-x64-cli.tar.gz` | Linux x64 `fablex` CLI binary, `sdk-types/`, `schemas/`, and `README.md` for cross-platform mod authoring and validation. |
+
+### Verifying Checksums (`SHA256SUMS.txt`)
+
+Every release publishes a sorted `SHA256SUMS.txt` alongside the archives. Verify your downloads before extracting:
+
+```bash
+# Linux / macOS / SteamOS
+sha256sum -c SHA256SUMS.txt --ignore-missing
+```
+
+```powershell
+# Windows (PowerShell)
+Get-FileHash .\fable-ext-<tag>-win64-runtime.zip -Algorithm SHA256
+```
+
+Compare the output hash against the corresponding line in `SHA256SUMS.txt`.
+
 ## Game Directory Layout
 
 Once installed, your Steam game folder and save directory look like this:
