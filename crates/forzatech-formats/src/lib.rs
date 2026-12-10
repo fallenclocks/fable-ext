@@ -1,4 +1,4 @@
-//! Pure-Rust, zero-`unsafe` ForzaTech binary asset parsers, inspectors, and typed `.bxml` codec.
+//! Pure-Rust, zero-`unsafe` ForzaTech binary asset parsers, inspectors, and `.bxml` codec.
 //!
 //! This crate sits at Tier 0 of the FableExt workspace DAG with **zero internal workspace
 //! dependencies** and **zero OS / Win32 / DirectX dependencies**, enabling identical
@@ -8,9 +8,9 @@
 //! - `.modelbin` ([`modelbin`]): Version-tolerant ForzaTech `'Grub'` bundle walker & builder.
 //! - `.swatchbin` / `.pb` ([`swatchbin`]): PC/Durango `TXCB` + `TXCH` and direct `TXCB` texture metadata parser.
 //! - `.materialbin` / `.shaderbin` ([`material`]): `'Grub'`, `MATL`/`MATI`, `DXBC`, and `SHDR`/`DXIL` container inspectors.
-//! - `.bxml` ([`bxml`]): Full iterative typed binary XML reader & deterministic writer.
+//! - `.bxml` ([`bxml`]): ForzaTech binary XML reader & deterministic writer (layout per ForzaTools).
 //! - `.str` ([`str_table`]): Canonical `FSTR` (UTF-8 / UTF-16LE) and ForzaTech `LSBL`/`LSB2` localization reader.
-//! - `.zip` / `.minizip` ([`archive`]): Pure-Rust ZIP EOCD/ZIP64/Central Directory parser (recognizing ForzaTech LZX methods 21/22) and `PGZP` `.minizip` inspector.
+//! - `.zip` / `.minizip` ([`archive`]): Pure-Rust ZIP EOCD/ZIP64/Central Directory parser and `PGZP` `.minizip` inspector. Extracts Store, Deflate and Forza LZX (method 21, via [`lzx`]); recognizes but never decrypts TransformIT-encrypted entries (method 22).
 //! - `.slt` / SQLite 3 ([`slt`]): Zero-`unsafe` read-only SQLite 3 schema inspector with clean TFIT-encryption detection (no proprietary decryption keys bundled).
 
 #![forbid(unsafe_code)]
@@ -20,6 +20,7 @@ pub mod archive;
 pub mod bxml;
 pub mod detect;
 pub mod error;
+pub mod lzx;
 pub mod material;
 pub mod modelbin;
 mod reader;
@@ -33,8 +34,8 @@ pub use archive::{
     ZipEntryInfo, DEFAULT_MAX_ZIP_ENTRY_BYTES,
 };
 pub use bxml::{
-    diff_bxml_documents, BxmlDiffEntry, BxmlDiffKind, BxmlDocument, BxmlNode, BxmlSummary,
-    BxmlValue, MAX_BXML_DEPTH,
+    diff_bxml_documents, BxmlAttribute, BxmlDiffEntry, BxmlDiffKind, BxmlDocument, BxmlNode,
+    BxmlSummary, MAX_BXML_DEPTH,
 };
 pub use detect::{detect_format, inspect_bytes, inspect_file, AssetFormat, AssetInspection};
 pub use error::FormatError;
