@@ -209,6 +209,26 @@ jobs:
             }
           }
 
+          # Proxy fallback path: no IAT hooks (as for a game with hidden imports), so the
+          # runtime must arrive through the DllMain-spawned fallback thread.
+          $fbRun = Join-Path $stageRoot "run_iat-fallback"
+          $fbMods = Join-Path $fbRun "FableExtMods"
+          New-Item -ItemType Directory -Force -Path "$fbMods/_bin", "$fbMods/_config", "$fbMods/_runtime/crash_reports", "$fbMods/_runtime/logs" | Out-Null
+          Copy-Item "$stageRoot/dummy-dx12-host.exe" "$fbRun/dummy-dx12-host.exe" -Force
+          Copy-Item "$stageRoot/version.dll" "$fbRun/version.dll" -Force
+          Copy-Item "$stageRoot/FableExtMods/_bin/*" "$fbMods/_bin/" -Force
+          Push-Location $fbRun
+          try {
+            $env:FABLEX_PROXY_FORCE_FALLBACK = "1"
+            & "$fbRun/dummy-dx12-host.exe" --mode hdr-resize --mods-dir $fbMods
+            if ($LASTEXITCODE -ne 0) {
+              throw "dummy-dx12-host with FABLEX_PROXY_FORCE_FALLBACK=1 failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Remove-Item Env:FABLEX_PROXY_FORCE_FALLBACK -ErrorAction SilentlyContinue
+            Pop-Location
+          }
+
           $sehRun = Join-Path $stageRoot "run_seh-crash"
           $sehMods = Join-Path $sehRun "FableExtMods"
           New-Item -ItemType Directory -Force -Path "$sehMods/_bin", "$sehMods/_runtime/crash_reports", "$sehMods/_runtime/logs", "$sehMods/ci_faulty_native/plugins" | Out-Null

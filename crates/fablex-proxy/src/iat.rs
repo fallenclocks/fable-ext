@@ -10,6 +10,7 @@ use std::sync::Once;
 
 use windows::core::{s, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, MAX_PATH};
+use windows::Win32::System::Environment::{GetEnvironmentVariableW, SetEnvironmentVariableW};
 use windows::Win32::System::LibraryLoader::{
     DisableThreadLibraryCalls, GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW,
     GetProcAddress, LoadLibraryW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -17,9 +18,12 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::System::Memory::{VirtualProtect, PAGE_PROTECTION_FLAGS, PAGE_READWRITE};
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{CreateThread, GetCurrentThreadId, THREAD_CREATION_FLAGS};
 
-use crate::chain::{core_dll_path, proxy_chain_candidates, ProxyVariant};
+use crate::chain::{
+    classify_host_exe, core_dll_path, plan_bootstrap, proxy_chain_candidates, BootPath,
+    BootstrapPlan, HostVerdict, ProxyVariant, BOOT_PATH_ENV, FORCE_FALLBACK_ENV,
+};
 
 const IMAGE_DOS_SIGNATURE: u16 = 0x5A4D;
 const IMAGE_NT_SIGNATURE: u32 = 0x0000_4550;
@@ -31,6 +35,8 @@ static CORE_HMODULE: AtomicUsize = AtomicUsize::new(0);
 static BOOTSTRAP_DONE: AtomicBool = AtomicBool::new(false);
 static BOOTSTRAP_TID: AtomicU32 = AtomicU32::new(0);
 static BOOTSTRAP_ONCE: Once = Once::new();
+/// Set in `DllMain` for helper processes: forward exports only, never load the runtime.
+static PASSTHROUGH: AtomicBool = AtomicBool::new(false);
 
 struct HookSlot {
     target_name: &'static str,
@@ -92,8 +98,10 @@ static HOOK_SLOTS: [HookSlot; 7] = [
 
 /// Entry point invoked from the assembly `DllMain` trampoline.
 ///
-/// Only performs Loader-Lock-safe work: `DisableThreadLibraryCalls` and lightweight
-/// in-memory PE64 IAT patching on the host executable image. Never loads DLLs here.
+/// Only performs Loader-Lock-safe work: `DisableThreadLibraryCalls`, a host EXE name
+/// check, lightweight in-memory PE64 IAT patching on the host executable image, and (when
+/// no import could be patched) `CreateThread` for the fallback bootstrap, which only
+/// starts running once the loader lock is released. Never loads DLLs here.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) unsafe extern "system" fn dll_main_impl(
     hinst: HMODULE,
@@ -105,16 +113,111 @@ pub(crate) unsafe extern "system" fn dll_main_impl(
         PROXY_HMODULE.store(hinst.0 as usize, Ordering::Release);
         // SAFETY: `hinst` is a valid HMODULE supplied by the Windows loader.
         let _ = unsafe { DisableThreadLibraryCalls(hinst) };
-        // SAFETY: Pure in-memory PE64 header + IAT scan of the already-mapped host EXE.
-        unsafe { install_exe_iat_hooks() };
+
+        if let HostVerdict::Passthrough(_) = classify_host_exe(&host_exe_path_lossy()) {
+            PASSTHROUGH.store(true, Ordering::Release);
+            return windows::core::BOOL::from(true);
+        }
+
+        let force_fallback = env_flag_set(FORCE_FALLBACK_ENV);
+        let patched = if force_fallback {
+            0
+        } else {
+            // SAFETY: Pure in-memory PE64 header + IAT scan of the already-mapped host EXE.
+            unsafe { install_exe_iat_hooks() }
+        };
+        if plan_bootstrap(patched, force_fallback) == BootstrapPlan::FallbackThread {
+            spawn_fallback_bootstrap_thread();
+        }
     }
     windows::core::BOOL::from(true)
 }
 
+/// Host EXE path (kernel32 only, safe under the loader lock).
+fn host_exe_path_lossy() -> String {
+    let mut buf = [0u16; 1024];
+    // SAFETY: `buf` is writable; NULL module = host EXE.
+    let len = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..len.min(buf.len())])
+}
+
+fn env_flag_set(name: &str) -> bool {
+    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mut buf = [0u16; 8];
+    // SAFETY: `wide` is NUL-terminated; `buf` is writable.
+    let len = unsafe { GetEnvironmentVariableW(PCWSTR::from_raw(wide.as_ptr()), Some(&mut buf)) };
+    len == 1 && buf[0] == u16::from(b'1')
+}
+
+fn set_env(name: &str, value: &str) {
+    let n: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let v: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: Both strings are NUL-terminated UTF-16.
+    let _ = unsafe {
+        SetEnvironmentVariableW(PCWSTR::from_raw(n.as_ptr()), PCWSTR::from_raw(v.as_ptr()))
+    };
+}
+
+unsafe extern "system" fn fallback_bootstrap_thread(_param: *mut c_void) -> u32 {
+    ensure_core_bootstrapped(BootPath::FallbackThread);
+    0
+}
+
+fn spawn_fallback_bootstrap_thread() {
+    // SAFETY: `CreateThread` is permitted under the loader lock; the new thread cannot run
+    // its start routine until process initialization releases the lock.
+    if let Ok(handle) = unsafe {
+        CreateThread(
+            None,
+            0,
+            Some(fallback_bootstrap_thread),
+            None,
+            THREAD_CREATION_FLAGS(0),
+            None,
+        )
+    } {
+        // SAFETY: We never join the thread; closing our handle does not stop it.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(handle) };
+    }
+}
+
+/// `true` when the calling thread owns the process loader lock (e.g. we were reached from
+/// another DLL's `DllMain` or a TLS callback). Loading `fablex_core.dll` there could
+/// deadlock, so the bootstrap is deferred to the next trigger instead.
+///
+/// Reads `PEB->LoaderLock->OwningThread` (x64 offsets `0x110` and `0x10`). Undocumented
+/// but unchanged since Windows XP x64.
+fn loader_lock_held_by_current_thread() -> bool {
+    let peb: usize;
+    // SAFETY: `gs:[0x60]` is the PEB pointer in the x64 TEB.
+    unsafe {
+        core::arch::asm!("mov {}, gs:[0x60]", out(reg) peb, options(nostack, readonly, preserves_flags));
+    }
+    if peb == 0 {
+        return false;
+    }
+    // SAFETY: `PEB.LoaderLock` is a pointer-sized field at offset 0x110 on x64.
+    let lock = unsafe { core::ptr::read_volatile((peb + 0x110) as *const usize) };
+    if lock == 0 {
+        return false;
+    }
+    // SAFETY: `RTL_CRITICAL_SECTION.OwningThread` is at offset 0x10 on x64.
+    let owner = unsafe { core::ptr::read_volatile((lock + 0x10) as *const usize) };
+    // SAFETY: No preconditions.
+    owner != 0 && owner == unsafe { GetCurrentThreadId() } as usize
+}
+
 /// Ensures `fablex_core.dll` is loaded and `fablex_bootstrap()` executed exactly once
 /// outside of the Windows Loader Lock.
-pub(crate) fn ensure_core_bootstrapped() {
-    if BOOTSTRAP_DONE.load(Ordering::Acquire) {
+///
+/// Work here runs on the host's own call (often the CRT's very first import call), so it
+/// stays minimal: restore the IAT, pin, load the core DLL and call `fablex_bootstrap`, which
+/// is expected to do only Stage 0 work and return quickly.
+pub(crate) fn ensure_core_bootstrapped(path: BootPath) {
+    if BOOTSTRAP_DONE.load(Ordering::Acquire) || PASSTHROUGH.load(Ordering::Acquire) {
+        return;
+    }
+    if loader_lock_held_by_current_thread() {
         return;
     }
     // SAFETY: GetCurrentThreadId has no preconditions and never acquires the loader lock.
@@ -138,6 +241,8 @@ pub(crate) fn ensure_core_bootstrapped() {
                 &mut pinned,
             )
         };
+
+        set_env(BOOT_PATH_ENV, path.id());
 
         // Load `<exe_dir>\FableExtMods\_bin\fablex_core.dll` (or proxy dir fallback).
         if CORE_HMODULE.load(Ordering::Acquire) == 0 {
@@ -274,23 +379,24 @@ struct ImageImportDescriptor {
     first_thunk: u32,
 }
 
-unsafe fn install_exe_iat_hooks() {
+/// Patches the host EXE's IAT; returns how many hook slots were installed.
+unsafe fn install_exe_iat_hooks() -> usize {
     // SAFETY: Passing NULL queries the main host executable module handle without loading.
     let Ok(exe_mod) = (unsafe { GetModuleHandleW(PCWSTR::null()) }) else {
-        return;
+        return 0;
     };
     let base = exe_mod.0 as usize;
     if base == 0 {
-        return;
+        return 0;
     }
 
     // SAFETY: Validating PE32+ DOS & NT headers within the mapped host executable.
     let Some((import_rva, import_size, image_size)) = (unsafe { locate_pe64_import_dir(base) })
     else {
-        return;
+        return 0;
     };
     if import_rva == 0 || import_size < core::mem::size_of::<ImageImportDescriptor>() as u32 {
-        return;
+        return 0;
     }
 
     let mut desc_rva = import_rva as usize;
@@ -342,6 +448,10 @@ unsafe fn install_exe_iat_hooks() {
         }
         desc_rva += core::mem::size_of::<ImageImportDescriptor>();
     }
+    HOOK_SLOTS
+        .iter()
+        .filter(|slot| slot.iat_addr.load(Ordering::Acquire) != 0)
+        .count()
 }
 
 unsafe fn locate_pe64_import_dir(base: usize) -> Option<(u32, u32, usize)> {
@@ -453,7 +563,7 @@ unsafe fn restore_exe_iat_hooks() {
 }
 
 unsafe extern "system" fn hook_get_startup_info_w(startup_info: *mut c_void) {
-    ensure_core_bootstrapped();
+    ensure_core_bootstrapped(BootPath::Iat);
     let orig = HOOK_SLOTS[SLOT_STARTUP_W].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetStartupInfoW` pointer with identical ABI.
@@ -464,7 +574,7 @@ unsafe extern "system" fn hook_get_startup_info_w(startup_info: *mut c_void) {
 }
 
 unsafe extern "system" fn hook_get_startup_info_a(startup_info: *mut c_void) {
-    ensure_core_bootstrapped();
+    ensure_core_bootstrapped(BootPath::Iat);
     let orig = HOOK_SLOTS[SLOT_STARTUP_A].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetStartupInfoA` pointer with identical ABI.
@@ -475,7 +585,7 @@ unsafe extern "system" fn hook_get_startup_info_a(startup_info: *mut c_void) {
 }
 
 unsafe extern "system" fn hook_get_command_line_w() -> *mut c_void {
-    ensure_core_bootstrapped();
+    ensure_core_bootstrapped(BootPath::Iat);
     let orig = HOOK_SLOTS[SLOT_CMDLINE_W].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetCommandLineW` pointer with identical ABI.
@@ -488,7 +598,7 @@ unsafe extern "system" fn hook_get_command_line_w() -> *mut c_void {
 }
 
 unsafe extern "system" fn hook_get_command_line_a() -> *mut c_void {
-    ensure_core_bootstrapped();
+    ensure_core_bootstrapped(BootPath::Iat);
     let orig = HOOK_SLOTS[SLOT_CMDLINE_A].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetCommandLineA` pointer with identical ABI.
@@ -501,7 +611,7 @@ unsafe extern "system" fn hook_get_command_line_a() -> *mut c_void {
 }
 
 unsafe extern "system" fn hook_get_system_time_as_file_time(file_time: *mut c_void) {
-    ensure_core_bootstrapped();
+    ensure_core_bootstrapped(BootPath::Iat);
     let orig = HOOK_SLOTS[SLOT_SYSTIME].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetSystemTimeAsFileTime` pointer with identical ABI.
@@ -515,7 +625,7 @@ unsafe extern "system" fn hook_get_file_version_info_size_w(
     filename: *const c_void,
     handle: *mut u32,
 ) -> u32 {
-    ensure_core_bootstrapped();
+    ensure_core_bootstrapped(BootPath::Iat);
     let orig = HOOK_SLOTS[SLOT_VER_SIZE_W].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetFileVersionInfoSizeW` pointer with identical ABI.
@@ -533,7 +643,7 @@ unsafe extern "system" fn hook_get_file_version_info_size_a(
     filename: *const c_void,
     handle: *mut u32,
 ) -> u32 {
-    ensure_core_bootstrapped();
+    ensure_core_bootstrapped(BootPath::Iat);
     let orig = HOOK_SLOTS[SLOT_VER_SIZE_A].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetFileVersionInfoSizeA` pointer with identical ABI.
