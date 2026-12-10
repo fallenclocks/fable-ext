@@ -38,6 +38,9 @@ struct Args {
     /// Also print framework log lines.
     #[arg(long, short)]
     verbose: bool,
+    /// Print a JSON report on stdout at the end (progress lines go to stderr). Not with --watch.
+    #[arg(long, conflicts_with = "watch")]
+    json: bool,
 }
 
 fn main() -> ExitCode {
@@ -55,8 +58,18 @@ fn main() -> ExitCode {
         expect: args.expect,
         config_dir: args.config_dir,
         verbose: args.verbose,
+        json: args.json,
         ..MockOptions::default()
     });
+    if args.json {
+        match serde_json::to_string_pretty(&report.to_json()) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                eprintln!("failed to write the JSON report: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     if report.passed() {
         ExitCode::SUCCESS
     } else {
