@@ -45,7 +45,7 @@ The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results
 
 ## Safety rules the orchestrator enforces
 
-* Steam must be running in offline mode (override: `-SkipOfflineCheck`).
+* Steam must be running (override: `-SkipOfflineCheck`). Offline mode is read from `loginusers.vdf`; that file can lag behind the client, so an unconfirmed offline state is a warning, not a stop.
 * No other mod framework may be installed in the game folder (Cyber Engine Tweaks, RED4ext, ReShade, redscript, archive mods): they hook DX12 or the loader and make results meaningless (override: `-AllowOtherMods`).
 * It never overwrites a `version.dll` or `FableExtMods` folder it did not create, and removes its own files when the run ends (`-KeepInstalled` keeps them).
 * It closes the game with `WM_CLOSE` and kills only the process it launched.

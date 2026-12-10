@@ -75,7 +75,8 @@ address bar, type powershell, press Enter):
 
 If something goes wrong
 -----------------------
-- "Steam is online": Steam menu > Go Offline, then run again.
+- "Could not confirm Steam is offline": a reminder only, the test carries on. If the
+  Steam menu shows "Go Online", Steam is offline and you can ignore it.
 - "Other mods are installed": purge in Vortex or switch to an empty profile.
 - "Another mod already uses version.dll": that is almost always Cyber Engine Tweaks;
   purge it in Vortex.

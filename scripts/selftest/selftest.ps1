@@ -143,7 +143,8 @@ function HtmlEnc([string]$s) { return [System.Net.WebUtility]::HtmlEncode($s) }
 
 function Get-VdfValues([string]$text, [string]$key) {
     $rx = '"' + [regex]::Escape($key) + '"\s+"([^"]*)"'
-    return @([regex]::Matches($text, $rx) | ForEach-Object { $_.Groups[1].Value })
+    $opts = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    return @([regex]::Matches($text, $rx, $opts) | ForEach-Object { $_.Groups[1].Value })
 }
 
 # ------------------------------------------------------------------------------------
@@ -741,8 +742,9 @@ if (-not $isGamePassRun) {
         if (-not $SkipOfflineCheck) { Stop-WithMessage "Start Steam and switch it to offline mode first (Steam menu > Go Offline)." }
         Write-Warn2 'Steam is not running (check skipped on request)'
     } elseif (-not $st.Offline) {
-        if (-not $SkipOfflineCheck) { Stop-WithMessage "Steam is online. Use Steam menu > Go Offline, then run the self-test again.`n(To test anyway, run with -SkipOfflineCheck.)" }
-        Write-Warn2 'Steam is online (check skipped on request)'
+        # Steam's files do not reliably show offline mode (it can be on while
+        # loginusers.vdf still says otherwise), so this is a reminder, not a stop.
+        Write-Warn2 "Could not confirm Steam is offline from its files. If the Steam menu shows 'Go Online', it is offline and you can ignore this."
     } else { Write-Ok 'Steam is in offline mode' }
 }
 $others = Find-OtherMods $prof $GameDir
