@@ -1,5 +1,9 @@
 //! USVFS-safe polling hot-reloader using `notify::PollWatcher`.
 //!
+//! Developer feature: the runtime only starts it with `[dev] hot_reload = true` in
+//! `_config/fablex.toml`. It watches each mod's `scripts/` folder and the top level of
+//! `_config/`, never whole mod folders (which can hold gigabytes of assets).
+//!
 //! Avoids Windows `ReadDirectoryChangesW` OS kernel watchers so MO2 USVFS-virtualized
 //! workspaces reload cleanly by watching `real_path` (from `fablex_load_order.json`)
 //! when available, falling back to the staged mod directory and `_config/`.
@@ -127,8 +131,6 @@ impl HotReloader {
             let scripts_dir = item.watch_root.join("scripts");
             if scripts_dir.is_dir() {
                 let _ = watcher.watch(&scripts_dir, RecursiveMode::Recursive);
-            } else if item.watch_root.is_dir() {
-                let _ = watcher.watch(&item.watch_root, RecursiveMode::Recursive);
             }
         }
         if config_dir.is_dir() {
@@ -170,9 +172,15 @@ impl HotReloader {
         list
     }
 
-    /// Polls watcher state and executes atomic Lua VM reloads on `script_host` for modified mods.
-    pub fn process_reloads(&mut self, script_host: &ScriptHost) -> Vec<(String, bool)> {
+    /// Polls once synchronously, then reloads every modified mod (tests and tools).
+    pub fn process_reloads_now(&mut self, script_host: &ScriptHost) -> Vec<(String, bool)> {
         self.poll_now();
+        self.process_reloads(script_host)
+    }
+
+    /// Reloads mods the background poller marked dirty. Cheap when nothing changed, so it is
+    /// safe to call every frame (it never scans the disk itself).
+    pub fn process_reloads(&mut self, script_host: &ScriptHost) -> Vec<(String, bool)> {
         let dirty = self.drain_dirty_mods();
         let mut results = Vec::with_capacity(dirty.len());
         for mod_id in dirty {

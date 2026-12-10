@@ -219,7 +219,7 @@ mod tests {
                 // Trigger safe-mode via `_config/fablex.toml` (`overlay_enabled = false`)
                 fs::write(
                     mods_dir.join("_config/fablex.toml"),
-                    "[ui]\noverlay_enabled = false\n[fablex]\nrecon = true\n",
+                    "[ui]\noverlay_enabled = false\n[fablex]\nrecon = true\n[dev]\nhot_reload = true\n",
                 )
                 .unwrap();
 
@@ -526,6 +526,25 @@ mod tests {
             assert!(err.contains("FX-W001"), "{err}");
             assert_eq!(boot_stage(), BootStage::NotBooted);
             assert!(!mods_dir.join("_runtime").exists());
+        });
+    }
+
+    #[test]
+    fn hot_reload_is_off_without_the_dev_flag() {
+        run_isolated("stage_no_hot_reload", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            lua_mod(&mods_dir, "quiet", "REV = 1\n");
+            let _ = shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            fs::write(mods_dir.join("quiet/scripts/main.lua"), "REV = 2\n").unwrap();
+            assert!(poll_hot_reloads_now().is_empty());
+            let host = active_script_host().unwrap();
+            assert_eq!(
+                host.eval_json_in_mod("quiet", "rev", "return REV").unwrap(),
+                serde_json::json!(1)
+            );
+            shutdown_runtime();
         });
     }
 }

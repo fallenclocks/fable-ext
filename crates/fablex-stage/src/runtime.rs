@@ -524,14 +524,19 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         );
     }
 
-    // USVFS-safe PollWatcher hot-reloader (supporting `real_path`).
-    let lo_file = load_order_if_present(&mods_dir);
-    let resolved_dirs: Vec<(String, PathBuf)> = lua_mods
-        .iter()
-        .filter_map(|m| m.mod_dir.as_ref().map(|d| (m.mod_id.clone(), d.clone())))
-        .collect();
-    let watch_roots = HotReloader::resolve_watch_roots(&mods_dir, lo_file.as_ref(), &resolved_dirs);
-    let hot_reloader = HotReloader::start(&mods_dir, watch_roots).ok();
+    // USVFS-safe PollWatcher hot-reloader (supporting `real_path`): developers only.
+    let hot_reloader = if rt.boot_cfg.dev_hot_reload {
+        let lo_file = load_order_if_present(&mods_dir);
+        let resolved_dirs: Vec<(String, PathBuf)> = lua_mods
+            .iter()
+            .filter_map(|m| m.mod_dir.as_ref().map(|d| (m.mod_id.clone(), d.clone())))
+            .collect();
+        let watch_roots =
+            HotReloader::resolve_watch_roots(&mods_dir, lo_file.as_ref(), &resolved_dirs);
+        HotReloader::start(&mods_dir, watch_roots).ok()
+    } else {
+        None
+    };
 
     rt.transaction_log = Some(tx);
     rt.live = Some(LiveRuntime {
@@ -783,7 +788,7 @@ pub fn poll_hot_reloads_now() -> Vec<(String, bool)> {
     };
     let host = Arc::clone(&live.script_host);
     if let Some(ref mut reloader) = live.hot_reloader {
-        reloader.process_reloads(&host)
+        reloader.process_reloads_now(&host)
     } else {
         Vec::new()
     }

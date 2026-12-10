@@ -10,6 +10,8 @@
 //! stage1_fallback_seconds = 30
 //!
 //! [dev]
+//! # Reload Lua scripts and _config/*.toml when they change on disk (mod authors only).
+//! hot_reload = true
 //! # Fire on_world_ready after this many presented frames. Only for test beds until the
 //! # game's real "world loaded" point is hooked.
 //! world_ready_after_frames = 600
@@ -48,6 +50,8 @@ pub struct BootConfig {
     pub stage1_fallback_seconds: u64,
     /// `dev.world_ready_after_frames`: synthetic world-ready for test beds.
     pub dev_world_ready_after_frames: Option<u64>,
+    /// `dev.hot_reload`: watch `scripts/` and `_config/` and reload Lua on change.
+    pub dev_hot_reload: bool,
 }
 
 impl Default for BootConfig {
@@ -56,6 +60,7 @@ impl Default for BootConfig {
             allowed_exes: None,
             stage1_fallback_seconds: DEFAULT_STAGE1_FALLBACK_SECONDS,
             dev_world_ready_after_frames: None,
+            dev_hot_reload: false,
         }
     }
 }
@@ -98,6 +103,10 @@ impl BootConfig {
                 .and_then(toml::Value::as_integer)
                 .and_then(|n| u64::try_from(n).ok())
                 .filter(|n| *n > 0);
+            cfg.dev_hot_reload = dev
+                .get("hot_reload")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false);
         }
         cfg
     }
@@ -165,6 +174,8 @@ mod tests {
         );
         assert_eq!(cfg.stage1_fallback_seconds, 0);
         assert_eq!(cfg.dev_world_ready_after_frames, Some(5));
+        assert!(!cfg.dev_hot_reload);
+        assert!(BootConfig::parse("[dev]\nhot_reload = true\n").dev_hot_reload);
         assert_eq!(BootConfig::parse("not toml ["), BootConfig::default());
         let neg = BootConfig::parse("[boot]\nstage1_fallback_seconds = -3\n");
         assert_eq!(neg.stage1_fallback_seconds, 0);
