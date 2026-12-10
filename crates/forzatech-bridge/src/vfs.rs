@@ -2,9 +2,20 @@
 //!
 //! Only `CreateFileW` (and optional DirectStorage hooks) are intercepted; lower-level
 //! `ntdll` file syscalls are deliberately left untouched so MO2 USVFS works cleanly.
+//!
+//! # Hook-path cost
+//!
+//! Every mount or unmount rebuilds a [`RedirectIndex`] off the hot path and swaps it in
+//! atomically. A hook then calls [`VfsOverrideTable::resolve_wide`] with the caller's raw
+//! UTF-16 path: one right-to-left pass hashes each path suffix, candidates are confirmed by a
+//! case-folded compare, and the result carries a pre-encoded, NUL-terminated wide path ready
+//! to pass to the original function. That path does not allocate.
+//!
+//! Each redirect bumps a per-path hit counter ([`VfsOverrideTable::hit_count`]), which the
+//! engine contract suite uses to prove a replacement was actually served by the game.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,10 +79,177 @@ pub struct VfsMountedEntry {
     pub disk_path: PathBuf,
 }
 
+/// One redirect target precomputed for the hook path.
+#[derive(Debug)]
+pub struct RedirectTarget {
+    /// Normalized match key (`data\world\weather.bxml`), as UTF-16.
+    key_wide: Box<[u16]>,
+    /// Backing disk path, NUL-terminated UTF-16, ready for `CreateFileW`.
+    disk_path_wide: Box<[u16]>,
+    /// Backing disk path.
+    disk_path: PathBuf,
+    /// Shared per-key hit counter (survives remounts of the same key).
+    hits: Arc<AtomicU64>,
+}
+
+impl RedirectTarget {
+    /// NUL-terminated UTF-16 disk path to hand to the original file-open function.
+    #[must_use]
+    pub fn disk_path_wide(&self) -> &[u16] {
+        &self.disk_path_wide
+    }
+
+    /// Backing disk path.
+    #[must_use]
+    pub fn disk_path(&self) -> &Path {
+        &self.disk_path
+    }
+}
+
+/// Immutable lookup index built from the mounted table, keyed by a case-folded suffix hash.
+#[derive(Debug, Default)]
+pub struct RedirectIndex {
+    by_hash: HashMap<u64, Vec<RedirectTarget>>,
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+/// Folds one UTF-16 unit for matching: ASCII lowercase and `/` to `\`.
+#[inline]
+fn fold_unit(c: u16) -> u16 {
+    match c {
+        0x2F => 0x5C,
+        0x41..=0x5A => c + 0x20,
+        _ => c,
+    }
+}
+
+#[inline]
+fn is_separator(c: u16) -> bool {
+    c == 0x5C || c == 0x2F
+}
+
+/// Right-to-left FNV-1a over folded units, so every suffix hash falls out of one pass.
+#[inline]
+fn hash_step(h: u64, c: u16) -> u64 {
+    let c = fold_unit(c);
+    let h = (h ^ u64::from(c & 0xFF)).wrapping_mul(FNV_PRIME);
+    (h ^ u64::from(c >> 8)).wrapping_mul(FNV_PRIME)
+}
+
+fn hash_key(key: &[u16]) -> u64 {
+    key.iter().rev().fold(FNV_OFFSET, |h, &c| hash_step(h, c))
+}
+
+fn strip_long_path_prefix(path: &[u16]) -> &[u16] {
+    // `\\?\` and `\??\` are both four units.
+    const LONG: [u16; 4] = [0x5C, 0x5C, 0x3F, 0x5C];
+    const NT: [u16; 4] = [0x5C, 0x3F, 0x3F, 0x5C];
+    if path.starts_with(&LONG) || path.starts_with(&NT) {
+        &path[4..]
+    } else {
+        path
+    }
+}
+
+fn trim_wide(mut path: &[u16]) -> &[u16] {
+    while let [first, rest @ ..] = path {
+        if *first == 0x20 || *first == 0x09 {
+            path = rest;
+        } else {
+            break;
+        }
+    }
+    while let [rest @ .., last] = path {
+        if *last == 0x20 || *last == 0x09 {
+            path = rest;
+        } else {
+            break;
+        }
+    }
+    path
+}
+
+fn path_to_wide_nul(path: &Path) -> Box<[u16]> {
+    #[cfg(windows)]
+    let mut wide: Vec<u16> = {
+        use std::os::windows::ffi::OsStrExt;
+        path.as_os_str().encode_wide().collect()
+    };
+    #[cfg(not(windows))]
+    let mut wide: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+    wide.push(0);
+    wide.into_boxed_slice()
+}
+
+impl RedirectIndex {
+    fn build(
+        entries: &BTreeMap<String, Vec<VfsMountedEntry>>,
+        counters: &Mutex<BTreeMap<String, Arc<AtomicU64>>>,
+    ) -> Self {
+        let mut counters = counters.lock().unwrap_or_else(|e| e.into_inner());
+        let mut by_hash: HashMap<u64, Vec<RedirectTarget>> = HashMap::new();
+        for (key, stack) in entries {
+            let Some(top) = stack.last() else {
+                continue;
+            };
+            let key_wide: Box<[u16]> = key.encode_utf16().collect();
+            let hits = counters
+                .entry(key.clone())
+                .or_insert_with(|| Arc::new(AtomicU64::new(0)))
+                .clone();
+            by_hash
+                .entry(hash_key(&key_wide))
+                .or_default()
+                .push(RedirectTarget {
+                    key_wide,
+                    disk_path_wide: path_to_wide_nul(&top.disk_path),
+                    disk_path: top.disk_path.clone(),
+                    hits,
+                });
+        }
+        Self { by_hash }
+    }
+
+    /// Finds the longest mounted key that equals `path` or one of its `\`-separated suffixes.
+    fn resolve(&self, raw: &[u16]) -> Option<&RedirectTarget> {
+        if self.by_hash.is_empty() {
+            return None;
+        }
+        let path = strip_long_path_prefix(trim_wide(raw));
+        let mut h = FNV_OFFSET;
+        let mut best: Option<&RedirectTarget> = None;
+        for i in (0..path.len()).rev() {
+            h = hash_step(h, path[i]);
+            let at_boundary = i == 0 || is_separator(path[i - 1]);
+            if !at_boundary {
+                continue;
+            }
+            let suffix = &path[i..];
+            if let Some(candidates) = self.by_hash.get(&h) {
+                if let Some(t) = candidates.iter().find(|t| {
+                    t.key_wide.len() == suffix.len()
+                        && t.key_wide
+                            .iter()
+                            .zip(suffix)
+                            .all(|(&k, &c)| k == fold_unit(c))
+                }) {
+                    // Walking right to left, each later hit is a longer suffix.
+                    best = Some(t);
+                }
+            }
+        }
+        best
+    }
+}
+
 /// Lock-free `ArcSwap`-backed VFS override table queried from `CreateFileW`.
 #[derive(Debug)]
 pub struct VfsOverrideTable {
     entries: ArcSwap<BTreeMap<String, Vec<VfsMountedEntry>>>,
+    index: ArcSwap<RedirectIndex>,
+    counters: Mutex<BTreeMap<String, Arc<AtomicU64>>>,
     by_handle: Mutex<BTreeMap<OverrideHandle, String>>,
     next_id: AtomicU64,
     cache_dir: Mutex<Option<PathBuf>>,
@@ -89,6 +267,8 @@ impl VfsOverrideTable {
     pub fn new(cache_dir: Option<PathBuf>) -> Self {
         Self {
             entries: ArcSwap::from_pointee(BTreeMap::new()),
+            index: ArcSwap::from_pointee(RedirectIndex::default()),
+            counters: Mutex::new(BTreeMap::new()),
             by_handle: Mutex::new(BTreeMap::new()),
             next_id: AtomicU64::new(1),
             cache_dir: Mutex::new(cache_dir),
@@ -119,7 +299,7 @@ impl VfsOverrideTable {
             match_key: key.clone(),
             disk_path,
         });
-        self.entries.store(Arc::new(next));
+        self.publish(next);
         handles_guard.insert(handle, key);
         Ok(handle)
     }
@@ -141,36 +321,63 @@ impl VfsOverrideTable {
                 next.remove(&key);
             }
         }
-        self.entries.store(Arc::new(next));
+        self.publish(next);
         Ok(())
     }
 
+    fn publish(&self, next: BTreeMap<String, Vec<VfsMountedEntry>>) {
+        // Build the hook index before publishing so readers never see a half-built table.
+        let index = RedirectIndex::build(&next, &self.counters);
+        self.entries.store(Arc::new(next));
+        self.index.store(Arc::new(index));
+    }
+
+    /// Resolves a raw UTF-16 path from a file-open hook without allocating.
+    ///
+    /// Matches the longest mounted key equal to the path or to one of its `\`-separated
+    /// suffixes (case-insensitive for ASCII, `/` and `\` interchangeable, `\\?\` stripped),
+    /// bumps that key's hit counter, and calls `f` with the target. The target borrows the
+    /// current index, so use it (for example, call the original `CreateFileW`) inside `f`.
+    pub fn resolve_wide<R>(&self, raw: &[u16], f: impl FnOnce(&RedirectTarget) -> R) -> Option<R> {
+        let index = self.index.load();
+        let target = index.resolve(raw)?;
+        target.hits.fetch_add(1, Ordering::Relaxed);
+        Some(f(target))
+    }
+
     /// Resolves a raw Windows or POSIX path against mounted VFS overrides.
+    ///
+    /// Convenience wrapper over [`VfsOverrideTable::resolve_wide`] for tests and tools; it
+    /// allocates, so hooks should call `resolve_wide` directly.
     #[must_use]
     pub fn resolve_open_path(&self, raw_path: &str) -> Option<PathBuf> {
-        let norm = normalize_os_path_for_lookup(raw_path);
-        let map = self.entries.load();
-        if map.is_empty() {
-            return None;
-        }
-        if let Some(top) = map.get(&norm).and_then(|s| s.last()) {
-            return Some(top.disk_path.clone());
-        }
-        // Match normalized virtual suffix (`...\data\foo\bar.bxml` -> `data\foo\bar.bxml`)
-        let mut best: Option<(&str, &VfsMountedEntry)> = None;
-        for (key, stack) in map.iter() {
-            let Some(top) = stack.last() else {
-                continue;
-            };
-            if norm.ends_with(key.as_str()) {
-                let prefix_ok =
-                    norm.len() == key.len() || norm.as_bytes()[norm.len() - key.len() - 1] == b'\\';
-                if prefix_ok && best.is_none_or(|(bkey, _)| key.len() > bkey.len()) {
-                    best = Some((key.as_str(), top));
-                }
-            }
-        }
-        best.map(|(_, entry)| entry.disk_path.clone())
+        let wide: Vec<u16> = raw_path.encode_utf16().collect();
+        self.resolve_wide(&wide, |t| t.disk_path.clone())
+    }
+
+    /// How many times the game opened `vpath` and was redirected to an override.
+    ///
+    /// Counts persist across unmount and remount of the same path, so a test can mount,
+    /// trigger a load and read back a non-zero count.
+    #[must_use]
+    pub fn hit_count(&self, vpath: &VPath) -> u64 {
+        let key = normalize_vpath_key(vpath.as_str());
+        self.counters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .map_or(0, |c| c.load(Ordering::Relaxed))
+    }
+
+    /// Snapshot of every redirect hit counter, keyed by normalized match key.
+    #[must_use]
+    pub fn hit_counts(&self) -> BTreeMap<String, u64> {
+        self.counters
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(k, c)| (k.clone(), c.load(Ordering::Relaxed)))
+            .collect()
     }
 
     /// Returns the number of distinct normalized virtual paths currently mounted.
@@ -242,4 +449,125 @@ pub fn validate_bxml_payload(bytes: &[u8]) -> BridgeResult<usize> {
         }
     })?;
     Ok(doc.root.tag.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    fn table_with(paths: &[(&str, &str)]) -> VfsOverrideTable {
+        let vfs = VfsOverrideTable::new(None);
+        for (vpath, disk) in paths {
+            vfs.mount(
+                &VPath::new(*vpath).unwrap(),
+                &OverrideSource::FilePath(PathBuf::from(disk)),
+            )
+            .unwrap();
+        }
+        vfs
+    }
+
+    #[test]
+    fn matches_whole_components_only() {
+        let vfs = table_with(&[("data/world/weather.bxml", "/m/weather.bxml")]);
+        assert!(vfs
+            .resolve_open_path(r"C:\Game\Data\World\Weather.BXML")
+            .is_some());
+        assert!(vfs.resolve_open_path(r"data/world/weather.bxml").is_some());
+        // `xdata\...` is not a component boundary.
+        assert!(vfs
+            .resolve_open_path(r"C:\Game\xdata\world\weather.bxml")
+            .is_none());
+        assert!(vfs
+            .resolve_open_path(r"C:\Game\world\weather.bxml")
+            .is_none());
+        assert!(vfs.resolve_open_path("").is_none());
+    }
+
+    #[test]
+    fn strips_long_path_prefixes_and_whitespace() {
+        let vfs = table_with(&[("media/a.modelbin", "/m/a.modelbin")]);
+        for raw in [
+            r"\\?\C:\Fable\Media\A.modelbin",
+            r"\??\C:\Fable\Media\A.modelbin",
+            "  C:/Fable/media/a.modelbin ",
+        ] {
+            assert_eq!(
+                vfs.resolve_open_path(raw),
+                Some(PathBuf::from("/m/a.modelbin")),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn longest_suffix_wins() {
+        let vfs = table_with(&[("a.bin", "/m/short"), ("media/a.bin", "/m/long")]);
+        assert_eq!(
+            vfs.resolve_open_path(r"C:\x\media\a.bin"),
+            Some(PathBuf::from("/m/long"))
+        );
+        assert_eq!(
+            vfs.resolve_open_path(r"C:\x\other\a.bin"),
+            Some(PathBuf::from("/m/short"))
+        );
+    }
+
+    #[test]
+    fn hit_counters_count_redirects_and_survive_remount() {
+        let vfs = VfsOverrideTable::new(None);
+        let vp = VPath::new("Media/Characters/Hero/body.modelbin").unwrap();
+        let h = vfs
+            .mount(&vp, &OverrideSource::FilePath(PathBuf::from("/m/body")))
+            .unwrap();
+        assert_eq!(vfs.hit_count(&vp), 0);
+
+        let raw = wide(r"D:\Fable\media\characters\hero\BODY.modelbin");
+        for _ in 0..3 {
+            let got = vfs.resolve_wide(&raw, |t| t.disk_path_wide().to_vec());
+            let got = got.expect("redirect");
+            assert_eq!(got.last(), Some(&0), "wide path is NUL-terminated");
+        }
+        assert!(vfs
+            .resolve_wide(&wide(r"D:\Fable\other.bin"), |_| ())
+            .is_none());
+        assert_eq!(vfs.hit_count(&vp), 3);
+
+        vfs.unmount(h).unwrap();
+        assert!(vfs.resolve_wide(&raw, |_| ()).is_none());
+        vfs.mount(&vp, &OverrideSource::FilePath(PathBuf::from("/m/body2")))
+            .unwrap();
+        vfs.resolve_wide(&raw, |_| ()).unwrap();
+        assert_eq!(vfs.hit_count(&vp), 4);
+        assert_eq!(
+            vfs.hit_counts().get(r"media\characters\hero\body.modelbin"),
+            Some(&4)
+        );
+    }
+
+    #[test]
+    fn top_of_stack_is_served() {
+        let vfs = VfsOverrideTable::new(None);
+        let vp = VPath::new("media/a.bin").unwrap();
+        let low = vfs
+            .mount(&vp, &OverrideSource::FilePath(PathBuf::from("/m/low")))
+            .unwrap();
+        let high = vfs
+            .mount(&vp, &OverrideSource::FilePath(PathBuf::from("/m/high")))
+            .unwrap();
+        assert_eq!(
+            vfs.resolve_open_path("media/a.bin"),
+            Some(PathBuf::from("/m/high"))
+        );
+        vfs.unmount(high).unwrap();
+        assert_eq!(
+            vfs.resolve_open_path("media/a.bin"),
+            Some(PathBuf::from("/m/low"))
+        );
+        vfs.unmount(low).unwrap();
+    }
 }

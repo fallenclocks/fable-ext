@@ -4,8 +4,7 @@
 
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::ffi::{c_void, OsString};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 
@@ -428,37 +427,39 @@ unsafe extern "system" fn create_file_w_detour(
         };
     };
 
-    if !lp_filename.0.is_null() {
-        if let Some(raw_str) = unsafe { pcwstr_to_string(lp_filename) } {
-            if let Some(recon) = RECON_HOOK_CONTEXT.get() {
-                if recon.is_enabled() {
-                    recon.record_vfs(format!("CreateFileW open {raw_str}"));
+    // Hot path: no heap allocation unless recon logging is switched on.
+    if let Some(raw) = unsafe { pcwstr_as_slice(lp_filename) } {
+        let recon = RECON_HOOK_CONTEXT.get().filter(|r| r.is_enabled());
+        if let Some(recon) = recon {
+            recon.record_vfs(format!(
+                "CreateFileW open {}",
+                String::from_utf16_lossy(raw)
+            ));
+        }
+        if let Some(vfs) = VFS_HOOK_CONTEXT.get() {
+            let redirected = vfs.resolve_wide(raw, |target| {
+                if let Some(recon) = recon {
+                    recon.record_vfs(format!(
+                        "CreateFileW redirect {} -> {}",
+                        String::from_utf16_lossy(raw),
+                        target.disk_path().display()
+                    ));
                 }
-            }
-            if let Some(vfs) = VFS_HOOK_CONTEXT.get() {
-                if let Some(redirect) = vfs.resolve_open_path(&raw_str) {
-                    if let Some(recon) = RECON_HOOK_CONTEXT.get() {
-                        if recon.is_enabled() {
-                            recon.record_vfs(format!(
-                                "CreateFileW redirect {raw_str} -> {}",
-                                redirect.display()
-                            ));
-                        }
-                    }
-                    let mut wide: Vec<u16> = redirect.as_os_str().encode_wide().collect();
-                    wide.push(0);
-                    return unsafe {
-                        func(
-                            PCWSTR::from_raw(wide.as_ptr()),
-                            dw_desired_access,
-                            dw_share_mode,
-                            lp_security_attributes,
-                            dw_creation_disposition,
-                            dw_flags_and_attributes,
-                            h_template_file,
-                        )
-                    };
+                // SAFETY: `disk_path_wide` is NUL-terminated and outlives this call.
+                unsafe {
+                    func(
+                        PCWSTR::from_raw(target.disk_path_wide().as_ptr()),
+                        dw_desired_access,
+                        dw_share_mode,
+                        lp_security_attributes,
+                        dw_creation_disposition,
+                        dw_flags_and_attributes,
+                        h_template_file,
+                    )
                 }
+            });
+            if let Some(handle) = redirected {
+                return handle;
             }
         }
     }
@@ -492,27 +493,35 @@ unsafe extern "system" fn dstorage_open_file_detour(
         return unsafe { func(this, path, riid, ppv) };
     };
 
-    if !path.0.is_null() {
-        if let Some(raw_str) = unsafe { pcwstr_to_string(path) } {
-            if let Some(recon) = RECON_HOOK_CONTEXT.get() {
-                if recon.is_enabled() {
-                    recon.record_directstorage(format!("IDStorageFactory::OpenFile {raw_str}"));
+    if let Some(raw) = unsafe { pcwstr_as_slice(path) } {
+        let recon = RECON_HOOK_CONTEXT.get().filter(|r| r.is_enabled());
+        if let Some(recon) = recon {
+            recon.record_directstorage(format!(
+                "IDStorageFactory::OpenFile {}",
+                String::from_utf16_lossy(raw)
+            ));
+        }
+        if let Some(vfs) = VFS_HOOK_CONTEXT.get() {
+            let redirected = vfs.resolve_wide(raw, |target| {
+                if let Some(recon) = recon {
+                    recon.record_directstorage(format!(
+                        "IDStorageFactory::OpenFile redirect {} -> {}",
+                        String::from_utf16_lossy(raw),
+                        target.disk_path().display()
+                    ));
                 }
-            }
-            if let Some(vfs) = VFS_HOOK_CONTEXT.get() {
-                if let Some(redirect) = vfs.resolve_open_path(&raw_str) {
-                    if let Some(recon) = RECON_HOOK_CONTEXT.get() {
-                        if recon.is_enabled() {
-                            recon.record_directstorage(format!(
-                                "IDStorageFactory::OpenFile redirect {raw_str} -> {}",
-                                redirect.display()
-                            ));
-                        }
-                    }
-                    let mut wide: Vec<u16> = redirect.as_os_str().encode_wide().collect();
-                    wide.push(0);
-                    return unsafe { func(this, PCWSTR::from_raw(wide.as_ptr()), riid, ppv) };
+                // SAFETY: `disk_path_wide` is NUL-terminated and outlives this call.
+                unsafe {
+                    func(
+                        this,
+                        PCWSTR::from_raw(target.disk_path_wide().as_ptr()),
+                        riid,
+                        ppv,
+                    )
                 }
+            });
+            if let Some(hr) = redirected {
+                return hr;
             }
         }
     }
@@ -678,19 +687,19 @@ unsafe extern "system" fn set_color_space1_detour(
     unsafe { func(this, color_space) }
 }
 
-unsafe fn pcwstr_to_string(ptr: PCWSTR) -> Option<String> {
+/// Borrows a NUL-terminated wide string as a slice without copying (bounded at 32,768 units).
+unsafe fn pcwstr_as_slice<'a>(ptr: PCWSTR) -> Option<&'a [u16]> {
     if ptr.0.is_null() {
         return None;
     }
     let mut len = 0usize;
     while len < 32_768 {
-        // SAFETY: Scanning for NUL terminator within reasonable Windows MAX_PATH / extended length.
+        // SAFETY: Scanning for NUL terminator within the Windows extended-length limit.
         if unsafe { *ptr.0.add(len) } == 0 {
             break;
         }
         len += 1;
     }
-    // SAFETY: Valid UTF-16 slice up to NUL terminator.
-    let slice = unsafe { core::slice::from_raw_parts(ptr.0, len) };
-    Some(OsString::from_wide(slice).to_string_lossy().into_owned())
+    // SAFETY: `len` units up to the NUL terminator are readable.
+    Some(unsafe { core::slice::from_raw_parts(ptr.0, len) })
 }
