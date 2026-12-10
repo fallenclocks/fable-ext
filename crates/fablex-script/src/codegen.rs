@@ -451,7 +451,35 @@ pub fn generate_luals_stubs() -> String {
          function FablexAddr.hook(id, callback) end\n\n\
          ---@param handle integer\n\
          ---@return boolean removed\n\
-         function FablexAddr.unhook(handle) end\n"
+         function FablexAddr.unhook(handle) end\n\n\
+         ---Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this\n\
+         ---game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches:\n\
+         ---never hard-code them.\n\
+         ---@param id string\n\
+         ---@return integer? offset\n\
+         ---@return string? value_type\n\
+         ---@return string? error\n\
+         function FablexAddr.field(id) end\n\n\
+         ---Reads field `id` of the object at `object` (an address from a hook argument,\n\
+         ---`deref` or another pointer field). Unreadable memory returns nil and an error.\n\
+         ---@param object integer\n\
+         ---@param id string\n\
+         ---@return (integer|number|boolean)? value\n\
+         ---@return string? error\n\
+         function FablexAddr.read_field(object, id) end\n\n\
+         ---Writes field `id` of the object at `object`. Only writable data is changed, never code.\n\
+         ---@param object integer\n\
+         ---@param id string\n\
+         ---@param value integer|number|boolean\n\
+         ---@return true? ok\n\
+         ---@return string? error\n\
+         function FablexAddr.write_field(object, id, value) end\n\n\
+         ---Reads the pointer stored at a `data` ID, such as a global singleton\n\
+         ---(`world.player_singleton`).\n\
+         ---@param id string\n\
+         ---@return integer? pointer\n\
+         ---@return string? error\n\
+         function FablexAddr.deref(id) end\n"
     )
     .expect("in-memory write");
 

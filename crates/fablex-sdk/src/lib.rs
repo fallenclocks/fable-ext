@@ -13,6 +13,7 @@ pub mod cosave;
 #[cfg(feature = "experimental-domains")]
 pub mod domains;
 pub mod error;
+pub mod field;
 mod ffi;
 mod fs_util;
 pub mod host;
@@ -52,6 +53,7 @@ pub use domains::{
     UiDomainClient, WorldDomain, WorldDomainClient,
 };
 pub use error::SdkError;
+pub use field::{FieldOffset, FieldScalar};
 pub use fablex_abi::{
     FablexCallbackHandle, FablexCharacterSlot, FablexDamageKind, FablexDomainId,
     FablexEntityHandle, FablexLogLevel, FablexMenuEventKind, FablexStatus, FablexUiPanelHandle,

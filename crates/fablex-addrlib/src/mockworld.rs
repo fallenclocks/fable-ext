@@ -325,6 +325,116 @@ impl MemoryAccess for MockWorld {
     }
 }
 
+/// [`crate::Addressing`] over a [`MockWorld`]: IDs resolve against the mock image, field
+/// accessors read and write the mock heap, and hooks are refused (there is no code to run).
+#[derive(Debug)]
+pub struct MockAddressing {
+    world: std::sync::Arc<MockWorld>,
+    table: IdTable,
+    resolution: crate::Resolution,
+}
+
+impl MockAddressing {
+    /// Resolves [`MockWorld::table`] against `world`.
+    #[must_use]
+    pub fn new(world: std::sync::Arc<MockWorld>) -> Self {
+        let mapped = world.image_mapped();
+        let image = crate::PeImage::from_mapped(&mapped, world.load_base())
+            .expect("mock image parses");
+        let table = MockWorld::table();
+        let resolution = crate::resolve(&table, "mock", &image, &crate::ResolveOptions::default());
+        Self {
+            world,
+            table,
+            resolution,
+        }
+    }
+
+    /// The world behind it.
+    #[must_use]
+    pub fn world(&self) -> std::sync::Arc<MockWorld> {
+        std::sync::Arc::clone(&self.world)
+    }
+}
+
+impl crate::Addressing for MockAddressing {
+    fn resolve_id(&self, id: &str) -> Result<u64, String> {
+        match self.table.ids.get(id) {
+            None => Err(format!("ID '{id}' is not defined in the mock ID table")),
+            Some(e) if e.kind == crate::IdKind::FieldOffset => Err(format!(
+                "'{id}' is a field offset, not an address: read it with read_field/write_field"
+            )),
+            Some(_) => self
+                .resolution
+                .address(id, self.world.load_base())
+                .ok_or_else(|| format!("ID '{id}' did not resolve on the mock build")),
+        }
+    }
+
+    fn build_info(&self) -> serde_json::Value {
+        serde_json::json!({
+            "steam_build_id": 0,
+            "exe_version": "mock",
+            "table_version": self.table.table_version,
+            "known_build": false,
+            "ids_resolved": self.resolution.resolved.len(),
+            "ids_failed": self.resolution.failed.len(),
+        })
+    }
+
+    fn hook_native(
+        &self,
+        _mod_id: &str,
+        _target: u64,
+        _detour: usize,
+    ) -> Result<(u64, usize), crate::HookError> {
+        Err(crate::HookError::InvalidTarget(
+            "the mock game has no code to hook".to_owned(),
+        ))
+    }
+
+    fn hook_scripted(
+        &self,
+        _mod_id: &str,
+        _target: u64,
+        _callback: crate::ScriptedHookFn,
+    ) -> Result<u64, crate::HookError> {
+        Err(crate::HookError::InvalidTarget(
+            "the mock game has no code to hook".to_owned(),
+        ))
+    }
+
+    fn unhook(&self, _mod_id: &str, handle: u64) -> Result<(), crate::HookError> {
+        Err(crate::HookError::UnknownHandle(handle))
+    }
+
+    fn unhook_all(&self, _mod_id: &str) {}
+
+    fn field(&self, id: &str) -> Result<crate::FieldRef, String> {
+        let entry = self
+            .table
+            .ids
+            .get(id)
+            .ok_or_else(|| format!("ID '{id}' is not defined in the mock ID table"))?;
+        let spec = entry
+            .field
+            .as_ref()
+            .ok_or_else(|| format!("'{id}' is not a field_offset ID"))?;
+        let offset = self
+            .resolution
+            .rva(id)
+            .ok_or_else(|| format!("field ID '{id}' did not resolve on the mock build"))?;
+        Ok(crate::FieldRef {
+            offset: offset.0,
+            value_type: spec.value_type,
+        })
+    }
+
+    fn memory(&self) -> Option<std::sync::Arc<dyn MemoryAccess>> {
+        Some(std::sync::Arc::clone(&self.world) as std::sync::Arc<dyn MemoryAccess>)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -43,9 +43,9 @@ pub const CRATE_NAME: &str = "fablex-addrlib";
 
 pub use error::{AddrlibError, SigError};
 pub use explore::{mock_explorer, Catalog, CatalogExplorer};
-pub use mockworld::MockWorld;
+pub use mockworld::{MockAddressing, MockWorld};
 pub use rtti::{enumerate_classes, RttiClass, RttiVtable};
-pub use host::{Addressing, HookError, ScriptedHookFn};
+pub use host::{read_field, write_field, Addressing, FieldRef, HookError, ScriptedHookFn};
 pub use pe::{PeImage, PeLayout, PeSection, RuntimeFunction};
 pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{

@@ -149,6 +149,7 @@ impl NativePluginManager {
             cosave_actor_get: Some(crate::native_interop::host_cosave_actor_get),
             cosave_actor_set: Some(crate::native_interop::host_cosave_actor_set),
             cosave_actor_delete: Some(crate::native_interop::host_cosave_actor_delete),
+            resolve_field: Some(crate::addressing::ffi::host_resolve_field),
         });
         Self {
             plugins: Vec::new(),

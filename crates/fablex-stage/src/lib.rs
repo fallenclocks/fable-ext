@@ -8,6 +8,7 @@ pub mod crash_protocol;
 pub mod hot_reload;
 pub mod isolation;
 pub mod lifecycle;
+pub mod memory;
 #[cfg(feature = "mockgame")]
 pub mod mockgame;
 pub mod native_interop;
