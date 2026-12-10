@@ -208,6 +208,18 @@ pub enum AddrlibCommand {
         #[arg(long, value_name = "PATH")]
         report_json: Option<PathBuf>,
     },
+    /// Write a local-only ID table for a stand-in test game (for the in-game
+    /// self-test): its entry point as `selftest.entry_by_offset` (stored offset) and
+    /// `selftest.entry_by_signature` (signature scan). The table holds a short byte
+    /// pattern from the EXE, so it must stay on this PC: never commit or upload it.
+    StandinTable {
+        /// Path to the stand-in game's executable (read locally).
+        #[arg(long)]
+        exe: PathBuf,
+        /// Where to write the table (normally `FableExtMods/_bin/fablex-ids.json`).
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Write the synthetic sample game EXE and ID table (for testing the pipeline
     /// without any game files).
     Sample {

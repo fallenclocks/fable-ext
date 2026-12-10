@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "mod_id": "fablex_selftest_lua",
+  "name": "FableExt Self-Test (Lua)",
+  "version": "0.1.0",
+  "abi_version": "0.1",
+  "author": "FableExt Contributors",
+  "description": "Test mod for the in-game self-test. Exercises the public Lua API and reports results on the fablex.selftest.result event topic. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "tiers": {
+    "scripts": ["scripts/main.lua"]
+  }
+}

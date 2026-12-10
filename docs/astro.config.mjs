@@ -62,6 +62,7 @@ export default defineConfig({
             { label: 'Runtime Asset Serving', slug: 'architecture/runtime-asset-serving' },
             { label: 'Fault Isolation & SEH Crash Bundles', slug: 'architecture/fault-isolation-and-seh' },
             { label: 'Day-1 Recon Triage Playbook', slug: 'architecture/day1-recon-playbook' },
+            { label: 'In-Game Self-Test', slug: 'architecture/in-game-self-test' },
           ],
         },
       ],

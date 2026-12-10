@@ -7,6 +7,7 @@ enum HostMode {
     SafeMode,
     SehCrash,
     AddrlibHook,
+    SelfTest,
 }
 
 impl HostMode {
@@ -17,8 +18,9 @@ impl HostMode {
             "safe-mode" => Ok(Self::SafeMode),
             "seh-crash" => Ok(Self::SehCrash),
             "addrlib-hook" => Ok(Self::AddrlibHook),
+            "selftest" => Ok(Self::SelfTest),
             other => Err(format!(
-                "unknown --mode '{other}' (expected hdr-resize, hot-reload, safe-mode, seh-crash, or addrlib-hook)"
+                "unknown --mode '{other}' (expected hdr-resize, hot-reload, safe-mode, seh-crash, addrlib-hook, or selftest)"
             )),
         }
     }
@@ -685,6 +687,32 @@ mod win_host {
                     return Err(format!("hooks not removed on shutdown: {after:?}"));
                 }
             }
+            HostMode::SelfTest => {
+                // The in-game self-test runner: the mods folder (test mods, plan, config)
+                // is staged by CI. Present until the runner writes "done"; CI checks results.
+                let results = args.mods_dir.join("_runtime/selftest/results.jsonl");
+                let mut done = false;
+                for _ in 0..400 {
+                    dx12.submit_both_queues_and_present(30)?;
+                    std::thread::sleep(Duration::from_millis(30));
+                    let text = fs::read_to_string(&results).unwrap_or_default();
+                    if text.lines().any(|l| l.contains("\"type\":\"done\"")) {
+                        done = true;
+                        break;
+                    }
+                }
+                println!(
+                    "dummy-dx12-host: selftest done={done}, frames ticked={}",
+                    unsafe { (core.frames_ticked)() }
+                );
+                let _ = unsafe { (core.shutdown)() };
+                if !done {
+                    return Err(format!(
+                        "self-test runner did not finish; results so far:\n{}",
+                        fs::read_to_string(&results).unwrap_or_default()
+                    ));
+                }
+            }
             HostMode::SehCrash => {
                 // The faulty plugin's on_tick runs from the Present hook and must fault there.
                 dx12.submit_both_queues_and_present(2)?;
@@ -911,6 +939,7 @@ mod tests {
             HostMode::parse("addrlib-hook").unwrap(),
             HostMode::AddrlibHook
         );
+        assert_eq!(HostMode::parse("selftest").unwrap(), HostMode::SelfTest);
         assert!(HostMode::parse("invalid").is_err());
     }
 
