@@ -142,7 +142,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Python test & lint tooling
-        run: python -m pip install --upgrade pip pytest ruff mypy
+        run: python -m pip install --upgrade pip pytest pytest-xdist filelock ruff mypy
 
       - name: Lint mo2-plugin and tests/e2e with ruff
         run: ruff check mo2-plugin tests/e2e
@@ -154,7 +154,9 @@ jobs:
         run: pytest mo2-plugin
 
       - name: Run Linux-compatible E2E test suite
-        run: pytest -c tests/e2e/pytest.ini -m "not windows_runtime" tests/e2e
+        # -n auto: one worker per vCPU. Cargo serialises builds on its own lock, and the
+        # shared docs build is guarded by a file lock in conftest.py.
+        run: pytest -c tests/e2e/pytest.ini -m "not windows_runtime" -n auto tests/e2e
 
   windows-runtime:
     name: Windows x64 Proxy, Exports & DX12 WARP Host

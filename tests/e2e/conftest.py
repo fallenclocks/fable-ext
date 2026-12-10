@@ -94,8 +94,27 @@ def fake_mobase(tmp_path: Path) -> Iterator[Mo2ShimEnvironment]:
 
 
 @pytest.fixture(scope="session")
-def built_docs_dist(repo_root: Path) -> Path:
-    """Build the Astro 7.4 Starlight docs site once per session and return ``docs/dist``."""
+def built_docs_dist(repo_root: Path, tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build the Astro 7.4 Starlight docs site once per session and return ``docs/dist``.
+
+    Under pytest-xdist every worker has its own session, but they all share ``docs/``: the
+    first worker to get the lock builds, the rest wait and reuse its ``dist``.
+    """
+    if os.environ.get("PYTEST_XDIST_WORKER") is None:
+        return _build_docs_dist(repo_root)
+
+    from filelock import FileLock
+
+    shared_tmp = tmp_path_factory.getbasetemp().parent
+    built_marker = shared_tmp / "docs_dist.built"
+    with FileLock(str(shared_tmp / "docs_dist.lock")):
+        if not built_marker.exists():
+            _build_docs_dist(repo_root)
+            built_marker.write_text("ok", encoding="utf-8")
+    return repo_root / "docs" / "dist"
+
+
+def _build_docs_dist(repo_root: Path) -> Path:
     docs_dir = repo_root / "docs"
     if not docs_dir.is_dir():
         msg = f"Docs directory missing: {docs_dir}"
