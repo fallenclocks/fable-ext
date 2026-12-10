@@ -101,7 +101,8 @@ jobs:
           if ($code -ne 0) { throw "dummy-dx12-host --mode selftest exited with $code" }
 
           # Cases that cannot pass on a WARP host with no game world, and why.
-          $allowedSkip = @("domains.contract")
+          # world.hook: the WARP host has no game.world_loaded ID, so world-ready comes from the frame-count stand-in.
+          $allowedSkip = @("domains.contract", "world.hook")
           $bad = @()
           foreach ($r in $final.Values) {
             $canary = ($r.PSObject.Properties["canary"] -and $r.canary)

@@ -923,6 +923,7 @@ $script:Catalogue = @{
     'console.lua' = 'Console runs a Lua line typed into it'
     'console.capture' = 'Opening the console takes game input; closing gives it back'
     'world.ready' = 'World-ready event fired'
+    'world.hook' = 'World-ready came from the game''s world-loaded hook (skips until the ID exists)'
     'cosave.disk_roundtrip' = 'Co-save written next to a save and read back'
     'domains.contract' = 'Gameplay domain contract (mock-backed domains skip)'
     'crash.game_died' = 'Test plugin crashed the game on purpose'
