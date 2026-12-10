@@ -15,6 +15,7 @@ members = [
     "tests/dummy-dx12-host",
     "tests/dummy-dx12-host/faulty-plugin",
     "tests/dummy-dx12-host/hook-plugin",
+    "tests/selftest/native-plugin",
 ]
 
 [workspace.package]

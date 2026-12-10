@@ -401,6 +401,31 @@ impl AddressingHost {
         apply_required_ids(mods, |id| self.resolve_id(id).map(|_| ()), &label)
     }
 
+    /// How `id` resolved on this build: `table`, `cache` or `scan`, or why it failed.
+    /// Used by the in-game self-test.
+    pub fn resolved_source(&self, id: &str) -> Result<String, String> {
+        let Some(res) = &self.resolution else {
+            return Err("address library not loaded".to_owned());
+        };
+        if let Some(r) = res.resolved.get(id) {
+            return Ok(match r.source {
+                fablex_addrlib::ResolvedSource::Table => "table".to_owned(),
+                fablex_addrlib::ResolvedSource::Cache => "cache".to_owned(),
+                fablex_addrlib::ResolvedSource::Scan { .. } => "scan".to_owned(),
+            });
+        }
+        Err(res.failed.get(id).map_or_else(
+            || format!("ID '{id}' is not defined in the ID table"),
+            fablex_addrlib::ResolveFailure::summary,
+        ))
+    }
+
+    /// `true` when an ID table loaded (whether or not it knows this build).
+    #[must_use]
+    pub fn table_loaded(&self) -> bool {
+        self.resolution.is_some()
+    }
+
     fn validate_target(&self, target: u64) -> Result<(), HookError> {
         if target == 0 {
             return Err(HookError::InvalidTarget("null target".to_owned()));

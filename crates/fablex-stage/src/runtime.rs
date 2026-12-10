@@ -130,6 +130,8 @@ pub struct StageRuntime {
     /// A co-save that failed to read this session (I/O error); moved aside before the next save.
     unread_cosave: Option<PathBuf>,
     crashwatch: Option<CrashWatchSession>,
+    /// What started Stage 1 (`present`, `tick`, `fallback-timer`, ...), for the self-test.
+    stage1_trigger: String,
 }
 
 impl std::fmt::Debug for StageRuntime {
@@ -345,6 +347,12 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     let check_opts_for_stage1 = check_opts.clone();
     let disabled_mods: BTreeSet<String> =
         isolated.disabled.iter().map(|d| d.mod_id.clone()).collect();
+    // Codes per disabled mod, for the self-test report.
+    let mut disabled_codes: BTreeMap<String, Vec<String>> = isolated
+        .disabled
+        .iter()
+        .map(|d| (d.mod_id.clone(), d.codes.clone()))
+        .collect();
     for diag in &outcome.report.diagnostics {
         emit_log(
             &mods_dir,
@@ -406,6 +414,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         let mut disabled_mods = disabled_mods;
         for id in &required.disabled {
             if disabled_mods.insert(id.clone()) {
+                disabled_codes.insert(id.clone(), vec!["FX-E304".to_owned()]);
                 emit_log(
                     &mods_dir,
                     cw,
@@ -424,6 +433,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         let rerun = check_with_isolation(&mods_dir, &rerun_opts);
         for disabled in &rerun.disabled {
             if disabled_mods.insert(disabled.mod_id.clone()) {
+                disabled_codes.insert(disabled.mod_id.clone(), disabled.codes.clone());
                 emit_log(
                     &mods_dir,
                     cw,
@@ -468,8 +478,22 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         current_save: None,
         unread_cosave: None,
         crashwatch,
+        stage1_trigger: String::new(),
     };
     update_crashwatch_snapshots(&rt);
+    if let Some(msg) =
+        crate::selftest::start(&rt.mods_dir, &selftest_boot_facts(&rt, &disabled_codes))
+    {
+        rt.log(
+            &serde_json::json!({
+                "code": "FX-I040",
+                "level": "info",
+                "component": "fablex-selftest",
+                "message": msg,
+            })
+            .to_string(),
+        );
+    }
     let fallback_secs = rt.boot_cfg.stage1_fallback_seconds;
     *slot = Some(rt);
     // Stage and generation change only under the runtime lock, so a Present or fallback
@@ -502,6 +526,7 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     if rt.live.is_some() {
         return;
     }
+    trigger.clone_into(&mut rt.stage1_trigger);
     rt.log(
         &serde_json::json!({
             "code": "FX-I003",
@@ -532,6 +557,8 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     script_host.set_addressing(
         crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
     );
+    // The self-test listens before any plugin or script loads, so boot-time reports count.
+    crate::selftest::attach_event_bus(script_host.event_bus());
 
     // Native plugins load before Lua so a failing plugin disables its dependents before any
     // of their scripts run.
@@ -787,6 +814,124 @@ fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
             }
         }
     }
+
+    if crate::selftest::is_active() {
+        selftest_tick_locked(rt, dt_seconds);
+    }
+}
+
+/// Stage 0 facts for the self-test runner.
+fn selftest_boot_facts(
+    rt: &StageRuntime,
+    disabled_codes: &BTreeMap<String, Vec<String>>,
+) -> crate::selftest::BootFacts {
+    use crate::selftest::{STANDIN_OFFSET_ID, STANDIN_SIGNATURE_ID};
+    let info = &rt.identity.info;
+    let short_hash = info
+        .exe_sha256
+        .as_deref()
+        .and_then(|h| h.get(..12))
+        .unwrap_or("none");
+    let mut discovered: BTreeSet<String> =
+        rt.resolved_mods.iter().map(|m| m.mod_id.clone()).collect();
+    discovered.extend(disabled_codes.keys().cloned());
+    let addressing = crate::addressing::active();
+    let addr_table = addressing.as_ref().filter(|a| a.table_loaded()).map(|a| {
+        use fablex_addrlib::Addressing as _;
+        a.build_info()
+    });
+    let source = |id: &str| {
+        addressing.as_ref().map_or_else(
+            || Err("address library not active".to_owned()),
+            |a| a.resolved_source(id),
+        )
+    };
+    crate::selftest::BootFacts {
+        exe: current_exe_file_name(),
+        build_identified: !rt.identity.is_unknown(),
+        build_label: format!(
+            "exe_sha256={short_hash}..., steam_app_id={}, steam_build_id={}, exe_version={}",
+            info.steam_app_id, info.steam_build_id, info.exe_version
+        ),
+        disabled: disabled_codes.clone(),
+        discovered,
+        addr_table,
+        addr_offset: source(STANDIN_OFFSET_ID),
+        addr_signature: source(STANDIN_SIGNATURE_ID),
+        proxy_boot_path: std::env::var("FABLEX_PROXY_BOOT").ok(),
+    }
+}
+
+/// Feeds one tick to the self-test runner (runtime lock held).
+fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
+    use crate::selftest::{Deferred, LUA_MOD_ID, NATIVE_MOD_ID};
+    let Some(live) = rt.live.as_ref() else {
+        return;
+    };
+    let lua_status = live.script_host.mod_status(LUA_MOD_ID);
+    let lua_rev = if lua_status == Some(fablex_script::ModVmStatus::Active) {
+        live.script_host
+            .eval_json_in_mod(LUA_MOD_ID, "=selftest_rev", "return SELFTEST_REV")
+            .ok()
+            .and_then(|v| v.as_i64())
+    } else {
+        None
+    };
+    let facts = crate::selftest::TickFacts {
+        frames_ticked: rt.frames_ticked,
+        frames_presented: frame::frames_presented(),
+        dt_seconds,
+        stage1_trigger: rt.stage1_trigger.clone(),
+        lua_mod_active: lua_status.map(|s| s == fablex_script::ModVmStatus::Active),
+        native_loaded: live
+            .native_plugins
+            .loaded_mod_ids()
+            .iter()
+            .any(|m| m == NATIVE_MOD_ID),
+        world_ready_count: rt.world_ready_count,
+        hot_reload_enabled: rt.boot_cfg.dev_hot_reload,
+        lua_mod_dir: rt
+            .resolved_mods
+            .iter()
+            .find(|m| m.mod_id == LUA_MOD_ID)
+            .and_then(|m| m.mod_dir.clone()),
+        lua_rev,
+    };
+    for work in crate::selftest::tick(&facts) {
+        match work {
+            Deferred::CosaveRoundtrip { save_path } => {
+                let frame = rt.frames_ticked;
+                // notify_game_saved/loaded take the runtime lock this tick holds, so the
+                // round trip runs on its own thread once the tick returns.
+                let _ = std::thread::Builder::new()
+                    .name("fablex-selftest-cosave".to_owned())
+                    .spawn(move || {
+                        crate::selftest::cosave_result(
+                            selftest_cosave_roundtrip(&save_path),
+                            frame,
+                        );
+                    });
+            }
+        }
+    }
+}
+
+/// Writes a scratch "game save", lets mods store co-save data through the normal save
+/// path, then loads it back through the normal load path.
+fn selftest_cosave_roundtrip(save_path: &Path) -> Result<String, String> {
+    if let Some(parent) = save_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::write(save_path, b"fablex self-test scratch save\n").map_err(|e| e.to_string())?;
+    let cosave = notify_game_saved(save_path)?;
+    let size = fs::metadata(&cosave)
+        .map_err(|e| format!("co-save not written: {e}"))?
+        .len();
+    if size == 0 {
+        return Err("co-save file is empty".to_owned());
+    }
+    notify_game_loaded(save_path)?;
+    Ok(format!("co-save written ({size} bytes) and read back"))
 }
 
 /// Fires `on_world_ready` (Lua global, `WorldReady` hook point, native plugins).
@@ -1000,6 +1145,7 @@ pub fn shutdown_runtime() -> FablexStatus {
     // Under the lock, so a Stage 1 already running cannot set Running after this.
     BOOT_GENERATION.fetch_add(1, Ordering::AcqRel);
     set_stage(BootStage::NotBooted);
+    crate::selftest::stop();
     if let Some(mut rt) = slot.take() {
         if let Some(mut live) = rt.live.take() {
             let _ = live

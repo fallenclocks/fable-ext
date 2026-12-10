@@ -491,6 +491,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fablex-selftest-native"
+version = "0.1.0"
+dependencies = [
+ "fablex-abi",
+]
+
+[[package]]
 name = "fablex-stage"
 version = "0.1.0"
 dependencies = [

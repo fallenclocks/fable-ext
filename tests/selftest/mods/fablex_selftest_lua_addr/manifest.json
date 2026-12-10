@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "mod_id": "fablex_selftest_lua_addr",
+  "name": "FableExt Self-Test (Lua address library)",
+  "version": "0.1.0",
+  "abi_version": "0.1",
+  "author": "FableExt Contributors",
+  "description": "Requires the stand-in ID from the local self-test table and resolves it from Lua. Disabled (correctly) when no table is installed. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": ["selftest.entry_by_offset"],
+  "tiers": {
+    "scripts": ["scripts/main.lua"]
+  }
+}

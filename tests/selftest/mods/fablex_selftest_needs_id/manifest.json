@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "mod_id": "fablex_selftest_needs_id",
+  "name": "FableExt Self-Test (missing address-library ID)",
+  "version": "0.1.0",
+  "abi_version": "0.1",
+  "author": "FableExt Contributors",
+  "description": "Requires an address-library ID that no table defines, so boot must disable it with FX-E304. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": ["selftest.id_that_does_not_exist"],
+  "tiers": {
+    "scripts": ["scripts/main.lua"]
+  }
+}

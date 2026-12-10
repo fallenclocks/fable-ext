@@ -8,6 +8,7 @@ pub mod hot_reload;
 pub mod isolation;
 pub mod native_loader;
 pub mod runtime;
+pub mod selftest;
 
 pub use boot::{exe_allowed, BootConfig};
 pub use crash_protocol::{
