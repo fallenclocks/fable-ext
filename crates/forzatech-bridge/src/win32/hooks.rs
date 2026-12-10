@@ -332,7 +332,7 @@ unsafe extern "system" fn create_file_w_detour(
     h_template_file: HANDLE,
 ) -> HANDLE {
     let orig = ORIG_CREATE_FILE_W.load(Ordering::Acquire);
-    let func: CreateFileWFn = unsafe { core::mem::transmute(orig) };
+    let func = unsafe { core::mem::transmute::<usize, CreateFileWFn>(orig) };
 
     let Some(_guard) = InHookGuard::try_enter() else {
         return unsafe {
@@ -406,7 +406,7 @@ unsafe extern "system" fn create_swap_chain_for_hwnd_detour(
     pp_swapchain: *mut *mut c_void,
 ) -> HRESULT {
     let orig = ORIG_CREATE_SWAPCHAIN_FOR_HWND.load(Ordering::Acquire);
-    let func: CreateSwapChainForHwndFn = unsafe { core::mem::transmute(orig) };
+    let func = unsafe { core::mem::transmute::<usize, CreateSwapChainForHwndFn>(orig) };
     let hr = unsafe {
         func(
             this,
@@ -432,7 +432,7 @@ unsafe extern "system" fn execute_command_lists_detour(
 ) {
     dx12_overlay::observe_command_queue(this);
     let orig = ORIG_EXECUTE_COMMAND_LISTS.load(Ordering::Acquire);
-    let func: ExecuteCommandListsFn = unsafe { core::mem::transmute(orig) };
+    let func = unsafe { core::mem::transmute::<usize, ExecuteCommandListsFn>(orig) };
     unsafe { func(this, num_command_lists, pp_command_lists) };
 }
 
@@ -452,7 +452,7 @@ unsafe extern "system" fn present_detour(
         dx12_overlay::render_overlay_frame(this);
     }
     let orig = ORIG_PRESENT.load(Ordering::Acquire);
-    let func: PresentFn = unsafe { core::mem::transmute(orig) };
+    let func = unsafe { core::mem::transmute::<usize, PresentFn>(orig) };
     let hr = unsafe { func(this, sync_interval, flags) };
     if !was_in {
         IN_DXGI_PRESENT.with(|f| f.set(false));
@@ -477,7 +477,7 @@ unsafe extern "system" fn present1_detour(
         dx12_overlay::render_overlay_frame(this);
     }
     let orig = ORIG_PRESENT1.load(Ordering::Acquire);
-    let func: Present1Fn = unsafe { core::mem::transmute(orig) };
+    let func = unsafe { core::mem::transmute::<usize, Present1Fn>(orig) };
     let hr = unsafe { func(this, sync_interval, present_flags, p_present_parameters) };
     if !was_in {
         IN_DXGI_PRESENT.with(|f| f.set(false));
@@ -495,7 +495,7 @@ unsafe extern "system" fn resize_buffers_detour(
 ) -> HRESULT {
     dx12_overlay::before_resize_buffers(this, new_format);
     let orig = ORIG_RESIZE_BUFFERS.load(Ordering::Acquire);
-    let func: ResizeBuffersFn = unsafe { core::mem::transmute(orig) };
+    let func = unsafe { core::mem::transmute::<usize, ResizeBuffersFn>(orig) };
     let hr = unsafe {
         func(
             this,
@@ -525,7 +525,7 @@ unsafe extern "system" fn resize_buffers1_detour(
 ) -> HRESULT {
     dx12_overlay::before_resize_buffers(this, format);
     let orig = ORIG_RESIZE_BUFFERS1.load(Ordering::Acquire);
-    let func: ResizeBuffers1Fn = unsafe { core::mem::transmute(orig) };
+    let func = unsafe { core::mem::transmute::<usize, ResizeBuffers1Fn>(orig) };
     let hr = unsafe {
         func(
             this,
@@ -550,7 +550,7 @@ unsafe extern "system" fn set_color_space1_detour(
 ) -> HRESULT {
     dx12_overlay::on_set_color_space1(this, color_space);
     let orig = ORIG_SET_COLOR_SPACE1.load(Ordering::Acquire);
-    let func: SetColorSpace1Fn = unsafe { core::mem::transmute(orig) };
+    let func = unsafe { core::mem::transmute::<usize, SetColorSpace1Fn>(orig) };
     unsafe { func(this, color_space) }
 }
 

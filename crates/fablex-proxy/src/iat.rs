@@ -147,8 +147,11 @@ pub(crate) fn ensure_core_bootstrapped() {
                 if let Some(proc_addr) = unsafe { GetProcAddress(core_mod, s!("fablex_bootstrap")) }
                 {
                     // SAFETY: `fablex_bootstrap` uses the C ABI `extern "C" fn() -> i32`.
-                    let bootstrap_fn: unsafe extern "C" fn() -> i32 =
-                        unsafe { core::mem::transmute(proc_addr) };
+                    let bootstrap_fn = unsafe {
+                        core::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(
+                            proc_addr as usize,
+                        )
+                    };
                     let _ = unsafe { bootstrap_fn() };
                 }
             }
@@ -454,7 +457,8 @@ unsafe extern "system" fn hook_get_startup_info_w(startup_info: *mut c_void) {
     let orig = HOOK_SLOTS[SLOT_STARTUP_W].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetStartupInfoW` pointer with identical ABI.
-        let func: unsafe extern "system" fn(*mut c_void) = unsafe { core::mem::transmute(orig) };
+        let func =
+            unsafe { core::mem::transmute::<usize, unsafe extern "system" fn(*mut c_void)>(orig) };
         unsafe { func(startup_info) };
     }
 }
@@ -464,7 +468,8 @@ unsafe extern "system" fn hook_get_startup_info_a(startup_info: *mut c_void) {
     let orig = HOOK_SLOTS[SLOT_STARTUP_A].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetStartupInfoA` pointer with identical ABI.
-        let func: unsafe extern "system" fn(*mut c_void) = unsafe { core::mem::transmute(orig) };
+        let func =
+            unsafe { core::mem::transmute::<usize, unsafe extern "system" fn(*mut c_void)>(orig) };
         unsafe { func(startup_info) };
     }
 }
@@ -474,8 +479,9 @@ unsafe extern "system" fn hook_get_command_line_w() -> *mut c_void {
     let orig = HOOK_SLOTS[SLOT_CMDLINE_W].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetCommandLineW` pointer with identical ABI.
-        let func: unsafe extern "system" fn() -> *mut c_void =
-            unsafe { core::mem::transmute(orig) };
+        let func = unsafe {
+            core::mem::transmute::<usize, unsafe extern "system" fn() -> *mut c_void>(orig)
+        };
         return unsafe { func() };
     }
     core::ptr::null_mut()
@@ -486,8 +492,9 @@ unsafe extern "system" fn hook_get_command_line_a() -> *mut c_void {
     let orig = HOOK_SLOTS[SLOT_CMDLINE_A].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetCommandLineA` pointer with identical ABI.
-        let func: unsafe extern "system" fn() -> *mut c_void =
-            unsafe { core::mem::transmute(orig) };
+        let func = unsafe {
+            core::mem::transmute::<usize, unsafe extern "system" fn() -> *mut c_void>(orig)
+        };
         return unsafe { func() };
     }
     core::ptr::null_mut()
@@ -498,7 +505,8 @@ unsafe extern "system" fn hook_get_system_time_as_file_time(file_time: *mut c_vo
     let orig = HOOK_SLOTS[SLOT_SYSTIME].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetSystemTimeAsFileTime` pointer with identical ABI.
-        let func: unsafe extern "system" fn(*mut c_void) = unsafe { core::mem::transmute(orig) };
+        let func =
+            unsafe { core::mem::transmute::<usize, unsafe extern "system" fn(*mut c_void)>(orig) };
         unsafe { func(file_time) };
     }
 }
@@ -511,8 +519,11 @@ unsafe extern "system" fn hook_get_file_version_info_size_w(
     let orig = HOOK_SLOTS[SLOT_VER_SIZE_W].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetFileVersionInfoSizeW` pointer with identical ABI.
-        let func: unsafe extern "system" fn(*const c_void, *mut u32) -> u32 =
-            unsafe { core::mem::transmute(orig) };
+        let func = unsafe {
+            core::mem::transmute::<usize, unsafe extern "system" fn(*const c_void, *mut u32) -> u32>(
+                orig,
+            )
+        };
         return unsafe { func(filename, handle) };
     }
     0
@@ -526,8 +537,11 @@ unsafe extern "system" fn hook_get_file_version_info_size_a(
     let orig = HOOK_SLOTS[SLOT_VER_SIZE_A].original.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Calling the saved original `GetFileVersionInfoSizeA` pointer with identical ABI.
-        let func: unsafe extern "system" fn(*const c_void, *mut u32) -> u32 =
-            unsafe { core::mem::transmute(orig) };
+        let func = unsafe {
+            core::mem::transmute::<usize, unsafe extern "system" fn(*const c_void, *mut u32) -> u32>(
+                orig,
+            )
+        };
         return unsafe { func(filename, handle) };
     }
     0

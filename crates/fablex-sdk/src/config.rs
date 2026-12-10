@@ -58,7 +58,7 @@ pub enum ConfigError {
         path: PathBuf,
         /// Underlying TOML parser error.
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     /// Error serializing a user configuration override struct to TOML.
@@ -66,7 +66,7 @@ pub enum ConfigError {
     Serialize {
         /// Underlying TOML serializer error.
         #[source]
-        source: toml::ser::Error,
+        source: Box<toml::ser::Error>,
     },
 
     /// Error deserializing the merged TOML document into the target Rust type.
@@ -74,7 +74,7 @@ pub enum ConfigError {
     Deserialize {
         /// Underlying TOML deserialization error.
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 
     /// TOML table nesting exceeded [`MAX_TOML_MERGE_DEPTH`] during deep merge.
@@ -193,7 +193,7 @@ fn read_toml_value_file(path: &Path) -> Result<toml::Value, ConfigError> {
     })?;
     toml::from_str::<toml::Value>(&text).map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
-        source,
+        source: Box::new(source),
     })
 }
 
@@ -224,7 +224,9 @@ pub fn load_mod_config<T: DeserializeOwned>(
 
     merged
         .try_into::<T>()
-        .map_err(|source| ConfigError::Deserialize { source })
+        .map_err(|source| ConfigError::Deserialize {
+            source: Box::new(source),
+        })
 }
 
 /// Atomically persists user configuration overrides strictly to
@@ -238,8 +240,9 @@ pub fn save_user_config_override<T: Serialize>(
 ) -> Result<(), ConfigError> {
     validate_mod_id(mod_id)?;
 
-    let serialized =
-        toml::to_string_pretty(value).map_err(|source| ConfigError::Serialize { source })?;
+    let serialized = toml::to_string_pretty(value).map_err(|source| ConfigError::Serialize {
+        source: Box::new(source),
+    })?;
     let target_path = config_override_dir.join(format!("{mod_id}.toml"));
 
     atomic_write_file(&target_path, serialized.as_bytes()).map_err(|source| ConfigError::Io {

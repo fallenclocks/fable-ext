@@ -348,10 +348,9 @@ pub(crate) fn on_set_color_space1(raw_swapchain: *mut c_void, color_space: DXGI_
 
 pub(crate) fn before_resize_buffers(raw_swapchain: *mut c_void, new_format: DXGI_FORMAT) {
     let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _ = raw_swapchain;
     if let Some(ref mut renderer) = guard.renderer {
-        if renderer.swapchain_raw == raw_swapchain as usize || renderer.swapchain_raw != 0 {
-            renderer.release_backbuffers_for_resize();
-        }
+        renderer.release_backbuffers_for_resize();
     }
     if let Some(ref recon) = guard.recon {
         recon.record_dxgi(format!(
@@ -419,10 +418,10 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         guard.current_hwnd = hwnd;
     }
 
-    let needs_recreate = match guard.renderer.as_ref() {
-        None => true,
-        Some(r) => r.device.as_raw() != device.as_raw(),
-    };
+    let needs_recreate = guard
+        .renderer
+        .as_ref()
+        .is_none_or(|r| r.device.as_raw() != device.as_raw());
 
     if needs_recreate {
         guard.renderer = OverlayRenderer::create(device, swapchain_key).ok();
@@ -633,53 +632,59 @@ impl OverlayRenderer {
             },
         ];
 
-        let mut rt_blend = D3D12_RENDER_TARGET_BLEND_DESC::default();
-        rt_blend.BlendEnable = true.into();
-        rt_blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
-        rt_blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
-        rt_blend.BlendOp = D3D12_BLEND_OP_ADD;
-        rt_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
-        rt_blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-        rt_blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-        rt_blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
+        let rt_blend = D3D12_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            SrcBlend: D3D12_BLEND_SRC_ALPHA,
+            DestBlend: D3D12_BLEND_INV_SRC_ALPHA,
+            BlendOp: D3D12_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D12_BLEND_ONE,
+            DestBlendAlpha: D3D12_BLEND_INV_SRC_ALPHA,
+            BlendOpAlpha: D3D12_BLEND_OP_ADD,
+            RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            ..Default::default()
+        };
 
         let mut blend = D3D12_BLEND_DESC::default();
         blend.RenderTarget[0] = rt_blend;
 
-        let mut raster = D3D12_RASTERIZER_DESC::default();
-        raster.FillMode = D3D12_FILL_MODE_SOLID;
-        raster.CullMode = D3D12_CULL_MODE_NONE;
-        raster.DepthClipEnable = true.into();
+        let raster = D3D12_RASTERIZER_DESC {
+            FillMode: D3D12_FILL_MODE_SOLID,
+            CullMode: D3D12_CULL_MODE_NONE,
+            DepthClipEnable: true.into(),
+            ..Default::default()
+        };
 
-        let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC::default();
-        // SAFETY: Non-owning reference wrapped in ManuallyDrop; `self.root_sig` remains alive.
-        pso_desc.pRootSignature = ManuallyDrop::new(Some(unsafe {
-            ID3D12RootSignature::from_raw(self.root_sig.as_raw())
-        }));
-        pso_desc.VS = D3D12_SHADER_BYTECODE {
-            pShaderBytecode: unsafe { self.vs_blob.GetBufferPointer() },
-            BytecodeLength: unsafe { self.vs_blob.GetBufferSize() },
+        let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+            // SAFETY: Non-owning reference wrapped in ManuallyDrop; `self.root_sig` remains alive.
+            pRootSignature: ManuallyDrop::new(Some(unsafe {
+                ID3D12RootSignature::from_raw(self.root_sig.as_raw())
+            })),
+            VS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: unsafe { self.vs_blob.GetBufferPointer() },
+                BytecodeLength: unsafe { self.vs_blob.GetBufferSize() },
+            },
+            PS: D3D12_SHADER_BYTECODE {
+                pShaderBytecode: unsafe { ps_blob.GetBufferPointer() },
+                BytecodeLength: unsafe { ps_blob.GetBufferSize() },
+            },
+            BlendState: blend,
+            SampleMask: u32::MAX,
+            RasterizerState: raster,
+            DepthStencilState: D3D12_DEPTH_STENCIL_DESC::default(),
+            InputLayout: D3D12_INPUT_LAYOUT_DESC {
+                pInputElementDescs: input_elements.as_ptr(),
+                NumElements: input_elements.len() as u32,
+            },
+            PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+            NumRenderTargets: 1,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Flags: D3D12_PIPELINE_STATE_FLAG_NONE,
+            ..Default::default()
         };
-        pso_desc.PS = D3D12_SHADER_BYTECODE {
-            pShaderBytecode: unsafe { ps_blob.GetBufferPointer() },
-            BytecodeLength: unsafe { ps_blob.GetBufferSize() },
-        };
-        pso_desc.BlendState = blend;
-        pso_desc.SampleMask = u32::MAX;
-        pso_desc.RasterizerState = raster;
-        pso_desc.DepthStencilState = D3D12_DEPTH_STENCIL_DESC::default();
-        pso_desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
-            pInputElementDescs: input_elements.as_ptr(),
-            NumElements: input_elements.len() as u32,
-        };
-        pso_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        pso_desc.NumRenderTargets = 1;
         pso_desc.RTVFormats[0] = format;
-        pso_desc.SampleDesc = DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        };
-        pso_desc.Flags = D3D12_PIPELINE_STATE_FLAG_NONE;
 
         let pso: ID3D12PipelineState =
             unsafe { self.device.CreateGraphicsPipelineState(&pso_desc) }?;
@@ -921,18 +926,18 @@ fn transition_barrier(
 ) -> D3D12_RESOURCE_BARRIER {
     // SAFETY: Non-owning borrow wrapped in ManuallyDrop; caller holds `resource` alive.
     let borrowed = ManuallyDrop::new(Some(unsafe { ID3D12Resource::from_raw(resource.as_raw()) }));
-    let mut barrier = D3D12_RESOURCE_BARRIER::default();
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    barrier.Anonymous = D3D12_RESOURCE_BARRIER_0 {
-        Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
-            pResource: borrowed,
-            Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
-            StateBefore: before,
-            StateAfter: after,
-        }),
-    };
-    barrier
+    D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Anonymous: D3D12_RESOURCE_BARRIER_0 {
+            Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                pResource: borrowed,
+                Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                StateBefore: before,
+                StateAfter: after,
+            }),
+        },
+    }
 }
 
 fn compile_shader(src: &str, entry: PCSTR, target: PCSTR) -> windows_core::Result<ID3DBlob> {

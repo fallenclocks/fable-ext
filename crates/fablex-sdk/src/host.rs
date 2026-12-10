@@ -474,7 +474,7 @@ impl<'a> HostApi<'a> {
         toml::from_str(&raw_toml).map_err(|source| {
             SdkError::Config(ConfigError::Parse {
                 path: PathBuf::from("<host_config_toml>"),
-                source,
+                source: Box::new(source),
             })
         })
     }

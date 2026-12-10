@@ -130,10 +130,20 @@ mod win_host {
             .ok_or("missing fablex_shutdown")?;
 
         Ok(CoreApi {
-            is_bootstrapped: unsafe { core::mem::transmute(sym_bootstrapped) },
-            bootstrap: unsafe { core::mem::transmute(sym_bootstrap) },
-            tick: unsafe { core::mem::transmute(sym_tick) },
-            shutdown: unsafe { core::mem::transmute(sym_shutdown) },
+            is_bootstrapped: unsafe {
+                core::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(
+                    sym_bootstrapped as usize,
+                )
+            },
+            bootstrap: unsafe {
+                core::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(sym_bootstrap as usize)
+            },
+            tick: unsafe {
+                core::mem::transmute::<usize, unsafe extern "C" fn(f32) -> i32>(sym_tick as usize)
+            },
+            shutdown: unsafe {
+                core::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(sym_shutdown as usize)
+            },
         })
     }
 

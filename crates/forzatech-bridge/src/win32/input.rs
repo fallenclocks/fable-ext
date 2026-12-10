@@ -180,7 +180,7 @@ unsafe extern "system" fn overlay_wnd_proc(
     let orig = ORIG_WNDPROC.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Transmuting saved original `WNDPROC` back for pass-through forwarding.
-        let orig_proc: WNDPROC = unsafe { core::mem::transmute(orig) };
+        let orig_proc = unsafe { core::mem::transmute::<isize, WNDPROC>(orig) };
         return unsafe { CallWindowProcW(orig_proc, hwnd, msg, wparam, lparam) };
     }
     LRESULT(0)
@@ -201,7 +201,7 @@ unsafe extern "system" fn xinput_get_state_detour(
     let orig = ORIG_XINPUT_GET_STATE.load(Ordering::Acquire);
     if orig != 0 {
         // SAFETY: Forwarding to the original dynamically resolved XInput implementation.
-        let func: XInputGetStateFn = unsafe { core::mem::transmute(orig) };
+        let func = unsafe { core::mem::transmute::<usize, XInputGetStateFn>(orig) };
         return unsafe { func(user_index, state) };
     }
     0

@@ -481,8 +481,12 @@ pub(crate) mod win_host {
 
     /// Called from MSVC C `__except` filter in `seh_guard.c`.
     /// Records SEH attribution inside shared memory and leaves propagation to `EXCEPTION_CONTINUE_SEARCH`.
+    ///
+    /// # Safety
+    ///
+    /// `mod_id` and `site`, when non-null, must point to valid NUL-terminated C strings.
     #[no_mangle]
-    pub extern "C" fn fablex_record_seh_fault(
+    pub unsafe extern "C" fn fablex_record_seh_fault(
         mod_id: *const core::ffi::c_char,
         site: *const core::ffi::c_char,
         exception_code: u32,
