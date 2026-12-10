@@ -1,9 +1,9 @@
 //! Live per-mod configuration: dotted-key writes validated against `config.ui.toml`,
 //! persisted as a minimal user override, and announced on the `config.changed` event.
 //!
-//! `fablex.config.set` in Lua and the optional settings menu both go through
-//! [`apply_config_change`], so a value set from either place is clamped the same way and
-//! every listener sees the same event.
+//! `fablex.config.set` in Lua and the optional settings menu (through
+//! `ScriptHost::set_mod_config_value`) share one code path, so a value set from either place
+//! is clamped the same way and every listener sees the same event.
 
 use std::path::Path;
 use std::sync::Arc;
