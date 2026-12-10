@@ -211,35 +211,8 @@ impl NativePluginManager {
             }
         }
 
-        if let Some(on_pre) = vtable.on_world_pre_init {
-            let pre_fn = unsafe {
-                core::mem::transmute::<
-                    unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                    unsafe extern "C" fn(*mut c_void) -> i32,
-                >(on_pre)
-            };
-            let _ = call_ptr1_guarded(
-                &mod_id_c,
-                c"on_world_pre_init",
-                Some(pre_fn),
-                vtable.plugin_ctx,
-            );
-        }
-
-        if let Some(on_ready) = vtable.on_world_ready {
-            let ready_fn = unsafe {
-                core::mem::transmute::<
-                    unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                    unsafe extern "C" fn(*mut c_void) -> i32,
-                >(on_ready)
-            };
-            let _ = call_ptr1_guarded(
-                &mod_id_c,
-                c"on_world_ready",
-                Some(ready_fn),
-                vtable.plugin_ctx,
-            );
-        }
+        // World lifecycle callbacks are not fired here: the runtime fires them at real game
+        // points (see `fire_world_pre_init` / `fire_world_ready`).
 
         self.plugins.push(LoadedNativePlugin {
             mod_id: mod_id.to_string(),
@@ -249,6 +222,46 @@ impl NativePluginManager {
         });
 
         Ok(())
+    }
+
+    /// Fires `on_world_pre_init` on every loaded plugin (Stage 1, after all plugins load).
+    pub fn fire_world_pre_init(&self) {
+        for plugin in &self.plugins {
+            if let Some(cb) = plugin.vtable.on_world_pre_init {
+                let f = unsafe {
+                    core::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
+                        unsafe extern "C" fn(*mut c_void) -> i32,
+                    >(cb)
+                };
+                let _ = call_ptr1_guarded(
+                    &plugin.mod_id_c,
+                    c"on_world_pre_init",
+                    Some(f),
+                    plugin.vtable.plugin_ctx,
+                );
+            }
+        }
+    }
+
+    /// Fires `on_world_ready` on every loaded plugin (when the game reports a loaded world).
+    pub fn fire_world_ready(&self) {
+        for plugin in &self.plugins {
+            if let Some(cb) = plugin.vtable.on_world_ready {
+                let f = unsafe {
+                    core::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
+                        unsafe extern "C" fn(*mut c_void) -> i32,
+                    >(cb)
+                };
+                let _ = call_ptr1_guarded(
+                    &plugin.mod_id_c,
+                    c"on_world_ready",
+                    Some(f),
+                    plugin.vtable.plugin_ctx,
+                );
+            }
+        }
     }
 
     /// Invokes `on_tick` on every loaded Tier 3 native plugin under the MSVC C SEH attribution shim.

@@ -1,12 +1,14 @@
 //! FableExt runtime orchestrator (`fablex_core.dll`), MSVC C SEH attribution shim,
 //! USVFS-safe `PollWatcher` hot-reloader, and out-of-process crashwatch bundle packer.
 
+pub mod boot;
 pub mod crash_protocol;
 pub mod hot_reload;
 pub mod isolation;
 pub mod native_loader;
 pub mod runtime;
 
+pub use boot::{exe_allowed, BootConfig};
 pub use crash_protocol::{
     pack_crash_report_zip, CrashAttribution, CrashBundleData, CrashSharedMemory, CRASH_SHM_MAGIC,
     RING_BUFFER_CAPACITY,
@@ -15,10 +17,11 @@ pub use hot_reload::{HotReloader, WatchedModRoot};
 pub use isolation::{check_with_isolation, dependents_closure, DisabledMod, IsolatedScene};
 pub use native_loader::{NativeHostContext, NativePluginManager};
 pub use runtime::{
-    active_script_host, bootstrap_runtime_with_dir, fablex_bootstrap,
-    fablex_bootstrap_with_mods_dir, fablex_is_bootstrapped, fablex_shutdown, fablex_tick,
-    poll_hot_reloads_now, resolve_mods_dir, shutdown_runtime, tick_runtime, FablexUserFlags,
-    StageRuntime,
+    active_script_host, boot_stage, boot_stage0, boot_stage1, bootstrap_runtime_with_dir,
+    disabled_mods, fablex_boot_stage, fablex_bootstrap, fablex_bootstrap_with_mods_dir,
+    fablex_frames_ticked, fablex_is_bootstrapped, fablex_notify_world_ready, fablex_shutdown,
+    fablex_tick, frames_ticked, notify_world_ready, poll_hot_reloads_now, resolve_mods_dir,
+    shutdown_runtime, tick_runtime, BootStage, FablexUserFlags, StageRuntime,
 };
 
 /// Crate identifier constant.
@@ -405,5 +408,124 @@ mod tests {
             })
             .expect("spawn isolation test thread");
         handle.join().expect("isolation test thread panicked");
+    }
+
+    fn lua_mod(mods_dir: &std::path::Path, id: &str, script: &str) {
+        let dir = mods_dir.join(id);
+        write_manifest(
+            &dir,
+            id,
+            serde_json::json!({ "tiers": { "scripts": ["scripts/main.lua"] } }),
+        );
+        fs::create_dir_all(dir.join("scripts")).unwrap();
+        fs::write(dir.join("scripts/main.lua"), script).unwrap();
+    }
+
+    fn run_isolated(name: &str, f: impl FnOnce() + Send + 'static) {
+        let _runtime_guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(f)
+            .expect("spawn test thread")
+            .join()
+            .expect("test thread panicked");
+    }
+
+    #[test]
+    fn stage1_and_ticks_are_driven_by_present() {
+        run_isolated("stage_present", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\n[dev]\nworld_ready_after_frames = 3\n",
+            )
+            .unwrap();
+            lua_mod(
+                &mods_dir,
+                "ticker",
+                "TICKS = 0\nREADY = 0\nPRE = 0\n\
+                 function on_tick(dt) TICKS = TICKS + 1 end\n\
+                 function on_world_pre_init() PRE = PRE + 1 end\n\
+                 function on_world_ready() READY = READY + 1 end\n",
+            );
+
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            assert_eq!(boot_stage(), BootStage::Stage0);
+            assert_eq!(fablex_is_bootstrapped(), 1);
+            assert!(active_script_host().is_none(), "Lua must wait for Present");
+
+            forzatech_bridge::frame::on_present();
+            assert_eq!(boot_stage(), BootStage::Running);
+            let host = active_script_host().expect("Stage 1 ran at first Present");
+            for _ in 0..4 {
+                forzatech_bridge::frame::on_present();
+            }
+            assert_eq!(frames_ticked(), 5);
+            let eval = |expr: &str| host.eval_json_in_mod("ticker", "probe", expr).unwrap();
+            assert_eq!(eval("return TICKS"), serde_json::json!(5));
+            assert_eq!(eval("return PRE"), serde_json::json!(1));
+            assert_eq!(
+                eval("return READY"),
+                serde_json::json!(1),
+                "dev fallback fires once"
+            );
+
+            assert_eq!(notify_world_ready(), fablex_abi::FablexStatus::Ok);
+            assert_eq!(eval("return READY"), serde_json::json!(2));
+
+            // The exit hook shuts the runtime down; Present after that is a no-op.
+            forzatech_bridge::frame::on_process_exit();
+            assert_eq!(boot_stage(), BootStage::NotBooted);
+            forzatech_bridge::frame::on_present();
+            assert!(active_script_host().is_none());
+        });
+    }
+
+    #[test]
+    fn stage1_fallback_runs_without_present() {
+        run_isolated("stage_fallback", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 1\n",
+            )
+            .unwrap();
+            lua_mod(&mods_dir, "quiet", "LOADED = true\n");
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while boot_stage() != BootStage::Running && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert_eq!(boot_stage(), BootStage::Running);
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-W003"), "{log}");
+            shutdown_runtime();
+        });
+    }
+
+    #[test]
+    fn allowlist_keeps_other_executables_passive() {
+        run_isolated("stage_allowlist", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nallowed_exes = [\"SomeOtherGame.exe\"]\n",
+            )
+            .unwrap();
+            let _ = shutdown_runtime();
+            let err = boot_stage0(Some(&mods_dir)).unwrap_err();
+            assert!(err.contains("FX-W001"), "{err}");
+            assert_eq!(boot_stage(), BootStage::NotBooted);
+            assert!(!mods_dir.join("_runtime").exists());
+        });
     }
 }

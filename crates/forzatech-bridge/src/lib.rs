@@ -4,6 +4,7 @@ pub mod bridge;
 pub mod build_id;
 pub mod config;
 pub mod dxgi_classify;
+pub mod frame;
 pub mod multiplexer;
 pub mod pe_imports;
 pub mod recon;

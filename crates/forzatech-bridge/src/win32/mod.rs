@@ -46,8 +46,9 @@ impl WindowsRuntime {
                 Default::default()
             }
         }));
-        let install_dx12 =
-            config.dx12_hooks_enabled && (config.overlay_enabled || config.recon_enabled);
+        // Present is always hooked when DX12 hooks are on: it drives the runtime tick and
+        // Stage 1 boot even with the overlay and recon off.
+        let install_dx12 = config.dx12_hooks_enabled;
         if config.vfs_hooks_enabled || config.dx12_hooks_enabled {
             hooks::install_hooks_once(vfs, recon.clone(), config.vfs_hooks_enabled, install_dx12);
         }

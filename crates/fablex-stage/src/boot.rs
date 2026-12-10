@@ -1,0 +1,172 @@
+//! Boot settings from `_config/fablex.toml` and the Stage 0 executable allowlist.
+//!
+//! ```toml
+//! [boot]
+//! # Only boot inside these executables (file names, case-insensitive). When absent, every
+//! # executable boots except known helper processes (crash reporters, anti-cheat launchers).
+//! allowed_exes = ["Fable.exe"]
+//! # If no DX12 Present is seen this many seconds after Stage 0, run Stage 1 anyway
+//! # (Lua and plugins load, but nothing ticks until a Present arrives). 0 disables.
+//! stage1_fallback_seconds = 30
+//!
+//! [dev]
+//! # Fire on_world_ready after this many presented frames. Only for test beds until the
+//! # game's real "world loaded" point is hooked.
+//! world_ready_after_frames = 600
+//! ```
+//!
+//! Settings are read from the file only (not environment variables) because Steam drops the
+//! environment when it relaunches a game.
+
+use std::fs;
+use std::path::Path;
+
+/// Default for [`BootConfig::stage1_fallback_seconds`].
+pub const DEFAULT_STAGE1_FALLBACK_SECONDS: u64 = 30;
+
+/// Helper executables that can load a proxy DLL from the game folder but must never get the
+/// runtime. The proxy filters these too; this list is the second line of defence.
+pub const BUILTIN_DENIED_EXES: &[&str] = &[
+    "crashreportclient.exe",
+    "unitycrashhandler64.exe",
+    "steamerrorreporter.exe",
+    "steamerrorreporter64.exe",
+    "fablex-crashwatch.exe",
+    "rundll32.exe",
+    "easyanticheat_eos_setup.exe",
+    "start_protected_game.exe",
+    "beservice.exe",
+    "bssndrpt64.exe",
+];
+
+/// `[boot]` and boot-related `[dev]` settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootConfig {
+    /// `boot.allowed_exes`; `None` means "any executable except [`BUILTIN_DENIED_EXES`]".
+    pub allowed_exes: Option<Vec<String>>,
+    /// `boot.stage1_fallback_seconds` (`0` disables the fallback).
+    pub stage1_fallback_seconds: u64,
+    /// `dev.world_ready_after_frames`: synthetic world-ready for test beds.
+    pub dev_world_ready_after_frames: Option<u64>,
+}
+
+impl Default for BootConfig {
+    fn default() -> Self {
+        Self {
+            allowed_exes: None,
+            stage1_fallback_seconds: DEFAULT_STAGE1_FALLBACK_SECONDS,
+            dev_world_ready_after_frames: None,
+        }
+    }
+}
+
+impl BootConfig {
+    /// Reads `<mods_dir>/_config/fablex.toml`; a missing or invalid file gives the defaults.
+    #[must_use]
+    pub fn load(mods_dir: &Path) -> Self {
+        fs::read_to_string(mods_dir.join("_config").join("fablex.toml"))
+            .map(|raw| Self::parse(&raw))
+            .unwrap_or_default()
+    }
+
+    /// Parses the TOML text of `fablex.toml`.
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        let mut cfg = Self::default();
+        let Ok(val) = raw.parse::<toml::Value>() else {
+            return cfg;
+        };
+        if let Some(boot) = val.get("boot") {
+            if let Some(list) = boot.get("allowed_exes").and_then(toml::Value::as_array) {
+                cfg.allowed_exes = Some(
+                    list.iter()
+                        .filter_map(toml::Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                );
+            }
+            if let Some(secs) = boot
+                .get("stage1_fallback_seconds")
+                .and_then(toml::Value::as_integer)
+            {
+                cfg.stage1_fallback_seconds = u64::try_from(secs).unwrap_or(0);
+            }
+        }
+        if let Some(dev) = val.get("dev") {
+            cfg.dev_world_ready_after_frames = dev
+                .get("world_ready_after_frames")
+                .and_then(toml::Value::as_integer)
+                .and_then(|n| u64::try_from(n).ok())
+                .filter(|n| *n > 0);
+        }
+        cfg
+    }
+}
+
+/// Decides whether the runtime may boot inside `exe_file_name` (for example `Fable.exe`).
+///
+/// This is the Stage 0 gate. The store-build / anti-cheat / online safety gate adds its own
+/// verdict next to this call.
+pub fn exe_allowed(exe_file_name: &str, cfg: &BootConfig) -> Result<(), String> {
+    let lower = exe_file_name.to_ascii_lowercase();
+    if let Some(ref allowed) = cfg.allowed_exes {
+        if allowed
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(exe_file_name))
+        {
+            return Ok(());
+        }
+        return Err(format!(
+            "'{exe_file_name}' is not in boot.allowed_exes ({})",
+            allowed.join(", ")
+        ));
+    }
+    if BUILTIN_DENIED_EXES.contains(&lower.as_str()) {
+        return Err(format!(
+            "'{exe_file_name}' is a helper process, not the game"
+        ));
+    }
+    Ok(())
+}
+
+/// File name of the current executable, or an empty string if it cannot be determined.
+#[must_use]
+pub fn current_exe_file_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_allow_games_and_deny_helpers() {
+        let cfg = BootConfig::default();
+        assert!(exe_allowed("Fable.exe", &cfg).is_ok());
+        assert!(exe_allowed("dummy-dx12-host.exe", &cfg).is_ok());
+        assert!(exe_allowed("CrashReportClient.exe", &cfg).is_err());
+        assert!(exe_allowed("RUNDLL32.EXE", &cfg).is_err());
+    }
+
+    #[test]
+    fn explicit_allowlist_is_exclusive_and_case_insensitive() {
+        let cfg = BootConfig::parse("[boot]\nallowed_exes = [\"Fable.exe\"]\n");
+        assert!(exe_allowed("fable.EXE", &cfg).is_ok());
+        assert!(exe_allowed("Launcher.exe", &cfg).is_err());
+    }
+
+    #[test]
+    fn parses_fallback_and_dev_settings() {
+        let cfg = BootConfig::parse(
+            "[boot]\nstage1_fallback_seconds = 0\n[dev]\nworld_ready_after_frames = 5\n",
+        );
+        assert_eq!(cfg.stage1_fallback_seconds, 0);
+        assert_eq!(cfg.dev_world_ready_after_frames, Some(5));
+        assert_eq!(BootConfig::parse("not toml ["), BootConfig::default());
+        let neg = BootConfig::parse("[boot]\nstage1_fallback_seconds = -3\n");
+        assert_eq!(neg.stage1_fallback_seconds, 0);
+    }
+}

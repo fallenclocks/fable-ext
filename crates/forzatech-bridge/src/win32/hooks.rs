@@ -55,6 +55,12 @@ static ORIG_RESIZE_BUFFERS: AtomicUsize = AtomicUsize::new(0);
 static ORIG_RESIZE_BUFFERS1: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SET_COLOR_SPACE1: AtomicUsize = AtomicUsize::new(0);
 static ORIG_EXECUTE_COMMAND_LISTS: AtomicUsize = AtomicUsize::new(0);
+static ORIG_EXIT_PROCESS: AtomicUsize = AtomicUsize::new(0);
+/// Set when the DirectStorage hook is wanted but `dstorage.dll` was not loaded at install time.
+static DSTORAGE_RETRY_PENDING: AtomicBool = AtomicBool::new(false);
+static PRESENTS_SINCE_DSTORAGE_PROBE: AtomicUsize = AtomicUsize::new(0);
+/// Present calls between `dstorage.dll` probes while the DirectStorage hook is still pending.
+const DSTORAGE_PROBE_INTERVAL_FRAMES: usize = 120;
 
 thread_local! {
     static IN_DXGI_PRESENT: Cell<bool> = const { Cell::new(false) };
@@ -121,6 +127,7 @@ type ResizeBuffers1Fn = unsafe extern "system" fn(
 ) -> HRESULT;
 type SetColorSpace1Fn = unsafe extern "system" fn(*mut c_void, DXGI_COLOR_SPACE_TYPE) -> HRESULT;
 type ExecuteCommandListsFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void);
+type ExitProcessFn = unsafe extern "system" fn(u32);
 
 /// Installs runtime MinHook detours once per process.
 pub(crate) fn install_hooks_once(
@@ -143,12 +150,18 @@ pub(crate) fn install_hooks_once(
 
         if recon_enabled || install_vfs {
             install_dynamic_directstorage_hook(&mut seen_targets);
+            if ORIG_DSTORAGE_OPEN_FILE.load(Ordering::Acquire) == 0 {
+                // dstorage.dll is often loaded after us; Present probes for it again.
+                DSTORAGE_RETRY_PENDING.store(true, Ordering::Release);
+            }
         }
 
         if install_dx12 {
             install_dx12_vtable_hooks(&mut seen_targets);
             input::install_dynamic_xinput_hook();
         }
+
+        install_exit_process_hook(&mut seen_targets);
 
         // SAFETY: Enable all queued MinHook detours atomically.
         let _ = unsafe { MinHook::enable_all_hooks() };
@@ -195,6 +208,47 @@ fn install_create_file_w_hook(seen: &mut HashSet<usize>) {
             create_file_w_detour as *mut c_void,
             &ORIG_CREATE_FILE_W,
         );
+    }
+}
+
+fn install_exit_process_hook(seen: &mut HashSet<usize>) {
+    // SAFETY: Resolving an export of the already-loaded kernel32.dll.
+    let target_opt = unsafe {
+        GetModuleHandleW(w!("kernel32.dll"))
+            .ok()
+            .and_then(|h| GetProcAddress(h, s!("ExitProcess")))
+    };
+    if let Some(target) = target_opt {
+        install_unique_hook(
+            seen,
+            target as *mut c_void,
+            exit_process_detour as *mut c_void,
+            &ORIG_EXIT_PROCESS,
+        );
+    }
+}
+
+/// Runs on the render thread from Present: every few seconds, tries the DirectStorage hook
+/// again until `dstorage.dll` shows up, then stops.
+fn retry_directstorage_hook_if_pending() {
+    if !DSTORAGE_RETRY_PENDING.load(Ordering::Acquire) {
+        return;
+    }
+    let n = PRESENTS_SINCE_DSTORAGE_PROBE.fetch_add(1, Ordering::AcqRel);
+    if !n.is_multiple_of(DSTORAGE_PROBE_INTERVAL_FRAMES) {
+        return;
+    }
+    let mut seen = HashSet::new();
+    install_dynamic_directstorage_hook(&mut seen);
+    if ORIG_DSTORAGE_OPEN_FILE.load(Ordering::Acquire) != 0 {
+        DSTORAGE_RETRY_PENDING.store(false, Ordering::Release);
+        // SAFETY: Enables the detour just created; already-enabled hooks are left as they are.
+        let _ = unsafe { MinHook::enable_all_hooks() };
+        if let Some(recon) = RECON_HOOK_CONTEXT.get() {
+            recon.record_directstorage(
+                "IDStorageFactory::OpenFile hooked after late dstorage.dll load",
+            );
+        }
     }
 }
 
@@ -560,6 +614,15 @@ unsafe extern "system" fn execute_command_lists_detour(
     unsafe { func(this, num_command_lists, pp_command_lists) };
 }
 
+unsafe extern "system" fn exit_process_detour(exit_code: u32) {
+    // Other threads are still alive here, so the runtime can flush and unload cleanly.
+    crate::frame::on_process_exit();
+    let orig = ORIG_EXIT_PROCESS.load(Ordering::Acquire);
+    // SAFETY: `orig` is the MinHook trampoline for `kernel32!ExitProcess`.
+    let func = unsafe { core::mem::transmute::<usize, ExitProcessFn>(orig) };
+    unsafe { func(exit_code) };
+}
+
 unsafe extern "system" fn present_detour(
     this: *mut c_void,
     sync_interval: u32,
@@ -573,6 +636,8 @@ unsafe extern "system" fn present_detour(
         prev
     });
     if !was_in {
+        crate::frame::on_present();
+        retry_directstorage_hook_if_pending();
         dx12_overlay::render_overlay_frame(this);
     }
     let orig = ORIG_PRESENT.load(Ordering::Acquire);
@@ -598,6 +663,8 @@ unsafe extern "system" fn present1_detour(
         prev
     });
     if !was_in {
+        crate::frame::on_present();
+        retry_directstorage_hook_if_pending();
         dx12_overlay::render_overlay_frame(this);
     }
     let orig = ORIG_PRESENT1.load(Ordering::Acquire);
