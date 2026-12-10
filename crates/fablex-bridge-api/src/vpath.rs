@@ -207,8 +207,9 @@ fn validate_vpath_strict(s: &str) -> BridgeResult<()> {
         if ch == '\\' {
             return Err(BridgeError::InvalidVPath {
                 input: s.to_owned(),
-                reason: "backslashes ('\\') are forbidden in strict VPaths; use '/' or VPath::normalize"
-                    .to_owned(),
+                reason:
+                    "backslashes ('\\') are forbidden in strict VPaths; use '/' or VPath::normalize"
+                        .to_owned(),
             });
         }
         if ch == ':' {

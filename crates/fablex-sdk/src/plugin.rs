@@ -109,12 +109,8 @@ fn allocate_plugin_id() -> Option<usize> {
     let mut cur = NEXT_PLUGIN_ID.load(Ordering::Relaxed);
     loop {
         let next = cur.checked_add(1)?;
-        match NEXT_PLUGIN_ID.compare_exchange_weak(
-            cur,
-            next,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
+        match NEXT_PLUGIN_ID.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed)
+        {
             Ok(id) => return (id != 0).then_some(id),
             Err(observed) => cur = observed,
         }
@@ -215,10 +211,7 @@ unsafe extern "C" fn trampoline_on_world_ready(plugin_ctx: *mut c_void) -> Fable
 }
 
 #[allow(unsafe_code)]
-unsafe extern "C" fn trampoline_on_tick(
-    plugin_ctx: *mut c_void,
-    dt_seconds: f32,
-) -> FablexStatus {
+unsafe extern "C" fn trampoline_on_tick(plugin_ctx: *mut c_void, dt_seconds: f32) -> FablexStatus {
     catch_ffi_panic(|| {
         let (id, slot) = match lookup_slot(plugin_ctx) {
             Ok(found) => found,
@@ -296,10 +289,7 @@ unsafe extern "C" fn trampoline_on_unload(plugin_ctx: *mut c_void) -> FablexStat
 
         // Release all registered event/domain callback closures inside a panic barrier.
         let subs_panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut subs = slot
-                .subscriptions
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
+            let mut subs = slot.subscriptions.lock().unwrap_or_else(|p| p.into_inner());
             subs.clear();
         }))
         .is_err();

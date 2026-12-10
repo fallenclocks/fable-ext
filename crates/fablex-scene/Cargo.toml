@@ -10,6 +10,16 @@ description = "Load-order solver, keyed-path patch engine, provenance tracer, an
 fablex-abi.workspace = true
 fablex-sdk.workspace = true
 fablex-bridge-api.workspace = true
+arc-swap.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

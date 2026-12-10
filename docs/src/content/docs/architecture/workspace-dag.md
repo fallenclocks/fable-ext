@@ -1,0 +1,29 @@
+---
+title: Workspace Crate DAG
+description: Strict acyclic dependency graph separating cross-platform core crates from Windows x64 / DirectX 12 runtime crates.
+---
+
+FableExt enforces a strict directed acyclic graph (DAG) across its 10 workspace crates plus `tests/dummy-dx12-host`, verified in CI via `cargo tree` and `workspace_layers` checks.
+
+## Architectural Separation Rules
+
+1. **Zero OS / DX12 Leakage into Core:** `fablex-abi`, `forzatech-formats`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`, and `fablex-cli` **never** depend on `windows`, `windows-sys`, `winapi`, `d3d12`, `dxgi`, or `minhook`.
+2. **Engine Format Isolation:** `fablex-scene` and `fablex-script` **never** depend on `forzatech-formats`. `fablex-scene` operates on an engine-agnostic `DataDocument` DOM; `fablex-cli` and `forzatech-bridge` adapt `forzatech_formats::bxml::BxmlDocument` ↔ `fablex_scene::DataDocument`.
+3. **Windows-Gated Runtime:** `forzatech-bridge`, `fablex-proxy`, `fablex-stage`, `tests/dummy-dx12-host`, and `tests/dummy-dx12-host/faulty-plugin` gate Win32/DX12 dependencies strictly under `[target.'cfg(windows)'.dependencies]` so `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings` pass on both Linux and Windows.
+
+## Crate Dependency Graph
+
+| Tier | Crate | Direct Internal Dependencies | Platform Scope |
+| :--- | :--- | :--- | :--- |
+| **T0** | `fablex-abi` | *(none)* | Cross-platform (`#![deny(missing_docs)]`) |
+| **T0** | `forzatech-formats` | *(none)* | Cross-platform (zero `unsafe`) |
+| **T0** | `fablex-proxy` | *(none — dynamically loads `fablex_core.dll`)* | Windows x64 (`cfg(windows)`) |
+| **T0** | `dummy-dx12-host` | *(none — statically imports `version.dll`)* | Windows x64 (`cfg(windows)`) |
+| **T1** | `fablex-sdk` | `fablex-abi` | Cross-platform (`#![deny(missing_docs)]`) |
+| **T1** | `faulty-plugin` | `fablex-abi` | Cross-platform / Windows SEH fixture |
+| **T2** | `fablex-bridge-api` | `fablex-abi`, `fablex-sdk` | Cross-platform (`#![deny(missing_docs)]`) |
+| **T3** | `fablex-scene` | `fablex-abi`, `fablex-sdk`, `fablex-bridge-api` | Cross-platform (zero `unsafe`) |
+| **T3** | `forzatech-bridge` | `fablex-abi`, `fablex-bridge-api`, `forzatech-formats` | Windows x64 (`cfg(windows)`) |
+| **T4** | `fablex-script` | `fablex-abi`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene` | Cross-platform (zero `unsafe`) |
+| **T5** | `fablex-cli` | `fablex-abi`, `fablex-sdk`, `forzatech-formats`, `fablex-bridge-api`, `fablex-scene`, `fablex-script` | Cross-platform (zero `unsafe`) |
+| **T5** | `fablex-stage` | `fablex-abi`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`, `forzatech-bridge` | Windows x64 (`cfg(windows)`) |

@@ -427,7 +427,9 @@ fn parse_zip_at_eocd(
         if sig != ZIP_CD_HEADER_SIG {
             return Err(FormatError::CorruptArchive {
                 context: "zip.cd.entry.sig",
-                detail: format!("expected Central Directory signature PK\\x01\\x02, found {sig:02x?}"),
+                detail: format!(
+                    "expected Central Directory signature PK\\x01\\x02, found {sig:02x?}"
+                ),
             });
         }
         let _ver_made = cd.read_u16_le("zip.cd.entry.ver_made")?;
@@ -626,7 +628,9 @@ pub fn parse_minizip(bytes: &[u8]) -> Result<MiniZipSummary, FormatError> {
     if (num_sub_chunks as usize) > MAX_MINIZIP_ENTRIES {
         return Err(FormatError::BoundsOverflow {
             context: "minizip.num_sub_chunks",
-            detail: format!("num_sub_chunks {num_sub_chunks} exceeds safety cap {MAX_MINIZIP_ENTRIES}"),
+            detail: format!(
+                "num_sub_chunks {num_sub_chunks} exceeds safety cap {MAX_MINIZIP_ENTRIES}"
+            ),
         });
     }
 
@@ -648,12 +652,13 @@ pub fn parse_minizip(bytes: &[u8]) -> Result<MiniZipSummary, FormatError> {
         "minizip.folders",
     )?;
     if num_folders > 0 {
-        let folder_bytes = (num_folders as usize)
-            .checked_mul(4)
-            .ok_or_else(|| FormatError::BoundsOverflow {
-                context: "minizip.folders",
-                detail: "folder index table byte length overflow".to_string(),
-            })?;
+        let folder_bytes =
+            (num_folders as usize)
+                .checked_mul(4)
+                .ok_or_else(|| FormatError::BoundsOverflow {
+                    context: "minizip.folders",
+                    detail: "folder index table byte length overflow".to_string(),
+                })?;
         let _ = reader.slice_at(folder_offset_usize, folder_bytes, "minizip.folders")?;
     }
 
@@ -729,10 +734,11 @@ pub fn build_synthetic_zip(
         let local_offset = out.len() as u64;
         local_offsets.push(local_offset);
         let name_bytes = entry.name.as_bytes();
-        let name_len = u16::try_from(name_bytes.len()).map_err(|_| FormatError::BoundsOverflow {
-            context: "zip.builder.name_len",
-            detail: "entry name exceeds u16::MAX".to_string(),
-        })?;
+        let name_len =
+            u16::try_from(name_bytes.len()).map_err(|_| FormatError::BoundsOverflow {
+                context: "zip.builder.name_len",
+                detail: "entry name exceeds u16::MAX".to_string(),
+            })?;
         let comp_u32 = u32::try_from(entry.payload.len()).unwrap_or(u32::MAX);
         let uncomp_u32 = u32::try_from(entry.uncompressed_size).unwrap_or(u32::MAX);
 
@@ -786,7 +792,12 @@ pub fn build_synthetic_zip(
         out.extend_from_slice(&0u16.to_le_bytes()); // mod date
         out.extend_from_slice(&entry.crc32.to_le_bytes());
         out.extend_from_slice(
-            &(if need_z64_comp { u32::MAX } else { comp_u64 as u32 }).to_le_bytes(),
+            &(if need_z64_comp {
+                u32::MAX
+            } else {
+                comp_u64 as u32
+            })
+            .to_le_bytes(),
         );
         out.extend_from_slice(
             &(if need_z64_uncomp {
@@ -859,7 +870,14 @@ pub fn build_synthetic_zip(
     out.extend_from_slice(&entries_16.to_le_bytes());
     out.extend_from_slice(&entries_16.to_le_bytes());
     out.extend_from_slice(&(if use_zip64 { u32::MAX } else { cd_size as u32 }).to_le_bytes());
-    out.extend_from_slice(&(if use_zip64 { u32::MAX } else { cd_offset as u32 }).to_le_bytes());
+    out.extend_from_slice(
+        &(if use_zip64 {
+            u32::MAX
+        } else {
+            cd_offset as u32
+        })
+        .to_le_bytes(),
+    );
     out.extend_from_slice(&comment_len.to_le_bytes());
     out.extend_from_slice(comment_bytes);
     Ok(out)

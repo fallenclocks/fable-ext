@@ -1,0 +1,215 @@
+"""Unit tests for ``mo2-plugin/game_fable.py``."""
+
+from __future__ import annotations
+
+import importlib
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest  # type: ignore[import-not-found]
+
+
+def _load_game_module() -> Any:
+    return importlib.import_module("game_fable")
+
+
+def _make_org(mo2_env: dict[str, Any], tmp_path: Path) -> tuple[Any, Any, Path]:
+    game_dir = tmp_path / "SteamLibrary" / "steamapps" / "common" / "Fable"
+    mods_dir = tmp_path / "MO2" / "mods"
+    overwrite_dir = tmp_path / "MO2" / "overwrite"
+    for d in (game_dir, mods_dir, overwrite_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (game_dir / "Fable.exe").write_bytes(b"MZ" + b"\x00" * 16)
+
+    mod = _load_game_module()
+    game = mod.createPlugin()
+    org = mo2_env["FakeOrganizer"](
+        game_dir=game_dir, mods_path=mods_dir, overwrite_path=overwrite_dir
+    )
+    org.register_defaults(game)
+    org.set_managed_game(game)
+    game.setGamePath(str(game_dir))
+    assert game.init(org) is True
+    return (game, org, game_dir)
+
+
+def test_metadata_and_scoped_data_directory(mo2_env: dict[str, Any], tmp_path: Path) -> None:
+    game, _org, game_dir = _make_org(mo2_env, tmp_path)
+    assert game.binaryName() == "Fable.exe"
+    assert "fable" in game.gameName().lower()
+    assert game.gameShortName().lower() == "fable"
+    assert game.gameNexusName().lower() == "fable2027"
+    assert {"fable", "fable2027"}.issubset({n.lower() for n in game.validShortNames()})
+    assert game.steamAPPId().strip()
+
+    data_dir = Path(game.dataDirectory().absolutePath())
+    assert data_dir == (game_dir / "FableExtMods").resolve()
+    assert game.looksValid(mo2_env["QDir"](game_dir)) is True
+
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert game.looksValid(mo2_env["QDir"](empty)) is False
+
+
+def test_parse_libraryfolders_vdf_and_steam_discovery(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_game_module()
+    steam_lib = tmp_path / "CustomSteamLib"
+    steamapps = steam_lib / "steamapps"
+    game_dir = steamapps / "common" / "Fable"
+    game_dir.mkdir(parents=True)
+    (game_dir / "Fable.exe").write_bytes(b"MZ")
+
+    primary_steam = tmp_path / "Steam"
+    (primary_steam / "steamapps").mkdir(parents=True)
+    escaped = str(steam_lib).replace("\\", "\\\\")
+    vdf_text = (
+        '"libraryfolders"\n'
+        "{\n"
+        '  "0"\n'
+        "  {\n"
+        f'    "path" "{escaped}"\n'
+        '    "apps"\n'
+        "    {\n"
+        '      "2769570" "100000"\n'
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    (primary_steam / "steamapps" / "libraryfolders.vdf").write_text(vdf_text, encoding="utf-8")
+
+    parsed = mod.parse_libraryfolders_vdf(vdf_text)
+    assert steam_lib in parsed
+
+    monkeypatch.setenv("FABLE_STEAM_DIR", str(primary_steam))
+    monkeypatch.delenv("STEAM_DIR", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "no_home"))
+
+    game = mod.createPlugin()
+    game.detectGame()
+    assert Path(game.gameDirectory().absolutePath()) == game_dir.resolve()
+
+
+def test_steam_discovery_handles_acf_installdir(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = mo2_env
+    mod = _load_game_module()
+    steam_root = tmp_path / "SteamRoot"
+    steamapps = steam_root / "steamapps"
+    custom_dir = steamapps / "common" / "Fable_Custom_Folder"
+    custom_dir.mkdir(parents=True)
+    (custom_dir / "Fable.exe").write_bytes(b"MZ")
+    (steamapps / "appmanifest_2769570.acf").write_text(
+        '"AppState"\n{\n  "appid" "2769570"\n  "installdir" "Fable_Custom_Folder"\n}\n',
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("STEAM_DIR", str(steam_root))
+    monkeypatch.delenv("FABLE_STEAM_DIR", raising=False)
+    found = mod.discover_fable_steam_path("Fable.exe")
+    assert found == custom_dir
+
+
+def test_mod_data_checker_valid_fomod_fixable_and_invalid(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    game, _org, _game_dir = _make_org(mo2_env, tmp_path)
+    mobase = mo2_env["mobase"]
+    checker = game.feature(mobase.ModDataChecker)
+    assert checker is not None
+    build_tree = mo2_env["build_tree"]
+
+    assert (
+        checker.dataLooksValid(build_tree(["oakvale_eco/manifest.json"]))
+        == mobase.ModDataChecker.VALID
+    )
+    assert (
+        checker.dataLooksValid(build_tree(["fomod/ModuleConfig.xml", "fomod/info.xml"]))
+        == mobase.ModDataChecker.VALID
+    )
+
+    wrapped = build_tree(
+        ["FableExtMods/oakvale_eco/manifest.json", "FableExtMods/oakvale_eco/scripts/main.lua"]
+    )
+    assert checker.dataLooksValid(wrapped) == mobase.ModDataChecker.FIXABLE
+    fixed = checker.fix(wrapped)
+    assert fixed is not None
+    assert checker.dataLooksValid(fixed) == mobase.ModDataChecker.VALID
+    assert fixed.exists("oakvale_eco/manifest.json")
+    assert fixed.exists("oakvale_eco/scripts/main.lua")
+
+    double_wrapped = build_tree(["ModArchive_v1/FableExtMods/my_mod/manifest.json"])
+    assert checker.dataLooksValid(double_wrapped) == mobase.ModDataChecker.FIXABLE
+    fixed_double = checker.fix(double_wrapped)
+    assert fixed_double is not None
+    assert checker.dataLooksValid(fixed_double) == mobase.ModDataChecker.VALID
+    assert fixed_double.exists("my_mod/manifest.json")
+
+    single_wrapper = build_tree(["ModArchive_v1/my_mod/manifest.json"])
+    assert checker.dataLooksValid(single_wrapper) == mobase.ModDataChecker.FIXABLE
+    fixed_single = checker.fix(single_wrapper)
+    assert fixed_single is not None
+    assert fixed_single.exists("my_mod/manifest.json")
+
+    for bad_paths in ([], ["README.txt"], ["docs/notes.txt"], ["FableExtMods/random/junk.bin"]):
+        assert (
+            checker.dataLooksValid(build_tree(bad_paths)) == mobase.ModDataChecker.INVALID
+        )
+
+
+def test_local_savegames_and_cosave_sidecar_isolation(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    game, _org, _game_dir = _make_org(mo2_env, tmp_path)
+    mobase = mo2_env["mobase"]
+    qdir_cls = mo2_env["QDir"]
+
+    local_saves = game.feature(mobase.LocalSavegames)
+    assert local_saves is not None
+    profile_saves = tmp_path / "MO2" / "profiles" / "Default" / "saves"
+    profile_saves.mkdir(parents=True)
+
+    mappings = local_saves.mappings(qdir_cls(profile_saves))
+    assert len(mappings) == 1
+    assert mappings[0].is_directory is True
+    assert mappings[0].source == str(profile_saves.resolve())
+    assert local_saves.prepareProfile(mo2_env["FakeProfile"](local_saves=True)) is True
+    assert local_saves.prepareProfile(mo2_env["FakeProfile"](local_saves=False)) is False
+
+    (profile_saves / "slot_01.sav").write_bytes(b"SAV")
+    (profile_saves / "slot_01.fablex").write_bytes(b"FXCS")
+    (profile_saves / "slot_02.fablesave").write_bytes(b"SAV2")
+    (profile_saves / "orphan.fablex").write_bytes(b"FXCS")
+
+    listed = game.listSaves(qdir_cls(profile_saves))
+    assert len(listed) == 2
+    by_name = {Path(s.getFilepath()).name: s.allFiles() for s in listed}
+    assert any(Path(p).name == "slot_01.fablex" for p in by_name["slot_01.sav"])
+    assert by_name["slot_02.fablesave"] == [str(profile_saves / "slot_02.fablesave")]
+
+
+def test_usvfs_steam_launch_guard(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SteamAppId", raising=False)
+    monkeypatch.delenv("SteamGameId", raising=False)
+
+    game, org, game_dir = _make_org(mo2_env, tmp_path)
+    forced = game.executableForcedLoads()
+    assert any(f.library().lower() == "version.dll" and f.forced() for f in forced)
+    assert len(game.executables()) == 1
+
+    # Non-game exe should not create steam_appid.txt
+    assert all(org.trigger_about_to_run("fablex.exe"))
+    assert not (game_dir / "steam_appid.txt").exists()
+
+    # Launching Fable.exe creates steam_appid.txt and sets Steam env vars
+    assert all(org.trigger_about_to_run("Fable.exe"))
+    appid_txt = game_dir / "steam_appid.txt"
+    assert appid_txt.is_file()
+    assert appid_txt.read_text(encoding="utf-8").strip() == game.steamAPPId()
+    assert os.environ.get("SteamAppId") == game.steamAPPId()
+    assert os.environ.get("SteamGameId") == game.steamAPPId()

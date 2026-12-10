@@ -1,0 +1,1294 @@
+//! Host `fablex.*` Lua 5.4 API bindings (`log`, `mod`, `config`, `cosave`,
+//! `events`, `hooks`, and capability-gated `domains.*`).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use fablex_bridge_api::{
+    CallbackHandle, CharacterSlot, CombatDamageEvent, DamageKind, DemonDoorEvent, DomainId,
+    EntityHandle, FableCharacterBridge, FableCombatBridge, FableEconomyBridge,
+    FableNpcSocialBridge, FableUiBridge, FableWorldBridge, HookContext, HookControl, HookPoint,
+    HookValue, InputCaptureState, MenuEvent, MenuEventKind, NpcRelationshipEvent, PriceCalcEvent,
+    QuestStageEvent, VPath, WardrobeItem,
+};
+use fablex_sdk::{load_mod_config, save_user_config_override};
+use mlua::{Error as LuaError, Function, Result as LuaResult, Table, Value};
+use serde_json::{Map as JsonMap, Value as JsonValue};
+
+use crate::events::MAX_EVENT_DISPATCH_DEPTH;
+use crate::runtime::{DomainCallbackHandle, HostShared, ModVmHandle};
+use crate::sandbox::{json_to_lua, lua_to_json};
+
+/// Installs the full `fablex` global API table into `vm.lua`.
+pub(crate) fn install_fablex_bindings(
+    vm: &Arc<ModVmHandle>,
+    host: &Arc<HostShared>,
+) -> LuaResult<()> {
+    let lua = &vm.lua;
+    let fablex_tbl = lua.create_table()?;
+
+    fablex_tbl.raw_set("log", build_log_table(vm, host)?)?;
+    fablex_tbl.raw_set("mod", build_mod_table(vm, host)?)?;
+    fablex_tbl.raw_set("config", build_config_table(vm, host)?)?;
+    fablex_tbl.raw_set("cosave", build_cosave_table(vm, host)?)?;
+    fablex_tbl.raw_set("events", build_events_table(vm, host)?)?;
+    fablex_tbl.raw_set("hooks", build_hooks_table(vm, host)?)?;
+    fablex_tbl.raw_set("domains", build_domains_table(vm, host)?)?;
+
+    lua.globals().raw_set("fablex", fablex_tbl)?;
+    Ok(())
+}
+
+fn with_character<R>(
+    host: &HostShared,
+    f: impl FnOnce(&dyn FableCharacterBridge) -> fablex_bridge_api::BridgeResult<R>,
+) -> LuaResult<R> {
+    let rpg = host
+        .engine_bridge
+        .query_rpg_domain()
+        .ok_or_else(|| LuaError::RuntimeError("RPG domains unavailable".to_owned()))?;
+    let dom = rpg
+        .character()
+        .ok_or_else(|| LuaError::RuntimeError("character domain unavailable".to_owned()))?;
+    f(dom).map_err(|e| LuaError::RuntimeError(e.to_string()))
+}
+
+fn with_ui<R>(
+    host: &HostShared,
+    f: impl FnOnce(&dyn FableUiBridge) -> LuaResult<R>,
+) -> LuaResult<R> {
+    let rpg = host
+        .engine_bridge
+        .query_rpg_domain()
+        .ok_or_else(|| LuaError::RuntimeError("RPG domains unavailable".to_owned()))?;
+    let dom = rpg
+        .ui()
+        .ok_or_else(|| LuaError::RuntimeError("ui domain unavailable".to_owned()))?;
+    f(dom)
+}
+
+fn with_economy<R>(
+    host: &HostShared,
+    f: impl FnOnce(&dyn FableEconomyBridge) -> fablex_bridge_api::BridgeResult<R>,
+) -> LuaResult<R> {
+    let rpg = host
+        .engine_bridge
+        .query_rpg_domain()
+        .ok_or_else(|| LuaError::RuntimeError("RPG domains unavailable".to_owned()))?;
+    let dom = rpg
+        .economy()
+        .ok_or_else(|| LuaError::RuntimeError("economy domain unavailable".to_owned()))?;
+    f(dom).map_err(|e| LuaError::RuntimeError(e.to_string()))
+}
+
+fn with_npc_social<R>(
+    host: &HostShared,
+    f: impl FnOnce(&dyn FableNpcSocialBridge) -> fablex_bridge_api::BridgeResult<R>,
+) -> LuaResult<R> {
+    let rpg = host
+        .engine_bridge
+        .query_rpg_domain()
+        .ok_or_else(|| LuaError::RuntimeError("RPG domains unavailable".to_owned()))?;
+    let dom = rpg
+        .npc_social()
+        .ok_or_else(|| LuaError::RuntimeError("npc_social domain unavailable".to_owned()))?;
+    f(dom).map_err(|e| LuaError::RuntimeError(e.to_string()))
+}
+
+fn with_combat<R>(
+    host: &HostShared,
+    f: impl FnOnce(&dyn FableCombatBridge) -> fablex_bridge_api::BridgeResult<R>,
+) -> LuaResult<R> {
+    let rpg = host
+        .engine_bridge
+        .query_rpg_domain()
+        .ok_or_else(|| LuaError::RuntimeError("RPG domains unavailable".to_owned()))?;
+    let dom = rpg
+        .combat()
+        .ok_or_else(|| LuaError::RuntimeError("combat domain unavailable".to_owned()))?;
+    f(dom).map_err(|e| LuaError::RuntimeError(e.to_string()))
+}
+
+fn with_world<R>(
+    host: &HostShared,
+    f: impl FnOnce(&dyn FableWorldBridge) -> fablex_bridge_api::BridgeResult<R>,
+) -> LuaResult<R> {
+    let rpg = host
+        .engine_bridge
+        .query_rpg_domain()
+        .ok_or_else(|| LuaError::RuntimeError("RPG domains unavailable".to_owned()))?;
+    let dom = rpg
+        .world()
+        .ok_or_else(|| LuaError::RuntimeError("world domain unavailable".to_owned()))?;
+    f(dom).map_err(|e| LuaError::RuntimeError(e.to_string()))
+}
+
+fn build_log_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+    for level in ["trace", "debug", "info", "warn", "error"] {
+        let host_c = Arc::clone(host);
+        let mod_id = vm.mod_id.clone();
+        tbl.raw_set(
+            level,
+            lua.create_function(move |_, msg: Value| {
+                let text = match msg {
+                    Value::String(s) => s.to_string_lossy(),
+                    Value::Nil => "nil".to_owned(),
+                    Value::Boolean(b) => b.to_string(),
+                    Value::Integer(i) => i.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    other => format!("{other:?}"),
+                };
+                host_c.record_log(&mod_id, level, text);
+                Ok(())
+            })?,
+        )?;
+    }
+    Ok(tbl)
+}
+
+fn build_mod_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+    tbl.raw_set("id", vm.mod_id.as_str())?;
+    tbl.raw_set("version", vm.manifest.version.as_str())?;
+    tbl.raw_set("load_order_index", vm.load_order_index as i64)?;
+
+    let host_active = Arc::clone(host);
+    tbl.raw_set(
+        "active_mods",
+        lua.create_function(move |lua_ref, ()| {
+            let list = host_active
+                .active_load_order
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let out = lua_ref.create_table_with_capacity(list.len(), 0)?;
+            for (idx, id) in list.iter().enumerate() {
+                out.raw_set(idx + 1, id.as_str())?;
+            }
+            Ok(out)
+        })?,
+    )?;
+
+    let host_loaded = Arc::clone(host);
+    tbl.raw_set(
+        "is_mod_loaded",
+        lua.create_function(move |_, target_id: String| {
+            let is_quarantined = host_loaded
+                .quarantined
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains(&target_id);
+            if is_quarantined {
+                return Ok(false);
+            }
+            let active = host_loaded
+                .active_load_order
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|m| m == &target_id);
+            Ok(active)
+        })?,
+    )?;
+
+    let host_dom = Arc::clone(host);
+    tbl.raw_set(
+        "has_domain",
+        lua.create_function(move |_, domain_name: String| {
+            let Some(domain) = parse_domain_id(&domain_name) else {
+                return Ok(false);
+            };
+            Ok(host_dom.is_domain_usable(domain))
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let weak_vm = Arc::downgrade(vm);
+    tbl.raw_set(
+        "get",
+        lua.create_function(move |lua_ref, (key, default): (String, Option<Value>)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Ok(default.unwrap_or(Value::Nil));
+            };
+            let guard = vm_ref.config.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(val) = guard.get(&key) {
+                json_to_lua(lua_ref, val)
+            } else {
+                Ok(default.unwrap_or(Value::Nil))
+            }
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    tbl.raw_set(
+        "get_all",
+        lua.create_function(move |lua_ref, ()| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return lua_ref.create_table();
+            };
+            let guard = vm_ref.config.read().unwrap_or_else(|e| e.into_inner());
+            let obj = JsonValue::Object(guard.clone());
+            match json_to_lua(lua_ref, &obj)? {
+                Value::Table(t) => Ok(t),
+                _ => lua_ref.create_table(),
+            }
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_c = Arc::clone(host);
+    tbl.raw_set(
+        "set",
+        lua.create_function(move |_, (key, value): (String, Value)| {
+            if key.trim().is_empty() {
+                return Err(LuaError::RuntimeError(
+                    "fablex.config.set key must not be empty".to_owned(),
+                ));
+            }
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Ok(());
+            };
+            let json_val = lua_to_json(&value)?;
+            let snapshot_obj = {
+                let mut guard = vm_ref.config.write().unwrap_or_else(|e| e.into_inner());
+                if json_val.is_null() {
+                    guard.remove(&key);
+                } else {
+                    guard.insert(key, json_val);
+                }
+                JsonValue::Object(guard.clone())
+            };
+            if let Some(ref override_dir) = host_c.config_override_dir {
+                save_user_config_override(override_dir, &vm_ref.mod_id, &snapshot_obj)
+                    .map_err(|e| LuaError::RuntimeError(format!("config save failed: {e}")))?;
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_c = Arc::clone(host);
+    tbl.raw_set(
+        "reload",
+        lua.create_function(move |_, ()| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Ok(false);
+            };
+            let loaded = load_effective_config_map(
+                vm_ref.mod_dir.as_deref(),
+                host_c.config_override_dir.as_deref(),
+                &vm_ref.mod_id,
+            )
+            .map_err(|e| LuaError::RuntimeError(format!("config reload failed: {e}")))?;
+            *vm_ref.config.write().unwrap_or_else(|e| e.into_inner()) = loaded;
+            Ok(true)
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+pub(crate) fn load_effective_config_map(
+    mod_dir: Option<&std::path::Path>,
+    override_dir: Option<&std::path::Path>,
+    mod_id: &str,
+) -> Result<JsonMap<String, JsonValue>, String> {
+    let default_dir = mod_dir
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let override_path = override_dir
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| default_dir.join("_nonexistent_override_"));
+    let loaded: JsonValue =
+        load_mod_config(&default_dir, &override_path, mod_id).map_err(|e| e.to_string())?;
+    match loaded {
+        JsonValue::Object(map) => Ok(map),
+        _ => Ok(JsonMap::new()),
+    }
+}
+
+fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let mod_id = vm.mod_id.clone();
+    let host_get = Arc::clone(host);
+    tbl.raw_set(
+        "get",
+        lua.create_function(move |lua_ref, key: String| {
+            let val_opt: Option<JsonValue> = {
+                let guard = host_get.cosave.lock().unwrap_or_else(|e| e.into_inner());
+                let scoped = guard
+                    .scoped(&mod_id)
+                    .map_err(|e| LuaError::RuntimeError(format!("cosave.get error: {e}")))?;
+                scoped
+                    .get_json::<JsonValue>(&key)
+                    .map_err(|e| LuaError::RuntimeError(format!("cosave.get error: {e}")))?
+            };
+            match val_opt {
+                Some(v) => json_to_lua(lua_ref, &v),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
+    let mod_id = vm.mod_id.clone();
+    let host_set = Arc::clone(host);
+    tbl.raw_set(
+        "set",
+        lua.create_function(move |_, (key, value): (String, Value)| {
+            if key.trim().is_empty() {
+                return Err(LuaError::RuntimeError(
+                    "cosave.set key must not be empty".to_owned(),
+                ));
+            }
+            let json_val = lua_to_json(&value)?;
+            let mut guard = host_set.cosave.lock().unwrap_or_else(|e| e.into_inner());
+            let mut scoped = guard
+                .scoped_mut(&mod_id)
+                .map_err(|e| LuaError::RuntimeError(format!("cosave.set error: {e}")))?;
+            if json_val.is_null() {
+                let _ = scoped
+                    .delete(&key)
+                    .map_err(|e| LuaError::RuntimeError(format!("cosave.set error: {e}")))?;
+            } else {
+                scoped
+                    .set_json(&key, &json_val)
+                    .map_err(|e| LuaError::RuntimeError(format!("cosave.set error: {e}")))?;
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let mod_id = vm.mod_id.clone();
+    let host_del = Arc::clone(host);
+    tbl.raw_set(
+        "delete",
+        lua.create_function(move |_, key: String| {
+            let mut guard = host_del.cosave.lock().unwrap_or_else(|e| e.into_inner());
+            let mut scoped = guard
+                .scoped_mut(&mod_id)
+                .map_err(|e| LuaError::RuntimeError(format!("cosave.delete error: {e}")))?;
+            scoped
+                .delete(&key)
+                .map_err(|e| LuaError::RuntimeError(format!("cosave.delete error: {e}")))
+        })?,
+    )?;
+
+    let mod_id = vm.mod_id.clone();
+    let host_keys = Arc::clone(host);
+    tbl.raw_set(
+        "list_keys",
+        lua.create_function(move |lua_ref, ()| {
+            let keys: Vec<String> = {
+                let guard = host_keys.cosave.lock().unwrap_or_else(|e| e.into_inner());
+                let scoped = guard
+                    .scoped(&mod_id)
+                    .map_err(|e| LuaError::RuntimeError(format!("cosave.list_keys error: {e}")))?;
+                scoped.keys().into_iter().map(str::to_owned).collect()
+            };
+            let out = lua_ref.create_table_with_capacity(keys.len(), 0)?;
+            for (idx, k) in keys.iter().enumerate() {
+                out.raw_set(idx + 1, k.as_str())?;
+            }
+            Ok(out)
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_on = Arc::clone(host);
+    tbl.raw_set(
+        "on",
+        lua.create_function(move |_, (topic, func): (String, Function)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            let token = vm_ref.register_lua_callback(func)?;
+            let weak_inner = Arc::downgrade(&vm_ref);
+            let host_dispatch = Arc::clone(&host_on);
+            let handler = Arc::new(move |ev_topic: &str, payload: &JsonValue| {
+                host_dispatch.invoke_mod_callback(&weak_inner, |v| {
+                    let Some(cb) = v.lookup_lua_callback(token) else {
+                        return Ok(());
+                    };
+                    let lua_payload = json_to_lua(&v.lua, payload)?;
+                    cb.call::<()>((lua_payload, ev_topic))
+                });
+            });
+            let sub_id = host_on
+                .event_bus
+                .subscribe(&vm_ref.mod_id, topic, handler)
+                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            vm_ref.record_handle(DomainCallbackHandle::EventSub(sub_id));
+            Ok(sub_id)
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_off = Arc::clone(host);
+    tbl.raw_set(
+        "off",
+        lua.create_function(move |_, sub_id: u64| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Ok(false);
+            };
+            let removed = host_off
+                .event_bus
+                .unsubscribe_for_mod(&vm_ref.mod_id, sub_id);
+            if removed {
+                vm_ref.remove_event_handle(sub_id);
+            }
+            Ok(removed)
+        })?,
+    )?;
+
+    let host_emit = Arc::clone(host);
+    tbl.raw_set(
+        "emit",
+        lua.create_function(move |_, (topic, payload): (String, Option<Value>)| {
+            let json_payload = match payload {
+                Some(ref v) => lua_to_json(v)?,
+                None => JsonValue::Null,
+            };
+            let count = host_emit
+                .event_bus
+                .emit(&topic, &json_payload)
+                .map_err(|e| {
+                    LuaError::RuntimeError(format!(
+                        "{e} (MAX_EVENT_DISPATCH_DEPTH={MAX_EVENT_DISPATCH_DEPTH})"
+                    ))
+                })?;
+            Ok(count)
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+fn build_hooks_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_on = Arc::clone(host);
+    tbl.raw_set(
+        "on",
+        lua.create_function(
+            move |_, (hook_name, func, priority): (String, Function, Option<i32>)| {
+                let Some(vm_ref) = weak_vm.upgrade() else {
+                    return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+                };
+                let hook_point = parse_hook_point(&hook_name)?;
+                let token = vm_ref.register_lua_callback(func)?;
+                let weak_inner = Arc::downgrade(&vm_ref);
+                let host_dispatch = Arc::clone(&host_on);
+                let cb = Arc::new(move |ctx: &mut HookContext| {
+                    host_dispatch
+                        .invoke_mod_callback(&weak_inner, |v| {
+                            let Some(func_ref) = v.lookup_lua_callback(token) else {
+                                return Ok(HookControl::Continue);
+                            };
+                            let ctx_tbl = hook_context_to_lua(&v.lua, ctx)?;
+                            let ctrl_val: Option<String> = func_ref.call(ctx_tbl.clone())?;
+                            sync_lua_table_back_to_hook_context(&ctx_tbl, ctx)?;
+                            Ok(parse_hook_control(ctrl_val.as_deref()))
+                        })
+                        .unwrap_or(HookControl::Continue)
+                });
+                let handle = host_on.multiplexer.register(
+                    &vm_ref.mod_id,
+                    hook_point,
+                    priority.unwrap_or(0),
+                    cb,
+                );
+                vm_ref.record_handle(DomainCallbackHandle::Multiplexer(handle));
+                Ok(handle.raw())
+            },
+        )?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_off = Arc::clone(host);
+    tbl.raw_set(
+        "off",
+        lua.create_function(move |_, raw_handle: u64| {
+            let handle = CallbackHandle(raw_handle);
+            let removed = host_off.multiplexer.detach_handle(handle);
+            if removed {
+                if let Some(vm_ref) = weak_vm.upgrade() {
+                    vm_ref.remove_multiplexer_handle(handle);
+                }
+            }
+            Ok(removed)
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+fn build_domains_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    if host.is_domain_usable(DomainId::Character) {
+        tbl.raw_set("character", build_character_domain(vm, host)?)?;
+    } else {
+        tbl.raw_set("character", Value::Nil)?;
+    }
+
+    if host.is_domain_usable(DomainId::Ui) {
+        tbl.raw_set("ui", build_ui_domain(vm, host)?)?;
+    } else {
+        tbl.raw_set("ui", Value::Nil)?;
+    }
+
+    if host.is_domain_usable(DomainId::Economy) {
+        tbl.raw_set("economy", build_economy_domain(vm, host)?)?;
+    } else {
+        tbl.raw_set("economy", Value::Nil)?;
+    }
+
+    if host.is_domain_usable(DomainId::NpcSocial) {
+        tbl.raw_set("npc_social", build_npc_social_domain(vm, host)?)?;
+    } else {
+        tbl.raw_set("npc_social", Value::Nil)?;
+    }
+
+    if host.is_domain_usable(DomainId::Combat) {
+        tbl.raw_set("combat", build_combat_domain(vm, host)?)?;
+    } else {
+        tbl.raw_set("combat", Value::Nil)?;
+    }
+
+    if host.is_domain_usable(DomainId::World) {
+        tbl.raw_set("world", build_world_domain(vm, host)?)?;
+    } else {
+        tbl.raw_set("world", Value::Nil)?;
+    }
+
+    Ok(tbl)
+}
+
+fn build_character_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "set_slot_mesh",
+        lua.create_function(
+            move |_, (entity, slot_str, vpath_str): (u64, String, String)| {
+                let slot = parse_character_slot(&slot_str)?;
+                let vpath = VPath::new(&vpath_str).map_err(|e| {
+                    LuaError::RuntimeError(format!("invalid vpath '{vpath_str}': {e}"))
+                })?;
+                with_character(&h, |c| {
+                    c.set_slot_mesh_override(EntityHandle(entity), slot, &vpath)
+                })
+            },
+        )?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "clear_slot_mesh",
+        lua.create_function(move |_, (entity, slot_str): (u64, String)| {
+            let slot = parse_character_slot(&slot_str)?;
+            with_character(&h, |c| {
+                c.clear_slot_mesh_override(EntityHandle(entity), slot)
+            })
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "get_slot_mesh",
+        lua.create_function(move |_, (entity, slot_str): (u64, String)| {
+            let slot = parse_character_slot(&slot_str)?;
+            let res = with_character(&h, |c| c.get_slot_mesh_override(EntityHandle(entity), slot))?;
+            Ok(res.map(|vp| vp.as_str().to_owned()))
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "set_morph_weight",
+        lua.create_function(move |_, (entity, morph_id, weight): (u64, String, f32)| {
+            with_character(&h, |c| {
+                c.set_morph_weight(EntityHandle(entity), &morph_id, weight)
+            })
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "get_morph_weight",
+        lua.create_function(move |_, (entity, morph_id): (u64, String)| {
+            with_character(&h, |c| c.get_morph_weight(EntityHandle(entity), &morph_id))
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "register_wardrobe_item",
+        lua.create_function(move |_, item_tbl: Table| {
+            let namespaced_id: String = item_tbl.get("namespaced_id")?;
+            let slot_str: String = item_tbl.get("slot")?;
+            let model_str: String = item_tbl.get("model_vpath")?;
+            let material_str: Option<String> = item_tbl.get("material_vpath")?;
+            let item = WardrobeItem {
+                namespaced_id,
+                slot: parse_character_slot(&slot_str)?,
+                model_vpath: VPath::new(&model_str)
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?,
+                material_vpath: material_str
+                    .map(|s| VPath::new(&s))
+                    .transpose()
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))?,
+            };
+            with_character(&h, |c| c.register_wardrobe_item(item))
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "list_wardrobe",
+        lua.create_function(move |lua_ref, ()| {
+            let items = with_character(&h, |c| c.list_wardrobe_items())?;
+            let out = lua_ref.create_table_with_capacity(items.len(), 0)?;
+            for (idx, item) in items.iter().enumerate() {
+                out.raw_set(idx + 1, wardrobe_to_lua(lua_ref, item)?)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+fn build_ui_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "is_overlay_enabled",
+        lua.create_function(move |_, ()| with_ui(&h, |ui| Ok(ui.is_overlay_enabled())))?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "set_input_capture",
+        lua.create_function(move |_, state_tbl: Table| {
+            let keyboard = state_tbl.get::<Option<bool>>("keyboard")?.unwrap_or(false);
+            let mouse = state_tbl.get::<Option<bool>>("mouse")?.unwrap_or(false);
+            let gamepad = state_tbl.get::<Option<bool>>("gamepad")?.unwrap_or(false);
+            let state = InputCaptureState {
+                keyboard,
+                mouse,
+                gamepad,
+            };
+            with_ui(&h, |ui| {
+                ui.set_input_capture(state)
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))
+            })
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "get_input_capture",
+        lua.create_function(move |lua_ref, ()| {
+            with_ui(&h, |ui| {
+                let state = ui.input_capture();
+                let out = lua_ref.create_table()?;
+                out.raw_set("keyboard", state.keyboard)?;
+                out.raw_set("mouse", state.mouse)?;
+                out.raw_set("gamepad", state.gamepad)?;
+                Ok(out)
+            })
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_cb = Arc::clone(host);
+    tbl.raw_set(
+        "on_menu_event",
+        lua.create_function(move |_, func: Function| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            let token = vm_ref.register_lua_callback(func)?;
+            let weak_inner = Arc::downgrade(&vm_ref);
+            let host_dispatch = Arc::clone(&host_cb);
+            let cb = Arc::new(move |ev: &MenuEvent| {
+                let _ = host_dispatch.invoke_mod_callback(&weak_inner, |v| {
+                    let Some(f) = v.lookup_lua_callback(token) else {
+                        return Ok(());
+                    };
+                    let ev_tbl = v.lua.create_table()?;
+                    ev_tbl.raw_set("menu_id", ev.menu_id.as_str())?;
+                    ev_tbl.raw_set(
+                        "kind",
+                        match ev.kind {
+                            MenuEventKind::Opened => "opened",
+                            MenuEventKind::Closed => "closed",
+                        },
+                    )?;
+                    f.call::<()>(ev_tbl)
+                });
+            });
+            let handle = with_ui(&host_cb, |ui| {
+                ui.subscribe_menu_event(cb)
+                    .map_err(|e| LuaError::RuntimeError(e.to_string()))
+            })?;
+            vm_ref.record_handle(DomainCallbackHandle::UiMenu(handle));
+            Ok(handle.raw())
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+fn build_economy_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_cb = Arc::clone(host);
+    tbl.raw_set(
+        "on_price_calc",
+        lua.create_function(move |_, (func, priority): (Function, Option<i32>)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            let token = vm_ref.register_lua_callback(func)?;
+            let weak_inner = Arc::downgrade(&vm_ref);
+            let host_dispatch = Arc::clone(&host_cb);
+            let cb = Arc::new(move |ev: &mut PriceCalcEvent| {
+                host_dispatch
+                    .invoke_mod_callback(&weak_inner, |v| {
+                        let Some(f) = v.lookup_lua_callback(token) else {
+                            return Ok(HookControl::Continue);
+                        };
+                        let ev_tbl = v.lua.create_table()?;
+                        ev_tbl.raw_set("shop_id", ev.shop_id.as_str())?;
+                        ev_tbl.raw_set("item_id", ev.item_id.as_str())?;
+                        ev_tbl.raw_set("is_buying", ev.is_buying)?;
+                        ev_tbl.raw_set("base_price", ev.base_price)?;
+                        ev_tbl.raw_set("final_price", ev.final_price)?;
+                        ev_tbl.raw_set("reputation_modifier", ev.reputation_modifier)?;
+                        let ctrl: Option<String> = f.call(ev_tbl.clone())?;
+                        if let Ok(updated) = ev_tbl.get::<i64>("final_price") {
+                            ev.final_price = updated;
+                        }
+                        Ok(parse_hook_control(ctrl.as_deref()))
+                    })
+                    .unwrap_or(HookControl::Continue)
+            });
+            let handle = with_economy(&host_cb, |ec| {
+                ec.register_price_calc_hook(priority.unwrap_or(0), cb)
+            })?;
+            vm_ref.record_handle(DomainCallbackHandle::Economy(handle));
+            Ok(handle.raw())
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+fn build_npc_social_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "set_memory_flag",
+        lua.create_function(move |_, (npc_id, flag, value): (String, String, i64)| {
+            with_npc_social(&h, |n| n.set_memory_flag(&npc_id, &flag, value))
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "get_memory_flag",
+        lua.create_function(move |_, (npc_id, flag): (String, String)| {
+            with_npc_social(&h, |n| n.get_memory_flag(&npc_id, &flag))
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "set_settlement_reputation",
+        lua.create_function(move |_, (settlement_id, rep): (String, f32)| {
+            with_npc_social(&h, |n| n.set_settlement_reputation(&settlement_id, rep))
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "get_settlement_reputation",
+        lua.create_function(move |_, settlement_id: String| {
+            with_npc_social(&h, |n| n.get_settlement_reputation(&settlement_id))
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_cb = Arc::clone(host);
+    tbl.raw_set(
+        "on_relationship_change",
+        lua.create_function(move |_, (func, priority): (Function, Option<i32>)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            let token = vm_ref.register_lua_callback(func)?;
+            let weak_inner = Arc::downgrade(&vm_ref);
+            let host_dispatch = Arc::clone(&host_cb);
+            let cb = Arc::new(move |ev: &mut NpcRelationshipEvent| {
+                host_dispatch
+                    .invoke_mod_callback(&weak_inner, |v| {
+                        let Some(f) = v.lookup_lua_callback(token) else {
+                            return Ok(HookControl::Continue);
+                        };
+                        let ev_tbl = v.lua.create_table()?;
+                        ev_tbl.raw_set("npc_id", ev.npc_id.as_str())?;
+                        ev_tbl.raw_set("relation_kind", ev.relation_kind.as_str())?;
+                        ev_tbl.raw_set("affinity_delta", ev.affinity_delta)?;
+                        ev_tbl.raw_set("current_affinity", ev.current_affinity)?;
+                        let ctrl: Option<String> = f.call(ev_tbl.clone())?;
+                        if let Ok(delta) = ev_tbl.get::<f32>("affinity_delta") {
+                            ev.affinity_delta = delta;
+                        }
+                        if let Ok(cur) = ev_tbl.get::<f32>("current_affinity") {
+                            ev.current_affinity = cur;
+                        }
+                        Ok(parse_hook_control(ctrl.as_deref()))
+                    })
+                    .unwrap_or(HookControl::Continue)
+            });
+            let handle = with_npc_social(&host_cb, |n| {
+                n.register_relationship_hook(priority.unwrap_or(0), cb)
+            })?;
+            vm_ref.record_handle(DomainCallbackHandle::NpcSocial(handle));
+            Ok(handle.raw())
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+fn build_combat_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "override_weapon_stat",
+        lua.create_function(
+            move |_, (weapon_id, stat_name, value): (String, String, f32)| {
+                with_combat(&h, |c| {
+                    c.override_weapon_stat(&weapon_id, &stat_name, value)
+                })
+            },
+        )?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "get_weapon_stat_override",
+        lua.create_function(move |_, (weapon_id, stat_name): (String, String)| {
+            with_combat(&h, |c| c.get_weapon_stat_override(&weapon_id, &stat_name))
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_cb = Arc::clone(host);
+    tbl.raw_set(
+        "on_damage",
+        lua.create_function(move |_, (func, priority): (Function, Option<i32>)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            let token = vm_ref.register_lua_callback(func)?;
+            let weak_inner = Arc::downgrade(&vm_ref);
+            let host_dispatch = Arc::clone(&host_cb);
+            let cb = Arc::new(move |ev: &mut CombatDamageEvent| {
+                host_dispatch
+                    .invoke_mod_callback(&weak_inner, |v| {
+                        let Some(f) = v.lookup_lua_callback(token) else {
+                            return Ok(HookControl::Continue);
+                        };
+                        let ev_tbl = v.lua.create_table()?;
+                        ev_tbl.raw_set("attacker", ev.attacker.0)?;
+                        ev_tbl.raw_set("defender", ev.defender.0)?;
+                        ev_tbl.raw_set("damage_kind", format_damage_kind(ev.damage_kind))?;
+                        ev_tbl.raw_set("base_damage", ev.base_damage)?;
+                        ev_tbl.raw_set("final_damage", ev.final_damage)?;
+                        ev_tbl.raw_set("is_critical", ev.is_critical)?;
+                        let ctrl: Option<String> = f.call(ev_tbl.clone())?;
+                        if let Ok(updated) = ev_tbl.get::<f32>("final_damage") {
+                            ev.final_damage = updated;
+                        }
+                        Ok(parse_hook_control(ctrl.as_deref()))
+                    })
+                    .unwrap_or(HookControl::Continue)
+            });
+            let handle = with_combat(&host_cb, |c| {
+                c.register_damage_hook(priority.unwrap_or(0), cb)
+            })?;
+            vm_ref.record_handle(DomainCallbackHandle::Combat(handle));
+            Ok(handle.raw())
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+fn build_world_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "set_quest_stage",
+        lua.create_function(move |_, (quest_id, stage): (String, i32)| {
+            with_world(&h, |w| w.set_quest_stage(&quest_id, stage))
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "get_quest_stage",
+        lua.create_function(move |_, quest_id: String| {
+            with_world(&h, |w| w.get_quest_stage(&quest_id))
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "set_time_of_day",
+        lua.create_function(move |_, hours: f32| with_world(&h, |w| w.set_time_of_day(hours)))?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "get_time_of_day",
+        lua.create_function(move |_, ()| with_world(&h, |w| w.time_of_day()))?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "set_weather_override",
+        lua.create_function(move |_, weather_id: Option<String>| {
+            with_world(&h, |w| w.set_weather_override(weather_id.as_deref()))
+        })?,
+    )?;
+
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "get_weather_override",
+        lua.create_function(move |_, ()| with_world(&h, |w| w.weather_override()))?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "mount_audio_override",
+        lua.create_function(move |_, (cue_str, ov_str): (String, String)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            let cue = VPath::new(&cue_str).map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let ov = VPath::new(&ov_str).map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let handle = with_world(&h, |w| w.mount_audio_override(&cue, &ov))?;
+            vm_ref.record_handle(DomainCallbackHandle::WorldAudio(handle));
+            Ok(handle.raw())
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_cb = Arc::clone(host);
+    tbl.raw_set(
+        "on_quest_stage",
+        lua.create_function(move |_, (func, priority): (Function, Option<i32>)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            let token = vm_ref.register_lua_callback(func)?;
+            let weak_inner = Arc::downgrade(&vm_ref);
+            let host_dispatch = Arc::clone(&host_cb);
+            let cb = Arc::new(move |ev: &QuestStageEvent| {
+                host_dispatch
+                    .invoke_mod_callback(&weak_inner, |v| {
+                        let Some(f) = v.lookup_lua_callback(token) else {
+                            return Ok(HookControl::Continue);
+                        };
+                        let ev_tbl = v.lua.create_table()?;
+                        ev_tbl.raw_set("quest_id", ev.quest_id.as_str())?;
+                        ev_tbl.raw_set("previous_stage", ev.previous_stage)?;
+                        ev_tbl.raw_set("new_stage", ev.new_stage)?;
+                        let ctrl: Option<String> = f.call(ev_tbl)?;
+                        Ok(parse_hook_control(ctrl.as_deref()))
+                    })
+                    .unwrap_or(HookControl::Continue)
+            });
+            let handle = with_world(&host_cb, |w| {
+                w.register_quest_stage_hook(priority.unwrap_or(0), cb)
+            })?;
+            vm_ref.record_handle(DomainCallbackHandle::World(handle));
+            Ok(handle.raw())
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_cb = Arc::clone(host);
+    tbl.raw_set(
+        "on_demon_door",
+        lua.create_function(move |_, (func, priority): (Function, Option<i32>)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            let token = vm_ref.register_lua_callback(func)?;
+            let weak_inner = Arc::downgrade(&vm_ref);
+            let host_dispatch = Arc::clone(&host_cb);
+            let cb = Arc::new(move |ev: &mut DemonDoorEvent| {
+                host_dispatch
+                    .invoke_mod_callback(&weak_inner, |v| {
+                        let Some(f) = v.lookup_lua_callback(token) else {
+                            return Ok(HookControl::Continue);
+                        };
+                        let ev_tbl = v.lua.create_table()?;
+                        ev_tbl.raw_set("door_id", ev.door_id.as_str())?;
+                        ev_tbl.raw_set("player", ev.player.0)?;
+                        ev_tbl.raw_set("unlocked", ev.unlocked)?;
+                        let ctrl: Option<String> = f.call(ev_tbl.clone())?;
+                        if let Ok(unlocked) = ev_tbl.get::<bool>("unlocked") {
+                            ev.unlocked = unlocked;
+                        }
+                        Ok(parse_hook_control(ctrl.as_deref()))
+                    })
+                    .unwrap_or(HookControl::Continue)
+            });
+            let handle = with_world(&host_cb, |w| {
+                w.register_demon_door_hook(priority.unwrap_or(0), cb)
+            })?;
+            vm_ref.record_handle(DomainCallbackHandle::World(handle));
+            Ok(handle.raw())
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+fn wardrobe_to_lua(lua: &mlua::Lua, item: &WardrobeItem) -> LuaResult<Table> {
+    let tbl = lua.create_table()?;
+    tbl.raw_set("namespaced_id", item.namespaced_id.as_str())?;
+    tbl.raw_set("slot", format_character_slot(item.slot))?;
+    tbl.raw_set("model_vpath", item.model_vpath.as_str())?;
+    tbl.raw_set(
+        "material_vpath",
+        match &item.material_vpath {
+            Some(vp) => Value::String(lua.create_string(vp.as_str())?),
+            None => Value::Nil,
+        },
+    )?;
+    Ok(tbl)
+}
+
+fn parse_domain_id(name: &str) -> Option<DomainId> {
+    match name {
+        "character" => Some(DomainId::Character),
+        "ui" => Some(DomainId::Ui),
+        "economy" => Some(DomainId::Economy),
+        "npc_social" => Some(DomainId::NpcSocial),
+        "combat" => Some(DomainId::Combat),
+        "world" => Some(DomainId::World),
+        _ => None,
+    }
+}
+
+fn parse_hook_point(name: &str) -> LuaResult<HookPoint> {
+    match name {
+        "tick" => Ok(HookPoint::Tick),
+        "world_pre_init" => Ok(HookPoint::WorldPreInit),
+        "world_ready" => Ok(HookPoint::WorldReady),
+        "asset_resolve" => Ok(HookPoint::AssetResolve),
+        "ui_render" => Ok(HookPoint::UiRender),
+        "menu_event" => Ok(HookPoint::MenuEvent),
+        "shop_populate" => Ok(HookPoint::ShopPopulate),
+        "price_calc" => Ok(HookPoint::PriceCalc),
+        "property_rent" => Ok(HookPoint::PropertyRent),
+        "job_reward" => Ok(HookPoint::JobReward),
+        "npc_routine" => Ok(HookPoint::NpcRoutine),
+        "npc_relationship" => Ok(HookPoint::NpcRelationship),
+        "combat_damage" => Ok(HookPoint::CombatDamage),
+        "spell_upgrade" => Ok(HookPoint::SpellUpgrade),
+        "combat_finisher" => Ok(HookPoint::CombatFinisher),
+        "encounter_spawn" => Ok(HookPoint::EncounterSpawn),
+        "quest_stage_changed" => Ok(HookPoint::QuestStageChanged),
+        "demon_door" => Ok(HookPoint::DemonDoor),
+        "region_stream" => Ok(HookPoint::RegionStream),
+        "save_load" => Ok(HookPoint::SaveLoad),
+        "save_write" => Ok(HookPoint::SaveWrite),
+        other => {
+            if let Some(custom) = other.strip_prefix("custom:") {
+                if !custom.is_empty() {
+                    return Ok(HookPoint::Custom(custom.to_owned()));
+                }
+            }
+            Err(LuaError::RuntimeError(format!(
+                "unknown hook point '{other}'"
+            )))
+        }
+    }
+}
+
+fn format_hook_point(hp: &HookPoint) -> String {
+    match hp {
+        HookPoint::Tick => "tick".to_owned(),
+        HookPoint::WorldPreInit => "world_pre_init".to_owned(),
+        HookPoint::WorldReady => "world_ready".to_owned(),
+        HookPoint::AssetResolve => "asset_resolve".to_owned(),
+        HookPoint::UiRender => "ui_render".to_owned(),
+        HookPoint::MenuEvent => "menu_event".to_owned(),
+        HookPoint::ShopPopulate => "shop_populate".to_owned(),
+        HookPoint::PriceCalc => "price_calc".to_owned(),
+        HookPoint::PropertyRent => "property_rent".to_owned(),
+        HookPoint::JobReward => "job_reward".to_owned(),
+        HookPoint::NpcRoutine => "npc_routine".to_owned(),
+        HookPoint::NpcRelationship => "npc_relationship".to_owned(),
+        HookPoint::CombatDamage => "combat_damage".to_owned(),
+        HookPoint::SpellUpgrade => "spell_upgrade".to_owned(),
+        HookPoint::CombatFinisher => "combat_finisher".to_owned(),
+        HookPoint::EncounterSpawn => "encounter_spawn".to_owned(),
+        HookPoint::QuestStageChanged => "quest_stage_changed".to_owned(),
+        HookPoint::DemonDoor => "demon_door".to_owned(),
+        HookPoint::RegionStream => "region_stream".to_owned(),
+        HookPoint::SaveLoad => "save_load".to_owned(),
+        HookPoint::SaveWrite => "save_write".to_owned(),
+        HookPoint::Custom(name) => format!("custom:{name}"),
+    }
+}
+
+fn hook_context_to_lua(lua: &mlua::Lua, ctx: &HookContext) -> LuaResult<Table> {
+    let tbl = lua.create_table()?;
+    tbl.raw_set("hook_point", format_hook_point(&ctx.hook_point))?;
+    tbl.raw_set("dt_seconds", ctx.dt_seconds)?;
+    tbl.raw_set(
+        "source_mod",
+        match &ctx.source_mod {
+            Some(s) => Value::String(lua.create_string(s)?),
+            None => Value::Nil,
+        },
+    )?;
+    tbl.raw_set(
+        "vpath",
+        match &ctx.vpath {
+            Some(vp) => Value::String(lua.create_string(vp.as_str())?),
+            None => Value::Nil,
+        },
+    )?;
+    tbl.raw_set("cancelled", ctx.cancelled)?;
+
+    let data_tbl = lua.create_table()?;
+    for (k, v) in &ctx.data {
+        let lua_v = match v {
+            HookValue::Bool(b) => Value::Boolean(*b),
+            HookValue::Int(i) => Value::Integer(*i),
+            HookValue::Float(f) => Value::Number(*f),
+            HookValue::String(s) => Value::String(lua.create_string(s)?),
+            HookValue::Vec3(arr) => {
+                let vt = lua.create_table_with_capacity(3, 0)?;
+                vt.raw_set(1, arr[0])?;
+                vt.raw_set(2, arr[1])?;
+                vt.raw_set(3, arr[2])?;
+                Value::Table(vt)
+            }
+        };
+        data_tbl.raw_set(k.as_str(), lua_v)?;
+    }
+    tbl.raw_set("data", data_tbl)?;
+    Ok(tbl)
+}
+
+fn sync_lua_table_back_to_hook_context(tbl: &Table, ctx: &mut HookContext) -> LuaResult<()> {
+    if let Ok(cancelled) = tbl.get::<bool>("cancelled") {
+        ctx.cancelled = cancelled;
+    }
+    if let Ok(data_tbl) = tbl.get::<Table>("data") {
+        let mut updated = BTreeMap::new();
+        for pair in data_tbl.pairs::<String, Value>() {
+            let (k, v) = pair?;
+            let hv = match v {
+                Value::Boolean(b) => HookValue::Bool(b),
+                Value::Integer(i) => HookValue::Int(i),
+                Value::Number(n) => HookValue::Float(n),
+                Value::String(s) => HookValue::String(s.to_string_lossy()),
+                Value::Nil => continue,
+                _ => continue,
+            };
+            updated.insert(k, hv);
+        }
+        ctx.data = updated;
+    }
+    Ok(())
+}
+
+fn parse_hook_control(ctrl: Option<&str>) -> HookControl {
+    match ctrl {
+        Some("stop_propagation") => HookControl::StopPropagation,
+        Some("cancel") => HookControl::Cancel,
+        _ => HookControl::Continue,
+    }
+}
+
+fn parse_character_slot(raw: &str) -> LuaResult<CharacterSlot> {
+    match raw {
+        "head" => Ok(CharacterSlot::Head),
+        "torso" => Ok(CharacterSlot::Torso),
+        "hands" => Ok(CharacterSlot::Hands),
+        "legs" => Ok(CharacterSlot::Legs),
+        "hair" => Ok(CharacterSlot::Hair),
+        "weapon" => Ok(CharacterSlot::Weapon),
+        other => Err(LuaError::RuntimeError(format!(
+            "unknown character slot '{other}'"
+        ))),
+    }
+}
+
+fn format_character_slot(slot: CharacterSlot) -> &'static str {
+    match slot {
+        CharacterSlot::Head => "head",
+        CharacterSlot::Torso => "torso",
+        CharacterSlot::Hands => "hands",
+        CharacterSlot::Legs => "legs",
+        CharacterSlot::Hair => "hair",
+        CharacterSlot::Weapon => "weapon",
+    }
+}
+
+fn format_damage_kind(kind: DamageKind) -> &'static str {
+    match kind {
+        DamageKind::Melee => "melee",
+        DamageKind::Ranged => "ranged",
+        DamageKind::WillSpell => "will_spell",
+        DamageKind::Environmental => "environmental",
+        DamageKind::Other => "other",
+    }
+}

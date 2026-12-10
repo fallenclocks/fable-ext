@@ -442,8 +442,8 @@ impl CoSaveStore {
             let key_bytes = &payload[pos..pos + key_len];
             pos += key_len;
 
-            let key_str =
-                std::str::from_utf8(key_bytes).map_err(|source| CoSaveError::InvalidUtf8 { source })?;
+            let key_str = std::str::from_utf8(key_bytes)
+                .map_err(|source| CoSaveError::InvalidUtf8 { source })?;
             validate_namespaced_key(key_str)?;
 
             if let Some(ref prev) = prev_key {
@@ -545,20 +545,20 @@ impl CoSaveStore {
         out.extend_from_slice(&COSAVE_MAGIC);
         out.extend_from_slice(&COSAVE_FORMAT_VERSION.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        let entry_count = u32::try_from(self.entries.len()).map_err(|_| {
-            CoSaveError::EntryLimitExceeded {
+        let entry_count =
+            u32::try_from(self.entries.len()).map_err(|_| CoSaveError::EntryLimitExceeded {
                 actual: self.entries.len(),
                 max: MAX_COSAVE_ENTRIES,
-            }
-        })?;
+            })?;
         out.extend_from_slice(&entry_count.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes()); // CRC32 placeholder
 
         for (key, val) in &self.entries {
-            let key_len = u32::try_from(key.len()).map_err(|_| CoSaveError::InvalidNamespacedKey {
-                key: key.clone(),
-                reason: "key length overflows u32",
-            })?;
+            let key_len =
+                u32::try_from(key.len()).map_err(|_| CoSaveError::InvalidNamespacedKey {
+                    key: key.clone(),
+                    reason: "key length overflows u32",
+                })?;
             let val_len = u32::try_from(val.len()).map_err(|_| CoSaveError::ValueTooLarge {
                 actual: val.len(),
                 max: MAX_COSAVE_VALUE_BYTES,
@@ -736,8 +736,7 @@ impl<'a> ScopedCoSave<'a> {
 
     /// Serializes `value` as JSON and writes it to `<mod_id>:<slug>`.
     pub fn set_json<T: Serialize>(&mut self, slug: &str, value: &T) -> Result<(), CoSaveError> {
-        let bytes =
-            serde_json::to_vec(value).map_err(|source| CoSaveError::Json { source })?;
+        let bytes = serde_json::to_vec(value).map_err(|source| CoSaveError::Json { source })?;
         self.set(slug, bytes)
     }
 
@@ -750,7 +749,9 @@ impl<'a> ScopedCoSave<'a> {
 
     /// Removes all entries belonging strictly to `self.mod_id`, leaving all other mods intact.
     pub fn clear(&mut self) {
-        self.store.entries.retain(|k, _| !k.starts_with(&self.prefix));
+        self.store
+            .entries
+            .retain(|k, _| !k.starts_with(&self.prefix));
     }
 
     /// Returns all sorted slugs belonging strictly to `self.mod_id` (prefix stripped).

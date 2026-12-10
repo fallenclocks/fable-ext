@@ -216,9 +216,7 @@ fn disambiguate_grub(bytes: &[u8], ext: Option<&str>) -> AssetFormat {
     let tags = &tag_buf[..tag_count];
     let has_txcb = tags.iter().any(|t| t == b"TXCB");
     if has_txcb
-        || ext.is_some_and(|e| {
-            e.eq_ignore_ascii_case("swatchbin") || e.eq_ignore_ascii_case("pb")
-        })
+        || ext.is_some_and(|e| e.eq_ignore_ascii_case("swatchbin") || e.eq_ignore_ascii_case("pb"))
     {
         return AssetFormat::SwatchBin;
     }
@@ -229,9 +227,7 @@ fn disambiguate_grub(bytes: &[u8], ext: Option<&str>) -> AssetFormat {
     let has_shader = tags
         .iter()
         .any(|t| matches!(t, b"SHDR" | b"DXBC" | b"DXIL"));
-    if ext.is_some_and(|e| e.eq_ignore_ascii_case("shaderbin"))
-        || (has_shader && !has_model_core)
-    {
+    if ext.is_some_and(|e| e.eq_ignore_ascii_case("shaderbin")) || (has_shader && !has_model_core) {
         return AssetFormat::ShaderBin;
     }
 

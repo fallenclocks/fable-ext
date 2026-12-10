@@ -767,7 +767,8 @@ pub fn encode_swatchbin_grub_durango(
     }
 
     let (encoding, color_profile) = dxgi_to_forzatech_encoding(spec.dxgi_format);
-    let raw_flags = u32::from(spec.is_cubemap) | ((encoding & 0x3F) << 5) | ((color_profile & 0x07) << 20);
+    let raw_flags =
+        u32::from(spec.is_cubemap) | ((encoding & 0x3F) << 5) | ((color_profile & 0x07) << 20);
 
     let mut txch = Vec::with_capacity(35);
     txch.extend_from_slice(&spec.guid.unwrap_or([0u8; 16]));
@@ -796,10 +797,11 @@ pub fn encode_direct_txcb(spec: &SwatchBinSpec, payload: &[u8]) -> Result<Vec<u8
         spec.mip_count,
         spec.array_size,
     )?;
-    let payload_len_u32 = u32::try_from(payload.len()).map_err(|_| FormatError::BoundsOverflow {
-        context: "swatchbin.encode_direct_txcb",
-        detail: "payload exceeds u32::MAX".to_string(),
-    })?;
+    let payload_len_u32 =
+        u32::try_from(payload.len()).map_err(|_| FormatError::BoundsOverflow {
+            context: "swatchbin.encode_direct_txcb",
+            detail: "payload exceeds u32::MAX".to_string(),
+        })?;
     let mut flags = u16::from(spec.is_cubemap);
     if spec.guid.is_some() {
         flags |= 0x02;

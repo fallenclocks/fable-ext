@@ -71,11 +71,7 @@ pub struct FablexCharacterV0 {
     pub domain_ctx: *mut c_void,
     /// Overrides the mesh virtual path for an appearance slot (`slot` maps to `FablexCharacterSlot`).
     pub set_slot_mesh_override: Option<
-        unsafe extern "C" fn(
-            domain_ctx: *mut c_void,
-            slot: u32,
-            vpath: FablexStr,
-        ) -> FablexStatus,
+        unsafe extern "C" fn(domain_ctx: *mut c_void, slot: u32, vpath: FablexStr) -> FablexStatus,
     >,
     /// Reads the current morph weight for `morph_id` on `entity` into `*out_weight`.
     pub get_morph_weight: Option<
@@ -221,10 +217,7 @@ pub struct FablexUiV0 {
     >,
     /// Unregisters a previously registered overlay panel handle.
     pub unregister_panel: Option<
-        unsafe extern "C" fn(
-            domain_ctx: *mut c_void,
-            handle: FablexUiPanelHandle,
-        ) -> FablexStatus,
+        unsafe extern "C" fn(domain_ctx: *mut c_void, handle: FablexUiPanelHandle) -> FablexStatus,
     >,
     /// Updates keyboard, mouse, and gamepad input capture gating flags.
     pub set_input_capture: Option<
@@ -856,9 +849,8 @@ pub struct FablexWorldV0 {
         ) -> FablexStatus,
     >,
     /// Sets the in-game time of day in hours (`0.0..=24.0`).
-    pub set_time_of_day: Option<
-        unsafe extern "C" fn(domain_ctx: *mut c_void, hours_0_to_24: f32) -> FablexStatus,
-    >,
+    pub set_time_of_day:
+        Option<unsafe extern "C" fn(domain_ctx: *mut c_void, hours_0_to_24: f32) -> FablexStatus>,
     /// Overrides the active weather preset (empty string clears the override).
     pub set_weather_override: Option<
         unsafe extern "C" fn(domain_ctx: *mut c_void, weather_id: FablexStr) -> FablexStatus,

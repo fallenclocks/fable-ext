@@ -1,0 +1,522 @@
+//! Structured diagnostics and the locked Phase 0 `FX-E*` error code catalog.
+//!
+//! Every diagnostic emitted across FableExt carries six mandatory fields (`code`,
+//! `severity`, `what`, `mods`, `why`, `how_to_fix`) plus an optional `location`,
+//! matching `fablex check --json` and `mo2-plugin/fablex_diagnose.py`.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// Severity classification for structured [`Diagnostic`] entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    /// Fatal configuration, dependency, conflict, or runtime quarantine error.
+    Error,
+    /// Non-fatal conflict or deprecation notice (promoted to failure by `--strict`).
+    Warning,
+    /// Informational notice (e.g., Last-Writer-Wins soft override `FX-E205`).
+    Info,
+}
+
+impl Severity {
+    /// Returns the canonical lowercase string label (`"error"`, `"warning"`, or `"info"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warning => "warning",
+            Self::Info => "info",
+        }
+    }
+}
+
+impl fmt::Display for Severity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Subsystem category for an [`ErrorCode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ErrorCategory {
+    /// `FX-E1xx`: Manifest, schema, dependency, and load-order resolution.
+    ManifestAndLoadOrder,
+    /// `FX-E2xx`: VFS overrides, asset headers, and `.bxml` patch engine.
+    VfsAndPatchEngine,
+    /// `FX-E3xx`: Engine bridge signatures and DX12 overlay runtime.
+    BridgeAndOverlay,
+    /// `FX-E4xx`: Tier 2 Lua sandbox, Tier 3 SEH/FFI faults, and boot rollback.
+    RuntimeAndRollback,
+}
+
+/// Complete locked Phase 0 error code catalog (`FX-E101` through `FX-E407`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ErrorCode {
+    /// Invalid `manifest.json` syntax, schema violation, or invalid `mod_id`.
+    FxE101,
+    /// Missing required mod dependency or incompatible SemVer range.
+    FxE102,
+    /// Mod `game_build_range` does not match the active Fable game build.
+    FxE103,
+    /// Dependency or `load_after` cycle detected in mod load graph.
+    FxE104,
+    /// Mod targets an unsupported `abi_version`.
+    FxE108,
+    /// Required `0.x-experimental` RPG domain is unavailable or degraded.
+    FxE109,
+    /// Invalid `fablex_load_order.json` syntax or schema violation.
+    FxE112,
+    /// Invalid `.patch.json` schema or forbidden positional selector (`[N]`).
+    FxE201,
+    /// Typed value coercion or arithmetic type mismatch against ForzaTech field type.
+    FxE202,
+    /// Invalid or corrupt ForzaTech binary asset header.
+    FxE203,
+    /// Informational Last-Writer-Wins `set` + `set` scalar override.
+    FxE205,
+    /// Exclusive virtual path or patch target ownership collision.
+    FxE209,
+    /// Later whole-file `assets/` override discards earlier `.bxml` patches.
+    FxE210,
+    /// Patch selector matched zero target nodes/attributes (`on_missing`).
+    FxE214,
+    /// Patch selector matched multiple targets without `allow_multi_match: true`.
+    FxE215,
+    /// Patch targets a node/subtree removed by an earlier mod.
+    FxE216,
+    /// Byte-pattern signature unresolved on current game build; domain degraded.
+    FxE302,
+    /// DX12 UI overlay disabled via safe-mode fallback (`ui.overlay_enabled = false`).
+    FxE310,
+    /// DX12 graphics device removed or reset.
+    FxE312,
+    /// Lua 5.4 syntax or runtime error caught and quarantined per-mod with traceback.
+    FxE401,
+    /// Lua 5.4 mod exceeded memory or per-call instruction quota and was quarantined.
+    FxE402,
+    /// Tier 3 native SEH hardware exception attributed at the FFI boundary.
+    FxE405,
+    /// Tier 3 native plugin returned a logical `FablexStatus` error.
+    FxE406,
+    /// Transactional boot rollback reverted staged mounts, callbacks, and VMs.
+    FxE407,
+}
+
+impl ErrorCode {
+    /// All 24 locked Phase 0 `FX-E*` diagnostic codes in canonical ascending order.
+    pub const ALL: [Self; 24] = [
+        Self::FxE101,
+        Self::FxE102,
+        Self::FxE103,
+        Self::FxE104,
+        Self::FxE108,
+        Self::FxE109,
+        Self::FxE112,
+        Self::FxE201,
+        Self::FxE202,
+        Self::FxE203,
+        Self::FxE205,
+        Self::FxE209,
+        Self::FxE210,
+        Self::FxE214,
+        Self::FxE215,
+        Self::FxE216,
+        Self::FxE302,
+        Self::FxE310,
+        Self::FxE312,
+        Self::FxE401,
+        Self::FxE402,
+        Self::FxE405,
+        Self::FxE406,
+        Self::FxE407,
+    ];
+
+    /// Returns the canonical `"FX-Exxx"` string code.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FxE101 => "FX-E101",
+            Self::FxE102 => "FX-E102",
+            Self::FxE103 => "FX-E103",
+            Self::FxE104 => "FX-E104",
+            Self::FxE108 => "FX-E108",
+            Self::FxE109 => "FX-E109",
+            Self::FxE112 => "FX-E112",
+            Self::FxE201 => "FX-E201",
+            Self::FxE202 => "FX-E202",
+            Self::FxE203 => "FX-E203",
+            Self::FxE205 => "FX-E205",
+            Self::FxE209 => "FX-E209",
+            Self::FxE210 => "FX-E210",
+            Self::FxE214 => "FX-E214",
+            Self::FxE215 => "FX-E215",
+            Self::FxE216 => "FX-E216",
+            Self::FxE302 => "FX-E302",
+            Self::FxE310 => "FX-E310",
+            Self::FxE312 => "FX-E312",
+            Self::FxE401 => "FX-E401",
+            Self::FxE402 => "FX-E402",
+            Self::FxE405 => "FX-E405",
+            Self::FxE406 => "FX-E406",
+            Self::FxE407 => "FX-E407",
+        }
+    }
+
+    /// Returns the subsystem [`ErrorCategory`] for this diagnostic code.
+    #[must_use]
+    pub const fn category(self) -> ErrorCategory {
+        match self {
+            Self::FxE101
+            | Self::FxE102
+            | Self::FxE103
+            | Self::FxE104
+            | Self::FxE108
+            | Self::FxE109
+            | Self::FxE112 => ErrorCategory::ManifestAndLoadOrder,
+            Self::FxE201
+            | Self::FxE202
+            | Self::FxE203
+            | Self::FxE205
+            | Self::FxE209
+            | Self::FxE210
+            | Self::FxE214
+            | Self::FxE215
+            | Self::FxE216 => ErrorCategory::VfsAndPatchEngine,
+            Self::FxE302 | Self::FxE310 | Self::FxE312 => ErrorCategory::BridgeAndOverlay,
+            Self::FxE401 | Self::FxE402 | Self::FxE405 | Self::FxE406 | Self::FxE407 => {
+                ErrorCategory::RuntimeAndRollback
+            }
+        }
+    }
+
+    /// Returns the default [`Severity`] associated with this error code.
+    #[must_use]
+    pub const fn default_severity(self) -> Severity {
+        match self {
+            Self::FxE205 | Self::FxE310 => Severity::Info,
+            Self::FxE210 | Self::FxE216 | Self::FxE302 => Severity::Warning,
+            Self::FxE101
+            | Self::FxE102
+            | Self::FxE103
+            | Self::FxE104
+            | Self::FxE108
+            | Self::FxE109
+            | Self::FxE112
+            | Self::FxE201
+            | Self::FxE202
+            | Self::FxE203
+            | Self::FxE209
+            | Self::FxE214
+            | Self::FxE215
+            | Self::FxE312
+            | Self::FxE401
+            | Self::FxE402
+            | Self::FxE405
+            | Self::FxE406
+            | Self::FxE407 => Severity::Error,
+        }
+    }
+
+    /// Returns a concise human-readable catalog summary for this error code.
+    #[must_use]
+    pub const fn catalog_summary(self) -> &'static str {
+        match self {
+            Self::FxE101 => "Invalid mod manifest or invalid mod_id",
+            Self::FxE102 => "Missing or version-incompatible mod dependency",
+            Self::FxE103 => "Mod game_build_range does not match active game build",
+            Self::FxE104 => "Circular dependency or load_after cycle in mod graph",
+            Self::FxE108 => "Mod requires an unsupported FableExt C ABI version",
+            Self::FxE109 => "Required 0.x-experimental RPG domain is unavailable",
+            Self::FxE112 => "Invalid fablex_load_order.json schema or syntax",
+            Self::FxE201 => "Invalid patch schema or forbidden positional selector [N]",
+            Self::FxE202 => "Typed coercion or arithmetic mismatch in patch operation",
+            Self::FxE203 => "Invalid or corrupt ForzaTech binary asset header",
+            Self::FxE205 => "Last-Writer-Wins soft scalar override between mods",
+            Self::FxE209 => "Exclusive VFS path or patch target ownership collision",
+            Self::FxE210 => "Later whole-file asset override discards earlier patches",
+            Self::FxE214 => "Patch selector matched zero target elements or attributes",
+            Self::FxE215 => "Patch selector matched multiple targets without allow_multi_match",
+            Self::FxE216 => "Patch targets a subtree removed by an earlier mod",
+            Self::FxE302 => "Byte-pattern signature unresolved; RPG domain degraded",
+            Self::FxE310 => "DX12 overlay disabled via safe-mode fallback",
+            Self::FxE312 => "DX12 graphics device removed or reset",
+            Self::FxE401 => "Lua 5.4 syntax or runtime error quarantined per-mod",
+            Self::FxE402 => "Lua 5.4 memory or instruction quota exceeded; mod quarantined",
+            Self::FxE405 => "Tier 3 native SEH hardware fault attributed at FFI boundary",
+            Self::FxE406 => "Tier 3 native plugin returned logical FablexStatus error",
+            Self::FxE407 => "Transactional boot rollback reverted staged registrations",
+        }
+    }
+}
+
+impl AsRef<str> for ErrorCode {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<&str> for ErrorCode {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<str> for ErrorCode {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Error returned when parsing an unrecognized `FX-Exxx` diagnostic code string.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown or unlocked diagnostic code '{code}'")]
+pub struct ParseErrorCodeError {
+    /// Unrecognized code string.
+    pub code: String,
+}
+
+impl FromStr for ErrorCode {
+    type Err = ParseErrorCodeError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "FX-E101" => Ok(Self::FxE101),
+            "FX-E102" => Ok(Self::FxE102),
+            "FX-E103" => Ok(Self::FxE103),
+            "FX-E104" => Ok(Self::FxE104),
+            "FX-E108" => Ok(Self::FxE108),
+            "FX-E109" => Ok(Self::FxE109),
+            "FX-E112" => Ok(Self::FxE112),
+            "FX-E201" => Ok(Self::FxE201),
+            "FX-E202" => Ok(Self::FxE202),
+            "FX-E203" => Ok(Self::FxE203),
+            "FX-E205" => Ok(Self::FxE205),
+            "FX-E209" => Ok(Self::FxE209),
+            "FX-E210" => Ok(Self::FxE210),
+            "FX-E214" => Ok(Self::FxE214),
+            "FX-E215" => Ok(Self::FxE215),
+            "FX-E216" => Ok(Self::FxE216),
+            "FX-E302" => Ok(Self::FxE302),
+            "FX-E310" => Ok(Self::FxE310),
+            "FX-E312" => Ok(Self::FxE312),
+            "FX-E401" => Ok(Self::FxE401),
+            "FX-E402" => Ok(Self::FxE402),
+            "FX-E405" => Ok(Self::FxE405),
+            "FX-E406" => Ok(Self::FxE406),
+            "FX-E407" => Ok(Self::FxE407),
+            other => Err(ParseErrorCodeError {
+                code: other.to_owned(),
+            }),
+        }
+    }
+}
+
+impl Serialize for ErrorCode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ErrorCode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::from_str(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Structured FableExt diagnostic conforming to the locked 6-field contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    /// Locked `FX-Exxx` error code.
+    pub code: ErrorCode,
+    /// Severity level (`"error"`, `"warning"`, or `"info"`).
+    pub severity: Severity,
+    /// Concise summary of what failed or conflicted.
+    pub what: String,
+    /// Ordered list of involved `mod_id` identifiers (may be empty for global load-order faults).
+    pub mods: Vec<String>,
+    /// Technical explanation of why the fault/conflict occurred.
+    pub why: String,
+    /// Actionable remediation guidance for the user or mod author.
+    pub how_to_fix: String,
+    /// Optional source file, VPath, or script line location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+}
+
+fn non_empty_or_fallback(value: impl Into<String>, fallback: &'static str) -> String {
+    let text = value.into();
+    if text.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        text
+    }
+}
+
+impl Diagnostic {
+    /// Creates a structured [`Diagnostic`] with explicit severity, guaranteeing non-empty
+    /// text fields (`what`, `why`, `how_to_fix`) and filtering empty `mods` entries.
+    #[must_use]
+    pub fn new(
+        code: ErrorCode,
+        severity: Severity,
+        what: impl Into<String>,
+        mods: impl IntoIterator<Item = String>,
+        why: impl Into<String>,
+        how_to_fix: impl Into<String>,
+    ) -> Self {
+        let mut deduped_mods = Vec::new();
+        for m in mods {
+            if !m.trim().is_empty() && !deduped_mods.contains(&m) {
+                deduped_mods.push(m);
+            }
+        }
+        Self {
+            code,
+            severity,
+            what: non_empty_or_fallback(what, code.catalog_summary()),
+            mods: deduped_mods,
+            why: non_empty_or_fallback(why, "Unspecified constraint violation"),
+            how_to_fix: non_empty_or_fallback(
+                how_to_fix,
+                "Review mod configuration and run `fablex check` for details.",
+            ),
+            location: None,
+        }
+    }
+
+    /// Creates a diagnostic using `code.default_severity()`.
+    #[must_use]
+    pub fn with_default_severity(
+        code: ErrorCode,
+        what: impl Into<String>,
+        mods: impl IntoIterator<Item = String>,
+        why: impl Into<String>,
+        how_to_fix: impl Into<String>,
+    ) -> Self {
+        Self::new(code, code.default_severity(), what, mods, why, how_to_fix)
+    }
+
+    /// Attaches an optional source file or VPath location to this diagnostic.
+    #[must_use]
+    pub fn with_location(mut self, location: impl Into<String>) -> Self {
+        let loc = location.into();
+        if !loc.trim().is_empty() {
+            self.location = Some(loc);
+        }
+        self
+    }
+
+    /// Returns `true` if this diagnostic has [`Severity::Error`].
+    #[must_use]
+    pub const fn is_error(&self) -> bool {
+        matches!(self.severity, Severity::Error)
+    }
+
+    /// Returns `true` if this diagnostic has [`Severity::Warning`].
+    #[must_use]
+    pub const fn is_warning(&self) -> bool {
+        matches!(self.severity, Severity::Warning)
+    }
+
+    /// Returns `true` if this diagnostic has [`Severity::Info`].
+    #[must_use]
+    pub const fn is_info(&self) -> bool {
+        matches!(self.severity, Severity::Info)
+    }
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{} {}] {}", self.code, self.severity, self.what)?;
+        if !self.mods.is_empty() {
+            write!(f, " (mods: {})", self.mods.join(", "))?;
+        }
+        if let Some(ref loc) = self.location {
+            write!(f, " at {loc}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Counts of diagnostics grouped by severity (`errors`, `warnings`, `info`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticSummary {
+    /// Total [`Severity::Error`] diagnostics.
+    pub errors: usize,
+    /// Total [`Severity::Warning`] diagnostics.
+    pub warnings: usize,
+    /// Total [`Severity::Info`] diagnostics.
+    pub info: usize,
+}
+
+impl DiagnosticSummary {
+    /// Computes severity counts from a slice of [`Diagnostic`] records.
+    #[must_use]
+    pub fn from_diagnostics(diagnostics: &[Diagnostic]) -> Self {
+        let mut summary = Self::default();
+        for diag in diagnostics {
+            match diag.severity {
+                Severity::Error => summary.errors += 1,
+                Severity::Warning => summary.warnings += 1,
+                Severity::Info => summary.info += 1,
+            }
+        }
+        summary
+    }
+
+    /// Returns `true` when validation succeeded (no errors, and no warnings in `strict` mode).
+    #[must_use]
+    pub const fn is_ok(self, strict: bool) -> bool {
+        self.errors == 0 && (!strict || self.warnings == 0)
+    }
+}
+
+/// Canonical JSON check envelope matching `fablex check --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckReport {
+    /// Envelope schema version (locked to `1`).
+    pub schema_version: u32,
+    /// Overall pass/fail flag (`false` when errors > 0, or warnings > 0 under `--strict`).
+    pub ok: bool,
+    /// Resolved active load order (`mod_id`s from lowest to highest priority).
+    pub load_order: Vec<String>,
+    /// Collected structured diagnostics.
+    pub diagnostics: Vec<Diagnostic>,
+    /// Severity breakdown matching `diagnostics`.
+    pub summary: DiagnosticSummary,
+}
+
+impl CheckReport {
+    /// Locked envelope schema version (`1`).
+    pub const SCHEMA_VERSION: u32 = 1;
+
+    /// Builds a [`CheckReport`] from a resolved load order, diagnostics, and strictness flag.
+    #[must_use]
+    pub fn from_parts(load_order: Vec<String>, diagnostics: Vec<Diagnostic>, strict: bool) -> Self {
+        let summary = DiagnosticSummary::from_diagnostics(&diagnostics);
+        let ok = summary.is_ok(strict);
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            ok,
+            load_order,
+            diagnostics,
+            summary,
+        }
+    }
+}

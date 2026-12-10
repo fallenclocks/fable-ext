@@ -1,0 +1,31 @@
+---
+title: USVFS & DirectStorage Layering
+description: How FableExt coexists with Mod Organizer 2 USVFS, Windows DirectStorage, DX12 Frame Generation, and Steam Overlay.
+---
+
+Running inside **Mod Organizer 2's USVFS** alongside Windows 11 **DirectStorage** and **DX12 Frame Generation** imposes strict rules on proxy bootstrap, file hooks, and swapchain overlays.
+
+## 1. Zero-Deadlock Deferred Proxy Bootstrap
+
+`fablex-proxy` (`version.dll` or `winhttp.dll`) never calls `LoadLibraryW` or spawns complex worker threads inside `DllMain(DLL_PROCESS_ATTACH)`. Instead:
+
+1. `DllMain` calls `DisableThreadLibraryCalls`, pins the proxy module, and installs a lightweight PE64 IAT hook on the host executable (`GetStartupInfoW`, with a safe fallback).
+2. Once Windows releases the OS Loader Lock—and synchronously before ForzaTech initializes its asset archives—the IAT hook loads `FableExtMods\_bin\fablex_core.dll` and invokes `fablex_bootstrap()`.
+
+## 2. Hook Layering Above MO2 USVFS & DirectStorage
+
+MO2's USVFS hooks `ntdll.dll` (`NtCreateFile`, `NtOpenFile`, `NtQueryDirectoryFile`). Hooking `NtCreateFile` inside a mod framework causes trampoline collisions and mutex re-entrancy deadlocks.
+
+- **Primary Strategy:** Hook ForzaTech's **logical asset / VFS mount layer** where `Media\...` paths resolve before DirectStorage archive offset reads.
+- **OS / DirectStorage Fallback:** Hook strictly *above* USVFS (`CreateFileW` and `IDStorageFactory::OpenFile`) guarded by a thread-local re-entrancy flag (`TL_IN_HOOK`), so rewritten `FableExtMods/...` paths still traverse USVFS cleanly.
+- **Pre-Materialized Merge Cache:** All `.bxml` patches are merged during boot into `FableExtMods/_runtime/cache/` (or held as `OverrideSource::InMemory` compatible with `DSTORAGE_REQUEST_SOURCE_MEMORY`) before asset streaming begins—zero nested I/O inside file hooks.
+- **USVFS-Safe Hot-Reload:** Because `ReadDirectoryChangesW` misses edits under virtualized MO2 views, `fablex-stage` uses `notify::PollWatcher` (250–500ms) prioritizing `real_path` directories exported by `fablex_mo2_sync.py`.
+
+## 3. DX12 Overlay & Frame Generation Resilience
+
+`forzatech-bridge` isolates its ImGui renderer (`FableUiBridge`) from game render passes:
+
+- Filters `ID3D12CommandQueue::ExecuteCommandLists` strictly for `D3D12_COMMAND_LIST_TYPE_DIRECT` (ignoring `COPY` and `COMPUTE` queues).
+- Maintains its own `ID3D12CommandAllocator`, `ID3D12GraphicsCommandList`, and shader-visible SRV descriptor heap for clean coexistence with Steam Overlay and ReShade.
+- Releases backbuffer RTVs cleanly before `ResizeBuffers` / `ResizeBuffers1` and dynamically switches PSO formats between SDR (`R8G8B8A8_UNORM`), HDR10 (`R10G10B10A2_UNORM`), and scRGB (`R16G16B16A16_FLOAT`).
+- Captures swapchains early at `CreateSwapChainForHwnd` to stay compatible with NVIDIA Streamline (`sl.interposer.dll`) and FSR Frame Generation, with safe-mode fallback `FX-E310`.

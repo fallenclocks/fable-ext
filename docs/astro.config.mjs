@@ -1,0 +1,60 @@
+import { defineConfig } from 'astro/config';
+import starlight from '@astrojs/starlight';
+import starlightLinksValidator from 'starlight-links-validator';
+
+export default defineConfig({
+  site: 'https://fable-ext.pages.dev',
+  output: 'static',
+  integrations: [
+    starlight({
+      title: 'FableExt',
+      description:
+        'Clean-room modding framework, Tier 1/2/3 SDK, CLI toolchain, and Mod Organizer 2 suite for Fable on PC.',
+      social: [
+        {
+          icon: 'github',
+          label: 'GitHub',
+          href: 'https://github.com/fallenclocks/fable-ext',
+        },
+      ],
+      plugins: [starlightLinksValidator()],
+      sidebar: [
+        {
+          label: 'Getting Started',
+          items: [
+            { label: 'Installation & Proton', slug: 'getting-started/installation' },
+            { label: 'Scaffolding with fablex new', slug: 'getting-started/scaffolding' },
+            { label: 'MO2 & Nexus Packaging', slug: 'getting-started/mo2-and-nexus' },
+          ],
+        },
+        {
+          label: 'Cookbook',
+          items: [
+            { label: 'Tier 1: Patches & Assets', slug: 'cookbook/tier1-patches-and-assets' },
+            { label: 'Tier 2: Lua 5.4 Scripting', slug: 'cookbook/tier2-lua-scripting' },
+            { label: 'Tier 3: Native C/Rust Plugins', slug: 'cookbook/tier3-native-plugins' },
+            { label: 'UI, Shops, Meshes & Quests', slug: 'cookbook/rpg-recipes' },
+          ],
+        },
+        {
+          label: 'Reference',
+          items: [
+            { label: 'FX-E* Error Code Catalog', slug: 'reference/error-codes' },
+            { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
+            { label: 'JSON Schemas', slug: 'reference/schemas' },
+            { label: 'ABI, Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
+            { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
+          ],
+        },
+        {
+          label: 'Architecture',
+          items: [
+            { label: 'Workspace Crate DAG', slug: 'architecture/workspace-dag' },
+            { label: 'USVFS & DirectStorage Layering', slug: 'architecture/vfs-and-directstorage' },
+            { label: 'Fault Isolation & SEH Crash Bundles', slug: 'architecture/fault-isolation-and-seh' },
+          ],
+        },
+      ],
+    }),
+  ],
+});

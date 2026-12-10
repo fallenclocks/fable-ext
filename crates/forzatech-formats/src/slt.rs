@@ -326,10 +326,11 @@ fn open_and_inspect_file_with_flags<P: AsRef<Path>>(
         (sqlite_err(err), retry)
     })?;
     harden_connection(&mut conn, budget_bytes).map_err(|err| (err, false))?;
-    conn.execute_batch("PRAGMA query_only = ON;").map_err(|err| {
-        let retry = is_readonly_wal_error(&err);
-        (sqlite_err(err), retry)
-    })?;
+    conn.execute_batch("PRAGMA query_only = ON;")
+        .map_err(|err| {
+            let retry = is_readonly_wal_error(&err);
+            (sqlite_err(err), retry)
+        })?;
     inspect_connection_inner(&conn, size_bytes, budget_bytes)
 }
 
@@ -377,8 +378,8 @@ fn percent_encode_uri_path(input: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(input.len());
     for b in input.bytes() {
-        let keep = b.is_ascii_alphanumeric()
-            || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/' | b':');
+        let keep =
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/' | b':');
         if keep {
             out.push(b as char);
         } else {
@@ -891,10 +892,8 @@ fn validate_sqlite_schema_btree_acyclic(
                     if hdr_off + 12 > usable_size {
                         continue;
                     }
-                    let cell_count = usize::from(u16::from_be_bytes([
-                        page[hdr_off + 3],
-                        page[hdr_off + 4],
-                    ]));
+                    let cell_count =
+                        usize::from(u16::from_be_bytes([page[hdr_off + 3], page[hdr_off + 4]]));
                     let max_cells = (effective_page_size - 8) / 6;
                     if cell_count > max_cells {
                         continue;
@@ -930,10 +929,9 @@ fn validate_sqlite_schema_btree_acyclic(
                     let page_mask = effective_page_size - 1;
                     for i in (0..cell_count).rev() {
                         let ptr_off = ptr_array_start + i * 2;
-                        let ptr = usize::from(u16::from_be_bytes([
-                            page[ptr_off],
-                            page[ptr_off + 1],
-                        ])) & page_mask;
+                        let ptr =
+                            usize::from(u16::from_be_bytes([page[ptr_off], page[ptr_off + 1]]))
+                                & page_mask;
                         if ptr.checked_add(4).is_none_or(|end| end > page.len()) {
                             continue;
                         }
@@ -982,10 +980,7 @@ fn validate_leaf_page_and_collect_overflows(
     if hdr_off + 8 > usable_size || page.len() < effective_page_size {
         return Ok(());
     }
-    let cell_count = usize::from(u16::from_be_bytes([
-        page[hdr_off + 3],
-        page[hdr_off + 4],
-    ]));
+    let cell_count = usize::from(u16::from_be_bytes([page[hdr_off + 3], page[hdr_off + 4]]));
     let max_cells = (effective_page_size - 8) / 6;
     if cell_count > max_cells || cell_count == 0 {
         return Ok(());
@@ -1229,17 +1224,18 @@ fn harden_connection(conn: &mut Connection, budget_bytes: u64) -> Result<(), For
     conn.execute_batch("PRAGMA cell_size_check = ON;")
         .map_err(sqlite_err)?;
 
-    let max_ticks = budget_bytes
-        .saturating_mul(8)
-        .clamp(200_000, 10_000_000)
-        / (PROGRESS_STEP_OPS as u64);
+    let max_ticks =
+        budget_bytes.saturating_mul(8).clamp(200_000, 10_000_000) / (PROGRESS_STEP_OPS as u64);
     let mut budget = ProgressBudget::new(max_ticks, MAX_SLT_INSPECT_DURATION);
     conn.progress_handler(PROGRESS_STEP_OPS, Some(move || budget.on_tick()))
         .map_err(sqlite_err)?;
     Ok(())
 }
 
-fn inspect_connection(conn: &Connection, size_bytes: u64) -> Result<SqliteSchemaSummary, FormatError> {
+fn inspect_connection(
+    conn: &Connection,
+    size_bytes: u64,
+) -> Result<SqliteSchemaSummary, FormatError> {
     inspect_connection_inner(conn, size_bytes, size_bytes).map_err(|(err, _)| err)
 }
 
@@ -1502,7 +1498,9 @@ fn inspect_connection_inner(
 }
 
 fn is_missing_vtab_module(err: &rusqlite::Error) -> bool {
-    err.to_string().to_ascii_lowercase().contains("no such module")
+    err.to_string()
+        .to_ascii_lowercase()
+        .contains("no such module")
 }
 
 fn count_table_rows(conn: &Connection, table_name: &str) -> Result<Option<u64>, FormatError> {

@@ -1,0 +1,221 @@
+//! High-level scene validation pipeline (`check_mods_dir`) tying together
+//! discovery, [`LoadOrderSolver`], [`VfsRegistry`], and [`PatchEngine`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use fablex_bridge_api::{DomainId, OverrideSource, VPath};
+
+use crate::data_doc::DataDocument;
+use crate::diagnostics::{CheckReport, Diagnostic, ErrorCode, Severity};
+use crate::patch::{ModPatch, PatchDocument, PatchEngine, ProvenanceTrace};
+use crate::solver::{
+    discover_mods_dir, LoadOrderInput, LoadOrderSolver, ResolvedMod, SolveOptions,
+};
+use crate::vfs::VfsRegistry;
+
+/// Options controlling [`check_mods_dir`] preflight simulation.
+#[derive(Debug, Clone, Default)]
+pub struct SceneCheckOptions {
+    /// Optional explicit path to `fablex_load_order.json`.
+    pub load_order_path: Option<PathBuf>,
+    /// Optional active game build version / Steam BuildID (`FX-E103` & `when.build_gte`).
+    pub game_build: Option<String>,
+    /// Optional domain availability matrix (`FX-E109`).
+    pub available_domains: Option<BTreeMap<DomainId, bool>>,
+    /// Optional pre-decoded base [`DataDocument`]s keyed by normalized `VPath`.
+    pub base_documents: BTreeMap<VPath, DataDocument>,
+    /// When `true`, warnings fail [`CheckReport::ok`].
+    pub strict: bool,
+}
+
+/// Complete scene preflight result returned by [`check_mods_dir`].
+#[derive(Debug, Clone)]
+pub struct SceneCheckOutcome {
+    /// JSON-serializable report envelope matching `fablex check --json`.
+    pub report: CheckReport,
+    /// Resolved active mods in load order.
+    pub resolved_mods: Vec<ResolvedMod>,
+    /// Resolved VFS overlay registry.
+    pub vfs: VfsRegistry,
+    /// Per-target patch provenance traces keyed by target [`VPath`].
+    pub traces: BTreeMap<VPath, ProvenanceTrace>,
+    /// Patched [`DataDocument`] outputs for targets that had a base document.
+    pub patched_documents: BTreeMap<VPath, DataDocument>,
+}
+
+/// Runs full scene validation (`discover_mods_dir` -> `LoadOrderSolver` -> `VfsRegistry` ->
+/// `PatchEngine`) over `mods_dir`, returning a complete [`SceneCheckOutcome`].
+#[must_use]
+pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneCheckOutcome {
+    let discovered = match discover_mods_dir(mods_dir) {
+        Ok(d) => d,
+        Err(diag) => {
+            return SceneCheckOutcome {
+                report: CheckReport::from_parts(Vec::new(), vec![diag], options.strict),
+                resolved_mods: Vec::new(),
+                vfs: VfsRegistry::new(),
+                traces: BTreeMap::new(),
+                patched_documents: BTreeMap::new(),
+            };
+        }
+    };
+
+    let lo_input = options
+        .load_order_path
+        .clone()
+        .or(discovered.default_load_order_path.clone())
+        .map(LoadOrderInput::File);
+
+    let solve_opts = SolveOptions {
+        load_order: lo_input,
+        game_build: options.game_build.clone(),
+        available_domains: options.available_domains.clone(),
+    };
+
+    let solved =
+        LoadOrderSolver::solve(&discovered.candidates, discovered.diagnostics, &solve_opts);
+    let mut diagnostics = solved.diagnostics;
+    let loaded_mods: BTreeSet<String> = solved.load_order_ids.iter().cloned().collect();
+
+    let mut vfs = VfsRegistry::new();
+    let mut patches_by_target: BTreeMap<VPath, Vec<ModPatch>> = BTreeMap::new();
+
+    for resolved in &solved.ordered_mods {
+        vfs.register_exclusive_paths(&resolved.mod_id, &resolved.manifest.exclusive_paths);
+
+        if let Some(ref mod_dir) = resolved.mod_dir {
+            // Collect loose assets/ overrides in deterministic relative order.
+            let assets_dir = mod_dir.join("assets");
+            if assets_dir.is_dir() {
+                let asset_files = collect_files_sorted(&assets_dir);
+                for abs_file in asset_files {
+                    if let Ok(rel) = abs_file.strip_prefix(&assets_dir) {
+                        match VPath::from_relative_path(rel) {
+                            Ok(vp) => {
+                                vfs.mount_asset(
+                                    &resolved.mod_id,
+                                    vp,
+                                    OverrideSource::FilePath(abs_file),
+                                );
+                            }
+                            Err(err) => {
+                                diagnostics.push(
+                                    Diagnostic::new(
+                                        ErrorCode::FxE201,
+                                        Severity::Error,
+                                        format!(
+                                            "Invalid virtual asset path '{}' in '{}'",
+                                            rel.display(),
+                                            resolved.mod_id
+                                        ),
+                                        vec![resolved.mod_id.clone()],
+                                        err.to_string(),
+                                        "Ensure asset paths inside assets/ contain valid relative forward-slash segments.",
+                                    )
+                                    .with_location(abs_file.display().to_string()),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Discover *.patch.json from patches/ plus any extra entries declared in manifest.tiers.patches.
+            let mut patch_files: BTreeSet<PathBuf> = BTreeSet::new();
+            let patches_dir = mod_dir.join("patches");
+            if patches_dir.is_dir() {
+                for p in collect_files_sorted(&patches_dir) {
+                    if p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(".patch.json"))
+                    {
+                        patch_files.insert(p);
+                    }
+                }
+            }
+            if let Some(ref tiers) = resolved.manifest.tiers {
+                for rel_vp in &tiers.patches {
+                    patch_files.insert(mod_dir.join(rel_vp.as_str()));
+                }
+            }
+
+            for pfile in patch_files {
+                match PatchDocument::from_file(&pfile, &resolved.mod_id) {
+                    Ok(doc) => {
+                        vfs.record_patch_target(&resolved.mod_id, doc.target.clone());
+                        patches_by_target
+                            .entry(doc.target.clone())
+                            .or_default()
+                            .push(ModPatch {
+                                mod_id: resolved.mod_id.clone(),
+                                source_location: Some(pfile.display().to_string()),
+                                document: doc,
+                            });
+                    }
+                    Err(diag) => {
+                        diagnostics.push(diag);
+                    }
+                }
+            }
+        }
+    }
+
+    diagnostics.extend(vfs.take_diagnostics());
+
+    let mut traces = BTreeMap::new();
+    let mut patched_documents = BTreeMap::new();
+
+    for (target_vpath, mod_patches) in &patches_by_target {
+        let result = if let Some(base_doc) = options.base_documents.get(target_vpath) {
+            PatchEngine::apply_to_document(
+                target_vpath,
+                base_doc,
+                mod_patches,
+                &loaded_mods,
+                options.game_build.as_deref(),
+            )
+        } else {
+            PatchEngine::simulate_without_base(
+                target_vpath,
+                mod_patches,
+                &loaded_mods,
+                options.game_build.as_deref(),
+            )
+        };
+        diagnostics.extend(result.diagnostics);
+        if let Some(patched) = result.document {
+            patched_documents.insert(target_vpath.clone(), patched);
+        }
+        traces.insert(target_vpath.clone(), result.provenance);
+    }
+
+    let report = CheckReport::from_parts(solved.load_order_ids, diagnostics, options.strict);
+    SceneCheckOutcome {
+        report,
+        resolved_mods: solved.ordered_mods,
+        vfs,
+        traces,
+        patched_documents,
+    }
+}
+
+fn collect_files_sorted(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}

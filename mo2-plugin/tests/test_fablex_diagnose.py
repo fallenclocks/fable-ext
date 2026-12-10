@@ -1,0 +1,230 @@
+"""Unit tests for ``mo2-plugin/fablex_diagnose.py``."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import stat
+import sys
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest  # type: ignore[import-not-found]
+
+
+def _write_crash_zip(
+    zip_path: Path,
+    *,
+    mod_id: str = "ci_faulty_native",
+    code: str = "FX-E405",
+    corrupt: bool = False,
+) -> None:
+    zip_path.parent.mkdir(parents=True, exist_ok=True)
+    if corrupt:
+        zip_path.write_bytes(b"NOT_A_ZIP_ARCHIVE")
+        return
+    attribution = {
+        "code": code,
+        "severity": "error",
+        "mod_id": mod_id,
+        "callback_site": "on_tick",
+        "exception_code": "0xC0000005",
+        "what": f"Tier 3 plugin '{mod_id}' faulted",
+        "mods": [mod_id],
+        "why": "Access violation at FFI boundary",
+        "how_to_fix": f"Disable '{mod_id}'",
+    }
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("attribution.json", json.dumps(attribution))
+
+
+def _write_fake_fablex_cli(script_path: Path, body: str) -> Path:
+    script_path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        bat_path = script_path.with_suffix(".bat")
+        py_script = script_path.with_suffix(".py")
+        py_script.write_text(body, encoding="utf-8")
+        bat_path.write_text(f'@"{sys.executable}" "{py_script}" %*\r\n', encoding="utf-8")
+        return bat_path
+    script_path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
+    script_path.chmod(script_path.stat().st_mode | stat.S_IXUSR)
+    return script_path
+
+
+def _setup_diag(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> tuple[Any, Any, dict[str, Path]]:
+    game_dir = tmp_path / "Game"
+    mods_dir = tmp_path / "MO2" / "mods"
+    overwrite_dir = tmp_path / "MO2" / "overwrite"
+    fable_ext_mods = game_dir / "FableExtMods"
+    for d in (game_dir, fable_ext_mods, mods_dir, overwrite_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    game_mod = importlib.import_module("game_fable")
+    game = game_mod.createPlugin()
+    game.setGamePath(str(game_dir))
+
+    org = mo2_env["FakeOrganizer"](
+        game_dir=game_dir,
+        mods_path=mods_dir,
+        overwrite_path=overwrite_dir,
+        managed_game=game,
+    )
+    game.init(org)
+
+    diag_mod = importlib.import_module("fablex_diagnose")
+    diag = diag_mod.createPlugin()
+    org.register_defaults(diag)
+    assert diag.init(org) is True
+    return (
+        diag,
+        org,
+        {
+            "game_dir": game_dir,
+            "fable_ext_mods": fable_ext_mods,
+            "overwrite_dir": overwrite_dir,
+        },
+    )
+
+
+def test_diagnose_missing_binary_resilience(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_bin = tmp_path / "empty_bin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin))
+    monkeypatch.delenv("FABLEX_BIN", raising=False)
+
+    diag, _org, _dirs = _setup_diag(mo2_env, tmp_path)
+    mobase = mo2_env["mobase"]
+    assert isinstance(diag, mobase.IPlugin)
+    assert isinstance(diag, mobase.IPluginDiagnose)
+    assert diag.isActive() is True
+
+    problems = diag.activeProblems()
+    assert len(problems) == 1
+    key = problems[0]
+    assert "fablex" in diag.shortDescription(key).lower()
+    assert "fablex" in diag.fullDescription(key).lower()
+    assert diag.hasGuidedFix(key) is False
+
+
+def test_diagnose_cli_clean_errors_warnings_info_and_load_order_forwarding(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    diag, org, dirs = _setup_diag(mo2_env, tmp_path)
+    cli_path = _write_fake_fablex_cli(
+        dirs["fable_ext_mods"] / "_bin" / "fablex",
+        """
+import json, os, sys
+lo = None
+if "--load-order" in sys.argv:
+    lo = sys.argv[sys.argv.index("--load-order") + 1]
+mode = os.environ.get("TEST_DIAG_MODE", "clean")
+if mode == "clean":
+    print(json.dumps({"schema_version": 1, "ok": True, "load_order": [], "diagnostics": [], "summary": {"errors": 0, "warnings": 0, "info": 0}}))
+    sys.exit(0)
+diags = [
+    {"code": "FX-E104", "severity": "error", "what": "Dependency cycle", "mods": ["mod_a", "mod_b"], "why": "Circular dep", "how_to_fix": "Break cycle", "location": "mod_a/manifest.json"},
+    {"code": "FX-E210", "severity": "warning", "what": "Asset overrides patch", "mods": ["mod_a", "mod_c"], "why": "Whole-file override", "how_to_fix": "Reorder"},
+    {"code": "FX-E205", "severity": "info", "what": f"LWW override (lo={lo})", "mods": ["mod_a", "mod_b"], "why": "Both set scalar", "how_to_fix": "No action needed"},
+]
+print(json.dumps({"schema_version": 1, "ok": False, "load_order": [], "diagnostics": diags, "summary": {"errors": 1, "warnings": 1, "info": 1}}))
+sys.exit(1)
+""",
+    )
+    org.set_setting(diag.name(), "fablex_cli_path", str(cli_path))
+    (dirs["overwrite_dir"] / "fablex_load_order.json").write_text("{}", encoding="utf-8")
+
+    monkeypatch.setenv("TEST_DIAG_MODE", "clean")
+    assert diag.activeProblems() == []
+
+    monkeypatch.setenv("TEST_DIAG_MODE", "issues")
+    problems = diag.activeProblems()
+    assert len(problems) == 2
+    combined = "\n".join(
+        f"{diag.shortDescription(k)}\n{diag.fullDescription(k)}" for k in problems
+    )
+    assert "FX-E104" in combined
+    assert "FX-E210" in combined
+    assert "FX-E205" not in combined
+
+    org.set_setting(diag.name(), "include_info", True)
+    problems_with_info = diag.activeProblems()
+    assert len(problems_with_info) == 3
+    full_all = "\n".join(diag.fullDescription(k) for k in problems_with_info)
+    assert "FX-E205" in full_all
+    assert str(dirs["overwrite_dir"] / "fablex_load_order.json") in full_all
+
+
+def test_diagnose_cli_malformed_json_and_timeout_resilience(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    diag, org, dirs = _setup_diag(mo2_env, tmp_path)
+    cli_path = _write_fake_fablex_cli(
+        dirs["fable_ext_mods"] / "_bin" / "fablex",
+        """
+import os, sys, time
+mode = os.environ.get("TEST_CLI_FAIL", "bad_json")
+if mode == "bad_json":
+    print("{broken-json")
+    sys.exit(2)
+if mode == "timeout":
+    time.sleep(3.0)
+""",
+    )
+    org.set_setting(diag.name(), "fablex_cli_path", str(cli_path))
+
+    monkeypatch.setenv("TEST_CLI_FAIL", "bad_json")
+    probs = diag.activeProblems()
+    assert len(probs) == 1
+    assert "malformed json" in diag.shortDescription(probs[0]).lower()
+
+    monkeypatch.setenv("TEST_CLI_FAIL", "timeout")
+    org.set_setting(diag.name(), "cli_timeout_seconds", 1)
+    probs_to = diag.activeProblems()
+    assert len(probs_to) == 1
+    assert "timed out" in diag.shortDescription(probs_to[0]).lower()
+
+
+def test_diagnose_scans_dedups_and_acknowledges_crash_reports(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    diag, org, dirs = _setup_diag(mo2_env, tmp_path)
+    cli_path = _write_fake_fablex_cli(
+        dirs["fable_ext_mods"] / "_bin" / "fablex",
+        'import json; print(json.dumps({"schema_version": 1, "ok": True, "load_order": [], "diagnostics": [], "summary": {"errors": 0, "warnings": 0, "info": 0}}))',
+    )
+    org.set_setting(diag.name(), "fablex_cli_path", str(cli_path))
+
+    crash_name = "crash_report_20270218_120000.zip"
+    z1 = dirs["fable_ext_mods"] / "_runtime" / "crash_reports" / crash_name
+    z2 = dirs["overwrite_dir"] / "_runtime" / "crash_reports" / crash_name
+    _write_crash_zip(z1, mod_id="ci_faulty_native", code="FX-E405")
+    _write_crash_zip(z2, mod_id="ci_faulty_native", code="FX-E405")
+
+    corrupt_zip = dirs["fable_ext_mods"] / "_runtime" / "crash_reports" / "crash_report_20270217_000000.zip"
+    _write_crash_zip(corrupt_zip, corrupt=True)
+    older_ts = z1.stat().st_mtime - 3600.0
+    os.utime(corrupt_zip, (older_ts, older_ts))
+
+    problems = diag.activeProblems()
+    # Deduplicates same crash_name across FableExtMods and Overwrite, plus corrupt zip = 2 problems
+    assert len(problems) == 2
+    first = problems[0]
+    assert "FX-E405" in diag.shortDescription(first)
+    assert "ci_faulty_native" in diag.shortDescription(first)
+    assert diag.hasGuidedFix(first) is True
+
+    second = problems[1]
+    assert "crash_report_20270217_000000.zip" in diag.shortDescription(second)
+    assert "Could not inspect bundle details" in diag.fullDescription(second)
+
+    diag.startGuidedFix(first)
+    assert not z1.exists()
+    assert not z2.exists()
+    assert (z1.parent / "acknowledged" / crash_name).is_file()
+    assert (z2.parent / "acknowledged" / crash_name).is_file()

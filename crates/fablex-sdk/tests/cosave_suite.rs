@@ -91,11 +91,9 @@ fn deterministic_round_trip_and_atomic_persistence() {
     // Atomic file persistence via save_for_save / load_for_save leaves zero temp files
     let dir = TempDir::new().expect("tempdir");
     let save_path = dir.path().join("hero_slot_01.sav");
-    assert!(
-        CoSaveStore::load_or_new_for_save(&save_path)
-            .expect("load_or_new")
-            .is_empty()
-    );
+    assert!(CoSaveStore::load_or_new_for_save(&save_path)
+        .expect("load_or_new")
+        .is_empty());
 
     store_a.save_for_save(&save_path).expect("save_for_save");
     let reloaded = CoSaveStore::load_for_save(&save_path).expect("load_for_save");
@@ -146,7 +144,9 @@ fn strict_namespace_isolation_and_json_helpers() {
         assert_eq!(a_ref.get("counter").expect("get"), Some(&b"1"[..]));
         assert_eq!(a_ref.get("secret").expect("get"), None);
         assert_eq!(
-            a_ref.get_json::<QuestProgress>("progress").expect("get_json"),
+            a_ref
+                .get_json::<QuestProgress>("progress")
+                .expect("get_json"),
             Some(QuestProgress {
                 stage: 3,
                 completed: false
@@ -349,7 +349,12 @@ fn adversarial_and_oom_safe_parser_rejections() {
     let mut unsorted_payload = encode_raw_record(b"mod_b:a", b"1");
     unsorted_payload.extend_from_slice(&encode_raw_record(b"mod_a:z", b"2"));
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, 2, &unsorted_payload)),
+        CoSaveStore::from_bytes(&build_raw_fxcs(
+            COSAVE_FORMAT_VERSION,
+            0,
+            2,
+            &unsorted_payload
+        )),
         Err(CoSaveError::UnsortedKeys { .. })
     ));
 

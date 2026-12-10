@@ -44,8 +44,14 @@ mod tests {
         assert!(!has_valid_struct_size(0, 4));
         assert!(has_valid_struct_size(0, 0));
 
-        assert_eq!(pack_domain_version(0, 1), FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1);
-        assert_eq!(unpack_domain_version(FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1), (0, 1));
+        assert_eq!(
+            pack_domain_version(0, 1),
+            FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1
+        );
+        assert_eq!(
+            unpack_domain_version(FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1),
+            (0, 1)
+        );
         assert_eq!(unpack_domain_version(pack_domain_version(2, 15)), (2, 15));
 
         assert!(is_domain_version_compatible(
@@ -218,8 +224,14 @@ mod tests {
         }
         assert_eq!(FablexCharacterSlot::from_u32(6), None);
 
-        assert_eq!(FablexMenuEventKind::from_u32(0), Some(FablexMenuEventKind::Opened));
-        assert_eq!(FablexMenuEventKind::from_u32(1), Some(FablexMenuEventKind::Closed));
+        assert_eq!(
+            FablexMenuEventKind::from_u32(0),
+            Some(FablexMenuEventKind::Opened)
+        );
+        assert_eq!(
+            FablexMenuEventKind::from_u32(1),
+            Some(FablexMenuEventKind::Closed)
+        );
         assert_eq!(FablexMenuEventKind::from_u32(2), None);
 
         for dmg in [

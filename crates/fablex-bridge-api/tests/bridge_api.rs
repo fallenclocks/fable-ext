@@ -146,7 +146,10 @@ fn compile_time_dyn_compatibility_and_send_sync_debug_proofs() {
     ] {
         let abi_slot: FablexCharacterSlot = slot.into();
         assert_eq!(CharacterSlot::from(abi_slot), slot);
-        assert_eq!(CharacterSlot::try_from(slot as u32).expect("try_from"), slot);
+        assert_eq!(
+            CharacterSlot::try_from(slot as u32).expect("try_from"),
+            slot
+        );
     }
     assert!(CharacterSlot::try_from(99).is_err());
 
@@ -213,7 +216,10 @@ fn vpath_exhaustive_validation_normalization_and_case_insensitive_identity() {
         assert_eq!(vp.as_str(), p);
         assert_eq!(VPath::from_str(p).expect("from_str"), vp);
         let json = serde_json::to_string(&vp).expect("ser");
-        assert_eq!(serde_json::from_str::<VPath>(&json).expect("de").as_str(), p);
+        assert_eq!(
+            serde_json::from_str::<VPath>(&json).expect("de").as_str(),
+            p
+        );
     }
 
     // Rejected strict VPaths (must fail new, FromStr, AND serde Deserialize)
@@ -250,7 +256,10 @@ fn vpath_exhaustive_validation_normalization_and_case_insensitive_identity() {
             matches!(VPath::new(bad), Err(BridgeError::InvalidVPath { .. })),
             "VPath::new should reject {bad:?}"
         );
-        assert!(VPath::from_str(bad).is_err(), "FromStr should reject {bad:?}");
+        assert!(
+            VPath::from_str(bad).is_err(),
+            "FromStr should reject {bad:?}"
+        );
         let json = serde_json::to_string(bad).expect("json str");
         assert!(
             serde_json::from_str::<VPath>(&json).is_err(),
@@ -265,10 +274,7 @@ fn vpath_exhaustive_validation_normalization_and_case_insensitive_identity() {
             .as_str(),
         "Media/Data/Items.bxml"
     );
-    assert_eq!(
-        VPath::normalize("a/b\\c").expect("mixed").as_str(),
-        "a/b/c"
-    );
+    assert_eq!(VPath::normalize("a/b\\c").expect("mixed").as_str(), "a/b/c");
     for bad_norm in [
         "\\a",
         "\\\\server\\share\\a",
@@ -333,12 +339,12 @@ fn vpath_exhaustive_validation_normalization_and_case_insensitive_identity() {
     assert_eq!(mixed.file_name(), "Items.bxml");
     assert_eq!(mixed.extension(), Some("bxml"));
     assert_eq!(VPath::new(".hidden").expect("dotfile").extension(), None);
+    assert_eq!(mixed.parent().expect("parent").as_str(), "Media/Data");
     assert_eq!(
-        mixed.parent().expect("parent").as_str(),
-        "Media/Data"
-    );
-    assert_eq!(
-        VPath::new("Media").expect("root").join("Data/Items.bxml").expect("join"),
+        VPath::new("Media")
+            .expect("root")
+            .join("Data/Items.bxml")
+            .expect("join"),
         lower
     );
 
@@ -373,17 +379,7 @@ fn byte_pattern_parsing_canonical_identity_and_panic_free_scanning() {
 
     // Strict rejections
     for bad in [
-        "",
-        "   \t\n",
-        "?",
-        "?? ??",
-        "4",
-        "48B",
-        "???",
-        "0x48",
-        "GG",
-        "48\0",
-        "48 8B ZZ",
+        "", "   \t\n", "?", "?? ??", "4", "48B", "???", "0x48", "GG", "48\0", "48 8B ZZ",
     ] {
         assert!(
             matches!(
@@ -404,7 +400,10 @@ fn byte_pattern_parsing_canonical_identity_and_panic_free_scanning() {
 
     // Leading wildcard anchor works accurately
     let lead_wc = BytePattern::parse("?? 90 CC").expect("lead_wc");
-    assert_eq!(lead_wc.scan(&[0xAA, 0x90, 0xCC, 0xBB, 0x90, 0xCC]), vec![0, 3]);
+    assert_eq!(
+        lead_wc.scan(&[0xAA, 0x90, 0xCC, 0xBB, 0x90, 0xCC]),
+        vec![0, 3]
+    );
 
     // Overlapping matches
     let overlap = BytePattern::parse("AA AA").expect("overlap");
@@ -1034,7 +1033,10 @@ fn mock_engine_bridge_degraded_domains_safe_mode_ui_and_all_six_domains_round_tr
         .expect("q hook");
     world.set_quest_stage("main_quest", 10).expect("set q1");
     world.set_quest_stage("main_quest", 20).expect("set q2");
-    assert_eq!(world.get_quest_stage("main_quest").expect("get q"), Some(20));
+    assert_eq!(
+        world.get_quest_stage("main_quest").expect("get q"),
+        Some(20)
+    );
     assert_eq!(
         *quest_log.lock().expect("lock"),
         vec![(None, 10), (Some(10), 20)]
@@ -1068,11 +1070,13 @@ fn mock_engine_bridge_degraded_domains_safe_mode_ui_and_all_six_domains_round_tr
             }),
         )
         .expect("rs hook");
-    bridge.mock_world().trigger_region_stream(&RegionStreamEvent {
-        region_id: "bowerstone_north".into(),
-        loading: true,
-        is_fast_travel: true,
-    });
+    bridge
+        .mock_world()
+        .trigger_region_stream(&RegionStreamEvent {
+            region_id: "bowerstone_north".into(),
+            loading: true,
+            is_fast_travel: true,
+        });
     assert_eq!(*streamed.lock().expect("lock"), vec!["bowerstone_north"]);
 
     world.set_time_of_day(18.5).expect("time");

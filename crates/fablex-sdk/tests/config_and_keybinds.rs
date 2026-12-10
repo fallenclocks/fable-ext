@@ -139,23 +139,17 @@ fn load_mod_config_errors_on_missing_defaults_corrupt_override_and_deep_nesting(
     fs::create_dir_all(&override_dir).expect("mkdir _config");
 
     // Missing defaults file
-    let err = load_mod_config::<BTreeMap<String, toml::Value>>(
-        &mod_dir,
-        &override_dir,
-        "broken_mod",
-    )
-    .expect_err("missing defaults must fail");
+    let err =
+        load_mod_config::<BTreeMap<String, toml::Value>>(&mod_dir, &override_dir, "broken_mod")
+            .expect_err("missing defaults must fail");
     assert!(matches!(err, ConfigError::Io { .. }));
 
     // Valid defaults + corrupt override
     fs::write(mod_dir.join("config.defaults.toml"), "flag = true\n").expect("write defaults");
     fs::write(override_dir.join("broken_mod.toml"), "flag = [unclosed").expect("write corrupt");
-    let err = load_mod_config::<BTreeMap<String, toml::Value>>(
-        &mod_dir,
-        &override_dir,
-        "broken_mod",
-    )
-    .expect_err("corrupt override TOML must fail");
+    let err =
+        load_mod_config::<BTreeMap<String, toml::Value>>(&mod_dir, &override_dir, "broken_mod")
+            .expect_err("corrupt override TOML must fail");
     assert!(matches!(err, ConfigError::Parse { .. }));
 
     // Deeply nested (> MAX_TOML_MERGE_DEPTH) merge rejection
@@ -254,26 +248,32 @@ fn keybind_descriptor_and_modifiers_schema_parity() {
 
     // Canonical JSON emission matches manifest.schema.json array order
     let json = serde_json::to_string(&kb).expect("serialize json");
-    assert!(json.contains("\"modifiers\":[\"ctrl\",\"shift\"]"), "json={json}");
-    let roundtrip_json: KeybindDescriptor =
-        serde_json::from_str(&json).expect("deserialize json");
+    assert!(
+        json.contains("\"modifiers\":[\"ctrl\",\"shift\"]"),
+        "json={json}"
+    );
+    let roundtrip_json: KeybindDescriptor = serde_json::from_str(&json).expect("deserialize json");
     assert_eq!(roundtrip_json, kb);
 
     // TOML round-trip
     let toml_str = toml::to_string(&kb).expect("serialize toml");
-    assert!(toml_str.contains("modifiers = [\"ctrl\", \"shift\"]"), "toml={toml_str}");
-    let roundtrip_toml: KeybindDescriptor =
-        toml::from_str(&toml_str).expect("deserialize toml");
+    assert!(
+        toml_str.contains("modifiers = [\"ctrl\", \"shift\"]"),
+        "toml={toml_str}"
+    );
+    let roundtrip_toml: KeybindDescriptor = toml::from_str(&toml_str).expect("deserialize toml");
     assert_eq!(roundtrip_toml, kb);
 
     // Omitting optional modifiers and allow_gamepad_chord defaults cleanly
-    let minimal: KeybindDescriptor = serde_json::from_str(
-        r#"{"id":"open_menu","label":"Open Menu","default_key":"Insert"}"#,
-    )
-    .expect("minimal keybind");
+    let minimal: KeybindDescriptor =
+        serde_json::from_str(r#"{"id":"open_menu","label":"Open Menu","default_key":"Insert"}"#)
+            .expect("minimal keybind");
     assert_eq!(minimal.modifiers, Modifiers::empty());
     assert!(!minimal.allow_gamepad_chord);
-    assert_eq!(serde_json::to_string(&minimal.modifiers).expect("empty"), "[]");
+    assert_eq!(
+        serde_json::to_string(&minimal.modifiers).expect("empty"),
+        "[]"
+    );
     minimal.validate().expect("minimal valid");
 
     // Reject unknown modifiers, uppercase modifiers, duplicate modifiers, and extra fields
@@ -293,7 +293,10 @@ fn keybind_descriptor_and_modifiers_schema_parity() {
         modifiers: Modifiers::empty(),
         allow_gamepad_chord: false,
     };
-    assert!(matches!(bad_id.validate(), Err(KeybindError::InvalidId { .. })));
+    assert!(matches!(
+        bad_id.validate(),
+        Err(KeybindError::InvalidId { .. })
+    ));
 
     let empty_label = KeybindDescriptor {
         id: "valid_1".to_owned(),

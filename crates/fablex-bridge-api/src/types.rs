@@ -67,7 +67,9 @@ impl OverrideSource {
 ///
 /// The sentinel value `0` ([`OverrideHandle::INVALID`]) represents an invalid handle.
 #[repr(transparent)]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct OverrideHandle(pub u64);
 
 impl OverrideHandle {
@@ -103,7 +105,9 @@ impl From<OverrideHandle> for FablexOverrideHandle {
 ///
 /// The sentinel value `0` ([`CallbackHandle::INVALID`]) represents an invalid handle.
 #[repr(transparent)]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct CallbackHandle(pub u64);
 
 impl CallbackHandle {
@@ -141,7 +145,9 @@ impl From<CallbackHandle> for FablexCallbackHandle {
 /// entity handle (matching [`FablexEntityHandle::INVALID`]), while `1`
 /// ([`EntityHandle::PLAYER`]) identifies the local player hero.
 #[repr(transparent)]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct EntityHandle(pub u64);
 
 impl EntityHandle {
@@ -180,7 +186,9 @@ impl From<EntityHandle> for FablexEntityHandle {
 ///
 /// The sentinel value `0` ([`UiPanelHandle::INVALID`]) represents an invalid handle.
 #[repr(transparent)]
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct UiPanelHandle(pub u64);
 
 impl UiPanelHandle {

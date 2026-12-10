@@ -409,11 +409,7 @@ pub trait FableNpcSocialBridge: Send + Sync {
     fn get_settlement_reputation(&self, settlement_id: &str) -> BridgeResult<f32>;
 
     /// Sets a settlement's reputation score.
-    fn set_settlement_reputation(
-        &self,
-        settlement_id: &str,
-        reputation: f32,
-    ) -> BridgeResult<()>;
+    fn set_settlement_reputation(&self, settlement_id: &str, reputation: f32) -> BridgeResult<()>;
 
     /// Registers a priority-ordered hook on NPC daily routine transitions.
     fn register_routine_hook(

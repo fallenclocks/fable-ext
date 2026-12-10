@@ -94,7 +94,9 @@ pub enum FormatError {
     SqliteError(String),
 
     /// Asset is encrypted and FableExt intentionally bundles no proprietary decryption keys.
-    #[error("encrypted {format} asset cannot be decrypted (no proprietary keys bundled): {detail}")]
+    #[error(
+        "encrypted {format} asset cannot be decrypted (no proprietary keys bundled): {detail}"
+    )]
     EncryptedNoKeys {
         /// Format name (for example `"slt"`).
         format: &'static str,

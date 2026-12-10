@@ -165,12 +165,11 @@ impl StrTable {
                     buf
                 }
             };
-            let val_len = u32::try_from(val_bytes.len()).map_err(|_| {
-                FormatError::BoundsOverflow {
+            let val_len =
+                u32::try_from(val_bytes.len()).map_err(|_| FormatError::BoundsOverflow {
                     context: "str_table.fstr.encode.val_len",
                     detail: "value byte length exceeds u32::MAX".to_string(),
-                }
-            })?;
+                })?;
 
             out.extend_from_slice(&entry.key_hash.to_le_bytes());
             out.extend_from_slice(&key_len.to_le_bytes());
@@ -391,7 +390,8 @@ fn parse_lsb_sections(
     }
 
     // Section 0: UTF-16 strings
-    let sec0_slice = read_lsb_section_slice(bytes, section_offsets[0], endian, "str_table.lsb.sec0")?;
+    let sec0_slice =
+        read_lsb_section_slice(bytes, section_offsets[0], endian, "str_table.lsb.sec0")?;
     let mut s0 = ByteReader::new(sec0_slice);
     let _sec0_size = s0.read_u32(endian, "str_table.lsb.sec0.size")?;
     let str_count = s0.read_u32(endian, "str_table.lsb.sec0.count")? as usize;
@@ -462,26 +462,25 @@ fn parse_lsb_sections(
                 });
             }
             let tail = &key_data[offset..];
-            let nul_pos = tail
-                .iter()
-                .position(|&b| b == 0)
-                .ok_or_else(|| FormatError::CorruptArchive {
-                    context: "str_table.lsb.sec1.key_nul",
-                    detail: "unterminated UTF-8 key string in LSB section 1".to_string(),
-                })?;
+            let nul_pos =
+                tail.iter()
+                    .position(|&b| b == 0)
+                    .ok_or_else(|| FormatError::CorruptArchive {
+                        context: "str_table.lsb.sec1.key_nul",
+                        detail: "unterminated UTF-8 key string in LSB section 1".to_string(),
+                    })?;
             charge_decoded_bytes(
                 &mut decoded_bytes,
                 nul_pos,
                 max_decoded_bytes,
                 "str_table.lsb.sec1.budget",
             )?;
-            let key_str = std::str::from_utf8(&tail[..nul_pos]).map_err(|err| {
-                FormatError::InvalidUtf8 {
+            let key_str =
+                std::str::from_utf8(&tail[..nul_pos]).map_err(|err| FormatError::InvalidUtf8 {
                     context: "str_table.lsb.sec1.key_utf8",
                     offset: diag_offset,
                     detail: err.to_string(),
-                }
-            })?;
+                })?;
             key_by_hash.insert(hash, key_str.to_owned());
         }
     }

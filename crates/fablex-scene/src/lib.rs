@@ -1,14 +1,67 @@
-//! Core scene orchestration: load-order solver, engine-agnostic `DataDocument` patch engine,
-//! provenance tracer, `ArcSwap` callback multiplexer, VFS registry, and rollback log.
+//! Core scene orchestration for FableExt: structured `FX-E*` diagnostics,
+//! MO2/standalone load-order solver, engine-agnostic `DataDocument` keyed-path
+//! patch engine + provenance tracer, `ArcSwap` callback multiplexer, VFS overlay
+//! registry, and LIFO transactional rollback log.
 //!
-//! Phase 0 M1 workspace-resolution placeholder; full implementation lands in M3.
+//! This crate forbids `unsafe` code completely and has zero Win32, DirectX 12,
+//! or `forzatech-formats` dependencies.
 
-/// Workspace crate identifier placeholder (populated in M3).
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+pub mod check;
+pub mod data_doc;
+pub mod diagnostics;
+pub mod load_order;
+pub mod manifest;
+pub mod multiplexer;
+pub mod patch;
+pub mod rollback;
+pub mod selector;
+pub mod solver;
+pub mod vfs;
+
+/// Canonical workspace crate name for `fablex-scene`.
 pub const CRATE_NAME: &str = "fablex-scene";
 
-/// Direct internal workspace dependencies locked for M3 implementation.
+/// Direct internal workspace dependencies locked for `fablex-scene`.
 pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_abi::CRATE_NAME,
     fablex_sdk::CRATE_NAME,
     fablex_bridge_api::CRATE_NAME,
 ];
+
+pub use check::{check_mods_dir, SceneCheckOptions, SceneCheckOutcome};
+pub use data_doc::{
+    apply_add, apply_clamp, apply_multiply, attr_map_from_patch_json, coerce_json_value,
+    data_node_from_patch_json, is_numeric_or_vec3_json, is_scalar_or_vec3_json, is_valid_ident,
+    parse_numeric_operand, CoercionError, DataDocument, DataNode, NumericOperand, TypedValue,
+    ValueType,
+};
+pub use diagnostics::{
+    CheckReport, Diagnostic, DiagnosticSummary, ErrorCategory, ErrorCode, ParseErrorCodeError,
+    Severity,
+};
+pub use load_order::{
+    LoadOrderEntry, LoadOrderFile, LoadOrderGenerator, LOAD_ORDER_SCHEMA_VERSION,
+};
+pub use manifest::{
+    parse_semver_req, parse_strict_semver, AbiVersion, LuaLimits, ModManifest, TiersConfig,
+    DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL, DEFAULT_LUA_MAX_MEMORY_BYTES, MANIFEST_SCHEMA_VERSION,
+    MIN_LUA_MAX_INSTRUCTIONS_PER_CALL, MIN_LUA_MAX_MEMORY_BYTES,
+};
+pub use multiplexer::CallbackMultiplexer;
+pub use patch::{
+    AttrEqualsGuard, ModIdOrList, ModPatch, OnMissing, PatchApplyResult, PatchDocument,
+    PatchEngine, PatchOpKind, PatchOperation, ProvenanceStep, ProvenanceTrace, WhenGuard,
+    PATCH_SCHEMA_VERSION,
+};
+pub use rollback::{RollbackReport, TransactionLog};
+pub use selector::{
+    get_node_by_indices, get_node_by_indices_mut, AttrPredicate, KeyedPath, PathSegment,
+};
+pub use solver::{
+    discover_mods_dir, parse_game_build_semver, DiscoveredMods, LoadOrderInput, LoadOrderSolver,
+    ModCandidate, ResolvedMod, SolveOptions, SolvedLoadOrder, PHASE0_DOMAIN_VERSION,
+};
+pub use vfs::{VfsLayer, VfsRegistry};

@@ -1,0 +1,695 @@
+//! Mod manifest (`manifest.json`) parsing and strict schema-parity validation (`FX-E101`).
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::path::Path;
+use std::str::FromStr;
+
+use fablex_abi::{is_abi_compatible, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
+use fablex_bridge_api::{DomainId, VPath};
+use fablex_sdk::{validate_mod_id, KeybindDescriptor};
+use serde::{Deserialize, Serialize};
+
+use crate::diagnostics::{Diagnostic, ErrorCode, Severity};
+
+/// Default per-mod Lua 5.4 VM memory limit (`16 MiB`), matching `schemas/manifest.schema.json`.
+pub const DEFAULT_LUA_MAX_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Minimum allowed per-mod Lua 5.4 VM memory limit (`64 KiB`).
+pub const MIN_LUA_MAX_MEMORY_BYTES: usize = 65_536;
+
+/// Default per-call Lua 5.4 instruction budget (`1,000,000`), matching `schemas/manifest.schema.json`.
+pub const DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL: u64 = 1_000_000;
+
+/// Minimum allowed per-call Lua 5.4 instruction budget (`1,000`).
+pub const MIN_LUA_MAX_INSTRUCTIONS_PER_CALL: u64 = 1_000;
+
+/// Locked manifest schema version (`1`).
+pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
+
+/// Parsed ABI version (`major.minor` or `major.minor.patch`) declared by a mod manifest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AbiVersion {
+    /// ABI major version.
+    pub major: u32,
+    /// ABI minor version.
+    pub minor: u32,
+    /// Optional ABI patch version.
+    pub patch: Option<u32>,
+}
+
+impl AbiVersion {
+    /// Returns `true` if this manifest's ABI target is compatible with the host ABI (`1.0`).
+    #[must_use]
+    pub const fn is_compatible_with_host(self) -> bool {
+        is_abi_compatible(self.major, self.minor, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR)
+    }
+}
+
+impl fmt::Display for AbiVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.patch {
+            Some(p) => write!(f, "{}.{}.{}", self.major, self.minor, p),
+            None => write!(f, "{}.{}", self.major, self.minor),
+        }
+    }
+}
+
+impl FromStr for AbiVersion {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let parts: Vec<&str> = raw.split('.').collect();
+        if parts.len() != 2 && parts.len() != 3 {
+            return Err(format!(
+                "abi_version '{raw}' must be in 'major.minor' or 'major.minor.patch' format"
+            ));
+        }
+        let mut nums = [0u32; 3];
+        for (idx, seg) in parts.iter().enumerate() {
+            if !is_canonical_uint(seg) {
+                return Err(format!(
+                    "abi_version component '{seg}' in '{raw}' must be a non-negative integer without leading zeros"
+                ));
+            }
+            nums[idx] = seg.parse::<u32>().map_err(|e| {
+                format!("abi_version component '{seg}' in '{raw}' overflows u32: {e}")
+            })?;
+        }
+        Ok(Self {
+            major: nums[0],
+            minor: nums[1],
+            patch: if parts.len() == 3 {
+                Some(nums[2])
+            } else {
+                None
+            },
+        })
+    }
+}
+
+/// Declarative authoring tiers shipped inside `<mod_id>/manifest.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TiersConfig {
+    /// True when the mod ships Tier 1 virtual asset overrides under `assets/`.
+    #[serde(default)]
+    pub assets: bool,
+    /// Relative paths to Tier 1 declarative `.patch.json` files.
+    #[serde(default)]
+    pub patches: Vec<VPath>,
+    /// Relative paths to Tier 2 Lua 5.4 entry scripts.
+    #[serde(default)]
+    pub scripts: Vec<VPath>,
+    /// Relative paths to Tier 3 native C-ABI DLLs.
+    #[serde(default)]
+    pub plugins: Vec<VPath>,
+}
+
+/// Optional per-mod Tier 2 Lua 5.4 VM memory and instruction quotas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LuaLimits {
+    /// Maximum Lua VM memory usage in bytes (minimum `65536`, default `16 MiB`).
+    #[serde(default = "default_lua_max_memory")]
+    pub max_memory_bytes: usize,
+    /// Maximum Lua VM instructions executed per callback call (minimum `1000`, default `1,000,000`).
+    #[serde(default = "default_lua_max_instructions")]
+    pub max_instructions_per_call: u64,
+}
+
+const fn default_lua_max_memory() -> usize {
+    DEFAULT_LUA_MAX_MEMORY_BYTES
+}
+
+const fn default_lua_max_instructions() -> u64 {
+    DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL
+}
+
+impl Default for LuaLimits {
+    fn default() -> Self {
+        Self {
+            max_memory_bytes: DEFAULT_LUA_MAX_MEMORY_BYTES,
+            max_instructions_per_call: DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL,
+        }
+    }
+}
+
+/// Canonical deserialized FableExt mod manifest (`<mod_id>/manifest.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModManifest {
+    /// Manifest schema version (locked to `1`).
+    pub schema_version: u32,
+    /// Unique lowercase ASCII mod identifier (`^[a-z0-9][a-z0-9_-]{1,63}$`).
+    pub mod_id: String,
+    /// Human-readable display name (`1..=128` Unicode chars).
+    pub name: String,
+    /// Strict SemVer 2.0.0 mod version.
+    pub version: String,
+    /// Target FableExt C ABI version (`major.minor` or `major.minor.patch`).
+    pub abi_version: String,
+    /// Optional author or team name (`1..=128` chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    /// Optional short summary (`<= 4096` chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Optional SPDX license string (`1..=128` chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    /// Optional repository or Nexus Mods HTTP/HTTPS homepage URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    /// Optional positive Nexus Mods numeric identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nexus_mod_id: Option<u64>,
+    /// Optional SemVer requirement matched against the active Fable game build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_build_range: Option<String>,
+    /// Required mod dependencies mapped from `mod_id` to SemVer requirement.
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, String>,
+    /// Optional mod dependencies ordered earlier and SemVer-checked when installed.
+    #[serde(default)]
+    pub optional_dependencies: BTreeMap<String, String>,
+    /// Soft ordering hints naming `mod_id`s that should load earlier when installed.
+    #[serde(default)]
+    pub load_after: Vec<String>,
+    /// Capability-gated `0.x-experimental` RPG domains required by this mod.
+    #[serde(default)]
+    pub required_domains: BTreeMap<DomainId, String>,
+    /// Virtual paths over which this mod claims exclusive ownership (`FX-E209`).
+    #[serde(default)]
+    pub exclusive_paths: Vec<VPath>,
+    /// Optional declarative tier entrypoints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiers: Option<TiersConfig>,
+    /// Optional per-mod Lua 5.4 memory and instruction quotas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lua_limits: Option<LuaLimits>,
+    /// Declarative keybind descriptors.
+    #[serde(default)]
+    pub keybinds: Vec<KeybindDescriptor>,
+}
+
+impl ModManifest {
+    /// Parses and validates a `manifest.json` file from disk, returning structured `FX-E101`
+    /// diagnostics on syntax or schema violations.
+    #[allow(clippy::result_large_err)]
+    pub fn from_file(path: &Path, fallback_mod_id: Option<&str>) -> Result<Self, Diagnostic> {
+        let loc = path.display().to_string();
+        let fallback_mods: Vec<String> = fallback_mod_id
+            .filter(|id| !id.trim().is_empty())
+            .map(|id| vec![id.to_owned()])
+            .unwrap_or_default();
+
+        let raw = std::fs::read_to_string(path).map_err(|err| {
+            Diagnostic::new(
+                ErrorCode::FxE101,
+                Severity::Error,
+                format!("Failed to read mod manifest at '{}'", path.display()),
+                fallback_mods.clone(),
+                format!("I/O error reading manifest.json: {err}"),
+                "Ensure manifest.json exists, is readable UTF-8, and has valid JSON contents.",
+            )
+            .with_location(loc.clone())
+        })?;
+
+        Self::from_json_str(&raw, fallback_mod_id, Some(&loc))
+    }
+
+    /// Parses and validates a JSON string against the `manifest.schema.json` contract.
+    #[allow(clippy::result_large_err)]
+    pub fn from_json_str(
+        raw: &str,
+        fallback_mod_id: Option<&str>,
+        location: Option<&str>,
+    ) -> Result<Self, Diagnostic> {
+        let fallback_mods: Vec<String> = fallback_mod_id
+            .filter(|id| !id.trim().is_empty())
+            .map(|id| vec![id.to_owned()])
+            .unwrap_or_default();
+
+        let value: serde_json::Value = serde_json::from_str(raw).map_err(|err| {
+            let mut diag = Diagnostic::new(
+                ErrorCode::FxE101,
+                Severity::Error,
+                "Malformed JSON in mod manifest.json",
+                fallback_mods.clone(),
+                format!("manifest.json is not valid JSON: {err}"),
+                "Fix the JSON syntax error in manifest.json and re-run `fablex check`.",
+            );
+            if let Some(loc) = location {
+                diag = diag.with_location(loc);
+            }
+            diag
+        })?;
+
+        Self::from_json_value(value, fallback_mod_id, location)
+    }
+
+    /// Parses and validates a [`serde_json::Value`] against `manifest.schema.json`.
+    #[allow(clippy::result_large_err)]
+    pub fn from_json_value(
+        value: serde_json::Value,
+        fallback_mod_id: Option<&str>,
+        location: Option<&str>,
+    ) -> Result<Self, Diagnostic> {
+        let best_mod_id = value
+            .get("mod_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| validate_mod_id(s).is_ok())
+            .or(fallback_mod_id)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| vec![s.to_owned()])
+            .unwrap_or_default();
+
+        let manifest: Self = serde_json::from_value(value).map_err(|err| {
+            let mut diag = Diagnostic::new(
+                ErrorCode::FxE101,
+                Severity::Error,
+                "Mod manifest failed schema deserialization",
+                best_mod_id.clone(),
+                format!("manifest.json violated manifest.schema.json structure: {err}"),
+                "Ensure required fields (schema_version=1, mod_id, name, version, abi_version) and types match schemas/manifest.schema.json with no unknown fields.",
+            );
+            if let Some(loc) = location {
+                diag = diag.with_location(loc);
+            }
+            diag
+        })?;
+
+        if let Err(reason) = manifest.validate() {
+            let mods = if validate_mod_id(&manifest.mod_id).is_ok() {
+                vec![manifest.mod_id.clone()]
+            } else {
+                best_mod_id
+            };
+            let mut diag = Diagnostic::new(
+                ErrorCode::FxE101,
+                Severity::Error,
+                format!("Invalid mod manifest for '{}'", manifest.mod_id),
+                mods,
+                reason,
+                "Correct the invalid field in manifest.json according to schemas/manifest.schema.json.",
+            );
+            if let Some(loc) = location {
+                diag = diag.with_location(loc);
+            }
+            return Err(diag);
+        }
+
+        Ok(manifest)
+    }
+
+    /// Validates all field constraints against `schemas/manifest.schema.json`.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != MANIFEST_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported schema_version {} (expected {MANIFEST_SCHEMA_VERSION})",
+                self.schema_version
+            ));
+        }
+
+        validate_mod_id(&self.mod_id).map_err(|e| e.to_string())?;
+
+        let name_len = self.name.chars().count();
+        if name_len == 0 || name_len > 128 {
+            return Err(format!(
+                "name length {name_len} must be between 1 and 128 Unicode characters"
+            ));
+        }
+
+        parse_strict_semver(&self.version)?;
+        let _ = AbiVersion::from_str(&self.abi_version)?;
+
+        if let Some(ref author) = self.author {
+            let len = author.chars().count();
+            if len == 0 || len > 128 {
+                return Err(format!(
+                    "author length {len} must be between 1 and 128 Unicode characters"
+                ));
+            }
+        }
+        if let Some(ref desc) = self.description {
+            let len = desc.chars().count();
+            if len > 4096 {
+                return Err(format!(
+                    "description length {len} exceeds maximum of 4096 Unicode characters"
+                ));
+            }
+        }
+        if let Some(ref lic) = self.license {
+            let len = lic.chars().count();
+            if len == 0 || len > 128 {
+                return Err(format!(
+                    "license length {len} must be between 1 and 128 Unicode characters"
+                ));
+            }
+        }
+        if let Some(ref url) = self.homepage {
+            validate_homepage_url(url)?;
+        }
+        if let Some(nexus_id) = self.nexus_mod_id {
+            if nexus_id < 1 {
+                return Err("nexus_mod_id must be >= 1".to_owned());
+            }
+        }
+        if let Some(ref build_req) = self.game_build_range {
+            parse_semver_req("game_build_range", build_req)?;
+        }
+
+        for (dep_id, req) in &self.dependencies {
+            validate_mod_id(dep_id)
+                .map_err(|e| format!("invalid dependency mod_id '{dep_id}': {e}"))?;
+            parse_semver_req(&format!("dependencies.{dep_id}"), req)?;
+        }
+
+        for (dep_id, req) in &self.optional_dependencies {
+            validate_mod_id(dep_id)
+                .map_err(|e| format!("invalid optional_dependencies mod_id '{dep_id}': {e}"))?;
+            parse_semver_req(&format!("optional_dependencies.{dep_id}"), req)?;
+        }
+
+        let mut seen_after = HashSet::with_capacity(self.load_after.len());
+        for after_id in &self.load_after {
+            validate_mod_id(after_id)
+                .map_err(|e| format!("invalid load_after mod_id '{after_id}': {e}"))?;
+            if !seen_after.insert(after_id.as_str()) {
+                return Err(format!("duplicate entry '{after_id}' in load_after"));
+            }
+        }
+
+        for (domain, req) in &self.required_domains {
+            parse_semver_req(&format!("required_domains.{domain}"), req)?;
+        }
+
+        ensure_unique_vpaths("exclusive_paths", &self.exclusive_paths)?;
+
+        if let Some(ref tiers) = self.tiers {
+            ensure_unique_vpaths("tiers.patches", &tiers.patches)?;
+            ensure_unique_vpaths("tiers.scripts", &tiers.scripts)?;
+            ensure_unique_vpaths("tiers.plugins", &tiers.plugins)?;
+        }
+
+        if let Some(limits) = self.lua_limits {
+            if limits.max_memory_bytes < MIN_LUA_MAX_MEMORY_BYTES {
+                return Err(format!(
+                    "lua_limits.max_memory_bytes ({}) must be >= {MIN_LUA_MAX_MEMORY_BYTES}",
+                    limits.max_memory_bytes
+                ));
+            }
+            if limits.max_instructions_per_call < MIN_LUA_MAX_INSTRUCTIONS_PER_CALL {
+                return Err(format!(
+                    "lua_limits.max_instructions_per_call ({}) must be >= {MIN_LUA_MAX_INSTRUCTIONS_PER_CALL}",
+                    limits.max_instructions_per_call
+                ));
+            }
+        }
+
+        let mut seen_keybinds = HashSet::with_capacity(self.keybinds.len());
+        for kb in &self.keybinds {
+            kb.validate().map_err(|e| e.to_string())?;
+            if !seen_keybinds.insert(kb) {
+                return Err(format!("duplicate keybind descriptor '{}'", kb.id));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Parses and returns the validated [`semver::Version`] for this mod.
+    pub fn parsed_version(&self) -> Result<semver::Version, String> {
+        parse_strict_semver(&self.version)
+    }
+
+    /// Parses and returns the validated [`AbiVersion`] for this mod.
+    pub fn parsed_abi_version(&self) -> Result<AbiVersion, String> {
+        AbiVersion::from_str(&self.abi_version)
+    }
+
+    /// Returns the effective [`LuaLimits`] (configured or Phase 0 defaults).
+    #[must_use]
+    pub fn effective_lua_limits(&self) -> LuaLimits {
+        self.lua_limits.unwrap_or_default()
+    }
+}
+
+fn ensure_unique_vpaths(field: &str, vpaths: &[VPath]) -> Result<(), String> {
+    let mut seen = HashSet::with_capacity(vpaths.len());
+    for vp in vpaths {
+        if !seen.insert(vp.as_str()) {
+            return Err(format!("duplicate virtual path '{vp}' in {field}"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_canonical_uint(s: &str) -> bool {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    s == "0" || !s.starts_with('0')
+}
+
+/// Parses a strict SemVer 2.0.0 version string matching `schemas/manifest.schema.json`.
+pub fn parse_strict_semver(raw: &str) -> Result<semver::Version, String> {
+    if raw.trim() != raw {
+        return Err(format!(
+            "semver '{raw}' must not have leading or trailing whitespace"
+        ));
+    }
+    semver::Version::parse(raw).map_err(|e| format!("invalid SemVer 2.0.0 version '{raw}': {e}"))
+}
+
+/// Validates and parses a `semver::VersionReq` matching `schemas/manifest.schema.json` `$defs/semverReq`.
+pub fn parse_semver_req(field: &str, raw: &str) -> Result<semver::VersionReq, String> {
+    let char_len = raw.chars().count();
+    if char_len == 0 || char_len > 128 {
+        return Err(format!(
+            "{field} SemVer requirement '{raw}' must be between 1 and 128 characters"
+        ));
+    }
+    if raw != "*" {
+        for clause in raw.split(',') {
+            let trimmed = clause.trim();
+            if trimmed.is_empty() {
+                return Err(format!(
+                    "{field} SemVer requirement '{raw}' contains an empty clause"
+                ));
+            }
+            if !is_valid_semver_req_clause(trimmed) {
+                return Err(format!(
+                    "{field} SemVer requirement '{raw}' has invalid clause '{trimmed}'"
+                ));
+            }
+        }
+    }
+    semver::VersionReq::parse(raw)
+        .map_err(|e| format!("{field} has invalid SemVer requirement '{raw}': {e}"))
+}
+
+fn is_valid_semver_req_clause(clause: &str) -> bool {
+    let rest = if let Some(r) = clause
+        .strip_prefix(">=")
+        .or_else(|| clause.strip_prefix("<="))
+        .or_else(|| clause.strip_prefix('>'))
+        .or_else(|| clause.strip_prefix('<'))
+        .or_else(|| clause.strip_prefix('='))
+        .or_else(|| clause.strip_prefix('^'))
+        .or_else(|| clause.strip_prefix('~'))
+    {
+        r.trim_start_matches(' ')
+    } else {
+        clause
+    };
+
+    if rest.is_empty() {
+        return false;
+    }
+
+    // Split optional +build then -pre on the version pattern
+    let (ver_pre, build) = match rest.split_once('+') {
+        Some((vp, b)) => {
+            if b.is_empty() || !b.split('.').all(is_build_ident) {
+                return false;
+            }
+            (vp, Some(b))
+        }
+        None => (rest, None),
+    };
+    let (core, pre) = match ver_pre.split_once('-') {
+        Some((c, p)) => {
+            if p.is_empty() || !p.split('.').all(is_pre_ident) {
+                return false;
+            }
+            (c, Some(p))
+        }
+        None => (ver_pre, None),
+    };
+
+    let parts: Vec<&str> = core.split('.').collect();
+    match parts.len() {
+        1 => pre.is_none() && build.is_none() && is_canonical_uint(parts[0]),
+        2 => {
+            pre.is_none()
+                && build.is_none()
+                && is_canonical_uint(parts[0])
+                && (is_wildcard(parts[1]) || is_canonical_uint(parts[1]))
+        }
+        3 => {
+            if !is_canonical_uint(parts[0]) {
+                return false;
+            }
+            if is_wildcard(parts[1]) {
+                false
+            } else if is_wildcard(parts[2]) {
+                pre.is_none() && build.is_none() && is_canonical_uint(parts[1])
+            } else {
+                is_canonical_uint(parts[1]) && is_canonical_uint(parts[2])
+            }
+        }
+        _ => false,
+    }
+}
+
+fn is_wildcard(seg: &str) -> bool {
+    matches!(seg, "*" | "x" | "X")
+}
+
+fn is_pre_ident(seg: &str) -> bool {
+    if seg.is_empty() {
+        return false;
+    }
+    if seg.bytes().all(|b| b.is_ascii_digit()) {
+        return is_canonical_uint(seg);
+    }
+    seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn is_build_ident(seg: &str) -> bool {
+    !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn validate_homepage_url(url: &str) -> Result<(), String> {
+    if url.chars().count() > 2048 {
+        return Err("homepage URL exceeds 2048 characters".to_owned());
+    }
+    let after_scheme = if let Some(rest) = url.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        rest
+    } else {
+        return Err(format!(
+            "homepage URL '{url}' must start with http:// or https://"
+        ));
+    };
+
+    let (authority, tail) = match after_scheme.find(['/', '?', '#']) {
+        Some(idx) => (&after_scheme[..idx], Some(&after_scheme[idx..])),
+        None => (after_scheme, None),
+    };
+
+    if authority.is_empty() {
+        return Err(format!("homepage URL '{url}' has an empty host authority"));
+    }
+
+    let host = if authority.starts_with('[') {
+        let Some(end_bracket) = authority.find(']') else {
+            return Err(format!(
+                "homepage URL '{url}' has unclosed IPv6 host bracket"
+            ));
+        };
+        let ipv6_inner = &authority[1..end_bracket];
+        if ipv6_inner.is_empty()
+            || !ipv6_inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return Err(format!(
+                "homepage URL '{url}' has invalid IPv6 host literal"
+            ));
+        }
+        let remainder = &authority[end_bracket + 1..];
+        validate_optional_port(url, remainder)?;
+        ipv6_inner
+    } else {
+        let (domain, port_part) = match authority.split_once(':') {
+            Some((d, p)) => (d, Some(p)),
+            None => (authority, None),
+        };
+        if let Some(p) = port_part {
+            if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("homepage URL '{url}' has invalid port ':{p}'"));
+            }
+        }
+        if domain.is_empty() || !domain.split('.').all(is_valid_host_label) {
+            return Err(format!("homepage URL '{url}' has invalid domain host"));
+        }
+        domain
+    };
+
+    let _ = host;
+
+    if let Some(rest) = tail {
+        if !rest.bytes().all(is_rfc3986_tail_byte) {
+            return Err(format!(
+                "homepage URL '{url}' contains forbidden or unsafe URI characters"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_optional_port(url: &str, remainder: &str) -> Result<(), String> {
+    if remainder.is_empty() {
+        return Ok(());
+    }
+    let Some(port) = remainder.strip_prefix(':') else {
+        return Err(format!("homepage URL '{url}' has invalid host suffix"));
+    };
+    if port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("homepage URL '{url}' has invalid port ':{port}'"));
+    }
+    Ok(())
+}
+
+fn is_valid_host_label(label: &str) -> bool {
+    if label.is_empty() || label.starts_with('-') || label.ends_with('-') {
+        return false;
+    }
+    label
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn is_rfc3986_tail_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'.' | b'_'
+                | b'~'
+                | b':'
+                | b'/'
+                | b'?'
+                | b'#'
+                | b'['
+                | b']'
+                | b'@'
+                | b'!'
+                | b'$'
+                | b'&'
+                | b'\''
+                | b'('
+                | b')'
+                | b'*'
+                | b'+'
+                | b','
+                | b';'
+                | b'='
+                | b'%'
+                | b'-'
+        )
+}

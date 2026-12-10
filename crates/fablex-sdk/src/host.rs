@@ -48,9 +48,9 @@ unsafe extern "C" fn event_trampoline(
         // SAFETY: `user_data` was boxed from `EventCallbackBox` and remains alive while subscribed.
         let cb = unsafe { &*user_data.cast::<EventCallbackBox>() };
         // SAFETY: Host guarantees `topic` and `json_payload` point to valid readable bytes for this call.
-        let (Ok(topic_str), Ok(payload_str)) = (unsafe { topic.as_str() }, unsafe {
-            json_payload.as_str()
-        }) else {
+        let (Ok(topic_str), Ok(payload_str)) =
+            (unsafe { topic.as_str() }, unsafe { json_payload.as_str() })
+        else {
             return;
         };
         (cb.handler)(topic_str, payload_str);
@@ -480,7 +480,11 @@ impl<'a> HostApi<'a> {
     }
 
     #[allow(unsafe_code)]
-    fn raw_query_domain(&self, domain_id: u32, min_version: u32) -> Result<*const c_void, SdkError> {
+    fn raw_query_domain(
+        &self,
+        domain_id: u32,
+        min_version: u32,
+    ) -> Result<*const c_void, SdkError> {
         let Some(f) = self.raw.query_domain else {
             return Err(SdkError::MissingFunctionPointer {
                 context: "FablexHostApi",

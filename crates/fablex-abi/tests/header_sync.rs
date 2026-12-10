@@ -88,8 +88,7 @@ fn sdk_header_is_in_sync_with_rust_abi() {
     );
     let tracked = String::from_utf8(tracked_bytes).expect("tracked header must be valid UTF-8");
     assert_eq!(
-        tracked,
-        generated,
+        tracked, generated,
         "sdk-types/fablex_sdk.h is out of sync with crates/fablex-abi! \
          Regenerate with: FABLEX_UPDATE_HEADERS=1 cargo test -p fablex-abi --test header_sync"
     );
@@ -638,7 +637,10 @@ int main(void) {
                 "size:FablexMenuEventKind",
                 size_of::<FablexMenuEventKind>() as i64,
             ),
-            ("size:FablexDamageKind", size_of::<FablexDamageKind>() as i64),
+            (
+                "size:FablexDamageKind",
+                size_of::<FablexDamageKind>() as i64,
+            ),
             ("size:FablexModHandle", size_of::<FablexModHandle>() as i64),
             (
                 "size:FablexOverrideHandle",
@@ -676,7 +678,10 @@ int main(void) {
                 "off:FablexHostApi.host_ctx",
                 offset_of!(FablexHostApi, host_ctx) as i64,
             ),
-            ("off:FablexHostApi.log", offset_of!(FablexHostApi, log) as i64),
+            (
+                "off:FablexHostApi.log",
+                offset_of!(FablexHostApi, log) as i64,
+            ),
             (
                 "off:FablexHostApi.emit_event",
                 offset_of!(FablexHostApi, emit_event) as i64,
@@ -780,7 +785,10 @@ int main(void) {
                 "off:FablexUiV0.struct_size",
                 offset_of!(FablexUiV0, struct_size) as i64,
             ),
-            ("off:FablexUiV0.version", offset_of!(FablexUiV0, version) as i64),
+            (
+                "off:FablexUiV0.version",
+                offset_of!(FablexUiV0, version) as i64,
+            ),
             (
                 "off:FablexUiV0.domain_ctx",
                 offset_of!(FablexUiV0, domain_ctx) as i64,
@@ -998,7 +1006,10 @@ int main(void) {
                 "off:FablexNpcRelationshipEvent.relationship_tier",
                 offset_of!(FablexNpcRelationshipEvent, relationship_tier) as i64,
             ),
-            ("size:FablexDamageEvent", size_of::<FablexDamageEvent>() as i64),
+            (
+                "size:FablexDamageEvent",
+                size_of::<FablexDamageEvent>() as i64,
+            ),
             (
                 "off:FablexDamageEvent.attacker",
                 offset_of!(FablexDamageEvent, attacker) as i64,

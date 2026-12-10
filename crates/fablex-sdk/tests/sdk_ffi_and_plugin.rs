@@ -20,11 +20,10 @@ use fablex_abi::{
     FablexHostApi, FablexJobRewardEvent, FablexLogLevel, FablexMenuEvent, FablexMenuEventKind,
     FablexNpcRelationshipEvent, FablexNpcRoutineEvent, FablexNpcSocialV0, FablexPluginVTable,
     FablexPriceCalcEvent, FablexPropertyRentEvent, FablexQuestStageEvent, FablexRegionStreamEvent,
-    FablexShopPopulateEvent, FablexSpellUpgradeEvent, FablexStatus, FablexStr,
-    FablexUiDrawContext, FablexUiPanelHandle, FablexUiV0, FablexVec3, FablexWorldV0,
-    FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR, FABLEX_DOMAIN_CHARACTER, FABLEX_DOMAIN_COMBAT,
-    FABLEX_DOMAIN_ECONOMY, FABLEX_DOMAIN_NPC_SOCIAL, FABLEX_DOMAIN_UI,
-    FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1, FABLEX_DOMAIN_WORLD,
+    FablexShopPopulateEvent, FablexSpellUpgradeEvent, FablexStatus, FablexStr, FablexUiDrawContext,
+    FablexUiPanelHandle, FablexUiV0, FablexVec3, FablexWorldV0, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR,
+    FABLEX_DOMAIN_CHARACTER, FABLEX_DOMAIN_COMBAT, FABLEX_DOMAIN_ECONOMY, FABLEX_DOMAIN_NPC_SOCIAL,
+    FABLEX_DOMAIN_UI, FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1, FABLEX_DOMAIN_WORLD,
 };
 use fablex_sdk::{ConfigError, FablexPlugin, HostApi, SdkError, MAX_HOST_BUFFER_BYTES};
 use serde::Serialize;
@@ -1057,10 +1056,16 @@ fn all_six_domains_happy_path_degradation_and_strict_validation() {
     let npc = domains.npc_social().expect("npc_social domain");
     npc.set_memory_flag("villager_01", "met_hero", 42)
         .expect("set flag");
-    assert_eq!(npc.get_memory_flag("villager_01", "met_hero").expect("get"), 42);
+    assert_eq!(
+        npc.get_memory_flag("villager_01", "met_hero").expect("get"),
+        42
+    );
     npc.set_settlement_reputation("bowerstone", 0.9)
         .expect("set rep");
-    assert_eq!(npc.get_settlement_reputation("bowerstone").expect("get"), 0.9);
+    assert_eq!(
+        npc.get_settlement_reputation("bowerstone").expect("get"),
+        0.9
+    );
     npc.register_routine_hook(
         0,
         Box::new(|ev: &mut FablexNpcRoutineEvent| {

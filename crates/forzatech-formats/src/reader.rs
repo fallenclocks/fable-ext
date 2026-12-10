@@ -185,12 +185,15 @@ pub(crate) fn checked_capacity(
             detail: format!("item count {count} exceeds safety cap {max_count}"),
         });
     }
-    let min_total = count
-        .checked_mul(min_elem_bytes)
-        .ok_or_else(|| FormatError::BoundsOverflow {
-            context,
-            detail: format!("byte size overflow for {count} items of min {min_elem_bytes} bytes"),
-        })?;
+    let min_total =
+        count
+            .checked_mul(min_elem_bytes)
+            .ok_or_else(|| FormatError::BoundsOverflow {
+                context,
+                detail: format!(
+                    "byte size overflow for {count} items of min {min_elem_bytes} bytes"
+                ),
+            })?;
     if min_total > available_bytes {
         return Err(FormatError::Truncated {
             context,

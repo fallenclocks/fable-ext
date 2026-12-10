@@ -1,0 +1,685 @@
+//! Per-mod sandboxed Lua 5.4 VM setup, resource quotas (`FX-E402`), error
+//! attribution (`FX-E401`), `pcall`/coroutine isolation, and value serialization.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use fablex_scene::{
+    Diagnostic, ErrorCode, LuaLimits, Severity, DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL,
+    DEFAULT_LUA_MAX_MEMORY_BYTES,
+};
+use mlua::{
+    ChunkMode, Error as LuaError, Function, HookTriggers, Lua, LuaOptions, MultiValue,
+    Result as LuaResult, StdLib, Table, Thread, Value, Variadic, VmState,
+};
+use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
+
+/// Internal sentinel string embedded in non-recoverable quota errors so `pcall` /
+/// `xpcall` cannot catch and survive resource exhaustion (`FX-E402`).
+pub(crate) const QUOTA_SENTINEL: &str = "__FABLEX_FX_E402_QUOTA__";
+
+/// Shared resource-limit state for one isolated mod Lua 5.4 VM.
+#[derive(Debug)]
+pub(crate) struct QuotaState {
+    pub max_memory_bytes: usize,
+    pub effective_memory_bytes: AtomicUsize,
+    pub max_instructions: u64,
+    pub step: u32,
+    pub active_calls: AtomicUsize,
+    pub instructions: AtomicU64,
+    pub tripped_instructions: AtomicBool,
+    pub tripped_memory: AtomicBool,
+}
+
+impl QuotaState {
+    pub fn new(limits: &LuaLimits) -> Self {
+        let max_instructions = limits.max_instructions_per_call.max(1);
+        let step = (max_instructions / 10).clamp(1, 500) as u32;
+        Self {
+            max_memory_bytes: limits.max_memory_bytes,
+            effective_memory_bytes: AtomicUsize::new(limits.max_memory_bytes),
+            max_instructions,
+            step,
+            active_calls: AtomicUsize::new(0),
+            instructions: AtomicU64::new(0),
+            tripped_instructions: AtomicBool::new(false),
+            tripped_memory: AtomicBool::new(false),
+        }
+    }
+
+    pub fn from_optional(limits: Option<&LuaLimits>) -> Self {
+        let effective = limits.cloned().unwrap_or(LuaLimits {
+            max_memory_bytes: DEFAULT_LUA_MAX_MEMORY_BYTES,
+            max_instructions_per_call: DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL,
+        });
+        Self::new(&effective)
+    }
+
+    #[inline]
+    pub fn memory_limit(&self) -> usize {
+        self.effective_memory_bytes.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn is_tripped(&self) -> bool {
+        self.tripped_instructions.load(Ordering::Acquire)
+            || self.tripped_memory.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn trip_instructions(&self) {
+        self.tripped_instructions.store(true, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn trip_memory(&self) {
+        self.tripped_memory.store(true, Ordering::Release);
+    }
+
+    pub fn enter_call(&self) -> QuotaCallGuard<'_> {
+        let prev_depth = self.active_calls.fetch_add(1, Ordering::AcqRel);
+        if prev_depth == 0 {
+            self.instructions.store(0, Ordering::Release);
+        }
+        QuotaCallGuard { quota: self }
+    }
+}
+
+pub(crate) struct QuotaCallGuard<'a> {
+    quota: &'a QuotaState,
+}
+
+impl Drop for QuotaCallGuard<'_> {
+    fn drop(&mut self) {
+        let prev = self.quota.active_calls.fetch_sub(1, Ordering::AcqRel);
+        if prev <= 1 {
+            self.quota.instructions.store(0, Ordering::Release);
+        }
+    }
+}
+
+/// Builds the instruction & memory hook closure attached to both the main Lua
+/// thread and any Lua coroutine created via `coroutine.create` / `coroutine.wrap`.
+pub(crate) fn install_thread_quota_hook_on_lua(lua: &Lua, quota: &Arc<QuotaState>) {
+    let triggers = HookTriggers::new().every_nth_instruction(quota.step);
+    let q = Arc::clone(quota);
+    lua.set_hook(triggers, move |lua_ref, _debug| {
+        quota_hook_tick(lua_ref, &q)
+    });
+}
+
+pub(crate) fn install_thread_quota_hook_on_thread(thread: &Thread, quota: &Arc<QuotaState>) {
+    let triggers = HookTriggers::new().every_nth_instruction(quota.step);
+    let q = Arc::clone(quota);
+    thread.set_hook(triggers, move |lua_ref, _debug| {
+        quota_hook_tick(lua_ref, &q)
+    });
+}
+
+fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState) -> LuaResult<VmState> {
+    let mem_cap = q.memory_limit();
+    if q.tripped_memory.load(Ordering::Acquire) {
+        return Err(LuaError::MemoryError(format!(
+            "{QUOTA_SENTINEL}: memory limit ({mem_cap} bytes) exceeded"
+        )));
+    }
+    if q.tripped_instructions.load(Ordering::Acquire) {
+        return Err(LuaError::RuntimeError(format!(
+            "{QUOTA_SENTINEL}: instruction budget ({}) exceeded",
+            q.max_instructions
+        )));
+    }
+
+    if lua_ref.used_memory() > mem_cap {
+        q.trip_memory();
+        return Err(LuaError::MemoryError(format!(
+            "{QUOTA_SENTINEL}: memory limit ({mem_cap} bytes) exceeded"
+        )));
+    }
+
+    if q.active_calls.load(Ordering::Acquire) > 0 {
+        let step = u64::from(q.step);
+        let prev = q.instructions.fetch_add(step, Ordering::AcqRel);
+        if prev.saturating_add(step) > q.max_instructions {
+            q.trip_instructions();
+            return Err(LuaError::RuntimeError(format!(
+                "{QUOTA_SENTINEL}: instruction budget ({}) exceeded",
+                q.max_instructions
+            )));
+        }
+    }
+
+    Ok(VmState::Continue)
+}
+
+/// Creates a strictly sandboxed Lua 5.4 VM (`StdLib` excluding `IO`, `OS`, `DEBUG`,
+/// `FFI`, `JIT`), installs `package.searchers` restricted to `scripts_root`, enforces
+/// text-only `load`, wraps `pcall`/`xpcall`/`coroutine` against quota bypass, and
+/// attaches instruction quota hooks.
+///
+/// Call [`activate_memory_limit`] after host `fablex.*` bindings are registered.
+pub(crate) fn create_sandboxed_lua(
+    mod_id: &str,
+    scripts_root: Option<&Path>,
+    quota: &Arc<QuotaState>,
+) -> LuaResult<Lua> {
+    let libs = StdLib::COROUTINE
+        | StdLib::TABLE
+        | StdLib::STRING
+        | StdLib::UTF8
+        | StdLib::MATH
+        | StdLib::PACKAGE;
+    let lua = Lua::new_with(libs, LuaOptions::default())?;
+    let globals = lua.globals();
+
+    // Strip all unsafe globals defensively.
+    for forbidden in ["io", "os", "debug", "dofile", "loadfile"] {
+        globals.raw_set(forbidden, Value::Nil)?;
+    }
+
+    // Sanitize `package` table and enforce mod-directory-scoped `require`.
+    if let Ok(package) = globals.get::<Table>("package") {
+        package.raw_set("loadlib", Value::Nil)?;
+        package.raw_set("path", "")?;
+        package.raw_set("cpath", "")?;
+
+        if let Ok(loaded) = package.get::<Table>("loaded") {
+            for forbidden in ["io", "os", "debug"] {
+                loaded.raw_set(forbidden, Value::Nil)?;
+            }
+        }
+
+        let preload_searcher = lua.create_function(|lua_ref, name: String| {
+            let pkg: Table = lua_ref.globals().get("package")?;
+            let preload: Table = pkg.get("preload")?;
+            let entry: Value = preload.get(name.as_str())?;
+            if entry != Value::Nil {
+                Ok(MultiValue::from_vec(vec![entry]))
+            } else {
+                Ok(MultiValue::from_vec(vec![Value::String(
+                    lua_ref.create_string(format!("\n\tno field package.preload['{name}']"))?,
+                )]))
+            }
+        })?;
+
+        let canon_scripts_root: Option<PathBuf> =
+            scripts_root.and_then(|p| std::fs::canonicalize(p).ok());
+        let mod_owned = mod_id.to_owned();
+        let file_searcher = lua.create_function(move |lua_ref, module_name: String| {
+            let Some(ref root) = canon_scripts_root else {
+                return Ok(MultiValue::from_vec(vec![Value::String(
+                    lua_ref.create_string(format!(
+                        "\n\tmod '{mod_owned}' has no scripts/ directory for '{module_name}'"
+                    ))?,
+                )]));
+            };
+
+            let Some(rel_subpath) = sanitize_lua_module_name(&module_name) else {
+                return Err(LuaError::RuntimeError(format!(
+                    "module '{module_name}' rejected: path traversal or unsafe characters are forbidden in mod '{mod_owned}'"
+                )));
+            };
+
+            let candidate = root.join(&rel_subpath);
+            let Ok(canon_file) = std::fs::canonicalize(&candidate) else {
+                return Ok(MultiValue::from_vec(vec![Value::String(
+                    lua_ref.create_string(format!(
+                        "\n\tno file 'scripts/{}' in mod '{mod_owned}'",
+                        rel_subpath.to_string_lossy().replace('\\', "/")
+                    ))?,
+                )]));
+            };
+            if !canon_file.starts_with(root) {
+                return Err(LuaError::RuntimeError(format!(
+                    "module '{module_name}' escapes scripts/ root of mod '{mod_owned}'"
+                )));
+            }
+            let src = std::fs::read_to_string(&canon_file).map_err(|e| {
+                LuaError::RuntimeError(format!(
+                    "failed reading module '{module_name}' in mod '{mod_owned}': {e}"
+                ))
+            })?;
+            let chunk_name = format!(
+                "@scripts/{}",
+                rel_subpath.to_string_lossy().replace('\\', "/")
+            );
+            let func = lua_ref
+                .load(&src)
+                .set_name(&chunk_name)
+                .set_mode(ChunkMode::Text)
+                .into_function()?;
+            Ok(MultiValue::from_vec(vec![
+                Value::Function(func),
+                Value::String(lua_ref.create_string(&chunk_name)?),
+            ]))
+        })?;
+
+        let searchers = lua.create_table()?;
+        searchers.raw_set(1, preload_searcher)?;
+        searchers.raw_set(2, file_searcher)?;
+        package.raw_set("searchers", searchers)?;
+    }
+
+    // Wrap `load` to strictly forbid precompiled binary Lua bytecode (`\x1bLua` / mode `'b'`).
+    let orig_load: Function = globals.get("load")?;
+    let safe_load = lua.create_function(
+        move |_lua,
+              (chunk, chunkname, mode, env): (
+            Value,
+            Option<String>,
+            Option<String>,
+            Option<Table>,
+        )| {
+            if let Some(ref m) = mode {
+                if m.contains('b') {
+                    return Err(LuaError::RuntimeError(
+                        "binary Lua bytecode loading is forbidden inside fablex sandbox".to_owned(),
+                    ));
+                }
+            }
+            if let Value::String(ref s) = chunk {
+                if s.as_bytes().starts_with(b"\x1bLua") {
+                    return Err(LuaError::RuntimeError(
+                        "binary Lua bytecode chunks are forbidden inside fablex sandbox".to_owned(),
+                    ));
+                }
+            }
+            let safe_mode = "t";
+            let mut args = MultiValue::new();
+            args.push_back(chunk);
+            args.push_back(match chunkname {
+                Some(n) => Value::String(_lua.create_string(&n)?),
+                None => Value::Nil,
+            });
+            args.push_back(Value::String(_lua.create_string(safe_mode)?));
+            if let Some(e) = env {
+                args.push_back(Value::Table(e));
+            }
+            orig_load.call::<MultiValue>(args)
+        },
+    )?;
+    globals.raw_set("load", safe_load)?;
+
+    // Wrap `pcall` & `xpcall` so `FX-E402` quotas propagate through protected calls.
+    let orig_pcall: Function = globals.get("pcall")?;
+    let q_pcall = Arc::clone(quota);
+    globals.raw_set(
+        "pcall",
+        lua.create_function(move |lua_ref, args: MultiValue| {
+            let res = orig_pcall.call::<MultiValue>(args);
+            check_quota_after_protected(lua_ref, &q_pcall)?;
+            res
+        })?,
+    )?;
+
+    let orig_xpcall: Function = globals.get("xpcall")?;
+    let q_xpcall = Arc::clone(quota);
+    globals.raw_set(
+        "xpcall",
+        lua.create_function(move |lua_ref, args: MultiValue| {
+            let res = orig_xpcall.call::<MultiValue>(args);
+            check_quota_after_protected(lua_ref, &q_xpcall)?;
+            res
+        })?,
+    )?;
+
+    // Wrap `coroutine.create` and `coroutine.wrap` so child coroutines inherit the quota hook.
+    if let Ok(coroutine) = globals.get::<Table>("coroutine") {
+        let orig_create: Function = coroutine.get("create")?;
+        let orig_resume: Function = coroutine.get("resume")?;
+        let q_create = Arc::clone(quota);
+        let create_fn = lua.create_function(move |_lua, f: Function| {
+            let thread: Thread = orig_create.call(f)?;
+            install_thread_quota_hook_on_thread(&thread, &q_create);
+            Ok(thread)
+        })?;
+        coroutine.raw_set("create", create_fn.clone())?;
+
+        let q_resume = Arc::clone(quota);
+        let resume_fn = lua.create_function(move |lua_ref, args: MultiValue| {
+            let res = orig_resume.call::<MultiValue>(args);
+            check_quota_after_protected(lua_ref, &q_resume)?;
+            res
+        })?;
+        coroutine.raw_set("resume", resume_fn.clone())?;
+
+        let wrap_fn = lua.create_function(move |lua_ref, f: Function| {
+            let thread: Thread = create_fn.call(f)?;
+            let resume_copy = resume_fn.clone();
+            lua_ref.create_function(move |_l, args: Variadic<Value>| {
+                let mut call_args = MultiValue::with_capacity(args.len() + 1);
+                call_args.push_back(Value::Thread(thread.clone()));
+                for v in args {
+                    call_args.push_back(v);
+                }
+                let out: MultiValue = resume_copy.call(call_args)?;
+                let mut it = out.into_iter();
+                let ok = matches!(it.next(), Some(Value::Boolean(true)));
+                if ok {
+                    Ok(MultiValue::from_iter(it))
+                } else {
+                    let msg = match it.next() {
+                        Some(Value::String(s)) => s.to_string_lossy(),
+                        Some(other) => format!("{other:?}"),
+                        None => "coroutine error".to_owned(),
+                    };
+                    Err(LuaError::RuntimeError(msg))
+                }
+            })
+        })?;
+        coroutine.raw_set("wrap", wrap_fn)?;
+    }
+
+    install_thread_quota_hook_on_lua(&lua, quota);
+    Ok(lua)
+}
+
+fn check_quota_after_protected(lua_ref: &Lua, quota: &QuotaState) -> LuaResult<()> {
+    let mem_cap = quota.memory_limit();
+    if quota.tripped_memory.load(Ordering::Acquire) {
+        return Err(LuaError::MemoryError(format!(
+            "{QUOTA_SENTINEL}: memory limit ({mem_cap} bytes) exceeded"
+        )));
+    }
+    if quota.tripped_instructions.load(Ordering::Acquire) {
+        return Err(LuaError::RuntimeError(format!(
+            "{QUOTA_SENTINEL}: instruction budget ({}) exceeded",
+            quota.max_instructions
+        )));
+    }
+    if lua_ref.used_memory() > mem_cap {
+        quota.trip_memory();
+        return Err(LuaError::MemoryError(format!(
+            "{QUOTA_SENTINEL}: memory limit ({mem_cap} bytes) exceeded"
+        )));
+    }
+    Ok(())
+}
+
+/// Applies the configured `max_memory_bytes` limit after host bindings are installed.
+pub(crate) fn activate_memory_limit(lua: &Lua, quota: &QuotaState) -> LuaResult<()> {
+    let _ = lua.gc_collect();
+    let baseline = lua.used_memory();
+    let effective = quota.max_memory_bytes.max(baseline.saturating_add(4096));
+    quota
+        .effective_memory_bytes
+        .store(effective, Ordering::Release);
+    let _ = lua.set_memory_limit(effective)?;
+    Ok(())
+}
+
+/// Sanitizes Lua `require("sub.mod")` module paths to relative `.lua` paths inside
+/// `scripts/`, blocking `..`, leading `/`, backslashes, drive colons, and empty parts.
+fn sanitize_lua_module_name(name: &str) -> Option<PathBuf> {
+    if name.is_empty()
+        || name.contains('\0')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.starts_with('/')
+        || name.starts_with('.')
+        || name.ends_with('.')
+    {
+        return None;
+    }
+    let trimmed = name.strip_suffix(".lua").unwrap_or(name);
+    let mut path = PathBuf::new();
+    let mut parts = Vec::new();
+    for seg in trimmed.split(['.', '/']) {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        parts.push(seg);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    for (i, part) in parts.iter().enumerate() {
+        if i + 1 == parts.len() {
+            path.push(format!("{part}.lua"));
+        } else {
+            path.push(part);
+        }
+    }
+    Some(path)
+}
+
+/// Result classification for executing Lua code or callbacks inside a mod VM.
+pub(crate) enum LuaExecOutcome {
+    Quarantine { diagnostic: Diagnostic },
+}
+
+/// Converts any [`mlua::Error`] + active [`QuotaState`] into a quarantined structured
+/// `FX-E401` (syntax/runtime error with traceback) or `FX-E402` (quota/OOM) diagnostic.
+pub(crate) fn classify_lua_error(
+    mod_id: &str,
+    location: Option<&str>,
+    quota: &QuotaState,
+    err: &LuaError,
+) -> LuaExecOutcome {
+    let msg = format!("{err}");
+    if quota.is_tripped() || msg.contains(QUOTA_SENTINEL) || matches!(err, LuaError::MemoryError(_))
+    {
+        let (kind_label, detail, fix) = if quota.tripped_memory.load(Ordering::Acquire)
+            || matches!(err, LuaError::MemoryError(_))
+        {
+            (
+                "memory limit",
+                format!(
+                    "Mod '{mod_id}' exceeded its Lua 5.4 memory quota ({} bytes) and was quarantined.",
+                    quota.max_memory_bytes
+                ),
+                format!(
+                    "Reduce retained allocations or increase `lua_limits.max_memory_bytes` in '{mod_id}/manifest.json'."
+                ),
+            )
+        } else {
+            (
+                "instruction budget",
+                format!(
+                    "Mod '{mod_id}' exceeded its Lua 5.4 per-call instruction quota ({} instructions) and was quarantined.",
+                    quota.max_instructions
+                ),
+                format!(
+                    "Eliminate runaway loops or spread work across `on_tick` frames (or increase `lua_limits.max_instructions_per_call` in '{mod_id}/manifest.json')."
+                ),
+            )
+        };
+
+        let mut diag = Diagnostic::new(
+            ErrorCode::FxE402,
+            Severity::Error,
+            format!("Lua mod '{mod_id}' exceeded {kind_label} and was quarantined"),
+            vec![mod_id.to_owned()],
+            detail,
+            fix,
+        );
+        if let Some(loc) = location {
+            diag = diag.with_location(loc);
+        }
+        return LuaExecOutcome::Quarantine { diagnostic: diag };
+    }
+
+    let (what, why) = match err {
+        LuaError::CallbackError { traceback, cause } => (
+            format!("Lua runtime error in mod '{mod_id}': {cause}"),
+            format!("Mod '{mod_id}' threw an uncaught Lua runtime error and was quarantined.\nTraceback:\n{traceback}"),
+        ),
+        LuaError::SyntaxError { message, .. } => (
+            format!("Lua syntax error in mod '{mod_id}'"),
+            format!("Lua 5.4 syntax error in mod '{mod_id}': {message}"),
+        ),
+        other => (
+            format!("Lua runtime error in mod '{mod_id}': {other}"),
+            format!("Mod '{mod_id}' failed during Lua execution and was quarantined: {other}"),
+        ),
+    };
+
+    let mut diag = Diagnostic::new(
+        ErrorCode::FxE401,
+        Severity::Error,
+        what,
+        vec![mod_id.to_owned()],
+        why,
+        format!("Inspect the Lua traceback in mod '{mod_id}' and fix the failing script."),
+    );
+    if let Some(loc) = location {
+        diag = diag.with_location(loc);
+    }
+    LuaExecOutcome::Quarantine { diagnostic: diag }
+}
+
+/// Converts a Lua [`Value`] into a strictly serializable [`JsonValue`], rejecting
+/// functions, userdata, threads, NaN/Inf floats, and cyclic/too-deep tables.
+pub(crate) fn lua_to_json(val: &Value) -> LuaResult<JsonValue> {
+    let mut active_ptrs = BTreeSet::new();
+    lua_to_json_inner(val, 0, &mut active_ptrs)
+}
+
+fn lua_to_json_inner(
+    val: &Value,
+    depth: usize,
+    active_ptrs: &mut BTreeSet<usize>,
+) -> LuaResult<JsonValue> {
+    const MAX_VALUE_DEPTH: usize = 32;
+    if depth > MAX_VALUE_DEPTH {
+        return Err(LuaError::RuntimeError(
+            "Lua payload nesting exceeded maximum depth (32)".to_owned(),
+        ));
+    }
+
+    match val {
+        Value::Nil => Ok(JsonValue::Null),
+        Value::Boolean(b) => Ok(JsonValue::Bool(*b)),
+        Value::Integer(i) => Ok(JsonValue::Number(JsonNumber::from(*i))),
+        Value::Number(n) => JsonNumber::from_f64(*n)
+            .map(JsonValue::Number)
+            .ok_or_else(|| {
+                LuaError::RuntimeError("non-finite Lua float cannot be serialized".to_owned())
+            }),
+        Value::String(s) => Ok(JsonValue::String(s.to_string_lossy())),
+        Value::Table(tbl) => {
+            let ptr = tbl.to_pointer() as usize;
+            if !active_ptrs.insert(ptr) {
+                return Err(LuaError::RuntimeError(
+                    "cyclic Lua table reference cannot cross VM boundary".to_owned(),
+                ));
+            }
+            let res = convert_lua_table(tbl, depth, active_ptrs);
+            active_ptrs.remove(&ptr);
+            res
+        }
+        Value::Function(_) => Err(LuaError::RuntimeError(
+            "Lua function closures cannot be serialized across VM or co-save boundaries".to_owned(),
+        )),
+        Value::Thread(_) => Err(LuaError::RuntimeError(
+            "Lua coroutines/threads cannot be serialized across boundaries".to_owned(),
+        )),
+        Value::UserData(_) | Value::LightUserData(_) => Err(LuaError::RuntimeError(
+            "Lua userdata cannot be serialized across boundaries".to_owned(),
+        )),
+        other => Err(LuaError::RuntimeError(format!(
+            "unsupported Lua value type '{}' for serialization",
+            other.type_name()
+        ))),
+    }
+}
+
+fn convert_lua_table(
+    tbl: &Table,
+    depth: usize,
+    active_ptrs: &mut BTreeSet<usize>,
+) -> LuaResult<JsonValue> {
+    let mut raw_pairs: Vec<(Value, Value)> = Vec::new();
+    for pair in tbl.clone().pairs::<Value, Value>() {
+        raw_pairs.push(pair?);
+    }
+
+    if raw_pairs.is_empty() {
+        return Ok(JsonValue::Object(JsonMap::new()));
+    }
+
+    // Check if strictly contiguous 1..=N integer array.
+    let len = raw_pairs.len();
+    let mut seq: Vec<Option<JsonValue>> = vec![None; len];
+    let mut is_dense_array = true;
+    for (k, v) in &raw_pairs {
+        if let Value::Integer(idx) = k {
+            if *idx >= 1 && (*idx as usize) <= len {
+                let pos = (*idx as usize) - 1;
+                if seq[pos].is_some() {
+                    is_dense_array = false;
+                    break;
+                }
+                seq[pos] = Some(lua_to_json_inner(v, depth + 1, active_ptrs)?);
+            } else {
+                is_dense_array = false;
+                break;
+            }
+        } else {
+            is_dense_array = false;
+            break;
+        }
+    }
+
+    if is_dense_array && seq.iter().all(Option::is_some) {
+        let items = seq.into_iter().map(Option::unwrap).collect();
+        return Ok(JsonValue::Array(items));
+    }
+
+    let mut obj = JsonMap::new();
+    for (k, v) in raw_pairs {
+        let key_str = match k {
+            Value::String(s) => s.to_string_lossy(),
+            Value::Integer(i) => i.to_string(),
+            other => {
+                return Err(LuaError::RuntimeError(format!(
+                    "table key of type '{}' cannot be serialized to JSON",
+                    other.type_name()
+                )))
+            }
+        };
+        let converted = lua_to_json_inner(&v, depth + 1, active_ptrs)?;
+        obj.insert(key_str, converted);
+    }
+    Ok(JsonValue::Object(obj))
+}
+
+/// Converts a [`JsonValue`] into a fresh Lua [`Value`] owned solely by `lua`.
+pub(crate) fn json_to_lua(lua: &Lua, val: &JsonValue) -> LuaResult<Value> {
+    match val {
+        JsonValue::Null => Ok(Value::Nil),
+        JsonValue::Bool(b) => Ok(Value::Boolean(*b)),
+        JsonValue::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Ok(Value::Integer(i))
+            } else if let Some(u) = n.as_u64() {
+                if let Ok(i) = i64::try_from(u) {
+                    Ok(Value::Integer(i))
+                } else {
+                    Ok(Value::Number(u as f64))
+                }
+            } else if let Some(f) = n.as_f64() {
+                Ok(Value::Number(f))
+            } else {
+                Ok(Value::Nil)
+            }
+        }
+        JsonValue::String(s) => Ok(Value::String(lua.create_string(s)?)),
+        JsonValue::Array(arr) => {
+            let tbl = lua.create_table_with_capacity(arr.len(), 0)?;
+            for (i, item) in arr.iter().enumerate() {
+                tbl.raw_set(i + 1, json_to_lua(lua, item)?)?;
+            }
+            Ok(Value::Table(tbl))
+        }
+        JsonValue::Object(obj) => {
+            let tbl = lua.create_table_with_capacity(0, obj.len())?;
+            for (k, v) in obj {
+                tbl.raw_set(k.as_str(), json_to_lua(lua, v)?)?;
+            }
+            Ok(Value::Table(tbl))
+        }
+    }
+}

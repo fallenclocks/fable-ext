@@ -1,0 +1,19 @@
+{
+  "name": "fable-ext-docs",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sync-static": "node scripts/sync-static.mjs",
+    "dev": "node scripts/sync-static.mjs && astro dev",
+    "build": "node scripts/sync-static.mjs && astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.0",
+    "astro": "^7.4.0"
+  },
+  "devDependencies": {
+    "starlight-links-validator": "^0.27.0"
+  }
+}

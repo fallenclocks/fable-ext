@@ -3,16 +3,13 @@
 use core::ffi::c_void;
 
 use crate::constants::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
-use crate::types::{
-    FablexBytes, FablexCallbackHandle, FablexLogLevel, FablexStatus, FablexStr,
-};
+use crate::types::{FablexBytes, FablexCallbackHandle, FablexLogLevel, FablexStatus, FablexStr};
 
 /// Callback signature invoked when an inter-mod event is delivered to a subscriber.
 ///
 /// Wrapped in `Option` so C callers may pass `NULL` without triggering Rust UB.
-pub type FablexEventCallbackFn = Option<
-    unsafe extern "C" fn(user_data: *mut c_void, topic: FablexStr, json_payload: FablexStr),
->;
+pub type FablexEventCallbackFn =
+    Option<unsafe extern "C" fn(user_data: *mut c_void, topic: FablexStr, json_payload: FablexStr)>;
 
 /// Stable `1.0` host API vtable supplied by `fablex-stage` to Tier 3 native plugins.
 ///

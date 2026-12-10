@@ -20,16 +20,16 @@ use forzatech_formats::archive::{
     ZIP64_EOCD_RECORD_SIG, ZIP_CD_HEADER_SIG, ZIP_EOCD_SIG,
 };
 use forzatech_formats::bxml::{BxmlDocument, BxmlNode, BxmlValue, MAX_BXML_DEPTH};
-use forzatech_formats::detect::{detect_format, inspect_bytes, inspect_file, AssetFormat, AssetInspection};
+use forzatech_formats::detect::{
+    detect_format, inspect_bytes, inspect_file, AssetFormat, AssetInspection,
+};
 use forzatech_formats::error::FormatError;
 use forzatech_formats::material::{
     encode_direct_shader, encode_dxbc_container, encode_materialbin_grub,
     encode_standalone_material, parse_materialbin, parse_shaderbin, MaterialContainerKind,
     ShaderContainerKind, DXIL_MAGIC, SHDR_MAGIC,
 };
-use forzatech_formats::modelbin::{
-    parse_modelbin, GrubBundleBuilder, ModelBinTag, GRUB_MAGIC_LE,
-};
+use forzatech_formats::modelbin::{parse_modelbin, GrubBundleBuilder, ModelBinTag, GRUB_MAGIC_LE};
 use forzatech_formats::slt::{
     inspect_slt_bytes, inspect_slt_file, open_slt_schema, SltInspection, SQLITE_MAGIC,
 };
@@ -51,12 +51,21 @@ fn modelbin_le_be_v1_0_v1_1_and_bumped_versions_with_unknown_tags() {
     for endian in [Endianness::Little, Endianness::Big] {
         // v1.0 header
         let mut b10 = GrubBundleBuilder::new_v1_0(endian);
-        b10.add_blob(*b"Modl", 1, 0, vec![1, 2, 3, 4], &[(*b"Name", 0, b"hero_sword\0")])
-            .add_blob(*b"Mesh", 1, 2, vec![5; 16], &[])
-            .add_blob(*b"VerB", 1, 0, vec![0xAA; 32], &[])
-            .add_blob(*b"IndB", 1, 0, vec![0xBB; 12], &[]);
+        b10.add_blob(
+            *b"Modl",
+            1,
+            0,
+            vec![1, 2, 3, 4],
+            &[(*b"Name", 0, b"hero_sword\0")],
+        )
+        .add_blob(*b"Mesh", 1, 2, vec![5; 16], &[])
+        .add_blob(*b"VerB", 1, 0, vec![0xAA; 32], &[])
+        .add_blob(*b"IndB", 1, 0, vec![0xBB; 12], &[]);
         let bytes10 = b10.build().expect("v1.0 build");
-        assert_eq!(detect_format(&bytes10, Some("hero.modelbin")), AssetFormat::ModelBin);
+        assert_eq!(
+            detect_format(&bytes10, Some("hero.modelbin")),
+            AssetFormat::ModelBin
+        );
         let s10 = parse_modelbin(&bytes10).expect("v1.0 parse");
         assert_eq!(s10.header.endian, endian);
         assert_eq!((s10.header.version_major, s10.header.version_minor), (1, 0));
@@ -92,11 +101,17 @@ fn modelbin_le_be_v1_0_v1_1_and_bumped_versions_with_unknown_tags() {
         let bytes = b.build().expect("bumped version build");
         let summary = parse_modelbin(&bytes).expect("bumped version must parse cleanly");
         assert!(!summary.header.known_version);
-        assert_eq!((summary.header.version_major, summary.header.version_minor), (maj, min));
+        assert_eq!(
+            (summary.header.version_major, summary.header.version_minor),
+            (maj, min)
+        );
         assert_eq!(summary.unknown_tag_count, 2);
         assert_eq!(summary.chunks[1].tag, ModelBinTag::Unknown(*b"Xyz1"));
         assert_eq!(summary.chunks[1].tag_str, "Xyz1");
-        assert_eq!(summary.chunks[2].tag, ModelBinTag::Unknown([0x01, 0xFF, b'A', b'B']));
+        assert_eq!(
+            summary.chunks[2].tag,
+            ModelBinTag::Unknown([0x01, 0xFF, b'A', b'B'])
+        );
         assert_eq!(summary.chunks[2].tag_str, "0x01ff4142");
     }
 }
@@ -168,7 +183,10 @@ fn swatchbin_pc_durango_direct_and_pb_roundtrips() {
         guid: None,
     };
     let pb_bytes = encode_direct_txcb(&pb_spec, &[0x22; 64]).expect("encode direct TXCB");
-    assert_eq!(detect_format(&pb_bytes, Some("hero.pb")), AssetFormat::SwatchBin);
+    assert_eq!(
+        detect_format(&pb_bytes, Some("hero.pb")),
+        AssetFormat::SwatchBin
+    );
     let pb_insp = inspect_bytes(&pb_bytes, Some("hero.pb")).expect("inspect .pb");
     match pb_insp {
         AssetInspection::SwatchBin(s) => {
@@ -203,7 +221,7 @@ fn swatchbin_cyclic_txch_param_offset_terminates_cleanly() {
     txch.extend_from_slice(&0u32.to_le_bytes()); // transcoding
     txch.extend_from_slice(&0u32.to_le_bytes()); // cp2
     txch.extend_from_slice(&0u32.to_le_bytes()); // cp
-    // Cyclic node at 52: next_offset = 52 (self-cycle!), value = 9
+                                                 // Cyclic node at 52: next_offset = 52 (self-cycle!), value = 9
     txch.extend_from_slice(&52i32.to_le_bytes());
     txch.extend_from_slice(&9u32.to_le_bytes());
 
@@ -292,8 +310,10 @@ fn materialbin_and_shaderbin_formats() {
 #[test]
 fn bxml_full_round_trip_all_value_types_and_edge_floats() {
     let mut root = BxmlNode::new("Items");
-    root.attributes
-        .insert("schema".into(), BxmlValue::String("albion_⚔️_日本語".into()));
+    root.attributes.insert(
+        "schema".into(),
+        BxmlValue::String("albion_⚔️_日本語".into()),
+    );
     root.attributes
         .insert("neg_zero".into(), BxmlValue::F32(-0.0_f32));
     root.attributes
@@ -335,7 +355,10 @@ fn bxml_full_round_trip_all_value_types_and_edge_floats() {
     let bytes_b = doc.to_bytes().expect("bxml encode B");
     assert_eq!(bytes_a, bytes_b, "BXML encoding must be 100% deterministic");
 
-    assert_eq!(detect_format(&bytes_a, Some("Items.bxml")), AssetFormat::Bxml);
+    assert_eq!(
+        detect_format(&bytes_a, Some("Items.bxml")),
+        AssetFormat::Bxml
+    );
     let decoded = BxmlDocument::from_bytes(&bytes_a).expect("bxml decode");
     assert_eq!(decoded, doc);
 
@@ -416,7 +439,9 @@ fn bxml_depth_limit_256_allowed_and_300_rejected_without_stack_overflow() {
 fn bxml_rejects_nan_duplicates_slack_trailing_and_bad_tags() {
     // NaN on encode (Matrix #13)
     let mut nan_node = BxmlNode::new("Root");
-    nan_node.attributes.insert("x".into(), BxmlValue::F32(f32::NAN));
+    nan_node
+        .attributes
+        .insert("x".into(), BxmlValue::F32(f32::NAN));
     assert!(matches!(
         BxmlDocument::new(nan_node).to_bytes(),
         Err(FormatError::CorruptArchive { .. })
@@ -546,7 +571,10 @@ fn str_table_fstr_utf8_utf16le_and_forza_lsb2() {
         (StrEncoding::Utf16Le, StrFormatKind::FstrUtf16Le),
     ] {
         let bytes = table.to_bytes(enc).expect("FSTR encode");
-        assert_eq!(detect_format(&bytes, Some("en_US.str")), AssetFormat::StrTable);
+        assert_eq!(
+            detect_format(&bytes, Some("en_US.str")),
+            AssetFormat::StrTable
+        );
         let parsed = StrTable::from_bytes(&bytes).expect("FSTR decode");
         assert_eq!(parsed.dialect, expected_fmt);
         assert_eq!(parsed.entries, table.entries);
@@ -583,25 +611,40 @@ fn zip_real_interop_forza_lzx_zip64_and_minizip() {
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut cursor);
-        let store_opts =
-            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-        writer.start_file("Media/Data/Items.bxml", store_opts).unwrap();
+        let store_opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer
+            .start_file("Media/Data/Items.bxml", store_opts)
+            .unwrap();
         writer.write_all(b"BXML_STORE_PAYLOAD").unwrap();
 
         let deflate_opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        writer.start_file("Media/Loc/en_US.str", deflate_opts).unwrap();
-        writer.write_all(b"FSTR_REPEATED_TEXT_".repeat(32).as_slice()).unwrap();
+        writer
+            .start_file("Media/Loc/en_US.str", deflate_opts)
+            .unwrap();
+        writer
+            .write_all(b"FSTR_REPEATED_TEXT_".repeat(32).as_slice())
+            .unwrap();
         writer.finish().unwrap();
     }
     let real_zip = cursor.into_inner();
-    assert_eq!(detect_format(&real_zip, Some("mod.zip")), AssetFormat::ZipArchive);
+    assert_eq!(
+        detect_format(&real_zip, Some("mod.zip")),
+        AssetFormat::ZipArchive
+    );
     let summary = parse_zip_archive(&real_zip).expect("parse real zip 9.9 archive");
     assert_eq!(summary.total_entries, 2);
     assert_eq!(summary.entries[0].name, "Media/Data/Items.bxml");
-    assert_eq!(summary.entries[0].compression_method, ZipCompressionMethod::Store);
+    assert_eq!(
+        summary.entries[0].compression_method,
+        ZipCompressionMethod::Store
+    );
     assert_eq!(summary.entries[1].name, "Media/Loc/en_US.str");
-    assert_eq!(summary.entries[1].compression_method, ZipCompressionMethod::Deflate);
+    assert_eq!(
+        summary.entries[1].compression_method,
+        ZipCompressionMethod::Deflate
+    );
     assert!(!summary.has_forza_lzx);
     assert_eq!(summary.encrypted_entry_count, 0);
     assert_eq!(summary.suspicious_path_count, 0);
@@ -654,8 +697,14 @@ fn zip_real_interop_forza_lzx_zip64_and_minizip() {
     assert!(z.has_forza_lzx_encrypted);
     assert_eq!(z.encrypted_entry_count, 2); // method 22 + bit-0 flag
     assert_eq!(z.suspicious_path_count, 1);
-    assert_eq!(z.entries[0].compression_method, ZipCompressionMethod::ForzaLzx);
-    assert_eq!(z.entries[1].compression_method, ZipCompressionMethod::ForzaLzxEncrypted);
+    assert_eq!(
+        z.entries[0].compression_method,
+        ZipCompressionMethod::ForzaLzx
+    );
+    assert_eq!(
+        z.entries[1].compression_method,
+        ZipCompressionMethod::ForzaLzxEncrypted
+    );
     assert!(z.entries[1].is_encrypted);
     assert!(z.entries[2].is_flag_encrypted);
     assert!(z.entries[3].has_suspicious_path);
@@ -682,11 +731,17 @@ fn zip_real_interop_forza_lzx_zip64_and_minizip() {
                 },
             ],
         );
-        assert_eq!(detect_format(&mz_bytes, Some("stream.minizip")), AssetFormat::MiniZip);
+        assert_eq!(
+            detect_format(&mz_bytes, Some("stream.minizip")),
+            AssetFormat::MiniZip
+        );
         let mz = parse_minizip(&mz_bytes).expect("parse PGZP minizip");
         assert_eq!(mz.version, ver);
         assert_eq!(mz.entries.len(), 2);
-        assert_eq!(mz.entries[0].compression_method, ZipCompressionMethod::ForzaLzx);
+        assert_eq!(
+            mz.entries[0].compression_method,
+            ZipCompressionMethod::ForzaLzx
+        );
         assert_eq!(
             mz.entries[1].compression_method,
             ZipCompressionMethod::ForzaLzxEncrypted
@@ -737,7 +792,10 @@ fn slt_real_sqlite_schema_adversarial_table_names_and_tfit_detection() {
     }
 
     let db_bytes = std::fs::read(&db_path).expect("read sqlite bytes");
-    assert_eq!(detect_format(&db_bytes, Some("gamedb.slt")), AssetFormat::SltSqlite);
+    assert_eq!(
+        detect_format(&db_bytes, Some("gamedb.slt")),
+        AssetFormat::SltSqlite
+    );
 
     // Inspect both in-memory (zero-unsafe deserialize_read_exact) and on-disk (SQLITE_OPEN_READ_ONLY)
     for inspection in [
@@ -767,7 +825,10 @@ fn slt_real_sqlite_schema_adversarial_table_names_and_tfit_detection() {
         assert_eq!(weapons.columns.len(), 3);
         assert!(weapons.columns[1].not_null);
         assert_eq!(weapons.columns[2].default_value.as_deref(), Some("10.0"));
-        assert!(weapons.indexes.iter().any(|i| i.name == "idx_weapons_damage"));
+        assert!(weapons
+            .indexes
+            .iter()
+            .any(|i| i.name == "idx_weapons_damage"));
 
         let evil = schema
             .tables
@@ -797,11 +858,17 @@ fn slt_real_sqlite_schema_adversarial_table_names_and_tfit_detection() {
     );
     assert!(matches!(
         inspect_slt_bytes(&tfit_bytes).expect("inspect TFIT bytes"),
-        SltInspection::EncryptedTfit { size_bytes: 512, .. }
+        SltInspection::EncryptedTfit {
+            size_bytes: 512,
+            ..
+        }
     ));
     assert!(matches!(
         inspect_slt_file(&tfit_path).expect("inspect TFIT file"),
-        SltInspection::EncryptedTfit { size_bytes: 512, .. }
+        SltInspection::EncryptedTfit {
+            size_bytes: 512,
+            ..
+        }
     ));
     assert!(matches!(
         open_slt_schema(&tfit_bytes),
@@ -1179,21 +1246,30 @@ fn inspect_bytes_serializes_cleanly_to_json_for_all_formats() {
         Some("a.swatchbin"),
     )
     .unwrap();
-    assert_eq!(serde_json::to_value(&swatch).unwrap()["format"], "swatch_bin");
+    assert_eq!(
+        serde_json::to_value(&swatch).unwrap()["format"],
+        "swatch_bin"
+    );
 
     let mat = inspect_bytes(
         &encode_standalone_material(1, 0, &[(*b"MATI", &[0u8; 4])]).unwrap(),
         Some("a.materialbin"),
     )
     .unwrap();
-    assert_eq!(serde_json::to_value(&mat).unwrap()["format"], "material_bin");
+    assert_eq!(
+        serde_json::to_value(&mat).unwrap()["format"],
+        "material_bin"
+    );
 
     let shader = inspect_bytes(
         &encode_dxbc_container(&[(*b"DXIL", &[1, 2, 3, 4])]).unwrap(),
         Some("a.shaderbin"),
     )
     .unwrap();
-    assert_eq!(serde_json::to_value(&shader).unwrap()["format"], "shader_bin");
+    assert_eq!(
+        serde_json::to_value(&shader).unwrap()["format"],
+        "shader_bin"
+    );
 
     let bxml = inspect_bytes(
         &BxmlDocument::new(BxmlNode::new("Root")).to_bytes().unwrap(),
@@ -1221,10 +1297,16 @@ fn inspect_bytes_serializes_cleanly_to_json_for_all_formats() {
 
     let zip_b = build_synthetic_zip(&[], "", false).unwrap();
     let zip_insp = inspect_bytes(&zip_b, Some("a.zip")).unwrap();
-    assert_eq!(serde_json::to_value(&zip_insp).unwrap()["format"], "zip_archive");
+    assert_eq!(
+        serde_json::to_value(&zip_insp).unwrap()["format"],
+        "zip_archive"
+    );
 
-    let mz = inspect_bytes(&build_synthetic_minizip(101, 16, 1, &[], &[]), Some("a.minizip"))
-        .unwrap();
+    let mz = inspect_bytes(
+        &build_synthetic_minizip(101, 16, 1, &[], &[]),
+        Some("a.minizip"),
+    )
+    .unwrap();
     assert_eq!(serde_json::to_value(&mz).unwrap()["format"], "mini_zip");
 
     let tfit = inspect_bytes(&[0xAB; 32], Some("gamedb.slt")).unwrap();
@@ -1237,8 +1319,10 @@ fn inspect_bytes_serializes_cleanly_to_json_for_all_formats() {
     let sql_path = tmp_sql.path().join("json_test.slt");
     {
         let conn = rusqlite::Connection::open(&sql_path).expect("create sqlite db");
-        conn.execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1);")
-            .expect("seed sqlite db");
+        conn.execute_batch(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1);",
+        )
+        .expect("seed sqlite db");
     }
     let sql_bytes = std::fs::read(&sql_path).expect("read sqlite bytes");
     let sql_insp = inspect_bytes(&sql_bytes, Some("json_test.slt")).expect("inspect sqlite bytes");
@@ -1464,7 +1548,10 @@ fn regression_c2_b4_grub_shared_metadata_offset_amplification_bomb_rejected() {
     );
     let mat_grub_bytes = mat_grub.build().unwrap();
     // R2-4: mixed-case MatI without extension hint detected as MaterialBin!
-    assert_eq!(detect_format(&mat_grub_bytes, None), AssetFormat::MaterialBin);
+    assert_eq!(
+        detect_format(&mat_grub_bytes, None),
+        AssetFormat::MaterialBin
+    );
     let mat_grub_parsed = parse_materialbin(&mat_grub_bytes).expect("parse grub MatI");
     assert_eq!(
         mat_grub_parsed.resource_paths,
@@ -1741,7 +1828,11 @@ fn regression_hardening_slt_unregistered_vtab_and_readonly_wal_dir() {
             &wal_db_path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .and_then(|c| c.query_row("SELECT COUNT(*) FROM sqlite_schema;", [], |r| r.get::<_, i64>(0)));
+        .and_then(|c| {
+            c.query_row("SELECT COUNT(*) FROM sqlite_schema;", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        });
         assert!(
             plain_res.is_err(),
             "plain read-only open on WAL DB in 0o555 dir should fail before immutable=1 fallback"
@@ -1956,11 +2047,7 @@ fn build_dxbc_1024_rdef(corrupt_last: bool) -> Vec<u8> {
 }
 
 /// I2-B3 Variants 3A / 3B / 3D: 8,192 blobs referencing one shared DXBC at `data_offset = 196,628`.
-fn build_i2_b3_shared_dxbc_grub(
-    blob_tag: [u8; 4],
-    vary_size: bool,
-    corrupt_last: bool,
-) -> Vec<u8> {
+fn build_i2_b3_shared_dxbc_grub(blob_tag: [u8; 4], vary_size: bool, corrupt_last: bool) -> Vec<u8> {
     let blob_count: u32 = 8_192;
     let dxbc_offset: u32 = 20 + blob_count * 24;
     let dxbc = build_dxbc_1024_rdef(corrupt_last);
@@ -2181,8 +2268,8 @@ fn regression_i3_b2_grub_shared_name_metadata_payload_bomb_rejected() {
     assert_eq!(detect_format(&modl_bomb, None), AssetFormat::ModelBin);
 
     let t0 = Instant::now();
-    let err_mod = parse_modelbin(&modl_bomb)
-        .expect_err("I2-B2 shared-Name bomb must fail parse_modelbin");
+    let err_mod =
+        parse_modelbin(&modl_bomb).expect_err("I2-B2 shared-Name bomb must fail parse_modelbin");
     let err_mat = parse_materialbin(&modl_bomb)
         .expect_err("I2-B2 shared-Name bomb must fail parse_materialbin");
     let err_insp = inspect_bytes(&modl_bomb, None)
@@ -2210,10 +2297,10 @@ fn regression_i3_b2_grub_shared_name_metadata_payload_bomb_rejected() {
     assert_eq!(detect_format(&mati_bomb, None), AssetFormat::MaterialBin);
 
     let t1 = Instant::now();
-    let err_mat2 = parse_materialbin(&mati_bomb)
-        .expect_err("I2-B2 MatI bomb must fail parse_materialbin");
-    let err_insp2 = inspect_bytes(&mati_bomb, None)
-        .expect_err("I2-B2 MatI bomb must fail inspect_bytes");
+    let err_mat2 =
+        parse_materialbin(&mati_bomb).expect_err("I2-B2 MatI bomb must fail parse_materialbin");
+    let err_insp2 =
+        inspect_bytes(&mati_bomb, None).expect_err("I2-B2 MatI bomb must fail inspect_bytes");
     assert!(t1.elapsed() < Duration::from_secs(1));
     assert!(matches!(
         err_mat2,
@@ -2233,10 +2320,10 @@ fn regression_i3_b2_grub_shared_name_metadata_payload_bomb_rejected() {
     // 3. Sibling SwatchBin (TXCB) variant
     let txcb_bomb = build_i2_b2_shared_name_grub(*b"TXCB");
     assert_eq!(detect_format(&txcb_bomb, None), AssetFormat::SwatchBin);
-    let err_sw = parse_swatchbin(&txcb_bomb, false)
-        .expect_err("I2-B2 TXCB bomb must fail parse_swatchbin");
-    let err_sw_insp = inspect_bytes(&txcb_bomb, None)
-        .expect_err("I2-B2 TXCB bomb must fail inspect_bytes");
+    let err_sw =
+        parse_swatchbin(&txcb_bomb, false).expect_err("I2-B2 TXCB bomb must fail parse_swatchbin");
+    let err_sw_insp =
+        inspect_bytes(&txcb_bomb, None).expect_err("I2-B2 TXCB bomb must fail inspect_bytes");
     assert!(matches!(
         err_sw,
         FormatError::BoundsOverflow {
@@ -2299,10 +2386,11 @@ fn regression_i3_b3_grub_shared_and_shifted_dxbc_bombs_bounded() {
     assert_eq!(detect_format(&triplet_bomb, None), AssetFormat::ShaderBin);
 
     let t2 = Instant::now();
-    let err_t = parse_shaderbin(&triplet_bomb)
-        .expect_err("I2-B3 3C-i shifted overlapping DXBC triplets must hit cumulative chunk budget");
-    let err_t_insp = inspect_bytes(&triplet_bomb, None)
-        .expect_err("I2-B3 3C-i inspect_bytes must reject");
+    let err_t = parse_shaderbin(&triplet_bomb).expect_err(
+        "I2-B3 3C-i shifted overlapping DXBC triplets must hit cumulative chunk budget",
+    );
+    let err_t_insp =
+        inspect_bytes(&triplet_bomb, None).expect_err("I2-B3 3C-i inspect_bytes must reject");
     assert!(t2.elapsed() < Duration::from_millis(500));
     assert!(matches!(
         err_t,
@@ -2327,8 +2415,8 @@ fn regression_i3_b3_grub_shared_and_shifted_dxbc_bombs_bounded() {
     let t3 = Instant::now();
     let err_tail = parse_shaderbin(&tail_bomb)
         .expect_err("I2-B3 3C-ii 48 overlapping-tail DXBCs must hit cumulative chunk budget");
-    let err_tail_insp = inspect_bytes(&tail_bomb, None)
-        .expect_err("I2-B3 3C-ii inspect_bytes must reject");
+    let err_tail_insp =
+        inspect_bytes(&tail_bomb, None).expect_err("I2-B3 3C-ii inspect_bytes must reject");
     assert!(t3.elapsed() < Duration::from_millis(500));
     assert!(matches!(
         err_tail,
@@ -2362,11 +2450,9 @@ fn regression_i3_b3_grub_shared_and_shifted_dxbc_bombs_bounded() {
 
     // 3E. Correctness: truncated earlier blobs (16B and 36B) at offset X must NOT poison
     // `seen_dxbc_offsets` for a subsequent full valid `DXIL`-bearing DXBC blob at offset X.
-    let valid_dxil = encode_dxbc_container(&[
-        (*b"RDEF", &[0u8; 8]),
-        (*b"DXIL", &[0x44, 0x58, 0x49, 0x4C]),
-    ])
-    .expect("encode valid DXIL DXBC");
+    let valid_dxil =
+        encode_dxbc_container(&[(*b"RDEF", &[0u8; 8]), (*b"DXIL", &[0x44, 0x58, 0x49, 0x4C])])
+            .expect("encode valid DXIL DXBC");
     let data_off: u32 = 20 + 3 * 24; // 92
     let total_sz: u32 = data_off + (valid_dxil.len() as u32);
     let mut shadow = Vec::with_capacity(total_sz as usize);
@@ -2419,8 +2505,14 @@ fn valid_multi_blob_multi_shader_and_multi_tref_grub_bundles_have_zero_false_pos
         let summary = parse_modelbin(&bytes).expect("parse 128-blob modelbin");
         assert_eq!(summary.chunks.len(), 128);
         assert_eq!(summary.unknown_tag_count, 0);
-        assert_eq!(summary.chunks[0].name.as_deref(), Some("albion_lod0_part_000"));
-        assert_eq!(summary.chunks[127].name.as_deref(), Some("albion_lod0_part_127"));
+        assert_eq!(
+            summary.chunks[0].name.as_deref(),
+            Some("albion_lod0_part_000")
+        );
+        assert_eq!(
+            summary.chunks[127].name.as_deref(),
+            Some("albion_lod0_part_127")
+        );
         assert!(matches!(
             inspect_bytes(&bytes, None).expect("inspect 128-blob modelbin"),
             AssetInspection::ModelBin(s) if s.chunks.len() == 128
@@ -2668,7 +2760,7 @@ fn regression_i3_slt_btree_dag_query_budget_and_posix_backslash_uri() {
     let mut table_dag = vec![0u8; 10 * 4_096];
     table_dag[0..4_096].copy_from_slice(&seed[0..4_096]);
     table_dag[28..32].copy_from_slice(&10u32.to_be_bytes()); // database size in pages
-    // Move original valid leaf table page (page 2) to page 10.
+                                                             // Move original valid leaf table page (page 2) to page 10.
     table_dag[9 * 4_096..10 * 4_096].copy_from_slice(&seed[4_096..2 * 4_096]);
     for page_no in 2u32..=9u32 {
         let start = ((page_no - 1) as usize) * 4_096;
@@ -2789,7 +2881,11 @@ fn regression_i3_slt_btree_dag_query_budget_and_posix_backslash_uri() {
             &backslash_db,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .and_then(|c| c.query_row("SELECT COUNT(*) FROM sqlite_schema;", [], |r| r.get::<_, i64>(0)));
+        .and_then(|c| {
+            c.query_row("SELECT COUNT(*) FROM sqlite_schema;", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        });
         assert!(
             plain_res.is_err(),
             "plain non-immutable open on WAL DB in 0o555 dir must fail before immutable=1 fallback"
@@ -3138,8 +3234,7 @@ fn regression_i4_c1_slt_all_8_page_sizes_and_wal_mode_inspect_parity() {
                 let standalone_path = tmp.path().join(format!("standalone_{tag}.slt"));
                 std::fs::write(&standalone_path, &bytes).expect("write standalone .slt");
 
-                let from_file =
-                    inspect_file(&standalone_path).expect("inspect_file must succeed");
+                let from_file = inspect_file(&standalone_path).expect("inspect_file must succeed");
                 let from_bytes = inspect_bytes(&bytes, Some("standalone.slt"))
                     .expect("inspect_bytes must succeed");
                 let from_open = open_slt_schema(&bytes).expect("open_slt_schema must succeed");
@@ -3172,10 +3267,7 @@ fn regression_i4_c1_slt_all_8_page_sizes_and_wal_mode_inspect_parity() {
                     assert_eq!(schema.tables[1].name, "seed_tbl");
                     assert_eq!(schema.tables[1].row_count, Some(2));
                     assert_eq!(schema.tables[1].indexes.len(), 1);
-                    assert_eq!(
-                        schema.tables[1].indexes[0].columns,
-                        vec!["label", "rank"]
-                    );
+                    assert_eq!(schema.tables[1].indexes[0].columns, vec!["label", "rank"]);
                 } else {
                     assert!(schema.tables.is_empty());
                 }
@@ -3470,8 +3562,8 @@ fn regression_i4_i3_b2_orphan_index_dag_overflow_cycle_and_valid_multipage_schem
     let t_ovf = Instant::now();
     let err_ovf_bytes = inspect_slt_bytes(&ovf)
         .expect_err("16 KiB 15 MiB overflow cycle must reject before SQLite opens");
-    let err_ovf_file = inspect_slt_file(&ovf_path)
-        .expect_err("16 KiB overflow cycle file must reject cleanly");
+    let err_ovf_file =
+        inspect_slt_file(&ovf_path).expect_err("16 KiB overflow cycle file must reject cleanly");
     assert!(
         t_ovf.elapsed() < Duration::from_millis(50),
         "overflow cycle took too long: {:?}",
@@ -3552,8 +3644,8 @@ fn regression_i4_i3_b2_orphan_index_dag_overflow_cycle_and_valid_multipage_schem
             std::fs::write(&mp_standalone, &mp_bytes).expect("write standalone multipage db");
 
             let from_file = inspect_file(&mp_standalone).expect("inspect multipage file");
-            let from_bytes = inspect_bytes(&mp_bytes, Some("multipage.slt"))
-                .expect("inspect multipage bytes");
+            let from_bytes =
+                inspect_bytes(&mp_bytes, Some("multipage.slt")).expect("inspect multipage bytes");
             assert_eq!(from_file, from_bytes);
             let AssetInspection::Slt(SltInspection::Sqlite3(schema)) = from_bytes else {
                 panic!("expected Sqlite3");
@@ -4447,12 +4539,8 @@ fn regression_i5_c1_i4_b3_valid_uncheckpointed_live_wal_and_forged_db_pages_boun
     forged_p1[108..110].copy_from_slice(&(fcell_start as u16).to_be_bytes());
     forged_p1[fcell_start..PS4K].copy_from_slice(&fcell);
 
-    let forged_wal = build_synthetic_wal_le(
-        PS4K,
-        0x6677_8899,
-        0xAABB_CCDD,
-        &[(1, u32::MAX, &forged_p1)],
-    );
+    let forged_wal =
+        build_synthetic_wal_le(PS4K, 0x6677_8899, 0xAABB_CCDD, &[(1, u32::MAX, &forged_p1)]);
     let forged_path = tmp.path().join("forged_db_pages_u32_max.slt");
     std::fs::write(&forged_path, &forged_main).expect("write forged_main");
     let mut forged_wal_path = forged_path.as_os_str().to_os_string();
@@ -4669,7 +4757,9 @@ fn regression_i5_r2_i4_nb1_zip_16_shifted_bogus_eocds_no_eager_vec_alloc() {
     assert_eq!(parsed_empty64.total_entries, 0);
     assert!(parsed_empty64.is_zip64);
 
-    let names: Vec<String> = (0..128usize).map(|i| format!("assets/item_{i:03}.bin")).collect();
+    let names: Vec<String> = (0..128usize)
+        .map(|i| format!("assets/item_{i:03}.bin"))
+        .collect();
     let specs: Vec<SyntheticZipEntry<'_>> = names
         .iter()
         .map(|name| SyntheticZipEntry {
@@ -4681,8 +4771,8 @@ fn regression_i5_r2_i4_nb1_zip_16_shifted_bogus_eocds_no_eager_vec_alloc() {
             crc32: 0,
         })
         .collect();
-    let zip_128 = build_synthetic_zip(&specs, "128-entry valid archive", false)
-        .expect("build 128-entry zip");
+    let zip_128 =
+        build_synthetic_zip(&specs, "128-entry valid archive", false).expect("build 128-entry zip");
     let parsed_128 = parse_zip_archive(&zip_128).expect("parse 128-entry zip");
     assert_eq!(parsed_128.total_entries, 128);
     assert_eq!(parsed_128.entries[0].name, "assets/item_000.bin");

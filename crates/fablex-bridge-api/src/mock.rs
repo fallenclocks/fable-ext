@@ -194,7 +194,9 @@ impl FableCharacterBridge for MockCharacterBridge {
         entity: EntityHandle,
         slot: CharacterSlot,
     ) -> BridgeResult<Option<VPath>> {
-        Ok(read_lock(&self.slot_overrides).get(&(entity, slot)).cloned())
+        Ok(read_lock(&self.slot_overrides)
+            .get(&(entity, slot))
+            .cloned())
     }
 
     fn get_morph_weight(&self, entity: EntityHandle, morph_id: &str) -> BridgeResult<f32> {
@@ -270,7 +272,10 @@ impl Default for MockUiBridge {
 impl fmt::Debug for MockUiBridge {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MockUiBridge")
-            .field("overlay_enabled", &self.overlay_enabled.load(Ordering::Acquire))
+            .field(
+                "overlay_enabled",
+                &self.overlay_enabled.load(Ordering::Acquire),
+            )
             .field("panels", &read_lock(&self.panels).len())
             .field("menu_listeners", &read_lock(&self.menu_listeners).len())
             .field("keybinds", &read_lock(&self.keybinds).len())
@@ -326,10 +331,8 @@ impl MockUiBridge {
 
     /// Dispatches a native menu event to all registered listeners outside the lock.
     pub fn emit_menu_event(&self, event: &MenuEvent) {
-        let listeners: Vec<MenuEventCallback> = read_lock(&self.menu_listeners)
-            .values()
-            .cloned()
-            .collect();
+        let listeners: Vec<MenuEventCallback> =
+            read_lock(&self.menu_listeners).values().cloned().collect();
         for listener in listeners {
             listener(event);
         }
@@ -421,12 +424,13 @@ impl FableUiBridge for MockUiBridge {
             param: "mod_id",
             reason: e.to_string(),
         })?;
-        keybind.validate().map_err(|e| BridgeError::InvalidArgument {
-            param: "keybind",
-            reason: e.to_string(),
-        })?;
-        write_lock(&self.keybinds)
-            .insert((mod_id.to_owned(), keybind.id.clone()), keybind.clone());
+        keybind
+            .validate()
+            .map_err(|e| BridgeError::InvalidArgument {
+                param: "keybind",
+                reason: e.to_string(),
+            })?;
+        write_lock(&self.keybinds).insert((mod_id.to_owned(), keybind.id.clone()), keybind.clone());
         Ok(())
     }
 }
@@ -664,11 +668,7 @@ impl FableNpcSocialBridge for MockNpcSocialBridge {
             .unwrap_or(0.0))
     }
 
-    fn set_settlement_reputation(
-        &self,
-        settlement_id: &str,
-        reputation: f32,
-    ) -> BridgeResult<()> {
+    fn set_settlement_reputation(&self, settlement_id: &str, reputation: f32) -> BridgeResult<()> {
         validate_non_empty("settlement_id", settlement_id)?;
         validate_finite("reputation", reputation)?;
         write_lock(&self.reputations).insert(settlement_id.to_owned(), reputation);
@@ -1296,7 +1296,8 @@ impl MockEngineBridge {
 
     /// Runtime toggle controlling whether [`EngineBridge::query_rpg_domain`] returns `Some` or `None`.
     pub fn set_rpg_bridge_available(&self, available: bool) {
-        self.rpg_bridge_available.store(available, Ordering::Release);
+        self.rpg_bridge_available
+            .store(available, Ordering::Release);
     }
 
     /// Runtime toggle for simulating [`BridgeError::MountFailed`].

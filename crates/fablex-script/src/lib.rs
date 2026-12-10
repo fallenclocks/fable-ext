@@ -1,15 +1,35 @@
-//! Sandboxed per-mod Lua 5.4 runtime with memory/instruction quotas, quarantine,
-//! cross-VM `fablex.events` bus, atomic hot-reload, and `fablex_api.lua` generation.
+//! Sandboxed per-mod Lua 5.4 runtime with memory/instruction quotas (`FX-E402`),
+//! per-mod syntax/runtime quarantine (`FX-E401`), cross-VM `fablex.events` bus,
+//! `0.x-experimental` RPG domain bindings, atomic `reload_mod`, and `fablex_api.lua`
+//! LuaLS type stub generation.
 //!
-//! Phase 0 M1 workspace-resolution placeholder; full implementation lands in M3.
+//! This crate forbids `unsafe` code completely and has zero Win32, DirectX 12,
+//! or `forzatech-formats` dependencies.
 
-/// Workspace crate identifier placeholder (populated in M3).
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+mod bindings;
+pub mod codegen;
+pub mod events;
+pub mod host;
+mod runtime;
+mod sandbox;
+pub mod syntax;
+
+/// Canonical workspace crate name for `fablex-script`.
 pub const CRATE_NAME: &str = "fablex-script";
 
-/// Direct internal workspace dependencies locked for M3 implementation.
+/// Direct internal workspace dependencies locked for `fablex-script`.
 pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_abi::CRATE_NAME,
     fablex_sdk::CRATE_NAME,
     fablex_bridge_api::CRATE_NAME,
     fablex_scene::CRATE_NAME,
 ];
+
+pub use codegen::generate_luals_stubs;
+pub use events::{EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH};
+pub use host::{ScriptHost, ScriptHostOptions};
+pub use runtime::{ModVmStatus, ScriptLogEntry};
+pub use syntax::{check_lua_syntax, check_mod_scripts};

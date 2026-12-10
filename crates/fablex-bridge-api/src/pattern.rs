@@ -38,12 +38,11 @@ impl BytePattern {
                 bytes.push(0x00);
                 mask.push(false);
             } else if token.len() == 2 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
-                let value = u8::from_str_radix(token, 16).map_err(|_| {
-                    BridgeError::InvalidBytePattern {
+                let value =
+                    u8::from_str_radix(token, 16).map_err(|_| BridgeError::InvalidBytePattern {
                         input: pattern.to_owned(),
                         reason: format!("invalid hexadecimal byte token '{token}'"),
-                    }
-                })?;
+                    })?;
                 if first_anchor.is_none() {
                     first_anchor = Some(bytes.len());
                 }
@@ -69,8 +68,9 @@ impl BytePattern {
         let Some(anchor_idx) = first_anchor else {
             return Err(BridgeError::InvalidBytePattern {
                 input: pattern.to_owned(),
-                reason: "all-wildcard byte patterns are forbidden (require at least one concrete byte)"
-                    .to_owned(),
+                reason:
+                    "all-wildcard byte patterns are forbidden (require at least one concrete byte)"
+                        .to_owned(),
             });
         };
 

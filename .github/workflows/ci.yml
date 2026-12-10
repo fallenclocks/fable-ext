@@ -1,0 +1,243 @@
+name: FableExt CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  rust-core:
+    name: Rust Workspace (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Enforce formatting (rustfmt)
+        run: cargo fmt --all -- --check
+
+      - name: Run workspace unit & integration tests
+        run: cargo test --workspace
+
+      - name: Run Clippy with warnings denied
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build Rustdoc with warnings denied
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+      - name: Enforce workspace DAG & OS isolation (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          core_crates=(
+            fablex-abi
+            forzatech-formats
+            fablex-sdk
+            fablex-bridge-api
+            fablex-scene
+            fablex-script
+            fablex-cli
+          )
+          for crate in "${core_crates[@]}"; do
+            tree="$(cargo tree -p "$crate" --target x86_64-unknown-linux-gnu)"
+            if echo "$tree" | grep -E -q '\b(windows|windows-core|windows-sys|winapi|d3d12|dxgi|minhook)\b'; then
+              echo "OS/DX12 dependency leaked into core crate $crate"
+              exit 1
+            fi
+          done
+          for isolated in fablex-scene fablex-script; do
+            if cargo tree -p "$isolated" | grep -q '\bforzatech-formats\b'; then
+              echo "forzatech-formats leaked into $isolated"
+              exit 1
+            fi
+          done
+
+      - name: Verify C11/C++17 header compilation & codegen sync (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run -p fablex-cli -- codegen --check
+          tmp_c="$(mktemp --suffix=.c)"
+          tmp_cpp="$(mktemp --suffix=.cpp)"
+          cat <<'EOF' > "$tmp_c"
+          #include "sdk-types/fablex_sdk.h"
+          int main(void) {
+            struct FablexHostApi host = {0};
+            struct FablexPluginVTable vt = {0};
+            return (int)(sizeof(host) + sizeof(vt) - sizeof(host) - sizeof(vt));
+          }
+          EOF
+          cp "$tmp_c" "$tmp_cpp"
+          gcc -std=c11 -Wall -Wextra -Werror -I. -fsyntax-only "$tmp_c"
+          g++ -std=c++17 -Wall -Wextra -Werror -I. -fsyntax-only "$tmp_cpp"
+          rm -f "$tmp_c" "$tmp_cpp"
+
+  python-mo2-and-e2e:
+    name: Python MO2 Plugin & E2E Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test & lint tooling
+        run: python -m pip install --upgrade pip pytest ruff mypy
+
+      - name: Lint mo2-plugin and tests/e2e with ruff
+        run: ruff check mo2-plugin tests/e2e
+
+      - name: Type-check mo2-plugin with mypy
+        run: mypy mo2-plugin
+
+      - name: Run mo2-plugin unit tests
+        run: pytest mo2-plugin
+
+      - name: Run Linux-compatible E2E test suite
+        run: pytest -c tests/e2e/pytest.ini -m "not windows_runtime" tests/e2e
+
+  windows-runtime:
+    name: Windows x64 Proxy, Exports & DX12 WARP Host
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up MSVC Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build proxy variants and inspect DLL exports via dumpbin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path _ci_stage/FableExtMods/_bin | Out-Null
+
+          cargo build -p fablex-proxy --no-default-features --features proxy-winhttp
+          Copy-Item target/debug/fablex_proxy.dll _ci_stage/winhttp.dll -Force
+          $winhttpExports = (dumpbin /exports _ci_stage/winhttp.dll | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for winhttp.dll" }
+          foreach ($sym in @("WinHttpOpen", "WinHttpConnect", "WinHttpSendRequest", "WinHttpCloseHandle")) {
+            if ($winhttpExports -notmatch "\b$sym\b") {
+              throw "Missing expected winhttp.dll export: $sym"
+            }
+          }
+
+          cargo build -p fablex-proxy
+          Copy-Item target/debug/fablex_proxy.dll _ci_stage/version.dll -Force
+          $versionExports = (dumpbin /exports _ci_stage/version.dll | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for version.dll" }
+          foreach ($sym in @("GetFileVersionInfoA", "GetFileVersionInfoW", "GetFileVersionInfoSizeW", "VerQueryValueW")) {
+            if ($versionExports -notmatch "\b$sym\b") {
+              throw "Missing expected version.dll export: $sym"
+            }
+          }
+
+      - name: Build fablex-stage, dummy-dx12-host & faulty-test-plugin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build -p fablex-stage
+          cargo build -p dummy-dx12-host
+          cargo build -p faulty-test-plugin
+
+          Copy-Item target/debug/fablex_core.dll _ci_stage/FableExtMods/_bin/fablex_core.dll -Force
+          Copy-Item target/debug/fablex-crashwatch.exe _ci_stage/FableExtMods/_bin/fablex-crashwatch.exe -Force
+          Copy-Item target/debug/dummy-dx12-host.exe _ci_stage/dummy-dx12-host.exe -Force
+
+      - name: Run WARP dummy-dx12-host scenarios (hdr-resize, hot-reload, safe-mode, seh-crash)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stageRoot = (Resolve-Path "_ci_stage").Path
+
+          foreach ($mode in @("hdr-resize", "hot-reload", "safe-mode")) {
+            $runDir = Join-Path $stageRoot "run_$mode"
+            $modsDir = Join-Path $runDir "FableExtMods"
+            New-Item -ItemType Directory -Force -Path "$modsDir/_bin", "$modsDir/_config", "$modsDir/_runtime/crash_reports", "$modsDir/_runtime/logs" | Out-Null
+            Copy-Item "$stageRoot/dummy-dx12-host.exe" "$runDir/dummy-dx12-host.exe" -Force
+            Copy-Item "$stageRoot/version.dll" "$runDir/version.dll" -Force
+            Copy-Item "$stageRoot/FableExtMods/_bin/*" "$modsDir/_bin/" -Force
+
+            Push-Location $runDir
+            try {
+              & "$runDir/dummy-dx12-host.exe" --mode $mode --mods-dir $modsDir
+              if ($LASTEXITCODE -ne 0) {
+                throw "dummy-dx12-host --mode $mode failed with exit code $LASTEXITCODE"
+              }
+            } finally {
+              Pop-Location
+            }
+          }
+
+          $sehRun = Join-Path $stageRoot "run_seh-crash"
+          $sehMods = Join-Path $sehRun "FableExtMods"
+          New-Item -ItemType Directory -Force -Path "$sehMods/_bin", "$sehMods/_runtime/crash_reports", "$sehMods/_runtime/logs", "$sehMods/ci_faulty_native/plugins" | Out-Null
+          Copy-Item "$stageRoot/dummy-dx12-host.exe" "$sehRun/dummy-dx12-host.exe" -Force
+          Copy-Item "$stageRoot/version.dll" "$sehRun/version.dll" -Force
+          Copy-Item "$stageRoot/FableExtMods/_bin/*" "$sehMods/_bin/" -Force
+
+          $faultyDll = Get-ChildItem target/debug -Filter "*faulty*.dll" | Select-Object -First 1
+          if (-not $faultyDll) { throw "Missing faulty-test-plugin DLL in target/debug" }
+          Copy-Item $faultyDll.FullName "$sehMods/ci_faulty_native/plugins/ci_faulty_native.dll" -Force
+          @'
+          {
+            "schema_version": 1,
+            "mod_id": "ci_faulty_native",
+            "name": "CI Faulty Native Plugin",
+            "version": "0.1.0",
+            "abi_version": "1.0",
+            "tiers": {
+              "plugins": ["plugins/ci_faulty_native.dll"]
+            }
+          }
+          '@ | Set-Content -Encoding UTF8 "$sehMods/ci_faulty_native/manifest.json"
+
+          Push-Location $sehRun
+          try {
+            $ErrorActionPreference = "Continue"
+            & "$sehRun/dummy-dx12-host.exe" --mode seh-crash --mods-dir $sehMods
+            $sehRc = $LASTEXITCODE
+            $ErrorActionPreference = "Stop"
+          } finally {
+            Pop-Location
+          }
+          if ($sehRc -eq 0) {
+            throw "dummy-dx12-host --mode seh-crash unexpectedly exited 0"
+          }
+          $zips = Get-ChildItem "$sehMods/_runtime/crash_reports" -Filter "crash_report_*.zip"
+          if (-not $zips) {
+            throw "Expected crash_report_*.zip after seh-crash"
+          }

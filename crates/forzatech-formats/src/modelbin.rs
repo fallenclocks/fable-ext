@@ -344,19 +344,21 @@ impl<'a> GrubBundle<'a> {
                         .checked_mul(8)
                         .ok_or_else(|| FormatError::BoundsOverflow {
                             context: "grub.metadata_table",
-                            detail: format!("metadata table byte length overflow for {metadata_count} entries"),
+                            detail: format!(
+                                "metadata table byte length overflow for {metadata_count} entries"
+                            ),
                         })?;
                 // Validate the entire metadata header table lies within the file.
                 let _ = reader.slice_at(metadata_offset, table_bytes, "grub.metadata_table")?;
 
                 metadata.reserve(metadata_count.min(256));
                 for meta_idx in 0..metadata_count {
-                    let entry_pos = metadata_offset
-                        .checked_add(meta_idx * 8)
-                        .ok_or_else(|| FormatError::BoundsOverflow {
+                    let entry_pos = metadata_offset.checked_add(meta_idx * 8).ok_or_else(|| {
+                        FormatError::BoundsOverflow {
                             context: "grub.metadata_entry",
                             detail: "metadata entry offset overflow".to_string(),
-                        })?;
+                        }
+                    })?;
                     let mut mreader = ByteReader::new(bytes);
                     mreader.set_position(entry_pos, "grub.metadata_entry")?;
                     let meta_tag = mreader.read_u32(endian, "grub.metadata.tag")?.to_be_bytes();
@@ -365,15 +367,14 @@ impl<'a> GrubBundle<'a> {
 
                     let meta_size = usize::from(flags >> 4);
                     let meta_version = (flags & 0x0F) as u8;
-                    let payload_start =
-                        entry_pos
-                            .checked_add(rel_offset)
-                            .ok_or_else(|| FormatError::BoundsOverflow {
-                                context: "grub.metadata.payload_offset",
-                                detail: format!(
-                                    "entry offset {entry_pos} + rel_offset {rel_offset} overflowed"
-                                ),
-                            })?;
+                    let payload_start = entry_pos.checked_add(rel_offset).ok_or_else(|| {
+                        FormatError::BoundsOverflow {
+                            context: "grub.metadata.payload_offset",
+                            detail: format!(
+                                "entry offset {entry_pos} + rel_offset {rel_offset} overflowed"
+                            ),
+                        }
+                    })?;
                     let payload =
                         reader.slice_at(payload_start, meta_size, "grub.metadata.payload")?;
                     total_metadata_bytes =
@@ -437,11 +438,7 @@ impl<'a> GrubBundle<'a> {
             if tag.is_unknown() {
                 unknown_tag_count += 1;
             }
-            let metadata_tags = blob
-                .metadata
-                .iter()
-                .map(|m| format_fourcc(m.tag))
-                .collect();
+            let metadata_tags = blob.metadata.iter().map(|m| format_fourcc(m.tag)).collect();
             chunks.push(ModelBinChunk {
                 index: blob.index,
                 tag,

@@ -1,0 +1,85 @@
+---
+title: "Tier 1: Patches & Assets"
+description: Author zero-code virtual asset overrides and composable attribute-keyed .patch.json diffs for ForzaTech .bxml tables.
+---
+
+Tier 1 mods require **zero programming or compiler setup**. You can ship loose virtual asset overrides under `assets/`, composable data patches under `patches/*.patch.json`, or both.
+
+## Virtual Asset Overrides (`assets/`)
+
+Mirror the game's relative `Media/...` path beneath `<mod_id>/assets/`:
+
+```text
+hero_cloak_retexture/
+├── manifest.json
+└── assets/
+    └── Media/
+        └── Characters/
+            └── Hero/
+                └── cloak_diffuse.swatchbin
+```
+
+Set `"tiers": { "assets": true }` in `manifest.json`. If your mod requires exclusive ownership of specific virtual paths, list them in `"exclusive_paths"` (collisions emit `FX-E209`).
+
+> **Whole-File vs. Patch Layering (`FX-E210`):** If an earlier mod ships a whole-file override in `assets/` and a later mod applies a `.patch.json` diff to that target, the patch layers cleanly on top. However, if a *later* mod replaces an already-patched target with a whole-file `assets/` override, earlier patches are discarded and `fablex-scene` emits warning `FX-E210`.
+
+## Composable `.bxml` Patches (`patches/*.patch.json`)
+
+FableExt strictly **forbids brittle positional selectors** like `Items/Weapon[3]` (which break whenever a game update inserts or reorders entries). Every selector in [`patch.schema.json`](/schemas/patch.schema.json) uses **attribute-keyed paths**:
+
+```json
+{
+  "schema_version": 1,
+  "target": "Media/Data/Items.bxml",
+  "description": "Rebalance iron sword damage and add an enchanted variant.",
+  "operations": [
+    {
+      "op": "multiply",
+      "path": "Items/Weapon[@id='sword_iron']/@base_damage",
+      "value": 1.25,
+      "value_type": "f32",
+      "comment": "Increase iron sword damage by 25%"
+    },
+    {
+      "op": "clamp",
+      "path": "Items/Weapon[@id='sword_iron']/@base_damage",
+      "min": 10.0,
+      "max": 250.0
+    },
+    {
+      "op": "upsert",
+      "path": "Items",
+      "value": {
+        "tag": "Weapon",
+        "attrs": {
+          "id": "sword_oakvale_runed",
+          "base_damage": 42.0,
+          "is_legendary": true
+        },
+        "children": []
+      },
+      "when": {
+        "mod_not_loaded": "oakvale_overhaul"
+      }
+    }
+  ]
+}
+```
+
+### Supported Operations
+
+| Operation | Payload (`value` / bounds) | Conflict Behavior |
+| :--- | :--- | :--- |
+| `set` | `scalarOrVec3` | Last-writer-wins by load order (`FX-E205` info diagnostic unless `exclusive: true` -> `FX-E209`) |
+| `add`, `multiply` | `numericOrVec3` | **Auto-composes** cleanly across multiple mods in load-order sequence |
+| `clamp` | `min` and/or `max` (no `value`) | Constrains numeric/vec3 field in place |
+| `append`, `prepend`, `insert_before`, `insert_after`, `upsert` | `dataNode` (`{ tag, attrs, children }`) | **Auto-composes** when `@id` keys are distinct |
+| `merge_attrs` | Non-empty `attrMap` | Merges attributes into matched elements |
+| `remove` | *(no payload)* | Removes matched node/attribute; later patches targeting that subtree emit `FX-E216` |
+
+### Selector & Guard Controls
+
+- `expect_matches` (default `1`) and `on_missing` (`"error" | "warn" | "skip"`, default `"error"`): Zero matches trigger `FX-E214` unless `expect_matches: 0` or `on_missing` is `"warn"`/`"skip"`.
+- `allow_multi_match` (default `false`): Matching more than one node emits `FX-E215` unless `"allow_multi_match": true` is explicitly set for bulk edits.
+- `value_type` (`i32 | f32 | bool | vec3 | string | hash`): Enforces strict binary type coercion (`FX-E202` on mismatch).
+- `when`: Conditional guards supporting `mod_loaded`, `mod_not_loaded`, `build_gte`, `attr_equals`, `all`, `any`, and `not`.

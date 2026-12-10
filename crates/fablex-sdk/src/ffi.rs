@@ -185,7 +185,10 @@ where
 }
 
 /// Converts a host [`FablexStatus`] into `Result<(), SdkError>`.
-pub(crate) fn check_host_status(operation: &'static str, status: FablexStatus) -> Result<(), SdkError> {
+pub(crate) fn check_host_status(
+    operation: &'static str,
+    status: FablexStatus,
+) -> Result<(), SdkError> {
     if status.is_ok() {
         Ok(())
     } else {
@@ -273,10 +276,7 @@ impl Drop for OwnedCallback {
 ///
 /// When called outside a plugin lifecycle (no sink attached), intentionally forgets
 /// the `OwnedCallback` so the callback remains valid for `'static` instead of causing UAF.
-pub(crate) fn retain_callback(
-    sink: Option<&Mutex<Vec<OwnedCallback>>>,
-    owned: OwnedCallback,
-) {
+pub(crate) fn retain_callback(sink: Option<&Mutex<Vec<OwnedCallback>>>, owned: OwnedCallback) {
     if let Some(sink) = sink {
         let mut guard = sink.lock().unwrap_or_else(|p| p.into_inner());
         guard.push(owned);

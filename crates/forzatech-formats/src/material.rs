@@ -5,9 +5,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
-use crate::modelbin::{
-    trim_nul_utf8, GrubBundle, GrubBundleBuilder, GRUB_MAGIC_BE, GRUB_MAGIC_LE,
-};
+use crate::modelbin::{trim_nul_utf8, GrubBundle, GrubBundleBuilder, GRUB_MAGIC_BE, GRUB_MAGIC_LE};
 use crate::reader::{checked_capacity, format_fourcc, hex_encode, ByteReader, Endianness};
 
 /// Maximum number of chunks accepted in a standalone material or DXBC shader container.
@@ -322,12 +320,13 @@ where
                 context: "shaderbin.dxbc.chunk_offsets",
                 detail: format!("DXBC offset table byte length overflow for {chunk_count} chunks"),
             })?;
-    let min_chunk_offset = 32usize
-        .checked_add(offset_table_bytes)
-        .ok_or_else(|| FormatError::BoundsOverflow {
-            context: "shaderbin.dxbc.chunk_offsets",
-            detail: "DXBC header + offset table size overflowed usize".to_string(),
-        })?;
+    let min_chunk_offset =
+        32usize
+            .checked_add(offset_table_bytes)
+            .ok_or_else(|| FormatError::BoundsOverflow {
+                context: "shaderbin.dxbc.chunk_offsets",
+                detail: "DXBC header + offset table size overflowed usize".to_string(),
+            })?;
 
     if let Some(remaining) = chunk_budget {
         if chunk_count > *remaining {
@@ -537,7 +536,9 @@ fn parse_grub_shader(bytes: &[u8]) -> Result<ShaderSummary, FormatError> {
 }
 
 /// Builds a `'Grub'` `.materialbin` fixture containing the provided `(tag, name, payload)` chunks.
-pub fn encode_materialbin_grub(chunks: &[([u8; 4], Option<&str>, &[u8])]) -> Result<Vec<u8>, FormatError> {
+pub fn encode_materialbin_grub(
+    chunks: &[([u8; 4], Option<&str>, &[u8])],
+) -> Result<Vec<u8>, FormatError> {
     let mut builder = GrubBundleBuilder::new_v1_1(Endianness::Little);
     for &(tag, name, payload) in chunks {
         if let Some(n) = name {

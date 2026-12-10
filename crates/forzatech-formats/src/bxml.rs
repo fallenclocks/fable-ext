@@ -417,13 +417,12 @@ impl BxmlDocument {
                 "bxml.node.children",
             )?;
 
-            pending_children =
-                pending_children
-                    .checked_add(child_count)
-                    .ok_or_else(|| FormatError::BoundsOverflow {
-                        context: "bxml.node.pending_children",
-                        detail: format!("pending child count overflow adding {child_count}"),
-                    })?;
+            pending_children = pending_children.checked_add(child_count).ok_or_else(|| {
+                FormatError::BoundsOverflow {
+                    context: "bxml.node.pending_children",
+                    detail: format!("pending child count overflow adding {child_count}"),
+                }
+            })?;
             if !total_nodes
                 .checked_add(pending_children)
                 .is_some_and(|n| n <= MAX_BXML_NODES)
@@ -435,25 +434,30 @@ impl BxmlDocument {
                     ),
                 });
             }
-            let min_attr_bytes = attr_count.checked_mul(6).ok_or_else(|| {
-                FormatError::BoundsOverflow {
-                    context: "bxml.node.attrs",
-                    detail: format!("attribute byte size overflow for {attr_count} attributes"),
-                }
-            })?;
-            let min_pending_bytes = pending_children.checked_mul(12).ok_or_else(|| {
-                FormatError::BoundsOverflow {
+            let min_attr_bytes =
+                attr_count
+                    .checked_mul(6)
+                    .ok_or_else(|| FormatError::BoundsOverflow {
+                        context: "bxml.node.attrs",
+                        detail: format!("attribute byte size overflow for {attr_count} attributes"),
+                    })?;
+            let min_pending_bytes =
+                pending_children
+                    .checked_mul(12)
+                    .ok_or_else(|| FormatError::BoundsOverflow {
+                        context: "bxml.node.pending_children",
+                        detail: format!(
+                            "pending child byte size overflow for {pending_children} nodes"
+                        ),
+                    })?;
+            let min_needed = min_attr_bytes
+                .checked_add(min_pending_bytes)
+                .ok_or_else(|| FormatError::BoundsOverflow {
                     context: "bxml.node.pending_children",
-                    detail: format!("pending child byte size overflow for {pending_children} nodes"),
-                }
-            })?;
-            let min_needed = min_attr_bytes.checked_add(min_pending_bytes).ok_or_else(|| {
-                FormatError::BoundsOverflow {
-                    context: "bxml.node.pending_children",
-                    detail: "combined attribute and pending child byte requirement overflowed usize"
-                        .to_string(),
-                }
-            })?;
+                    detail:
+                        "combined attribute and pending child byte requirement overflowed usize"
+                            .to_string(),
+                })?;
             if min_needed > reader.remaining() {
                 return Err(FormatError::Truncated {
                     context: "bxml.node.pending_children",
@@ -590,7 +594,10 @@ impl BxmlDocument {
         if reader.remaining() != 0 {
             return Err(FormatError::CorruptArchive {
                 context: "bxml.trailing_bytes",
-                detail: format!("found {} trailing bytes after root node", reader.remaining()),
+                detail: format!(
+                    "found {} trailing bytes after root node",
+                    reader.remaining()
+                ),
             });
         }
 

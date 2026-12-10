@@ -34,8 +34,9 @@ fn compile_contract(file_name: &str) -> CompiledSchema {
     let schema = load_schema(file_name);
 
     // 1. Validate the schema itself against Draft 2020-12 meta-schema.
-    jsonschema::draft202012::meta::validate(&schema)
-        .unwrap_or_else(|err| panic!("{file_name} failed Draft 2020-12 meta-schema validation: {err}"));
+    jsonschema::draft202012::meta::validate(&schema).unwrap_or_else(|err| {
+        panic!("{file_name} failed Draft 2020-12 meta-schema validation: {err}")
+    });
     assert!(
         jsonschema::draft202012::meta::is_valid(&schema),
         "{file_name} must pass draft202012::meta::is_valid"
@@ -85,7 +86,9 @@ fn assert_matrix(schema_name: &str, compiled: &CompiledSchema, cases: &[(&str, b
                     .iter_errors(payload)
                     .map(|e| e.to_string())
                     .collect();
-                panic!("{schema_name} case {id} expected VALID (regex_only), got errors: {errs:#?}");
+                panic!(
+                    "{schema_name} case {id} expected VALID (regex_only), got errors: {errs:#?}"
+                );
             }
         } else {
             assert!(
@@ -1271,7 +1274,11 @@ fn load_order_schema_full_matrix() {
             }),
         ),
     ];
-    assert_matrix("load_order.schema.json (C1-D2 calendar)", &compiled, &calendar_cases);
+    assert_matrix(
+        "load_order.schema.json (C1-D2 calendar)",
+        &compiled,
+        &calendar_cases,
+    );
 }
 
 #[test]
@@ -1349,7 +1356,11 @@ fn regression_c1_d1_load_order_staging_dir_forbids_traversal_and_absolute_paths(
             }),
         ),
     ];
-    assert_matrix("load_order.schema.json (C1-D1 staging_dir)", &compiled, &cases);
+    assert_matrix(
+        "load_order.schema.json (C1-D1 staging_dir)",
+        &compiled,
+        &cases,
+    );
 }
 
 #[test]
@@ -1389,8 +1400,16 @@ fn regression_c1_d3_manifest_homepage_rejects_empty_host_and_xss_urls() {
             make_manifest("https://xn--bcher-kva.example/"),
         ),
         // Invalid / empty-host / XSS / malformed URLs (rejected in BOTH modes)
-        ("M-HP-I01-empty-host-slash", false, make_manifest("https:///")),
-        ("M-HP-I02-empty-host-port", false, make_manifest("https://:80")),
+        (
+            "M-HP-I01-empty-host-slash",
+            false,
+            make_manifest("https:///"),
+        ),
+        (
+            "M-HP-I02-empty-host-port",
+            false,
+            make_manifest("https://:80"),
+        ),
         (
             "M-HP-I03-xss-script",
             false,
@@ -1431,10 +1450,7 @@ fn adversarial_redos_inputs_reject_quickly() {
     });
     assert!(!patch.strict_formats.is_valid(&payload));
 
-    let many_preds = format!(
-        "Root[@a='1'{} and 0]",
-        " and @b='2'".repeat(150)
-    );
+    let many_preds = format!("Root[@a='1'{} and 0]", " and @b='2'".repeat(150));
     let payload2 = json!({
         "schema_version": 1,
         "target": "Media/Data/Items.bxml",

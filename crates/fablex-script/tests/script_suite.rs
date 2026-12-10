@@ -1,0 +1,663 @@
+//! Comprehensive test suite for `fablex-script`: Lua 5.4 sandboxing, quotas (`FX-E402`),
+//! per-mod syntax/runtime quarantine (`FX-E401`), cross-VM event bus, config/cosave/hooks,
+//! all 6 RPG domains + degraded nil domains, atomic `reload_mod`, and boot rollback.
+
+use std::sync::{Arc, Mutex};
+
+use fablex_abi::FABLEX_ABI_MAJOR;
+use fablex_bridge_api::{
+    CombatDamageEvent, DamageKind, DomainId, EngineBridge, EntityHandle, HookContext, HookPoint,
+    HookValue, MenuEvent, MenuEventKind, MockEngineBridge, PriceCalcEvent,
+};
+use fablex_scene::{ErrorCode, LuaLimits, ModManifest, ResolvedMod, TransactionLog};
+use fablex_script::{
+    check_lua_syntax, check_mod_scripts, ModVmStatus, ScriptHost, ScriptHostOptions,
+    MAX_EVENT_DISPATCH_DEPTH,
+};
+use fablex_sdk::CoSaveStore;
+use serde_json::json;
+use tempfile::TempDir;
+
+#[test]
+fn syntax_checking_accepts_empty_comments_and_attributes_broken_file_with_line() {
+    assert!(check_lua_syntax("", "scripts/empty.lua", "mod_ok").is_ok());
+    assert!(check_lua_syntax("-- just comments\n-- another\n", "scripts/c.lua", "mod_ok").is_ok());
+
+    let err = check_lua_syntax(
+        "local x = 1\nlocal y = ???\n",
+        "scripts/broken.lua",
+        "bad_mod",
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::FxE401);
+    assert_eq!(err.mods, vec!["bad_mod"]);
+    assert_eq!(err.location.as_deref(), Some("scripts/broken.lua"));
+    assert!(
+        err.what.contains("broken.lua") && (err.what.contains("line 2") || err.why.contains(":2:")),
+        "expected broken.lua & line hint in what='{}' why='{}'",
+        err.what,
+        err.why
+    );
+
+    // Check mod directory helper catches scripts errors cleanly
+    let tmp = TempDir::new().unwrap();
+    let scripts = tmp.path().join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    std::fs::write(scripts.join("main.lua"), "local ok = 42\n").unwrap();
+    std::fs::write(scripts.join("broken.lua"), "function oops(\n").unwrap();
+
+    let mf = ModManifest::from_json_value(
+        json!({
+            "schema_version": 1,
+            "mod_id": "bad_dir_mod",
+            "name": "Bad",
+            "version": "1.0.0",
+            "abi_version": format!("{FABLEX_ABI_MAJOR}.0"),
+            "tiers": { "scripts": ["scripts/main.lua"] }
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+    let diags = check_mod_scripts("bad_dir_mod", tmp.path(), &mf);
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0].code, ErrorCode::FxE401);
+    assert_eq!(diags[0].mods, vec!["bad_dir_mod"]);
+    assert_eq!(diags[0].location.as_deref(), Some("scripts/broken.lua"));
+}
+
+#[test]
+fn sandbox_strips_dangerous_globals_blocks_bytecode_and_confines_require() {
+    let tmp = TempDir::new().unwrap();
+    let mod_dir = tmp.path().join("sandbox_mod");
+    let outside = tmp.path().join("secret.lua");
+    std::fs::create_dir_all(mod_dir.join("scripts/sub")).unwrap();
+    std::fs::write(&outside, "return 'LEAKED'").unwrap();
+    std::fs::write(
+        mod_dir.join("scripts/sub/helper.lua"),
+        "return { answer = 42 }",
+    )
+    .unwrap();
+
+    let host = ScriptHost::with_mock_bridge();
+    host.load_inline_mod(
+        "sandbox_mod",
+        "scripts/main.lua",
+        r#"
+            assert(io == nil, "io must be stripped")
+            assert(os == nil, "os must be stripped")
+            assert(debug == nil, "debug must be stripped")
+            assert(dofile == nil, "dofile must be stripped")
+            assert(loadfile == nil, "loadfile must be stripped")
+            assert(package.loadlib == nil, "package.loadlib must be stripped")
+
+            -- Binary bytecode load must fail
+            local ok_b, _ = pcall(load, "\27Lua\84", "evil", "b")
+            assert(not ok_b, "bytecode loading must be rejected")
+
+            -- Safe inside-mod require succeeds
+            local h = require("sub.helper")
+            assert(h.answer == 42, "in-mod require failed")
+
+            -- Traversal outside scripts/ fails
+            local ok_trav, _ = pcall(require, "../secret")
+            assert(not ok_trav, "parent directory traversal must be blocked")
+
+            -- Absolute/drive path fails
+            local ok_abs, _ = pcall(require, "/etc/passwd")
+            assert(not ok_abs, "absolute require path must be blocked")
+            return true
+        "#,
+        None,
+        Some(&mod_dir),
+    )
+    .expect("sandbox assertions should pass");
+}
+
+#[test]
+fn quotas_quarantine_infinite_loops_oom_and_pcall_or_coroutine_escapes() {
+    // 1. Instruction quota catches runaway loop + pcall cannot trap FX-E402
+    let host = ScriptHost::with_mock_bridge();
+    let limits = LuaLimits {
+        max_memory_bytes: 512 * 1024,
+        max_instructions_per_call: 2_000,
+    };
+
+    host.load_inline_mod(
+        "healthy_mod",
+        "scripts/main.lua",
+        "counter = 0\nfablex.hooks.on('tick', function() counter = counter + 1 end)",
+        Some(limits),
+        None,
+    )
+    .unwrap();
+
+    let err_loop = host
+        .load_inline_mod(
+            "loop_mod",
+            "scripts/loop.lua",
+            r#"
+                for i = 1, 10 do
+                    pcall(function()
+                        while true do end
+                    end)
+                end
+            "#,
+            Some(limits),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err_loop.code, ErrorCode::FxE402);
+    assert_eq!(err_loop.mods, vec!["loop_mod"]);
+    assert!(host.is_quarantined("loop_mod"));
+    assert!(!host.is_quarantined("healthy_mod"));
+
+    // 2. Coroutine infinite loop is also terminated by FX-E402
+    let err_co = host
+        .load_inline_mod(
+            "co_loop_mod",
+            "scripts/co.lua",
+            r#"
+                local co = coroutine.create(function()
+                    while true do end
+                end)
+                coroutine.resume(co)
+            "#,
+            Some(limits),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err_co.code, ErrorCode::FxE402);
+    assert!(host.is_quarantined("co_loop_mod"));
+
+    // 3. Memory quota catches OOM allocation bloat with FX-E402
+    let mem_limits = LuaLimits {
+        max_memory_bytes: 128 * 1024,
+        max_instructions_per_call: 500_000,
+    };
+    let err_oom = host
+        .load_inline_mod(
+            "oom_mod",
+            "scripts/oom.lua",
+            r#"
+                local t = {}
+                for i = 1, 1000 do
+                    t[i] = string.rep("A", 4096)
+                end
+            "#,
+            Some(mem_limits),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err_oom.code, ErrorCode::FxE402);
+    assert_eq!(err_oom.mods, vec!["oom_mod"]);
+    assert!(host.is_quarantined("oom_mod"));
+
+    // Healthy mod STILL keeps executing hooks cleanly!
+    let mut ctx = HookContext::tick(0.016);
+    host.dispatch_hook(&HookPoint::Tick, &mut ctx);
+    assert_eq!(
+        host.eval_json_in_mod("healthy_mod", "check", "return counter")
+            .unwrap(),
+        json!(1)
+    );
+}
+
+#[test]
+fn runtime_error_quarantines_only_offending_mod_and_detaches_callbacks() {
+    let host = ScriptHost::with_mock_bridge();
+    host.load_inline_mod(
+        "good_mod",
+        "scripts/main.lua",
+        r#"
+            seen = 0
+            fablex.events.on("ping", function(p) seen = seen + p.val end)
+            fablex.hooks.on("tick", function(ctx) ctx.data.good = true end)
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+    host.load_inline_mod(
+        "flaky_mod",
+        "scripts/flaky.lua",
+        r#"
+            fablex.events.on("ping", function(_)
+                error("kaboom inside event")
+            end)
+            fablex.hooks.on("tick", function(_)
+                error("should never run twice")
+            end)
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+
+    // First ping triggers flaky_mod error -> flaky_mod quarantined, good_mod STILL receives ping!
+    host.exec_in_mod(
+        "good_mod",
+        "emit",
+        r#"fablex.events.emit("ping", { val = 5 })"#,
+    )
+    .unwrap();
+    assert!(host.is_quarantined("flaky_mod"));
+    assert_eq!(host.mod_status("good_mod"), Some(ModVmStatus::Active));
+    assert_eq!(
+        host.eval_json_in_mod("good_mod", "check", "return seen")
+            .unwrap(),
+        json!(5)
+    );
+
+    // Flaky mod's multiplexer callbacks and events were completely detached!
+    let mut ctx = HookContext::tick(0.016);
+    host.dispatch_hook(&HookPoint::Tick, &mut ctx);
+    assert_eq!(ctx.data.get("good"), Some(&HookValue::Bool(true)));
+    assert_eq!(host.multiplexer().count_for(&HookPoint::Tick), 1);
+
+    let diags = host.diagnostics();
+    assert_eq!(diags.len(), 1);
+    assert_eq!(diags[0].code, ErrorCode::FxE401);
+    assert_eq!(diags[0].mods, vec!["flaky_mod"]);
+    assert!(
+        diags[0].why.contains("kaboom inside event") && diags[0].why.contains("flaky.lua"),
+        "expected traceback & file in '{}'",
+        diags[0].why
+    );
+}
+
+#[test]
+fn cross_vm_event_bus_isolates_values_and_caps_recursion_at_16() {
+    let host = ScriptHost::with_mock_bridge();
+    host.load_inline_mod(
+        "sender_mod",
+        "scripts/sender.lua",
+        r#"
+            local ok_fn = pcall(function() fablex.events.emit("bad", { fn = function() end }) end)
+            assert(not ok_fn, "functions must not cross VM boundary")
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+
+    host.load_inline_mod(
+        "receiver_mod",
+        "scripts/receiver.lua",
+        r#"
+            received = {}
+            fablex.events.on("chat", function(payload)
+                -- Mutating received table stays local to receiver_mod VM
+                payload.mutated_locally = true
+                table.insert(received, payload.msg)
+            end)
+
+            depth_seen = 0
+            fablex.events.on("recurse", function(n)
+                depth_seen = n
+                fablex.events.emit("recurse", n + 1)
+            end)
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+
+    host.exec_in_mod(
+        "sender_mod",
+        "send_chat",
+        r#"
+            local t = { msg = "hello" }
+            local delivered = fablex.events.emit("chat", t)
+            assert(delivered == 1)
+            assert(t.mutated_locally == nil, "sender table must stay isolated")
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        host.eval_json_in_mod("receiver_mod", "chk", "return received")
+            .unwrap(),
+        json!(["hello"])
+    );
+
+    // Recursion cap MAX_EVENT_DISPATCH_DEPTH == 16 triggers cleanly without stack overflow,
+    // quarantining receiver_mod while leaving sender_mod intact!
+    let _ = host
+        .exec_in_mod(
+            "sender_mod",
+            "boom_recurse",
+            r#"fablex.events.emit("recurse", 1)"#,
+        )
+        .unwrap();
+    assert!(!host.is_quarantined("sender_mod"));
+    assert!(host.is_quarantined("receiver_mod"));
+    let diags = host.diagnostics();
+    assert!(
+        diags.iter().any(|d| d.code == ErrorCode::FxE401
+            && d.mods == vec!["receiver_mod"]
+            && (d.what.contains("recursion depth") || d.why.contains("recursion depth"))
+            && (d.what.contains(&MAX_EVENT_DISPATCH_DEPTH.to_string())
+                || d.why.contains(&MAX_EVENT_DISPATCH_DEPTH.to_string()))),
+        "expected FX-E401 recursion depth diagnostic in {diags:?}"
+    );
+}
+
+#[test]
+fn config_cosave_log_and_mod_metadata_are_isolated_and_persisted() {
+    let tmp = TempDir::new().unwrap();
+    let mod_a_dir = tmp.path().join("mods/mod_a");
+    let mod_b_dir = tmp.path().join("mods/mod_b");
+    let cfg_override_dir = tmp.path().join("mods/_config");
+    std::fs::create_dir_all(&mod_a_dir).unwrap();
+    std::fs::create_dir_all(&mod_b_dir).unwrap();
+    std::fs::create_dir_all(&cfg_override_dir).unwrap();
+
+    std::fs::write(
+        mod_a_dir.join("config.defaults.toml"),
+        "damage_scale = 1.5\nenabled = true\n",
+    )
+    .unwrap();
+
+    let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
+    let host = ScriptHost::new(ScriptHostOptions {
+        cosave: Arc::clone(&cosave),
+        config_override_dir: Some(cfg_override_dir.clone()),
+        ..Default::default()
+    });
+
+    host.load_inline_mod(
+        "mod_a",
+        "scripts/main.lua",
+        r#"
+            fablex.log.info("mod_a booting")
+            assert(fablex.mod.id == "mod_a")
+            assert(fablex.config.get("damage_scale") == 1.5)
+            fablex.config.set("damage_scale", 2.25)
+            assert(fablex.config.reload())
+            assert(fablex.config.get("damage_scale") == 2.25)
+
+            fablex.cosave.set("kills", { count = 7 })
+            assert(fablex.cosave.get("kills").count == 7)
+        "#,
+        None,
+        Some(&mod_a_dir),
+    )
+    .unwrap();
+
+    host.load_inline_mod(
+        "mod_b",
+        "scripts/main.lua",
+        r#"
+            -- mod_b must NOT see mod_a's co-save or config keys
+            assert(fablex.cosave.get("kills") == nil)
+            fablex.cosave.set("kills", { count = 99 })
+            assert(fablex.cosave.delete("kills") == true)
+            assert(fablex.cosave.delete("kills") == false)
+            assert(#fablex.cosave.list_keys() == 0)
+            assert(fablex.mod.is_mod_loaded("mod_a"))
+        "#,
+        None,
+        Some(&mod_b_dir),
+    )
+    .unwrap();
+
+    assert!(cfg_override_dir.join("mod_a.toml").is_file());
+    assert!(host
+        .logs()
+        .iter()
+        .any(|l| l.mod_id == "mod_a" && l.message == "mod_a booting"));
+    let g = cosave.lock().unwrap();
+    assert_eq!(
+        g.scoped("mod_a")
+            .unwrap()
+            .get_json::<serde_json::Value>("kills")
+            .unwrap(),
+        Some(json!({"count": 7}))
+    );
+}
+
+#[test]
+fn six_domains_and_degraded_nil_domain_isolation() {
+    // 1. All 6 domains enabled via MockEngineBridge
+    let bridge = Arc::new(MockEngineBridge::new().with_all_mock_domains());
+    let host = ScriptHost::new(ScriptHostOptions {
+        engine_bridge: Arc::clone(&bridge) as Arc<dyn EngineBridge>,
+        ..Default::default()
+    });
+
+    host.load_inline_mod(
+        "domain_mod",
+        "scripts/main.lua",
+        r#"
+            -- Character
+            fablex.domains.character.set_slot_mesh(1, "weapon", "data/models/axe.modelbin")
+            assert(fablex.domains.character.get_slot_mesh(1, "weapon") == "data/models/axe.modelbin")
+            fablex.domains.character.register_wardrobe_item({
+                namespaced_id = "domain_mod:coat",
+                slot = "torso",
+                model_vpath = "data/models/coat.modelbin"
+            })
+            assert(#fablex.domains.character.list_wardrobe() == 1)
+
+            -- UI
+            assert(fablex.domains.ui.is_overlay_enabled() == true)
+            fablex.domains.ui.set_input_capture({ keyboard = true, mouse = false, gamepad = true })
+            assert(fablex.domains.ui.get_input_capture().keyboard == true)
+            seen_menu = nil
+            fablex.domains.ui.on_menu_event(function(ev) seen_menu = ev.menu_id .. ":" .. ev.kind end)
+
+            -- Economy
+            fablex.domains.economy.on_price_calc(function(ev)
+                ev.final_price = ev.base_price * 2
+            end)
+
+            -- NPC Social
+            fablex.domains.npc_social.set_memory_flag("mayor", "met", 1)
+            assert(fablex.domains.npc_social.get_memory_flag("mayor", "met") == 1)
+            fablex.domains.npc_social.set_settlement_reputation("bowerstone", 50.0)
+            assert(fablex.domains.npc_social.get_settlement_reputation("bowerstone") == 50.0)
+
+            -- Combat
+            fablex.domains.combat.override_weapon_stat("sword_iron", "damage", 99.0)
+            assert(fablex.domains.combat.get_weapon_stat_override("sword_iron", "damage") == 99.0)
+            fablex.domains.combat.on_damage(function(ev)
+                ev.final_damage = ev.base_damage + 15.0
+            end)
+
+            -- World
+            seen_quest = 0
+            fablex.domains.world.on_quest_stage(function(ev) seen_quest = ev.new_stage end)
+            fablex.domains.world.set_quest_stage("main_01", 40)
+            assert(fablex.domains.world.get_quest_stage("main_01") == 40)
+            assert(seen_quest == 40)
+            fablex.domains.world.set_time_of_day(14.5)
+            fablex.domains.world.set_weather_override("rain")
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+
+    // Verify bridge callbacks fired back cleanly into Rust!
+    let mut price_ev = PriceCalcEvent {
+        shop_id: "shop1".to_owned(),
+        item_id: "potion".to_owned(),
+        is_buying: true,
+        base_price: 50,
+        final_price: 50,
+        reputation_modifier: 1.0,
+    };
+    let _ = bridge.mock_economy().trigger_price_calc(&mut price_ev);
+    assert_eq!(price_ev.final_price, 100);
+
+    let mut dmg_ev = CombatDamageEvent {
+        attacker: EntityHandle(1),
+        defender: EntityHandle(2),
+        damage_kind: DamageKind::Melee,
+        base_damage: 25.0,
+        final_damage: 25.0,
+        is_critical: false,
+    };
+    let _ = bridge.mock_combat().trigger_damage(&mut dmg_ev);
+    assert_eq!(dmg_ev.final_damage, 40.0);
+
+    bridge.mock_ui().emit_menu_event(&MenuEvent {
+        menu_id: "inventory".to_owned(),
+        kind: MenuEventKind::Opened,
+    });
+    assert_eq!(
+        host.eval_json_in_mod("domain_mod", "chk_menu", "return seen_menu")
+            .unwrap(),
+        json!("inventory:opened")
+    );
+
+    // 2. Degraded domain (Combat disabled) -> fablex.domains.combat == nil while world works!
+    let degraded_bridge = Arc::new(
+        MockEngineBridge::new()
+            .with_all_mock_domains()
+            .with_domain_enabled(DomainId::Combat, false),
+    );
+    let degraded_host = ScriptHost::new(ScriptHostOptions {
+        engine_bridge: degraded_bridge,
+        ..Default::default()
+    });
+    degraded_host
+        .load_inline_mod(
+            "graceful_mod",
+            "scripts/main.lua",
+            r#"
+                assert(fablex.mod.has_domain("combat") == false)
+                assert(fablex.domains.combat == nil, "degraded domain must expose nil")
+                assert(fablex.mod.has_domain("world") == true)
+                fablex.domains.world.set_quest_stage("q_ok", 10)
+            "#,
+            None,
+            None,
+        )
+        .unwrap();
+}
+
+#[test]
+fn atomic_hot_reload_and_transaction_rollback_leave_zero_leaks() {
+    let tmp = TempDir::new().unwrap();
+    let mod_dir = tmp.path().join("reloadable");
+    std::fs::create_dir_all(mod_dir.join("scripts")).unwrap();
+    let main_lua = mod_dir.join("scripts/main.lua");
+
+    std::fs::write(
+        &main_lua,
+        r#"
+            leaked_global = "v1"
+            fablex.hooks.on("tick", function(ctx) ctx.data.ver = "v1" end)
+            fablex.events.on("ping", function() fablex.log.info("v1_ping") end)
+            fablex.domains.combat.on_damage(function(ev) ev.final_damage = ev.final_damage + 10.0 end)
+        "#,
+    )
+    .unwrap();
+
+    let mf = ModManifest::from_json_value(
+        json!({
+            "schema_version": 1,
+            "mod_id": "reloadable",
+            "name": "Reloadable",
+            "version": "1.0.0",
+            "abi_version": format!("{FABLEX_ABI_MAJOR}.0"),
+            "tiers": { "scripts": ["scripts/main.lua"] }
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+
+    let bridge = Arc::new(MockEngineBridge::new().with_all_mock_domains());
+    let host = ScriptHost::new(ScriptHostOptions {
+        engine_bridge: Arc::clone(&bridge) as Arc<dyn EngineBridge>,
+        ..Default::default()
+    });
+
+    let mut tx = TransactionLog::new();
+    host.load_resolved_mods(
+        &[ResolvedMod {
+            mod_id: "reloadable".to_owned(),
+            priority: 0,
+            manifest: mf.clone(),
+            mod_dir: Some(mod_dir.clone()),
+            real_path: None,
+            source_mod_name: None,
+        }],
+        Some(&mut tx),
+    );
+    tx.commit();
+
+    // Verify v1 works
+    let mut dmg = CombatDamageEvent {
+        attacker: EntityHandle(1),
+        defender: EntityHandle(2),
+        damage_kind: DamageKind::Melee,
+        base_damage: 20.0,
+        final_damage: 20.0,
+        is_critical: false,
+    };
+    let _ = bridge.mock_combat().trigger_damage(&mut dmg);
+    assert_eq!(dmg.final_damage, 30.0);
+
+    // Update main.lua on disk to v2 WITHOUT setting `leaked_global`
+    std::fs::write(
+        &main_lua,
+        r#"
+            assert(leaked_global == nil, "hot-reload must drop old VM globals cleanly")
+            fablex.hooks.on("tick", function(ctx) ctx.data.ver = "v2" end)
+            fablex.events.on("ping", function() fablex.log.info("v2_ping") end)
+            fablex.domains.combat.on_damage(function(ev) ev.final_damage = ev.final_damage + 50.0 end)
+        "#,
+    )
+    .unwrap();
+
+    host.reload_mod("reloadable").expect("hot-reload v2");
+
+    // Only ONE tick callback, ONE event handler, and ONE damage callback exist (zero v1 duplicates!)
+    assert_eq!(host.multiplexer().count_for(&HookPoint::Tick), 1);
+    assert_eq!(host.event_bus().subscriber_count("ping"), 1);
+
+    let mut tick_ctx = HookContext::tick(0.016);
+    host.dispatch_hook(&HookPoint::Tick, &mut tick_ctx);
+    assert_eq!(
+        tick_ctx.data.get("ver"),
+        Some(&HookValue::String("v2".to_owned()))
+    );
+
+    let mut dmg2 = CombatDamageEvent {
+        attacker: EntityHandle(1),
+        defender: EntityHandle(2),
+        damage_kind: DamageKind::Melee,
+        base_damage: 20.0,
+        final_damage: 20.0,
+        is_critical: false,
+    };
+    let _ = bridge.mock_combat().trigger_damage(&mut dmg2);
+    assert_eq!(dmg2.final_damage, 70.0);
+
+    let _ = host.event_bus().emit("ping", &json!(null)).unwrap();
+    assert!(!host.logs().iter().any(|l| l.message == "v1_ping"));
+    assert!(host.logs().iter().any(|l| l.message == "v2_ping"));
+
+    // TransactionLog rollback unloads VM & detaches callbacks cleanly
+    let mut fail_tx = TransactionLog::new();
+    let host2 = ScriptHost::with_mock_bridge();
+    host2.load_resolved_mods(
+        &[ResolvedMod {
+            mod_id: "reloadable".to_owned(),
+            priority: 0,
+            manifest: mf,
+            mod_dir: Some(mod_dir),
+            real_path: None,
+            source_mod_name: None,
+        }],
+        Some(&mut fail_tx),
+    );
+    assert_eq!(host2.multiplexer().count_for(&HookPoint::Tick), 1);
+    let rb = fail_tx.rollback("on_world_pre_init failed", ["reloadable".to_owned()]);
+    assert_eq!(rb.diagnostic.code, ErrorCode::FxE407);
+    assert_eq!(host2.multiplexer().count_for(&HookPoint::Tick), 0);
+    assert_eq!(host2.event_bus().total_subscriptions(), 0);
+}

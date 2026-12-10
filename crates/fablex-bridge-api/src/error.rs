@@ -142,9 +142,9 @@ impl BridgeError {
                 FablexStatus::ErrDomainUnavailable
             }
             Self::MountFailed { .. } => FablexStatus::ErrIo,
-            Self::DeviceRemoved { .. }
-            | Self::CallbackFailed { .. }
-            | Self::Internal { .. } => FablexStatus::ErrInternal,
+            Self::DeviceRemoved { .. } | Self::CallbackFailed { .. } | Self::Internal { .. } => {
+                FablexStatus::ErrInternal
+            }
         }
     }
 }

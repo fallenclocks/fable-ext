@@ -215,15 +215,15 @@ pub trait CharacterDomain: fmt::Debug {
     fn version(&self) -> u32;
 
     /// Overrides the mesh virtual path for an equipment/appearance slot.
-    fn set_slot_mesh_override(&self, slot: FablexCharacterSlot, vpath: &str)
-        -> Result<(), SdkError>;
+    fn set_slot_mesh_override(
+        &self,
+        slot: FablexCharacterSlot,
+        vpath: &str,
+    ) -> Result<(), SdkError>;
 
     /// Reads the current morph weight for `morph_id` on `entity`.
-    fn get_morph_weight(
-        &self,
-        entity: FablexEntityHandle,
-        morph_id: &str,
-    ) -> Result<f32, SdkError>;
+    fn get_morph_weight(&self, entity: FablexEntityHandle, morph_id: &str)
+        -> Result<f32, SdkError>;
 
     /// Sets the morph weight for `morph_id` on `entity`.
     fn set_morph_weight(
@@ -267,7 +267,8 @@ impl<'a> CharacterDomainClient<'a> {
             return Ok(None);
         }
         // SAFETY: `validate_vtable_ptr` checks alignment and offset-0 `struct_size` first.
-        let vtable = unsafe { validate_vtable_ptr(ptr.cast::<FablexCharacterV0>(), "FablexCharacterV0")? };
+        let vtable =
+            unsafe { validate_vtable_ptr(ptr.cast::<FablexCharacterV0>(), "FablexCharacterV0")? };
         validate_domain_version("character", vtable.version, effective_min)?;
         if vtable.set_slot_mesh_override.is_none() {
             return Err(SdkError::MissingFunctionPointer {
@@ -315,7 +316,13 @@ impl CharacterDomain for CharacterDomainClient<'_> {
             });
         };
         // SAFETY: VTable was validated on construction; borrowed `FablexStr` lives for the call.
-        let status = unsafe { f(self.raw.domain_ctx, slot.as_u32(), FablexStr::from_str(vpath)) };
+        let status = unsafe {
+            f(
+                self.raw.domain_ctx,
+                slot.as_u32(),
+                FablexStr::from_str(vpath),
+            )
+        };
         check_host_status("character.set_slot_mesh_override", status)
     }
 
@@ -619,10 +626,15 @@ impl UiDomain for UiDomainClient<'_> {
                 field: "subscribe_menu_event",
             });
         };
-        register_const_hook("ui.subscribe_menu_event", self.cleanup_sink, cb, |tramp, ud, out| {
-            // SAFETY: Validated vtable function pointer and stack output handle.
-            unsafe { f(self.raw.domain_ctx, tramp, ud, out) }
-        })
+        register_const_hook(
+            "ui.subscribe_menu_event",
+            self.cleanup_sink,
+            cb,
+            |tramp, ud, out| {
+                // SAFETY: Validated vtable function pointer and stack output handle.
+                unsafe { f(self.raw.domain_ctx, tramp, ud, out) }
+            },
+        )
     }
 }
 
@@ -691,7 +703,8 @@ impl<'a> EconomyDomainClient<'a> {
             return Ok(None);
         }
         // SAFETY: `validate_vtable_ptr` checks alignment and offset-0 `struct_size` first.
-        let vtable = unsafe { validate_vtable_ptr(ptr.cast::<FablexEconomyV0>(), "FablexEconomyV0")? };
+        let vtable =
+            unsafe { validate_vtable_ptr(ptr.cast::<FablexEconomyV0>(), "FablexEconomyV0")? };
         validate_domain_version("economy", vtable.version, effective_min)?;
         if vtable.register_shop_populate_hook.is_none() {
             return Err(SdkError::MissingFunctionPointer {
@@ -1152,7 +1165,8 @@ impl<'a> CombatDomainClient<'a> {
             return Ok(None);
         }
         // SAFETY: `validate_vtable_ptr` checks alignment and offset-0 `struct_size` first.
-        let vtable = unsafe { validate_vtable_ptr(ptr.cast::<FablexCombatV0>(), "FablexCombatV0")? };
+        let vtable =
+            unsafe { validate_vtable_ptr(ptr.cast::<FablexCombatV0>(), "FablexCombatV0")? };
         validate_domain_version("combat", vtable.version, effective_min)?;
         if vtable.register_damage_hook.is_none() {
             return Err(SdkError::MissingFunctionPointer {

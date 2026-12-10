@@ -89,7 +89,10 @@ fn create_unique_sibling_temp(
 
 /// Reads a file into memory while enforcing a hard byte cap (`max_bytes`)
 /// against both metadata size and concurrent file growth (TOCTOU-safe).
-pub(crate) fn read_file_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, ReadBoundedError> {
+pub(crate) fn read_file_bounded(
+    path: &Path,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ReadBoundedError> {
     let file = fs::File::open(path).map_err(ReadBoundedError::Io)?;
     let meta = file.metadata().map_err(ReadBoundedError::Io)?;
     let reported_len = meta.len();
