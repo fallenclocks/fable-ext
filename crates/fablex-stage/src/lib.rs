@@ -3,6 +3,7 @@
 
 pub mod addressing;
 pub mod boot;
+pub mod console_window;
 pub mod crash_protocol;
 pub mod hot_reload;
 pub mod isolation;

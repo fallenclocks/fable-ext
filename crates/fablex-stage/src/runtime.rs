@@ -181,6 +181,11 @@ pub struct FablexUserFlags {
     pub overlay_safe_mode: bool,
     /// `fablex.recon` (defaults to `false`).
     pub recon_enabled: bool,
+    /// `ui.console_enabled` (default `true`): register the in-game console window when the
+    /// overlay is on.
+    pub console_enabled: bool,
+    /// `ui.console_hotkey` as written (parsed with `KeyChord::parse`; default `Grave`).
+    pub console_hotkey: Option<String>,
     /// `dev.game_build_override`: pretend to be this game build for `game_build_range`
     /// checks (for testing mods against a future build). Not for players.
     pub game_build_override: Option<String>,
@@ -198,6 +203,8 @@ impl FablexUserFlags {
             .unwrap_or(false);
 
         let mut game_build_override = None;
+        let mut console_enabled = true;
+        let mut console_hotkey = None;
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
         if let Ok(raw) = fs::read_to_string(&cfg_path) {
             if let Ok(val) = raw.parse::<toml::Value>() {
@@ -216,6 +223,17 @@ impl FablexUserFlags {
                 {
                     recon_enabled = recon_enabled || flag;
                 }
+                let ui = val.get("ui");
+                if let Some(flag) = ui
+                    .and_then(|t| t.get("console_enabled"))
+                    .and_then(toml::Value::as_bool)
+                {
+                    console_enabled = flag;
+                }
+                console_hotkey = ui
+                    .and_then(|t| t.get("console_hotkey"))
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_owned);
                 game_build_override = val
                     .get("dev")
                     .and_then(|t| t.get("game_build_override"))
@@ -228,9 +246,52 @@ impl FablexUserFlags {
             overlay_enabled: overlay_enabled && !safe_mode,
             overlay_safe_mode: safe_mode || overlay_explicitly_off,
             recon_enabled,
+            console_enabled,
+            console_hotkey,
             game_build_override,
         }
     }
+}
+
+/// Registers the in-game console window and logs its toggle key (`FX-I050`) or why it is
+/// unavailable (`FX-W050`).
+fn register_console_window(
+    mods_dir: &Path,
+    cw: Option<&CrashWatchSession>,
+    bridge: &ForzaTechBridge,
+    flags: &FablexUserFlags,
+) {
+    let (hotkey, hotkey_warning) =
+        crate::console_window::parse_hotkey(flags.console_hotkey.as_deref());
+    if let Some(why) = hotkey_warning {
+        emit_log(
+            mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-W050",
+                "level": "warn",
+                "component": "fablex-console",
+                "message": format!("ui.console_hotkey is not a valid key: {why}"),
+            })
+            .to_string(),
+        );
+    }
+    let line = match crate::console_window::register(bridge.overlay_ui(), hotkey) {
+        Ok(_) => serde_json::json!({
+            "code": "FX-I050",
+            "level": "info",
+            "component": "fablex-console",
+            "message": format!("In-game console ready: press {hotkey} to open it"),
+            "hotkey": hotkey.to_string(),
+        }),
+        Err(err) => serde_json::json!({
+            "code": "FX-W050",
+            "level": "warn",
+            "component": "fablex-console",
+            "message": format!("In-game console unavailable: {err}"),
+        }),
+    };
+    emit_log(mods_dir, cw, &line.to_string());
 }
 
 /// Resolves `mods_dir` using `FABLEX_MODS_DIR`, `--mods-dir` CLI arg, or `<exe_dir>\FableExtMods`.
@@ -367,6 +428,10 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
             })
             .to_string(),
         );
+    }
+
+    if flags.overlay_enabled && flags.console_enabled {
+        register_console_window(&mods_dir, cw, &bridge, &flags);
     }
 
     // Discovery, manifest/schema checks, load-order solver, VFS + patch dry-run.
@@ -655,6 +720,10 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         slow_mod: std::time::Duration::from_micros(rt.boot_cfg.lua_slow_mod_us),
         throttle_slow_mods: rt.boot_cfg.lua_throttle_slow_mods,
     });
+    crate::console_window::attach(
+        fablex_script::Console::new(Arc::clone(&script_host))
+            .with_id_source(Arc::new(crate::console_window::AddressingIds)),
+    );
     // The self-test listens before any plugin or script loads, so boot-time reports count.
     crate::selftest::attach_event_bus(script_host.event_bus());
 
@@ -948,6 +1017,13 @@ fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         }
     }
 
+    // Console input typed last frame runs here, inside the runtime lock like all Lua.
+    crate::console_window::tick(
+        rt.bridge
+            .overlay_ui()
+            .is_window_open(crate::console_window::CONSOLE_WINDOW_ID),
+    );
+
     if crate::selftest::is_active() {
         selftest_tick_locked(rt, dt_seconds);
     }
@@ -1055,6 +1131,14 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
             cb,
         );
     }
+    crate::console_window::selftest_step(
+        rt.bridge.overlay_ui(),
+        crate::console_window::SelftestFacts {
+            overlay_enabled: rt.flags.overlay_enabled,
+            input: rt.bridge.overlay_input_status(),
+            frame: rt.frames_ticked,
+        },
+    );
     let deferred = crate::selftest::tick(&facts);
     if crate::selftest::wants_contract() {
         // The real bridge: domains it has not implemented against the game report SKIP.
@@ -1384,6 +1468,7 @@ pub fn shutdown_runtime() -> FablexStatus {
         if let Some(tx) = rt.transaction_log.take() {
             let _ = tx.rollback("runtime shutdown cleanup", std::iter::empty::<String>());
         }
+        crate::console_window::detach();
         rt.bridge.shutdown();
     }
     FablexStatus::Ok

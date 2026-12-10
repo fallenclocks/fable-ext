@@ -315,6 +315,8 @@ pub struct OverlayInputStatus {
     pub cursor_hooked: bool,
     /// Keyboard/mouse raw-input registrations switched to legacy messages right now.
     pub legacy_messages_forced: usize,
+    /// Overlay frames submitted with at least one interactive window drawn.
+    pub window_frames_drawn: u64,
 }
 
 /// Only the host-owned overlay UI is exposed. The game-side domains keep the trait's default

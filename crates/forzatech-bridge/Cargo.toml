@@ -9,7 +9,6 @@ description = "Windows x64 ForzaTech runtime bridge, DX12 ImGui overlay, USVFS-s
 [dependencies]
 fablex-abi.workspace = true
 fablex-bridge-api.workspace = true
-fablex-sdk.workspace = true
 forzatech-formats.workspace = true
 arc-swap.workspace = true
 serde.workspace = true

@@ -701,7 +701,13 @@ function Invoke-OverlayQuestions($ctx) {
         @('overlay.no_flicker_fg_off', 'With frame generation OFF: is the overlay steady (no flicker or tearing)?'),
         @('overlay.visible_fg_on', 'Now turn frame generation ON (Settings > Graphics, AMD FSR frame generation). Is the overlay still visible and steady?'),
         @('overlay.game_ok_fg_on', 'With frame generation ON: does the game itself still look and run normally?'),
-        @('overlay.toggle_ok', 'Toggle frame generation OFF again. Did the game keep running without a crash or freeze?')
+        @('overlay.toggle_ok', 'Toggle frame generation OFF again. Did the game keep running without a crash or freeze?'),
+        @('console.opens', 'Press the key left of 1 (` or ~). Does the FableExt Console window open?'),
+        @('console.typing', 'Type help and press Enter. Is the list of commands shown, and did the game ignore your typing (no movement, no menus)?'),
+        @('console.history', 'Press the Up arrow. Does help come back in the input line?'),
+        @('console.mouse', 'Move the mouse and scroll over the console. Is there a cursor, does the log scroll, and does the camera stay still?'),
+        @('console.fg_on', 'Turn frame generation ON and open the console again. Is it visible and steady, and does typing still work?'),
+        @('console.closes', 'Press Escape. Does the console close, and do keyboard, mouse and camera work normally again (no stuck keys)?')
     )
     foreach ($q in $questions) {
         $a = ''
@@ -796,6 +802,9 @@ $script:Catalogue = @{
     'mods.native_loaded' = 'Native test plugin loaded'
     'hotreload.lua' = 'Editing a Lua file reloads it in-game'
     'native.hook_roundtrip' = 'Hook install and remove on real game code'
+    'console.window' = 'Console window registered and its toggle key hooked'
+    'console.lua' = 'Console runs a Lua line typed into it'
+    'console.capture' = 'Opening the console takes game input; closing gives it back'
     'world.ready' = 'World-ready event fired'
     'cosave.disk_roundtrip' = 'Co-save written next to a save and read back'
     'domains.contract' = 'Gameplay domain contract (mock-backed domains skip)'

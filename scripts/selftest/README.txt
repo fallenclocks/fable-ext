@@ -57,7 +57,9 @@ Double-click Run-OverlayCheck.cmd. The game opens with the FableExt overlay on: 
 "FableExt self-test" box in the top-left with a frame counter. Leave the game running,
 switch back to the black window with Alt+Tab and answer the questions (y/n). It will
 ask you to turn AMD FSR frame generation on and off in the game's graphics settings
-while the game runs. The answers go into the same kind of report.
+while the game runs. It then asks you to try the in-game console: press the key left
+of 1 (` or ~), type help and press Enter, use the Up arrow, move the mouse over it, and
+close it with Escape. The answers go into the same kind of report.
 
 
 Optional checks

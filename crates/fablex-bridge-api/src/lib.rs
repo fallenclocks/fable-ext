@@ -61,6 +61,6 @@ pub use types::{
 };
 pub use vpath::VPath;
 pub use widgets::{
-    HistoryDirection, InputTextOptions, InputTextResult, KeyChord, KeyChordError, RecordingUi,
-    UiWindowHandle, WidgetBody, WidgetUi, WindowDrawCallback, WindowSpec,
+    HistoryDirection, InputTextOptions, InputTextResult, KeyChord, KeyChordError, Modifiers,
+    RecordingUi, UiWindowHandle, WidgetBody, WidgetUi, WindowDrawCallback, WindowSpec,
 };

@@ -10,11 +10,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
 
 use fablex_bridge_api::widgets::{is_modifier_key, vk};
+use fablex_bridge_api::Modifiers;
 use fablex_bridge_api::{
     HistoryDirection, InputTextOptions, InputTextResult, KeyChord, OverlayUiRegistry,
     UiWindowHandle, WidgetBody, WidgetUi,
 };
-use fablex_sdk::Modifiers;
 use imgui::{Condition, Key, MouseButton, TreeNodeFlags, Ui};
 
 /// One input event captured from the game window, in the order it arrived.

@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use fablex_sdk::Modifiers;
+pub use fablex_sdk::Modifiers;
 use serde::{Deserialize, Serialize};
 
 use crate::domains::InputCaptureState;

@@ -29,11 +29,12 @@ use std::sync::atomic::{
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
+use fablex_bridge_api::Modifiers;
 use fablex_bridge_api::{InputCaptureState, OverlayUiRegistry};
-use fablex_sdk::Modifiers;
 use minhook::MinHook;
 use windows::core::{s, w, BOOL, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::XboxController::XINPUT_STATE;
@@ -92,6 +93,7 @@ static PENDING_CLIP: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 static LAST_WINDOW_FRAME_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_WINDOW_GEN: AtomicU64 = AtomicU64::new(0);
 static LAST_WINDOW_GEN_MS: AtomicU64 = AtomicU64::new(0);
+static WINDOW_FRAMES_DRAWN: AtomicU64 = AtomicU64::new(0);
 /// Close every window when none has been drawn for this long.
 const WATCHDOG_MS: u64 = 3000;
 
@@ -161,6 +163,7 @@ pub(crate) fn get_capture_state() -> InputCaptureState {
 /// The renderer drew at least one open window this frame (feeds the watchdog).
 pub(crate) fn note_windows_drawn() {
     LAST_WINDOW_FRAME_MS.store(now_ms(), Ordering::Release);
+    WINDOW_FRAMES_DRAWN.fetch_add(1, Ordering::AcqRel);
 }
 
 /// Releases capture at once (overlay turned off or gave up): closes windows, clears flags.
@@ -217,6 +220,15 @@ fn on_capture_begin(cap: InputCaptureState) {
         if original_get_cursor_pos(&mut p) {
             FROZEN_CURSOR_X.store(p.x, Ordering::Release);
             FROZEN_CURSOR_Y.store(p.y, Ordering::Release);
+        }
+        // Seed ImGui's cursor where the OS cursor is, so it shows before the mouse moves.
+        let raw_hwnd = SUBCLASSED_HWND.load(Ordering::Acquire);
+        let mut client = p;
+        // SAFETY: Converting a screen point for the subclassed game window.
+        if raw_hwnd != 0
+            && unsafe { ScreenToClient(HWND(raw_hwnd as *mut c_void), &mut client) }.as_bool()
+        {
+            push_input(InputEvent::MousePos([client.x as f32, client.y as f32]));
         }
         if let Some(clip) = original_clip_cursor_fn() {
             // SAFETY: Releasing the cursor clip so the overlay cursor can move freely.
@@ -350,6 +362,7 @@ pub(crate) fn status() -> crate::bridge::OverlayInputStatus {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .len(),
+        window_frames_drawn: WINDOW_FRAMES_DRAWN.load(Ordering::Acquire),
     }
 }
 

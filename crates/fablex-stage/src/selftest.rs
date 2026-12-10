@@ -251,6 +251,25 @@ pub const CATALOGUE: &[CaseDef] = &[
         Gate::Live,
         Source::Runtime,
     ),
+    // In-game console (needs the overlay; SKIP when it is off).
+    case(
+        "console.window",
+        "Console window registered and the game window hooked for its toggle key",
+        Gate::Live,
+        Source::Runtime,
+    ),
+    case(
+        "console.lua",
+        "Console runs a Lua line typed into it",
+        Gate::Live,
+        Source::Runtime,
+    ),
+    case(
+        "console.capture",
+        "Opening the console takes game input; closing it gives input back",
+        Gate::Live,
+        Source::Runtime,
+    ),
     // Lua test mod.
     case(
         "lua.boot",
@@ -919,6 +938,27 @@ impl Runner {
         }
     }
 
+    /// A result the runtime measured itself (console cases). Ignored unless the case is a
+    /// runtime case this plan still waits for.
+    pub fn on_runtime_result(&mut self, id: &str, status: Status, detail: &str, frame: u64) {
+        if case_def(id).is_some_and(|d| d.source == Source::Runtime) && self.wants(id) {
+            self.settle(id, status, detail, frame);
+        }
+    }
+
+    /// `true` while this plan still waits for `id`.
+    #[must_use]
+    pub fn waits_for(&self, id: &str) -> bool {
+        self.wants(id)
+    }
+
+    /// Marks a runtime case as running (so a crash names it).
+    pub fn mark_started(&mut self, id: &str, frame: u64) {
+        if self.wants(id) {
+            self.start(id, frame);
+        }
+    }
+
     /// One runtime tick. Returns work the runtime must do outside its lock.
     pub fn on_tick(&mut self, facts: &TickFacts) -> Vec<Deferred> {
         let mut deferred = Vec::new();
@@ -1315,6 +1355,26 @@ pub fn contract_result(results: &[fablex_bridge_api::contract::CaseResult], fram
 pub fn cosave_result(result: Result<String, String>, frame: u64) {
     if let Some(g) = global().as_mut() {
         g.runner.on_cosave_result(result, frame);
+    }
+}
+
+/// `true` while the active run still waits for case `id`.
+#[must_use]
+pub fn waits_for(id: &str) -> bool {
+    global().as_ref().is_some_and(|g| g.runner.waits_for(id))
+}
+
+/// Marks a runtime-measured case as started.
+pub fn mark_started(id: &str, frame: u64) {
+    if let Some(g) = global().as_mut() {
+        g.runner.mark_started(id, frame);
+    }
+}
+
+/// Records a runtime-measured case result.
+pub fn runtime_result(id: &str, status: Status, detail: &str, frame: u64) {
+    if let Some(g) = global().as_mut() {
+        g.runner.on_runtime_result(id, status, detail, frame);
     }
 }
 
