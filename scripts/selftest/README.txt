@@ -76,6 +76,11 @@ address bar, type powershell, press Enter):
 
 If something goes wrong
 -----------------------
+- "Windows blocked ..." or "Access is denied" on a FableExt file: Windows Security flagged
+  it. FableExt loads itself into the game the same way many mods do, and the test files
+  are not code-signed yet, so antivirus can mistake them for malware. Open Windows
+  Security > Virus & threat protection > Protection history, pick the FableExt entry and
+  choose Allow on device. Then delete the extracted folder and extract the zip again.
 - "Could not confirm Steam is offline": a reminder only, the test carries on. If the
   Steam menu shows "Go Online", Steam is offline and you can ignore it.
 - "Other mods are installed": purge in Vortex or switch to an empty profile.

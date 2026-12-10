@@ -757,8 +757,14 @@ if ($Game -ne 'cyberpunk') {
 $prof = $Profiles[$Game]
 
 foreach ($f in @('bin\version.dll', 'bin\fablex_core.dll', 'bin\fablex-crashwatch.exe', 'bin\fablex.exe', 'mods')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $BundleDir $f))) {
-        Stop-WithMessage "This folder is missing $f. Extract the whole self-test zip and run Run-SelfTest.cmd from inside it."
+    try {
+        $present = Test-Path -LiteralPath (Join-Path $BundleDir $f) -ErrorAction Stop
+    } catch [System.UnauthorizedAccessException] {
+        Stop-WithMessage ("Windows blocked $f (access denied). This is usually Windows Security treating the file as a threat.`n" +
+            "Open Windows Security > Virus & threat protection > Protection history, allow the FableExt file, then extract the zip again.")
+    }
+    if (-not $present) {
+        Stop-WithMessage "This folder is missing $f. Extract the whole self-test zip and run Run-SelfTest.cmd from inside it. If you did, Windows Security may have removed it: check Protection history."
     }
 }
 $bundleVersion = 'unknown'
