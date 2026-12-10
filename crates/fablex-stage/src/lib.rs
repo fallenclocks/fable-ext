@@ -560,7 +560,10 @@ mod tests {
             let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
             assert!(log.contains("\"FX-E501\""), "{log}");
             assert!(log.contains("\"stage\":\"stage0\""), "{log}");
-            assert!(!log.contains("FX-I001"), "Stage 0 must not have started: {log}");
+            assert!(
+                !log.contains("FX-I001"),
+                "Stage 0 must not have started: {log}"
+            );
         });
     }
 
