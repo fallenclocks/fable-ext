@@ -6,6 +6,7 @@ pub mod config;
 pub mod dxgi_classify;
 pub mod frame;
 pub mod multiplexer;
+#[cfg(windows)]
 pub mod overlay_imgui;
 pub mod pe_imports;
 pub mod recon;

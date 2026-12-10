@@ -16,8 +16,6 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-# Cross-platform so the widget layer and input mapping are unit-tested headless on Linux.
-imgui.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
@@ -45,6 +43,7 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core.workspace = true
+imgui.workspace = true
 minhook.workspace = true
 
 [lints]

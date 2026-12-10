@@ -1,7 +1,8 @@
 //! Dear ImGui side of interactive overlay windows: the [`WidgetUi`] implementation, the
 //! Win32-to-ImGui input queue, and window drawing for [`OverlayUiRegistry`].
 //!
-//! Nothing here touches Win32 or D3D12, so it builds and is unit-tested on every platform;
+//! Nothing here touches Win32 or D3D12, so its tests run headless (no GPU, no window) in
+//! the Windows CI job; ImGui itself is a Windows-only dependency of this crate.
 //! `win32::input` pushes events in and `win32::dx12_overlay` calls [`begin_frame_input`]
 //! and [`draw_windows`] once per presented frame.
 
