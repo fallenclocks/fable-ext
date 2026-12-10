@@ -1,7 +1,7 @@
 //! Sandboxed per-mod Lua 5.4 runtime with memory/instruction quotas (`FX-E402`),
 //! per-mod syntax/runtime quarantine (`FX-E401`), cross-VM `fablex.events` bus,
-//! `0.x-experimental` RPG domain bindings, atomic `reload_mod`, and `fablex_api.lua`
-//! LuaLS type stub generation.
+//! `0.x-experimental` RPG domain bindings, atomic `reload_mod`, `fablex_api.lua`
+//! LuaLS type stub generation and the matching `fablex_api.json` API reference.
 //!
 //! This crate forbids `unsafe` code completely and has zero Win32, DirectX 12,
 //! or `forzatech-formats` dependencies.
@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod api_json;
 mod bindings;
 pub mod codegen;
 pub mod console;
@@ -39,6 +40,7 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_addrlib::CRATE_NAME,
 ];
 
+pub use api_json::{generate_api_json, lua_api, LuaApi};
 pub use codegen::generate_luals_stubs;
 pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
 pub use deprecation::{Deprecation, DEPRECATED_LUA_API};

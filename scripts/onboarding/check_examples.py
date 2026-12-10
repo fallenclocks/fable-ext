@@ -16,6 +16,7 @@ they are missing), plus cargo for Rust examples and CMake with a C++ compiler fo
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -130,6 +131,50 @@ def check_scaffolds(fablex: Path) -> None:
             mock_run(fablex, mod_dir, [f"Hello from {mod_id}!", "The world is ready."], 10)
         print("\n== fablex check over all scaffolds", flush=True)
         run([fablex, "check", root])
+        check_assistant_loop(fablex, root / "hello_lua")
+
+
+def run_json(cmd: list[str | Path]) -> tuple[int, object]:
+    shown = " ".join(str(c) for c in cmd)
+    print(f"$ {shown}", flush=True)
+    res = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, check=False)
+    try:
+        return res.returncode, json.loads(res.stdout)
+    except json.JSONDecodeError:
+        fail(f"{shown} did not print JSON on stdout:\n{res.stdout}\n{res.stderr}")
+        raise
+
+
+def check_assistant_loop(fablex: Path, lua_mod: Path) -> None:
+    """The loop AGENTS.md tells coding assistants to follow: look up, run, explain."""
+    print("\n== coding-assistant loop (AGENTS.md)", flush=True)
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        if not (lua_mod / name).is_file():
+            fail(f"fablex new did not write {name}")
+
+    code, api = run_json([fablex, "api", "fablex.log.info", "--json"])
+    if code != 0 or api[0]["path"] != "fablex.log.info":
+        fail(f"fablex api lookup failed: {api}")
+
+    code, report = run_json([fablex, "run", lua_mod, "--json", "--expect", "Hello from hello_lua!"])
+    if code != 0 or report.get("passed") is not True:
+        fail(f"fablex run --json should pass: {report}")
+
+    init = lua_mod / "scripts" / "init.lua"
+    good = init.read_text(encoding="utf-8")
+    init.write_text(good + "\nlocal broken = = 1\n", encoding="utf-8")
+    try:
+        code, report = run_json([fablex, "run", lua_mod, "--json"])
+    finally:
+        init.write_text(good, encoding="utf-8")
+    errors = report.get("errors") or []
+    if code == 0 or report.get("passed") is not False or not errors:
+        fail(f"a syntax error should fail fablex run --json: {report}")
+    fx = errors[0].split()[0]
+    code, help_ = run_json([fablex, "explain", fx, "--json"])
+    if code != 0 or help_.get("code") != fx:
+        fail(f"fablex explain {fx} --json failed: {help_}")
+    print(f"  ok: lookup, run --json, and explain {fx}", flush=True)
 
 
 def gallery_markdown(entries: list[dict]) -> str:

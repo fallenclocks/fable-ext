@@ -101,8 +101,12 @@ def glob_to_regex(pattern: str) -> re.Pattern[str]:
 
 
 def risky_files(files: list[str], patterns: list[str]) -> list[str]:
-    regexes = [glob_to_regex(p) for p in patterns]
-    return [f for f in files if any(r.match(f) for r in regexes)]
+    """Files matching a pattern and no `!pattern` exclusion."""
+    include = [glob_to_regex(p) for p in patterns if not p.startswith("!")]
+    exclude = [glob_to_regex(p[1:]) for p in patterns if p.startswith("!")]
+    return [
+        f for f in files if any(r.match(f) for r in include) and not any(r.match(f) for r in exclude)
+    ]
 
 
 # --------------------------------------------------------------------------------------
