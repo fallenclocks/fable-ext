@@ -118,3 +118,20 @@ If something goes wrong
   gets written and the files are still removed.
 - Afterwards, to play with your mods again: switch Vortex back to your normal profile
   (or Deploy) and turn Steam back online.
+
+
+Release-day recon (and the drill)
+---------------------------------
+Run-Recon-Fable.cmd is the release-day run for Fable: it finds the build, reads the
+EXE's imports, surveys the install (archives, encryption, meshes, middleware),
+proves the address-library tools on the EXE, searches for the save, load and
+world-loaded functions, then runs the self-test. Every step is timed.
+
+Run-ReconDrill.cmd is the same on Cyberpunk 2077, to rehearse it before release.
+Same setup as the self-test (Steam offline, no mods). Add -SkipSelfTest for a quick
+two-minute run without starting the game.
+
+Output goes to local\recon\<run>\:
+  recon-summary.md   safe to paste (on the clipboard after the run)
+  candidates.md      the game's own strings and addresses: keep it on this PC
+See the Release-Day Runbook page in the docs for what to do with them.

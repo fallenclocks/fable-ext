@@ -1,0 +1,116 @@
+---
+title: Release-Day Runbook
+description: The Fable Early Access day as a sequence of timed steps, from the unlock to a published ID table, and the Cyberpunk 2077 drill that rehearses it.
+---
+
+Fable's Early Access unlocks on **Feb 18, 2027**. This page turns that day into steps that are already scripted and rehearsed, so the first hours go to the few decisions only a person can make: which function is the save function, and whether the results look right.
+
+It builds on the [Fable Day-One Checklist](/architecture/fable-day-one/) (what to prepare and which profile values to fill in) and the [Day-1 Recon Triage Playbook](/architecture/day1-recon-playbook/) (how to read the recon results). This page is the order to do things in, and how long each should take.
+
+Nothing from the game goes into the repository, an issue or CI output, apart from ID names, offsets, short signatures and the summary the recon script marks as safe to paste.
+
+## The tools
+
+| Tool | What it does | Runs the game? |
+| :-- | :-- | :-- |
+| `Run-Recon-Fable.cmd` (`recon.ps1`) | Steps 1 to 6 below in one go, with a timer on each, and writes `recon-summary.md` | Only in its last step (the self-test) |
+| `fablex recon <exe>` | EXE import table: which proxy DLL loads, DirectStorage, Streamline | No |
+| `fablex recon <install> --assets` | Install survey: archives, compression and encryption, a parsed sample of `.modelbin` meshes, middleware DLLs, anti-cheat files | No |
+| `fablex addrlib find` | Finds candidate functions by string, RVA or RTTI class, and proposes signatures that are checked to resolve back to them | No |
+| `fablex addrlib regen` | Records each ID's offset for this build and reports broken IDs | No |
+| `Run-SelfTest-Fable.cmd` | The in-game self-test, including the `world.hook` case | Yes |
+
+All of them are in the self-test bundle (`fable-ext-selftest-win64`, from the latest *Self-test bundle* run on `main`).
+
+## Before the day
+
+- Everything under *Before Feb 18* in the [Day-One Checklist](/architecture/fable-day-one/), including the self-hosted runner.
+- **Run the drill** (below) at least once on the newest bundle, and once more in the week before release. Note the times.
+- Preload Fable. Download the newest bundle the evening before and extract it.
+
+## On the day
+
+Times are from the moment the game unlocks. They are targets taken from the drill, with a margin for a bigger game.
+
+### T+0: install and play once (about 20 min)
+
+1. Let Steam finish the update. Start the game normally, play to the first save, quit.
+2. Note: a launcher or sign-in, intro videos, how long to the main menu, where saves go. These fill in the profile values in step 3 of the [Day-One Checklist](/architecture/fable-day-one/).
+
+### T+20 min: run the recon (target under 45 min, self-test included)
+
+1. Steam offline, no other mods, HDR, frame generation and dynamic resolution off.
+2. Double-click **`Run-Recon-Fable.cmd`**. If it cannot pick the EXE, run it from PowerShell with `-ExeRel "<exe>"` as it suggests.
+3. It runs, timing each step:
+
+| Step | What it finds out | If it fails |
+| :-- | :-- | :-- |
+| `find` | Install folder, EXE, Steam build ID, file version, short hash | Pass `-GameDir`; check the Steam app ID |
+| `pe` | Whether `version.dll` loads the runtime | Decision Tree A in the [Triage Playbook](/architecture/day1-recon-playbook/): `winhttp.dll` fallback |
+| `assets` | Archive formats, encrypted entries, `.modelbin` parse rate, DirectStorage/Streamline, anti-cheat | File an asset-loading issue with the survey section of the summary |
+| `tools` | The ID tools work on this EXE: 20 sample functions each get a `string_ref` and a pattern that resolve back, and one sample ID goes through `emit` and `regen` | No exception directory means a packed or protected EXE: stop and look before running anything injected |
+| `ids` | Candidate functions for `game.world_loaded`, `game.save_game`, `game.load_game` (in `candidates.md`, local only) | No candidates: add search terms to `Recon.Grep` in `games/fable.psd1` and run again with `-SkipSelfTest` |
+| `test` | The in-game self-test: boot, frame hook, Lua and native mods, crash capture | See the [In-Game Self-Test](/architecture/in-game-self-test/) page |
+
+4. Paste `recon-summary.md` into the release-day tracking issue. It is on the clipboard and holds no strings, bytes or paths from the game.
+
+Expected on the first run: `world.hook` SKIPs (no lifecycle IDs yet) and `domains.contract` SKIPs.
+
+### T+1 h: pick the lifecycle functions (30 to 90 min, the one manual step)
+
+FableExt hooks three game functions itself and turns them into events every mod gets:
+
+| ID | The function that... | Event |
+| :-- | :-- | :-- |
+| `game.world_loaded` | finishes loading a world (new game or save) | `on_world_ready` |
+| `game.save_game` | writes a save file | co-save written, `on_save` |
+| `game.load_game` | reads a save file | co-save loaded, `on_load` |
+
+For each one:
+
+1. Open `local\recon\<run>\candidates.md`. Functions that reference several matching strings are listed first.
+2. Look closer at a candidate:
+
+   ```powershell
+   .\bin\fablex.exe addrlib find --exe "<exe>" --grep "save"                 # strings and the functions using them
+   .\bin\fablex.exe addrlib find --exe "<exe>" --rva 0x1A2B30 --anchor "<string>"
+   ```
+
+   `--rva` proposes signatures for the function that contains the address: a `string_ref` for each anchor string used once inside it, then the shortest unique byte pattern. Every proposal is resolved before it is printed.
+3. Write it into the local candidate table:
+
+   ```powershell
+   .\bin\fablex.exe addrlib find --exe "<exe>" --rva 0x1A2B30 --anchor "<string>" `
+     --emit-id game.save_game --description "Writes a save file" `
+     --into local\recon\<run>\fablex-ids.candidates.json
+   ```
+
+4. Save and load need the save file's path. If the function takes it as an argument, add `"path_arg": { "index": 1, "encoding": "utf16" }` to the ID (0 = first argument). If not, set `[lifecycle] save_dir` in `fablex.toml` (see [Runtime Configuration](/reference/runtime-config/)); the newest file there is used.
+5. Copy the candidate table to `FableExtMods\_bin\fablex-ids.json` in the bundle's test install, run `Run-SelfTest-Fable.cmd` again, load a save in game, save once. `world.hook` must PASS, and `FX-I060` lines in the log name each bound hook.
+
+A lifecycle function must take only integer or pointer arguments and return nothing or an integer: the hook forwards eight integer arguments and an integer return. A function with `float` arguments needs a different candidate.
+
+### T+2 h: publish the ID table
+
+1. Set `FABLE_EXE_NAME` on the runner and run the **Address library regeneration** workflow, as in step 4 of the [Day-One Checklist](/architecture/fable-day-one/).
+2. Put the confirmed `game.*` entries (signatures only, no `recon.sample_function`) into `data/addrlib/fablex-ids.json` in a pull request. The regeneration run records their offsets for this build.
+3. Commit the confirmed profile values (`games/fable.psd1`, including the `Recon.Grep` terms that worked) in the same or a second pull request, with the in-game report as a comment.
+
+### Then
+
+Upload to Nexus once the self-test passes. After each game update: run `Run-Recon-Fable.cmd -SkipSelfTest` to see whether the build changed shape, then the regeneration workflow.
+
+## The drill
+
+The drill is the release day on a game we already have: Cyberpunk 2077 (Steam, DX12). It times the whole recon on the current bundle so problems in the scripts show up now, not on Feb 18.
+
+1. Same setup as the self-test: Steam offline, no mods, HDR and frame generation off.
+2. Double-click **`Run-ReconDrill.cmd`**. It runs every step against Cyberpunk and says whether the total fits the 45-minute target.
+3. Post `recon-summary.md` on the drill issue. The lines that matter:
+   - every step `ok` except `ids`, which may find nothing useful (the search terms are Fable guesses; the drill times the pipeline, not Cyberpunk's functions),
+   - `tools`: `string_ref 20/20, pattern 20/20`, and the sample ID regenerated,
+   - `test`: the self-test verdict, with `world.hook` SKIP,
+   - the total time, and any step that took much longer than the others.
+4. To rehearse the manual step too, pick any function from `candidates.md`, emit it as `drill.example` into the candidate table and run `fablex addrlib scan --table <table> --exe <exe>`: it must resolve.
+
+Run it with `-SkipSelfTest` for a two-minute check after script changes.

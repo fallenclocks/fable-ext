@@ -61,6 +61,12 @@ world_ready_after_frames = 600
 # ids are logged but never compared against game_build_range.
 game_build_override = "1.0.0.0"
 
+[lifecycle]
+# The game's save folder (%VAR% expanded). Used to find the save file when the
+# game.save_game / game.load_game hooks have no path_arg in the ID table: the newest
+# file there (co-saves excluded) is taken as the save that was just written or read.
+save_dir = "%LOCALAPPDATA%\\Fable\\Saves"
+
 [selftest]
 # Test beds only: run the in-game self-test from _selftest/plan.json and write
 # _runtime/selftest/results.jsonl. Written by the self-test script, never by players.
@@ -76,4 +82,4 @@ The executable name for Fable is not confirmed until Early Access, so the shippe
 
 When the game saves to `<save>`, FableExt writes `<save>.fablex` next to it with an atomic replace. When the game loads `<save>`, the matching co-save is loaded; a missing one starts empty and a corrupt one is renamed to `<save>.fablex.corrupt` (`FX-E403`). If the file exists but cannot be read (for example a virus scanner holds it), it is retried briefly and then left in place; the session starts empty and the next save first moves it to `<save>.fablex.unread`, so it is never overwritten. The co-save format is `0.x` and may change before 1.0.
 
-The save, load and world-ready hook points in the game are wired through the address library once Fable's build is available.
+The save, load and world-ready events come from three lifecycle IDs in the address library: `game.save_game`, `game.load_game` and `game.world_loaded`. When the ID table defines them for the running build, FableExt hooks those game functions itself (`FX-I060`) and applies each event on the next frame. Until then, `dev.world_ready_after_frames` stands in for world-ready on test beds. See [Lifecycle IDs](/reference/address-library/#lifecycle-ids).
