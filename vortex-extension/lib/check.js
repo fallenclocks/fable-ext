@@ -82,6 +82,7 @@ function parseReport(stdout, exitCode, stderr) {
       passed: payload.ok === true,
       loadOrder: Array.isArray(payload.load_order) ? payload.load_order.map(String) : [],
       diagnostics,
+      contentRatings: normalizeContentRatings(payload.content_ratings),
       exitCode,
       stderr: (stderr || '').trim(),
     },
@@ -99,6 +100,59 @@ function normalizeDiagnostic(d) {
     location: typeof d.location === 'string' && d.location.trim() ? d.location.trim() : '',
     mods: Array.isArray(d.mods) ? d.mods.map(String) : [],
   };
+}
+
+// `content_ratings` is information only ({ mod_id: "general" | "mature" }). Nothing filters on it.
+const CONTENT_RATINGS = ['general', 'mature'];
+
+function normalizeContentRatings(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [id, r] of Object.entries(raw)) {
+    out[String(id)] = CONTENT_RATINGS.includes(r) ? r : 'general';
+  }
+  return out;
+}
+
+function matureMods(ratings) {
+  return Object.keys(ratings || {}).filter((id) => ratings[id] === 'mature').sort();
+}
+
+// Rating declared by one manifest.json text; absent or unreadable means "general".
+function ratingFromManifestText(text) {
+  try {
+    const m = JSON.parse(text);
+    return m && m.content_rating === 'mature' ? 'mature' : 'general';
+  } catch (_) {
+    return 'general';
+  }
+}
+
+// Manifest paths inside one Vortex mod's staging folder: <id>/manifest.json, or
+// FableExtMods/<id>/manifest.json when the archive kept that folder.
+function manifestPathsInStaging(modDir, fsLike) {
+  const out = [];
+  const scan = (dir) => {
+    let names = [];
+    try { names = fsLike.readdirSync(dir); } catch (_) { return; }
+    for (const n of names) {
+      if (n.toLowerCase() === 'fableextmods') { scan(path.join(dir, n)); continue; }
+      const p = path.join(dir, n, 'manifest.json');
+      if (fsLike.existsSync(p)) out.push(p);
+    }
+  };
+  scan(modDir);
+  return out;
+}
+
+// "mature" when any FableExt mod inside the Vortex mod says so.
+function stagingContentRating(modDir, fsLike) {
+  for (const p of manifestPathsInStaging(modDir, fsLike)) {
+    let text = '';
+    try { text = fsLike.readFileSync(p, 'utf8'); } catch (_) { continue; }
+    if (ratingFromManifestText(text) === 'mature') return 'mature';
+  }
+  return 'general';
 }
 
 function filterDiagnostics(diags, options) {
@@ -153,9 +207,13 @@ function summaryLine(counts) {
 }
 
 // Full text for the details dialog / registerTest long description.
-function formatReportText(diags) {
-  if (!diags.length) return 'fablex check found no problems.';
-  const out = [`fablex check: ${summaryLine(countBySeverity(diags))}`, ''];
+function formatReportText(diags, contentRatings) {
+  const mature = matureMods(contentRatings);
+  const ratingLine = mature.length ? `Content rating mature: ${mature.join(', ')}` : '';
+  if (!diags.length) return ['fablex check found no problems.', ratingLine].filter(Boolean).join('\n');
+  const out = [`fablex check: ${summaryLine(countBySeverity(diags))}`];
+  if (ratingLine) out.push(ratingLine);
+  out.push('');
   for (const [mod, list] of groupByMod(sortBySeverity(diags))) {
     out.push(`== ${mod} ==`);
     for (const d of list) out.push(formatDetail(d), '');
@@ -186,4 +244,5 @@ module.exports = {
   FABLE_GAME_ID, NO_MOD, isFableGame, allowedSeverities, candidateBinaries, findBinary, buildArgs,
   parseReport, normalizeDiagnostic, filterDiagnostics, formatShort, formatDetail, countBySeverity,
   groupByMod, sortBySeverity, summaryLine, formatReportText, buildTestResult, notificationFor,
+  normalizeContentRatings, matureMods, ratingFromManifestText, manifestPathsInStaging, stagingContentRating,
 };

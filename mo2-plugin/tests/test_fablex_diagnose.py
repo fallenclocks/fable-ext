@@ -228,3 +228,30 @@ def test_diagnose_scans_dedups_and_acknowledges_crash_reports(
     assert not z2.exists()
     assert (z1.parent / "acknowledged" / crash_name).is_file()
     assert (z2.parent / "acknowledged" / crash_name).is_file()
+
+
+def test_diagnose_lists_mature_mods_only_when_asked(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    diag, org, dirs = _setup_diag(mo2_env, tmp_path)
+    cli_path = _write_fake_fablex_cli(
+        dirs["fable_ext_mods"] / "_bin" / "fablex",
+        """
+import json, sys
+print(json.dumps({"schema_version": 1, "ok": True, "load_order": ["body_mod", "plain"], "diagnostics": [],
+                  "summary": {"errors": 0, "warnings": 0, "info": 0},
+                  "content_ratings": {"body_mod": "mature", "plain": "general"}}))
+sys.exit(0)
+""",
+    )
+    org.set_setting(diag.name(), "fablex_cli_path", str(cli_path))
+
+    # Default: information only, no entry in MO2's problems.
+    assert diag.activeProblems() == []
+
+    org.set_setting(diag.name(), "show_content_rating", True)
+    problems = diag.activeProblems()
+    assert len(problems) == 1
+    assert diag.shortDescription(problems[0]) == "Content rating mature: body_mod"
+    assert "information only" in diag.fullDescription(problems[0])
+    assert "plain" not in diag.fullDescription(problems[0])
