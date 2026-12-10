@@ -15,7 +15,8 @@ pub mod schemas;
 use std::process::ExitCode;
 
 pub use cli::{
-    CheckArgs, Cli, CodegenArgs, Commands, InspectArgs, ModTier, NewArgs, PackArgs, ReconArgs,
+    AddrlibArgs, AddrlibCommand, CheckArgs, Cli, CodegenArgs, Commands, InspectArgs, ModTier,
+    NewArgs, PackArgs, ReconArgs,
 };
 
 /// Canonical workspace crate name for `fablex-cli`.
@@ -27,6 +28,7 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_sdk::CRATE_NAME,
     "forzatech-formats",
     fablex_bridge_api::CRATE_NAME,
+    fablex_addrlib::CRATE_NAME,
     fablex_scene::CRATE_NAME,
     fablex_script::CRATE_NAME,
 ];
@@ -71,6 +73,13 @@ pub fn run(cli: Cli) -> ExitCode {
         },
         Commands::Codegen(args) => match commands::codegen::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Addrlib(args) => match commands::addrlib::execute(&args) {
+            Ok(code) => code,
             Err(err) => {
                 eprintln!("error: {err}");
                 ExitCode::from(1)

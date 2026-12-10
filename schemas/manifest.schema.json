@@ -34,7 +34,7 @@
     },
     "abi_version": {
       "$ref": "#/$defs/abiVersion",
-      "description": "Target FableExt C ABI version (major.minor or major.minor.patch, e.g. \"1.0\" or \"1.0.0\"). Syntax-validated here; runtime compatibility is negotiated by fablex-scene (FX-E108)."
+      "description": "Target FableExt C ABI version (major.minor or major.minor.patch, e.g. \"0.1\" or \"0.1.0\"). Syntax-validated here; runtime compatibility is negotiated by fablex-scene (FX-E108)."
     },
     "author": {
       "type": "string",
@@ -92,6 +92,16 @@
       "$ref": "#/$defs/requiredDomains",
       "default": {},
       "description": "Capability-gated FableRpgBridge domains required by this mod (0.x-experimental in Phase 0; unavailable domains trigger FX-E109)."
+    },
+    "requires_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/addressId"
+      },
+      "uniqueItems": true,
+      "maxItems": 512,
+      "default": [],
+      "description": "Address-library IDs this mod needs (e.g. player.apply_damage). If any fails to resolve on the running game build, only this mod (and mods that depend on it) is disabled with FX-E304."
     },
     "exclusive_paths": {
       "type": "array",
@@ -290,6 +300,13 @@
           "description": "Whether this keybind may also be bound to a controller chord."
         }
       }
+    },
+    "addressId": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$",
+      "description": "Stable address-library ID: lowercase dotted segments such as player.apply_damage."
     }
   }
 }

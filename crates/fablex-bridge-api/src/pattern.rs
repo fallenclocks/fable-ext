@@ -9,6 +9,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::{BridgeError, BridgeResult};
 
+/// Upper bound on match offsets carried by [`BridgeError::SignatureAmbiguous`].
+pub const MAX_REPORTED_MATCHES: usize = 8;
+
 /// Parsed IDA-style hexadecimal byte pattern supporting `?` and `??` wildcards.
 ///
 /// Examples: `"48 8B 05 ?? ?? ?? ?? 48 85 C0"`, `"48 ? C0"`.
@@ -146,7 +149,53 @@ impl BytePattern {
         matches
     }
 
+    /// Scans `haystack` and returns the offset of the single match.
+    ///
+    /// Unlike [`Self::scan_first`], this refuses to guess: zero matches return
+    /// [`BridgeError::SignatureUnresolved`] (`FX-E302`) and two or more matches return
+    /// [`BridgeError::SignatureAmbiguous`] (`FX-E303`). Scanning stops early once a
+    /// second match proves the pattern is not unique.
+    pub fn scan_unique(&self, haystack: &[u8]) -> BridgeResult<usize> {
+        let mut found: Option<usize> = None;
+        let mut extra = Vec::new();
+        let pat_len = self.bytes.len();
+        if haystack.len() >= pat_len {
+            let anchor_byte = self.bytes[self.anchor_idx];
+            for start in 0..=(haystack.len() - pat_len) {
+                if haystack[start + self.anchor_idx] == anchor_byte
+                    && self.matches_at(haystack, start)
+                {
+                    if found.is_none() {
+                        found = Some(start);
+                    } else {
+                        extra.push(start);
+                        if extra.len() >= MAX_REPORTED_MATCHES - 1 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        match (found, extra.is_empty()) {
+            (None, _) => Err(BridgeError::SignatureUnresolved {
+                pattern: self.to_string(),
+            }),
+            (Some(offset), true) => Ok(offset),
+            (Some(first), false) => {
+                let mut offsets = vec![first];
+                offsets.extend(extra);
+                Err(BridgeError::SignatureAmbiguous {
+                    pattern: self.to_string(),
+                    offsets,
+                })
+            }
+        }
+    }
+
     /// Scans `haystack` and returns the first matching starting offset, if any.
+    ///
+    /// Prefer [`Self::scan_unique`] when resolving game addresses: a first match on a
+    /// non-unique pattern silently points at the wrong function after a patch.
     #[must_use]
     pub fn scan_first(&self, haystack: &[u8]) -> Option<usize> {
         let pat_len = self.bytes.len();

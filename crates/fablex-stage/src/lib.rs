@@ -1,6 +1,7 @@
 //! FableExt runtime orchestrator (`fablex_core.dll`), MSVC C SEH attribution shim,
 //! USVFS-safe `PollWatcher` hot-reloader, and out-of-process crashwatch bundle packer.
 
+pub mod addressing;
 pub mod boot;
 pub mod crash_protocol;
 pub mod hot_reload;
@@ -423,6 +424,42 @@ mod tests {
             })
             .expect("spawn isolation test thread");
         handle.join().expect("isolation test thread panicked");
+    }
+
+    #[test]
+    fn mod_disabled_for_missing_ids_mounts_no_files() {
+        run_isolated("stage_required_ids", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            let write_mod = |id: &str, requires_ids: &[&str]| {
+                let dir = mods_dir.join(id);
+                write_manifest(
+                    &dir,
+                    id,
+                    serde_json::json!({ "requires_ids": requires_ids }),
+                );
+                fs::create_dir_all(dir.join("assets/data")).unwrap();
+                fs::write(dir.join(format!("assets/data/{id}.txt")), id).unwrap();
+            };
+            write_mod("mod_keep", &[]);
+            // No game image off Windows, so every ID is unresolved.
+            write_mod("mod_needs_ids", &["player.apply_damage"]);
+
+            let _ = shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+
+            let log_raw = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log_raw.contains("FX-E304") && log_raw.contains("mod_needs_ids"));
+            let index: serde_json::Value = serde_json::from_str(
+                &fs::read_to_string(mods_dir.join("_runtime/cache/cache_index.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                index["vfs_layers"], 1,
+                "only mod_keep's override may be mounted: {index}"
+            );
+            shutdown_runtime();
+        });
     }
 
     fn lua_mod(mods_dir: &std::path::Path, id: &str, script: &str) {

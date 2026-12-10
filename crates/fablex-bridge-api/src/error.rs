@@ -5,6 +5,9 @@ use fablex_abi::FablexStatus;
 /// Locked structured error code for unresolved byte-pattern signatures (`FX-E302`).
 pub const ERROR_CODE_SIGNATURE_UNRESOLVED: &str = "FX-E302";
 
+/// Structured error code for byte-pattern signatures that match more than once (`FX-E303`).
+pub const ERROR_CODE_SIGNATURE_AMBIGUOUS: &str = "FX-E303";
+
 /// Locked structured error code for disabled DX12 UI overlay safe mode (`FX-E310`).
 pub const ERROR_CODE_OVERLAY_DISABLED: &str = "FX-E310";
 
@@ -40,6 +43,15 @@ pub enum BridgeError {
     SignatureUnresolved {
         /// Canonical pattern text that failed to resolve.
         pattern: String,
+    },
+
+    /// Byte-pattern signature matched more than once, so no address is trusted (`FX-E303`).
+    #[error("FX-E303: signature '{pattern}' is ambiguous ({} matches, first at {:#X?})", offsets.len(), offsets)]
+    SignatureAmbiguous {
+        /// Canonical pattern text that matched more than once.
+        pattern: String,
+        /// Up to [`crate::pattern::MAX_REPORTED_MATCHES`] match offsets.
+        offsets: Vec<usize>,
     },
 
     /// DX12 UI overlay is disabled via safe-mode fallback (`FX-E310`).
@@ -115,6 +127,7 @@ impl BridgeError {
     pub const fn error_code(&self) -> Option<&'static str> {
         match self {
             Self::SignatureUnresolved { .. } => Some(ERROR_CODE_SIGNATURE_UNRESOLVED),
+            Self::SignatureAmbiguous { .. } => Some(ERROR_CODE_SIGNATURE_AMBIGUOUS),
             Self::OverlayDisabled { .. } => Some(ERROR_CODE_OVERLAY_DISABLED),
             Self::DeviceRemoved { .. } => Some(ERROR_CODE_DEVICE_REMOVED),
             Self::InvalidVPath { .. }
@@ -135,9 +148,9 @@ impl BridgeError {
             Self::InvalidVPath { .. }
             | Self::InvalidBytePattern { .. }
             | Self::InvalidArgument { .. } => FablexStatus::ErrInvalidArg,
-            Self::SignatureUnresolved { .. } | Self::UnknownHandle { .. } => {
-                FablexStatus::ErrNotFound
-            }
+            Self::SignatureUnresolved { .. }
+            | Self::SignatureAmbiguous { .. }
+            | Self::UnknownHandle { .. } => FablexStatus::ErrNotFound,
             Self::OverlayDisabled { .. } | Self::DomainUnavailable { .. } => {
                 FablexStatus::ErrDomainUnavailable
             }
