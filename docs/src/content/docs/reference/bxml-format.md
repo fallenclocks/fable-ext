@@ -38,23 +38,27 @@ A string index is a `u8` when the table has 255 strings or fewer, a `u16` up to 
 ## Values are text
 
 The format has no numeric types: every attribute value is a string. For patching, FableExt
-infers a typed view without losing anything. A value is treated as a number or boolean only
-when printing it back gives the exact same text:
+infers a typed view so numeric operations (`add`, `multiply`, `clamp`) work:
 
 | Stored text | Patch view |
 | :--- | :--- |
-| `25` | `i32` 25 |
-| `0.1` | `f32` 0.1 |
+| `25`, `-3` | `i32` |
+| `1.0`, `2.50`, `0.250`, `1e3` | `f32` |
 | `true` / `false` | `bool` |
-| `25.0`, `0x10`, `+5`, `iron_sword` | `string` (printing a number would change the text) |
+| `007`, `+5`, `0x10`, `inf`, `iron_sword` | `string` |
 
-Unchanged values are written back byte for byte. `fablex inspect --json` shows this typed view.
+When writing a patched file, an attribute whose value a patch did not change keeps its exact
+original text, so `2.50` stays `2.50`. A changed value is printed in the shortest form
+(`5`, `2.75`). `fablex inspect --json` shows the typed view.
 
 ## Round trips
 
 Reading a file and writing it back without changes gives identical bytes: FableExt keeps the
 version byte, root flag, string-table order, attribute order and any unknown flag bits. Patched
 documents keep the original order too, with new strings and attributes added at the end.
+Patched nodes are matched to the original by their `id` or `name` attribute (falling back to
+position among same-tag siblings), so inserting or removing a sibling does not shift another
+node's flags or attribute order. A document written without an original uses version `2`.
 
 ## Needs confirmation on the real game
 

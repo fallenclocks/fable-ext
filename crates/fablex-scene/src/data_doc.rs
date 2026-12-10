@@ -86,7 +86,9 @@ impl TypedValue {
         match self {
             Self::String(s) => s == expected,
             Self::I32(v) => v.to_string() == expected,
-            Self::F32(v) => v.to_string() == expected,
+            Self::F32(v) => {
+                v.to_string() == expected || expected.parse::<f32>().is_ok_and(|e| e == *v)
+            }
             Self::Bool(v) => (if *v { "true" } else { "false" }) == expected,
             Self::Hash(h) => {
                 let lower = expected.to_ascii_lowercase();
@@ -98,12 +100,15 @@ impl TypedValue {
         }
     }
 
-    /// Infers a typed view of a text attribute value without losing information.
+    /// Infers a typed view of a text attribute value.
     ///
-    /// Engine data files store every attribute as text. A value becomes `Bool`, `I32` or `F32`
-    /// only when [`TypedValue::to_attr_string`] would print it back exactly as written, so
-    /// `"25"` is `I32(25)` but `"25.0"`, `"0x10"` and `"+5"` stay `String`. Writing an
-    /// unchanged value therefore reproduces the original text byte for byte.
+    /// Engine data files store every attribute as text. `"true"`/`"false"` become `Bool`;
+    /// integers that print back identically become `I32` (`"25"`, but not `"007"` or `"+5"`);
+    /// any finite decimal with a `.` or exponent becomes `F32` (`"1.0"`, `"2.50"`, `"1e3"`),
+    /// so numeric patch ops work on them. Everything else stays `String`.
+    ///
+    /// Writers that have the original text should keep it when the value is unchanged (equal
+    /// to re-inferring the original), so untouched values round-trip byte for byte.
     #[must_use]
     pub fn infer_from_attr_string(raw: &str) -> Self {
         match raw {
@@ -116,9 +121,11 @@ impl TypedValue {
                 return Self::I32(v);
             }
         }
-        if let Ok(v) = raw.parse::<f32>() {
-            if v.is_finite() && v.to_string() == raw {
-                return Self::F32(v);
+        if looks_like_decimal(raw) {
+            if let Ok(v) = raw.parse::<f32>() {
+                if v.is_finite() {
+                    return Self::F32(v);
+                }
             }
         }
         Self::String(raw.to_owned())
@@ -168,6 +175,45 @@ impl TypedValue {
             Self::Hash(h) => format!("0x{h:x}"),
         }
     }
+}
+
+/// `[+-]digits[.digits][e[+-]digits]` with at least one of `.` or an exponent, and at least
+/// one digit before any exponent. Excludes `inf`, `nan`, hex and surrounding whitespace.
+fn looks_like_decimal(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let mut digits = 0;
+    let mut decimal_or_exp = false;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+        digits += 1;
+    }
+    if i < b.len() && b[i] == b'.' {
+        decimal_or_exp = true;
+        i += 1;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return false;
+    }
+    if i < b.len() && matches!(b[i], b'e' | b'E') {
+        decimal_or_exp = true;
+        i += 1;
+        if i < b.len() && matches!(b[i], b'+' | b'-') {
+            i += 1;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start {
+            return false;
+        }
+    }
+    decimal_or_exp && i == b.len()
 }
 
 impl fmt::Display for TypedValue {
@@ -821,5 +867,43 @@ fn json_kind_name(v: &serde_json::Value) -> &'static str {
         serde_json::Value::String(_) => "string",
         serde_json::Value::Array(_) => "array",
         serde_json::Value::Object(_) => "object",
+    }
+}
+
+#[cfg(test)]
+mod attr_text_tests {
+    use super::*;
+
+    #[test]
+    fn infers_attr_text() {
+        use TypedValue as T;
+        for (raw, want) in [
+            ("25", T::I32(25)),
+            ("-3", T::I32(-3)),
+            ("1.0", T::F32(1.0)),
+            ("2.50", T::F32(2.5)),
+            ("0.250", T::F32(0.25)),
+            ("1e3", T::F32(1000.0)),
+            ("-.5", T::F32(-0.5)),
+            ("true", T::Bool(true)),
+        ] {
+            assert_eq!(T::infer_from_attr_string(raw), want, "{raw}");
+        }
+        for raw in [
+            "007", "+5", "0x10", "inf", "NaN", "1e", ".", " 1.0", "1.0 ", "abc", "",
+        ] {
+            assert_eq!(
+                T::infer_from_attr_string(raw),
+                T::String(raw.to_owned()),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn f32_predicates_match_equivalent_text() {
+        assert!(TypedValue::F32(1.0).matches_predicate("1.0"));
+        assert!(TypedValue::F32(1.0).matches_predicate("1"));
+        assert!(!TypedValue::F32(1.0).matches_predicate("1.5"));
     }
 }
