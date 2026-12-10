@@ -232,7 +232,7 @@ jobs:
             "mod_id": "ci_faulty_native",
             "name": "CI Faulty Native Plugin",
             "version": "0.1.0",
-            "abi_version": "1.0",
+            "abi_version": "0.1",
             "tiers": {
               "plugins": ["plugins/ci_faulty_native.dll"]
             }

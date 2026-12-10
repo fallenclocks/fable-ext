@@ -1,14 +1,17 @@
 //! Core ABI version constants, domain identifiers, and compatibility helpers.
 
-/// Major version of the stable FableExt Tier 3 C ABI.
+/// Major version of the FableExt Tier 3 C ABI.
 ///
-/// Incompatible layout or contract changes increment this value.
-pub const FABLEX_ABI_MAJOR: u32 = 1;
+/// `0` means unstable: the ABI stays `0.x` until about a month after the game launches, and
+/// may still change incompatibly. It becomes `1` once frozen.
+pub const FABLEX_ABI_MAJOR: u32 = 0;
 
-/// Minor version of the stable FableExt Tier 3 C ABI.
+/// Minor version of the FableExt Tier 3 C ABI.
 ///
-/// Additive, backward-compatible field extensions increment this value.
-pub const FABLEX_ABI_MINOR: u32 = 0;
+/// While the major version is `0`, a minor bump is a breaking change and plugins must match it
+/// exactly. Purely additive fields need no bump: they are detected through `struct_size`.
+/// From `1.x` on, minor bumps are additive and older plugins keep working.
+pub const FABLEX_ABI_MINOR: u32 = 1;
 
 /// Packed `0.1` version (`(0 << 16) | 1`) for `0.x-experimental` RPG domain vtables.
 ///
@@ -53,8 +56,8 @@ pub const fn unpack_domain_version(packed: u32) -> (u16, u16) {
 /// Returns `true` if a plugin targeting `(plugin_major, plugin_minor)` is compatible
 /// with a host exposing `(host_major, host_minor)`.
 ///
-/// Compatibility requires matching major versions and a host minor version greater
-/// than or equal to the plugin's minimum required minor version.
+/// Compatibility requires matching major versions. For `0.x` (unstable) the minor versions
+/// must match exactly; from `1.x` on, the host minor must be at least the plugin's.
 #[must_use]
 pub const fn is_abi_compatible(
     plugin_major: u32,
@@ -62,7 +65,14 @@ pub const fn is_abi_compatible(
     host_major: u32,
     host_minor: u32,
 ) -> bool {
-    plugin_major == host_major && plugin_minor <= host_minor
+    if plugin_major != host_major {
+        return false;
+    }
+    if host_major == 0 {
+        plugin_minor == host_minor
+    } else {
+        plugin_minor <= host_minor
+    }
 }
 
 /// Returns `true` if a `struct_size` header field covers at least `min_required` bytes.

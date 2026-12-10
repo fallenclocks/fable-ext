@@ -442,7 +442,7 @@ def test_t4_s05_tier3_native_c11_cpp17_abi_and_sdk_layering(
     c11_src = r"""
     #include "fablex_sdk.h"
     #include <stdint.h>
-    _Static_assert(FABLEX_ABI_MAJOR == 1 && FABLEX_ABI_MINOR == 0, "abi");
+    _Static_assert(FABLEX_ABI_MAJOR == 0 && FABLEX_ABI_MINOR == 1, "abi");
     _Static_assert(sizeof(FablexStatus) == 4, "status");
     FablexStatus demo_plugin_entry(const FablexHostApi *host, FablexPluginVTable *out_vt) {
         (void)host->query_domain;
@@ -460,7 +460,7 @@ def test_t4_s05_tier3_native_c11_cpp17_abi_and_sdk_layering(
     cpp17_src = r"""
     #include "fablex_sdk.h"
     #include <cstdint>
-    static_assert(FABLEX_ABI_MAJOR == 1 && FABLEX_ABI_MINOR == 0);
+    static_assert(FABLEX_ABI_MAJOR == 0 && FABLEX_ABI_MINOR == 1);
     extern "C" FablexStatus demo_cpp_entry(const FablexHostApi *host, FablexPluginVTable *out_vt) {
         (void)host->query_domain;
         (void)out_vt->on_world_ready;

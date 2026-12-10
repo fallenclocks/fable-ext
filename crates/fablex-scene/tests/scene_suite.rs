@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use fablex_abi::FABLEX_ABI_MAJOR;
+use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::{
     DomainId, EngineBridge, HookContext, HookControl, HookPoint, MockEngineBridge, OverrideSource,
     VPath,
@@ -42,7 +42,7 @@ fn minimal_manifest_value(mod_id: &str) -> serde_json::Value {
         "name": format!("Test {mod_id}"),
         "version": "1.0.0",
         "author": "TestAuthor",
-        "abi_version": format!("{FABLEX_ABI_MAJOR}.0")
+        "abi_version": format!("{FABLEX_ABI_MAJOR}.{FABLEX_ABI_MINOR}")
     })
 }
 
@@ -146,7 +146,7 @@ fn schema_parity_valid_and_invalid_fixtures() {
         "name": "Combat Overhaul",
         "version": "1.2.3",
         "author": "Author",
-        "abi_version": "1.0",
+        "abi_version": "0.1",
         "required_domains": {
             "combat": "0.1.0",
             "character": "0.1.0"
@@ -185,7 +185,7 @@ fn schema_parity_valid_and_invalid_fixtures() {
         "name": "Bad",
         "version": "1.0.0",
         "author": "A",
-        "abi_version": "1.0"
+        "abi_version": "0.1"
     });
     assert!(!manifest_validator.is_valid(&bad_mod_id));
     let err = ModManifest::from_json_value(bad_mod_id, None, None).unwrap_err();

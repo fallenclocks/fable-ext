@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use fablex_abi::FABLEX_ABI_MAJOR;
+use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::{
     CombatDamageEvent, DamageKind, DomainId, EngineBridge, EntityHandle, HookContext, HookPoint,
     HookValue, MenuEvent, MenuEventKind, MockEngineBridge, PriceCalcEvent,
@@ -52,7 +52,7 @@ fn syntax_checking_accepts_empty_comments_and_attributes_broken_file_with_line()
             "mod_id": "bad_dir_mod",
             "name": "Bad",
             "version": "1.0.0",
-            "abi_version": format!("{FABLEX_ABI_MAJOR}.0"),
+            "abi_version": format!("{FABLEX_ABI_MAJOR}.{FABLEX_ABI_MINOR}"),
             "tiers": { "scripts": ["scripts/main.lua"] }
         }),
         None,
@@ -561,7 +561,7 @@ fn atomic_hot_reload_and_transaction_rollback_leave_zero_leaks() {
             "mod_id": "reloadable",
             "name": "Reloadable",
             "version": "1.0.0",
-            "abi_version": format!("{FABLEX_ABI_MAJOR}.0"),
+            "abi_version": format!("{FABLEX_ABI_MAJOR}.{FABLEX_ABI_MINOR}"),
             "tiers": { "scripts": ["scripts/main.lua"] }
         }),
         None,

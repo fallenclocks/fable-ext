@@ -186,7 +186,7 @@ mod tests {
                         "name": "Alpha",
                         "version": "1.0.0",
                         "author": "Test",
-                        "abi_version": "1.0",
+                        "abi_version": "0.1",
                         "tiers": { "scripts": ["scripts/main.lua"] }
                     })
                     .to_string(),
@@ -206,7 +206,7 @@ mod tests {
                         "name": "Broken",
                         "version": "1.0.0",
                         "author": "Test",
-                        "abi_version": "1.0",
+                        "abi_version": "0.1",
                         "tiers": { "scripts": ["scripts/bad.lua"] }
                     })
                     .to_string(),

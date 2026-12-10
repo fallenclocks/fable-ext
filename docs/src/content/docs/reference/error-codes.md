@@ -20,7 +20,7 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E102` | `error` | Missing or SemVer-incompatible dependency declared in `dependencies` (or incompatible `optional_dependencies`). | Install the missing dependency or update the SemVer constraint in `manifest.json`. |
 | `FX-E103` | `error` | Active Fable Steam build does not satisfy `game_build_range`. | Update the mod for the active game build or adjust `game_build_range` if verified compatible. |
 | `FX-E104` | `error` | Dependency or `load_after` cycle detected in the mod graph. | Break the cycle between the listed `mods` by removing or relaxing a circular `dependencies` / `load_after` edge. |
-| `FX-E108` | `error` | Unsupported `abi_version` (major mismatch or host minor version older than mod requirement). | Recompile or update the mod for `abi_version: "1.0"` (`FABLEX_ABI_MAJOR = 1`), or update FableExt. |
+| `FX-E108` | `error` | Unsupported `abi_version` (major mismatch or host minor version older than mod requirement). | Recompile or update the mod for `abi_version: "0.1"` (`FABLEX_ABI_MAJOR = 1`), or update FableExt. |
 | `FX-E109` | `error` | One or more `required_domains` (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`) are unavailable or degraded. | Wait for an updated `forzatech-bridge` adapter or make the domain optional at runtime via `query_domain`. |
 | `FX-E112` | `error` | Invalid `fablex_load_order.json` against [`load_order.schema.json`](/schemas/load_order.schema.json). | Regenerate `fablex_load_order.json` via MO2 (`fablex_mo2_sync.py`) or `fablex check`, or remove it to use standalone fallback. |
 

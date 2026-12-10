@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use fablex_abi::FABLEX_ABI_MAJOR;
+use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::{EngineBridge, HookContext, HookPoint};
 use fablex_scene::{
     CallbackMultiplexer, Diagnostic, ErrorCode, LuaLimits, ModManifest, ResolvedMod, Severity,
@@ -223,7 +223,7 @@ impl ScriptHost {
             "mod_id": mod_id,
             "name": mod_id,
             "version": "1.0.0",
-            "abi_version": format!("{FABLEX_ABI_MAJOR}.0"),
+            "abi_version": format!("{FABLEX_ABI_MAJOR}.{FABLEX_ABI_MINOR}"),
         });
         let mut manifest = ModManifest::from_json_value(manifest_val, Some(mod_id), None)?;
         manifest.lua_limits = limits;
