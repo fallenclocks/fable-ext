@@ -74,7 +74,7 @@ fn the_same_script_works_on_two_builds() {
         assert_eq!(get("return undeclared_ok"), json!(false));
         for (var, want) in [
             ("fraction_error", "needs an integer"),
-            ("null_error", "0x10"),
+            ("null_error", "no readable memory"),
             ("resolve_error", "is a field offset"),
         ] {
             let got = get(&format!("return {var}"));
