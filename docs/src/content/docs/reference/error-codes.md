@@ -77,6 +77,7 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-I003` | `info` | Stage 1 boot on the first DX12 Present (or the fallback timer): co-saves, native plugins and Lua VMs are live. |
 | `FX-I004` | `info` | World ready: `on_world_ready` fired for Lua and native mods. |
 | `FX-I005` | `info` | A native plugin failed in Stage 1, so data patches and VFS files were remounted without the disabled mods. |
+| `FX-I006` | `info` | The game called `ExitProcess`: its exit code and the boot stage reached. Logged before the runtime shuts down. |
 | `FX-I010` | `info` | Loading a mod's native plugin DLL (Stage 1). |
 | `FX-I020` | `info` | A Lua mod was hot-reloaded. |
 | `FX-I030` | `info` | Co-save written next to the game save. |

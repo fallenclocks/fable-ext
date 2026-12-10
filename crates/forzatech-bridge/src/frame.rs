@@ -69,6 +69,20 @@ pub fn on_present() {
     IN_FRAME_CALLBACK.store(false, Ordering::Release);
 }
 
+/// Exit code the game passed to `ExitProcess`, once the detour has seen it.
+static EXIT_CODE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// Records the code the game passed to `ExitProcess` (called by the detour).
+pub fn record_exit_code(code: u32) {
+    EXIT_CODE.store(u64::from(code), Ordering::Release);
+}
+
+/// The code the game passed to `ExitProcess`, if it went through the hook.
+#[must_use]
+pub fn exit_code() -> Option<u32> {
+    u32::try_from(EXIT_CODE.load(Ordering::Acquire)).ok()
+}
+
 /// Called by the `ExitProcess` detour (and safe to call from anywhere). Runs the exit callback
 /// at most once per registration.
 pub fn on_process_exit() {

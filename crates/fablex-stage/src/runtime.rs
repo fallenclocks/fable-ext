@@ -838,6 +838,19 @@ fn on_process_exit() {
     loop {
         match runtime_lock().try_lock() {
             Ok(guard) => {
+                if let Some(rt) = guard.as_ref() {
+                    rt.log(
+                        &serde_json::json!({
+                            "code": "FX-I006",
+                            "level": "info",
+                            "component": "fablex-stage",
+                            "message": "The game called ExitProcess",
+                            "exit_code": frame::exit_code(),
+                            "stage": BOOT_STAGE.load(Ordering::Acquire),
+                        })
+                        .to_string(),
+                    );
+                }
                 drop(guard);
                 break;
             }

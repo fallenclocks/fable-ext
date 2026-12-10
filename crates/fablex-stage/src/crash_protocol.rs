@@ -829,8 +829,15 @@ pub(crate) mod win_host {
 
             let child = locate_crashwatch_exe().and_then(|exe_path| {
                 let _ = std::fs::create_dir_all(crash_reports_dir);
-                Command::new(exe_path)
-                    .arg("--pid")
+                let mut cmd = Command::new(exe_path);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt as _;
+                    // The watcher is a console program: no window over the game.
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                cmd.arg("--pid")
                     .arg(pid.to_string())
                     .arg("--shm")
                     .arg(&shm_name)
