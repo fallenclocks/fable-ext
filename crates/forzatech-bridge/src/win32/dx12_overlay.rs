@@ -217,6 +217,8 @@ struct OverlayRenderer {
     imgui_ctx: imgui::Context,
     swapchain_raw: usize,
     consecutive_skips: u32,
+    /// What the last `draw_frame` did, for diagnostics.
+    last_draw: &'static str,
     /// How long `Drop` waits for in-flight work. Zero when giving up on a stuck GPU.
     teardown_wait_ms: u32,
 }
@@ -438,6 +440,37 @@ fn note_overlay_outcome(recon: Option<&Arc<ReconLogger>>, id: u8, detail: impl F
     }
 }
 
+/// File name of the module that owns the swapchain's vtable (the game's DXGI, a
+/// Streamline or frame-generation proxy, ...). Diagnostics only.
+fn present_vtable_module(raw_swapchain: *mut c_void) -> String {
+    use windows::Win32::System::LibraryLoader::{
+        GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    };
+    if raw_swapchain.is_null() {
+        return "unknown".to_owned();
+    }
+    // SAFETY: A COM object starts with its vtable pointer.
+    let vtbl = unsafe { *raw_swapchain.cast::<*const c_void>() };
+    let mut hmod = windows::Win32::Foundation::HMODULE::default();
+    // SAFETY: Looks up the module containing `vtbl` without touching its refcount.
+    let ok = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            windows::core::PCWSTR(vtbl.cast()),
+            &mut hmod,
+        )
+    };
+    if ok.is_err() {
+        return format!("unknown (vtbl {vtbl:p})");
+    }
+    let mut buf = [0u16; 260];
+    // SAFETY: `buf` is writable.
+    let len = unsafe { GetModuleFileNameW(Some(hmod), &mut buf) } as usize;
+    let path = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
+    path.rsplit(['\\', '/']).next().unwrap_or(&path).to_owned()
+}
+
 fn overlay_recon() -> Option<Arc<ReconLogger>> {
     state_lock()
         .lock()
@@ -563,12 +596,26 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
             (Ok(()), Err(e)) => {
                 note_overlay_outcome(recon.as_ref(), 7, || format!("draw failed: {e}"))
             }
-            (Ok(()), Ok(())) => note_overlay_outcome(recon.as_ref(), 8, || {
-                format!(
-                    "drawing on swapchain 0x{swapchain_key:X} format={} {}x{} buffers={}",
-                    format.0, desc1.Width, desc1.Height, desc1.BufferCount
-                )
-            }),
+            (Ok(()), Ok(())) => {
+                let what = renderer.last_draw;
+                let id = match what {
+                    "submitted" => 8,
+                    "nothing to draw (no panel content)" => 9,
+                    "backbuffer index out of range" => 10,
+                    _ => 11,
+                };
+                let vtbl = present_vtable_module(raw_swapchain);
+                note_overlay_outcome(recon.as_ref(), id, || {
+                    format!(
+                        "{what} on swapchain 0x{swapchain_key:X} format={} {}x{} buffers={} backbuffers={} present_vtable_module={vtbl}",
+                        format.0,
+                        desc1.Width,
+                        desc1.Height,
+                        desc1.BufferCount,
+                        renderer.backbuffers.len()
+                    )
+                });
+            }
         }
         give_up = renderer.consecutive_skips >= MAX_CONSECUTIVE_SKIPS;
     }
@@ -680,6 +727,7 @@ impl OverlayRenderer {
             imgui_ctx,
             swapchain_raw,
             consecutive_skips: 0,
+            last_draw: "none",
             teardown_wait_ms: IDLE_WAIT_MS,
         })
     }
@@ -884,11 +932,13 @@ impl OverlayRenderer {
         let total_vtx = draw_data.total_vtx_count.max(0) as usize;
         let total_idx = draw_data.total_idx_count.max(0) as usize;
         if total_vtx == 0 || total_idx == 0 {
+            self.last_draw = "nothing to draw (no panel content)";
             return Ok(());
         }
 
         let bb_idx = (unsafe { sc3.GetCurrentBackBufferIndex() }) as usize;
         if bb_idx >= self.backbuffers.len() || bb_idx >= self.frames.len() {
+            self.last_draw = "backbuffer index out of range";
             return Ok(());
         }
         // Reuse this backbuffer's allocator and upload buffers only once the GPU has
@@ -902,6 +952,7 @@ impl OverlayRenderer {
             FRAME_WAIT_MS,
         ) {
             self.consecutive_skips += 1;
+            self.last_draw = "skipped: GPU still busy with the previous overlay frame";
             return Ok(());
         }
         self.consecutive_skips = 0;
@@ -1074,6 +1125,7 @@ impl OverlayRenderer {
         unsafe { queue.Signal(&self.fence, self.fence_value) }?;
         self.frames[bb_idx].fence_value = self.fence_value;
         let _ = &self.font_tex;
+        self.last_draw = "submitted";
         Ok(())
     }
 }
