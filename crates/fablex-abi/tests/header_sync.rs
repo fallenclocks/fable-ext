@@ -2,13 +2,16 @@
 //! compiles cleanly as C11 and C++17 (including double-include realistic plugin consumers),
 //! and matches Rust `size_of` / `offset_of!` layout byte-for-byte.
 
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::fs;
+#[cfg(unix)]
 use std::mem::{offset_of, size_of};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(unix)]
 use fablex_abi::*;
 
 struct TempDirGuard {
@@ -377,11 +380,6 @@ FablexPluginEntryFn fablex_test_get_entry_cpp() {
 
 #[test]
 fn c11_abi_layout_matches_rust_sizeof_and_offsetof() {
-    #[cfg(not(unix))]
-    {
-        return;
-    }
-
     #[cfg(unix)]
     {
         let header = sdk_header_path();
