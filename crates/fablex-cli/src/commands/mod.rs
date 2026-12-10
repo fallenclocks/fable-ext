@@ -1,8 +1,10 @@
-//! Implementations for all `fablex` CLI subcommands (`new`, `check`, `inspect`, `pack`, `codegen`, `recon`).
+//! Implementations for all `fablex` CLI subcommands (`new`, `check`, `inspect`, `pack`, `codegen`, `recon`, `doctor`, `explain`).
 
 pub mod addrlib;
 pub mod check;
 pub mod codegen;
+pub mod doctor;
+pub mod explain;
 pub mod inspect;
 pub mod new;
 pub mod pack;
