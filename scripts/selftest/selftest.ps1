@@ -217,7 +217,8 @@ function Find-OtherMods($prof, [string]$gameDir) {
     }
     foreach ($rel in $prof.OtherModDirsNonEmpty) {
         $p = Join-Path $gameDir $rel
-        if ((Test-Path -LiteralPath $p) -and (Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+        # The game ships empty mod folders holding only a .stub placeholder.
+        if ((Test-Path -LiteralPath $p) -and (Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne '.stub' } | Select-Object -First 1)) {
             $found += "$rel\ (not empty)"
         }
     }
