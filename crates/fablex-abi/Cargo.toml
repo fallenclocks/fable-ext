@@ -2,7 +2,7 @@
 name = "fablex-abi"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 repository.workspace = true
 description = "Stable C ABI types, domain vtables, and host interface for FableExt"
 

@@ -53,6 +53,7 @@ export default defineConfig({
             { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },
             { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
             { label: 'Address Library & Hooks', slug: 'reference/address-library' },
+            { label: 'Licensing', slug: 'reference/licensing' },
           ],
         },
         {

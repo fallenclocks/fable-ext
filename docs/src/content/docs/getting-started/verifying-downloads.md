@@ -62,4 +62,4 @@ Because the DLLs are new and unsigned, Windows Defender may hold `version.dll` o
 
 ## Code signing later
 
-Code signing is planned after launch, once the repository is public. Until then, the hashes above are the way to check a download.
+Code signing is planned after launch, once the repository is public (FableExt is open source; see [Licensing](/reference/licensing/)). Until then, the hashes above are the way to check a download.

@@ -170,6 +170,10 @@ jobs:
           "@
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $runtimeStage).Path "INSTALL.txt"), $installTxt + "`n", $utf8NoBom)
 
+          $licenseFiles = @("LICENSE", "LICENSE-MIT", "LICENSE-MPL-2.0")
+          New-Item -ItemType Directory -Force -Path "$runtimeStage/FableExtMods/licenses" | Out-Null
+          Copy-Item $licenseFiles "$runtimeStage/FableExtMods/licenses/" -Force
+
           # Paths are relative to the game root, so `sha256sum -c FableExtMods/SHA256SUMS.txt` works there.
           Write-BinarySums $runtimeStage "FableExtMods/SHA256SUMS.txt"
 
@@ -184,6 +188,7 @@ jobs:
             Copy-Item -Recurse examples "$sdkStage/examples" -Force
           }
           Copy-Item README.md "$sdkStage/README.md" -Force
+          Copy-Item $licenseFiles "$sdkStage/" -Force
 
           Write-BinarySums $sdkStage "SHA256SUMS.txt"
 
@@ -192,6 +197,7 @@ jobs:
 
           # 3. Mod Organizer 2 plugin bundle
           Get-ChildItem -Path "mo2-plugin" -Filter "*.py" -File | Copy-Item -Destination "$mo2Stage/fablex/" -Force
+          Copy-Item $licenseFiles "$mo2Stage/fablex/" -Force
 
           $mo2Zip = "$distDir/fable-ext-$tag-mo2-plugin.zip"
           Compress-Archive -Path "$mo2Stage/fablex" -DestinationPath $mo2Zip -CompressionLevel Optimal -Force
@@ -218,6 +224,7 @@ jobs:
             "FableExtMods/_bin/fablex-crashwatch.exe",
             "FableExtMods/_config/fablex.toml",
             "FableExtMods/SHA256SUMS.txt",
+            "FableExtMods/licenses/LICENSE-MPL-2.0",
             "fallback-winhttp/winhttp.dll",
             "INSTALL.txt"
           )
@@ -229,12 +236,14 @@ jobs:
             "schemas/patch.schema.json",
             "schemas/load_order.schema.json",
             "SHA256SUMS.txt",
+            "LICENSE-MIT",
             "README.md"
           )
           Assert-ZipEntries $mo2Zip @(
             "fablex/game_fable.py",
             "fablex/fablex_mo2_sync.py",
-            "fablex/fablex_diagnose.py"
+            "fablex/fablex_diagnose.py",
+            "fablex/LICENSE-MPL-2.0"
           )
 
           Get-ChildItem $distDir
@@ -281,11 +290,12 @@ jobs:
           cp -R sdk-types "$stage_dir/sdk-types"
           cp -R schemas "$stage_dir/schemas"
           cp README.md "$stage_dir/README.md"
+          cp LICENSE LICENSE-MIT LICENSE-MPL-2.0 "$stage_dir/"
 
           (cd "$stage_dir" && sha256sum fablex > SHA256SUMS.txt)
 
           tarball="_dist/fable-ext-${tag}-linux-x64-cli.tar.gz"
-          tar -C "$stage_dir" -czf "$tarball" fablex sdk-types schemas README.md SHA256SUMS.txt
+          tar -C "$stage_dir" -czf "$tarball" fablex sdk-types schemas README.md SHA256SUMS.txt LICENSE LICENSE-MIT LICENSE-MPL-2.0
           tar -tzf "$tarball"
 
       - name: Upload Linux x64 CLI bundle

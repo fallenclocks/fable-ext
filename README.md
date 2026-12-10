@@ -49,4 +49,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
 ## License
 
-Dual-licensed under either `MIT` or `Apache-2.0` (`MIT OR Apache-2.0`) at your option.
+Copyright (c) 2026 FableExt contributors. FableExt uses two licenses (details in [`LICENSE`](LICENSE)):
+
+- **MIT** for everything a mod links against, copies or generates: `crates/fablex-abi`, `crates/fablex-sdk`, `sdk-types/` (C header and Lua API stubs), `schemas/`, `examples/`, `docs/` (including cookbook code), `vortex-extension/`, and files that `fablex new` generates.
+- **MPL-2.0** for everything else: the runtime (proxy DLL, `fablex_core.dll`, crash watcher), address library, script host, asset staging, the `fablex` CLI and the MO2 plugin.
+
+Mods that use FableExt can use any license, including closed source. Changes to FableExt's own MPL-2.0 files must stay open when you distribute them.
