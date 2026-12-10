@@ -154,8 +154,11 @@ mod tests {
         assert_eq!(roots[0].watch_root, real_mod_dir);
     }
 
+    static RUNTIME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn stage_bootstrap_hot_reload_and_safe_mode_end_to_end() {
+        let _runtime_guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let handle = std::thread::Builder::new()
             .name("stage_bootstrap_e2e".to_string())
             .stack_size(8 * 1024 * 1024)
@@ -254,5 +257,48 @@ mod tests {
             })
             .expect("spawn test thread");
         handle.join().expect("stage bootstrap test thread panicked");
+    }
+
+    #[test]
+    fn stage_bootstrap_and_shutdown_write_recon_report_json() {
+        let _runtime_guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = std::thread::Builder::new()
+            .name("stage_recon_report".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let tmp = tempdir().unwrap();
+                let mods_dir = tmp.path().join("FableExtMods");
+                fs::create_dir_all(mods_dir.join("_config")).unwrap();
+                fs::write(
+                    mods_dir.join("_config/fablex.toml"),
+                    "[fablex]\nrecon = true\n",
+                )
+                .unwrap();
+
+                let _ = shutdown_runtime();
+                bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+
+                let report_path = mods_dir.join("_runtime/logs/recon_report.json");
+                assert!(
+                    report_path.is_file(),
+                    "expected {} right after bootstrap",
+                    report_path.display()
+                );
+                let after_boot: forzatech_bridge::ReconReport =
+                    serde_json::from_str(&fs::read_to_string(&report_path).unwrap()).unwrap();
+                assert_eq!(after_boot.schema_version, 1);
+                assert!(after_boot.recon_enabled);
+                assert_eq!(after_boot.triage.recommended_proxy, "version.dll");
+                assert!(!after_boot.triage.recommended_vfs_strategy.is_empty());
+
+                shutdown_runtime();
+                assert!(report_path.is_file());
+                let after_shutdown: forzatech_bridge::ReconReport =
+                    serde_json::from_str(&fs::read_to_string(&report_path).unwrap()).unwrap();
+                assert_eq!(after_shutdown.schema_version, 1);
+                assert!(after_shutdown.recon_enabled);
+            })
+            .expect("spawn recon report test thread");
+        handle.join().expect("stage recon test thread panicked");
     }
 }

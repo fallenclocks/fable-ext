@@ -155,12 +155,14 @@ impl ForzaTechBridge {
         self.recon.snapshot_report().streamline_detected
     }
 
-    /// Shuts down active window subclasses or overlay resources cleanly.
+    /// Shuts down active window subclasses or overlay resources cleanly and exports `recon_report.json`
+    /// when Recon Mode is enabled.
     pub fn shutdown(&self) {
         #[cfg(all(windows, target_arch = "x86_64"))]
         if let Some(ref rt) = self.win32 {
             rt.shutdown();
         }
+        let _ = self.recon.write_report_json();
     }
 }
 

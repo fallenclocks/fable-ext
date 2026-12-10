@@ -381,6 +381,12 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
     // Step 10: Fire Tier 2 `on_init` lifecycle global hook and commit transaction.
     let _ = script_host.dispatch_lifecycle_global("on_init", None);
 
+    if flags.recon_enabled {
+        if let Err(err) = bridge.recon().write_report_json() {
+            warn!("Failed writing recon_report.json during bootstrap: {err}");
+        }
+    }
+
     *slot = Some(StageRuntime {
         mods_dir,
         bridge,

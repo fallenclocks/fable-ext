@@ -27,7 +27,13 @@ impl WindowsRuntime {
         recon: Arc<ReconLogger>,
         inner: &Arc<MockEngineBridge>,
     ) -> Self {
-        let (_modules, streamline_detected) = signatures::scan_loaded_modules(&recon);
+        let (_modules, mut streamline_detected) = signatures::scan_loaded_modules(&recon);
+        if config.recon_enabled {
+            signatures::scan_main_module_imports(&recon);
+            if recon.snapshot_report().streamline_detected {
+                streamline_detected = true;
+            }
+        }
         dx12_overlay::set_overlay_enabled(config.overlay_enabled);
         let weak_inner = Arc::downgrade(inner);
         dx12_overlay::set_ui_pump(Arc::new(move |ctx| {

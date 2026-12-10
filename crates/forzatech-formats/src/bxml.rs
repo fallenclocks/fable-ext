@@ -666,3 +666,349 @@ fn lookup_string_budgeted(
     *decoded_bytes = next;
     Ok(s.to_owned())
 }
+
+/// Classification of a single semantic difference between two [`BxmlDocument`] trees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BxmlDiffKind {
+    /// An element node was added in `after`.
+    AddedNode,
+    /// An element node present in `before` was removed in `after`.
+    RemovedNode,
+    /// An attribute was added on an element in `after`.
+    AddedAttribute,
+    /// An attribute present in `before` was removed in `after`.
+    RemovedAttribute,
+    /// An attribute's typed value changed between `before` and `after`.
+    ChangedAttribute,
+}
+
+/// Single deterministic semantic difference entry produced by [`diff_bxml_documents`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BxmlDiffEntry {
+    /// Canonical keyed path to the affected element (e.g. `Shop[@id="bowerstone"]/Item[@id="iron_sword"]`).
+    pub path: String,
+    /// Classification of the semantic change.
+    pub kind: BxmlDiffKind,
+    /// Attribute name for attribute-level differences (`None` for node additions/removals).
+    #[serde(default)]
+    pub attribute: Option<String>,
+    /// Value prior to the change (populated for `RemovedAttribute` and `ChangedAttribute`).
+    #[serde(default)]
+    pub before: Option<BxmlValue>,
+    /// Value after the change (populated for `AddedAttribute` and `ChangedAttribute`).
+    #[serde(default)]
+    pub after: Option<BxmlValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum DiffChildKey {
+    Keyed {
+        tag: String,
+        attr: &'static str,
+        val: String,
+        occ: usize,
+    },
+    Indexed {
+        tag: String,
+        occ: usize,
+    },
+}
+
+struct ChildDescriptor {
+    key: DiffChildKey,
+    segment: String,
+}
+
+enum DiffWorkItem<'a> {
+    Compare {
+        before: &'a BxmlNode,
+        after: &'a BxmlNode,
+        path: String,
+    },
+    Emit(BxmlDiffEntry),
+}
+
+/// Computes a deterministic semantic before→after diff between two [`BxmlDocument`] trees.
+///
+/// Uses an explicit heap stack (zero recursion) so deeply nested trees cannot overflow the call
+/// stack. Element path segments use `Tag[@id="..."]` or `Tag[@name="..."]` when an `id` or `name`
+/// attribute is present, falling back to `Tag[index]` per-tag occurrence order.
+pub fn diff_bxml_documents(before: &BxmlDocument, after: &BxmlDocument) -> Vec<BxmlDiffEntry> {
+    if before.root.tag != after.root.tag {
+        return vec![
+            BxmlDiffEntry {
+                path: format_root_segment(&before.root),
+                kind: BxmlDiffKind::RemovedNode,
+                attribute: None,
+                before: None,
+                after: None,
+            },
+            BxmlDiffEntry {
+                path: format_root_segment(&after.root),
+                kind: BxmlDiffKind::AddedNode,
+                attribute: None,
+                before: None,
+                after: None,
+            },
+        ];
+    }
+
+    let mut diffs = Vec::new();
+    let mut stack = vec![DiffWorkItem::Compare {
+        before: &before.root,
+        after: &after.root,
+        path: format_root_segment(&after.root),
+    }];
+
+    while let Some(item) = stack.pop() {
+        match item {
+            DiffWorkItem::Emit(entry) => diffs.push(entry),
+            DiffWorkItem::Compare {
+                before: b_node,
+                after: a_node,
+                path,
+            } => {
+                diff_attributes(&path, &b_node.attributes, &a_node.attributes, &mut diffs);
+
+                if b_node.children.is_empty() && a_node.children.is_empty() {
+                    continue;
+                }
+
+                let b_desc = describe_children(&b_node.children);
+                let a_desc = describe_children(&a_node.children);
+
+                let mut b_index: BTreeMap<&DiffChildKey, usize> = BTreeMap::new();
+                for (i, d) in b_desc.iter().enumerate() {
+                    b_index.insert(&d.key, i);
+                }
+
+                let mut a_index: BTreeMap<&DiffChildKey, usize> = BTreeMap::new();
+                for (j, d) in a_desc.iter().enumerate() {
+                    a_index.insert(&d.key, j);
+                }
+
+                let mut consumed_before = vec![false; b_node.children.len()];
+                let mut before_cursor = 0usize;
+                let mut child_work: Vec<DiffWorkItem<'_>> = Vec::new();
+
+                for (j, ad) in a_desc.iter().enumerate() {
+                    if let Some(&i) = b_index.get(&ad.key) {
+                        while before_cursor < i {
+                            if !consumed_before[before_cursor]
+                                && !a_index.contains_key(&b_desc[before_cursor].key)
+                            {
+                                consumed_before[before_cursor] = true;
+                                child_work.push(DiffWorkItem::Emit(BxmlDiffEntry {
+                                    path: join_diff_path(&path, &b_desc[before_cursor].segment),
+                                    kind: BxmlDiffKind::RemovedNode,
+                                    attribute: None,
+                                    before: None,
+                                    after: None,
+                                }));
+                            }
+                            before_cursor += 1;
+                        }
+                        if before_cursor == i {
+                            before_cursor += 1;
+                        }
+                        consumed_before[i] = true;
+                        child_work.push(DiffWorkItem::Compare {
+                            before: &b_node.children[i],
+                            after: &a_node.children[j],
+                            path: join_diff_path(&path, &ad.segment),
+                        });
+                    } else {
+                        while before_cursor < b_desc.len()
+                            && !a_index.contains_key(&b_desc[before_cursor].key)
+                        {
+                            if !consumed_before[before_cursor] {
+                                consumed_before[before_cursor] = true;
+                                child_work.push(DiffWorkItem::Emit(BxmlDiffEntry {
+                                    path: join_diff_path(&path, &b_desc[before_cursor].segment),
+                                    kind: BxmlDiffKind::RemovedNode,
+                                    attribute: None,
+                                    before: None,
+                                    after: None,
+                                }));
+                            }
+                            before_cursor += 1;
+                        }
+                        child_work.push(DiffWorkItem::Emit(BxmlDiffEntry {
+                            path: join_diff_path(&path, &ad.segment),
+                            kind: BxmlDiffKind::AddedNode,
+                            attribute: None,
+                            before: None,
+                            after: None,
+                        }));
+                    }
+                }
+
+                for (k, bd) in b_desc.iter().enumerate() {
+                    if !consumed_before[k] && !a_index.contains_key(&bd.key) {
+                        child_work.push(DiffWorkItem::Emit(BxmlDiffEntry {
+                            path: join_diff_path(&path, &bd.segment),
+                            kind: BxmlDiffKind::RemovedNode,
+                            attribute: None,
+                            before: None,
+                            after: None,
+                        }));
+                    }
+                }
+
+                for work in child_work.into_iter().rev() {
+                    stack.push(work);
+                }
+            }
+        }
+    }
+
+    diffs
+}
+
+fn diff_attributes(
+    node_path: &str,
+    before: &BTreeMap<String, BxmlValue>,
+    after: &BTreeMap<String, BxmlValue>,
+    out: &mut Vec<BxmlDiffEntry>,
+) {
+    let mut b_iter = before.iter().peekable();
+    let mut a_iter = after.iter().peekable();
+
+    loop {
+        match (b_iter.peek().copied(), a_iter.peek().copied()) {
+            (Some((bk, bv)), Some((ak, av))) => match bk.cmp(ak) {
+                std::cmp::Ordering::Less => {
+                    out.push(BxmlDiffEntry {
+                        path: node_path.to_owned(),
+                        kind: BxmlDiffKind::RemovedAttribute,
+                        attribute: Some(bk.clone()),
+                        before: Some(bv.clone()),
+                        after: None,
+                    });
+                    b_iter.next();
+                }
+                std::cmp::Ordering::Greater => {
+                    out.push(BxmlDiffEntry {
+                        path: node_path.to_owned(),
+                        kind: BxmlDiffKind::AddedAttribute,
+                        attribute: Some(ak.clone()),
+                        before: None,
+                        after: Some(av.clone()),
+                    });
+                    a_iter.next();
+                }
+                std::cmp::Ordering::Equal => {
+                    if bv != av {
+                        out.push(BxmlDiffEntry {
+                            path: node_path.to_owned(),
+                            kind: BxmlDiffKind::ChangedAttribute,
+                            attribute: Some(bk.clone()),
+                            before: Some(bv.clone()),
+                            after: Some(av.clone()),
+                        });
+                    }
+                    b_iter.next();
+                    a_iter.next();
+                }
+            },
+            (Some((bk, bv)), None) => {
+                out.push(BxmlDiffEntry {
+                    path: node_path.to_owned(),
+                    kind: BxmlDiffKind::RemovedAttribute,
+                    attribute: Some(bk.clone()),
+                    before: Some(bv.clone()),
+                    after: None,
+                });
+                b_iter.next();
+            }
+            (None, Some((ak, av))) => {
+                out.push(BxmlDiffEntry {
+                    path: node_path.to_owned(),
+                    kind: BxmlDiffKind::AddedAttribute,
+                    attribute: Some(ak.clone()),
+                    before: None,
+                    after: Some(av.clone()),
+                });
+                a_iter.next();
+            }
+            (None, None) => break,
+        }
+    }
+}
+
+fn describe_children(children: &[BxmlNode]) -> Vec<ChildDescriptor> {
+    let mut keyed_counts: BTreeMap<(&str, &str, String), usize> = BTreeMap::new();
+    let mut tag_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut out = Vec::with_capacity(children.len());
+
+    for child in children {
+        if let Some((attr, val)) = extract_node_key(child) {
+            let map_key = (child.tag.as_str(), attr, val.clone());
+            let occ = *keyed_counts.get(&map_key).unwrap_or(&0);
+            keyed_counts.insert(map_key, occ + 1);
+            let segment = format_keyed_segment(&child.tag, attr, &val, occ);
+            out.push(ChildDescriptor {
+                key: DiffChildKey::Keyed {
+                    tag: child.tag.clone(),
+                    attr,
+                    val,
+                    occ,
+                },
+                segment,
+            });
+        } else {
+            let occ = *tag_counts.get(child.tag.as_str()).unwrap_or(&0);
+            tag_counts.insert(child.tag.as_str(), occ + 1);
+            let segment = format!("{}[{occ}]", child.tag);
+            out.push(ChildDescriptor {
+                key: DiffChildKey::Indexed {
+                    tag: child.tag.clone(),
+                    occ,
+                },
+                segment,
+            });
+        }
+    }
+
+    out
+}
+
+fn format_root_segment(node: &BxmlNode) -> String {
+    if let Some((attr, val)) = extract_node_key(node) {
+        format_keyed_segment(&node.tag, attr, &val, 0)
+    } else {
+        node.tag.clone()
+    }
+}
+
+fn extract_node_key(node: &BxmlNode) -> Option<(&'static str, String)> {
+    for key_attr in ["id", "name"] {
+        if let Some(val) = node.attributes.get(key_attr) {
+            let formatted = match val {
+                BxmlValue::String(s) => Some(s.clone()),
+                BxmlValue::I32(v) => Some(v.to_string()),
+                BxmlValue::Bool(v) => Some(v.to_string()),
+                BxmlValue::Hash(h) => Some(format!("0x{h:016x}")),
+                BxmlValue::F32(_) | BxmlValue::Vec3(_) => None,
+            };
+            if let Some(s) = formatted {
+                return Some((key_attr, s));
+            }
+        }
+    }
+    None
+}
+
+fn format_keyed_segment(tag: &str, attr: &str, val: &str, occ: usize) -> String {
+    let escaped = val.replace('\\', "\\\\").replace('"', "\\\"");
+    if occ == 0 {
+        format!("{tag}[@{attr}=\"{escaped}\"]")
+    } else {
+        format!("{tag}[@{attr}=\"{escaped}\"][{occ}]")
+    }
+}
+
+fn join_diff_path(parent: &str, segment: &str) -> String {
+    format!("{parent}/{segment}")
+}

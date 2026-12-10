@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[command(
     name = "fablex",
     version,
-    about = "Unified FableExt CLI (new, check, inspect, pack, codegen)",
+    about = "Unified FableExt CLI (new, check, inspect, pack, codegen, recon)",
     propagate_version = true
 )]
 pub struct Cli {
@@ -31,6 +31,8 @@ pub enum Commands {
     Pack(PackArgs),
     /// Generate or drift-check `sdk-types/fablex_sdk.h` and `sdk-types/fablex_api.lua`.
     Codegen(CodegenArgs),
+    /// Analyze Day-1 Recon Mode reports (`recon_report.json` / `recon.log`) or offline PE32+ binaries.
+    Recon(ReconArgs),
 }
 
 /// Authoring tier for `fablex new`.
@@ -93,12 +95,24 @@ pub struct CheckArgs {
 pub struct InspectArgs {
     /// Path to a ForzaTech asset, archive, `.slt` SQLite database, or `.bxml` file.
     pub file_or_archive: PathBuf,
+    /// Extract and inspect (or `--trace`) a member path inside a `.zip` archive in memory.
+    #[arg(long, value_name = "ARCHIVE_PATH")]
+    pub entry: Option<String>,
     /// Trace patch application and per-node provenance transformations on a `.bxml` file.
     #[arg(long)]
     pub trace: bool,
     /// Mods directory containing `<mod_id>/patches/*.patch.json` to apply during `--trace`.
     #[arg(long, value_name = "MODS_DIR")]
     pub patches: Option<PathBuf>,
+    /// Compute and display semantic before→after `.bxml` diff (requires `--trace`).
+    #[arg(long)]
+    pub diff: bool,
+    /// Serialize and round-trip verify patched `.bxml` preview to an output file (requires `--trace`).
+    #[arg(long, value_name = "OUT_BXML")]
+    pub write_preview: Option<PathBuf>,
+    /// Active Fable game build version or Steam BuildID for `when.build_gte` and `game_build_range` (requires `--trace`).
+    #[arg(long, value_name = "VER")]
+    pub game_build: Option<String>,
     /// Emit structured JSON output on stdout.
     #[arg(long)]
     pub json: bool,
@@ -126,4 +140,15 @@ pub struct CodegenArgs {
     /// Verify existing files match generated output byte-for-byte without writing.
     #[arg(long)]
     pub check: bool,
+}
+
+/// Arguments for `fablex recon`.
+#[derive(Debug, Clone, Args)]
+pub struct ReconArgs {
+    /// Path to `recon_report.json`, `recon.log`, a `FableExtMods/` or logs directory, or a PE32+ `.exe`/`.dll`.
+    #[arg(value_name = "REPORT_OR_EXE")]
+    pub input: PathBuf,
+    /// Emit structured `ReconReport` JSON (`schema_version: 1`) on stdout with zero log noise.
+    #[arg(long)]
+    pub json: bool,
 }

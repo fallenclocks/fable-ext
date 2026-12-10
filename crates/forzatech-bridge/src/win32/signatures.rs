@@ -22,7 +22,8 @@ const IMAGE_DOS_SIGNATURE: u16 = 0x5A4D;
 const IMAGE_NT_SIGNATURE: u32 = 0x0000_4550;
 
 /// Inspects currently loaded modules in the host process, checks for NVIDIA Streamline
-/// (`sl.interposer.dll`), and records observations into `recon`.
+/// (`sl.interposer.dll`), DirectStorage (`dstorage.dll` / `dstoragecore.dll`), and Steamworks
+/// (`steam_api64.dll`), and records observations into `recon`.
 pub(crate) fn scan_loaded_modules(recon: &ReconLogger) -> (Vec<String>, bool) {
     let mut names = Vec::new();
     let mut has_streamline = false;
@@ -57,6 +58,22 @@ pub(crate) fn scan_loaded_modules(recon: &ReconLogger) -> (Vec<String>, bool) {
     }
 
     (names, has_streamline)
+}
+
+/// Safely reads the host executable file from disk via `std::env::current_exe()` and parses
+/// its PE32+ static import directory into `recon`.
+pub(crate) fn scan_main_module_imports(recon: &ReconLogger) {
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    if let Some(exe_name) = exe_path.file_name().and_then(|n| n.to_str()) {
+        recon.record_host_executable(exe_name);
+    }
+    if let Ok(bytes) = std::fs::read(&exe_path) {
+        if let Some(table) = crate::pe_imports::parse_pe64_imports_from_file_bytes(&bytes) {
+            recon.record_pe_imports(table.imports);
+        }
+    }
 }
 
 /// Scans executable committed pages of the main host executable image for `pattern`.

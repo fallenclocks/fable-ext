@@ -28,10 +28,14 @@ pub mod str_table;
 pub mod swatchbin;
 
 pub use archive::{
-    parse_minizip, parse_zip_archive, MiniZipEntryInfo, MiniZipSummary, ZipArchiveSummary,
-    ZipCompressionMethod, ZipEntryInfo,
+    extract_zip_entry, extract_zip_entry_from_file, normalize_zip_entry_path, parse_minizip,
+    parse_zip_archive, MiniZipEntryInfo, MiniZipSummary, ZipArchiveSummary, ZipCompressionMethod,
+    ZipEntryInfo, DEFAULT_MAX_ZIP_ENTRY_BYTES,
 };
-pub use bxml::{BxmlDocument, BxmlNode, BxmlSummary, BxmlValue, MAX_BXML_DEPTH};
+pub use bxml::{
+    diff_bxml_documents, BxmlDiffEntry, BxmlDiffKind, BxmlDocument, BxmlNode, BxmlSummary,
+    BxmlValue, MAX_BXML_DEPTH,
+};
 pub use detect::{detect_format, inspect_bytes, inspect_file, AssetFormat, AssetInspection};
 pub use error::FormatError;
 pub use material::{

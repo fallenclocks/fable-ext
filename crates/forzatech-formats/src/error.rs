@@ -104,6 +104,15 @@ pub enum FormatError {
         detail: String,
     },
 
+    /// Requested entry path was not found inside an archive container.
+    #[error("entry '{entry}' not found in {container} archive")]
+    EntryNotFound {
+        /// Archive container kind (for example `"zip"`).
+        container: &'static str,
+        /// Normalized lookup path that could not be located.
+        entry: String,
+    },
+
     /// Underlying filesystem I/O failure.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

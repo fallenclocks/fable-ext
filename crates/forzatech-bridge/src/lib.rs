@@ -4,6 +4,7 @@ pub mod bridge;
 pub mod config;
 pub mod dxgi_classify;
 pub mod multiplexer;
+pub mod pe_imports;
 pub mod recon;
 pub mod vfs;
 
@@ -19,7 +20,14 @@ pub use dxgi_classify::{
     should_hook_command_queue_type, HdrColorMode,
 };
 pub use multiplexer::{HookMultiplexer, MultiplexedEntry};
-pub use recon::{ReconEvent, ReconLogger, ReconReport};
+pub use pe_imports::{
+    parse_pe64_imports_from_file_bytes, parse_pe64_imports_from_mapped_image, PeImportEntry,
+    PeImportTable,
+};
+pub use recon::{
+    compute_triage, ReconEvent, ReconLogger, ReconReport, ReconTriageDecision,
+    RECON_REPORT_SCHEMA_VERSION,
+};
 pub use vfs::{
     normalize_os_path_for_lookup, normalize_vpath_key, tl_in_hook_active, validate_bxml_payload,
     InHookGuard, VfsMountedEntry, VfsOverrideTable, TL_IN_HOOK,
@@ -222,5 +230,60 @@ mod tests {
         });
         bridge.register_signature(sig_pat.clone(), 0x1234);
         assert_eq!(bridge.resolve_signature(&sig_pat).unwrap(), 0x1234);
+    }
+
+    #[test]
+    fn bridge_shutdown_writes_recon_report_json_and_flushes_logs() {
+        let tmp = tempdir().unwrap();
+        let cfg = BridgeConfig {
+            overlay_enabled: true,
+            recon_enabled: true,
+            vfs_hooks_enabled: false,
+            dx12_hooks_enabled: false,
+            mods_dir: Some(tmp.path().to_path_buf()),
+            ..BridgeConfig::default()
+        };
+        let bridge = ForzaTechBridge::new(cfg);
+        bridge.recon().record_host_executable("Fable.exe");
+        bridge.recon().record_pe_imports(vec![
+            PeImportEntry {
+                dll: "version.dll".to_string(),
+                functions: vec!["GetFileVersionInfoSizeW".to_string()],
+            },
+            PeImportEntry {
+                dll: "dstorage.dll".to_string(),
+                functions: vec!["DStorageGetFactory".to_string()],
+            },
+            PeImportEntry {
+                dll: "sl.interposer.dll".to_string(),
+                functions: vec!["slInit".to_string()],
+            },
+        ]);
+        bridge
+            .recon()
+            .record_vfs(r"CreateFileW open C:\Games\Fable\Media\data.bxml");
+        bridge
+            .recon()
+            .record_directstorage(r"IDStorageFactory::OpenFile C:\Games\Fable\Media\data.slt");
+        bridge.shutdown();
+
+        let report_path = tmp.path().join("_runtime/logs/recon_report.json");
+        assert!(report_path.is_file(), "missing {}", report_path.display());
+        let report: ReconReport =
+            serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
+        assert_eq!(report.schema_version, 1);
+        assert_eq!(report.host_executable.as_deref(), Some("Fable.exe"));
+        assert!(report.directstorage_detected);
+        assert!(report.streamline_detected);
+        assert_eq!(report.triage.recommended_proxy, "version.dll");
+        assert_eq!(
+            report.triage.recommended_vfs_strategy,
+            "internal_forzatech_mount"
+        );
+        assert!(!report.triage.overlay_warnings.is_empty());
+
+        let log_raw = std::fs::read_to_string(tmp.path().join("_runtime/logs/recon.log")).unwrap();
+        assert!(log_raw.contains("CreateFileW open"));
+        assert!(log_raw.contains("IDStorageFactory::OpenFile"));
     }
 }

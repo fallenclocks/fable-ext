@@ -1,11 +1,18 @@
-//! Pure-Rust ZIP (including ZIP64 & ForzaTech LZX method 21/22) and `.minizip` (`PGZP`) inspectors.
+//! Pure-Rust ZIP (including ZIP64 & ForzaTech LZX method 21/22) and `.minizip` (`PGZP`) inspectors,
+//! plus bounded safe extraction for Store (`0`) and Deflate (`8`) ZIP entries.
 //!
-//! This module inspects archive metadata directly from byte slices without attempting
-//! decompression and without bundling any proprietary decryption keys.
+//! Inspection parses archive metadata directly from byte slices without attempting decompression
+//! and without bundling any proprietary decryption keys. Extraction strictly rejects Forza LZX
+//! (`21`/`22`) and encrypted entries, enforces a streaming uncompressed byte cap, and verifies
+//! CRC-32 and declared sizes.
 
 use std::collections::HashSet;
+use std::fs::File;
+use std::io::{BufReader, Cursor, ErrorKind, Read, Seek};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use zip::result::ZipError;
 
 use crate::error::FormatError;
 use crate::reader::{checked_capacity, ByteReader};
@@ -33,6 +40,9 @@ pub const MAX_ZIP_ENTRIES: usize = 1_000_000;
 
 /// Maximum directory entries / folders / sub-chunks accepted in a `.minizip` container.
 pub const MAX_MINIZIP_ENTRIES: usize = 1_000_000;
+
+/// Default maximum uncompressed size permitted when extracting a single ZIP entry (`64 MiB`).
+pub const DEFAULT_MAX_ZIP_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Compression method recorded in a ZIP Central Directory entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -701,6 +711,370 @@ pub fn parse_minizip(bytes: &[u8]) -> Result<MiniZipSummary, FormatError> {
         entries,
         total_bytes: bytes.len(),
     })
+}
+
+/// Normalizes a ZIP archive entry path for lookup (`\` -> `/`, stripping leading `./` and `/`).
+pub fn normalize_zip_entry_path(path: &str) -> String {
+    let replaced = path.replace('\\', "/");
+    let mut cur = replaced.as_str();
+    loop {
+        if let Some(rest) = cur.strip_prefix("./") {
+            cur = rest;
+        } else if let Some(rest) = cur.strip_prefix('/') {
+            cur = rest;
+        } else {
+            break;
+        }
+    }
+    cur.to_owned()
+}
+
+/// Extracts a single Store (`0`) or Deflate (`8`) entry from an in-memory `.zip` buffer.
+///
+/// Normalizes lookup paths (`\` -> `/`, stripping leading `./` and `/`), strictly caps
+/// uncompressed output at `max_uncompressed_bytes` during streaming inflation, verifies
+/// CRC-32 and declared size bounds, and rejects Forza LZX (`21`/`22`) or bit-0 encrypted
+/// entries with [`FormatError::EncryptedNoKeys`].
+pub fn extract_zip_entry(
+    bytes: &[u8],
+    entry_name: &str,
+    max_uncompressed_bytes: usize,
+) -> Result<Vec<u8>, FormatError> {
+    let target_norm = normalize_zip_entry_path(entry_name);
+    if target_norm.is_empty() {
+        return Err(FormatError::CorruptArchive {
+            context: "zip.extract.entry_name",
+            detail: "archive entry lookup path must not be empty".to_owned(),
+        });
+    }
+
+    // Validate archive EOCD / ZIP64 / Central Directory bounds with hardened caps first.
+    let summary = parse_zip_archive(bytes)?;
+    if let Some(entry) = find_summary_entry(&summary.entries, entry_name, &target_norm) {
+        validate_extractable_entry_meta(
+            &entry.name,
+            entry.compression_method,
+            entry.is_flag_encrypted,
+            entry.uncompressed_size,
+            max_uncompressed_bytes,
+        )?;
+    }
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(map_zip_err)?;
+    extract_from_zip_archive(
+        &mut archive,
+        entry_name,
+        &target_norm,
+        max_uncompressed_bytes,
+    )
+}
+
+/// Extracts a single Store (`0`) or Deflate (`8`) entry directly from an on-disk `.zip` file.
+///
+/// Streams only the target member without reading the entire archive into memory, enforcing
+/// `max_uncompressed_bytes`, CRC-32 checks, and Forza LZX / encrypted entry rejection.
+pub fn extract_zip_entry_from_file(
+    path: &Path,
+    entry_name: &str,
+    max_uncompressed_bytes: usize,
+) -> Result<Vec<u8>, FormatError> {
+    let target_norm = normalize_zip_entry_path(entry_name);
+    if target_norm.is_empty() {
+        return Err(FormatError::CorruptArchive {
+            context: "zip.extract.entry_name",
+            detail: "archive entry lookup path must not be empty".to_owned(),
+        });
+    }
+
+    let mut file = File::open(path)?;
+    let mut magic = [0u8; 4];
+    if file.read_exact(&mut magic).is_ok() && magic == MINIZIP_MAGIC {
+        return Err(FormatError::UnsupportedVersion {
+            format: "minizip",
+            version: "PGZP streaming archives require runtime extraction and do not support ZIP entry extraction".to_owned(),
+        });
+    }
+    drop(file);
+
+    let file = File::open(path)?;
+    let reader = BufReader::new(file);
+    let mut archive = zip::ZipArchive::new(reader).map_err(map_zip_err)?;
+    extract_from_zip_archive(
+        &mut archive,
+        entry_name,
+        &target_norm,
+        max_uncompressed_bytes,
+    )
+}
+
+fn find_summary_entry<'a>(
+    entries: &'a [ZipEntryInfo],
+    raw_lookup: &str,
+    target_norm: &str,
+) -> Option<&'a ZipEntryInfo> {
+    entries.iter().find(|e| e.name == raw_lookup).or_else(|| {
+        entries
+            .iter()
+            .find(|e| normalize_zip_entry_path(&e.name) == target_norm)
+    })
+}
+
+fn validate_extractable_entry_meta(
+    entry_display_name: &str,
+    method: ZipCompressionMethod,
+    is_flag_encrypted: bool,
+    declared_uncompressed: u64,
+    max_uncompressed_bytes: usize,
+) -> Result<(), FormatError> {
+    match method {
+        ZipCompressionMethod::ForzaLzxEncrypted => {
+            return Err(FormatError::EncryptedNoKeys {
+                format: "zip",
+                detail: format!(
+                    "entry '{entry_display_name}' uses Encrypted Forza LZX (method 22) and requires runtime post-decryption extraction"
+                ),
+            });
+        }
+        ZipCompressionMethod::ForzaLzx => {
+            return Err(FormatError::EncryptedNoKeys {
+                format: "zip",
+                detail: format!(
+                    "entry '{entry_display_name}' uses Forza LZX (method 21) compression and requires runtime post-decryption extraction"
+                ),
+            });
+        }
+        ZipCompressionMethod::Other(other) => {
+            if is_flag_encrypted {
+                return Err(FormatError::EncryptedNoKeys {
+                    format: "zip",
+                    detail: format!(
+                        "entry '{entry_display_name}' uses encrypted storage (method {other}, general-purpose bit 0 set) and requires runtime post-decryption extraction"
+                    ),
+                });
+            }
+            return Err(FormatError::UnsupportedVersion {
+                format: "zip",
+                version: format!(
+                    "compression method {other} for entry '{entry_display_name}' (only Store=0 and Deflate=8 are supported)"
+                ),
+            });
+        }
+        ZipCompressionMethod::Store | ZipCompressionMethod::Deflate => {
+            if is_flag_encrypted {
+                return Err(FormatError::EncryptedNoKeys {
+                    format: "zip",
+                    detail: format!(
+                        "entry '{entry_display_name}' uses encrypted storage (general-purpose bit 0 set) and requires runtime post-decryption extraction"
+                    ),
+                });
+            }
+        }
+    }
+
+    let max_u64 = u64::try_from(max_uncompressed_bytes).unwrap_or(u64::MAX);
+    if declared_uncompressed > max_u64 {
+        return Err(FormatError::BoundsOverflow {
+            context: "zip.extract.max_uncompressed_bytes",
+            detail: format!(
+                "ZIP entry '{entry_display_name}' declared uncompressed size {declared_uncompressed} bytes exceeds safety cap {max_uncompressed_bytes} bytes"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn extract_from_zip_archive<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    raw_lookup: &str,
+    target_norm: &str,
+    max_uncompressed_bytes: usize,
+) -> Result<Vec<u8>, FormatError> {
+    let mut exact_idx = None;
+    let mut norm_idx = None;
+    for i in 0..archive.len() {
+        let entry = archive.by_index_data(i).map_err(map_zip_err)?;
+        let name = entry.name().map_err(map_zip_err)?;
+        if name == raw_lookup {
+            exact_idx = Some(i);
+            break;
+        }
+        if norm_idx.is_none() && normalize_zip_entry_path(&name) == target_norm {
+            norm_idx = Some(i);
+        }
+    }
+
+    let idx = exact_idx
+        .or(norm_idx)
+        .ok_or_else(|| FormatError::EntryNotFound {
+            container: "zip",
+            entry: target_norm.to_owned(),
+        })?;
+
+    let (entry_display_name, method, is_flag_encrypted, declared_uncompressed, is_dir) = {
+        let meta = archive.by_index_data(idx).map_err(map_zip_err)?;
+        let name = meta.name().map_err(map_zip_err)?.into_owned();
+        #[allow(deprecated)]
+        let method_raw = meta.compression().to_u16();
+        let method = ZipCompressionMethod::from_u16(method_raw);
+        let encrypted = meta.encrypted();
+        let size = meta.size();
+        let is_dir = meta.is_dir();
+        (name, method, encrypted, size, is_dir)
+    };
+
+    if is_dir {
+        return Err(FormatError::CorruptArchive {
+            context: "zip.extract",
+            detail: format!("ZIP entry '{entry_display_name}' is a directory, not a file"),
+        });
+    }
+
+    validate_extractable_entry_meta(
+        &entry_display_name,
+        method,
+        is_flag_encrypted,
+        declared_uncompressed,
+        max_uncompressed_bytes,
+    )?;
+
+    let mut entry_reader = archive.by_index(idx).map_err(map_zip_err)?;
+    let initial_cap = usize::try_from(declared_uncompressed)
+        .unwrap_or(max_uncompressed_bytes)
+        .min(max_uncompressed_bytes)
+        .min(64 * 1024);
+    let mut out = Vec::with_capacity(initial_cap);
+    let mut chunk = [0u8; 8192];
+
+    loop {
+        match entry_reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let next_len = out.len().checked_add(n).ok_or_else(|| {
+                    FormatError::BoundsOverflow {
+                        context: "zip.extract.max_uncompressed_bytes",
+                        detail: format!(
+                            "decompressed size overflowed usize while extracting '{entry_display_name}'"
+                        ),
+                    }
+                })?;
+                if next_len > max_uncompressed_bytes {
+                    return Err(FormatError::BoundsOverflow {
+                        context: "zip.extract.max_uncompressed_bytes",
+                        detail: format!(
+                            "ZIP entry '{entry_display_name}' decompressed output exceeded safety cap {max_uncompressed_bytes} bytes"
+                        ),
+                    });
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => {
+                return Err(map_extract_read_io_err(
+                    err,
+                    &entry_display_name,
+                    max_uncompressed_bytes,
+                ));
+            }
+        }
+    }
+
+    if (out.len() as u64) != declared_uncompressed {
+        return Err(FormatError::CorruptArchive {
+            context: "zip.extract.uncompressed_size",
+            detail: format!(
+                "ZIP entry '{entry_display_name}' decompressed to {} bytes, expected declared {declared_uncompressed} bytes",
+                out.len()
+            ),
+        });
+    }
+
+    Ok(out)
+}
+
+fn map_zip_err(err: ZipError) -> FormatError {
+    match err {
+        ZipError::FileNotFound => FormatError::EntryNotFound {
+            container: "zip",
+            entry: String::new(),
+        },
+        ZipError::InvalidPassword | ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED) => {
+            FormatError::EncryptedNoKeys {
+                format: "zip",
+                detail: "ZIP entry is encrypted and requires runtime post-decryption extraction"
+                    .to_owned(),
+            }
+        }
+        ZipError::CompressionMethodNotSupported(21) => FormatError::EncryptedNoKeys {
+            format: "zip",
+            detail: "entry uses Forza LZX (method 21) compression and requires runtime post-decryption extraction".to_owned(),
+        },
+        ZipError::CompressionMethodNotSupported(22) => FormatError::EncryptedNoKeys {
+            format: "zip",
+            detail: "entry uses Encrypted Forza LZX (method 22) and requires runtime post-decryption extraction".to_owned(),
+        },
+        ZipError::CompressionMethodNotSupported(id) => FormatError::UnsupportedVersion {
+            format: "zip",
+            version: format!("compression method {id}"),
+        },
+        ZipError::DecompressedSizeLimitExceeded { size, limit } => FormatError::BoundsOverflow {
+            context: "zip.extract.max_uncompressed_bytes",
+            detail: format!("decompressed size {size} exceeds limit {limit}"),
+        },
+        ZipError::DecompressedSizeUnknown => FormatError::BoundsOverflow {
+            context: "zip.extract.uncompressed_size",
+            detail: "decompressed size is unknown and cannot be bounded safely".to_owned(),
+        },
+        ZipError::UnsupportedArchive(msg) => FormatError::UnsupportedVersion {
+            format: "zip",
+            version: msg.to_owned(),
+        },
+        ZipError::InvalidArchive(msg) => FormatError::CorruptArchive {
+            context: "zip.extract",
+            detail: msg.into_owned(),
+        },
+        ZipError::Io(io_err) => map_extract_read_io_err(io_err, "", 0),
+        other => FormatError::CorruptArchive {
+            context: "zip.extract",
+            detail: other.to_string(),
+        },
+    }
+}
+
+fn map_extract_read_io_err(
+    err: std::io::Error,
+    entry_name: &str,
+    max_uncompressed_bytes: usize,
+) -> FormatError {
+    let msg = err.to_string();
+    if err.kind() == ErrorKind::InvalidData {
+        if msg.contains("larger than its declared uncompressed size") {
+            return FormatError::BoundsOverflow {
+                context: "zip.extract.zip_bomb",
+                detail: format!(
+                    "ZIP entry '{entry_name}' decompressed stream exceeded its declared uncompressed size (cap={max_uncompressed_bytes}): {msg}"
+                ),
+            };
+        }
+        if msg.contains("Invalid checksum") {
+            return FormatError::CorruptArchive {
+                context: "zip.extract.crc32",
+                detail: format!("CRC-32 checksum mismatch extracting '{entry_name}': {msg}"),
+            };
+        }
+        return FormatError::CorruptArchive {
+            context: "zip.extract.stream",
+            detail: format!("corrupt compressed stream for '{entry_name}': {msg}"),
+        };
+    }
+    if err.kind() == ErrorKind::UnexpectedEof {
+        return FormatError::Truncated {
+            context: "zip.extract.stream",
+            offset: 0,
+            needed: 1,
+            available: 0,
+        };
+    }
+    FormatError::Io(err)
 }
 
 /// Entry specification for [`build_synthetic_zip`] test fixtures.

@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 
 use minhook::MinHook;
-use windows::core::{s, w, IUnknown, Interface, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::core::{s, w, IUnknown, Interface, GUID, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{E_FAIL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 use windows::Win32::Graphics::Direct3D12::{
     D3D12CreateDevice, ID3D12CommandQueue, ID3D12CommandQueue_Vtbl, ID3D12Device,
@@ -47,6 +47,7 @@ static HOOKS_INSTALL_ONCE: Once = Once::new();
 static HOOKS_INSTALLED: AtomicBool = AtomicBool::new(false);
 
 static ORIG_CREATE_FILE_W: AtomicUsize = AtomicUsize::new(0);
+static ORIG_DSTORAGE_OPEN_FILE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_CREATE_SWAPCHAIN_FOR_HWND: AtomicUsize = AtomicUsize::new(0);
 static ORIG_PRESENT: AtomicUsize = AtomicUsize::new(0);
 static ORIG_PRESENT1: AtomicUsize = AtomicUsize::new(0);
@@ -58,6 +59,26 @@ static ORIG_EXECUTE_COMMAND_LISTS: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     static IN_DXGI_PRESENT: Cell<bool> = const { Cell::new(false) };
 }
+
+/// `{6924ea0c-c3cd-4826-b10a-f64f4ed927c1}` (`IID_IDStorageFactory`).
+const IID_IDSTORAGE_FACTORY: GUID = GUID::from_values(
+    0x6924_ea0c,
+    0xc3cd,
+    0x4826,
+    [0xb1, 0x0a, 0xf6, 0x4f, 0x4e, 0xd9, 0x27, 0xc1],
+);
+
+type DStorageGetFactoryProc =
+    unsafe extern "system" fn(riid: *const GUID, ppv: *mut *mut c_void) -> HRESULT;
+
+type DStorageOpenFileFn = unsafe extern "system" fn(
+    this: *mut c_void,
+    path: PCWSTR,
+    riid: *const GUID,
+    ppv: *mut *mut c_void,
+) -> HRESULT;
+
+type ComReleaseFn = unsafe extern "system" fn(this: *mut c_void) -> u32;
 
 type CreateFileWFn = unsafe extern "system" fn(
     PCWSTR,
@@ -108,6 +129,7 @@ pub(crate) fn install_hooks_once(
     install_vfs: bool,
     install_dx12: bool,
 ) {
+    let recon_enabled = recon.is_enabled();
     let _ = VFS_HOOK_CONTEXT.set(vfs);
     let _ = RECON_HOOK_CONTEXT.set(recon.clone());
     dx12_overlay::set_recon_logger(recon);
@@ -117,6 +139,10 @@ pub(crate) fn install_hooks_once(
 
         if install_vfs {
             install_create_file_w_hook(&mut seen_targets);
+        }
+
+        if recon_enabled || install_vfs {
+            install_dynamic_directstorage_hook(&mut seen_targets);
         }
 
         if install_dx12 {
@@ -169,6 +195,60 @@ fn install_create_file_w_hook(seen: &mut HashSet<usize>) {
             create_file_w_detour as *mut c_void,
             &ORIG_CREATE_FILE_W,
         );
+    }
+}
+
+fn install_dynamic_directstorage_hook(seen: &mut HashSet<usize>) {
+    // SAFETY: Probe already-loaded `dstorage.dll` without triggering new DLL loads.
+    let Ok(hmod) = (unsafe { GetModuleHandleW(w!("dstorage.dll")) }) else {
+        return;
+    };
+    if hmod.is_invalid() {
+        return;
+    }
+
+    // SAFETY: Resolve factory entrypoint exclusively at runtime via `GetProcAddress`.
+    let Some(factory_proc) = (unsafe { GetProcAddress(hmod, s!("DStorageGetFactory")) }) else {
+        return;
+    };
+    let factory_proc_addr = factory_proc as usize;
+    if factory_proc_addr == 0 {
+        return;
+    }
+    // SAFETY: `DStorageGetFactory` signature is `HRESULT (REFIID, void**)`.
+    let get_factory =
+        unsafe { core::mem::transmute::<usize, DStorageGetFactoryProc>(factory_proc_addr) };
+
+    let mut factory_ptr: *mut c_void = core::ptr::null_mut();
+    // SAFETY: Acquire temporary `IDStorageFactory` pointer to inspect COM vtable slot 4.
+    let hr = unsafe { get_factory(&IID_IDSTORAGE_FACTORY, &mut factory_ptr) };
+    if hr.is_err() || factory_ptr.is_null() {
+        return;
+    }
+
+    // SAFETY: First word of a COM interface pointer is its vtable pointer.
+    let vtable_ptr = unsafe { *(factory_ptr.cast::<*const *const c_void>()) };
+    if !vtable_ptr.is_null() {
+        // `IDStorageFactory` vtable: 0=QueryInterface, 1=AddRef, 2=Release, 3=CreateQueue, 4=OpenFile
+        // SAFETY: Slot 4 points to `IDStorageFactory::OpenFile`.
+        let open_file_slot = unsafe { *vtable_ptr.add(4) };
+        if !open_file_slot.is_null() {
+            install_unique_hook(
+                seen,
+                open_file_slot as *mut c_void,
+                dstorage_open_file_detour as *mut c_void,
+                &ORIG_DSTORAGE_OPEN_FILE,
+            );
+        }
+
+        // SAFETY: Slot 2 points to `IUnknown::Release`.
+        let release_slot = unsafe { *vtable_ptr.add(2) };
+        let release_addr = release_slot as usize;
+        if release_addr != 0 {
+            let release_fn = unsafe { core::mem::transmute::<usize, ComReleaseFn>(release_addr) };
+            // SAFETY: Release temporary COM reference obtained from `get_factory`.
+            let _ = unsafe { release_fn(factory_ptr) };
+        }
     }
 }
 
@@ -394,6 +474,50 @@ unsafe extern "system" fn create_file_w_detour(
             h_template_file,
         )
     }
+}
+
+unsafe extern "system" fn dstorage_open_file_detour(
+    this: *mut c_void,
+    path: PCWSTR,
+    riid: *const GUID,
+    ppv: *mut *mut c_void,
+) -> HRESULT {
+    let orig = ORIG_DSTORAGE_OPEN_FILE.load(Ordering::Acquire);
+    if orig == 0 {
+        return E_FAIL;
+    }
+    let func = unsafe { core::mem::transmute::<usize, DStorageOpenFileFn>(orig) };
+
+    let Some(_guard) = InHookGuard::try_enter() else {
+        return unsafe { func(this, path, riid, ppv) };
+    };
+
+    if !path.0.is_null() {
+        if let Some(raw_str) = unsafe { pcwstr_to_string(path) } {
+            if let Some(recon) = RECON_HOOK_CONTEXT.get() {
+                if recon.is_enabled() {
+                    recon.record_directstorage(format!("IDStorageFactory::OpenFile {raw_str}"));
+                }
+            }
+            if let Some(vfs) = VFS_HOOK_CONTEXT.get() {
+                if let Some(redirect) = vfs.resolve_open_path(&raw_str) {
+                    if let Some(recon) = RECON_HOOK_CONTEXT.get() {
+                        if recon.is_enabled() {
+                            recon.record_directstorage(format!(
+                                "IDStorageFactory::OpenFile redirect {raw_str} -> {}",
+                                redirect.display()
+                            ));
+                        }
+                    }
+                    let mut wide: Vec<u16> = redirect.as_os_str().encode_wide().collect();
+                    wide.push(0);
+                    return unsafe { func(this, PCWSTR::from_raw(wide.as_ptr()), riid, ppv) };
+                }
+            }
+        }
+    }
+
+    unsafe { func(this, path, riid, ppv) }
 }
 
 unsafe extern "system" fn create_swap_chain_for_hwnd_detour(

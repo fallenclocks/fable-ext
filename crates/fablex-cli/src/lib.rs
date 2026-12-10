@@ -1,4 +1,4 @@
-//! Unified FableExt developer CLI library (`new`, `check`, `inspect`, `pack`, `codegen`).
+//! Unified FableExt developer CLI library (`new`, `check`, `inspect`, `pack`, `codegen`, `recon`).
 //!
 //! This crate sits at the cross-platform CLI layer: it forbids `unsafe` code completely,
 //! has zero Win32/DirectX 12 dependencies, and bridges `forzatech-formats` with the
@@ -14,7 +14,9 @@ pub mod schemas;
 
 use std::process::ExitCode;
 
-pub use cli::{CheckArgs, Cli, CodegenArgs, Commands, InspectArgs, ModTier, NewArgs, PackArgs};
+pub use cli::{
+    CheckArgs, Cli, CodegenArgs, Commands, InspectArgs, ModTier, NewArgs, PackArgs, ReconArgs,
+};
 
 /// Canonical workspace crate name for `fablex-cli`.
 pub const CRATE_NAME: &str = "fablex-cli";
@@ -68,6 +70,13 @@ pub fn run(cli: Cli) -> ExitCode {
             }
         },
         Commands::Codegen(args) => match commands::codegen::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Recon(args) => match commands::recon::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

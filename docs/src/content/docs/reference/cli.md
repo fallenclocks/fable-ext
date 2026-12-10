@@ -1,6 +1,6 @@
 ---
 title: CLI Reference (fablex)
-description: Command reference for fablex new, fablex check, fablex inspect, fablex pack, and fablex codegen.
+description: Command reference for fablex new, fablex check, fablex inspect, fablex pack, fablex codegen, and fablex recon.
 ---
 
 The `fablex` executable (`crates/fablex-cli`) is the cross-platform developer and CI tool for FableExt.
@@ -40,10 +40,37 @@ fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--s
 
 ## `fablex inspect`
 
-Inspect ForzaTech binary containers and `.bxml` patch provenance traces without modifying files:
+Inspect ForzaTech binary containers, in-memory `.zip` archive entries, `.bxml` patch provenance traces, semantic diffs, and round-trip verified `.bxml` previews:
 
 ```bash
-fablex inspect <file_or_archive> [--trace] [--patches <mods_dir>] [--json]
+fablex inspect <file_or_archive> [--entry <ARCHIVE_PATH>] [--trace] [--patches <mods_dir>] [--diff] [--write-preview <OUT_BXML>] [--game-build <VER>] [--json]
+```
+
+Supported flags:
+
+- `--entry <ARCHIVE_PATH>`: Extract and inspect (or `--trace`) a member path inside a `.zip` archive completely in memory. Forza LZX entries (methods `21`/`22`) return a clear diagnostic without panicking.
+- `--trace`: Trace patch application and per-node provenance transformations (`base -> mod_a(*1.2) -> mod_b(+10)`) on a `.bxml` file or archive entry.
+- `--patches <MODS_DIR>`: Load `<mod_id>/patches/*.patch.json` from a staging directory during `--trace`.
+- `--diff`: Compute and display semantic before→after `.bxml` diffs (requires `--trace`).
+- `--write-preview <OUT_BXML>`: Serialize and round-trip verify the patched `.bxml` preview to disk when zero trace errors occur (requires `--trace`).
+- `--game-build <VER>`: Evaluate `when.build_gte` and `game_build_range` conditionals against a target Steam build or version (requires `--trace`).
+- `--json`: Emit structured JSON output on stdout.
+
+Examples:
+
+```bash
+# Inspect an entry directly inside a .zip package
+fablex inspect Media/Packages/Data.zip --entry data/economy.bxml
+
+# Trace patches against an archived .bxml, show semantic diff, and write a verified preview
+fablex inspect Media/Packages/Data.zip \
+  --entry data/economy.bxml \
+  --trace \
+  --patches ./FableExtMods \
+  --diff \
+  --game-build 1.2.5 \
+  --write-preview ./previews/economy_patched.bxml \
+  --json
 ```
 
 Supported `forzatech-formats` containers and tables:
@@ -51,7 +78,7 @@ Supported `forzatech-formats` containers and tables:
 - `.modelbin` (`Grub` bundle & chunk walker: `Modl`, `Skel`, `Mrph`, `Skin`, `Mesh`, `VLay`, `VerB`, `IndB`, `MatI`)
 - `.swatchbin` / `.pb` (`TXCB` / `TXCH` DXGI texture metadata)
 - `.materialbin` / `.shaderbin` (`Grub`, `MATL`/`MATI`, `DXBC`, `SHDR`/`DXIL`)
-- `.bxml` (typed binary XML node tree + `--trace` transformation chains such as `base -> mod_a(*1.2) -> mod_b(+10)`)
+- `.bxml` (typed binary XML node tree + `--trace` / `--diff` / `--write-preview`)
 - `.str` (`FSTR` / `LSBL` / `LSB2` localization tables)
 - `.zip` / `.minizip` (ZIP64 & ForzaTech LZX methods `21`/`22`, `PGZP` streams)
 - `.slt` / SQLite 3 (schema inspector with clean TFIT-encryption detection)
@@ -76,3 +103,32 @@ fablex codegen [--out-dir <sdk-types>] [--check]
 
 - Regenerates `sdk-types/fablex_sdk.h` (C11/C++17 header via `cbindgen`) and `sdk-types/fablex_api.lua` (LuaLS / LuaCATS stubs from `fablex-script`).
 - With `--check`, exits non-zero if committed `sdk-types/` files have drifted out of sync.
+
+## `fablex recon`
+
+Analyze Day-1 Recon Mode telemetry or perform offline Day-1 triage on a Windows PE32+ executable/DLL:
+
+```bash
+fablex recon <REPORT_OR_EXE> [--json]
+```
+
+Supported `<REPORT_OR_EXE>` inputs (auto-detected):
+
+1. **Live `recon_report.json`**: Structured `schema_version: 1` report emitted by `forzatech-bridge` under `FableExtMods/_runtime/logs/recon_report.json`.
+2. **Staging or log directory**: Pass `FableExtMods/` or `_runtime/logs/` to auto-discover `_runtime/logs/recon_report.json` (or `recon_report.json` / `recon.log`).
+3. **Offline PE32+ `.exe` / `.dll`**: Pure-Rust zero-`unsafe` static IAT scanner inspecting `version.dll`, `winhttp.dll`, `dstorage.dll`, `dstoragecore.dll`, `sl.interposer.dll`, `steam_api64.dll`, `d3d12.dll`, and `dxgi.dll` to emit a full Day-1 triage decision without launching the game.
+4. **Raw `recon.log` fallback**: Parses `[timestamp] [category] detail` lines into a structured `ReconReport` (`schema_version: 1`) and computes triage recommendations.
+
+Examples:
+
+```bash
+# Offline Day-1 triage on the game executable before launching
+fablex recon /path/to/Fable.exe
+
+# Summarize live Recon Mode telemetry from a staging directory as JSON
+fablex recon ./FableExtMods --json
+
+# Parse a standalone recon_report.json or recon.log fallback
+fablex recon ./FableExtMods/_runtime/logs/recon_report.json
+fablex recon ./FableExtMods/_runtime/logs/recon.log --json
+```
