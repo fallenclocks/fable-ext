@@ -42,6 +42,7 @@ export default defineConfig({
             { label: 'FX-E* Error Code Catalog', slug: 'reference/error-codes' },
             { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
             { label: 'JSON Schemas', slug: 'reference/schemas' },
+            { label: 'Binary XML (.bxml) Format', slug: 'reference/bxml-format' },
             { label: 'ABI, Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
             { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },
             { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
@@ -53,6 +54,7 @@ export default defineConfig({
           items: [
             { label: 'Workspace Crate DAG', slug: 'architecture/workspace-dag' },
             { label: 'USVFS & DirectStorage Layering', slug: 'architecture/vfs-and-directstorage' },
+            { label: 'Runtime Asset Serving', slug: 'architecture/runtime-asset-serving' },
             { label: 'Fault Isolation & SEH Crash Bundles', slug: 'architecture/fault-isolation-and-seh' },
             { label: 'Day-1 Recon Triage Playbook', slug: 'architecture/day1-recon-playbook' },
           ],

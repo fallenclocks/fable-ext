@@ -158,11 +158,6 @@ impl<'a> ByteReader<'a> {
         Ok(u64::from_le_bytes(self.read_array::<8>(context)?))
     }
 
-    /// Reads a little-endian `f32`.
-    pub(crate) fn read_f32_le(&mut self, context: &'static str) -> Result<f32, FormatError> {
-        Ok(f32::from_le_bytes(self.read_array::<4>(context)?))
-    }
-
     /// Advances the cursor by `len` bytes after checking bounds.
     pub(crate) fn skip(&mut self, len: usize, context: &'static str) -> Result<(), FormatError> {
         let _ = self.read_bytes(len, context)?;

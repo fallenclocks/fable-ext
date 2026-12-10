@@ -35,7 +35,7 @@ pub use recon::{
 };
 pub use vfs::{
     normalize_os_path_for_lookup, normalize_vpath_key, tl_in_hook_active, validate_bxml_payload,
-    InHookGuard, VfsMountedEntry, VfsOverrideTable, TL_IN_HOOK,
+    InHookGuard, RedirectIndex, RedirectTarget, VfsMountedEntry, VfsOverrideTable, TL_IN_HOOK,
 };
 
 /// Crate identifier constant.
