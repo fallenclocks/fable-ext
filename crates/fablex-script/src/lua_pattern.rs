@@ -113,14 +113,16 @@ impl<'a, B: StepBudget> Matcher<'a, B> {
     }
 
     fn check_capture(&self, l: u8) -> Result<usize, PatternError> {
-        let l = l.wrapping_sub(b'1') as usize;
-        if l >= self.level || self.capture[l].len == CAP_UNFINISHED {
+        // C computes `l - '1'` as an int, so `%0` reports "%0", not a wrapped byte.
+        let idx = i32::from(l) - i32::from(b'1');
+        if idx < 0 || idx as usize >= self.level || self.capture[idx as usize].len == CAP_UNFINISHED
+        {
             return Err(PatternError::Pattern(format!(
                 "invalid capture index %{}",
-                l.wrapping_add(1)
+                idx + 1
             )));
         }
-        Ok(l)
+        Ok(idx as usize)
     }
 
     fn capture_to_close(&self) -> Result<usize, PatternError> {
@@ -290,6 +292,11 @@ impl<'a, B: StepBudget> Matcher<'a, B> {
     fn match_capture(&mut self, s: usize, l: u8) -> MResult {
         let l = self.check_capture(l)?;
         let init = self.capture[l].init;
+        // A position capture (`()`) has a negative length. Stock Lua casts it to a
+        // huge size_t and the length check fails, so it is simply no match.
+        if self.capture[l].len < 0 {
+            return Ok(None);
+        }
         let len = self.capture[l].len as usize;
         self.pending += len as u64;
         if self.src.len() - s >= len && self.src[init..init + len] == self.src[s..s + len] {
