@@ -8,6 +8,7 @@ pub mod hot_reload;
 pub mod isolation;
 pub mod native_loader;
 pub mod runtime;
+pub mod safety_gate;
 pub mod selftest;
 
 pub use boot::{exe_allowed, BootConfig};
@@ -54,7 +55,7 @@ mod tests {
 
     #[test]
     fn ring_buffer_caps_at_250_chronological_entries() {
-        let mut shm = CrashSharedMemory::new_boxed();
+        let shm = CrashSharedMemory::new_boxed();
         for i in 0..310 {
             let line = serde_json::json!({ "seq": i, "msg": format!("entry-{i}") }).to_string();
             shm.push_log_line(&line);
@@ -72,7 +73,7 @@ mod tests {
     #[test]
     fn crash_bundle_zip_contains_all_7_required_artifacts() {
         let tmp = tempdir().unwrap();
-        let mut shm = CrashSharedMemory::new_boxed();
+        let shm = CrashSharedMemory::new_boxed();
         shm.set_snapshots(
             r#"["ci_faulty_native"]"#,
             r#"[{"mod_id":"ci_faulty_native","version":"0.1.0"}]"#,
@@ -578,6 +579,29 @@ mod tests {
             assert!(err.contains("FX-W001"), "{err}");
             assert_eq!(boot_stage(), BootStage::NotBooted);
             assert!(!mods_dir.join("_runtime").exists());
+        });
+    }
+
+    #[test]
+    fn kill_switch_file_stops_stage0_before_any_hook() {
+        run_isolated("stage_kill_switch", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            lua_mod(&mods_dir, "quiet", "REV = 1\n");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(mods_dir.join("_config/DISABLE_FABLEX"), "").unwrap();
+            let _ = shutdown_runtime();
+            let err = boot_stage0(Some(&mods_dir)).unwrap_err();
+            assert!(err.contains("FX-E501"), "{err}");
+            assert_eq!(boot_stage(), BootStage::NotBooted);
+            assert!(active_script_host().is_none());
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("\"FX-E501\""), "{log}");
+            assert!(log.contains("\"stage\":\"stage0\""), "{log}");
+            assert!(
+                !log.contains("FX-I001"),
+                "Stage 0 must not have started: {log}"
+            );
         });
     }
 

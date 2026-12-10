@@ -173,6 +173,12 @@ pub const CATALOGUE: &[CaseDef] = &[
         Source::Runtime,
     ),
     case(
+        "boot.safety_armed",
+        "Safety gate armed (no store build, anti-cheat or kill switch)",
+        Gate::Boot,
+        Source::Runtime,
+    ),
+    case(
         "boot.broken_mod_isolated",
         "A broken mod is disabled and the others still boot",
         Gate::Boot,
@@ -524,6 +530,8 @@ pub struct BootFacts {
     pub addr_signature: Result<String, String>,
     /// Value of `FABLEX_PROXY_BOOT` (which proxy path booted), if set.
     pub proxy_boot_path: Option<String>,
+    /// Safety-gate codes from Stage 0 (warnings only: a blocking verdict stops boot).
+    pub safety_codes: Vec<String>,
 }
 
 impl Default for BootFacts {
@@ -538,6 +546,7 @@ impl Default for BootFacts {
             addr_offset: Err("not resolved".to_owned()),
             addr_signature: Err("not resolved".to_owned()),
             proxy_boot_path: None,
+            safety_codes: Vec::new(),
         }
     }
 }
@@ -779,6 +788,14 @@ impl Runner {
                 facts.proxy_boot_path.as_deref().unwrap_or("unknown")
             );
             self.settle("boot.stage0", Status::Pass, &detail, f);
+        }
+        if self.wants("boot.safety_armed") {
+            let detail = if facts.safety_codes.is_empty() {
+                "armed, no warnings".to_owned()
+            } else {
+                format!("armed with warnings {:?}", facts.safety_codes)
+            };
+            self.settle("boot.safety_armed", Status::Pass, &detail, f);
         }
         if self.wants("boot.build_identity") {
             let st = if facts.build_identified {
