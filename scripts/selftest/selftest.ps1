@@ -24,12 +24,19 @@
   on this PC.
 
 .PARAMETER Game
-  Test game profile. Only "cyberpunk" (Cyberpunk 2077, the pre-release stand-in) works
-  today; "fable" is reserved for Early Access.
+  Test game profile: the name of a file in the games folder next to this script.
+    cyberpunk  Cyberpunk 2077, the pre-release stand-in (default)
+    fable      Fable, from Early Access (values marked TODO are filled in on day one)
+  Everything game-specific (EXE, Steam app ID, launch arguments, other mod tools to
+  refuse, crash reporter behaviour, timeouts) lives in games\<name>.psd1.
 
 .PARAMETER GameDir
-  Game install folder (the one that contains bin\x64\Cyberpunk2077.exe). Found from
-  Steam automatically when omitted.
+  Game install folder (the one that holds the profile's ExeRel). Found from Steam
+  automatically when omitted, or from the Xbox app's folder for -Scenario gamepass.
+
+.PARAMETER ExeRel
+  Game EXE path inside GameDir, overriding the profile (use on day one if the profile
+  still says TODO and the script cannot pick the EXE by itself).
 
 .PARAMETER Scenario
   One or more of: full, late-boot, crash, overlay, gamepass.
@@ -41,7 +48,8 @@
   Default: full, late-boot, crash.
 
 .PARAMETER Save
-  Optional save name for Cyberpunk's -save=<name> argument (loads straight into a save).
+  Optional save name, passed with the profile's SaveArg (Cyberpunk: -save=<name>) to load
+  straight into a save. Refused when the profile has no SaveArg.
 
 .PARAMETER RenderReport
   Only rebuild report.html and summary.txt from an existing run folder.
@@ -52,9 +60,10 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidateSet('cyberpunk', 'fable')]
+    [ValidatePattern('^[a-z0-9-]+$')]
     [string]$Game = 'cyberpunk',
     [string]$GameDir = '',
+    [string]$ExeRel = '',
     [ValidateSet('full', 'late-boot', 'crash', 'overlay', 'gamepass')]
     [string[]]$Scenario = @('full', 'late-boot', 'crash'),
     [string]$Save = '',
@@ -71,36 +80,9 @@ $ErrorActionPreference = 'Stop'
 
 $BundleDir = $PSScriptRoot
 . (Join-Path $PSScriptRoot 'ingame-report.ps1')
+$GamesDir = Join-Path $PSScriptRoot 'games'
 $MarkerName = '.fablex-selftest'
 $ResultsRel = '_runtime\selftest\results.jsonl'
-
-# ------------------------------------------------------------------------------------
-# Game profiles
-# ------------------------------------------------------------------------------------
-$Profiles = @{
-    cyberpunk = @{
-        Name          = 'Cyberpunk 2077'
-        SteamAppId    = '1091500'
-        ExeRel        = 'bin\x64\Cyberpunk2077.exe'
-        ProcessName   = 'Cyberpunk2077'
-        # --launcher-skip: Steam starts the CD PROJEKT RED launcher first without it.
-        Args          = @('--launcher-skip', '-skipStartScreen')
-        # Files and folders other mod frameworks drop into the game. Any of them can hook
-        # DX12 or the loader and would make results meaningless.
-        OtherModFiles = @(
-            'bin\x64\winmm.dll', 'bin\x64\dxgi.dll', 'bin\x64\d3d12.dll', 'bin\x64\d3d11.dll',
-            'bin\x64\dinput8.dll', 'bin\x64\global.ini', 'bin\x64\ReShade.ini', 'bin\x64\reshade-shaders',
-            'bin\x64\plugins\cyber_engine_tweaks', 'red4ext', 'engine\tools\scc.exe.bak'
-        )
-        OtherModDirsNonEmpty = @('archive\pc\mod', 'r6\scripts', 'r6\tweaks')
-        # REDmod folders: only subfolders with an info.json are mods. The game can create
-        # the folder itself, with other files in it.
-        RedModDirs    = @('mods')
-    }
-    fable = @{
-        Name = 'Fable'
-    }
-}
 
 # ------------------------------------------------------------------------------------
 # Small helpers (Windows PowerShell 5.1 compatible)
@@ -150,6 +132,102 @@ function Get-Prop($obj, [string]$name, $default = $null) {
 }
 
 function HtmlEnc([string]$s) { return [System.Net.WebUtility]::HtmlEncode($s) }
+
+# ------------------------------------------------------------------------------------
+# Game profiles (games\<name>.psd1)
+# ------------------------------------------------------------------------------------
+function Test-Todo($value) {
+    # Profile values starting with TODO are unknown and are never used as they are.
+    return ($value -is [string]) -and ($value -like 'TODO*')
+}
+
+function Import-GameProfile([string]$name) {
+    $file = Join-Path $script:GamesDir "$name.psd1"
+    if (-not (Test-Path -LiteralPath $file)) {
+        $known = @(Get-ChildItem -LiteralPath $script:GamesDir -Filter '*.psd1' -ErrorAction SilentlyContinue | ForEach-Object { $_.BaseName })
+        Stop-WithMessage "There is no game profile '$name'. Known profiles: $($known -join ', ')."
+    }
+    $p = Import-PowerShellDataFile -LiteralPath $file
+    foreach ($k in @('Name', 'SteamAppId', 'ExeRel', 'LaunchVia', 'Timeouts', 'FrameBudgets')) {
+        if (-not $p.ContainsKey($k)) { Stop-WithMessage "Game profile $file is missing $k." }
+    }
+    $defaults = @{
+        ExeCandidates = @(); Args = @(); SaveArg = ''; SaveHint = ''; OtherModFiles = @(); OtherModFilesNextToExe = @()
+        OtherModDirsNonEmpty = @(); IgnoreInModDirs = @(); ModPackageDirs = @(); ModPackageManifest = ''
+        OtherModHint = 'other mod tools'; VersionDllOwnerHint = 'another mod loader'
+        StorePackagePattern = ''; StoreFolderName = ''; StoreExeRel = ''; CrashMayHang = $false
+        CrashReporterHint = ''; WorldReadyAfterFrames = 900; FrameGenSetting = "the game's graphics settings"; Todo = @()
+    }
+    foreach ($k in $defaults.Keys) { if (-not $p.ContainsKey($k)) { $p[$k] = $defaults[$k] } }
+    $p.Key = $name
+    $p.File = $file
+    $p.ProcessName = ''
+    return $p
+}
+
+function Set-ProfileExe($prof, [string]$rel) {
+    $prof.ExeRelUsed = $rel
+    $prof.ProcessName = [System.IO.Path]::GetFileNameWithoutExtension($rel)
+}
+
+function Resolve-GameExe($prof, [string]$gameDir, [string]$rel) {
+    # Returns @{ Rel; How } or stops. $rel is the -ExeRel override or the profile value.
+    if ($rel -and -not (Test-Todo $rel)) {
+        if (Test-Path -LiteralPath (Join-Path $gameDir $rel)) { return @{ Rel = $rel; How = 'profile' } }
+        Stop-WithMessage ("Game EXE not found: $(Join-Path $gameDir $rel)`n" +
+            "Check -GameDir, or fix ExeRel in $($prof.File).")
+    }
+    foreach ($c in @($prof.ExeCandidates)) {
+        if ($c -and (Test-Path -LiteralPath (Join-Path $gameDir $c))) { return @{ Rel = $c; How = 'guessed from the profile''s candidates' } }
+    }
+    # Last resort: the only EXE that is not a launcher, crash reporter or installer.
+    $skip = 'crash|report|launch|helper|redist|setup|unins|install|anticheat|easyanticheat|battleye|dxsetup|prereq|vc_?redist|dotnet|cef|webhelper|update|benchmark|editor'
+    $root = (Resolve-Path -LiteralPath $gameDir).Path.TrimEnd('\')
+    $found = @(Get-ChildItem -LiteralPath $root -Filter '*.exe' -Recurse -Depth 3 -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch $skip } |
+        ForEach-Object { $_.FullName.Substring($root.Length + 1) })
+    if ($found.Count -eq 1) { return @{ Rel = $found[0]; How = 'the only game-like EXE in the install folder' } }
+    $list = if ($found.Count -gt 0) { ($found | ForEach-Object { "  - $_" }) -join "`n" } else { '  (no .exe files found)' }
+    Stop-WithMessage ("The $($prof.Name) profile does not name the game EXE yet (ExeRel is TODO), and the script could not pick one.`n" +
+        "EXE files in the install folder:`n$list`n" +
+        "Run again with -ExeRel `"<one of the above>`", and write it into ExeRel in $($prof.File).")
+}
+
+function Find-StoreGame($prof) {
+    # Microsoft Store / PC Game Pass copy. Returns @{ Dir; Aumid } or $null.
+    $aumid = $null
+    $dir = $null
+    $pat = [string]$prof.StorePackagePattern
+    if ($pat -and -not (Test-Todo $pat)) {
+        try {
+            $pkgs = @(Get-AppxPackage -ErrorAction Stop | Where-Object { -not $_.IsFramework -and $_.SignatureKind -eq 'Store' })
+            foreach ($pkg in $pkgs) {
+                $m = $null
+                $hit = $pkg.Name -like $pat
+                if (-not $hit) {
+                    try { $m = Get-AppxPackageManifest -Package $pkg.PackageFullName; $hit = ([string]$m.Package.Properties.DisplayName) -like $pat } catch { }
+                }
+                if (-not $hit) { continue }
+                if ($null -eq $m) { try { $m = Get-AppxPackageManifest -Package $pkg.PackageFullName } catch { } }
+                $appId = $null
+                try { $appId = @($m.Package.Applications.Application)[0].Id } catch { }
+                if ($appId) { $aumid = "$($pkg.PackageFamilyName)!$appId" }
+                $dir = [string]$pkg.InstallLocation
+                break
+            }
+        } catch { }
+    }
+    # Xbox app installs live in <drive>:\XboxGames\<folder>\Content. The package's own
+    # InstallLocation can point into WindowsApps instead.
+    if ($prof.StoreFolderName -and (-not $dir -or $dir -match '\\WindowsApps\\')) {
+        foreach ($d in @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+            $c = Join-Path $d.Root "XboxGames\$($prof.StoreFolderName)\Content"
+            if (Test-Path -LiteralPath $c) { $dir = $c; break }
+        }
+    }
+    if (-not $dir) { return $null }
+    return @{ Dir = $dir; Aumid = $aumid }
+}
 
 function Get-VdfValues([string]$text, [string]$key) {
     $rx = '"' + [regex]::Escape($key) + '"\s+"([^"]*)"'
@@ -218,22 +296,27 @@ function Test-SteamOffline([string]$steamRoot) {
 
 function Find-OtherMods($prof, [string]$gameDir) {
     $found = @()
-    foreach ($rel in $prof.OtherModFiles) {
-        if (Test-Path -LiteralPath (Join-Path $gameDir $rel)) { $found += $rel }
+    foreach ($rel in @($prof.OtherModFiles)) {
+        if ($rel -and (Test-Path -LiteralPath (Join-Path $gameDir $rel))) { $found += $rel }
+    }
+    # Proxy DLLs and loaders sit next to the game EXE, wherever it is in the install.
+    $exeDir = Split-Path (Join-Path $gameDir $prof.ExeRelUsed)
+    foreach ($name in @($prof.OtherModFilesNextToExe)) {
+        if ($name -and (Test-Path -LiteralPath (Join-Path $exeDir $name))) { $found += "$name (next to the game EXE)" }
     }
     foreach ($rel in $prof.OtherModDirsNonEmpty) {
         $p = Join-Path $gameDir $rel
-        # The game ships empty mod folders holding only a .stub placeholder.
-        if ((Test-Path -LiteralPath $p) -and (Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne '.stub' } | Select-Object -First 1)) {
+        # Some games ship empty mod folders holding only a placeholder (Cyberpunk: .stub).
+        if ((Test-Path -LiteralPath $p) -and (Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | Where-Object { @($prof.IgnoreInModDirs) -notcontains $_.Name } | Select-Object -First 1)) {
             $found += "$rel\ (not empty)"
         }
     }
-    foreach ($rel in @($prof.RedModDirs)) {
-        if (-not $rel) { continue }
+    foreach ($rel in @($prof.ModPackageDirs)) {
+        if (-not $rel -or -not $prof.ModPackageManifest) { continue }
         $p = Join-Path $gameDir $rel
         if (-not (Test-Path -LiteralPath $p)) { continue }
         foreach ($d in @(Get-ChildItem -LiteralPath $p -Directory -Force -ErrorAction SilentlyContinue)) {
-            if (Test-Path -LiteralPath (Join-Path $d.FullName 'info.json')) { $found += "$rel\$($d.Name) (REDmod)" }
+            if (Test-Path -LiteralPath (Join-Path $d.FullName $prof.ModPackageManifest)) { $found += "$rel\$($d.Name) (mod package)" }
         }
     }
     return , $found
@@ -265,7 +348,7 @@ function Assert-CanInstall($paths) {
     if (Test-OurInstall $paths) { return }
     if (Test-Path -LiteralPath $paths.Proxy) {
         Stop-WithMessage ("Another mod already uses version.dll in the game folder:`n  $($paths.Proxy)`n" +
-            "That is usually Cyber Engine Tweaks. Switch Vortex to an empty profile (or Purge), " +
+            "That is usually $($script:prof.VersionDllOwnerHint). Switch Vortex to an empty profile (or Purge), " +
             "then run the self-test again.")
     }
     if (Test-Path -LiteralPath $paths.Mods) {
@@ -327,7 +410,7 @@ recon = $overlay
 
 [dev]
 hot_reload = true
-world_ready_after_frames = 900
+world_ready_after_frames = $($script:prof.WorldReadyAfterFrames)
 
 [selftest]
 enabled = true
@@ -346,7 +429,7 @@ enabled = true
         scenario = $scenario
         cases    = $cases
         exclude  = @($exclude)
-        budgets  = @{ live_frames = 2400; world_ready_frames = 3000; world_case_frames = 1800; hot_reload_frames = 1200; tick_sample_frames = 300 }
+        budgets  = $script:prof.FrameBudgets
     }
     Write-Utf8 (Join-Path $mods '_selftest\plan.json') ($plan | ConvertTo-Json -Depth 5)
     return $tableOk
@@ -358,7 +441,11 @@ enabled = true
 function Find-GameProcess($prof, [string]$exePath, [datetime]$after) {
     foreach ($p in @(Get-Process -Name $prof.ProcessName -ErrorAction SilentlyContinue)) {
         try {
-            if ($p.Path -and ($p.Path -ieq $exePath) -and ($p.StartTime -ge $after.AddSeconds(-2))) { return $p }
+            if ($p.StartTime -lt $after.AddSeconds(-2)) { continue }
+            # A Store (packaged) process can hide its path; then the name and start time decide.
+            $path = $null
+            try { $path = $p.Path } catch { }
+            if ((-not $path) -or ($path -ieq $exePath)) { return $p }
         } catch { }
     }
     return $null
@@ -382,24 +469,35 @@ function Test-CrashExitCode($code) {
 }
 
 function Start-Game($ctx, [string[]]$gameArgs, [datetime]$started) {
-    # Steam copies start through Steam (-applaunch): Cyberpunk2077.exe started on its
-    # own closes again (exit code 0) and hands over to Steam. Returns the game process,
-    # or $null if it never appears.
+    # Returns the game process, or $null if it never appears.
+    #   steam: steam.exe -applaunch <id>. Cyberpunk2077.exe started on its own closes
+    #          again (exit code 0) and hands over to Steam, and players start through Steam.
+    #   store: the Store app through its AUMID (shell:AppsFolder), else the EXE directly.
+    #   exe:   the EXE directly.
     $prof = $ctx.Profile
-    if ($ctx.SteamRoot -and -not $ctx.GamePass) {
+    $via = $prof.LaunchVia
+    if ($ctx.GamePass) { $via = 'store' }
+    if ($via -eq 'steam' -and -not $ctx.SteamRoot) { $via = 'exe' }
+    if ($via -eq 'store' -and -not $ctx.StoreAumid) { $via = 'exe' }
+    if ($via -eq 'exe') {
+        $p = Start-Process -FilePath $ctx.ExePath -ArgumentList $gameArgs -WorkingDirectory (Split-Path $ctx.ExePath) -PassThru
+        $null = $p.Handle   # keeps ExitCode readable after exit (Windows PowerShell 5.1)
+        return $p
+    }
+    if ($via -eq 'steam') {
         $steamExe = Join-Path $ctx.SteamRoot 'steam.exe'
         Start-Process -FilePath $steamExe -ArgumentList (@('-applaunch', $prof.SteamAppId) + $gameArgs) | Out-Null
-        $until = (Get-Date).AddSeconds(120)
-        while ((Get-Date) -lt $until) {
-            $p = Find-GameProcess $prof $ctx.ExePath $started
-            if ($p) { $null = $p.Handle; return $p }
-            Start-Sleep -Seconds 1
-        }
-        return $null
+    } else {
+        # Store apps take no command line through shell:AppsFolder.
+        Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$($ctx.StoreAumid)" | Out-Null
     }
-    $p = Start-Process -FilePath $ctx.ExePath -ArgumentList $gameArgs -WorkingDirectory (Split-Path $ctx.ExePath) -PassThru
-    $null = $p.Handle   # keeps ExitCode readable after exit (Windows PowerShell 5.1)
-    return $p
+    $until = (Get-Date).AddSeconds([int]$prof.Timeouts.StartSeconds)
+    while ((Get-Date) -lt $until) {
+        $p = Find-GameProcess $prof $ctx.ExePath $started
+        if ($p) { $null = $p.Handle; return $p }
+        Start-Sleep -Seconds 1
+    }
+    return $null
 }
 
 function Stop-LeftoverGame($prof, [string]$exePath, [datetime]$after) {
@@ -428,7 +526,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $resultsPath = Join-Path $ctx.Paths.Mods $ResultsRel
 
     $gameArgs = @($prof.Args)
-    if ($Save) { $gameArgs += "-save=$Save" }
+    if ($Save) { $gameArgs += ($prof.SaveArg -f $Save) }
     if ($scenario -eq 'late-boot') { $env:FABLEX_PROXY_FORCE_FALLBACK = '1' }
     $started = Get-Date
     Write-Host "    launching $($prof.Name) ($scenario, attempt $attempt)..."
@@ -441,7 +539,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
         $lines = Read-JsonLines $resultsPath
         return [pscustomobject]@{
             Scenario = $scenario; Attempt = $attempt; Nonce = $nonce; Outcome = 'no-start'
-            Note = 'the game process never appeared within 2 minutes of asking Steam to start it'
+            Note = "the game process never appeared within $($prof.Timeouts.StartSeconds) s of asking to start it"
             Close = ''; Relaunched = $false; TableOk = $tableOk; Lines = @(); LastStarted = $null
             CrashZips = 0; CrashMod = $null; CrashCheck = $null; Dir = $launchDir
             Excluded = @($exclude); Dropped = @($dropMods)
@@ -455,7 +553,8 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $firstHeartbeatAt = $null
     $lastHeartbeat = $null
     $lastHeartbeatChange = Get-Date
-    $deadline = $started.AddMinutes(15)
+    $limits = $prof.Timeouts
+    $deadline = $started.AddMinutes([int]$limits.TotalMinutes)
     $lines = New-Object System.Collections.ArrayList
 
     while ((Get-Date) -lt $deadline) {
@@ -475,7 +574,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
             # faults on its 30th tick, so keep watching until the game dies.
             if ($scenario -ne 'crash') { $outcome = 'done'; break }
             if ($null -eq $doneAt) { $doneAt = Get-Date }
-            if (((Get-Date) - $doneAt).TotalSeconds -gt 120) { $outcome = 'no-crash'; break }
+            if (((Get-Date) - $doneAt).TotalSeconds -gt [int]$limits.CrashWaitSeconds) { $outcome = 'no-crash'; break }
         }
 
         if ($proc.HasExited) {
@@ -507,9 +606,9 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
             break
         }
         $sinceStart = ((Get-Date) - $started).TotalSeconds
-        if (@($mine).Count -eq 0 -and $sinceStart -gt 180) { $outcome = 'no-boot'; break }
-        if ($null -eq $firstHeartbeatAt -and $sinceStart -gt 420) { $outcome = 'no-frames'; break }
-        if ($firstHeartbeatAt -and ((Get-Date) - $lastHeartbeatChange).TotalSeconds -gt 90) { $outcome = 'hang'; break }
+        if (@($mine).Count -eq 0 -and $sinceStart -gt [int]$limits.NoBootSeconds) { $outcome = 'no-boot'; break }
+        if ($null -eq $firstHeartbeatAt -and $sinceStart -gt [int]$limits.NoFramesSeconds) { $outcome = 'no-frames'; break }
+        if ($firstHeartbeatAt -and ((Get-Date) - $lastHeartbeatChange).TotalSeconds -gt [int]$limits.HangSeconds) { $outcome = 'hang'; break }
     }
 
     $closeNote = Close-Game $proc
@@ -635,9 +734,11 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
     switch ($scenario) {
         'crash' {
             $first = $launches[0]
-            # Cyberpunk's own crash reporter freezes the game instead of closing it, which the
-            # watcher sees as a hang once the heartbeats stop.
-            $died = @('crashed-as-planned', 'hang') -contains $first.Outcome
+            # Some games' own crash reporter freezes the game instead of closing it
+            # (Cyberpunk does), which the watcher sees as a hang once the heartbeats stop.
+            $diedOutcomes = @('crashed-as-planned')
+            if ($ctx.Profile.CrashMayHang) { $diedOutcomes += 'hang' }
+            $died = $diedOutcomes -contains $first.Outcome
             $rows += New-Row $scenario 'crash.game_died' ($(if ($died) { 'PASS' } else { 'FAIL' })) "outcome: $($first.Outcome)"
             if ($first.CrashCheck) {
                 $ok = ($first.CrashCheck.Missing.Count -eq 0) -and ($first.CrashCheck.DumpBytes -gt 0)
@@ -696,10 +797,11 @@ function Invoke-OverlayQuestions($ctx) {
     Write-Host ''
     Write-Host '  The game is running with the FableExt overlay on. Answer y or n for each question.' -ForegroundColor Yellow
     Write-Host '  Switch to the game with Alt+Tab to look, then come back to this window.' -ForegroundColor Yellow
+    $fg = $ctx.Profile.FrameGenSetting
     $questions = @(
         @('overlay.visible_fg_off', 'With frame generation OFF in the game settings: is the FableExt overlay visible?'),
         @('overlay.no_flicker_fg_off', 'With frame generation OFF: is the overlay steady (no flicker or tearing)?'),
-        @('overlay.visible_fg_on', 'Now turn frame generation ON (Settings > Graphics, AMD FSR frame generation). Is the overlay still visible and steady?'),
+        @('overlay.visible_fg_on', "Now turn frame generation ON ($fg). Is the overlay still visible and steady?"),
         @('overlay.game_ok_fg_on', 'With frame generation ON: does the game itself still look and run normally?'),
         @('overlay.toggle_ok', 'Toggle frame generation OFF again. Did the game keep running without a crash or freeze?')
     )
@@ -821,10 +923,19 @@ if ($RenderReport) {
     exit 0
 }
 
-if ($Game -ne 'cyberpunk') {
-    Stop-WithMessage 'Only the Cyberpunk 2077 stand-in profile is ready. The Fable profile arrives with Early Access.'
+$prof = Import-GameProfile $Game
+$isGamePassRun = $Scenario -contains 'gamepass'
+if ($isGamePassRun -and @($Scenario).Count -gt 1) {
+    Stop-WithMessage 'Run the gamepass scenario on its own: .\selftest.ps1 -Game <game> -Scenario gamepass'
 }
-$prof = $Profiles[$Game]
+if ($Save -and -not $prof.SaveArg) {
+    Stop-WithMessage "The $($prof.Name) profile has no launch argument for loading a save yet (SaveArg in $($prof.File)). Run without -Save."
+}
+if (@($prof.Todo).Count -gt 0) {
+    Write-Step "The $($prof.Name) profile still has values to confirm"
+    foreach ($t in @($prof.Todo)) { Write-Warn2 $t }
+    Write-Host "    The run carries on with safe defaults. Fill these in $($prof.File) (see the day-one checklist)."
+}
 
 foreach ($f in @('bin\version.dll', 'bin\fablex_core.dll', 'bin\fablex-crashwatch.exe', 'bin\fablex.exe', 'mods')) {
     try {
@@ -850,18 +961,36 @@ New-Item -ItemType Directory -Force -Path $runDir | Out-Null
 Write-Step "Finding $($prof.Name)"
 $steamRoot = Get-SteamRoot
 $steamBuild = ''
-if (-not $GameDir) {
+$storeAumid = $null
+$wantRel = if ($ExeRel) { $ExeRel } else { $prof.ExeRel }
+if ($isGamePassRun) {
+    if ($prof.StoreExeRel -and -not $ExeRel) { $wantRel = $prof.StoreExeRel }
+    $store = Find-StoreGame $prof
+    if ($store) {
+        if (-not $GameDir) { $GameDir = $store.Dir }
+        $storeAumid = $store.Aumid
+    }
+    if (-not $GameDir) {
+        Stop-WithMessage ("Could not find a Microsoft Store / Game Pass copy of $($prof.Name). Run again with " +
+            "-GameDir `"<drive>:\XboxGames\<game>\Content`" (the folder that holds the game EXE).")
+    }
+    if ($storeAumid) { Write-Ok "Store app found; it will be started through the Xbox app" }
+    else { Write-Warn2 'Store app ID not found; the EXE will be started directly' }
+} elseif (-not $GameDir) {
     $found = Find-SteamGame $steamRoot $prof.SteamAppId
-    if (-not $found) { Stop-WithMessage "Could not find $($prof.Name) in Steam. Run again with -GameDir `"<install folder>`"." }
+    if (-not $found) { Stop-WithMessage "Could not find $($prof.Name) in Steam (app $($prof.SteamAppId)). Run again with -GameDir `"<install folder>`"." }
     $GameDir = $found.Dir
     $steamBuild = $found.BuildId
 }
-$exePath = Join-Path $GameDir $prof.ExeRel
-if (-not (Test-Path -LiteralPath $exePath)) { Stop-WithMessage "Game EXE not found: $exePath" }
-Write-Ok "game EXE found (Steam build $steamBuild)"
+$exe = Resolve-GameExe $prof $GameDir $wantRel
+Set-ProfileExe $prof $exe.Rel
+$exePath = Join-Path $GameDir $exe.Rel
+if ($exe.How -ne 'profile') {
+    Write-Warn2 "using $($exe.Rel) ($($exe.How)). Write it into ExeRel in $($prof.File) once confirmed."
+}
+Write-Ok "game EXE found: $($exe.Rel)$(if ($steamBuild) { " (Steam build $steamBuild)" })"
 $exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLower()
 
-$isGamePassRun = $Scenario -contains 'gamepass'
 Write-Step 'Safety checks'
 if (Get-Process -Name $prof.ProcessName -ErrorAction SilentlyContinue) {
     Stop-WithMessage "$($prof.Name) is already running. Quit it first."
@@ -896,7 +1025,7 @@ $importsVersion = $false
 try { $importsVersion = @((($recon -join "`n") | ConvertFrom-Json).pe_imports | Where-Object { $_.dll -ieq 'version.dll' }).Count -gt 0 } catch { }
 if ($importsVersion) { Write-Ok 'version.dll is imported by the EXE' } else { Write-Warn2 'version.dll is not a direct import; it may still load through another DLL' }
 
-$ctx = @{ Profile = $prof; ExePath = $exePath; Paths = $paths; RunDir = $runDir; SteamRoot = $steamRoot; GamePass = $isGamePassRun }
+$ctx = @{ Profile = $prof; ExePath = $exePath; Paths = $paths; RunDir = $runDir; SteamRoot = $steamRoot; GamePass = $isGamePassRun; StoreAumid = $storeAumid }
 $rows = @()
 $rows += New-Row 'setup' 'setup.recon_imports_version_dll' ($(if ($importsVersion) { 'PASS' } else { 'SKIP' })) ($(if ($importsVersion) { 'direct import' } else { 'not a direct import' }))
 
@@ -955,6 +1084,10 @@ $meta = [pscustomobject]@{
     ExeHash       = $exeHash
     SteamBuild    = $steamBuild
     Scenarios     = $Scenario
+    Profile       = $Game
+    ExeRel        = $exe.Rel
+    Install       = $(if ($isGamePassRun) { 'store' } else { 'steam' })
+    ProfileTodo   = @($prof.Todo).Count
 }
 $result = Write-Report $runDir $rows $meta
 

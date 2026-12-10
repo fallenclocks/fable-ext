@@ -65,6 +65,7 @@ export default defineConfig({
             { label: 'Fault Isolation & SEH Crash Bundles', slug: 'architecture/fault-isolation-and-seh' },
             { label: 'Day-1 Recon Triage Playbook', slug: 'architecture/day1-recon-playbook' },
             { label: 'In-Game Self-Test', slug: 'architecture/in-game-self-test' },
+            { label: 'Fable Day-One Checklist', slug: 'architecture/fable-day-one' },
           ],
         },
       ],
