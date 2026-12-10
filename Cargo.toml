@@ -14,6 +14,7 @@ members = [
     "crates/fablex-cli",
     "tests/dummy-dx12-host",
     "tests/dummy-dx12-host/faulty-plugin",
+    "tests/dummy-dx12-host/hook-plugin",
 ]
 
 [workspace.package]

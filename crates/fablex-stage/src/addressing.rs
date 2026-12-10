@@ -1,0 +1,1011 @@
+//! Host-side address library and hook registry.
+//!
+//! Loads the ID table (`FableExtMods/_bin/fablex-ids.json`), resolves every ID for
+//! the running build, and owns every hook mods install, so plugins never ship their
+//! own scanner or hook library. One mod may own a given target at a time; a second
+//! request is refused with a conflict that names the owner.
+//!
+//! Script (Lua) hooks go through a fixed pool of `extern "C"` thunks with four
+//! integer/pointer arguments and an integer return, the x64 calling convention's
+//! register arguments. Floating-point arguments and stack arguments are not
+//! preserved for script hooks; native plugins hook with their own exact signature.
+
+use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+use fablex_addrlib::{
+    resolve, Addressing, HookError, IdTable, PeImage, Resolution, ResolveOptions, ScriptedHookFn,
+};
+use fablex_bridge_api::GameBuildInfo;
+use fablex_scene::required_ids::{apply_required_ids, RequiredIdsOutcome};
+use fablex_scene::ResolvedMod;
+
+/// Path of the ID table relative to `FableExtMods/`.
+pub const ID_TABLE_RELATIVE_PATH: &str = "_bin/fablex-ids.json";
+
+/// Number of script hook thunks (concurrent Lua hooks per process).
+pub const SCRIPT_HOOK_SLOTS: usize = 32;
+
+/// Platform hook engine.
+///
+/// Detours are never freed while the game runs: removing a hook only disables it,
+/// so a game thread that is still inside a hook (or its trampoline) when a mod is
+/// unloaded keeps running valid code. Re-hooking the same target re-enables the
+/// existing detour.
+pub trait HookBackend: Send + Sync {
+    /// Creates a (disabled) detour from `target` to `detour`; returns the
+    /// trampoline that runs the original code.
+    fn create(&self, target: usize, detour: usize) -> Result<usize, String>;
+    /// Enables a detour created with [`Self::create`].
+    fn enable(&self, target: usize) -> Result<(), String>;
+    /// Disables the detour on `target`, restoring the original bytes.
+    fn disable(&self, target: usize) -> Result<(), String>;
+}
+
+/// Backend for platforms without a hook engine: every install is refused.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct UnsupportedBackend;
+
+impl HookBackend for UnsupportedBackend {
+    fn create(&self, _target: usize, _detour: usize) -> Result<usize, String> {
+        Err("function hooks are only available on Windows x64".to_owned())
+    }
+    fn enable(&self, _target: usize) -> Result<(), String> {
+        Err("function hooks are only available on Windows x64".to_owned())
+    }
+    fn disable(&self, _target: usize) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// MinHook-based backend used in the game process.
+#[cfg(windows)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct MinHookBackend;
+
+#[cfg(windows)]
+impl HookBackend for MinHookBackend {
+    #[allow(unsafe_code)]
+    fn create(&self, target: usize, detour: usize) -> Result<usize, String> {
+        use minhook::MinHook;
+        // SAFETY: `target` is an executable address validated by the registry and
+        // `detour` an `extern "C"` function supplied by the host or a plugin.
+        let trampoline = unsafe {
+            MinHook::create_hook(
+                target as *mut core::ffi::c_void,
+                detour as *mut core::ffi::c_void,
+            )
+        }
+        .map_err(|e| format!("MH_CreateHook failed: {e:?}"))?;
+        Ok(trampoline as usize)
+    }
+
+    #[allow(unsafe_code)]
+    fn enable(&self, target: usize) -> Result<(), String> {
+        use minhook::MinHook;
+        // SAFETY: Enabling a hook created by `create`; MinHook suspends other threads
+        // while patching.
+        unsafe { MinHook::enable_hook(target as *mut core::ffi::c_void) }
+            .map_err(|e| format!("MH_EnableHook failed: {e:?}"))
+    }
+
+    #[allow(unsafe_code)]
+    fn disable(&self, target: usize) -> Result<(), String> {
+        use minhook::MinHook;
+        // SAFETY: Disabling a hook this backend created; the trampoline stays allocated.
+        unsafe { MinHook::disable_hook(target as *mut core::ffi::c_void) }
+            .map_err(|e| format!("MH_DisableHook failed: {e:?}"))
+    }
+}
+
+/// Returns the hook backend for this platform.
+#[must_use]
+pub fn platform_backend() -> Box<dyn HookBackend> {
+    #[cfg(windows)]
+    {
+        Box::new(MinHookBackend)
+    }
+    #[cfg(not(windows))]
+    {
+        Box::new(UnsupportedBackend)
+    }
+}
+
+/// One script hook thunk bound to one target for the rest of the process.
+struct SlotState {
+    target: u64,
+    original: usize,
+    callback: RwLock<Option<ScriptedHookFn>>,
+}
+
+type ThunkFn = extern "C" fn(u64, u64, u64, u64) -> u64;
+
+static SLOTS: [OnceLock<SlotState>; SCRIPT_HOOK_SLOTS] =
+    [const { OnceLock::new() }; SCRIPT_HOOK_SLOTS];
+
+/// Serializes slot allocation.
+static SLOT_ALLOC: Mutex<()> = Mutex::new(());
+
+extern "C" fn thunk<const N: usize>(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    dispatch(N, [a, b, c, d])
+}
+
+const THUNKS: [ThunkFn; SCRIPT_HOOK_SLOTS] = [
+    thunk::<0>,
+    thunk::<1>,
+    thunk::<2>,
+    thunk::<3>,
+    thunk::<4>,
+    thunk::<5>,
+    thunk::<6>,
+    thunk::<7>,
+    thunk::<8>,
+    thunk::<9>,
+    thunk::<10>,
+    thunk::<11>,
+    thunk::<12>,
+    thunk::<13>,
+    thunk::<14>,
+    thunk::<15>,
+    thunk::<16>,
+    thunk::<17>,
+    thunk::<18>,
+    thunk::<19>,
+    thunk::<20>,
+    thunk::<21>,
+    thunk::<22>,
+    thunk::<23>,
+    thunk::<24>,
+    thunk::<25>,
+    thunk::<26>,
+    thunk::<27>,
+    thunk::<28>,
+    thunk::<29>,
+    thunk::<30>,
+    thunk::<31>,
+];
+
+#[allow(unsafe_code)]
+fn dispatch(slot: usize, args: [u64; 4]) -> u64 {
+    let Some(state) = SLOTS[slot].get() else {
+        return 0;
+    };
+    // SAFETY: `original` is the trampoline returned by the backend for a target whose
+    // script hook is declared as four integer arguments and an integer return.
+    let original: ThunkFn = unsafe { core::mem::transmute::<usize, ThunkFn>(state.original) };
+    let call_original = |a: [u64; 4]| original(a[0], a[1], a[2], a[3]);
+    let callback = state
+        .callback
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let Some(callback) = callback else {
+        return call_original(args);
+    };
+    match catch_unwind(AssertUnwindSafe(|| callback(args, &call_original))) {
+        Ok(value) => value,
+        Err(_) => call_original(args),
+    }
+}
+
+/// Finds the slot already bound to `target`, or binds a free one.
+fn bind_slot(
+    target: u64,
+    backend: &dyn HookBackend,
+) -> Result<(usize, &'static SlotState), HookError> {
+    let _guard = SLOT_ALLOC.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((idx, state)) = SLOTS
+        .iter()
+        .enumerate()
+        .find_map(|(i, s)| s.get().filter(|st| st.target == target).map(|st| (i, st)))
+    {
+        return Ok((idx, state));
+    }
+    let idx = SLOTS
+        .iter()
+        .position(|s| s.get().is_none())
+        .ok_or(HookError::NoCapacity(SCRIPT_HOOK_SLOTS))?;
+    let original = backend
+        .create(target as usize, THUNKS[idx] as usize)
+        .map_err(HookError::Backend)?;
+    let state = SLOTS[idx].get_or_init(|| SlotState {
+        target,
+        original,
+        callback: RwLock::new(None),
+    });
+    Ok((idx, state))
+}
+
+#[derive(Debug, Clone)]
+struct HookRecord {
+    mod_id: String,
+    target: u64,
+    slot: Option<usize>,
+}
+
+#[derive(Debug, Default)]
+struct HookState {
+    next_handle: u64,
+    by_handle: BTreeMap<u64, HookRecord>,
+    by_target: BTreeMap<u64, u64>,
+}
+
+/// Native detours ever created in this process: target -> (detour, trampoline).
+/// Process-wide because the hook engine's state outlives a runtime reboot.
+static NATIVE_CREATED: Mutex<BTreeMap<u64, (usize, usize)>> = Mutex::new(BTreeMap::new());
+
+/// Resolved address library plus hook registry for the running game.
+pub struct AddressingHost {
+    resolution: Option<Resolution>,
+    load_base: u64,
+    code_ranges: Vec<(u64, u64)>,
+    build: GameBuildInfo,
+    table_path: PathBuf,
+    backend: Box<dyn HookBackend>,
+    hooks: Mutex<HookState>,
+}
+
+impl std::fmt::Debug for AddressingHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AddressingHost")
+            .field("load_base", &format_args!("{:#X}", self.load_base))
+            .field("table_path", &self.table_path)
+            .field(
+                "resolved",
+                &self.resolution.as_ref().map_or(0, |r| r.resolved.len()),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+/// Inputs for [`AddressingHost::boot`].
+#[derive(Debug)]
+pub struct AddressingBoot<'a> {
+    /// `FableExtMods/` directory.
+    pub mods_dir: &'a Path,
+    /// Running build identity (from the engine bridge).
+    pub build: GameBuildInfo,
+    /// Loader-mapped copy of the game image and its load base, when available.
+    pub image: Option<(&'a [u8], u64)>,
+}
+
+impl AddressingHost {
+    /// Loads the ID table and resolves every ID. Never fails: problems are returned
+    /// as log messages and leave IDs unresolved, so mods fail narrowly (`FX-E304`).
+    #[must_use]
+    pub fn boot(input: AddressingBoot<'_>, backend: Box<dyn HookBackend>) -> (Self, Vec<String>) {
+        let mut log = Vec::new();
+        let table_path = input.mods_dir.join(ID_TABLE_RELATIVE_PATH);
+        let table = if table_path.is_file() {
+            match IdTable::load(&table_path) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    log.push(format!("address library table unusable: {e}"));
+                    None
+                }
+            }
+        } else {
+            log.push(format!(
+                "no address library table at {}; all IDs unresolved",
+                table_path.display()
+            ));
+            None
+        };
+
+        let mut code_ranges = Vec::new();
+        let mut load_base = 0;
+        let mut resolution = None;
+        match input.image {
+            Some((bytes, base)) => match PeImage::from_mapped(bytes, base) {
+                Ok(image) => {
+                    load_base = base;
+                    code_ranges = image
+                        .sections()
+                        .iter()
+                        .filter(|s| s.is_executable())
+                        .map(|s| {
+                            let start = base + u64::from(s.virtual_address);
+                            (start, start + u64::from(s.virtual_size.max(s.raw_size)))
+                        })
+                        .collect();
+                    if let Some(table) = &table {
+                        let sha = input.build.exe_sha256.clone().unwrap_or_default();
+                        let opts = ResolveOptions {
+                            runtime_dir: Some(input.mods_dir.join("_runtime")),
+                            ignore_cache: false,
+                        };
+                        let res = resolve(table, &sha, &image, &opts);
+                        log.push(format!(
+                            "address library: {}: {} resolved, {} failed",
+                            res.build_label(),
+                            res.resolved.len(),
+                            res.failed.len()
+                        ));
+                        for (id, failure) in &res.failed {
+                            log.push(format!(
+                                "FX-E302: ID '{id}' unresolved: {}",
+                                failure.summary()
+                            ));
+                        }
+                        resolution = Some(res);
+                    }
+                }
+                Err(e) => log.push(format!("game image unreadable: {e}")),
+            },
+            None => {
+                log.push("game image unavailable on this platform; all IDs unresolved".to_owned())
+            }
+        }
+
+        (
+            Self {
+                resolution,
+                load_base,
+                code_ranges,
+                build: input.build,
+                table_path,
+                backend,
+                hooks: Mutex::new(HookState {
+                    next_handle: 1,
+                    ..HookState::default()
+                }),
+            },
+            log,
+        )
+    }
+
+    /// Creates a host from an already computed resolution (tests and tools).
+    #[must_use]
+    pub fn from_parts(
+        resolution: Option<Resolution>,
+        load_base: u64,
+        build: GameBuildInfo,
+        backend: Box<dyn HookBackend>,
+    ) -> Self {
+        Self {
+            resolution,
+            load_base,
+            code_ranges: Vec::new(),
+            build,
+            table_path: PathBuf::new(),
+            backend,
+            hooks: Mutex::new(HookState {
+                next_handle: 1,
+                ..HookState::default()
+            }),
+        }
+    }
+
+    /// The resolution, if a table and image were available.
+    #[must_use]
+    pub fn resolution(&self) -> Option<&Resolution> {
+        self.resolution.as_ref()
+    }
+
+    /// Applies `requires_ids` narrow failure to `mods` (see `FX-E304`).
+    #[must_use]
+    pub fn filter_required_ids(&self, mods: Vec<ResolvedMod>) -> RequiredIdsOutcome {
+        let label = self.resolution.as_ref().map_or_else(
+            || "no address library loaded".to_owned(),
+            Resolution::build_label,
+        );
+        apply_required_ids(mods, |id| self.resolve_id(id).map(|_| ()), &label)
+    }
+
+    fn validate_target(&self, target: u64) -> Result<(), HookError> {
+        if target == 0 {
+            return Err(HookError::InvalidTarget("null target".to_owned()));
+        }
+        if !self.code_ranges.is_empty()
+            && !self
+                .code_ranges
+                .iter()
+                .any(|(s, e)| target >= *s && target < *e)
+        {
+            return Err(HookError::InvalidTarget(format!(
+                "{target:#X} is not inside the game executable's code"
+            )));
+        }
+        Ok(())
+    }
+
+    fn register(
+        &self,
+        mod_id: &str,
+        target: u64,
+        install: impl FnOnce(&mut HookState) -> Result<Option<usize>, HookError>,
+    ) -> Result<u64, HookError> {
+        self.validate_target(target)?;
+        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(handle) = state.by_target.get(&target) {
+            let owner = state.by_handle[handle].mod_id.clone();
+            return Err(HookError::Conflict { target, owner });
+        }
+        let slot = install(&mut state)?;
+        let handle = state.next_handle;
+        state.next_handle += 1;
+        state.by_handle.insert(
+            handle,
+            HookRecord {
+                mod_id: mod_id.to_owned(),
+                target,
+                slot,
+            },
+        );
+        state.by_target.insert(target, handle);
+        Ok(handle)
+    }
+
+    fn remove_locked(&self, state: &mut HookState, handle: u64) -> Result<(), HookError> {
+        let Some(record) = state.by_handle.get(&handle).cloned() else {
+            return Err(HookError::UnknownHandle(handle));
+        };
+        self.backend
+            .disable(record.target as usize)
+            .map_err(HookError::Backend)?;
+        if let Some(slot) = record.slot {
+            if let Some(st) = SLOTS[slot].get() {
+                *st.callback.write().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+        state.by_handle.remove(&handle);
+        state.by_target.remove(&record.target);
+        Ok(())
+    }
+
+    /// Lists `(mod_id, target)` for every active hook.
+    #[must_use]
+    pub fn active_hooks(&self) -> Vec<(String, u64)> {
+        let state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .by_handle
+            .values()
+            .map(|r| (r.mod_id.clone(), r.target))
+            .collect()
+    }
+}
+
+impl Addressing for AddressingHost {
+    fn resolve_id(&self, id: &str) -> Result<u64, String> {
+        let Some(res) = &self.resolution else {
+            return Err("address library not loaded".to_owned());
+        };
+        if let Some(addr) = res.address(id, self.load_base) {
+            return Ok(addr);
+        }
+        Err(res.failed.get(id).map_or_else(
+            || format!("ID '{id}' is not defined in the ID table"),
+            |f| f.summary(),
+        ))
+    }
+
+    fn build_info(&self) -> serde_json::Value {
+        let mut info = serde_json::to_value(&self.build).unwrap_or_default();
+        if let Some(obj) = info.as_object_mut() {
+            if let Some(res) = &self.resolution {
+                obj.insert("table_version".into(), res.table_version.into());
+                obj.insert("known_build".into(), res.known_build.into());
+                obj.insert("ids_resolved".into(), res.resolved.len().into());
+                obj.insert("ids_failed".into(), res.failed.len().into());
+            } else {
+                obj.insert("table_version".into(), serde_json::Value::Null);
+            }
+        }
+        info
+    }
+
+    fn hook_native(
+        &self,
+        mod_id: &str,
+        target: u64,
+        detour: usize,
+    ) -> Result<(u64, usize), HookError> {
+        if detour == 0 {
+            return Err(HookError::InvalidTarget("null detour".to_owned()));
+        }
+        if SLOTS
+            .iter()
+            .any(|s| s.get().is_some_and(|st| st.target == target))
+        {
+            return Err(HookError::Backend(format!(
+                "{target:#X} was hooked by a script earlier in this session; restart the game to hook it natively"
+            )));
+        }
+        let mut original = 0usize;
+        let handle = self.register(mod_id, target, |_| {
+            let mut created = NATIVE_CREATED.lock().unwrap_or_else(|e| e.into_inner());
+            original = match created.get(&target) {
+                Some(&(prev_detour, trampoline)) if prev_detour == detour => trampoline,
+                Some(_) => {
+                    return Err(HookError::Backend(format!(
+                        "{target:#X} was hooked with a different detour earlier in this session; restart the game to change it"
+                    )))
+                }
+                None => {
+                    let trampoline = self
+                        .backend
+                        .create(target as usize, detour)
+                        .map_err(HookError::Backend)?;
+                    created.insert(target, (detour, trampoline));
+                    trampoline
+                }
+            };
+            self.backend
+                .enable(target as usize)
+                .map_err(HookError::Backend)?;
+            Ok(None)
+        })?;
+        Ok((handle, original))
+    }
+
+    fn hook_scripted(
+        &self,
+        mod_id: &str,
+        target: u64,
+        callback: ScriptedHookFn,
+    ) -> Result<u64, HookError> {
+        self.register(mod_id, target, |_| {
+            if NATIVE_CREATED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&target)
+            {
+                return Err(HookError::Backend(format!(
+                    "{target:#X} was hooked natively earlier in this session; restart the game to hook it from a script"
+                )));
+            }
+            let (slot, st) = bind_slot(target, self.backend.as_ref())?;
+            // Publish the callback before enabling, so the first redirected call finds it.
+            *st.callback.write().unwrap_or_else(|e| e.into_inner()) = Some(callback);
+            if let Err(e) = self.backend.enable(target as usize) {
+                *st.callback.write().unwrap_or_else(|e| e.into_inner()) = None;
+                return Err(HookError::Backend(e));
+            }
+            Ok(Some(slot))
+        })
+    }
+
+    fn unhook(&self, mod_id: &str, handle: u64) -> Result<(), HookError> {
+        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        match state.by_handle.get(&handle) {
+            Some(r) if r.mod_id == mod_id => self.remove_locked(&mut state, handle),
+            _ => Err(HookError::UnknownHandle(handle)),
+        }
+    }
+
+    fn unhook_all(&self, mod_id: &str) {
+        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let handles: Vec<u64> = state
+            .by_handle
+            .iter()
+            .filter(|(_, r)| r.mod_id == mod_id)
+            .map(|(h, _)| *h)
+            .collect();
+        for h in handles {
+            let _ = self.remove_locked(&mut state, h);
+        }
+    }
+}
+
+impl Drop for AddressingHost {
+    fn drop(&mut self) {
+        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let handles: Vec<u64> = state.by_handle.keys().copied().collect();
+        for h in handles {
+            let _ = self.remove_locked(&mut state, h);
+        }
+    }
+}
+
+/// Boots the address library for the running game: build identity from the engine
+/// bridge, image from the live process (Windows), platform hook backend.
+#[must_use]
+pub fn boot_for_runtime(
+    mods_dir: &Path,
+    bridge: &dyn fablex_bridge_api::EngineBridge,
+) -> (Arc<AddressingHost>, Vec<String>) {
+    let image = forzatech_bridge::copy_main_module_image();
+    let (host, log) = AddressingHost::boot(
+        AddressingBoot {
+            mods_dir,
+            build: bridge.build_info(),
+            image: image
+                .as_ref()
+                .map(|(bytes, base)| (bytes.as_slice(), *base)),
+        },
+        platform_backend(),
+    );
+    (Arc::new(host), log)
+}
+
+static ACTIVE: OnceLock<RwLock<Option<Arc<AddressingHost>>>> = OnceLock::new();
+
+fn active_cell() -> &'static RwLock<Option<Arc<AddressingHost>>> {
+    ACTIVE.get_or_init(|| RwLock::new(None))
+}
+
+/// Publishes the process-wide addressing host used by the native host API.
+pub fn set_active(host: Option<Arc<AddressingHost>>) {
+    *active_cell().write().unwrap_or_else(|e| e.into_inner()) = host;
+}
+
+/// Removes every hook owned by `mod_id` on the active host (before its DLL unloads).
+pub fn unhook_mod(mod_id: &str) {
+    if let Some(host) = active() {
+        host.unhook_all(mod_id);
+    }
+}
+
+/// Returns the process-wide addressing host, if booted.
+#[must_use]
+pub fn active() -> Option<Arc<AddressingHost>> {
+    active_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// C ABI entry points wired into `FablexHostApi`.
+#[allow(unsafe_code)]
+pub(crate) mod ffi {
+    use core::ffi::c_void;
+
+    use fablex_abi::{FablexStatus, FablexStr};
+    use fablex_addrlib::{Addressing, HookError};
+    use tracing::{info, warn};
+
+    use super::active;
+
+    fn status_for(err: &HookError) -> FablexStatus {
+        match err {
+            HookError::Conflict { .. } => FablexStatus::ErrConflict,
+            HookError::UnknownHandle(_) | HookError::Unresolved(_) => FablexStatus::ErrNotFound,
+            HookError::InvalidTarget(_) => FablexStatus::ErrInvalidArg,
+            HookError::NoCapacity(_) => FablexStatus::ErrQuotaExceeded,
+            HookError::Backend(_) => FablexStatus::ErrInternal,
+        }
+    }
+
+    pub(crate) unsafe extern "C" fn host_resolve_id(
+        _host_ctx: *mut c_void,
+        mod_id: FablexStr,
+        id: FablexStr,
+        out_address: *mut u64,
+    ) -> FablexStatus {
+        let (Ok(mod_str), Ok(id_str)) = (unsafe { mod_id.as_str() }, unsafe { id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if out_address.is_null() {
+            return FablexStatus::ErrInvalidArg;
+        }
+        let Some(host) = active() else {
+            return FablexStatus::ErrNotFound;
+        };
+        match host.resolve_id(id_str) {
+            Ok(addr) => {
+                // SAFETY: Checked non-null above; caller provides a writable u64.
+                unsafe { *out_address = addr };
+                FablexStatus::Ok
+            }
+            Err(why) => {
+                warn!(
+                    mod_id = mod_str,
+                    id = id_str,
+                    "FX-E302: resolve_id failed: {why}"
+                );
+                FablexStatus::ErrNotFound
+            }
+        }
+    }
+
+    pub(crate) unsafe extern "C" fn host_get_build_info(
+        _host_ctx: *mut c_void,
+        out_buf: *mut u8,
+        buf_cap: usize,
+        out_len: *mut usize,
+    ) -> FablexStatus {
+        let json = active().map_or_else(
+            || serde_json::json!({ "table_version": null }).to_string(),
+            |h| h.build_info().to_string(),
+        );
+        // SAFETY: Two-call sizing contract documented on `FablexHostApi::get_build_info`.
+        unsafe {
+            crate::native_loader::copy_bytes_two_call(json.as_bytes(), out_buf, buf_cap, out_len)
+        }
+    }
+
+    pub(crate) unsafe extern "C" fn host_hook_install(
+        _host_ctx: *mut c_void,
+        mod_id: FablexStr,
+        target: u64,
+        detour: *const c_void,
+        out_original: *mut *const c_void,
+        out_handle: *mut u64,
+    ) -> FablexStatus {
+        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if detour.is_null() || out_original.is_null() || out_handle.is_null() {
+            return FablexStatus::ErrInvalidArg;
+        }
+        let Some(host) = active() else {
+            return FablexStatus::ErrDomainUnavailable;
+        };
+        match host.hook_native(mod_str, target, detour as usize) {
+            Ok((handle, original)) => {
+                // SAFETY: Out-pointers checked non-null above.
+                unsafe {
+                    *out_original = original as *const c_void;
+                    *out_handle = handle;
+                }
+                info!(
+                    mod_id = mod_str,
+                    "hook installed on {target:#X} (handle {handle})"
+                );
+                FablexStatus::Ok
+            }
+            Err(err) => {
+                warn!(
+                    mod_id = mod_str,
+                    "hook_install on {target:#X} refused: {err}"
+                );
+                status_for(&err)
+            }
+        }
+    }
+
+    pub(crate) unsafe extern "C" fn host_hook_remove(
+        _host_ctx: *mut c_void,
+        mod_id: FablexStr,
+        handle: u64,
+    ) -> FablexStatus {
+        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Some(host) = active() else {
+            return FablexStatus::ErrNotFound;
+        };
+        match host.unhook(mod_str, handle) {
+            Ok(()) => FablexStatus::Ok,
+            Err(err) => status_for(&err),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    use fablex_addrlib::testing::{sample_game, sample_table_json, DEFAULT_IMAGE_BASE};
+
+    use super::*;
+
+    /// Records detours instead of patching code; the "trampoline" is the target
+    /// itself, so calling a recorded detour exercises the full dispatch path.
+    #[derive(Default)]
+    struct RecordingBackend {
+        detours: Mutex<BTreeMap<usize, (usize, bool)>>,
+    }
+
+    impl HookBackend for Arc<RecordingBackend> {
+        fn create(&self, target: usize, detour: usize) -> Result<usize, String> {
+            self.detours.lock().unwrap().insert(target, (detour, false));
+            Ok(target)
+        }
+        fn enable(&self, target: usize) -> Result<(), String> {
+            self.detours.lock().unwrap().get_mut(&target).unwrap().1 = true;
+            Ok(())
+        }
+        fn disable(&self, target: usize) -> Result<(), String> {
+            self.detours.lock().unwrap().get_mut(&target).unwrap().1 = false;
+            Ok(())
+        }
+    }
+
+    impl RecordingBackend {
+        fn enabled(&self, target: usize) -> bool {
+            self.detours
+                .lock()
+                .unwrap()
+                .get(&target)
+                .is_some_and(|d| d.1)
+        }
+
+        fn detour_for(&self, target: usize) -> Option<ThunkFn> {
+            let (detour, _) = *self.detours.lock().unwrap().get(&target)?;
+            // SAFETY: Recorded detours are script thunks with the `ThunkFn` signature.
+            Some(unsafe { core::mem::transmute::<usize, ThunkFn>(detour) })
+        }
+    }
+
+    extern "C" fn game_add(a: u64, b: u64, _c: u64, _d: u64) -> u64 {
+        a + b
+    }
+
+    extern "C" fn game_mul(a: u64, b: u64, _c: u64, _d: u64) -> u64 {
+        a * b
+    }
+
+    fn host_with(backend: Arc<RecordingBackend>) -> AddressingHost {
+        AddressingHost::from_parts(None, 0, GameBuildInfo::default(), Box::new(backend))
+    }
+
+    #[test]
+    fn scripted_hook_runs_callback_and_original() {
+        let backend = Arc::new(RecordingBackend::default());
+        let host = host_with(Arc::clone(&backend));
+        let target = game_add as *const () as usize as u64;
+        let handle = host
+            .hook_scripted(
+                "cheat_menu",
+                target,
+                Arc::new(|args, original| {
+                    // Double the first argument, then add 1000 to the result.
+                    original([args[0] * 2, args[1], args[2], args[3]]) + 1000
+                }),
+            )
+            .unwrap();
+        let detour = backend.detour_for(target as usize).unwrap();
+        assert_eq!(detour(3, 4, 0, 0), 3 * 2 + 4 + 1000);
+
+        // Conflicts name the owner and leave the first hook in place.
+        let err = host
+            .hook_scripted("other_mod", target, Arc::new(|a, o| o(a)))
+            .unwrap_err();
+        assert_eq!(
+            err,
+            HookError::Conflict {
+                target,
+                owner: "cheat_menu".into()
+            }
+        );
+        assert_eq!(
+            host.unhook("other_mod", handle),
+            Err(HookError::UnknownHandle(handle))
+        );
+
+        host.unhook("cheat_menu", handle).unwrap();
+        assert!(!backend.enabled(target as usize));
+        assert!(host.active_hooks().is_empty());
+        // A thread still holding the detour runs the original unchanged.
+        assert_eq!(detour(3, 4, 0, 0), 7);
+
+        // Re-hooking (e.g. after hot reload) reuses the same thunk and detour.
+        host.hook_scripted("other_mod", target, Arc::new(|a, o| o(a) + 1))
+            .unwrap();
+        assert!(backend.enabled(target as usize));
+        assert_eq!(backend.detour_for(target as usize).unwrap()(3, 4, 0, 0), 8);
+        // Natively hooking a target that a script used is refused.
+        assert!(matches!(
+            host.hook_native("plugin", target, 0x1234),
+            Err(HookError::Backend(_))
+        ));
+        host.unhook_all("other_mod");
+    }
+
+    #[test]
+    fn panicking_callback_falls_back_to_original() {
+        let backend = Arc::new(RecordingBackend::default());
+        let host = host_with(Arc::clone(&backend));
+        let target = game_mul as *const () as usize as u64;
+        host.hook_scripted("buggy", target, Arc::new(|_, _| panic!("script bug")))
+            .unwrap();
+        let detour = backend.detour_for(target as usize).unwrap();
+        assert_eq!(detour(6, 7, 0, 0), 42);
+        host.unhook_all("buggy");
+        assert!(host.active_hooks().is_empty());
+    }
+
+    #[test]
+    fn native_hook_returns_trampoline_and_validates_input() {
+        let backend = Arc::new(RecordingBackend::default());
+        let host = host_with(Arc::clone(&backend));
+        let target = 0x1_4000_1000u64;
+        let (handle, original) = host.hook_native("plugin", target, 0xDEAD).unwrap();
+        assert_eq!(original, target as usize);
+        assert!(matches!(
+            host.hook_native("plugin2", target, 0xBEEF),
+            Err(HookError::Conflict { .. })
+        ));
+        assert!(matches!(
+            host.hook_native("plugin", 0, 0xBEEF),
+            Err(HookError::InvalidTarget(_))
+        ));
+        assert!(matches!(
+            host.hook_native("plugin", 0x1_4000_2000, 0),
+            Err(HookError::InvalidTarget(_))
+        ));
+        host.unhook("plugin", handle).unwrap();
+        // Same detour may be re-installed; a different one needs a restart.
+        let (_, again) = host.hook_native("plugin", target, 0xDEAD).unwrap();
+        assert_eq!(again, target as usize);
+        host.unhook_all("plugin");
+        assert!(matches!(
+            host.hook_native("plugin", target, 0xBEEF),
+            Err(HookError::Backend(_))
+        ));
+    }
+
+    #[test]
+    fn unsupported_backend_refuses_cleanly() {
+        let host = AddressingHost::from_parts(
+            None,
+            0,
+            GameBuildInfo::default(),
+            Box::new(UnsupportedBackend),
+        );
+        assert!(matches!(
+            host.hook_native("m", 0x1000, 0x2000),
+            Err(HookError::Backend(_))
+        ));
+        assert!(host.resolve_id("player.apply_damage").is_err());
+        assert_eq!(host.build_info()["table_version"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn boot_resolves_from_table_and_filters_required_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("_bin")).unwrap();
+        std::fs::write(dir.path().join(ID_TABLE_RELATIVE_PATH), sample_table_json()).unwrap();
+        let game = sample_game(0, false, true); // world.spawn_item ambiguous
+        let mapped = game.builder.build_mapped();
+        let build = GameBuildInfo {
+            exe_sha256: Some("ab".repeat(32)),
+            ..GameBuildInfo::default()
+        };
+        let (host, log) = AddressingHost::boot(
+            AddressingBoot {
+                mods_dir: dir.path(),
+                build,
+                image: Some((&mapped, DEFAULT_IMAGE_BASE)),
+            },
+            Box::new(UnsupportedBackend),
+        );
+        assert!(
+            log.iter().any(|l| l.contains("4 resolved, 1 failed")),
+            "{log:?}"
+        );
+        assert_eq!(
+            host.resolve_id("player.apply_damage").unwrap(),
+            DEFAULT_IMAGE_BASE + u64::from(game.expected[0].1)
+        );
+        assert!(host
+            .resolve_id("world.spawn_item")
+            .unwrap_err()
+            .contains("FX-E303"));
+        assert!(dir
+            .path()
+            .join("_runtime/addrlib")
+            .join(format!("{}.json", "ab".repeat(32)))
+            .exists());
+
+        let info = host.build_info();
+        assert_eq!(info["ids_resolved"], 4);
+        assert_eq!(info["known_build"], false);
+
+        // Hooks outside the image's code are refused.
+        assert!(matches!(
+            host.hook_native("m", 0x10, 0x20),
+            Err(HookError::InvalidTarget(_))
+        ));
+    }
+
+    #[test]
+    fn boot_without_table_or_image_leaves_everything_unresolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, log) = AddressingHost::boot(
+            AddressingBoot {
+                mods_dir: dir.path(),
+                build: GameBuildInfo::default(),
+                image: None,
+            },
+            Box::new(UnsupportedBackend),
+        );
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(host.resolution().is_none());
+    }
+}

@@ -358,6 +358,45 @@ pub fn generate_luals_stubs() -> String {
     )
     .expect("in-memory write");
 
+    // Address library & host-owned hooks
+    writeln!(
+        out,
+        "---Running game build reported by `fablex.addr.build_info()`.\n\
+         ---@class FablexBuildInfo\n\
+         ---@field steam_app_id integer\n\
+         ---@field steam_build_id integer\n\
+         ---@field exe_version string\n\
+         ---@field exe_sha256 string?\n\
+         ---@field table_version integer?\n\
+         ---@field known_build boolean?\n\
+         ---@field ids_resolved integer?\n\
+         ---@field ids_failed integer?\n\n\
+         ---Stable address IDs and host-owned hooks. Only IDs listed in the mod's\n\
+         ---`manifest.json` `requires_ids` may be used.\n\
+         ---@class FablexAddr\n\
+         local FablexAddr = {{}}\n\n\
+         ---Resolves a stable ID (e.g. `player.apply_damage`) to an absolute address.\n\
+         ---@param id string\n\
+         ---@return integer? address\n\
+         ---@return string? error\n\
+         function FablexAddr.resolve_id(id) end\n\n\
+         ---@return FablexBuildInfo\n\
+         function FablexAddr.build_info() end\n\n\
+         ---Hooks the function behind `id`. The callback receives the first four\n\
+         ---integer/pointer arguments and `original(...)`, which runs the game's code\n\
+         ---(pass replacement arguments, or none to reuse the incoming ones). Return the\n\
+         ---value the call should return, or nil to return the original's result.\n\
+         ---Floating-point arguments are not supported in script hooks.\n\
+         ---@param id string\n\
+         ---@param callback fun(args: integer[], original: fun(a1?: integer, a2?: integer, a3?: integer, a4?: integer): integer): integer?\n\
+         ---@return integer handle\n\
+         function FablexAddr.hook(id, callback) end\n\n\
+         ---@param handle integer\n\
+         ---@return boolean removed\n\
+         function FablexAddr.unhook(handle) end\n"
+    )
+    .expect("in-memory write");
+
     // Domain Container & Root FablexApi Global
     writeln!(
         out,
@@ -377,6 +416,7 @@ pub fn generate_luals_stubs() -> String {
          ---@field events FablexEvents\n\
          ---@field hooks FablexHooks\n\
          ---@field domains FablexDomains\n\
+         ---@field addr FablexAddr\n\
          fablex = {{}}\n\
          fablex.log = FablexLog\n\
          fablex.mod = FablexModInfo\n\
@@ -384,7 +424,8 @@ pub fn generate_luals_stubs() -> String {
          fablex.cosave = FablexCoSave\n\
          fablex.events = FablexEvents\n\
          fablex.hooks = FablexHooks\n\
-         fablex.domains = FablexDomains\n\n\
+         fablex.domains = FablexDomains\n\
+         fablex.addr = FablexAddr\n\n\
          ---Optional lifecycle callback invoked before world state finishes loading.\n\
          ---@type fun()?\n\
          on_world_pre_init = nil\n\n\

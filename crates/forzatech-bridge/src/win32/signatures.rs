@@ -188,3 +188,64 @@ unsafe fn read_pe_image_size(base: usize) -> Option<usize> {
     let img_size = unsafe { core::ptr::read_unaligned((nt + 24 + 56) as *const u32) } as usize;
     (img_size >= 0x1000).then_some(img_size)
 }
+
+/// Copies the main executable's mapped image (`SizeOfImage` bytes from its load base)
+/// for the address library resolver. Regions that are not committed and readable
+/// are left zero-filled, so guard or no-access pages never fault.
+pub(crate) fn copy_main_module_image() -> Option<(Vec<u8>, u64)> {
+    use windows::Win32::System::Memory::{
+        PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+    };
+
+    // SAFETY: Passing NULL retrieves the base handle of the host executable.
+    let exe_mod = unsafe { GetModuleHandleW(PCWSTR::null()) }.ok()?;
+    let base = exe_mod.0 as usize;
+    if base == 0 {
+        return None;
+    }
+    // SAFETY: `base` is the loaded main module.
+    let size = unsafe { read_pe_image_size(base) }?;
+    let mut out = vec![0u8; size];
+    let end = base.saturating_add(size);
+    let mut cursor = base;
+    while cursor < end {
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: Querying attributes of the mapped host image.
+        let queried = unsafe {
+            VirtualQuery(
+                Some(cursor as *const core::ffi::c_void),
+                &mut mbi,
+                core::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if queried == 0 || mbi.RegionSize == 0 {
+            break;
+        }
+        let region_start = (mbi.BaseAddress as usize).max(base);
+        let region_end = (mbi.BaseAddress as usize)
+            .saturating_add(mbi.RegionSize)
+            .min(end);
+        let readable = mbi.State == MEM_COMMIT
+            && (mbi.Protect.0 & (PAGE_GUARD.0 | PAGE_NOACCESS.0)) == 0
+            && (mbi.Protect.0
+                & (PAGE_READONLY.0
+                    | PAGE_READWRITE.0
+                    | PAGE_WRITECOPY.0
+                    | PAGE_EXECUTE_READ.0
+                    | PAGE_EXECUTE_READWRITE.0
+                    | PAGE_EXECUTE_WRITECOPY.0))
+                != 0;
+        if readable && region_end > region_start {
+            // SAFETY: Committed, readable region inside the image bounds.
+            let src = unsafe {
+                core::slice::from_raw_parts(region_start as *const u8, region_end - region_start)
+            };
+            out[region_start - base..region_end - base].copy_from_slice(src);
+        }
+        if region_end <= cursor {
+            break;
+        }
+        cursor = region_end;
+    }
+    Some((out, base as u64))
+}

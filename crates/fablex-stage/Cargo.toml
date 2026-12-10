@@ -18,6 +18,7 @@ path = "src/bin/crashwatch.rs"
 fablex-abi.workspace = true
 fablex-sdk.workspace = true
 fablex-bridge-api.workspace = true
+fablex-addrlib.workspace = true
 fablex-scene.workspace = true
 fablex-script.workspace = true
 forzatech-bridge.workspace = true
@@ -49,6 +50,7 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 windows-core.workspace = true
+minhook.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 cc.workspace = true

@@ -105,6 +105,10 @@ impl NativePluginManager {
             cosave_delete: Some(host_cosave_delete),
             get_config_toml: Some(host_get_config_toml),
             query_domain: Some(host_query_domain),
+            resolve_id: Some(crate::addressing::ffi::host_resolve_id),
+            get_build_info: Some(crate::addressing::ffi::host_get_build_info),
+            hook_install: Some(crate::addressing::ffi::host_hook_install),
+            hook_remove: Some(crate::addressing::ffi::host_hook_remove),
         });
         Self {
             plugins: Vec::new(),
@@ -123,6 +127,11 @@ impl NativePluginManager {
         // SAFETY: `dll_path` points to a plugin DLL validated in the mod load order.
         let lib = unsafe { Library::new(dll_path) }
             .map_err(|e| format!("failed loading plugin '{}': {e}", dll_path.display()))?;
+        // Declared after `lib`, so on any early return it drops first and removes this
+        // mod's hooks before the DLL that holds the detours is unloaded.
+        let mut hook_guard = PluginHookGuard {
+            mod_id: Some(mod_id.to_owned()),
+        };
 
         type EntryFn =
             unsafe extern "C" fn(*const FablexHostApi, *mut FablexPluginVTable) -> FablexStatus;
@@ -223,6 +232,7 @@ impl NativePluginManager {
             );
         }
 
+        hook_guard.mod_id = None;
         self.plugins.push(LoadedNativePlugin {
             mod_id: mod_id.to_string(),
             mod_id_c,
@@ -271,6 +281,7 @@ impl NativePluginManager {
                     plugin.vtable.plugin_ctx,
                 );
             }
+            crate::addressing::unhook_mod(&plugin.mod_id);
             drop(plugin);
         }
         let _ = &self.host_ctx;
@@ -354,6 +365,19 @@ fn call_tick_guarded(
             }))
             .unwrap_or(FablexStatus::ErrInternal.as_i32()),
             None => FablexStatus::Ok.as_i32(),
+        }
+    }
+}
+
+/// Removes a plugin's hooks unless disarmed (see `load_plugin`).
+struct PluginHookGuard {
+    mod_id: Option<String>,
+}
+
+impl Drop for PluginHookGuard {
+    fn drop(&mut self) {
+        if let Some(mod_id) = self.mod_id.take() {
+            crate::addressing::unhook_mod(&mod_id);
         }
     }
 }
@@ -573,7 +597,7 @@ unsafe extern "C" fn host_query_domain(
     core::ptr::null()
 }
 
-unsafe fn copy_bytes_two_call(
+pub(crate) unsafe fn copy_bytes_two_call(
     bytes: &[u8],
     out_buf: *mut u8,
     buf_cap: usize,

@@ -34,6 +34,7 @@ pub(crate) fn install_fablex_bindings(
     fablex_tbl.raw_set("events", build_events_table(vm, host)?)?;
     fablex_tbl.raw_set("hooks", build_hooks_table(vm, host)?)?;
     fablex_tbl.raw_set("domains", build_domains_table(vm, host)?)?;
+    fablex_tbl.raw_set("addr", build_addr_table(vm, host)?)?;
 
     lua.globals().raw_set("fablex", fablex_tbl)?;
     Ok(())
@@ -1291,4 +1292,127 @@ fn format_damage_kind(kind: DamageKind) -> &'static str {
         DamageKind::Environmental => "environmental",
         DamageKind::Other => "other",
     }
+}
+
+fn declared_id(vm: &ModVmHandle, id: &str) -> LuaResult<()> {
+    if vm.manifest.requires_ids.iter().any(|d| d == id) {
+        Ok(())
+    } else {
+        Err(LuaError::RuntimeError(format!(
+            "address ID '{id}' is not declared in this mod's manifest.json requires_ids"
+        )))
+    }
+}
+
+fn addressing_of(host: &HostShared) -> LuaResult<Arc<dyn fablex_addrlib::Addressing>> {
+    host.addressing().ok_or_else(|| {
+        LuaError::RuntimeError("the address library is not available in this runtime".to_owned())
+    })
+}
+
+/// `fablex.addr`: stable address IDs, build info and host-owned function hooks.
+///
+/// Script hooks see the first four integer/pointer arguments and return an integer.
+fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_c = Arc::clone(host);
+    tbl.raw_set(
+        "resolve_id",
+        lua.create_function(move |_, id: String| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            declared_id(&vm_ref, &id)?;
+            match addressing_of(&host_c)?.resolve_id(&id) {
+                Ok(addr) => Ok((Some(addr as i64), None)),
+                Err(why) => Ok((None, Some(why))),
+            }
+        })?,
+    )?;
+
+    let host_c = Arc::clone(host);
+    tbl.raw_set(
+        "build_info",
+        lua.create_function(move |lua, ()| {
+            let info = host_c.addressing().map_or_else(
+                || serde_json::to_value(host_c.engine_bridge.build_info()).unwrap_or_default(),
+                |a| a.build_info(),
+            );
+            json_to_lua(lua, &info)
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_c = Arc::clone(host);
+    tbl.raw_set(
+        "hook",
+        lua.create_function(move |_, (id, func): (String, Function)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            declared_id(&vm_ref, &id)?;
+            let addressing = addressing_of(&host_c)?;
+            let target = addressing
+                .resolve_id(&id)
+                .map_err(|why| LuaError::RuntimeError(format!("cannot hook '{id}': {why}")))?;
+            let token = vm_ref.register_lua_callback(func)?;
+            let weak_inner = Arc::downgrade(&vm_ref);
+            let host_dispatch = Arc::clone(&host_c);
+            let callback: fablex_addrlib::ScriptedHookFn = Arc::new(move |args, original| {
+                let last = std::cell::Cell::new(None::<u64>);
+                let call_original = |a: [u64; 4]| {
+                    let value = original(a);
+                    last.set(Some(value));
+                    value
+                };
+                let returned = host_dispatch.invoke_mod_callback(&weak_inner, |v| {
+                    let Some(f) = v.lookup_lua_callback(token) else {
+                        return Ok(None);
+                    };
+                    let args_tbl = v.lua.create_sequence_from(args.iter().map(|a| *a as i64))?;
+                    v.lua.scope(|scope| {
+                        let orig = scope.create_function(
+                            |_, overrides: mlua::Variadic<Option<i64>>| {
+                                let mut call_args = args;
+                                for (slot, value) in call_args.iter_mut().zip(overrides.iter()) {
+                                    if let Some(v) = value {
+                                        *slot = *v as u64;
+                                    }
+                                }
+                                Ok(call_original(call_args) as i64)
+                            },
+                        )?;
+                        f.call::<Option<i64>>((args_tbl, orig))
+                    })
+                });
+                match returned.flatten() {
+                    Some(v) => v as u64,
+                    None => last.get().unwrap_or_else(|| original(args)),
+                }
+            });
+            let handle = addressing
+                .hook_scripted(&vm_ref.mod_id, target, callback)
+                .map_err(|e| LuaError::RuntimeError(format!("cannot hook '{id}': {e}")))?;
+            Ok(handle)
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_c = Arc::clone(host);
+    tbl.raw_set(
+        "unhook",
+        lua.create_function(move |_, handle: u64| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Ok(false);
+            };
+            Ok(addressing_of(&host_c)?
+                .unhook(&vm_ref.mod_id, handle)
+                .is_ok())
+        })?,
+    )?;
+
+    Ok(tbl)
 }

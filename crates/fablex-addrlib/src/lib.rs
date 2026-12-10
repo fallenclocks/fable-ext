@@ -25,6 +25,7 @@
 #![deny(missing_docs)]
 
 pub mod error;
+pub mod host;
 pub mod pe;
 pub mod regen;
 pub mod resolver;
@@ -37,6 +38,7 @@ pub mod testing;
 pub const CRATE_NAME: &str = "fablex-addrlib";
 
 pub use error::{AddrlibError, SigError};
+pub use host::{Addressing, HookError, ScriptedHookFn};
 pub use pe::{PeImage, PeLayout, PeSection};
 pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{

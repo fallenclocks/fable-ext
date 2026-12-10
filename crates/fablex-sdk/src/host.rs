@@ -230,6 +230,113 @@ impl<'a> HostApi<'a> {
         check_host_status("log", status)
     }
 
+    /// Resolves a stable address-library ID (for example `player.apply_damage`) to an
+    /// absolute address in the running game. Uses the bound `mod_id` for attribution.
+    ///
+    /// Returns [`SdkError::HostStatus`] with `ErrNotFound` when the ID is unknown or did
+    /// not resolve on this game build.
+    #[allow(unsafe_code)]
+    pub fn resolve_id(&self, id: &str) -> Result<u64, SdkError> {
+        let Some(f) = self.raw.resolve_id else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "resolve_id",
+            });
+        };
+        let mut address = 0u64;
+        // SAFETY: Validated host vtable; borrowed strings and `address` outlive the call.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id.unwrap_or("")),
+                FablexStr::from_str(id),
+                &mut address,
+            )
+        };
+        check_host_status("resolve_id", status)?;
+        Ok(address)
+    }
+
+    /// Returns the running game build as JSON text (`steam_build_id`, `exe_version`,
+    /// `exe_sha256`, `table_version`, `known_build`, ...).
+    #[allow(unsafe_code)]
+    pub fn build_info_json(&self) -> Result<String, SdkError> {
+        let Some(f) = self.raw.get_build_info else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "get_build_info",
+            });
+        };
+        let bytes = read_host_bytes("get_build_info", false, |ptr, cap, out_len| {
+            // SAFETY: Validated host vtable function pointer; `ptr`/`cap`/`out_len` are valid.
+            unsafe { f(self.raw.host_ctx, ptr, cap, out_len) }
+        })?
+        .unwrap_or_default();
+        String::from_utf8(bytes).map_err(|source| SdkError::InvalidUtf8 {
+            operation: "get_build_info",
+            source,
+        })
+    }
+
+    /// Installs a host-owned detour on `target`, returning `(original, handle)`.
+    ///
+    /// Call `original` (cast to the target's exact signature) to run the game's own
+    /// code. A target already hooked by another mod returns `ErrConflict`.
+    ///
+    /// # Safety
+    ///
+    /// `target` must be the start of a function (from [`Self::resolve_id`]) and
+    /// `detour` must be an `extern "C"` function with exactly the same signature and
+    /// calling convention, valid until [`Self::hook_remove`] or plugin unload.
+    #[allow(unsafe_code)]
+    pub unsafe fn hook_install(
+        &self,
+        target: u64,
+        detour: *const core::ffi::c_void,
+    ) -> Result<(*const core::ffi::c_void, u64), SdkError> {
+        let Some(f) = self.raw.hook_install else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "hook_install",
+            });
+        };
+        let mut original: *const core::ffi::c_void = core::ptr::null();
+        let mut handle = 0u64;
+        // SAFETY: Caller upholds the detour contract; out-pointers are valid locals.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id.unwrap_or("")),
+                target,
+                detour,
+                &mut original,
+                &mut handle,
+            )
+        };
+        check_host_status("hook_install", status)?;
+        Ok((original, handle))
+    }
+
+    /// Removes a detour this mod installed with [`Self::hook_install`].
+    #[allow(unsafe_code)]
+    pub fn hook_remove(&self, handle: u64) -> Result<(), SdkError> {
+        let Some(f) = self.raw.hook_remove else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "hook_remove",
+            });
+        };
+        // SAFETY: Validated host vtable; borrowed `mod_id` outlives the call.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id.unwrap_or("")),
+                handle,
+            )
+        };
+        check_host_status("hook_remove", status)
+    }
+
     /// Publishes a JSON-serialized event onto the inter-mod event bus.
     pub fn emit_event<T: Serialize>(&self, topic: &str, payload: &T) -> Result<(), SdkError> {
         self.emit_event_raw(self.mod_id.unwrap_or(""), topic, payload)

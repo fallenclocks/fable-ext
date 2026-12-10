@@ -172,6 +172,10 @@ impl FakeHostState {
             cosave_delete: Some(fake_cosave_delete),
             get_config_toml: Some(fake_get_config_toml),
             query_domain: Some(fake_query_domain),
+            resolve_id: Some(fake_resolve_id),
+            get_build_info: None,
+            hook_install: None,
+            hook_remove: None,
         }
     }
 
@@ -179,6 +183,21 @@ impl FakeHostState {
         let h = self.next_handle;
         self.next_handle += 1;
         FablexCallbackHandle(h)
+    }
+}
+
+unsafe extern "C" fn fake_resolve_id(
+    _ctx: *mut c_void,
+    _mod_id: FablexStr,
+    id: FablexStr,
+    out: *mut u64,
+) -> FablexStatus {
+    match unsafe { id.as_str() } {
+        Ok("player.apply_damage") => {
+            unsafe { *out = 0x1_4000_1234 };
+            FablexStatus::Ok
+        }
+        _ => FablexStatus::ErrNotFound,
     }
 }
 
@@ -1973,4 +1992,25 @@ fn domain_callback_trampolines_trap_panics_and_config_file_too_large_status() {
         max: 4_194_304,
     });
     assert_eq!(cfg_err.to_status(), FablexStatus::ErrQuotaExceeded);
+}
+
+#[test]
+fn host_api_resolve_id_and_missing_optional_pointers() {
+    let mut state = FakeHostState::default();
+    let raw = state.host_api();
+    // SAFETY: `raw` is a fully populated host table that outlives `api`.
+    let api = unsafe { HostApi::from_raw_for_mod(&raw, "addr_test") }.expect("host api");
+    assert_eq!(
+        api.resolve_id("player.apply_damage").unwrap(),
+        0x1_4000_1234
+    );
+    assert!(api.resolve_id("nope.missing").is_err());
+    assert!(matches!(
+        api.build_info_json(),
+        Err(fablex_sdk::SdkError::MissingFunctionPointer {
+            field: "get_build_info",
+            ..
+        })
+    ));
+    assert!(api.hook_remove(1).is_err());
 }

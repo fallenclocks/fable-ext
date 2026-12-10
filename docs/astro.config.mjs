@@ -44,6 +44,7 @@ export default defineConfig({
             { label: 'JSON Schemas', slug: 'reference/schemas' },
             { label: 'ABI, Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
             { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
+            { label: 'Address Library & Hooks', slug: 'reference/address-library' },
           ],
         },
         {

@@ -251,6 +251,34 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
         ));
     }
 
+    // Step 4b: Address library. Resolve every ID for this build, then disable only the
+    // mods whose `requires_ids` did not resolve (FX-E304); everything else keeps loading.
+    let (addressing, addr_log) = crate::addressing::boot_for_runtime(&mods_dir, &*bridge);
+    for msg in &addr_log {
+        let line = serde_json::json!({
+            "code": "FX-I030",
+            "level": "info",
+            "component": "fablex-addrlib",
+            "message": msg,
+        })
+        .to_string();
+        append_runtime_log(&mods_dir, &line);
+    }
+    let required = addressing.filter_required_ids(outcome.resolved_mods.clone());
+    for diag in &required.diagnostics {
+        let line = serde_json::json!({
+            "code": diag.code.as_str(),
+            "level": diag.severity.to_string(),
+            "component": "fablex-addrlib",
+            "message": diag.what,
+            "why": diag.why,
+        })
+        .to_string();
+        append_runtime_log(&mods_dir, &line);
+    }
+    let resolved_mods = required.kept;
+    crate::addressing::set_active(Some(Arc::clone(&addressing)));
+
     // Step 5-6: Boot Tier 2 Lua 5.4 VMs (with per-mod quarantine isolation).
     let cfg_override_dir = mods_dir.join("_config");
     let script_host = Arc::new(ScriptHost::new(ScriptHostOptions {
@@ -261,7 +289,8 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
             .is_dir()
             .then_some(cfg_override_dir.clone()),
     }));
-    script_host.load_resolved_mods(&outcome.resolved_mods, Some(&mut tx));
+    script_host.set_addressing(Some(addressing as Arc<dyn fablex_addrlib::Addressing>));
+    script_host.load_resolved_mods(&resolved_mods, Some(&mut tx));
     let lua_diags = script_host.take_diagnostics();
     for diag in &lua_diags {
         let line = serde_json::json!({
@@ -280,7 +309,7 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
 
     // Step 7: Load Tier 3 native plugins under C SEH guard (atomic rollback on registration error).
     let mut merged_configs = BTreeMap::new();
-    for resolved in &outcome.resolved_mods {
+    for resolved in &resolved_mods {
         let user_toml = mods_dir
             .join("_config")
             .join(format!("{}.toml", resolved.mod_id));
@@ -295,7 +324,7 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
         domain_available: [true; 6],
     });
 
-    for resolved in &outcome.resolved_mods {
+    for resolved in &resolved_mods {
         if let (Some(ref mod_dir), Some(ref tiers)) = (&resolved.mod_dir, &resolved.manifest.tiers)
         {
             for rel_dll in &tiers.plugins {
@@ -449,6 +478,7 @@ pub fn shutdown_runtime() -> FablexStatus {
             .script_host
             .dispatch_lifecycle_global("on_shutdown", None);
         rt.native_plugins.unload_all();
+        crate::addressing::set_active(None);
         if let Some(tx) = rt.transaction_log.take() {
             let _ = tx.rollback("runtime shutdown cleanup", std::iter::empty::<String>());
         }

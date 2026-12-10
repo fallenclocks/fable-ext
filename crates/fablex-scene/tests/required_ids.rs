@@ -25,7 +25,7 @@ fn base(mod_id: &str) -> serde_json::Value {
         "mod_id": mod_id,
         "name": mod_id,
         "version": "1.0.0",
-        "abi_version": "1.0"
+        "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR)
     })
 }
 

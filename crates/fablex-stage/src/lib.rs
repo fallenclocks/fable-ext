@@ -1,6 +1,7 @@
 //! FableExt runtime orchestrator (`fablex_core.dll`), MSVC C SEH attribution shim,
 //! USVFS-safe `PollWatcher` hot-reloader, and out-of-process crashwatch bundle packer.
 
+pub mod addressing;
 pub mod crash_protocol;
 pub mod hot_reload;
 pub mod native_loader;
