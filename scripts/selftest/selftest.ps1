@@ -57,6 +57,18 @@
 .PARAMETER SignKey
   Optional SSH private key (trusted testers only) used to sign ingame-report.json with
   ssh-keygen -Y sign. Defaults to the FABLEXT_SIGNING_KEY environment variable.
+
+.PARAMETER NoPost
+  Do not offer to post the report comment to the pull request at the end. Without it, the
+  script asks first (naming the GitHub account) and posts only with the GitHub CLI (gh)
+  you signed in with yourself.
+
+.PARAMETER PostReport
+  Only offer to post the report of an earlier run: the path of its local\selftest\<run>
+  folder. Use it after gh auth login or gh auth switch.
+
+.PARAMETER Pr
+  Pull request number to post to, when the bundle does not name one.
 #>
 [CmdletBinding()]
 param(
@@ -72,7 +84,10 @@ param(
     [switch]$KeepInstalled,
     [switch]$NoOpen,
     [string]$RenderReport = '',
-    [string]$SignKey = $env:FABLEXT_SIGNING_KEY
+    [string]$SignKey = $env:FABLEXT_SIGNING_KEY,
+    [switch]$NoPost,
+    [string]$PostReport = '',
+    [int]$Pr = 0
 )
 
 Set-StrictMode -Version 2.0
@@ -932,6 +947,14 @@ if ($RenderReport) {
     exit 0
 }
 
+if ($PostReport) {
+    $reportFile = Join-Path $PostReport 'ingame-report.json'
+    if (-not (Test-Path -LiteralPath $reportFile)) { Stop-WithMessage "No ingame-report.json in $PostReport. Pass the run folder from local\selftest." }
+    $commit = [string](Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json).commit
+    [void](Send-ReportComment -RunDir $PostReport -Stamp (Read-BundleStamp $BundleDir) -Commit $commit -Pr $Pr)
+    exit 0
+}
+
 $prof = Import-GameProfile $Game
 $isGamePassRun = $Scenario -contains 'gamepass'
 if ($isGamePassRun -and @($Scenario).Count -gt 1) {
@@ -1109,7 +1132,15 @@ Write-Host "    Summary:"
 Write-Host ''
 Write-Host $result.Summary
 Write-Host "    In-game report for commit $($ingame.Commit) ($(if ($ingame.Signed) { 'signed' } else { 'unsigned' })): $runDir\ingame-report.json"
-Write-Host '    A pull request comment with the summary and the report is copied to the clipboard.'
-Write-Host '    Paste it as a comment on the pull request (or into the chat). It is also saved as pr-comment.md.'
+Write-Host '    A pull request comment with the summary and the report is copied to the clipboard'
+Write-Host '    and saved as pr-comment.md.'
 try { Set-Clipboard -Value $ingame.Comment } catch { }
+$postedUrl = $null
+if (-not $NoPost -and [Environment]::UserInteractive) {
+    Write-Step 'Post the report to the pull request?'
+    $postedUrl = Send-ReportComment -RunDir $runDir -Stamp $bundleStamp -Commit $ingame.Commit -Pr $Pr
+}
+if (-not $postedUrl) {
+    Write-Host '    Paste the comment from your clipboard on the pull request you tested (or into the chat).'
+}
 if (-not $NoOpen) { Start-Process (Join-Path $runDir 'report.html') }
