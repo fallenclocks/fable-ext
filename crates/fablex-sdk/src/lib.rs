@@ -7,6 +7,7 @@
 #![deny(missing_docs)]
 
 pub mod config;
+pub mod config_ui;
 pub mod cosave;
 #[cfg(feature = "experimental-domains")]
 pub mod domains;
@@ -26,6 +27,10 @@ pub const CRATE_NAME: &str = "fablex-sdk";
 pub use config::{
     deep_merge_toml, load_mod_config, save_user_config_override, validate_mod_id, ConfigError,
     MAX_CONFIG_FILE_BYTES, MAX_TOML_MERGE_DEPTH,
+};
+pub use config_ui::{
+    ConfigUiDocument, ConfigUiError, ConfigUiIssue, ConfigValueError, Setting, SettingKind,
+    CONFIG_UI_FILE_NAME, CONFIG_UI_SCHEMA_VERSION,
 };
 pub use cosave::{
     cosave_path_for_save, crc32_ieee, validate_cosave_slug, validate_namespaced_key, CoSaveError,

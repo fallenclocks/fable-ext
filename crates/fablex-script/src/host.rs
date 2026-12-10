@@ -632,6 +632,17 @@ impl ScriptHost {
         }
     }
 
+    /// Returns the sorted `mod_id`s of all registered VMs (active or quarantined).
+    #[must_use]
+    pub fn loaded_mod_ids(&self) -> Vec<String> {
+        self.vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect()
+    }
+
     /// Returns the lifecycle [`ModVmStatus`] for `mod_id`, if registered.
     #[must_use]
     pub fn mod_status(&self, mod_id: &str) -> Option<ModVmStatus> {
@@ -687,7 +698,30 @@ impl ScriptHost {
             .diagnostics
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        self.shared
+            .diagnostics_drained
+            .fetch_add(g.len() as u64, Ordering::AcqRel);
         std::mem::take(&mut *g)
+    }
+
+    /// Returns diagnostics recorded at or after sequence number `seq`, plus the
+    /// sequence number to pass next time.
+    ///
+    /// Sequence numbers count every diagnostic ever recorded and never go backwards,
+    /// even when another consumer drains them with [`Self::take_diagnostics`], so a
+    /// reader never skips new entries. Entries drained before they were read are gone.
+    #[must_use]
+    pub fn diagnostics_since(&self, seq: u64) -> (Vec<Diagnostic>, u64) {
+        let g = self
+            .shared
+            .diagnostics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let drained = self.shared.diagnostics_drained.load(Ordering::Acquire);
+        let start = usize::try_from(seq.saturating_sub(drained))
+            .unwrap_or(usize::MAX)
+            .min(g.len());
+        (g[start..].to_vec(), drained + g.len() as u64)
     }
 
     /// Returns all log lines recorded via `fablex.log.*`.

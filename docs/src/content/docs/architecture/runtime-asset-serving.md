@@ -1,0 +1,87 @@
+---
+title: Runtime Asset Serving
+description: How FableExt serves replacement meshes, textures and data to the game at runtime, with no archive rebuilds and no decryption keys.
+---
+
+Body, outfit and mesh mods must work the way OBody-style mods do: drop files in, launch, done.
+There is no BodySlide- or Nemesis-style rebuild step, and FableExt never repacks game archives.
+
+## Why runtime serving
+
+Forza Horizon 5, the closest public relative of Fable's engine, encrypts its archives and
+database with TransformIT. Public tools can decrypt them but cannot re-encrypt, because the
+signing keys are private. FableExt ships no keys at all. So instead of editing archives,
+FableExt intercepts the game's file requests and answers them with the mod's file.
+
+## Two layers
+
+| Layer | Where it hooks | Status |
+| :--- | :--- | :--- |
+| 1. Engine mount layer | ForzaTech's logical asset lookup, where `Media\...` paths resolve to archive offsets, after decryption | Hook point must be found on the real build (Day-1 recon) |
+| 2. Loose-file fallback | `CreateFileW` and `IDStorageFactory::OpenFile`, above MO2's USVFS | Implemented in `forzatech-bridge` |
+
+Layer 1 is preferred: it sees the logical asset path for every read, including files packed in
+archives, and serves bytes in place of the decrypted payload. Layer 2 covers any asset the game
+opens as a loose file, and it works on day one without any engine knowledge.
+
+Both layers share one override table (`VfsOverrideTable`), so a mod mounts a path once and
+whichever layer the game uses picks it up.
+
+### Choosing on Day 1
+
+Run Recon Mode (see the [Day-1 Recon Triage Playbook](/architecture/day1-recon-playbook/)) and
+check the `CreateFileW` and DirectStorage logs:
+
+1. **The game opens loose `Media\...` files.** Layer 2 is enough for those assets. Ship it.
+2. **The game opens only archives.** Layer 2 never sees individual assets. Find the mount-layer
+   function that maps a logical path to archive data (search for the asset path strings the
+   game logs, then for their callers), add it to the address library, and route it through the
+   same override table.
+3. **Archives are encrypted per file.** Layer 1 has to hook after decryption, so the bytes the
+   game receives are the mod's plain bytes. FableExt never needs to encrypt anything.
+
+## Hook-path rules
+
+File hooks run on the game's streaming threads, so they must be cheap and must not re-enter.
+
+- **Precomputed index.** Mounting or unmounting rebuilds a `RedirectIndex` off the hot path and
+  swaps it in atomically (`ArcSwap`). Lookups never take a lock.
+- **No allocation.** `VfsOverrideTable::resolve_wide` takes the raw UTF-16 path straight from
+  the hook. One right-to-left pass hashes every `\`-separated suffix; candidates are confirmed by
+  a case-insensitive compare. The redirect target is stored as a NUL-terminated UTF-16 path, so
+  the hook passes it to the original function without converting. Only Recon Mode logging
+  allocates, and only when it is switched on.
+- **Longest suffix wins.** `Media\Characters\Hero\body.modelbin` beats `body.modelbin`.
+  Matching is case-insensitive for ASCII, `/` and `\` are interchangeable, and `\\?\` and
+  `\??\` prefixes are ignored.
+- **Re-entrancy.** `TL_IN_HOOK` stops a redirected open from being redirected again, which also
+  keeps MO2's USVFS working.
+- **Pre-materialized data.** Patched `.bxml` files are written to `_runtime/cache/` at boot, as
+  real `.bxml`, before streaming starts. Nothing is merged inside a hook.
+
+## Proving a replacement was served
+
+Every redirect bumps a per-path counter: `VfsOverrideTable::hit_count(&VPath)`, or
+`hit_counts()` for all of them. Counters survive unmount and remount. The engine contract suite
+uses them to prove the game actually loaded a replacement mesh, rather than relying on a
+screenshot alone.
+
+## Whole-file replacement (body and outfit mods)
+
+A body or outfit replacer ships the same relative path as the game asset under its mod's
+`assets/` folder, for example `assets/Media/Characters/Hero/body.modelbin` with its textures
+next to it. At boot FableExt mounts every file under `assets/` in load order; the last mod to
+provide a path wins, and conflicts are reported by `fablex check` and in MO2.
+
+## Later: morphs and animations
+
+Runtime body morphs and outfit fitting (OBody-style sliders), and registering new animations
+without a Nemesis-style generation step, both need the `.modelbin` skeleton, morph and
+animation data mapped on the real game. They build on this layer and are tracked separately.
+
+## What still needs the real game
+
+- Whether Fable reads any assets as loose files, and through which API.
+- The engine mount-layer function and its signature, for the address library.
+- Whether assets are read through DirectStorage with `DSTORAGE_REQUEST_SOURCE_FILE`, in which
+  case Layer 2's `OpenFile` hook applies, or from memory, in which case only Layer 1 does.

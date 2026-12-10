@@ -1,5 +1,9 @@
 name = "fable-ext"
 compatibility_date = "2026-04-01"
+# Pull-request Previews (Workers Builds runs `npx wrangler preview` on non-main
+# branches). The block can stay empty: the docs site is static assets only.
+preview_urls = true
+previews = { }
 
 [assets]
 directory = "./dist"

@@ -115,6 +115,9 @@ pub fn run_check_pipeline(
 
             // 3. Tier 1 ForzaTech binary asset header validation (FX-E203).
             validate_mod_assets(&resolved.mod_id, mod_dir, &mut diagnostics);
+
+            // 4. Optional config.ui.toml settings description (FX-E113 / FX-E114).
+            validate_config_ui(&schemas, &resolved.mod_id, mod_dir, &mut diagnostics);
         }
     }
 
@@ -435,4 +438,103 @@ fn print_human_report(report: &CheckReport) {
         "Summary: ok={} | errors={} warnings={} info={}",
         report.ok, report.summary.errors, report.summary.warnings, report.summary.info
     );
+}
+
+/// Validates `<mod_dir>/config.ui.toml` (if present): syntax, `schemas/config_ui.schema.json`,
+/// and internal consistency emit `FX-E113`; disagreement with `config.defaults.toml` emits
+/// `FX-E114` (one diagnostic per offending setting).
+pub fn validate_config_ui(
+    schemas: &SchemaSuite,
+    mod_id: &str,
+    mod_dir: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let path = mod_dir.join(fablex_sdk::CONFIG_UI_FILE_NAME);
+    if !path.is_file() {
+        return;
+    }
+    let loc = path.display().to_string();
+    let e113 = |why: String, fix: &str| {
+        Diagnostic::new(
+            ErrorCode::FxE113,
+            Severity::Error,
+            format!("Settings description for '{mod_id}' is invalid"),
+            vec![mod_id.to_owned()],
+            why,
+            fix,
+        )
+        .with_location(loc.clone())
+    };
+    let fix = "Fix config.ui.toml to match schemas/config_ui.schema.json.";
+
+    let Ok(raw) = fs::read_to_string(&path) else {
+        diagnostics.push(e113("file is not readable UTF-8 text".to_owned(), fix));
+        return;
+    };
+    let json = match toml::from_str::<toml::Value>(&raw)
+        .map_err(|e| e.to_string())
+        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            diagnostics.push(e113(format!("TOML parse error: {e}"), fix));
+            return;
+        }
+    };
+    let errors = schemas.validate(SchemaKind::ConfigUi, &json);
+    if !errors.is_empty() {
+        diagnostics.push(e113(errors.join("; "), fix));
+        return;
+    }
+    let doc = match fablex_sdk::ConfigUiDocument::from_toml_str(&raw) {
+        Ok(d) => d,
+        Err(e) => {
+            diagnostics.push(e113(e.to_string(), fix));
+            return;
+        }
+    };
+    let structural = doc.validate_structure();
+    if !structural.is_empty() {
+        let why = structural
+            .iter()
+            .map(|i| format!("{}: {}", i.location, i.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        diagnostics.push(e113(why, "Make ids and keys unique and bounds consistent."));
+        return;
+    }
+
+    let defaults = match fablex_sdk::ConfigUiDocument::load_defaults(mod_dir) {
+        Ok(d) => d,
+        Err(e) => {
+            diagnostics.push(
+                Diagnostic::new(
+                    ErrorCode::FxE114,
+                    Severity::Error,
+                    format!("Settings for '{mod_id}' cannot be checked against config.defaults.toml"),
+                    vec![mod_id.to_owned()],
+                    e.to_string(),
+                    "Ship a valid config.defaults.toml containing every key declared in config.ui.toml.",
+                )
+                .with_location(loc),
+            );
+            return;
+        }
+    };
+    for issue in doc.validate_against_defaults(&defaults) {
+        diagnostics.push(
+            Diagnostic::new(
+                ErrorCode::FxE114,
+                Severity::Error,
+                format!(
+                    "Setting '{}' in '{mod_id}' disagrees with config.defaults.toml",
+                    issue.location
+                ),
+                vec![mod_id.to_owned()],
+                issue.message,
+                "Align the setting's key, type, bounds, or options with config.defaults.toml.",
+            )
+            .with_location(loc.clone()),
+        );
+    }
 }

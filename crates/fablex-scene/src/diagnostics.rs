@@ -69,6 +69,10 @@ pub enum ErrorCode {
     FxE109,
     /// Invalid `fablex_load_order.json` syntax or schema violation.
     FxE112,
+    /// Invalid `config.ui.toml` settings description (syntax, schema, or internal consistency).
+    FxE113,
+    /// `config.ui.toml` setting disagrees with `config.defaults.toml` (missing key, type, bounds).
+    FxE114,
     /// Invalid `.patch.json` schema or forbidden positional selector (`[N]`).
     FxE201,
     /// Typed value coercion or arithmetic type mismatch against ForzaTech field type.
@@ -111,7 +115,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -119,6 +123,8 @@ impl ErrorCode {
         Self::FxE108,
         Self::FxE109,
         Self::FxE112,
+        Self::FxE113,
+        Self::FxE114,
         Self::FxE201,
         Self::FxE202,
         Self::FxE203,
@@ -151,6 +157,8 @@ impl ErrorCode {
             Self::FxE108 => "FX-E108",
             Self::FxE109 => "FX-E109",
             Self::FxE112 => "FX-E112",
+            Self::FxE113 => "FX-E113",
+            Self::FxE114 => "FX-E114",
             Self::FxE201 => "FX-E201",
             Self::FxE202 => "FX-E202",
             Self::FxE203 => "FX-E203",
@@ -183,7 +191,9 @@ impl ErrorCode {
             | Self::FxE104
             | Self::FxE108
             | Self::FxE109
-            | Self::FxE112 => ErrorCategory::ManifestAndLoadOrder,
+            | Self::FxE112
+            | Self::FxE113
+            | Self::FxE114 => ErrorCategory::ManifestAndLoadOrder,
             Self::FxE201
             | Self::FxE202
             | Self::FxE203
@@ -217,6 +227,8 @@ impl ErrorCode {
             | Self::FxE108
             | Self::FxE109
             | Self::FxE112
+            | Self::FxE113
+            | Self::FxE114
             | Self::FxE201
             | Self::FxE202
             | Self::FxE203
@@ -243,6 +255,8 @@ impl ErrorCode {
             Self::FxE108 => "Mod requires an unsupported FableExt C ABI version",
             Self::FxE109 => "Required 0.x-experimental RPG domain is unavailable",
             Self::FxE112 => "Invalid fablex_load_order.json schema or syntax",
+            Self::FxE113 => "Invalid config.ui.toml settings description",
+            Self::FxE114 => "config.ui.toml setting disagrees with config.defaults.toml",
             Self::FxE201 => "Invalid patch schema or forbidden positional selector [N]",
             Self::FxE202 => "Typed coercion or arithmetic mismatch in patch operation",
             Self::FxE203 => "Invalid or corrupt ForzaTech binary asset header",
@@ -310,6 +324,8 @@ impl FromStr for ErrorCode {
             "FX-E108" => Ok(Self::FxE108),
             "FX-E109" => Ok(Self::FxE109),
             "FX-E112" => Ok(Self::FxE112),
+            "FX-E113" => Ok(Self::FxE113),
+            "FX-E114" => Ok(Self::FxE114),
             "FX-E201" => Ok(Self::FxE201),
             "FX-E202" => Ok(Self::FxE202),
             "FX-E203" => Ok(Self::FxE203),

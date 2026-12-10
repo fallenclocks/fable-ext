@@ -1,0 +1,92 @@
+'use strict';
+// Vortex entry point. Everything testable lives in lib/; this file only wires
+// Vortex APIs (not unit-testable without Vortex).
+
+const fs = require('fs');
+const path = require('path');
+const { selectors, util } = require('vortex-api');
+const check = require('./lib/check');
+const { runCheck } = require('./lib/runner');
+
+const MODS_FOLDER = 'FableExtMods'; // same layout as mo2-plugin/game_fable.py
+const NOTIF_ID = 'fablex-diagnostics';
+
+function settingsFile() {
+  return path.join(util.getVortexPath('userData'), 'fablex-diagnostics.json');
+}
+function loadSettings() {
+  const defaults = { cliPath: '', timeoutSeconds: 15, includeWarnings: true, includeInfo: false };
+  try { return { ...defaults, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch (_) { return defaults; }
+}
+function saveSettings(s) {
+  try { fs.writeFileSync(settingsFile(), JSON.stringify(s, null, 2)); } catch (_) { /* non-fatal */ }
+}
+
+function main(context) {
+  let last = { diagnostics: [], problems: [], at: null };
+
+  const gameInfo = (state) => {
+    const gameId = selectors.activeGameId(state);
+    if (!check.isFableGame(gameId)) return null;
+    const discovery = util.getSafe(state, ['settings', 'gameMode', 'discovered', gameId], undefined);
+    if (!discovery || !discovery.path) return null;
+    return { gameId, gameDir: discovery.path, modsDir: path.join(discovery.path, MODS_FOLDER) };
+  };
+
+  const run = async (api) => {
+    const info = gameInfo(api.getState());
+    if (!info) return null;
+    if (!fs.existsSync(info.modsDir)) { last = { diagnostics: [], problems: [], at: new Date() }; return last; }
+    const s = loadSettings();
+    const res = await runCheck({ modsDir: info.modsDir, gameDir: info.gameDir,
+      explicitPath: s.cliPath, includeWarnings: s.includeWarnings, includeInfo: s.includeInfo, timeoutMs: s.timeoutSeconds * 1000 });
+    last = { ...res, at: new Date() };
+    return last;
+  };
+
+  const showDetails = (api) => {
+    const text = [check.formatReportText(last.diagnostics), ...last.problems.map((p) => `${p.short}\n${p.long}`)].join('\n\n');
+    return api.showDialog('info', 'FableExt conflict report', { text }, [{ label: 'Close' }]);
+  };
+
+  const notify = (api) => {
+    const n = check.notificationFor(last.diagnostics);
+    if (!n) { api.dismissNotification(NOTIF_ID); return; }
+    api.sendNotification({ id: NOTIF_ID, type: n.type, title: n.title, message: n.message,
+      actions: [{ title: 'Details', action: () => showDetails(api) }] });
+  };
+
+  // Health check (Vortex "Dashboard > Diagnostics" style test). Runs on game
+  // activation and after settings/mod changes; Vortex shows failures with Details.
+  context.registerTest('fablex-check', 'gamemode-activated', async () => {
+    const res = await run(context.api);
+    if (!res) return undefined;
+    const failure = check.buildTestResult(res.diagnostics)
+      || (res.problems[0] && { severity: 'warning', short: res.problems[0].short, long: res.problems[0].long });
+    return failure ? { description: { short: failure.short, long: failure.long }, severity: failure.severity } : undefined;
+  });
+
+  // On-demand action in the Mods page toolbar.
+  context.registerAction('mod-icons', 300, 'refresh', {}, 'Check FableExt conflicts', async () => {
+    const res = await run(context.api);
+    if (!res) { context.api.sendNotification({ type: 'info', message: 'Select Fable as the active game to run fablex check.', displayMS: 4000 }); return; }
+    if (!res.diagnostics.length && !res.problems.length) {
+      context.api.sendNotification({ id: NOTIF_ID, type: 'success', message: 'fablex check: no problems', displayMS: 3000 });
+      return;
+    }
+    notify(context.api);
+    showDetails(context.api);
+  }, () => check.isFableGame(selectors.activeGameId(context.api.getState())));
+
+  context.once(() => {
+    // After every deploy: re-run and notify. did-deploy args: (profileId, newDeployment).
+    context.api.onAsync('did-deploy', async () => {
+      const res = await run(context.api);
+      if (res) notify(context.api);
+    });
+  });
+
+  return true;
+}
+
+module.exports = { default: main };

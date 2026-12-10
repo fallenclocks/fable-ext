@@ -427,3 +427,99 @@ on_world_ready = nil
 ---@type fun(dt_seconds: number)?
 on_tick = nil
 
+
+-- Cheat-ready gameplay bindings. Item and stat IDs are namespaced strings
+-- ("fable:health_potion"). Until the game build is mapped, is_available() returns
+-- false and every other function raises an error; the IDs listed by known_items()
+-- and known_stats() are PLACEHOLDERS that may change when real IDs are mapped.
+
+---@class FablexPlayer
+local FablexPlayer = {}
+
+---Whether gameplay functions are mapped for the running game build.
+---@return boolean
+function FablexPlayer.is_available() end
+
+---@return number health
+function FablexPlayer.get_health() end
+
+---Sets current health (0 to 1e9), clamped to max health.
+---@param health number
+---@return number applied_health
+function FablexPlayer.set_health(health) end
+
+---@return number max_health
+function FablexPlayer.get_max_health() end
+
+---Sets max health (above 0, up to 1e9). Current health is lowered to fit.
+---@param max_health number
+function FablexPlayer.set_max_health(max_health) end
+
+---@return number multiplier
+function FablexPlayer.get_damage_multiplier() end
+
+---Scales damage the player deals (0 to 1000, 1 is normal).
+---@param multiplier number
+function FablexPlayer.set_damage_multiplier(multiplier) end
+
+---@return boolean enabled
+function FablexPlayer.get_god_mode() end
+
+---Makes the player ignore incoming damage.
+---@param enabled boolean
+function FablexPlayer.set_god_mode(enabled) end
+
+---@class FablexInventory
+local FablexInventory = {}
+
+---Whether gameplay functions are mapped for the running game build.
+---@return boolean
+function FablexInventory.is_available() end
+
+---Adds items to the player's inventory (count 1 to 9999, default 1).
+---@param item_id string
+---@param count? integer
+---@return integer new_total
+function FablexInventory.add_item(item_id, count) end
+
+---Removes up to `count` items (1 to 9999, default 1).
+---@param item_id string
+---@param count? integer
+---@return integer removed
+function FablexInventory.remove_item(item_id, count) end
+
+---@param item_id string
+---@return integer count
+function FablexInventory.get_count(item_id) end
+
+---Item IDs the running build knows, sorted.
+---@return string[]
+function FablexInventory.known_items() end
+
+---@class FablexStats
+local FablexStats = {}
+
+---Whether gameplay functions are mapped for the running game build.
+---@return boolean
+function FablexStats.is_available() end
+
+---@param stat_id string
+---@return number value
+function FablexStats.get(stat_id) end
+
+---Sets a stat (-1e9 to 1e9).
+---@param stat_id string
+---@param value number
+function FablexStats.set(stat_id, value) end
+
+---Stat IDs the running build knows, sorted.
+---@return string[]
+function FablexStats.known_stats() end
+
+---@class FablexApi
+---@field player FablexPlayer
+---@field inventory FablexInventory
+---@field stats FablexStats
+fablex.player = FablexPlayer
+fablex.inventory = FablexInventory
+fablex.stats = FablexStats

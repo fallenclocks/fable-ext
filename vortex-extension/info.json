@@ -1,0 +1,6 @@
+{
+  "name": "FableExt Diagnostics",
+  "author": "fable-ext contributors",
+  "version": "0.1.0",
+  "description": "Runs `fablex check --json` on the deployed FableExt mod set and reports conflicts, schema errors and dependency problems in Vortex."
+}

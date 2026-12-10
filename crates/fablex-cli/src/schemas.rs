@@ -14,6 +14,9 @@ pub const PATCH_SCHEMA_JSON: &str = include_str!("../../../schemas/patch.schema.
 /// Raw source of `schemas/load_order.schema.json`.
 pub const LOAD_ORDER_SCHEMA_JSON: &str = include_str!("../../../schemas/load_order.schema.json");
 
+/// Raw source of `schemas/config_ui.schema.json`.
+pub const CONFIG_UI_SCHEMA_JSON: &str = include_str!("../../../schemas/config_ui.schema.json");
+
 /// Which locked schema contract to validate against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SchemaKind {
@@ -23,6 +26,8 @@ pub enum SchemaKind {
     Patch,
     /// `schemas/load_order.schema.json`
     LoadOrder,
+    /// `schemas/config_ui.schema.json`
+    ConfigUi,
 }
 
 impl SchemaKind {
@@ -33,6 +38,7 @@ impl SchemaKind {
             Self::Manifest => MANIFEST_SCHEMA_JSON,
             Self::Patch => PATCH_SCHEMA_JSON,
             Self::LoadOrder => LOAD_ORDER_SCHEMA_JSON,
+            Self::ConfigUi => CONFIG_UI_SCHEMA_JSON,
         }
     }
 
@@ -43,15 +49,17 @@ impl SchemaKind {
             Self::Manifest => "schemas/manifest.schema.json",
             Self::Patch => "schemas/patch.schema.json",
             Self::LoadOrder => "schemas/load_order.schema.json",
+            Self::ConfigUi => "schemas/config_ui.schema.json",
         }
     }
 }
 
-/// Compiled Draft 2020-12 validator bundle for all three FableExt schemas.
+/// Compiled Draft 2020-12 validator bundle for all FableExt schemas.
 pub struct SchemaSuite {
     manifest: Validator,
     patch: Validator,
     load_order: Validator,
+    config_ui: Validator,
 }
 
 impl fmt::Debug for SchemaSuite {
@@ -61,12 +69,13 @@ impl fmt::Debug for SchemaSuite {
 }
 
 impl SchemaSuite {
-    /// Compiles all three embedded Draft 2020-12 schemas with format validation enabled.
+    /// Compiles all embedded Draft 2020-12 schemas with format validation enabled.
     pub fn compile() -> Result<Self, String> {
         Ok(Self {
             manifest: compile_one(SchemaKind::Manifest)?,
             patch: compile_one(SchemaKind::Patch)?,
             load_order: compile_one(SchemaKind::LoadOrder)?,
+            config_ui: compile_one(SchemaKind::ConfigUi)?,
         })
     }
 
@@ -77,6 +86,7 @@ impl SchemaSuite {
             SchemaKind::Manifest => &self.manifest,
             SchemaKind::Patch => &self.patch,
             SchemaKind::LoadOrder => &self.load_order,
+            SchemaKind::ConfigUi => &self.config_ui,
         };
         validator
             .iter_errors(instance)

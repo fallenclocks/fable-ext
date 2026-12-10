@@ -35,6 +35,7 @@ pub(crate) fn install_fablex_bindings(
     fablex_tbl.raw_set("hooks", build_hooks_table(vm, host)?)?;
     fablex_tbl.raw_set("domains", build_domains_table(vm, host)?)?;
     fablex_tbl.raw_set("addr", build_addr_table(vm, host)?)?;
+    crate::gameplay::install_gameplay_bindings(lua, &fablex_tbl, host)?;
 
     lua.globals().raw_set("fablex", fablex_tbl)?;
     Ok(())

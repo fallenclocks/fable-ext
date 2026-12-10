@@ -1,0 +1,369 @@
+//! Cheat-ready `fablex.player`, `fablex.inventory` and `fablex.stats` Lua bindings
+//! over [`GameplayBridge`], plus their LuaLS stubs.
+//!
+//! The three tables always exist, even when the engine bridge has no gameplay
+//! implementation (the state of every build until its functions are mapped). In
+//! that case each table's `is_available()` returns `false` and every other
+//! function raises a Lua error naming the function. Arguments are checked before
+//! the bridge is called, so a bad argument is reported the same way on every bridge.
+//!
+//! Items and stats are named by namespaced string IDs (`"fable:health_potion"`);
+//! see [`fablex_bridge_api::gameplay`] for why, and for what the placeholder ID
+//! table does and does not promise.
+
+use std::sync::Arc;
+
+use fablex_bridge_api::gameplay::{
+    validate_damage_multiplier, validate_gameplay_id, validate_health, validate_item_count,
+    validate_max_health, validate_stat_value, GameplayBridge, MAX_ITEM_COUNT_PER_CALL,
+};
+use fablex_bridge_api::BridgeError;
+use mlua::{Error as LuaError, FromLuaMulti, IntoLuaMulti, Lua, Result as LuaResult, Table, Value};
+
+use crate::runtime::HostShared;
+
+fn fail(func: &str, detail: impl std::fmt::Display) -> LuaError {
+    LuaError::RuntimeError(format!("{func}: {detail}"))
+}
+
+fn bridge_err(func: &'static str) -> impl Fn(BridgeError) -> LuaError {
+    move |e| fail(func, e)
+}
+
+fn number_arg(func: &str, param: &str, value: &Value) -> LuaResult<f64> {
+    match value {
+        Value::Integer(i) => Ok(*i as f64),
+        Value::Number(n) => Ok(*n),
+        other => Err(fail(
+            func,
+            format!("'{param}' must be a number (got {})", other.type_name()),
+        )),
+    }
+}
+
+fn id_arg(func: &'static str, param: &'static str, value: &Value) -> LuaResult<String> {
+    let Value::String(s) = value else {
+        return Err(fail(
+            func,
+            format!(
+                "'{param}' must be a string ID like 'fable:health_potion' (got {})",
+                value.type_name()
+            ),
+        ));
+    };
+    let id = s.to_string_lossy();
+    validate_gameplay_id(param, &id).map_err(bridge_err(func))?;
+    Ok(id)
+}
+
+/// Parses an optional whole-number item count (`nil` means 1).
+fn count_arg(func: &'static str, value: &Value) -> LuaResult<u32> {
+    let whole = match value {
+        Value::Nil => 1,
+        Value::Integer(i) => *i,
+        Value::Number(n) if n.fract() == 0.0 && n.abs() < 1.0e15 => *n as i64,
+        Value::Number(n) => {
+            return Err(fail(
+                func,
+                format!("'count' must be a whole number (got {n})"),
+            ))
+        }
+        other => {
+            return Err(fail(
+                func,
+                format!("'count' must be a number (got {})", other.type_name()),
+            ))
+        }
+    };
+    let count = u32::try_from(whole).map_err(|_| {
+        fail(
+            func,
+            format!(
+                "invalid argument 'count': must be between 1 and {MAX_ITEM_COUNT_PER_CALL} (got {whole})"
+            ),
+        )
+    })?;
+    validate_item_count(count).map_err(bridge_err(func))
+}
+
+/// Registers `tbl[name]` as a function that runs `body` against the gameplay
+/// bridge, or raises a clear "unavailable" error when the bridge has none.
+fn bind<A, R>(
+    lua: &Lua,
+    tbl: &Table,
+    host: &Arc<HostShared>,
+    func: &'static str,
+    body: impl Fn(&Lua, &dyn GameplayBridge, A) -> LuaResult<R> + Send + 'static,
+) -> LuaResult<()>
+where
+    A: FromLuaMulti,
+    R: IntoLuaMulti,
+{
+    let host = Arc::clone(host);
+    let name = func.rsplit('.').next().unwrap_or(func);
+    tbl.raw_set(
+        name,
+        lua.create_function(move |lua_ref, args: A| {
+            let Some(bridge) = host.engine_bridge.query_gameplay() else {
+                let table = func.rsplit_once('.').map_or(func, |(t, _)| t);
+                return Err(fail(
+                    func,
+                    format!(
+                        "unavailable: gameplay functions are not mapped for this game build yet \
+                         (check {table}.is_available() first)"
+                    ),
+                ));
+            };
+            body(lua_ref, bridge, args)
+        })?,
+    )
+}
+
+fn new_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let tbl = lua.create_table()?;
+    let host = Arc::clone(host);
+    tbl.raw_set(
+        "is_available",
+        lua.create_function(move |_, ()| Ok(host.engine_bridge.query_gameplay().is_some()))?,
+    )?;
+    Ok(tbl)
+}
+
+fn string_list(lua: &Lua, ids: Vec<String>) -> LuaResult<Table> {
+    let out = lua.create_table_with_capacity(ids.len(), 0)?;
+    for (idx, id) in ids.into_iter().enumerate() {
+        out.raw_set(idx + 1, id)?;
+    }
+    Ok(out)
+}
+
+fn build_player_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let tbl = new_table(lua, host)?;
+
+    const GET_HEALTH: &str = "fablex.player.get_health";
+    bind(lua, &tbl, host, GET_HEALTH, |_, g, ()| {
+        g.player_health().map_err(bridge_err(GET_HEALTH))
+    })?;
+
+    const SET_HEALTH: &str = "fablex.player.set_health";
+    bind(lua, &tbl, host, SET_HEALTH, |_, g, v: Value| {
+        let health = number_arg(SET_HEALTH, "health", &v)?;
+        let health = validate_health(health).map_err(bridge_err(SET_HEALTH))?;
+        g.set_player_health(health).map_err(bridge_err(SET_HEALTH))
+    })?;
+
+    const GET_MAX: &str = "fablex.player.get_max_health";
+    bind(lua, &tbl, host, GET_MAX, |_, g, ()| {
+        g.player_max_health().map_err(bridge_err(GET_MAX))
+    })?;
+
+    const SET_MAX: &str = "fablex.player.set_max_health";
+    bind(lua, &tbl, host, SET_MAX, |_, g, v: Value| {
+        let max = number_arg(SET_MAX, "max_health", &v)?;
+        let max = validate_max_health(max).map_err(bridge_err(SET_MAX))?;
+        g.set_player_max_health(max).map_err(bridge_err(SET_MAX))
+    })?;
+
+    const GET_DMG: &str = "fablex.player.get_damage_multiplier";
+    bind(lua, &tbl, host, GET_DMG, |_, g, ()| {
+        g.damage_multiplier().map_err(bridge_err(GET_DMG))
+    })?;
+
+    const SET_DMG: &str = "fablex.player.set_damage_multiplier";
+    bind(lua, &tbl, host, SET_DMG, |_, g, v: Value| {
+        let mult = number_arg(SET_DMG, "multiplier", &v)?;
+        let mult = validate_damage_multiplier(mult).map_err(bridge_err(SET_DMG))?;
+        g.set_damage_multiplier(mult).map_err(bridge_err(SET_DMG))
+    })?;
+
+    const GET_GOD: &str = "fablex.player.get_god_mode";
+    bind(lua, &tbl, host, GET_GOD, |_, g, ()| {
+        g.god_mode().map_err(bridge_err(GET_GOD))
+    })?;
+
+    const SET_GOD: &str = "fablex.player.set_god_mode";
+    bind(lua, &tbl, host, SET_GOD, |_, g, v: Value| {
+        let Value::Boolean(enabled) = v else {
+            return Err(fail(
+                SET_GOD,
+                format!("'enabled' must be a boolean (got {})", v.type_name()),
+            ));
+        };
+        g.set_god_mode(enabled).map_err(bridge_err(SET_GOD))
+    })?;
+
+    Ok(tbl)
+}
+
+fn build_inventory_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let tbl = new_table(lua, host)?;
+
+    const ADD: &str = "fablex.inventory.add_item";
+    bind(lua, &tbl, host, ADD, |_, g, (id, count): (Value, Value)| {
+        let id = id_arg(ADD, "item_id", &id)?;
+        let count = count_arg(ADD, &count)?;
+        g.add_item(&id, count).map_err(bridge_err(ADD))
+    })?;
+
+    const REMOVE: &str = "fablex.inventory.remove_item";
+    bind(
+        lua,
+        &tbl,
+        host,
+        REMOVE,
+        |_, g, (id, count): (Value, Value)| {
+            let id = id_arg(REMOVE, "item_id", &id)?;
+            let count = count_arg(REMOVE, &count)?;
+            g.remove_item(&id, count).map_err(bridge_err(REMOVE))
+        },
+    )?;
+
+    const COUNT: &str = "fablex.inventory.get_count";
+    bind(lua, &tbl, host, COUNT, |_, g, id: Value| {
+        let id = id_arg(COUNT, "item_id", &id)?;
+        g.item_count(&id).map_err(bridge_err(COUNT))
+    })?;
+
+    const KNOWN: &str = "fablex.inventory.known_items";
+    bind(lua, &tbl, host, KNOWN, |lua_ref, g, ()| {
+        string_list(lua_ref, g.known_item_ids())
+    })?;
+
+    Ok(tbl)
+}
+
+fn build_stats_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
+    let tbl = new_table(lua, host)?;
+
+    const GET: &str = "fablex.stats.get";
+    bind(lua, &tbl, host, GET, |_, g, id: Value| {
+        let id = id_arg(GET, "stat_id", &id)?;
+        g.stat(&id).map_err(bridge_err(GET))
+    })?;
+
+    const SET: &str = "fablex.stats.set";
+    bind(lua, &tbl, host, SET, |_, g, (id, value): (Value, Value)| {
+        let id = id_arg(SET, "stat_id", &id)?;
+        let value = number_arg(SET, "value", &value)?;
+        let value = validate_stat_value(value).map_err(bridge_err(SET))?;
+        g.set_stat(&id, value).map_err(bridge_err(SET))
+    })?;
+
+    const KNOWN: &str = "fablex.stats.known_stats";
+    bind(lua, &tbl, host, KNOWN, |lua_ref, g, ()| {
+        string_list(lua_ref, g.known_stat_ids())
+    })?;
+
+    Ok(tbl)
+}
+
+/// Installs `player`, `inventory` and `stats` into the `fablex` table.
+pub(crate) fn install_gameplay_bindings(
+    lua: &Lua,
+    fablex_tbl: &Table,
+    host: &Arc<HostShared>,
+) -> LuaResult<()> {
+    fablex_tbl.raw_set("player", build_player_table(lua, host)?)?;
+    fablex_tbl.raw_set("inventory", build_inventory_table(lua, host)?)?;
+    fablex_tbl.raw_set("stats", build_stats_table(lua, host)?)?;
+    Ok(())
+}
+
+/// LuaLS stubs for the gameplay tables, appended to the generated `fablex_api.lua`.
+pub(crate) const GAMEPLAY_LUALS_STUBS: &str = r#"
+-- Cheat-ready gameplay bindings. Item and stat IDs are namespaced strings
+-- ("fable:health_potion"). Until the game build is mapped, is_available() returns
+-- false and every other function raises an error; the IDs listed by known_items()
+-- and known_stats() are PLACEHOLDERS that may change when real IDs are mapped.
+
+---@class FablexPlayer
+local FablexPlayer = {}
+
+---Whether gameplay functions are mapped for the running game build.
+---@return boolean
+function FablexPlayer.is_available() end
+
+---@return number health
+function FablexPlayer.get_health() end
+
+---Sets current health (0 to 1e9), clamped to max health.
+---@param health number
+---@return number applied_health
+function FablexPlayer.set_health(health) end
+
+---@return number max_health
+function FablexPlayer.get_max_health() end
+
+---Sets max health (above 0, up to 1e9). Current health is lowered to fit.
+---@param max_health number
+function FablexPlayer.set_max_health(max_health) end
+
+---@return number multiplier
+function FablexPlayer.get_damage_multiplier() end
+
+---Scales damage the player deals (0 to 1000, 1 is normal).
+---@param multiplier number
+function FablexPlayer.set_damage_multiplier(multiplier) end
+
+---@return boolean enabled
+function FablexPlayer.get_god_mode() end
+
+---Makes the player ignore incoming damage.
+---@param enabled boolean
+function FablexPlayer.set_god_mode(enabled) end
+
+---@class FablexInventory
+local FablexInventory = {}
+
+---Whether gameplay functions are mapped for the running game build.
+---@return boolean
+function FablexInventory.is_available() end
+
+---Adds items to the player's inventory (count 1 to 9999, default 1).
+---@param item_id string
+---@param count? integer
+---@return integer new_total
+function FablexInventory.add_item(item_id, count) end
+
+---Removes up to `count` items (1 to 9999, default 1).
+---@param item_id string
+---@param count? integer
+---@return integer removed
+function FablexInventory.remove_item(item_id, count) end
+
+---@param item_id string
+---@return integer count
+function FablexInventory.get_count(item_id) end
+
+---Item IDs the running build knows, sorted.
+---@return string[]
+function FablexInventory.known_items() end
+
+---@class FablexStats
+local FablexStats = {}
+
+---Whether gameplay functions are mapped for the running game build.
+---@return boolean
+function FablexStats.is_available() end
+
+---@param stat_id string
+---@return number value
+function FablexStats.get(stat_id) end
+
+---Sets a stat (-1e9 to 1e9).
+---@param stat_id string
+---@param value number
+function FablexStats.set(stat_id, value) end
+
+---Stat IDs the running build knows, sorted.
+---@return string[]
+function FablexStats.known_stats() end
+
+---@class FablexApi
+---@field player FablexPlayer
+---@field inventory FablexInventory
+---@field stats FablexStats
+fablex.player = FablexPlayer
+fablex.inventory = FablexInventory
+fablex.stats = FablexStats
+"#;
