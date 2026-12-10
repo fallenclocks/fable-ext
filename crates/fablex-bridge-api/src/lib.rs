@@ -21,6 +21,7 @@ pub mod overlay_ui;
 pub mod pattern;
 pub mod types;
 pub mod vpath;
+pub mod widgets;
 
 /// Canonical workspace crate name for `fablex-bridge-api`.
 pub const CRATE_NAME: &str = "fablex-bridge-api";
@@ -52,10 +53,14 @@ pub use mock::{
     MockCharacterBridge, MockCombatBridge, MockEconomyBridge, MockEngineBridge,
     MockNpcSocialBridge, MockUiBridge, MockWorldBridge, MountedOverride,
 };
-pub use overlay_ui::OverlayUiRegistry;
+pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;
 pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
     HookPoint, HookValue, OverrideHandle, OverrideSource, UiPanelHandle,
 };
 pub use vpath::VPath;
+pub use widgets::{
+    HistoryDirection, InputTextOptions, InputTextResult, KeyChord, KeyChordError, RecordingUi,
+    UiWindowHandle, WidgetBody, WidgetUi, WindowDrawCallback, WindowSpec,
+};
