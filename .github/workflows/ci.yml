@@ -244,7 +244,36 @@ jobs:
           if ($sehRc -eq 0) {
             throw "dummy-dx12-host --mode seh-crash unexpectedly exited 0"
           }
-          $zips = Get-ChildItem "$sehMods/_runtime/crash_reports" -Filter "crash_report_*.zip"
-          if (-not $zips) {
-            throw "Expected crash_report_*.zip after seh-crash"
+          $zips = @(Get-ChildItem "$sehMods/_runtime/crash_reports" -Filter "crash_report_*.zip")
+          if ($zips.Count -eq 0) {
+            throw "Expected crash_report_*.zip after seh-crash (rc=$sehRc)"
           }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zips[0].FullName)
+          try {
+            $entryNames = @($zip.Entries | ForEach-Object { $_.Name })
+            foreach ($req in @("crash.dmp", "attribution.json", "load_order.json", "mod_graph.json", "domains.json", "environment.json", "recent_logs.jsonl")) {
+              if ($entryNames -notcontains $req) {
+                throw "Crash bundle $($zips[0].Name) missing required entry '$req' (found: $($entryNames -join ', '))"
+              }
+            }
+            $dmpEntry = $zip.GetEntry("crash.dmp")
+            $dmpStream = $dmpEntry.Open()
+            $magic = New-Object byte[] 4
+            [void]$dmpStream.Read($magic, 0, 4)
+            $dmpStream.Dispose()
+            if ([System.Text.Encoding]::ASCII.GetString($magic) -ne "MDMP") {
+              throw "crash.dmp does not start with MDMP magic"
+            }
+            $attrStream = $zip.GetEntry("attribution.json").Open()
+            $attrReader = New-Object System.IO.StreamReader($attrStream)
+            $attrText = $attrReader.ReadToEnd()
+            $attrReader.Dispose()
+            if (($attrText -notmatch "ci_faulty_native") -or ($attrText -notmatch "FX-E405")) {
+              throw "attribution.json missing ci_faulty_native or FX-E405: $attrText"
+            }
+          } finally {
+            $zip.Dispose()
+          }
+          Write-Host "Verified live SEH crash bundle: $($zips[0].FullName) (rc=$sehRc, entries=$($entryNames.Count))"
+          exit 0

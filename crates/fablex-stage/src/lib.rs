@@ -45,7 +45,7 @@ mod tests {
 
     #[test]
     fn ring_buffer_caps_at_250_chronological_entries() {
-        let mut shm = Box::new(CrashSharedMemory::new());
+        let mut shm = CrashSharedMemory::new_boxed();
         for i in 0..310 {
             let line = serde_json::json!({ "seq": i, "msg": format!("entry-{i}") }).to_string();
             shm.push_log_line(&line);
@@ -63,7 +63,7 @@ mod tests {
     #[test]
     fn crash_bundle_zip_contains_all_7_required_artifacts() {
         let tmp = tempdir().unwrap();
-        let mut shm = Box::new(CrashSharedMemory::new());
+        let mut shm = CrashSharedMemory::new_boxed();
         shm.set_snapshots(
             r#"["ci_faulty_native"]"#,
             r#"[{"mod_id":"ci_faulty_native","version":"0.1.0"}]"#,

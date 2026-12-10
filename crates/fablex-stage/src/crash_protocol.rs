@@ -135,6 +135,23 @@ impl Default for CrashSharedMemory {
 }
 
 impl CrashSharedMemory {
+    /// Creates a heap-allocated, initialized [`CrashSharedMemory`] without placing the
+    /// ~180 KB structure on the thread stack (prevents Windows 1 MB test-thread stack overflow).
+    #[must_use]
+    #[allow(unsafe_code)]
+    pub fn new_boxed() -> Box<Self> {
+        let layout = std::alloc::Layout::new::<Self>();
+        // SAFETY: `CrashSharedMemory` is `#[repr(C)]` composed solely of atomics, integers,
+        // and byte arrays where all-zeros is a valid initialized representation.
+        let ptr = unsafe { std::alloc::alloc_zeroed(layout).cast::<Self>() };
+        if ptr.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        let mut boxed = unsafe { Box::from_raw(ptr) };
+        boxed.init_in_place();
+        boxed
+    }
+
     /// Creates an initialized [`CrashSharedMemory`] instance.
     #[must_use]
     pub fn new() -> Self {
@@ -167,7 +184,8 @@ impl CrashSharedMemory {
         shm
     }
 
-    /// Initializes an unmapped or zeroed [`CrashSharedMemory`] header cleanly.
+    /// Initializes an unmapped or zeroed [`CrashSharedMemory`] header cleanly in place
+    /// without allocating large temporary arrays on the stack.
     pub fn init_in_place(&mut self) {
         self.fault_recorded.store(0, Ordering::Relaxed);
         self.faulting_thread_id.store(0, Ordering::Relaxed);
@@ -183,7 +201,18 @@ impl CrashSharedMemory {
         self.mod_graph_len.store(0, Ordering::Relaxed);
         self.domains_len.store(0, Ordering::Relaxed);
         self.environment_len.store(0, Ordering::Relaxed);
-        self.logs = [const { LogRingSlot::zeroed() }; RING_BUFFER_CAPACITY];
+        self.fault_mod_id.fill(0);
+        self.callback_site.fill(0);
+        self.error_code.fill(0);
+        self.load_order_json.fill(0);
+        self.mod_graph_json.fill(0);
+        self.domains_json.fill(0);
+        self.environment_json.fill(0);
+        for slot in &mut self.logs {
+            slot.seq.store(0, Ordering::Relaxed);
+            slot.len.store(0, Ordering::Relaxed);
+            slot.data.fill(0);
+        }
         write_fixed_bytes(&mut self.error_code, &self.error_code_len, "FX-E405");
         write_fixed_bytes(&mut self.load_order_json, &self.load_order_len, "[]");
         write_fixed_bytes(&mut self.mod_graph_json, &self.mod_graph_len, "{}");
