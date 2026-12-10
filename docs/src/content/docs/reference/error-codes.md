@@ -20,7 +20,7 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E102` | `error` | Missing or SemVer-incompatible dependency declared in `dependencies` (or incompatible `optional_dependencies`). | Install the missing dependency or update the SemVer constraint in `manifest.json`. |
 | `FX-E103` | `error` | Active Fable Steam build does not satisfy `game_build_range`. | Update the mod for the active game build or adjust `game_build_range` if verified compatible. |
 | `FX-E104` | `error` | Dependency or `load_after` cycle detected in the mod graph. | Break the cycle between the listed `mods` by removing or relaxing a circular `dependencies` / `load_after` edge. |
-| `FX-E108` | `error` | Unsupported `abi_version` (major mismatch or host minor version older than mod requirement). | Recompile or update the mod for `abi_version: "0.1"` (`FABLEX_ABI_MAJOR = 1`), or update FableExt. |
+| `FX-E108` | `error` | Unsupported `abi_version` (major mismatch or host minor version older than mod requirement). | Recompile or update the mod for `abi_version: "0.1"` (`FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 1`), or update FableExt. While the ABI is `0.x` the minor must match exactly. |
 | `FX-E109` | `error` | One or more `required_domains` (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`) are unavailable or degraded. | Wait for an updated `forzatech-bridge` adapter or make the domain optional at runtime via `query_domain`. |
 | `FX-E112` | `error` | Invalid `fablex_load_order.json` against [`load_order.schema.json`](/schemas/load_order.schema.json). | Regenerate `fablex_load_order.json` via MO2 (`fablex_mo2_sync.py`) or `fablex check`, or remove it to use standalone fallback. |
 
@@ -52,6 +52,25 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | :--- | :--- | :--- | :--- |
 | `FX-E401` | `error` | Tier 2 Lua 5.4 syntax or runtime error; offending callback quarantined with file/line traceback while host and healthy mods stay alive. | Fix the Lua error shown in the traceback inside `scripts/*.lua`; hot-reload clears quarantine once fixed. |
 | `FX-E402` | `error` | Tier 2 Lua mod exceeded `max_memory_bytes` or `max_instructions_per_call` budget and was quarantined. | Optimize allocations/loops in the callback or raise `lua_limits` in `manifest.json` if justified. |
+| `FX-E403` | `error` | Co-save could not be written next to the game save, or the existing `<save>.fablex` file was unreadable. A corrupt file is renamed to `<save>.fablex.corrupt` and the session starts with an empty co-save. | Check disk space and write access to the save folder. Send the `.fablex.corrupt` file with your bug report. |
 | `FX-E405` | `error` | Tier 3 native plugin triggered an SEH hardware fault (e.g. `STATUS_ACCESS_VIOLATION`), attributed at the FFI boundary before fail-fast + crash zip capture. | Inspect `attribution.json` and `crash.dmp` inside `FableExtMods/_runtime/crash_reports/crash_report_*.zip` and disable or fix the attributed DLL. |
 | `FX-E406` | `error` / `warning` | Tier 3 native plugin returned a logical `FablexStatus::Err*` error code. | Check structured logs for the `FablexStatus` code and plugin `mod_id`. |
-| `FX-E407` | `warning` / `error` | Transactional boot rollback executed after preflight or `on_world_pre_init` failure. | Fix the root preflight/initialization error so VFS mounts, callbacks, and VMs can commit cleanly. |
+| `FX-E407` | `warning` / `error` | Either a transactional boot rollback (preflight or `on_world_pre_init` failure), or a single mod disabled at boot. Disabled-mod entries carry `"disabled": true` and `cause_codes` (for example `FX-E102`, `FX-E209`). Only the culprit and the mods that depend on it are disabled; the rest boot normally. | Fix the cause code listed for the disabled mod. For `FX-E209` the mod latest in load order is the one disabled; reorder or remove one side of the conflict. |
+
+## Runtime status codes (`FX-I*` / `FX-W*`)
+
+These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failures; they show how far boot got.
+
+| Code | Level | Meaning |
+| :--- | :--- | :--- |
+| `FX-I001` | `info` | Stage 0 boot: the proxy loaded `fablex_core.dll`, config was read, mods were checked and the VFS was materialized. |
+| `FX-I002` | `info` | Game build identified (file version, SHA-256 and Steam build id where available). |
+| `FX-I003` | `info` | Stage 1 boot on the first DX12 Present (or the fallback timer): co-saves, native plugins and Lua VMs are live. |
+| `FX-I004` | `info` | World ready: `on_world_ready` fired for Lua and native mods. |
+| `FX-I010` | `info` | Hot reload watcher started (only with `[dev] hot_reload = true`). |
+| `FX-I020` | `info` | A Lua mod was hot-reloaded. |
+| `FX-I030` | `info` | Co-save written next to the game save. |
+| `FX-I031` | `info` | Co-save loaded (or the save had none and an empty one was started). |
+| `FX-W001` | `warn` | This executable is not in `boot.allowed_exes` (or is a known crash reporter/launcher); FableExt stays passive. |
+| `FX-W002` | `warn` | The game build could not be identified; `game_build_range` checks are skipped. |
+| `FX-W003` | `warn` | No DX12 Present was seen within `boot.stage1_fallback_seconds`; Stage 1 ran without a frame hook and scripts will not tick. |
