@@ -182,11 +182,9 @@ impl ForzaTechBridge {
 }
 
 impl EngineBridge for ForzaTechBridge {
+    /// Returns the identity probed at Stage 0 (see [`crate::build_id`]) and passed in through
+    /// [`BridgeConfig::build_info`].
     fn build_info(&self) -> GameBuildInfo {
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        if let Some(ref rt) = self.win32 {
-            return rt.probe_build_info();
-        }
         self.build_info.clone()
     }
 

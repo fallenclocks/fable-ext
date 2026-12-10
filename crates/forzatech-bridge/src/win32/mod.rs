@@ -7,7 +7,7 @@ pub(crate) mod signatures;
 
 use std::sync::Arc;
 
-use fablex_bridge_api::{BytePattern, GameBuildInfo, OverlayUiRegistry};
+use fablex_bridge_api::{BytePattern, OverlayUiRegistry};
 
 use crate::config::BridgeConfig;
 use crate::recon::ReconLogger;
@@ -65,10 +65,6 @@ impl WindowsRuntime {
             hit.map(|a| format!("0x{a:X}"))
         ));
         hit
-    }
-
-    pub fn probe_build_info(&self) -> GameBuildInfo {
-        signatures::probe_host_build_info()
     }
 
     #[must_use]

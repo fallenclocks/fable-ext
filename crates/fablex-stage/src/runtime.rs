@@ -16,7 +16,8 @@ use fablex_scene::data_doc::DataDocument;
 use fablex_scene::{check_mods_dir, LoadOrderFile, SceneCheckOptions, TransactionLog};
 use fablex_script::{ScriptHost, ScriptHostOptions};
 use forzatech_bridge::{
-    detect_safe_mode_from_env_and_args, BridgeConfig, ForzaTechBridge, FX_E310_CODE,
+    detect_safe_mode_from_env_and_args, gating_build_string, probe_current_process, BridgeConfig,
+    BuildIdentity, ForzaTechBridge, FX_E310_CODE,
 };
 use tracing::{error, info, warn};
 
@@ -66,6 +67,9 @@ pub struct FablexUserFlags {
     pub overlay_enabled: bool,
     /// `fablex.recon` (defaults to `false`).
     pub recon_enabled: bool,
+    /// `dev.game_build_override`: pretend to be this game build for `game_build_range`
+    /// checks (for testing mods against a future build). Not for players.
+    pub game_build_override: Option<String>,
 }
 
 impl FablexUserFlags {
@@ -77,6 +81,7 @@ impl FablexUserFlags {
             .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
             .unwrap_or(false);
 
+        let mut game_build_override = None;
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
         if let Ok(raw) = fs::read_to_string(&cfg_path) {
             if let Ok(val) = raw.parse::<toml::Value>() {
@@ -94,12 +99,18 @@ impl FablexUserFlags {
                 {
                     recon_enabled = recon_enabled || flag;
                 }
+                game_build_override = val
+                    .get("dev")
+                    .and_then(|t| t.get("game_build_override"))
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_owned);
             }
         }
 
         Self {
             overlay_enabled,
             recon_enabled,
+            game_build_override,
         }
     }
 }
@@ -157,13 +168,15 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("crash_reports"));
 
     let flags = FablexUserFlags::load(&mods_dir);
+    let identity = probe_current_process(Some(&mods_dir.join("_runtime").join("cache")));
+    log_build_identity(&mods_dir, &identity);
     let bridge_cfg = BridgeConfig {
+        build_info: identity.info.clone(),
         overlay_enabled: flags.overlay_enabled,
         recon_enabled: flags.recon_enabled,
         vfs_hooks_enabled: true,
         dx12_hooks_enabled: true,
         mods_dir: Some(mods_dir.clone()),
-        ..BridgeConfig::default()
     };
 
     let bridge = Arc::new(ForzaTechBridge::new(bridge_cfg));
@@ -204,6 +217,10 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
     let mut tx = TransactionLog::new();
     let check_opts = SceneCheckOptions {
         available_domains: Some(domain_availability_map(&*bridge)),
+        game_build: flags
+            .game_build_override
+            .clone()
+            .or_else(|| gating_build_string(&identity.info)),
         ..SceneCheckOptions::default()
     };
     let outcome = check_mods_dir(&mods_dir, &check_opts);
@@ -367,6 +384,7 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
         })
         .to_string();
         let env_json = serde_json::json!({
+            "game_build": identity.info,
             "abi_major": FABLEX_ABI_MAJOR,
             "abi_minor": FABLEX_ABI_MINOR,
             "mods_dir": mods_dir.to_string_lossy(),
@@ -579,6 +597,35 @@ fn materialize_cache_and_vfs(
         .map_err(|e| format!("write cache index {}: {e}", manifest_cache.display()))?;
     tx.record_cache_file(manifest_cache);
     Ok(())
+}
+
+/// Logs the probed game build (`FX-I002`), or `FX-W002` when nothing identified it, in which
+/// case `game_build_range` checks are skipped.
+fn log_build_identity(mods_dir: &Path, identity: &BuildIdentity) {
+    let line = if identity.is_unknown() {
+        serde_json::json!({
+            "code": "FX-W002",
+            "level": "warn",
+            "component": "fablex-stage",
+            "message": "Could not identify the game build; game_build_range checks are skipped",
+            "exe_path": identity.exe_path,
+        })
+    } else {
+        serde_json::json!({
+            "code": "FX-I002",
+            "level": "info",
+            "component": "fablex-stage",
+            "message": "Game build identified",
+            "exe_path": identity.exe_path,
+            "exe_version": identity.info.exe_version,
+            "exe_sha256": identity.info.exe_sha256,
+            "steam_app_id": identity.info.steam_app_id,
+            "steam_build_id": identity.info.steam_build_id,
+            "appmanifest": identity.appmanifest,
+            "hash_from_cache": identity.hash_from_cache,
+        })
+    };
+    append_runtime_log(mods_dir, &line.to_string());
 }
 
 fn load_order_if_present(mods_dir: &Path) -> Option<LoadOrderFile> {

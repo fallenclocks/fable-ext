@@ -1,6 +1,7 @@
 //! Windows x64 ForzaTech runtime bridge, DX12 ImGui overlay, USVFS-safe VFS, and recon mode.
 
 pub mod bridge;
+pub mod build_id;
 pub mod config;
 pub mod dxgi_classify;
 pub mod multiplexer;
@@ -12,6 +13,9 @@ pub mod vfs;
 pub(crate) mod win32;
 
 pub use bridge::ForzaTechBridge;
+pub use build_id::{
+    gating_build_string, probe_build_identity, probe_current_process, BuildIdentity,
+};
 pub use config::{
     detect_safe_mode_from_env_and_args, emit_safe_mode_fx_e310, BridgeConfig, FX_E310_CODE,
 };
