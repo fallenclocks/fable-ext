@@ -8,7 +8,7 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
 ## C ABI Header (`fablex_sdk.h`)
 
 - **Artifact:** `sdk-types/fablex_sdk.h` (generated from `crates/fablex-abi` via `cbindgen = "0.29"` with LF line endings and verified against C11 `-std=c11` and C++17 `-std=c++17` in CI).
-- **ABI Constants:** `FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 2` (pre-1.0: every minor bump is breaking, so plugins must match the host minor exactly), `FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 = 1`, domain IDs `1..=6`, and required DLL export `fablex_plugin_entry`.
+- **ABI Constants:** `FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 2` (pre-1.0: every minor bump is breaking, so plugins must match the host minor exactly; see the [stability policy](/reference/stability/)), `FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 = 1`, domain IDs `1..=6`, and required DLL export `fablex_plugin_entry`.
 - **Core Structs:**
   - `FablexStr { ptr: *const u8, len: usize }` and `FablexBytes { ptr: *const u8, len: usize }`
   - `FablexVec3 { x: f32, y: f32, z: f32 }`
@@ -38,6 +38,7 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
   - `fablex.player`, `fablex.inventory`, `fablex.stats` (gameplay API; see [Write a cheat mod](/cookbook/write-a-cheat-mod/). Item and stat IDs are placeholders until the game build is mapped.)
   - Frame scheduling: `fablex.after`, `fablex.every`, `fablex.task`, `fablex.wait`, `fablex.yield`, `fablex.cancel`, `fablex.now` (see [Keep frames smooth](/cookbook/tier2-lua-scripting/#keep-frames-smooth))
   - Lifecycle globals a script may define: `on_init`, `on_world_pre_init`, `on_world_ready`, `on_tick(dt)`, `on_reload`, `on_save`, `on_load`, `on_shutdown`. After a hot reload the new scripts get `on_init`, `on_world_pre_init` and `on_world_ready` again (only those already reached), then `on_reload`.
+- The Lua API's shape is stable from launch; deprecated functions are tagged `---@deprecated` in the stubs and warn with `FX-E404` (see the [stability policy](/reference/stability/)).
 - Every function on the `fablex` table has a stub: `cargo test -p fablex-script --test luals_coverage` walks the live table in a VM and fails on any binding without a stub, or any stub without a binding.
 
 ### Using the stubs in VS Code (LuaLS)
