@@ -452,7 +452,7 @@ pub(crate) mod win_host {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::PathBuf;
     use std::process::{Child, Command};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
@@ -477,6 +477,7 @@ pub(crate) mod win_host {
     static ACTIVE_SHM_PTR: AtomicUsize = AtomicUsize::new(0);
     static TRIGGER_EVENT_HANDLE: AtomicUsize = AtomicUsize::new(0);
     static DONE_EVENT_HANDLE: AtomicUsize = AtomicUsize::new(0);
+    static WATCHER_SPAWNED: AtomicBool = AtomicBool::new(false);
 
     /// Called from MSVC C `__except` filter in `seh_guard.c`.
     /// Records SEH attribution inside shared memory and leaves propagation to `EXCEPTION_CONTINUE_SEARCH`.
@@ -609,6 +610,8 @@ pub(crate) mod win_host {
                     .ok()
             });
 
+            WATCHER_SPAWNED.store(child.is_some(), Ordering::Release);
+
             Some(Self {
                 shm_handle,
                 shm_view,
@@ -642,6 +645,7 @@ pub(crate) mod win_host {
     impl Drop for CrashWatchSession {
         fn drop(&mut self) {
             unsafe { SetUnhandledExceptionFilter(None) };
+            WATCHER_SPAWNED.store(false, Ordering::Release);
             ACTIVE_SHM_PTR.store(0, Ordering::Release);
             TRIGGER_EVENT_HANDLE.store(0, Ordering::Release);
             DONE_EVENT_HANDLE.store(0, Ordering::Release);
@@ -687,14 +691,16 @@ pub(crate) mod win_host {
             }
         }
 
-        let trig_raw = TRIGGER_EVENT_HANDLE.load(Ordering::Acquire);
-        let done_raw = DONE_EVENT_HANDLE.load(Ordering::Acquire);
-        if trig_raw != 0 {
-            let _ = unsafe { SetEvent(HANDLE(trig_raw as *mut c_void)) };
-        }
-        if done_raw != 0 {
-            // Wait up to 20s for `fablex-crashwatch.exe` to capture MiniDumpWriteDump & zip bundle.
-            let _ = unsafe { WaitForSingleObject(HANDLE(done_raw as *mut c_void), 20_000) };
+        if WATCHER_SPAWNED.load(Ordering::Acquire) {
+            let trig_raw = TRIGGER_EVENT_HANDLE.load(Ordering::Acquire);
+            let done_raw = DONE_EVENT_HANDLE.load(Ordering::Acquire);
+            if trig_raw != 0 {
+                let _ = unsafe { SetEvent(HANDLE(trig_raw as *mut c_void)) };
+            }
+            if done_raw != 0 {
+                // Wait up to 20s for `fablex-crashwatch.exe` to capture MiniDumpWriteDump & zip bundle.
+                let _ = unsafe { WaitForSingleObject(HANDLE(done_raw as *mut c_void), 20_000) };
+            }
         }
 
         // Fail fast with non-zero code rather than lingering in Windows Error Reporting.

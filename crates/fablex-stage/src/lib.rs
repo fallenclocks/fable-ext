@@ -156,95 +156,103 @@ mod tests {
 
     #[test]
     fn stage_bootstrap_hot_reload_and_safe_mode_end_to_end() {
-        let tmp = tempdir().unwrap();
-        let mods_dir = tmp.path().join("FableExtMods");
-        let mod_a = mods_dir.join("mod_alpha");
-        let mod_bad = mods_dir.join("mod_broken");
-        fs::create_dir_all(mod_a.join("scripts")).unwrap();
-        fs::create_dir_all(mod_bad.join("scripts")).unwrap();
-        fs::create_dir_all(mods_dir.join("_config")).unwrap();
+        let handle = std::thread::Builder::new()
+            .name("stage_bootstrap_e2e".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let tmp = tempdir().unwrap();
+                let mods_dir = tmp.path().join("FableExtMods");
+                let mod_a = mods_dir.join("mod_alpha");
+                let mod_bad = mods_dir.join("mod_broken");
+                fs::create_dir_all(mod_a.join("scripts")).unwrap();
+                fs::create_dir_all(mod_bad.join("scripts")).unwrap();
+                fs::create_dir_all(mods_dir.join("_config")).unwrap();
 
-        fs::write(
-            mod_a.join("manifest.json"),
-            serde_json::json!({
-                "schema_version": 1,
-                "mod_id": "mod_alpha",
-                "name": "Alpha",
-                "version": "1.0.0",
-                "author": "Test",
-                "abi_version": "1.0",
-                "tiers": { "scripts": ["scripts/main.lua"] }
+                fs::write(
+                    mod_a.join("manifest.json"),
+                    serde_json::json!({
+                        "schema_version": 1,
+                        "mod_id": "mod_alpha",
+                        "name": "Alpha",
+                        "version": "1.0.0",
+                        "author": "Test",
+                        "abi_version": "1.0",
+                        "tiers": { "scripts": ["scripts/main.lua"] }
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+                fs::write(
+                    mod_a.join("scripts/main.lua"),
+                    "REV = 1\nfablex.log.info('rev 1 booted')\n",
+                )
+                .unwrap();
+
+                fs::write(
+                    mod_bad.join("manifest.json"),
+                    serde_json::json!({
+                        "schema_version": 1,
+                        "mod_id": "mod_broken",
+                        "name": "Broken",
+                        "version": "1.0.0",
+                        "author": "Test",
+                        "abi_version": "1.0",
+                        "tiers": { "scripts": ["scripts/bad.lua"] }
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+                fs::write(
+                    mod_bad.join("scripts/bad.lua"),
+                    "error('intentional lua fault')",
+                )
+                .unwrap();
+
+                // Trigger safe-mode via `_config/fablex.toml` (`overlay_enabled = false`)
+                fs::write(
+                    mods_dir.join("_config/fablex.toml"),
+                    "[ui]\noverlay_enabled = false\n[fablex]\nrecon = true\n",
+                )
+                .unwrap();
+
+                let _ = shutdown_runtime();
+                bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+                assert_eq!(fablex_is_bootstrapped(), 1);
+
+                let host = active_script_host().unwrap();
+                assert!(host.is_quarantined("mod_broken"));
+                assert!(!host.is_quarantined("mod_alpha"));
+                assert_eq!(
+                    host.eval_json_in_mod("mod_alpha", "rev_check_1", "return REV")
+                        .unwrap(),
+                    serde_json::json!(1)
+                );
+
+                // Update mod_alpha script on disk and verify USVFS-safe PollWatcher reloads atomically!
+                fs::write(
+                    mod_a.join("scripts/main.lua"),
+                    "REV = 2\nfablex.log.info('rev 2 reloaded')\n",
+                )
+                .unwrap();
+                let reloaded = poll_hot_reloads_now();
+                assert!(
+                    reloaded.iter().any(|(id, ok)| id == "mod_alpha" && *ok),
+                    "expected mod_alpha reload in {reloaded:?}"
+                );
+                assert_eq!(
+                    host.eval_json_in_mod("mod_alpha", "rev_check_2", "return REV")
+                        .unwrap(),
+                    serde_json::json!(2)
+                );
+
+                let log_raw =
+                    fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+                assert!(log_raw.contains("FX-E310"));
+
+                shutdown_runtime();
+                assert_eq!(fablex_is_bootstrapped(), 0);
             })
-            .to_string(),
-        )
-        .unwrap();
-        fs::write(
-            mod_a.join("scripts/main.lua"),
-            "REV = 1\nfablex.log.info('rev 1 booted')\n",
-        )
-        .unwrap();
-
-        fs::write(
-            mod_bad.join("manifest.json"),
-            serde_json::json!({
-                "schema_version": 1,
-                "mod_id": "mod_broken",
-                "name": "Broken",
-                "version": "1.0.0",
-                "author": "Test",
-                "abi_version": "1.0",
-                "tiers": { "scripts": ["scripts/bad.lua"] }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        fs::write(
-            mod_bad.join("scripts/bad.lua"),
-            "error('intentional lua fault')",
-        )
-        .unwrap();
-
-        // Trigger safe-mode via `_config/fablex.toml` (`overlay_enabled = false`)
-        fs::write(
-            mods_dir.join("_config/fablex.toml"),
-            "[ui]\noverlay_enabled = false\n[fablex]\nrecon = true\n",
-        )
-        .unwrap();
-
-        let _ = shutdown_runtime();
-        bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
-        assert_eq!(fablex_is_bootstrapped(), 1);
-
-        let host = active_script_host().unwrap();
-        assert!(host.is_quarantined("mod_broken"));
-        assert!(!host.is_quarantined("mod_alpha"));
-        assert_eq!(
-            host.eval_json_in_mod("mod_alpha", "rev_check_1", "return REV")
-                .unwrap(),
-            serde_json::json!(1)
-        );
-
-        // Update mod_alpha script on disk and verify USVFS-safe PollWatcher reloads atomically!
-        fs::write(
-            mod_a.join("scripts/main.lua"),
-            "REV = 2\nfablex.log.info('rev 2 reloaded')\n",
-        )
-        .unwrap();
-        let reloaded = poll_hot_reloads_now();
-        assert!(
-            reloaded.iter().any(|(id, ok)| id == "mod_alpha" && *ok),
-            "expected mod_alpha reload in {reloaded:?}"
-        );
-        assert_eq!(
-            host.eval_json_in_mod("mod_alpha", "rev_check_2", "return REV")
-                .unwrap(),
-            serde_json::json!(2)
-        );
-
-        let log_raw = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
-        assert!(log_raw.contains("FX-E310"));
-
-        shutdown_runtime();
-        assert_eq!(fablex_is_bootstrapped(), 0);
+            .expect("spawn test thread");
+        handle.join().expect("stage bootstrap test thread panicked");
     }
 }

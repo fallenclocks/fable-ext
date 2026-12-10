@@ -72,6 +72,7 @@ impl WindowsRuntime {
     }
 
     pub fn shutdown(&self) {
+        self.recon.flush_vfs_events();
         input::detach_hwnd();
     }
 }

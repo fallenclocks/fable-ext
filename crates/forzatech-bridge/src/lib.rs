@@ -133,6 +133,8 @@ mod tests {
         let cfg = BridgeConfig {
             overlay_enabled: false,
             recon_enabled: true,
+            vfs_hooks_enabled: false,
+            dx12_hooks_enabled: false,
             mods_dir: Some(tmp.path().to_path_buf()),
             ..BridgeConfig::default()
         };
@@ -151,7 +153,11 @@ mod tests {
 
     #[test]
     fn arcswap_multiplexer_preserves_ascending_priority_and_fifo() {
-        let bridge = ForzaTechBridge::new(BridgeConfig::default());
+        let bridge = ForzaTechBridge::new(BridgeConfig {
+            vfs_hooks_enabled: false,
+            dx12_hooks_enabled: false,
+            ..BridgeConfig::default()
+        });
         let trace = Arc::new(Mutex::new(Vec::new()));
         let t1 = Arc::clone(&trace);
         let t2 = Arc::clone(&trace);
@@ -209,7 +215,11 @@ mod tests {
         assert!(raw.contains("ResizeBuffers"));
 
         let sig_pat = BytePattern::parse("48 89 5C 24 ?").unwrap();
-        let bridge = ForzaTechBridge::new(BridgeConfig::default());
+        let bridge = ForzaTechBridge::new(BridgeConfig {
+            vfs_hooks_enabled: false,
+            dx12_hooks_enabled: false,
+            ..BridgeConfig::default()
+        });
         bridge.register_signature(sig_pat.clone(), 0x1234);
         assert_eq!(bridge.resolve_signature(&sig_pat).unwrap(), 0x1234);
     }

@@ -116,16 +116,57 @@ impl ReconLogger {
         self.push_event("dxgi", detail);
     }
 
-    /// Records a VFS file open or redirect event.
+    /// Records a VFS file open or redirect event purely in memory (zero file I/O inside
+    /// `CreateFileW` / DirectStorage hooks per USVFS hook safety rules).
     pub fn record_vfs(&self, detail: impl Into<String>) {
         let detail = detail.into();
+        let timestamp_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
         {
             let mut rep = self.report.lock().unwrap_or_else(|e| e.into_inner());
             if rep.vfs_events.len() < 512 {
                 rep.vfs_events.push(detail.clone());
             }
         }
-        self.push_event("vfs", detail);
+        let mut list = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        if list.len() < 2048 {
+            list.push(ReconEvent {
+                timestamp_ms,
+                category: "vfs".to_string(),
+                detail,
+            });
+        }
+    }
+
+    /// Flushes buffered in-memory VFS recon observations to `recon.log` outside file hooks.
+    pub fn flush_vfs_events(&self) {
+        if !self.enabled {
+            return;
+        }
+        let Some(ref p) = self.log_path else {
+            return;
+        };
+        let snapshot: Vec<ReconEvent> = self
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|e| e.category == "vfs")
+            .cloned()
+            .collect();
+        if snapshot.is_empty() {
+            return;
+        }
+        if let Some(parent) = p.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(p) {
+            for ev in snapshot {
+                let _ = writeln!(f, "[{}] [{}] {}", ev.timestamp_ms, ev.category, ev.detail);
+            }
+        }
     }
 
     /// Records a signature scan attempt/result.
