@@ -22,17 +22,16 @@ use windows::Win32::Graphics::Direct3D12::{
     ID3D12DescriptorHeap, ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList,
     ID3D12PipelineState, ID3D12Resource, ID3D12RootSignature, D3D12_BLEND_DESC,
     D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_BLEND_SRC_ALPHA,
-    D3D12_BOX, D3D12_COLOR_WRITE_ENABLE_ALL, D3D12_COMMAND_LIST_TYPE_DIRECT,
-    D3D12_COMPARISON_FUNC_ALWAYS, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CULL_MODE_NONE,
-    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DEPTH_STENCIL_DESC, D3D12_DESCRIPTOR_HEAP_DESC,
-    D3D12_DESCRIPTOR_HEAP_FLAG_NONE, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DESCRIPTOR_RANGE,
-    D3D12_DESCRIPTOR_RANGE_TYPE_SRV, D3D12_FENCE_FLAG_NONE, D3D12_FILL_MODE_SOLID,
-    D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_GPU_DESCRIPTOR_HANDLE,
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
-    D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD, D3D12_INDEX_BUFFER_VIEW,
-    D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC,
-    D3D12_PIPELINE_STATE_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    D3D12_COLOR_WRITE_ENABLE_ALL, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMPARISON_FUNC_ALWAYS,
+    D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CULL_MODE_NONE, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+    D3D12_DEPTH_STENCIL_DESC, D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+    D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DESCRIPTOR_RANGE, D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+    D3D12_FENCE_FLAG_NONE, D3D12_FILL_MODE_SOLID, D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_HEAP_FLAG_NONE,
+    D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD,
+    D3D12_INDEX_BUFFER_VIEW, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC,
+    D3D12_INPUT_LAYOUT_DESC, D3D12_PIPELINE_STATE_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D12_RANGE, D3D12_RASTERIZER_DESC,
     D3D12_RENDER_TARGET_BLEND_DESC, D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0,
     D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -208,6 +207,13 @@ struct OverlayRenderer {
     ps_scrgb: ID3DBlob,
     psos: HashMap<i32, ID3D12PipelineState>,
     font_tex: ID3D12Resource,
+    /// Font atlas pixels in an upload buffer, copied into `font_tex` by the first frame's
+    /// command list. Kept alive with the renderer (a few hundred KB) so the GPU copy can
+    /// never outlive its source.
+    font_upload: ID3D12Resource,
+    font_upload_pitch: u32,
+    font_size: (u32, u32),
+    font_uploaded: bool,
     font_srv_gpu: D3D12_GPU_DESCRIPTOR_HANDLE,
     fence: ID3D12Fence,
     fence_event: HANDLE,
@@ -681,19 +687,39 @@ impl OverlayRenderer {
 
         let mut imgui_ctx = imgui::Context::create();
         imgui_ctx.set_ini_filename(None);
-        let (font_w, font_h, font_len) = {
+        // The font atlas also holds the white texel ImGui samples for solid fills, so
+        // without it every window and every glyph is fully transparent.
+        let (font_w, font_h, font_upload, font_upload_pitch) = {
             let font_tex_data = imgui_ctx.fonts().build_rgba32_texture();
-            (
-                font_tex_data.width.max(1),
-                font_tex_data.height.max(1),
-                font_tex_data.data.len(),
-            )
+            let w = font_tex_data.width.max(1);
+            let h = font_tex_data.height.max(1);
+            let row_bytes = w as usize * 4;
+            let pitch = row_bytes.div_ceil(256) * 256;
+            let upload = create_upload_buffer(&device, (pitch * h as usize) as u64)?;
+            let mut dst: *mut c_void = core::ptr::null_mut();
+            let none_read = D3D12_RANGE { Begin: 0, End: 0 };
+            unsafe { upload.Map(0, Some(&none_read), Some(&mut dst)) }?;
+            let src = font_tex_data.data;
+            for row in 0..h as usize {
+                let from = row * row_bytes;
+                let len = row_bytes.min(src.len().saturating_sub(from));
+                // SAFETY: `dst` maps `pitch * h` bytes; each row writes at most `row_bytes`
+                // (<= pitch) bytes at `row * pitch`.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        src.as_ptr().add(from),
+                        dst.cast::<u8>().add(row * pitch),
+                        len,
+                    );
+                }
+            }
+            unsafe { upload.Unmap(0, None) };
+            (w, h, upload, pitch as u32)
         };
         let font_srv_cpu = unsafe { srv_heap.GetCPUDescriptorHandleForHeapStart() };
         let font_srv_gpu = unsafe { srv_heap.GetGPUDescriptorHandleForHeapStart() };
         let font_tex = create_default_texture2d(&device, font_w, font_h, font_srv_cpu)?;
         imgui_ctx.fonts().tex_id = TextureId::from(font_srv_gpu.ptr as usize);
-        let _ = (font_len, &cmd_list);
 
         Ok(Self {
             device,
@@ -718,6 +744,10 @@ impl OverlayRenderer {
             ps_scrgb,
             psos: HashMap::new(),
             font_tex,
+            font_upload,
+            font_upload_pitch,
+            font_size: (font_w, font_h),
+            font_uploaded: false,
             font_srv_gpu,
             fence,
             fence_event,
@@ -1011,6 +1041,16 @@ impl OverlayRenderer {
             self.cmd_list
                 .Reset(&self.frames[bb_idx].alloc, Some(&pso))?;
         }
+        if !self.font_uploaded {
+            record_font_upload(
+                &self.cmd_list,
+                &self.font_tex,
+                &self.font_upload,
+                self.font_upload_pitch,
+                self.font_size,
+            );
+            self.font_uploaded = true;
+        }
 
         // Transition backbuffer PRESENT -> RENDER_TARGET (non-owning ManuallyDrop ref).
         let to_rt = transition_barrier(
@@ -1144,6 +1184,58 @@ fn wait_fence(fence: &ID3D12Fence, event: HANDLE, value: u64, timeout_ms: u32) -
     let _ = unsafe { WaitForSingleObject(event, timeout_ms) };
     // Trust the fence, not the event.
     (unsafe { fence.GetCompletedValue() }) >= value
+}
+
+/// Records the font atlas copy (upload buffer -> texture) on the open command list.
+fn record_font_upload(
+    cmd_list: &ID3D12GraphicsCommandList,
+    font_tex: &ID3D12Resource,
+    font_upload: &ID3D12Resource,
+    pitch: u32,
+    (w, h): (u32, u32),
+) {
+    let to_copy = transition_barrier(
+        font_tex,
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+    );
+    let dst = D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: Non-owning borrow; the renderer keeps `font_tex` alive past the recorded copy.
+        pResource: ManuallyDrop::new(Some(unsafe { ID3D12Resource::from_raw(font_tex.as_raw()) })),
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            SubresourceIndex: 0,
+        },
+    };
+    let src = D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: Non-owning borrow; the renderer keeps `font_upload` alive.
+        pResource: ManuallyDrop::new(Some(unsafe {
+            ID3D12Resource::from_raw(font_upload.as_raw())
+        })),
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Width: w,
+                    Height: h,
+                    Depth: 1,
+                    RowPitch: pitch,
+                },
+            },
+        },
+    };
+    let to_srv = transition_barrier(
+        font_tex,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+    );
+    unsafe {
+        cmd_list.ResourceBarrier(&[to_copy]);
+        cmd_list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+        cmd_list.ResourceBarrier(&[to_srv]);
+    }
 }
 
 fn transition_barrier(
@@ -1342,15 +1434,5 @@ fn create_default_texture2d(
         },
     };
     unsafe { device.CreateShaderResourceView(&tex, Some(&srv_desc), srv_cpu) };
-    let _ = (
-        D3D12_RESOURCE_STATE_COPY_DEST,
-        D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-        D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        core::mem::size_of::<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>(),
-        core::mem::size_of::<D3D12_SUBRESOURCE_FOOTPRINT>(),
-        core::mem::size_of::<D3D12_TEXTURE_COPY_LOCATION>(),
-        core::mem::size_of::<D3D12_TEXTURE_COPY_LOCATION_0>(),
-        core::mem::size_of::<D3D12_BOX>(),
-    );
     Ok(tex)
 }
