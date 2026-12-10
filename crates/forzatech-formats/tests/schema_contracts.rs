@@ -1458,3 +1458,63 @@ fn adversarial_redos_inputs_reject_quickly() {
     });
     assert!(!patch.strict_formats.is_valid(&payload2));
 }
+
+#[test]
+fn config_ui_schema_contract() {
+    let c = compile_contract("config_ui.schema.json");
+    let setting = |extra: Value| {
+        let mut base = json!({"key": "a.b", "label": "L"});
+        base.as_object_mut()
+            .expect("obj")
+            .extend(extra.as_object().expect("obj").clone());
+        base
+    };
+    let doc = |settings: Vec<Value>| {
+        json!({"schema_version": 1, "pages": [
+            {"id": "p", "label": "P", "sections": [{"id": "s", "label": "S", "settings": settings}]}
+        ]})
+    };
+    let valid = doc(vec![
+        setting(json!({"type": "bool", "requires_restart": true, "tooltip": "t"})),
+        setting(json!({"type": "int", "min": 0, "max": 9, "step": 3})),
+        setting(json!({"type": "float", "min": 0.5, "max": 2, "step": 0.25})),
+        setting(json!({"type": "enum", "options": [{"value": "a", "label": "A"}]})),
+        setting(json!({"type": "string", "max_length": 64})),
+        setting(json!({"type": "keybind"})),
+    ]);
+    assert!(c.strict_formats.is_valid(&valid));
+    assert!(c.regex_only.is_valid(&valid));
+
+    let invalid = [
+        doc(vec![setting(json!({"type": "slider"}))]),
+        doc(vec![setting(json!({"type": "int", "min": 0}))]),
+        doc(vec![setting(json!({"type": "int", "min": 0, "max": 1.5}))]),
+        doc(vec![setting(
+            json!({"type": "int", "min": 0, "max": 1, "step": 0}),
+        )]),
+        doc(vec![setting(
+            json!({"type": "float", "min": 0, "max": 1, "step": 0}),
+        )]),
+        doc(vec![setting(json!({"type": "enum", "options": []}))]),
+        doc(vec![setting(json!({"type": "bool", "min": 1}))]),
+        doc(vec![setting(json!({"type": "string", "max_length": 5000}))]),
+        doc(vec![setting(json!({"type": "bool", "key": "a..b"}))]),
+        doc(vec![setting(json!({"type": "bool", "label": ""}))]),
+        doc(vec![]),
+        json!({"schema_version": 2, "pages": valid["pages"].clone()}),
+        json!({"schema_version": 1, "pages": []}),
+        json!({"schema_version": 1}),
+        json!({"schema_version": 1, "pages": valid["pages"].clone(), "extra": 1}),
+        json!({"schema_version": 1, "pages": [{"id": "P!", "label": "P", "sections": valid["pages"][0]["sections"].clone()}]}),
+    ];
+    for (i, bad) in invalid.iter().enumerate() {
+        assert!(
+            !c.strict_formats.is_valid(bad),
+            "invalid fixture {i} accepted: {bad}"
+        );
+        assert!(
+            !c.regex_only.is_valid(bad),
+            "regex-only accepted fixture {i}"
+        );
+    }
+}

@@ -7,7 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fablex_cli::schemas::{
-    SchemaKind, SchemaSuite, LOAD_ORDER_SCHEMA_JSON, MANIFEST_SCHEMA_JSON, PATCH_SCHEMA_JSON,
+    SchemaKind, SchemaSuite, CONFIG_UI_SCHEMA_JSON, LOAD_ORDER_SCHEMA_JSON, MANIFEST_SCHEMA_JSON,
+    PATCH_SCHEMA_JSON,
 };
 use fablex_scene::{LoadOrderFile, ModManifest, PatchDocument};
 use serde_json::json;
@@ -28,6 +29,7 @@ fn embedded_schemas_match_repo_schema_files_byte_for_byte() {
         ("manifest.schema.json", MANIFEST_SCHEMA_JSON),
         ("patch.schema.json", PATCH_SCHEMA_JSON),
         ("load_order.schema.json", LOAD_ORDER_SCHEMA_JSON),
+        ("config_ui.schema.json", CONFIG_UI_SCHEMA_JSON),
     ];
     for (name, embedded) in expected {
         let on_disk = fs::read_to_string(schemas_dir.join(name))

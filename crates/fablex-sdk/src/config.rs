@@ -175,7 +175,7 @@ fn deep_merge_toml_inner(
     }
 }
 
-fn read_toml_value_file(path: &Path) -> Result<toml::Value, ConfigError> {
+pub(crate) fn read_toml_value_file(path: &Path) -> Result<toml::Value, ConfigError> {
     let raw = read_file_bounded(path, MAX_CONFIG_FILE_BYTES).map_err(|err| match err {
         ReadBoundedError::Io(source) => ConfigError::Io {
             path: path.to_path_buf(),

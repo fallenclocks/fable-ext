@@ -89,6 +89,8 @@ fn diagnostics_catalog_roundtrip_and_serialization() {
         ErrorCode::FxE108,
         ErrorCode::FxE109,
         ErrorCode::FxE112,
+        ErrorCode::FxE113,
+        ErrorCode::FxE114,
         ErrorCode::FxE201,
         ErrorCode::FxE202,
         ErrorCode::FxE203,
