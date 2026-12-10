@@ -915,19 +915,22 @@ unsafe extern "system" fn xinput_get_state_detour(
     user_index: u32,
     state: *mut XINPUT_STATE,
 ) -> u32 {
-    if CAPTURE_GAMEPAD.load(Ordering::Acquire) {
-        if !state.is_null() {
-            // SAFETY: Zeroing caller-owned `XINPUT_STATE` buffer cleanly when gamepad is captured.
-            unsafe { core::ptr::write_bytes(state, 0, 1) };
-        }
-        return 0; // ERROR_SUCCESS with neutral zeroed gamepad state
-    }
-
+    const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
     let orig = ORIG_XINPUT_GET_STATE.load(Ordering::Acquire);
-    if orig != 0 {
-        // SAFETY: Forwarding to the original dynamically resolved XInput implementation.
-        let func = unsafe { core::mem::transmute::<usize, XInputGetStateFn>(orig) };
-        return unsafe { func(user_index, state) };
+    if orig == 0 {
+        return ERROR_DEVICE_NOT_CONNECTED;
     }
-    0
+    // Always ask the real XInput first: while the overlay holds the gamepad we must still
+    // report the true connection state. Answering "connected" for every slot made games
+    // count up to four phantom pads and then show "controller disconnected" when the
+    // overlay closed and those slots went back to not connected.
+    // SAFETY: Forwarding to the original dynamically resolved XInput implementation.
+    let func = unsafe { core::mem::transmute::<usize, XInputGetStateFn>(orig) };
+    let ret = unsafe { func(user_index, state) };
+    if ret == 0 && !state.is_null() && CAPTURE_GAMEPAD.load(Ordering::Acquire) {
+        // Connected pad while captured: keep its packet number, neutralise buttons and sticks.
+        // SAFETY: `state` is the caller's buffer that XInput just filled.
+        unsafe { core::ptr::write_bytes(core::ptr::addr_of_mut!((*state).Gamepad), 0, 1) };
+    }
+    ret
 }

@@ -1,0 +1,56 @@
+# Demo page for the mod settings menu (F10 with the overlay on). Changing these
+# values does not affect any self-test check; the scratch config is removed after the run.
+schema_version = 1
+title = "FableExt self-test"
+
+[[pages]]
+id = "demo"
+label = "Demo"
+description = "Try every control. Changes are logged by the self-test mod."
+
+[[pages.sections]]
+id = "controls"
+label = "Controls"
+
+[[pages.sections.settings]]
+type = "bool"
+key = "menu_demo.enabled"
+label = "Enabled"
+tooltip = "A toggle."
+
+[[pages.sections.settings]]
+type = "float"
+key = "menu_demo.strength"
+label = "Strength"
+min = 0.0
+max = 5.0
+step = 0.25
+
+[[pages.sections.settings]]
+type = "int"
+key = "menu_demo.level"
+label = "Level"
+min = 1
+max = 10
+requires_restart = true
+
+[[pages.sections.settings]]
+type = "enum"
+key = "menu_demo.mode"
+label = "Mode"
+options = [
+  { value = "easy", label = "Easy" },
+  { value = "normal", label = "Normal" },
+  { value = "hard", label = "Hard" },
+]
+
+[[pages.sections.settings]]
+type = "string"
+key = "menu_demo.greeting"
+label = "Greeting"
+max_length = 32
+
+[[pages.sections.settings]]
+type = "keybind"
+key = "menu_demo.hotkey"
+label = "Demo key"

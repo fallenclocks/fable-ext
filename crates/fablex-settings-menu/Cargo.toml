@@ -1,0 +1,24 @@
+[package]
+name = "fablex-settings-menu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Optional in-game mod settings menu (MCM-style) built from each mod's config.ui.toml"
+
+[dependencies]
+fablex-sdk.workspace = true
+fablex-bridge-api.workspace = true
+fablex-script.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+fablex-script = { path = "../fablex-script", features = ["mock"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true
