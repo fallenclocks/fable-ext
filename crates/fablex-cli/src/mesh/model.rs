@@ -4,6 +4,9 @@
 //! it and the lint rules in [`mod@crate::mesh::lint`] read it. Nothing here knows about a game
 //! version, so rules can be tested on hand-built synthetic meshes before any decoder exists.
 //!
+//! Space: the model uses glTF conventions (right-handed, +Y up, +Z forward, metres). Layout
+//! writers in [`mod@crate::mesh::layout`] convert to and from the game's space.
+//!
 //! Vertex data stays in memory only. None of these types implement `Serialize`: reports are
 //! built from counts and names, never by dumping buffers.
 
@@ -38,12 +41,63 @@ impl Skeleton {
 }
 
 /// One bone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Bone {
-    /// Bone name.
+    /// Bone name. Extra bones a mod declares are named `<mod_id>:<bone>`.
     pub name: String,
     /// Parent bone index, `None` for a root.
     pub parent: Option<u16>,
+    /// Rest (bind) pose relative to the parent bone, or to the model for a root.
+    pub rest: Transform,
+}
+
+impl Bone {
+    /// A bone with an identity rest pose.
+    #[must_use]
+    pub fn new(name: impl Into<String>, parent: Option<u16>) -> Self {
+        Self {
+            name: name.into(),
+            parent,
+            rest: Transform::IDENTITY,
+        }
+    }
+}
+
+/// Translation, rotation (unit quaternion `x, y, z, w`) and scale, applied scale first.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Transform {
+    /// Translation.
+    pub translation: [f32; 3],
+    /// Rotation as a unit quaternion `[x, y, z, w]`.
+    pub rotation: [f32; 4],
+    /// Scale.
+    pub scale: [f32; 3],
+}
+
+impl Transform {
+    /// No translation, no rotation, unit scale.
+    pub const IDENTITY: Self = Self {
+        translation: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0; 3],
+    };
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+/// Per-vertex offsets of one morph target (blend shape) on one mesh part.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MorphDelta {
+    /// Morph target name (one of [`MeshModel::morph_targets`]).
+    pub name: String,
+    /// Position offset per vertex.
+    pub positions: Vec<[f32; 3]>,
+    /// Normal offset per vertex (empty when not stored).
+    pub normals: Vec<[f32; 3]>,
 }
 
 /// A material a mesh part is bound to.
@@ -181,6 +235,8 @@ pub struct MeshPart {
     pub max_influences: Option<u8>,
     /// Declared bounding box, when stored.
     pub bounds: Option<Aabb>,
+    /// Morph target offsets for this part (empty when it has none).
+    pub morphs: Vec<MorphDelta>,
 }
 
 impl MeshPart {

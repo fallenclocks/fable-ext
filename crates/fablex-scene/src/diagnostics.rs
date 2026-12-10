@@ -126,6 +126,12 @@ pub enum ErrorCode {
     FxE232,
     /// An asset path differs from another only by letter case.
     FxE233,
+    /// A mesh is skinned to an extra bone that cannot be declared.
+    FxE234,
+    /// A glTF file does not follow the FableExt mesh conventions.
+    FxE235,
+    /// A shipped mesh uses the synthetic test layout the game cannot load.
+    FxE236,
     /// Byte-pattern signature unresolved on current game build; domain degraded.
     FxE302,
     /// Byte-pattern signature matched more than once; no address is trusted.
@@ -150,7 +156,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 47] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -185,6 +191,9 @@ impl ErrorCode {
         Self::FxE231,
         Self::FxE232,
         Self::FxE233,
+        Self::FxE234,
+        Self::FxE235,
+        Self::FxE236,
         Self::FxE302,
         Self::FxE303,
         Self::FxE304,
@@ -235,6 +244,9 @@ impl ErrorCode {
             Self::FxE231 => "FX-E231",
             Self::FxE232 => "FX-E232",
             Self::FxE233 => "FX-E233",
+            Self::FxE234 => "FX-E234",
+            Self::FxE235 => "FX-E235",
+            Self::FxE236 => "FX-E236",
             Self::FxE302 => "FX-E302",
             Self::FxE303 => "FX-E303",
             Self::FxE304 => "FX-E304",
@@ -285,7 +297,10 @@ impl ErrorCode {
             | Self::FxE230
             | Self::FxE231
             | Self::FxE232
-            | Self::FxE233 => ErrorCategory::VfsAndPatchEngine,
+            | Self::FxE233
+            | Self::FxE234
+            | Self::FxE235
+            | Self::FxE236 => ErrorCategory::VfsAndPatchEngine,
             Self::FxE302 | Self::FxE303 | Self::FxE304 | Self::FxE310 | Self::FxE312 => {
                 ErrorCategory::BridgeAndOverlay
             }
@@ -336,6 +351,9 @@ impl ErrorCode {
             | Self::FxE229
             | Self::FxE231
             | Self::FxE232
+            | Self::FxE234
+            | Self::FxE235
+            | Self::FxE236
             | Self::FxE312
             | Self::FxE401
             | Self::FxE402
@@ -383,6 +401,9 @@ impl ErrorCode {
             Self::FxE231 => "Mesh has non-finite values or out-of-range indices",
             Self::FxE232 => "Mesh bounding box is invalid or too small",
             Self::FxE233 => "Asset paths differ only by letter case",
+            Self::FxE234 => "Mesh is skinned to an extra bone that cannot be declared",
+            Self::FxE235 => "glTF file does not follow the FableExt mesh conventions",
+            Self::FxE236 => "Mesh uses the synthetic test layout",
             Self::FxE302 => "Byte-pattern signature unresolved; RPG domain degraded",
             Self::FxE303 => "Byte-pattern signature ambiguous (matched more than once)",
             Self::FxE304 => "Mod disabled: a required address-library ID did not resolve",
@@ -468,6 +489,9 @@ impl FromStr for ErrorCode {
             "FX-E231" => Ok(Self::FxE231),
             "FX-E232" => Ok(Self::FxE232),
             "FX-E233" => Ok(Self::FxE233),
+            "FX-E234" => Ok(Self::FxE234),
+            "FX-E235" => Ok(Self::FxE235),
+            "FX-E236" => Ok(Self::FxE236),
             "FX-E302" => Ok(Self::FxE302),
             "FX-E303" => Ok(Self::FxE303),
             "FX-E304" => Ok(Self::FxE304),

@@ -46,7 +46,7 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 
 ### `FX-E22x`–`FX-E23x` — Mesh lint
 
-Reported by `fablex check` and `fablex mesh check` (see [Mesh tools](/reference/mesh-tools/)). Rules `FX-E220` to `FX-E232` run on decoded meshes, so they only fire once a decoder exists for the file's version; `FX-E233` runs on paths and always fires.
+Reported by `fablex check` and `fablex mesh check` (see [Mesh tools](/reference/mesh-tools/)). Rules `FX-E220` to `FX-E232` run on decoded meshes and on glTF files, so on a game `.modelbin` they only fire once a decoder exists for the file's version; `FX-E233` runs on paths and always fires. `FX-E234` and `FX-E235` come from `fablex mesh check` and `fablex mesh build` on glTF files, and `FX-E236` from `fablex check` on shipped meshes.
 
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
@@ -64,6 +64,9 @@ Reported by `fablex check` and `fablex mesh check` (see [Mesh tools](/reference/
 | `FX-E231` | `error` | A mesh has NaN or infinite values, negative weights, indices past the last vertex, or buffers of mismatched length. | Re-export; apply transforms and clean up the mesh. |
 | `FX-E232` | `error` | A mesh's bounding box is inverted, non-finite, or does not contain all its vertices. | Recompute bounds on export. |
 | `FX-E233` | `warning` | Two shipped asset paths (or a shipped path and the game's) differ only by letter case. Windows treats them as one file. | Spell the path exactly like the game's own file. |
+| `FX-E234` | `error` / `warning` | A bone the target skeleton lacks cannot be declared as an extra bone: it has no parent in the skeleton, differs from a skeleton bone only by case, has characters a bone id cannot have, or belongs to a mod that does not declare it. `error` when a vertex is weighted to it, `warning` otherwise. | Parent the bone to a skeleton bone, use plain names; `fablex mesh build --mod` writes the declaration. |
+| `FX-E235` | `error` / `warning` | A glTF file breaks the [mesh conventions](/architecture/gltf-conventions/): non-triangle primitives, LOD above 7, a mesh bound to an armature without weights, no meshes (`error`); a part without material, a moved armature (`warning`). | Follow the conventions page; the Blender add-on's export settings already do. |
+| `FX-E236` | `error` | A shipped `.modelbin` is in the `synthetic-v1` test layout, which the game cannot load. | Rebuild with a game layout. |
 
 ## `FX-E3xx` — Engine Bridge & DX12 Overlay
 

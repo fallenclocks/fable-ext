@@ -66,6 +66,8 @@ lzxc = "0.2"
 crc32fast = "1.4"
 tempfile = "3"
 sha2 = "0.10"
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extras"] }
+base64 = "0.22"
 
 # Windows-only external dependencies (ONLY referenced under [target.'cfg(windows)'.*])
 windows = "0.62"
