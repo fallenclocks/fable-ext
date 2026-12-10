@@ -462,3 +462,30 @@ fn options_parse_from_fablex_toml() {
         MenuOptions::default()
     );
 }
+
+#[test]
+fn selftest_demo_page_is_listed() {
+    // The in-game overlay check relies on this page to show the menu with real controls.
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/selftest/mods/fablex_selftest_lua");
+    let host = Arc::new(ScriptHost::new(ScriptHostOptions::default()));
+    host.load_inline_mod(
+        "fablex_selftest_lua",
+        "scripts/demo.lua",
+        "",
+        None,
+        Some(&dir),
+    )
+    .unwrap();
+    let mods = host.mods_with_settings();
+    assert_eq!(mods.len(), 1, "demo config.ui.toml not picked up");
+    let menu = SettingsMenu::new(host as Arc<dyn SettingsBackend>);
+    let mut ui = RecordingUi::new();
+    menu.draw(&mut ui);
+    assert!(
+        ui.drew("checkbox:Enabled##menu_demo.enabled"),
+        "{:#?}",
+        ui.log
+    );
+    assert!(ui.drew("button:F7##menu_demo.hotkey"));
+}
