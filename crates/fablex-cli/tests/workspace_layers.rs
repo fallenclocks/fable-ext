@@ -230,6 +230,7 @@ fn cli_runtime_constants_and_forzatech_link_ready() {
         "fablex-sdk",
         "forzatech-formats",
         "fablex-bridge-api",
+        "fablex-addrlib",
         "fablex-scene",
         "fablex-script",
     ]);

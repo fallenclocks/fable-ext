@@ -26,6 +26,7 @@
 
 pub mod error;
 pub mod pe;
+pub mod regen;
 pub mod resolver;
 pub mod rva;
 pub mod sig;
@@ -37,6 +38,7 @@ pub const CRATE_NAME: &str = "fablex-addrlib";
 
 pub use error::{AddrlibError, SigError};
 pub use pe::{PeImage, PeLayout, PeSection};
+pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{
     resolve, CacheFile, Resolution, ResolveFailure, ResolveOptions, Resolved, ResolvedSource,
 };
