@@ -207,7 +207,9 @@ impl ErrorCode {
     pub const fn default_severity(self) -> Severity {
         match self {
             Self::FxE205 | Self::FxE310 => Severity::Info,
-            Self::FxE210 | Self::FxE216 | Self::FxE302 | Self::FxE303 => Severity::Warning,
+            Self::FxE210 | Self::FxE216 | Self::FxE302 | Self::FxE303 | Self::FxE304 => {
+                Severity::Warning
+            }
             Self::FxE101
             | Self::FxE102
             | Self::FxE103
@@ -221,7 +223,6 @@ impl ErrorCode {
             | Self::FxE209
             | Self::FxE214
             | Self::FxE215
-            | Self::FxE304
             | Self::FxE312
             | Self::FxE401
             | Self::FxE402

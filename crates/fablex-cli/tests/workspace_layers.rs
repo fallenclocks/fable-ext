@@ -56,6 +56,7 @@ fn core_crates_have_zero_os_dx12_or_forbidden_deps() {
         "forzatech-formats",
         "fablex-sdk",
         "fablex-bridge-api",
+        "fablex-addrlib",
         "fablex-scene",
         "fablex-script",
         "fablex-cli",
@@ -118,9 +119,15 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
             "fablex-bridge-api",
             BTreeSet::from(["fablex-abi", "fablex-sdk"]),
         ),
+        ("fablex-addrlib", BTreeSet::from(["fablex-bridge-api"])),
         (
             "fablex-scene",
-            BTreeSet::from(["fablex-abi", "fablex-sdk", "fablex-bridge-api"]),
+            BTreeSet::from([
+                "fablex-abi",
+                "fablex-sdk",
+                "fablex-bridge-api",
+                "fablex-addrlib",
+            ]),
         ),
         (
             "fablex-script",
@@ -128,6 +135,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-abi",
                 "fablex-sdk",
                 "fablex-bridge-api",
+                "fablex-addrlib",
                 "fablex-scene",
             ]),
         ),
@@ -138,13 +146,19 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-sdk",
                 "forzatech-formats",
                 "fablex-bridge-api",
+                "fablex-addrlib",
                 "fablex-scene",
                 "fablex-script",
             ]),
         ),
         (
             "forzatech-bridge",
-            BTreeSet::from(["fablex-abi", "fablex-bridge-api", "forzatech-formats"]),
+            BTreeSet::from([
+                "fablex-abi",
+                "fablex-bridge-api",
+                "fablex-addrlib",
+                "forzatech-formats",
+            ]),
         ),
         ("fablex-proxy", BTreeSet::new()),
         (
@@ -153,6 +167,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-abi",
                 "fablex-sdk",
                 "fablex-bridge-api",
+                "fablex-addrlib",
                 "fablex-scene",
                 "fablex-script",
                 "forzatech-bridge",
@@ -202,7 +217,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
     assert_eq!(
         visited,
         all_crates.len(),
-        "cycle detected in 10-crate workspace dependency DAG"
+        "cycle detected in workspace dependency DAG"
     );
 }
 

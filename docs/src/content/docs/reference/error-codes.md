@@ -44,7 +44,7 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | :--- | :--- | :--- | :--- |
 | `FX-E302` | `warning` / `error` | Byte-pattern signature failed to resolve on the current Steam build; affected RPG domain is degraded. | Run with `fablex.recon = true` and update the ID table's signatures for the new Steam build (see the address library docs). |
 | `FX-E303` | `warning` | A byte-pattern signature matched more than once, so FableExt refused to guess an address. The report lists the first matching RVAs. | Lengthen the pattern, add a `string_ref` or `vtable_slot` signature for the ID, or wait for an updated ID table. |
-| `FX-E304` | `error` | A mod was disabled because an address-library ID listed in its `requires_ids` did not resolve on this game build. Other mods keep loading. | Update FableExt's ID table (`fablex-ids.json`), or wait for the mod author to support this game build. |
+| `FX-E304` | `warning` | A mod was disabled because an address-library ID listed in its `requires_ids` did not resolve on this game build. Other mods keep loading. | Update FableExt's ID table (`fablex-ids.json`), or wait for the mod author to support this game build. |
 | `FX-E310` | `warning` / `info` | DX12 ImGui overlay disabled via safe-mode fallback (`ui.overlay_enabled = false`). | Expected when running in safe mode; remove `ui.overlay_enabled = false` in `_config/fablex.toml` to re-enable the overlay. |
 | `FX-E312` | `error` | DX12 device removed or reset (`DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET`). | Check GPU driver stability, disable conflicting third-party overlays, or enable safe mode (`FX-E310`). |
 

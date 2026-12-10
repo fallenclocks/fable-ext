@@ -478,9 +478,57 @@ fn manifest_schema_full_matrix() {
                 "nexus_mod_id": 0
             }),
         ),
+        (
+            "M-V-IDS",
+            true,
+            json!({
+                "schema_version": 1,
+                "mod_id": "cheat_menu",
+                "name": "Cheat Menu",
+                "version": "1.0.0",
+                "abi_version": "1.0",
+                "requires_ids": ["player.apply_damage", "world.spawn_item", "ui.hud_2d.draw"]
+            }),
+        ),
+        (
+            "M-I-IDS-CASE",
+            false,
+            json!({
+                "schema_version": 1,
+                "mod_id": "bad_ids",
+                "name": "Bad IDs",
+                "version": "1.0.0",
+                "abi_version": "1.0",
+                "requires_ids": ["Player.ApplyDamage"]
+            }),
+        ),
+        (
+            "M-I-IDS-FLAT",
+            false,
+            json!({
+                "schema_version": 1,
+                "mod_id": "bad_ids",
+                "name": "Bad IDs",
+                "version": "1.0.0",
+                "abi_version": "1.0",
+                "requires_ids": ["apply_damage"]
+            }),
+        ),
+        (
+            "M-I-IDS-DUP",
+            false,
+            json!({
+                "schema_version": 1,
+                "mod_id": "bad_ids",
+                "name": "Bad IDs",
+                "version": "1.0.0",
+                "abi_version": "1.0",
+                "requires_ids": ["player.apply_damage", "player.apply_damage"]
+            }),
+        ),
     ];
 
-    assert_eq!(cases.len(), 26);
+    assert_eq!(cases.len(), 30);
     assert_matrix("manifest.schema.json", &compiled, &cases);
 }
 

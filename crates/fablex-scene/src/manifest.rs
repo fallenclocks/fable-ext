@@ -27,6 +27,9 @@ pub const MIN_LUA_MAX_INSTRUCTIONS_PER_CALL: u64 = 1_000;
 /// Locked manifest schema version (`1`).
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
+/// Maximum number of `requires_ids` entries per manifest (matches the JSON schema).
+pub const MAX_REQUIRED_IDS: usize = 512;
+
 /// Parsed ABI version (`major.minor` or `major.minor.patch`) declared by a mod manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AbiVersion {
@@ -179,6 +182,10 @@ pub struct ModManifest {
     /// Capability-gated `0.x-experimental` RPG domains required by this mod.
     #[serde(default)]
     pub required_domains: BTreeMap<DomainId, String>,
+    /// Address-library IDs this mod needs; an unresolved ID disables only this mod
+    /// (and its dependents) with `FX-E304`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires_ids: Vec<String>,
     /// Virtual paths over which this mod claims exclusive ownership (`FX-E209`).
     #[serde(default)]
     pub exclusive_paths: Vec<VPath>,
@@ -383,6 +390,24 @@ impl ModManifest {
 
         for (domain, req) in &self.required_domains {
             parse_semver_req(&format!("required_domains.{domain}"), req)?;
+        }
+
+        if self.requires_ids.len() > MAX_REQUIRED_IDS {
+            return Err(format!(
+                "requires_ids lists {} IDs (maximum {MAX_REQUIRED_IDS})",
+                self.requires_ids.len()
+            ));
+        }
+        let mut seen_ids = HashSet::with_capacity(self.requires_ids.len());
+        for id in &self.requires_ids {
+            if !fablex_addrlib::table::is_valid_id_name(id) {
+                return Err(format!(
+                    "invalid requires_ids entry '{id}' (expected lowercase dotted segments like 'player.apply_damage')"
+                ));
+            }
+            if !seen_ids.insert(id.as_str()) {
+                return Err(format!("duplicate entry '{id}' in requires_ids"));
+            }
         }
 
         ensure_unique_vpaths("exclusive_paths", &self.exclusive_paths)?;

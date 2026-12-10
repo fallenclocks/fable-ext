@@ -396,6 +396,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "fablex-abi",
+ "fablex-addrlib",
  "fablex-bridge-api",
  "fablex-sdk",
  "jsonschema",
