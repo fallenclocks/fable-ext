@@ -1,21 +1,78 @@
-//! Unified FableExt developer CLI library (`new`, `check --json`, `inspect --trace`,
-//! `pack --fomod`, and `codegen`).
+//! Unified FableExt developer CLI library (`new`, `check`, `inspect`, `pack`, `codegen`).
 //!
-//! Phase 0 M1 workspace-resolution placeholder; full CLI implementation lands in M4.
+//! This crate sits at the cross-platform CLI layer: it forbids `unsafe` code completely,
+//! has zero Win32/DirectX 12 dependencies, and bridges `forzatech-formats` with the
+//! engine-agnostic `fablex-scene` and `fablex-script` subsystems.
 
-/// Workspace crate identifier placeholder (populated in M4).
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+
+pub mod bxml_adapter;
+pub mod cli;
+pub mod commands;
+pub mod schemas;
+
+use std::process::ExitCode;
+
+pub use cli::{CheckArgs, Cli, CodegenArgs, Commands, InspectArgs, ModTier, NewArgs, PackArgs};
+
+/// Canonical workspace crate name for `fablex-cli`.
 pub const CRATE_NAME: &str = "fablex-cli";
 
-/// Direct internal workspace dependencies locked for M4 implementation.
+/// Direct internal workspace dependencies locked for `fablex-cli`.
 pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_abi::CRATE_NAME,
     fablex_sdk::CRATE_NAME,
+    "forzatech-formats",
     fablex_bridge_api::CRATE_NAME,
     fablex_scene::CRATE_NAME,
     fablex_script::CRATE_NAME,
 ];
 
-/// Verifies `forzatech-formats` link in the M4 CLI skeleton.
+/// Verifies `forzatech-formats` link in `fablex-cli`.
+#[must_use]
 pub fn format_detection_ready() -> bool {
     forzatech_formats::detect_format(&[], None) == forzatech_formats::AssetFormat::Unknown
+}
+
+/// Dispatches a parsed [`Cli`] command and returns the process [`ExitCode`].
+pub fn run(cli: Cli) -> ExitCode {
+    match cli.command {
+        Commands::New(args) => match commands::new::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Check(args) => match commands::check::execute(&args) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(1),
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Inspect(args) => match commands::inspect::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Pack(args) => match commands::pack::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Codegen(args) => match commands::codegen::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+    }
 }

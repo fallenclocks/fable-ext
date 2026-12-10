@@ -1,0 +1,103 @@
+//! Draft 2020-12 JSON Schema validators embedded directly from `schemas/*.schema.json`.
+
+use std::fmt;
+
+use jsonschema::{Draft, Validator};
+use serde_json::Value;
+
+/// Raw source of `schemas/manifest.schema.json`.
+pub const MANIFEST_SCHEMA_JSON: &str = include_str!("../../../schemas/manifest.schema.json");
+
+/// Raw source of `schemas/patch.schema.json`.
+pub const PATCH_SCHEMA_JSON: &str = include_str!("../../../schemas/patch.schema.json");
+
+/// Raw source of `schemas/load_order.schema.json`.
+pub const LOAD_ORDER_SCHEMA_JSON: &str = include_str!("../../../schemas/load_order.schema.json");
+
+/// Which locked schema contract to validate against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SchemaKind {
+    /// `schemas/manifest.schema.json`
+    Manifest,
+    /// `schemas/patch.schema.json`
+    Patch,
+    /// `schemas/load_order.schema.json`
+    LoadOrder,
+}
+
+impl SchemaKind {
+    /// Returns the raw schema JSON text.
+    #[must_use]
+    pub const fn raw_json(self) -> &'static str {
+        match self {
+            Self::Manifest => MANIFEST_SCHEMA_JSON,
+            Self::Patch => PATCH_SCHEMA_JSON,
+            Self::LoadOrder => LOAD_ORDER_SCHEMA_JSON,
+        }
+    }
+
+    /// Returns the canonical repository schema filename.
+    #[must_use]
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::Manifest => "schemas/manifest.schema.json",
+            Self::Patch => "schemas/patch.schema.json",
+            Self::LoadOrder => "schemas/load_order.schema.json",
+        }
+    }
+}
+
+/// Compiled Draft 2020-12 validator bundle for all three FableExt schemas.
+pub struct SchemaSuite {
+    manifest: Validator,
+    patch: Validator,
+    load_order: Validator,
+}
+
+impl fmt::Debug for SchemaSuite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SchemaSuite").finish_non_exhaustive()
+    }
+}
+
+impl SchemaSuite {
+    /// Compiles all three embedded Draft 2020-12 schemas with format validation enabled.
+    pub fn compile() -> Result<Self, String> {
+        Ok(Self {
+            manifest: compile_one(SchemaKind::Manifest)?,
+            patch: compile_one(SchemaKind::Patch)?,
+            load_order: compile_one(SchemaKind::LoadOrder)?,
+        })
+    }
+
+    /// Validates `instance` against the requested [`SchemaKind`], returning human-readable error strings.
+    #[must_use]
+    pub fn validate(&self, kind: SchemaKind, instance: &Value) -> Vec<String> {
+        let validator = match kind {
+            SchemaKind::Manifest => &self.manifest,
+            SchemaKind::Patch => &self.patch,
+            SchemaKind::LoadOrder => &self.load_order,
+        };
+        validator
+            .iter_errors(instance)
+            .map(|err| {
+                let loc = err.instance_path().to_string();
+                if loc.is_empty() {
+                    err.to_string()
+                } else {
+                    format!("{loc}: {err}")
+                }
+            })
+            .collect()
+    }
+}
+
+fn compile_one(kind: SchemaKind) -> Result<Validator, String> {
+    let schema_val: Value = serde_json::from_str(kind.raw_json())
+        .map_err(|e| format!("failed to parse {}: {e}", kind.file_name()))?;
+    jsonschema::options()
+        .with_draft(Draft::Draft202012)
+        .should_validate_formats(true)
+        .build(&schema_val)
+        .map_err(|e| format!("failed to compile {}: {e}", kind.file_name()))
+}

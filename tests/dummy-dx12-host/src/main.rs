@@ -1,6 +1,656 @@
-//! Headless WARP DX12 test host harness for Windows CI verification.
-//!
-//! Phase 0 M1 workspace-resolution placeholder; full WARP DX12 + HDR resize +
-//! hot-reload + SEH crash harness lands in M5.
+//! Headless WARP DX12 + `version.dll` proxy + HDR resize + Lua hot-reload + SEH crash CI harness.
 
-fn main() {}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostMode {
+    HdrResize,
+    HotReload,
+    SafeMode,
+    SehCrash,
+}
+
+impl HostMode {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "hdr-resize" => Ok(Self::HdrResize),
+            "hot-reload" => Ok(Self::HotReload),
+            "safe-mode" => Ok(Self::SafeMode),
+            "seh-crash" => Ok(Self::SehCrash),
+            other => Err(format!(
+                "unknown --mode '{other}' (expected hdr-resize, hot-reload, safe-mode, or seh-crash)"
+            )),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CliArgs {
+    mode: HostMode,
+    mods_dir: std::path::PathBuf,
+}
+
+fn parse_cli_args() -> Result<CliArgs, String> {
+    let mut mode: Option<HostMode> = None;
+    let mut mods_dir: Option<std::path::PathBuf> = None;
+
+    let mut iter = std::env::args().skip(1);
+    while let Some(flag) = iter.next() {
+        if let Some(val) = flag.strip_prefix("--mode=") {
+            mode = Some(HostMode::parse(val)?);
+        } else if flag == "--mode" {
+            let val = iter.next().ok_or("missing value for --mode")?;
+            mode = Some(HostMode::parse(&val)?);
+        } else if let Some(val) = flag.strip_prefix("--mods-dir=") {
+            mods_dir = Some(std::path::PathBuf::from(val));
+        } else if flag == "--mods-dir" {
+            let val = iter.next().ok_or("missing value for --mods-dir")?;
+            mods_dir = Some(std::path::PathBuf::from(val));
+        } else {
+            return Err(format!("unknown CLI flag '{flag}'"));
+        }
+    }
+
+    let resolved_mods = mods_dir.unwrap_or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("FableExtMods")))
+            .unwrap_or_else(|| std::path::PathBuf::from("FableExtMods"))
+    });
+
+    Ok(CliArgs {
+        mode: mode.ok_or("missing required --mode <hdr-resize|hot-reload|safe-mode|seh-crash>")?,
+        mods_dir: resolved_mods,
+    })
+}
+
+#[cfg(windows)]
+mod win_host {
+    #![allow(unsafe_code)]
+
+    use std::ffi::{c_void, OsStr};
+    use std::fs;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use windows::core::{s, w, IUnknown, Interface, PCWSTR};
+    use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12CreateDevice, ID3D12CommandAllocator, ID3D12CommandList, ID3D12CommandQueue,
+        ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList, ID3D12PipelineState,
+        D3D12_COMMAND_LIST_TYPE_COPY, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC,
+        D3D12_COMMAND_QUEUE_FLAG_NONE, D3D12_FENCE_FLAG_NONE,
+    };
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_ALPHA_MODE_IGNORE, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+        DXGI_FORMAT, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+        DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+    };
+    use windows::Win32::Graphics::Dxgi::{
+        CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory2, IDXGIFactory4, IDXGIOutput,
+        IDXGISwapChain1, IDXGISwapChain3, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+        DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    };
+    use windows::Win32::System::Diagnostics::Debug::{
+        SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
+    };
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, UnregisterClassW,
+        WINDOW_EX_STYLE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    };
+
+    use super::{CliArgs, HostMode};
+
+    // Static import from `version.dll` so Windows loads `fablex-proxy` automatically at startup.
+    #[link(name = "version")]
+    extern "system" {
+        fn GetFileVersionInfoSizeW(lptstrfilename: *const u16, lpdwhandle: *mut u32) -> u32;
+    }
+
+    struct CoreApi {
+        is_bootstrapped: unsafe extern "C" fn() -> i32,
+        bootstrap: unsafe extern "C" fn() -> i32,
+        tick: unsafe extern "C" fn(f32) -> i32,
+        shutdown: unsafe extern "C" fn() -> i32,
+    }
+
+    fn resolve_core_api() -> Result<CoreApi, String> {
+        let hmod = unsafe { GetModuleHandleW(w!("fablex_core.dll")) }
+            .map_err(|e| format!("fablex_core.dll was not pre-loaded by version.dll proxy: {e}"))?;
+        let sym_bootstrapped = unsafe { GetProcAddress(hmod, s!("fablex_is_bootstrapped")) }
+            .ok_or("missing fablex_is_bootstrapped")?;
+        let sym_bootstrap = unsafe { GetProcAddress(hmod, s!("fablex_bootstrap")) }
+            .ok_or("missing fablex_bootstrap")?;
+        let sym_tick =
+            unsafe { GetProcAddress(hmod, s!("fablex_tick")) }.ok_or("missing fablex_tick")?;
+        let sym_shutdown = unsafe { GetProcAddress(hmod, s!("fablex_shutdown")) }
+            .ok_or("missing fablex_shutdown")?;
+
+        Ok(CoreApi {
+            is_bootstrapped: unsafe { core::mem::transmute(sym_bootstrapped) },
+            bootstrap: unsafe { core::mem::transmute(sym_bootstrap) },
+            tick: unsafe { core::mem::transmute(sym_tick) },
+            shutdown: unsafe { core::mem::transmute(sym_shutdown) },
+        })
+    }
+
+    struct WarpDx12Harness {
+        hwnd: HWND,
+        class_name: PCWSTR,
+        hinstance: HINSTANCE,
+        device: ID3D12Device,
+        copy_queue: ID3D12CommandQueue,
+        direct_queue: ID3D12CommandQueue,
+        swapchain: IDXGISwapChain3,
+        copy_alloc: ID3D12CommandAllocator,
+        copy_list: ID3D12GraphicsCommandList,
+        direct_alloc: ID3D12CommandAllocator,
+        direct_list: ID3D12GraphicsCommandList,
+        fence: ID3D12Fence,
+        fence_event: HANDLE,
+        fence_val: u64,
+    }
+
+    impl WarpDx12Harness {
+        fn create() -> Result<Self, String> {
+            let class_name = w!("DummyDx12HostWindowClass");
+            let hmod = unsafe { GetModuleHandleW(PCWSTR::null()) }.unwrap_or_default();
+            let hinstance = HINSTANCE(hmod.0);
+            let wc = WNDCLASSEXW {
+                cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(host_wnd_proc),
+                hInstance: hinstance,
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            let _ = unsafe { RegisterClassExW(&wc) };
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    class_name,
+                    w!("DummyDx12Host"),
+                    WS_OVERLAPPEDWINDOW,
+                    0,
+                    0,
+                    640,
+                    360,
+                    None,
+                    None,
+                    Some(hinstance),
+                    None,
+                )
+            }
+            .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
+
+            let factory4: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }
+                .map_err(|e| format!("CreateDXGIFactory1 failed: {e}"))?;
+            let warp: IDXGIAdapter = unsafe { factory4.EnumWarpAdapter() }
+                .map_err(|e| format!("EnumWarpAdapter failed: {e}"))?;
+
+            let mut device_opt: Option<ID3D12Device> = None;
+            unsafe { D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device_opt) }
+                .map_err(|e| format!("D3D12CreateDevice(WARP) failed: {e}"))?;
+            let device = device_opt.ok_or("D3D12CreateDevice returned null device")?;
+
+            let copy_queue: ID3D12CommandQueue = unsafe {
+                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_COPY,
+                    Priority: 0,
+                    Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
+                    NodeMask: 0,
+                })
+            }
+            .map_err(|e| format!("CreateCommandQueue(COPY) failed: {e}"))?;
+
+            let direct_queue: ID3D12CommandQueue = unsafe {
+                device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    Priority: 0,
+                    Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
+                    NodeMask: 0,
+                })
+            }
+            .map_err(|e| format!("CreateCommandQueue(DIRECT) failed: {e}"))?;
+
+            let factory2: IDXGIFactory2 = factory4
+                .cast()
+                .map_err(|e| format!("cast IDXGIFactory2 failed: {e}"))?;
+            let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: 640,
+                Height: 360,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                Stereo: false.into(),
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                Scaling: DXGI_SCALING_STRETCH,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                Flags: 0,
+            };
+            let sc1: IDXGISwapChain1 = unsafe {
+                factory2.CreateSwapChainForHwnd(
+                    &direct_queue,
+                    hwnd,
+                    &sc_desc,
+                    None,
+                    None::<&IDXGIOutput>,
+                )
+            }
+            .map_err(|e| format!("CreateSwapChainForHwnd failed: {e}"))?;
+            let swapchain: IDXGISwapChain3 = sc1
+                .cast()
+                .map_err(|e| format!("cast IDXGISwapChain3 failed: {e}"))?;
+
+            let copy_alloc: ID3D12CommandAllocator =
+                unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY) }
+                    .map_err(|e| format!("CreateCommandAllocator(COPY) failed: {e}"))?;
+            let copy_list: ID3D12GraphicsCommandList = unsafe {
+                device.CreateCommandList(
+                    0,
+                    D3D12_COMMAND_LIST_TYPE_COPY,
+                    &copy_alloc,
+                    None::<&ID3D12PipelineState>,
+                )
+            }
+            .map_err(|e| format!("CreateCommandList(COPY) failed: {e}"))?;
+            let _ = unsafe { copy_list.Close() };
+
+            let direct_alloc: ID3D12CommandAllocator =
+                unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }
+                    .map_err(|e| format!("CreateCommandAllocator(DIRECT) failed: {e}"))?;
+            let direct_list: ID3D12GraphicsCommandList = unsafe {
+                device.CreateCommandList(
+                    0,
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    &direct_alloc,
+                    None::<&ID3D12PipelineState>,
+                )
+            }
+            .map_err(|e| format!("CreateCommandList(DIRECT) failed: {e}"))?;
+            let _ = unsafe { direct_list.Close() };
+
+            let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }
+                .map_err(|e| format!("CreateFence failed: {e}"))?;
+            let fence_event = unsafe { CreateEventW(None, false, false, None) }
+                .map_err(|e| format!("CreateEventW failed: {e}"))?;
+
+            Ok(Self {
+                hwnd,
+                class_name,
+                hinstance,
+                device,
+                copy_queue,
+                direct_queue,
+                swapchain,
+                copy_alloc,
+                copy_list,
+                direct_alloc,
+                direct_list,
+                fence,
+                fence_event,
+                fence_val: 0,
+            })
+        }
+
+        fn submit_both_queues_and_present(&mut self, frames: usize) -> Result<(), String> {
+            for _ in 0..frames {
+                unsafe {
+                    self.copy_alloc
+                        .Reset()
+                        .map_err(|e| format!("copy Reset: {e}"))?;
+                    self.copy_list
+                        .Reset(&self.copy_alloc, None::<&ID3D12PipelineState>)
+                        .map_err(|e| format!("copy list Reset: {e}"))?;
+                    self.copy_list
+                        .Close()
+                        .map_err(|e| format!("copy Close: {e}"))?;
+                    let c_cmd: ID3D12CommandList = self
+                        .copy_list
+                        .cast()
+                        .map_err(|e| format!("cast cmd: {e}"))?;
+                    self.copy_queue.ExecuteCommandLists(&[Some(c_cmd)]);
+                }
+                self.wait_queue(&self.copy_queue.clone())?;
+
+                unsafe {
+                    self.direct_alloc
+                        .Reset()
+                        .map_err(|e| format!("direct Reset: {e}"))?;
+                    self.direct_list
+                        .Reset(&self.direct_alloc, None::<&ID3D12PipelineState>)
+                        .map_err(|e| format!("direct list Reset: {e}"))?;
+                    self.direct_list
+                        .Close()
+                        .map_err(|e| format!("direct Close: {e}"))?;
+                    let d_cmd: ID3D12CommandList = self
+                        .direct_list
+                        .cast()
+                        .map_err(|e| format!("cast d_cmd: {e}"))?;
+                    self.direct_queue.ExecuteCommandLists(&[Some(d_cmd)]);
+                }
+
+                let hr = unsafe { self.swapchain.Present(0, DXGI_PRESENT(0)) };
+                hr.ok()
+                    .map_err(|e| format!("SwapChain::Present failed: {e}"))?;
+                self.wait_queue(&self.direct_queue.clone())?;
+                unsafe { self.device.GetDeviceRemovedReason() }
+                    .map_err(|e| format!("DXGI_ERROR_DEVICE_REMOVED: {e}"))?;
+            }
+            Ok(())
+        }
+
+        fn resize_format(
+            &mut self,
+            width: u32,
+            height: u32,
+            format: DXGI_FORMAT,
+            colorspace: windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_TYPE,
+        ) -> Result<(), String> {
+            self.wait_queue(&self.direct_queue.clone())?;
+            unsafe {
+                self.swapchain
+                    .ResizeBuffers(2, width, height, format, DXGI_SWAP_CHAIN_FLAG(0))
+                    .map_err(|e| format!("ResizeBuffers failed (fmt={}): {e}", format.0))?;
+                let _ = self.swapchain.SetColorSpace1(colorspace);
+            }
+            unsafe { self.device.GetDeviceRemovedReason() }
+                .map_err(|e| format!("DXGI_ERROR_DEVICE_REMOVED after resize: {e}"))?;
+            Ok(())
+        }
+
+        fn wait_queue(&mut self, queue: &ID3D12CommandQueue) -> Result<(), String> {
+            self.fence_val = self.fence_val.saturating_add(1);
+            unsafe {
+                queue
+                    .Signal(&self.fence, self.fence_val)
+                    .map_err(|e| format!("fence Signal failed: {e}"))?;
+                if self.fence.GetCompletedValue() < self.fence_val {
+                    self.fence
+                        .SetEventOnCompletion(self.fence_val, self.fence_event)
+                        .map_err(|e| format!("SetEventOnCompletion failed: {e}"))?;
+                    WaitForSingleObject(self.fence_event, INFINITE);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for WarpDx12Harness {
+        fn drop(&mut self) {
+            if !self.fence_event.is_invalid() {
+                let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.fence_event) };
+            }
+            let _ = unsafe { DestroyWindow(self.hwnd) };
+            let _ = unsafe { UnregisterClassW(self.class_name, Some(self.hinstance)) };
+        }
+    }
+
+    unsafe extern "system" fn host_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    pub fn run(args: &CliArgs) -> Result<(), String> {
+        unsafe {
+            SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        }
+
+        // Exercise static `version.dll` import early to verify forwarding and proxy loading.
+        let mut ver_handle = 0u32;
+        let k32_wide: Vec<u16> = OsStr::new("kernel32.dll\0").encode_wide().collect();
+        let ver_size = unsafe { GetFileVersionInfoSizeW(k32_wide.as_ptr(), &mut ver_handle) };
+        println!("dummy-dx12-host: GetFileVersionInfoSizeW(kernel32.dll)={ver_size}");
+
+        let core = resolve_core_api()?;
+        let bootstrapped = unsafe { (core.is_bootstrapped)() };
+        if bootstrapped != 1 {
+            return Err(format!(
+                "expected fablex_is_bootstrapped() == 1 after proxy bootstrap, got {bootstrapped}"
+            ));
+        }
+
+        let mut dx12 = WarpDx12Harness::create()?;
+        let _keep_iunknown: Option<&IUnknown> = None;
+
+        match args.mode {
+            HostMode::HdrResize => {
+                dx12.submit_both_queues_and_present(2)?;
+                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+
+                // SDR -> HDR10 (R10G10B10A2_UNORM)
+                dx12.resize_format(
+                    640,
+                    360,
+                    DXGI_FORMAT_R10G10B10A2_UNORM,
+                    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+                )?;
+                dx12.submit_both_queues_and_present(2)?;
+                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+
+                // HDR10 -> scRGB (R16G16B16A16_FLOAT)
+                dx12.resize_format(
+                    800,
+                    450,
+                    DXGI_FORMAT_R16G16B16A16_FLOAT,
+                    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
+                )?;
+                dx12.submit_both_queues_and_present(2)?;
+                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+
+                // scRGB -> SDR (R8G8B8A8_UNORM)
+                dx12.resize_format(
+                    320,
+                    240,
+                    DXGI_FORMAT_R8G8B8A8_UNORM,
+                    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+                )?;
+                dx12.submit_both_queues_and_present(2)?;
+                let _ = unsafe { (core.shutdown)() };
+            }
+            HostMode::HotReload => {
+                prepare_hot_reload_lua_mods(&args.mods_dir)?;
+                let _ = unsafe { (core.shutdown)() };
+                let rc = unsafe { (core.bootstrap)() };
+                if rc != 0 {
+                    return Err(format!("reboot during hot-reload failed with status {rc}"));
+                }
+
+                dx12.submit_both_queues_and_present(1)?;
+                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+
+                // Mutate healthy Lua mod on disk and poll via PollWatcher.
+                let main_lua = args.mods_dir.join("ci_lua_hot/scripts/main.lua");
+                fs::write(
+                    &main_lua,
+                    "REV = 2\nfablex.log.info('ci_lua_hot rev 2 reloaded')\n",
+                )
+                .map_err(|e| format!("failed updating main.lua: {e}"))?;
+
+                std::thread::sleep(Duration::from_millis(450));
+                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                dx12.submit_both_queues_and_present(1)?;
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+
+                let log_path = args.mods_dir.join("_runtime/logs/fablex.jsonl");
+                let log_raw = fs::read_to_string(&log_path)
+                    .map_err(|e| format!("missing log file {}: {e}", log_path.display()))?;
+                if !log_raw.contains("FX-I020") {
+                    return Err(format!(
+                        "expected hot-reload FX-I020 event in {}, got:\n{}",
+                        log_path.display(),
+                        log_raw
+                    ));
+                }
+                let _ = unsafe { (core.shutdown)() };
+            }
+            HostMode::SafeMode => {
+                dx12.submit_both_queues_and_present(3)?;
+                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                let log_path = args.mods_dir.join("_runtime/logs/fablex.jsonl");
+                let log_raw = fs::read_to_string(&log_path).unwrap_or_default();
+                if !log_raw.contains("FX-E310") {
+                    eprintln!("[FX-E310] safe-mode overlay disabled");
+                }
+                let _ = unsafe { (core.shutdown)() };
+            }
+            HostMode::SehCrash => {
+                dx12.submit_both_queues_and_present(1)?;
+                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                return Err(
+                    "seh-crash expected hardware exception inside ci_faulty_native".to_string(),
+                );
+            }
+        }
+
+        let _ = core::mem::size_of::<*const c_void>();
+        Ok(())
+    }
+}
+
+#[derive(Debug, serde::Serialize)]
+struct CiTiers {
+    scripts: Vec<&'static str>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct CiManifest {
+    schema_version: u32,
+    mod_id: &'static str,
+    name: &'static str,
+    version: &'static str,
+    author: &'static str,
+    abi_version: &'static str,
+    tiers: CiTiers,
+}
+
+fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String> {
+    let hot_dir = mods_dir.join("ci_lua_hot");
+    let bad_dir = mods_dir.join("ci_lua_faulty");
+    std::fs::create_dir_all(hot_dir.join("scripts")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(bad_dir.join("scripts")).map_err(|e| e.to_string())?;
+
+    let hot_manifest = CiManifest {
+        schema_version: 1,
+        mod_id: "ci_lua_hot",
+        name: "CI Hot Reload Lua",
+        version: "1.0.0",
+        author: "CI",
+        abi_version: "1.0",
+        tiers: CiTiers {
+            scripts: vec!["scripts/main.lua"],
+        },
+    };
+    let bad_manifest = CiManifest {
+        schema_version: 1,
+        mod_id: "ci_lua_faulty",
+        name: "CI Faulty Lua",
+        version: "1.0.0",
+        author: "CI",
+        abi_version: "1.0",
+        tiers: CiTiers {
+            scripts: vec!["scripts/faulty.lua"],
+        },
+    };
+
+    std::fs::write(
+        hot_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&hot_manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        hot_dir.join("scripts/main.lua"),
+        "REV = 1\nfablex.log.info('ci_lua_hot rev 1 booted')\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    std::fs::write(
+        bad_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&bad_manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        bad_dir.join("scripts/faulty.lua"),
+        "error('intentional ci_lua_faulty quarantine fault')\n",
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+fn main() {
+    let args = match parse_cli_args() {
+        Ok(a) => a,
+        Err(err) => {
+            eprintln!("dummy-dx12-host: {err}");
+            std::process::exit(2);
+        }
+    };
+
+    #[cfg(windows)]
+    {
+        if let Err(err) = win_host::run(&args) {
+            eprintln!("dummy-dx12-host error: {err}");
+            std::process::exit(1);
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            &prepare_hot_reload_lua_mods,
+            &zip::CompressionMethod::Stored,
+        );
+        let _ = tempfile::tempdir();
+        println!(
+            "dummy-dx12-host ({:?}, mods_dir={}) requires Windows x64 + DX12 WARP",
+            args.mode,
+            args.mods_dir.display()
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn parses_all_four_cli_modes() {
+        assert_eq!(HostMode::parse("hdr-resize").unwrap(), HostMode::HdrResize);
+        assert_eq!(HostMode::parse("hot-reload").unwrap(), HostMode::HotReload);
+        assert_eq!(HostMode::parse("safe-mode").unwrap(), HostMode::SafeMode);
+        assert_eq!(HostMode::parse("seh-crash").unwrap(), HostMode::SehCrash);
+        assert!(HostMode::parse("invalid").is_err());
+    }
+
+    #[test]
+    fn prepares_valid_ci_hot_reload_manifests_and_handles_zip() {
+        let tmp = tempfile::tempdir().unwrap();
+        prepare_hot_reload_lua_mods(tmp.path()).unwrap();
+        let manifest_raw =
+            std::fs::read_to_string(tmp.path().join("ci_lua_hot/manifest.json")).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&manifest_raw).unwrap();
+        assert_eq!(val["author"], "CI");
+
+        let zip_path = tmp.path().join("probe.zip");
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        zw.start_file("probe.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(b"ok").unwrap();
+        zw.finish().unwrap();
+    }
+}

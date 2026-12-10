@@ -1,0 +1,572 @@
+//! MinHook detours for DXGI, Direct3D 12, and USVFS-safe `CreateFileW`.
+
+#![allow(unsafe_code)]
+
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::ffi::{c_void, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Once, OnceLock};
+
+use minhook::MinHook;
+use windows::core::{s, w, IUnknown, Interface, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12CreateDevice, ID3D12CommandQueue, ID3D12CommandQueue_Vtbl, ID3D12Device,
+    D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMMAND_QUEUE_DESC, D3D12_COMMAND_QUEUE_FLAG_NONE,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_IGNORE, DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory2, IDXGIFactory2_Vtbl, IDXGIFactory4,
+    IDXGIOutput, IDXGISwapChain1, IDXGISwapChain3, IDXGISwapChain3_Vtbl, DXGI_PRESENT,
+    DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
+use windows::Win32::Security::SECURITY_ATTRIBUTES;
+use windows::Win32::Storage::FileSystem::{
+    FILE_CREATION_DISPOSITION, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, UnregisterClassW,
+    WINDOW_EX_STYLE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+};
+
+use crate::recon::ReconLogger;
+use crate::vfs::{InHookGuard, VfsOverrideTable};
+use crate::win32::{dx12_overlay, input};
+
+static VFS_HOOK_CONTEXT: OnceLock<Arc<VfsOverrideTable>> = OnceLock::new();
+static RECON_HOOK_CONTEXT: OnceLock<Arc<ReconLogger>> = OnceLock::new();
+static HOOKS_INSTALL_ONCE: Once = Once::new();
+static HOOKS_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+static ORIG_CREATE_FILE_W: AtomicUsize = AtomicUsize::new(0);
+static ORIG_CREATE_SWAPCHAIN_FOR_HWND: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PRESENT: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PRESENT1: AtomicUsize = AtomicUsize::new(0);
+static ORIG_RESIZE_BUFFERS: AtomicUsize = AtomicUsize::new(0);
+static ORIG_RESIZE_BUFFERS1: AtomicUsize = AtomicUsize::new(0);
+static ORIG_SET_COLOR_SPACE1: AtomicUsize = AtomicUsize::new(0);
+static ORIG_EXECUTE_COMMAND_LISTS: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static IN_DXGI_PRESENT: Cell<bool> = const { Cell::new(false) };
+}
+
+type CreateFileWFn = unsafe extern "system" fn(
+    PCWSTR,
+    u32,
+    FILE_SHARE_MODE,
+    *const SECURITY_ATTRIBUTES,
+    FILE_CREATION_DISPOSITION,
+    FILE_FLAGS_AND_ATTRIBUTES,
+    HANDLE,
+) -> HANDLE;
+
+type CreateSwapChainForHwndFn = unsafe extern "system" fn(
+    *mut c_void,
+    *mut c_void,
+    HWND,
+    *const DXGI_SWAP_CHAIN_DESC1,
+    *const c_void,
+    *mut c_void,
+    *mut *mut c_void,
+) -> HRESULT;
+
+type PresentFn = unsafe extern "system" fn(*mut c_void, u32, DXGI_PRESENT) -> HRESULT;
+type Present1Fn = unsafe extern "system" fn(
+    *mut c_void,
+    u32,
+    DXGI_PRESENT,
+    *const DXGI_PRESENT_PARAMETERS,
+) -> HRESULT;
+type ResizeBuffersFn =
+    unsafe extern "system" fn(*mut c_void, u32, u32, u32, DXGI_FORMAT, u32) -> HRESULT;
+type ResizeBuffers1Fn = unsafe extern "system" fn(
+    *mut c_void,
+    u32,
+    u32,
+    u32,
+    DXGI_FORMAT,
+    u32,
+    *const u32,
+    *const *mut c_void,
+) -> HRESULT;
+type SetColorSpace1Fn = unsafe extern "system" fn(*mut c_void, DXGI_COLOR_SPACE_TYPE) -> HRESULT;
+type ExecuteCommandListsFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void);
+
+/// Installs runtime MinHook detours once per process.
+pub(crate) fn install_hooks_once(
+    vfs: Arc<VfsOverrideTable>,
+    recon: Arc<ReconLogger>,
+    install_vfs: bool,
+    install_dx12: bool,
+) {
+    let _ = VFS_HOOK_CONTEXT.set(vfs);
+    let _ = RECON_HOOK_CONTEXT.set(recon.clone());
+    dx12_overlay::set_recon_logger(recon);
+
+    HOOKS_INSTALL_ONCE.call_once(|| {
+        let mut seen_targets = HashSet::<usize>::new();
+
+        if install_vfs {
+            install_create_file_w_hook(&mut seen_targets);
+        }
+
+        if install_dx12 {
+            install_dx12_vtable_hooks(&mut seen_targets);
+            input::install_dynamic_xinput_hook();
+        }
+
+        // SAFETY: Enable all queued MinHook detours atomically.
+        let _ = unsafe { MinHook::enable_all_hooks() };
+        HOOKS_INSTALLED.store(true, Ordering::Release);
+    });
+}
+
+#[must_use]
+pub(crate) fn hooks_installed() -> bool {
+    HOOKS_INSTALLED.load(Ordering::Acquire)
+}
+
+fn install_unique_hook(
+    seen: &mut HashSet<usize>,
+    target: *mut c_void,
+    detour: *mut c_void,
+    orig_slot: &AtomicUsize,
+) {
+    let addr = target as usize;
+    if addr == 0 || !seen.insert(addr) {
+        return;
+    }
+    // SAFETY: Creating a MinHook detour on a distinct target function pointer.
+    if let Ok(trampoline) = unsafe { MinHook::create_hook(target, detour) } {
+        orig_slot.store(trampoline as usize, Ordering::Release);
+    }
+}
+
+fn install_create_file_w_hook(seen: &mut HashSet<usize>) {
+    let target_opt = unsafe {
+        GetModuleHandleW(w!("kernelbase.dll"))
+            .ok()
+            .and_then(|h| GetProcAddress(h, s!("CreateFileW")))
+            .or_else(|| {
+                GetModuleHandleW(w!("kernel32.dll"))
+                    .ok()
+                    .and_then(|h| GetProcAddress(h, s!("CreateFileW")))
+            })
+    };
+    if let Some(target) = target_opt {
+        install_unique_hook(
+            seen,
+            target as *mut c_void,
+            create_file_w_detour as *mut c_void,
+            &ORIG_CREATE_FILE_W,
+        );
+    }
+}
+
+fn install_dx12_vtable_hooks(seen: &mut HashSet<usize>) {
+    let class_name = w!("FableExtTempDx12ProbeWindow");
+    let wc = WNDCLASSEXW {
+        cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(temp_wnd_proc),
+        hInstance: unsafe { GetModuleHandleW(PCWSTR::null()) }
+            .map(|h| HINSTANCE(h.0))
+            .unwrap_or_default(),
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    let atom = unsafe { RegisterClassExW(&wc) };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class_name,
+            w!("FableExtProbe"),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            64,
+            64,
+            None,
+            None,
+            Some(wc.hInstance),
+            None,
+        )
+    };
+    let Ok(temp_hwnd) = hwnd else {
+        if atom != 0 {
+            let _ = unsafe { UnregisterClassW(class_name, Some(wc.hInstance)) };
+        }
+        return;
+    };
+
+    if let Ok(factory4) = unsafe { CreateDXGIFactory1::<IDXGIFactory4>() } {
+        let mut device_opt: Option<ID3D12Device> = None;
+        if unsafe { D3D12CreateDevice(None::<&IUnknown>, D3D_FEATURE_LEVEL_11_0, &mut device_opt) }
+            .is_err()
+        {
+            if let Ok(warp) = unsafe { factory4.EnumWarpAdapter::<IDXGIAdapter>() } {
+                let _ =
+                    unsafe { D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device_opt) };
+            }
+        }
+
+        if let Some(device) = device_opt {
+            let q_desc = D3D12_COMMAND_QUEUE_DESC {
+                Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                Priority: 0,
+                Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
+                NodeMask: 0,
+            };
+            if let Ok(queue) = unsafe { device.CreateCommandQueue::<ID3D12CommandQueue>(&q_desc) } {
+                let q_vt: &ID3D12CommandQueue_Vtbl = Interface::vtable(&queue);
+                install_unique_hook(
+                    seen,
+                    q_vt.ExecuteCommandLists as *mut c_void,
+                    execute_command_lists_detour as *mut c_void,
+                    &ORIG_EXECUTE_COMMAND_LISTS,
+                );
+
+                if let Ok(factory2) = factory4.cast::<IDXGIFactory2>() {
+                    let f_vt: &IDXGIFactory2_Vtbl = Interface::vtable(&factory2);
+                    install_unique_hook(
+                        seen,
+                        f_vt.CreateSwapChainForHwnd as *mut c_void,
+                        create_swap_chain_for_hwnd_detour as *mut c_void,
+                        &ORIG_CREATE_SWAPCHAIN_FOR_HWND,
+                    );
+
+                    let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+                        Width: 64,
+                        Height: 64,
+                        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                        Stereo: false.into(),
+                        SampleDesc: DXGI_SAMPLE_DESC {
+                            Count: 1,
+                            Quality: 0,
+                        },
+                        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                        BufferCount: 2,
+                        Scaling: DXGI_SCALING_STRETCH,
+                        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                        Flags: 0,
+                    };
+                    if let Ok(sc1) = unsafe {
+                        factory2.CreateSwapChainForHwnd(
+                            &queue,
+                            temp_hwnd,
+                            &sc_desc,
+                            None,
+                            None::<&IDXGIOutput>,
+                        )
+                    } {
+                        if let Ok(sc3) = sc1.cast::<IDXGISwapChain3>() {
+                            let vt3: &IDXGISwapChain3_Vtbl = Interface::vtable(&sc3);
+                            install_unique_hook(
+                                seen,
+                                vt3.base__.base__.base__.Present as *mut c_void,
+                                present_detour as *mut c_void,
+                                &ORIG_PRESENT,
+                            );
+                            install_unique_hook(
+                                seen,
+                                vt3.base__.base__.Present1 as *mut c_void,
+                                present1_detour as *mut c_void,
+                                &ORIG_PRESENT1,
+                            );
+                            install_unique_hook(
+                                seen,
+                                vt3.base__.base__.base__.ResizeBuffers as *mut c_void,
+                                resize_buffers_detour as *mut c_void,
+                                &ORIG_RESIZE_BUFFERS,
+                            );
+                            install_unique_hook(
+                                seen,
+                                vt3.ResizeBuffers1 as *mut c_void,
+                                resize_buffers1_detour as *mut c_void,
+                                &ORIG_RESIZE_BUFFERS1,
+                            );
+                            install_unique_hook(
+                                seen,
+                                vt3.SetColorSpace1 as *mut c_void,
+                                set_color_space1_detour as *mut c_void,
+                                &ORIG_SET_COLOR_SPACE1,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = unsafe { DestroyWindow(temp_hwnd) };
+    if atom != 0 {
+        let _ = unsafe { UnregisterClassW(class_name, Some(wc.hInstance)) };
+    }
+}
+
+unsafe extern "system" fn temp_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+unsafe extern "system" fn create_file_w_detour(
+    lp_filename: PCWSTR,
+    dw_desired_access: u32,
+    dw_share_mode: FILE_SHARE_MODE,
+    lp_security_attributes: *const SECURITY_ATTRIBUTES,
+    dw_creation_disposition: FILE_CREATION_DISPOSITION,
+    dw_flags_and_attributes: FILE_FLAGS_AND_ATTRIBUTES,
+    h_template_file: HANDLE,
+) -> HANDLE {
+    let orig = ORIG_CREATE_FILE_W.load(Ordering::Acquire);
+    let func: CreateFileWFn = unsafe { core::mem::transmute(orig) };
+
+    let Some(_guard) = InHookGuard::try_enter() else {
+        return unsafe {
+            func(
+                lp_filename,
+                dw_desired_access,
+                dw_share_mode,
+                lp_security_attributes,
+                dw_creation_disposition,
+                dw_flags_and_attributes,
+                h_template_file,
+            )
+        };
+    };
+
+    if !lp_filename.0.is_null() {
+        if let Some(raw_str) = unsafe { pcwstr_to_string(lp_filename) } {
+            if let Some(recon) = RECON_HOOK_CONTEXT.get() {
+                if recon.is_enabled() {
+                    recon.record_vfs(format!("CreateFileW open {raw_str}"));
+                }
+            }
+            if let Some(vfs) = VFS_HOOK_CONTEXT.get() {
+                if let Some(redirect) = vfs.resolve_open_path(&raw_str) {
+                    if let Some(recon) = RECON_HOOK_CONTEXT.get() {
+                        if recon.is_enabled() {
+                            recon.record_vfs(format!(
+                                "CreateFileW redirect {raw_str} -> {}",
+                                redirect.display()
+                            ));
+                        }
+                    }
+                    let mut wide: Vec<u16> = redirect.as_os_str().encode_wide().collect();
+                    wide.push(0);
+                    return unsafe {
+                        func(
+                            PCWSTR::from_raw(wide.as_ptr()),
+                            dw_desired_access,
+                            dw_share_mode,
+                            lp_security_attributes,
+                            dw_creation_disposition,
+                            dw_flags_and_attributes,
+                            h_template_file,
+                        )
+                    };
+                }
+            }
+        }
+    }
+
+    unsafe {
+        func(
+            lp_filename,
+            dw_desired_access,
+            dw_share_mode,
+            lp_security_attributes,
+            dw_creation_disposition,
+            dw_flags_and_attributes,
+            h_template_file,
+        )
+    }
+}
+
+unsafe extern "system" fn create_swap_chain_for_hwnd_detour(
+    this: *mut c_void,
+    p_device: *mut c_void,
+    hwnd: HWND,
+    p_desc: *const DXGI_SWAP_CHAIN_DESC1,
+    p_fullscreen_desc: *const c_void,
+    p_restrict_to_output: *mut c_void,
+    pp_swapchain: *mut *mut c_void,
+) -> HRESULT {
+    let orig = ORIG_CREATE_SWAPCHAIN_FOR_HWND.load(Ordering::Acquire);
+    let func: CreateSwapChainForHwndFn = unsafe { core::mem::transmute(orig) };
+    let hr = unsafe {
+        func(
+            this,
+            p_device,
+            hwnd,
+            p_desc,
+            p_fullscreen_desc,
+            p_restrict_to_output,
+            pp_swapchain,
+        )
+    };
+    if hr.is_ok() && !pp_swapchain.is_null() {
+        let sc_raw = unsafe { *pp_swapchain };
+        dx12_overlay::observe_swapchain_created(p_device, sc_raw);
+    }
+    hr
+}
+
+unsafe extern "system" fn execute_command_lists_detour(
+    this: *mut c_void,
+    num_command_lists: u32,
+    pp_command_lists: *const *mut c_void,
+) {
+    dx12_overlay::observe_command_queue(this);
+    let orig = ORIG_EXECUTE_COMMAND_LISTS.load(Ordering::Acquire);
+    let func: ExecuteCommandListsFn = unsafe { core::mem::transmute(orig) };
+    unsafe { func(this, num_command_lists, pp_command_lists) };
+}
+
+unsafe extern "system" fn present_detour(
+    this: *mut c_void,
+    sync_interval: u32,
+    flags: DXGI_PRESENT,
+) -> HRESULT {
+    let was_in = IN_DXGI_PRESENT.with(|f| {
+        let prev = f.get();
+        if !prev {
+            f.set(true);
+        }
+        prev
+    });
+    if !was_in {
+        dx12_overlay::render_overlay_frame(this);
+    }
+    let orig = ORIG_PRESENT.load(Ordering::Acquire);
+    let func: PresentFn = unsafe { core::mem::transmute(orig) };
+    let hr = unsafe { func(this, sync_interval, flags) };
+    if !was_in {
+        IN_DXGI_PRESENT.with(|f| f.set(false));
+    }
+    hr
+}
+
+unsafe extern "system" fn present1_detour(
+    this: *mut c_void,
+    sync_interval: u32,
+    present_flags: DXGI_PRESENT,
+    p_present_parameters: *const DXGI_PRESENT_PARAMETERS,
+) -> HRESULT {
+    let was_in = IN_DXGI_PRESENT.with(|f| {
+        let prev = f.get();
+        if !prev {
+            f.set(true);
+        }
+        prev
+    });
+    if !was_in {
+        dx12_overlay::render_overlay_frame(this);
+    }
+    let orig = ORIG_PRESENT1.load(Ordering::Acquire);
+    let func: Present1Fn = unsafe { core::mem::transmute(orig) };
+    let hr = unsafe { func(this, sync_interval, present_flags, p_present_parameters) };
+    if !was_in {
+        IN_DXGI_PRESENT.with(|f| f.set(false));
+    }
+    hr
+}
+
+unsafe extern "system" fn resize_buffers_detour(
+    this: *mut c_void,
+    buffer_count: u32,
+    width: u32,
+    height: u32,
+    new_format: DXGI_FORMAT,
+    swapchain_flags: u32,
+) -> HRESULT {
+    dx12_overlay::before_resize_buffers(this, new_format);
+    let orig = ORIG_RESIZE_BUFFERS.load(Ordering::Acquire);
+    let func: ResizeBuffersFn = unsafe { core::mem::transmute(orig) };
+    let hr = unsafe {
+        func(
+            this,
+            buffer_count,
+            width,
+            height,
+            new_format,
+            swapchain_flags,
+        )
+    };
+    if hr.is_ok() {
+        dx12_overlay::after_resize_buffers(this);
+    }
+    hr
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "system" fn resize_buffers1_detour(
+    this: *mut c_void,
+    buffer_count: u32,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+    swapchain_flags: u32,
+    p_creation_node_mask: *const u32,
+    pp_present_queue: *const *mut c_void,
+) -> HRESULT {
+    dx12_overlay::before_resize_buffers(this, format);
+    let orig = ORIG_RESIZE_BUFFERS1.load(Ordering::Acquire);
+    let func: ResizeBuffers1Fn = unsafe { core::mem::transmute(orig) };
+    let hr = unsafe {
+        func(
+            this,
+            buffer_count,
+            width,
+            height,
+            format,
+            swapchain_flags,
+            p_creation_node_mask,
+            pp_present_queue,
+        )
+    };
+    if hr.is_ok() {
+        dx12_overlay::after_resize_buffers(this);
+    }
+    hr
+}
+
+unsafe extern "system" fn set_color_space1_detour(
+    this: *mut c_void,
+    color_space: DXGI_COLOR_SPACE_TYPE,
+) -> HRESULT {
+    dx12_overlay::on_set_color_space1(this, color_space);
+    let orig = ORIG_SET_COLOR_SPACE1.load(Ordering::Acquire);
+    let func: SetColorSpace1Fn = unsafe { core::mem::transmute(orig) };
+    unsafe { func(this, color_space) }
+}
+
+unsafe fn pcwstr_to_string(ptr: PCWSTR) -> Option<String> {
+    if ptr.0.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    while len < 32_768 {
+        // SAFETY: Scanning for NUL terminator within reasonable Windows MAX_PATH / extended length.
+        if unsafe { *ptr.0.add(len) } == 0 {
+            break;
+        }
+        len += 1;
+    }
+    // SAFETY: Valid UTF-16 slice up to NUL terminator.
+    let slice = unsafe { core::slice::from_raw_parts(ptr.0, len) };
+    Some(OsString::from_wide(slice).to_string_lossy().into_owned())
+}

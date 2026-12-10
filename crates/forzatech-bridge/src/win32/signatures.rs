@@ -1,0 +1,150 @@
+//! PE executable memory signature scanning and loaded module / Streamline enumeration.
+
+#![allow(unsafe_code)]
+
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+
+use fablex_bridge_api::{BytePattern, GameBuildInfo};
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HANDLE, HMODULE};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{
+    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
+};
+use windows::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleBaseNameW};
+use windows::Win32::System::Threading::GetCurrentProcess;
+
+use crate::recon::ReconLogger;
+
+const IMAGE_DOS_SIGNATURE: u16 = 0x5A4D;
+const IMAGE_NT_SIGNATURE: u32 = 0x0000_4550;
+
+/// Inspects currently loaded modules in the host process, checks for NVIDIA Streamline
+/// (`sl.interposer.dll`), and records observations into `recon`.
+pub(crate) fn scan_loaded_modules(recon: &ReconLogger) -> (Vec<String>, bool) {
+    let mut names = Vec::new();
+    let mut has_streamline = false;
+
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle valid for the current process.
+    let proc_handle: HANDLE = unsafe { GetCurrentProcess() };
+    let mut needed = 0u32;
+    let mut modules = vec![HMODULE::default(); 512];
+    let cb = (modules.len() * core::mem::size_of::<HMODULE>()) as u32;
+
+    // SAFETY: `modules` buffer is properly sized for `EnumProcessModules`.
+    if unsafe { EnumProcessModules(proc_handle, modules.as_mut_ptr(), cb, &mut needed) }.is_ok() {
+        let count = (needed as usize / core::mem::size_of::<HMODULE>()).min(modules.len());
+        let mut name_buf = [0u16; 260];
+        for &hmod in &modules[..count] {
+            if hmod.is_invalid() {
+                continue;
+            }
+            // SAFETY: Valid module handle and writable UTF-16 slice.
+            let len = unsafe { GetModuleBaseNameW(proc_handle, Some(hmod), &mut name_buf) };
+            if len > 0 {
+                let s = OsString::from_wide(&name_buf[..len as usize])
+                    .to_string_lossy()
+                    .into_owned();
+                if s.eq_ignore_ascii_case("sl.interposer.dll") {
+                    has_streamline = true;
+                }
+                recon.record_module(&s);
+                names.push(s);
+            }
+        }
+    }
+
+    (names, has_streamline)
+}
+
+/// Scans executable committed pages of the main host executable image for `pattern`.
+pub(crate) fn scan_main_module_signature(pattern: &BytePattern) -> Option<usize> {
+    if pattern.is_empty() {
+        return None;
+    }
+
+    // SAFETY: Passing NULL retrieves the base handle of the host executable.
+    let Ok(exe_mod) = (unsafe { GetModuleHandleW(PCWSTR::null()) }) else {
+        return None;
+    };
+    let base = exe_mod.0 as usize;
+    if base == 0 {
+        return None;
+    }
+
+    let size_of_image = unsafe { read_pe_image_size(base) }?;
+    let end = base.saturating_add(size_of_image);
+    let mut cursor = base;
+
+    while cursor < end {
+        let mut mbi = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: Querying virtual memory attributes of the mapped host image.
+        let queried = unsafe {
+            VirtualQuery(
+                Some(cursor as *const core::ffi::c_void),
+                &mut mbi,
+                core::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if queried == 0 || mbi.RegionSize == 0 {
+            break;
+        }
+        let region_start = mbi.BaseAddress as usize;
+        let region_end = region_start.saturating_add(mbi.RegionSize).min(end);
+        let is_exec = mbi.State == MEM_COMMIT
+            && matches!(
+                mbi.Protect,
+                PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
+            );
+
+        if is_exec && region_end > region_start {
+            let len = region_end - region_start;
+            // SAFETY: Region is committed executable memory within the host EXE image bounds.
+            let slice = unsafe { core::slice::from_raw_parts(region_start as *const u8, len) };
+            if let Some(rel) = pattern.find_in(slice) {
+                return Some(region_start + rel);
+            }
+        }
+
+        if region_end <= cursor {
+            break;
+        }
+        cursor = region_end;
+    }
+
+    None
+}
+
+/// Derives host [`GameBuildInfo`] from the live Windows executable when available.
+pub(crate) fn probe_host_build_info() -> GameBuildInfo {
+    let mut info = GameBuildInfo::default();
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(stem) = exe_path.file_name().and_then(|n| n.to_str()) {
+            info.exe_version = format!("win32-host:{stem}");
+        }
+    }
+    info
+}
+
+unsafe fn read_pe_image_size(base: usize) -> Option<usize> {
+    // SAFETY: Caller provides base address returned by `GetModuleHandleW(None)`.
+    let e_magic = unsafe { core::ptr::read_unaligned(base as *const u16) };
+    if e_magic != IMAGE_DOS_SIGNATURE {
+        return None;
+    }
+    // SAFETY: DOS `e_lfanew` is at offset 0x3C.
+    let lfanew = unsafe { core::ptr::read_unaligned((base + 0x3C) as *const i32) };
+    if lfanew <= 0 || lfanew > 0x0010_0000 {
+        return None;
+    }
+    let nt = base + lfanew as usize;
+    // SAFETY: PE signature at NT+0, OptionalHeader.SizeOfImage at NT+24+56 = NT+80.
+    let sig = unsafe { core::ptr::read_unaligned(nt as *const u32) };
+    if sig != IMAGE_NT_SIGNATURE {
+        return None;
+    }
+    let img_size = unsafe { core::ptr::read_unaligned((nt + 24 + 56) as *const u32) } as usize;
+    (img_size >= 0x1000).then_some(img_size)
+}

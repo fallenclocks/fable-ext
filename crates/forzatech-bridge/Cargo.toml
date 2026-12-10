@@ -10,6 +10,14 @@ description = "Windows x64 ForzaTech runtime bridge, DX12 ImGui overlay, USVFS-s
 fablex-abi.workspace = true
 fablex-bridge-api.workspace = true
 forzatech-formats.workspace = true
+arc-swap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

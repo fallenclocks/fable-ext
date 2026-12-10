@@ -1,15 +1,216 @@
-//! Windows x64 ForzaTech engine bridge: permanent `ArcSwap` hook multiplexers,
-//! USVFS-safe VFS overrides, DX12 ImGui overlay (SDR/HDR10/scRGB), and recon mode.
-//!
-//! Phase 0 M1 workspace-resolution placeholder; full implementation lands in M5.
+//! Windows x64 ForzaTech runtime bridge, DX12 ImGui overlay, USVFS-safe VFS, and recon mode.
 
-/// Workspace crate identifier placeholder (populated in M5).
+pub mod bridge;
+pub mod config;
+pub mod dxgi_classify;
+pub mod multiplexer;
+pub mod recon;
+pub mod vfs;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) mod win32;
+
+pub use bridge::ForzaTechBridge;
+pub use config::{
+    detect_safe_mode_from_env_and_args, emit_safe_mode_fx_e310, BridgeConfig, FX_E310_CODE,
+};
+pub use dxgi_classify::{
+    classify_dxgi_format, default_colorspace_for_mode, dxgi_colorspaces, dxgi_formats,
+    should_hook_command_queue_type, HdrColorMode,
+};
+pub use multiplexer::{HookMultiplexer, MultiplexedEntry};
+pub use recon::{ReconEvent, ReconLogger, ReconReport};
+pub use vfs::{
+    normalize_os_path_for_lookup, normalize_vpath_key, tl_in_hook_active, validate_bxml_payload,
+    InHookGuard, VfsMountedEntry, VfsOverrideTable, TL_IN_HOOK,
+};
+
+/// Crate identifier constant.
 pub const CRATE_NAME: &str = "forzatech-bridge";
 
-/// Direct internal workspace dependencies locked for M5 implementation.
-pub const WORKSPACE_DEPS: &[&str] = &[fablex_abi::CRATE_NAME, fablex_bridge_api::CRATE_NAME];
+/// Workspace dependencies exposed by `forzatech-bridge`.
+pub const WORKSPACE_DEPS: &[&str] = &["fablex-abi", "fablex-bridge-api", "forzatech-formats"];
 
-/// Verifies `forzatech-formats` link in the M5 bridge skeleton.
+/// Returns whether the ForzaTech binary format bridge is initialized and ready.
+#[must_use]
 pub fn format_detection_ready() -> bool {
-    forzatech_formats::detect_format(&[], None) == forzatech_formats::AssetFormat::Unknown
+    forzatech_formats::detect_format(b"", Some("probe.bxml"))
+        == forzatech_formats::AssetFormat::Bxml
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use fablex_bridge_api::{
+        BridgeError, BytePattern, EngineBridge, HookContext, HookControl, HookPoint,
+        OverrideSource, VPath,
+    };
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[test]
+    fn dxgi_format_and_queue_classification_matches_spec() {
+        assert_eq!(
+            classify_dxgi_format(dxgi_formats::R8G8B8A8_UNORM),
+            HdrColorMode::Sdr8
+        );
+        assert_eq!(
+            classify_dxgi_format(dxgi_formats::R10G10B10A2_UNORM),
+            HdrColorMode::Hdr10
+        );
+        assert_eq!(
+            classify_dxgi_format(dxgi_formats::R16G16B16A16_FLOAT),
+            HdrColorMode::ScRgb16
+        );
+        assert_eq!(
+            default_colorspace_for_mode(HdrColorMode::Hdr10),
+            dxgi_colorspaces::RGB_FULL_G2084_NONE_P2020
+        );
+        assert!(should_hook_command_queue_type(
+            dxgi_classify::d3d12_queue_types::DIRECT
+        ));
+        assert!(!should_hook_command_queue_type(
+            dxgi_classify::d3d12_queue_types::COPY
+        ));
+        assert!(!should_hook_command_queue_type(
+            dxgi_classify::d3d12_queue_types::COMPUTE
+        ));
+    }
+
+    #[test]
+    fn tl_in_hook_prevents_reentrancy_and_resets_on_drop() {
+        assert!(!tl_in_hook_active());
+        {
+            let guard = InHookGuard::try_enter().expect("outer enter succeeds");
+            assert!(tl_in_hook_active());
+            assert!(
+                InHookGuard::try_enter().is_none(),
+                "nested enter must be rejected while TL_IN_HOOK is active"
+            );
+            drop(guard);
+        }
+        assert!(!tl_in_hook_active());
+    }
+
+    #[test]
+    fn vfs_table_resolves_normalized_suffixes_and_layers() {
+        let tmp = tempdir().unwrap();
+        let vfs = VfsOverrideTable::new(Some(tmp.path().join("cache")));
+        let vp = VPath::new("data/world/weather.bxml").unwrap();
+        let h1 = vfs
+            .mount(
+                &vp,
+                &OverrideSource::FilePath(PathBuf::from("/mods/a/weather.bxml")),
+            )
+            .unwrap();
+        let h2 = vfs
+            .mount(
+                &vp,
+                &OverrideSource::in_memory(Arc::<[u8]>::from(b"override-b".as_slice())),
+            )
+            .unwrap();
+
+        let hit = vfs
+            .resolve_open_path(r"\\?\C:\Games\Fable\Data\World\weather.bxml")
+            .unwrap();
+        assert!(hit.to_string_lossy().contains("vfs_"));
+
+        vfs.unmount(h2).unwrap();
+        let after = vfs
+            .resolve_open_path(r"C:/Games/Fable/data/world/weather.bxml")
+            .unwrap();
+        assert_eq!(after, PathBuf::from("/mods/a/weather.bxml"));
+        vfs.unmount(h1).unwrap();
+        assert!(vfs.resolve_open_path(r"Data\World\weather.bxml").is_none());
+    }
+
+    #[test]
+    fn safe_mode_emits_fx_e310_and_disables_ui_panels() {
+        let tmp = tempdir().unwrap();
+        let cfg = BridgeConfig {
+            overlay_enabled: false,
+            recon_enabled: true,
+            mods_dir: Some(tmp.path().to_path_buf()),
+            ..BridgeConfig::default()
+        };
+        let bridge = ForzaTechBridge::new(cfg);
+        let ui = bridge.query_rpg_domain().unwrap().ui().unwrap();
+        assert!(!ui.is_overlay_enabled());
+
+        let err = ui
+            .register_panel("test_mod", "Test Panel", Arc::new(|_| {}))
+            .unwrap_err();
+        assert!(matches!(err, BridgeError::OverlayDisabled { .. }));
+
+        let log = std::fs::read_to_string(tmp.path().join("_runtime/logs/fablex.jsonl")).unwrap();
+        assert!(log.contains(FX_E310_CODE));
+    }
+
+    #[test]
+    fn arcswap_multiplexer_preserves_ascending_priority_and_fifo() {
+        let bridge = ForzaTechBridge::new(BridgeConfig::default());
+        let trace = Arc::new(Mutex::new(Vec::new()));
+        let t1 = Arc::clone(&trace);
+        let t2 = Arc::clone(&trace);
+        let t3 = Arc::clone(&trace);
+
+        bridge
+            .register_callback(
+                HookPoint::Tick,
+                10,
+                Arc::new(move |_| {
+                    t1.lock().unwrap().push("p10");
+                    HookControl::Continue
+                }),
+            )
+            .unwrap();
+        bridge
+            .register_callback(
+                HookPoint::Tick,
+                -5,
+                Arc::new(move |_| {
+                    t2.lock().unwrap().push("p-5");
+                    HookControl::Continue
+                }),
+            )
+            .unwrap();
+        bridge
+            .register_callback(
+                HookPoint::Tick,
+                10,
+                Arc::new(move |_| {
+                    t3.lock().unwrap().push("p10_fifo");
+                    HookControl::Continue
+                }),
+            )
+            .unwrap();
+
+        let mut ctx = HookContext::tick(1.0 / 60.0);
+        bridge.dispatch_hook(HookPoint::Tick, &mut ctx);
+        assert_eq!(*trace.lock().unwrap(), vec!["p-5", "p10", "p10_fifo"]);
+    }
+
+    #[test]
+    fn recon_mode_logs_streamline_and_dxgi_transitions() {
+        let tmp = tempdir().unwrap();
+        let recon = ReconLogger::new(true, Some(tmp.path()));
+        recon.record_module("sl.interposer.dll");
+        recon.record_dxgi("ResizeBuffers format=10 scRGB");
+        recon.record_signature("hit 0x140001000");
+
+        let report = recon.snapshot_report();
+        assert!(report.streamline_detected);
+        assert_eq!(report.dxgi_events.len(), 1);
+        let raw = std::fs::read_to_string(tmp.path().join("_runtime/logs/recon.log")).unwrap();
+        assert!(raw.contains("sl.interposer.dll"));
+        assert!(raw.contains("ResizeBuffers"));
+
+        let sig_pat = BytePattern::parse("48 89 5C 24 ?").unwrap();
+        let bridge = ForzaTechBridge::new(BridgeConfig::default());
+        bridge.register_signature(sig_pat.clone(), 0x1234);
+        assert_eq!(bridge.resolve_signature(&sig_pat).unwrap(), 0x1234);
+    }
 }

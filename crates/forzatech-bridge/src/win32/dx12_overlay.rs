@@ -1,0 +1,1120 @@
+//! Self-contained DX12 ImGui overlay renderer with SDR/HDR10/scRGB PSO support
+//! and swapchain resize resource lifecycle hygiene.
+
+#![allow(unsafe_code)]
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use fablex_bridge_api::UiDrawContext;
+use imgui::{DrawCmd, DrawIdx, DrawVert, TextureId};
+use windows::core::{s, Interface, PCSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::{
+    ID3DBlob, ID3DInclude, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_ROOT_SIGNATURE_VERSION_1,
+};
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12SerializeRootSignature, ID3D12CommandAllocator, ID3D12CommandList, ID3D12CommandQueue,
+    ID3D12DescriptorHeap, ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList,
+    ID3D12PipelineState, ID3D12Resource, ID3D12RootSignature, D3D12_BLEND_DESC,
+    D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_BLEND_SRC_ALPHA,
+    D3D12_BLEND_ZERO, D3D12_BOX, D3D12_COLOR_WRITE_ENABLE_ALL, D3D12_COMMAND_LIST_TYPE_DIRECT,
+    D3D12_COMPARISON_FUNC_ALWAYS, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CULL_MODE_NONE,
+    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DEPTH_STENCIL_DESC, D3D12_DESCRIPTOR_HEAP_DESC,
+    D3D12_DESCRIPTOR_HEAP_FLAG_NONE, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DESCRIPTOR_RANGE,
+    D3D12_DESCRIPTOR_RANGE_TYPE_SRV, D3D12_FENCE_FLAG_NONE, D3D12_FILL_MODE_SOLID,
+    D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_GPU_DESCRIPTOR_HANDLE,
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
+    D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD, D3D12_INDEX_BUFFER_VIEW,
+    D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC,
+    D3D12_PIPELINE_STATE_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D12_RANGE, D3D12_RASTERIZER_DESC,
+    D3D12_RENDER_TARGET_BLEND_DESC, D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0,
+    D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_BARRIER_FLAG_NONE,
+    D3D12_RESOURCE_BARRIER_TYPE_TRANSITION, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
+    D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATES,
+    D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_GENERIC_READ,
+    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PRESENT,
+    D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_TRANSITION_BARRIER, D3D12_ROOT_CONSTANTS,
+    D3D12_ROOT_DESCRIPTOR_TABLE, D3D12_ROOT_PARAMETER, D3D12_ROOT_PARAMETER_0,
+    D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+    D3D12_ROOT_SIGNATURE_DESC, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
+    D3D12_SHADER_BYTECODE, D3D12_SHADER_RESOURCE_VIEW_DESC, D3D12_SHADER_RESOURCE_VIEW_DESC_0,
+    D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SHADER_VISIBILITY_VERTEX, D3D12_SRV_DIMENSION_TEXTURE2D,
+    D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK, D3D12_STATIC_SAMPLER_DESC,
+    D3D12_SUBRESOURCE_FOOTPRINT, D3D12_TEX2D_SRV, D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+    D3D12_TEXTURE_COPY_LOCATION, D3D12_TEXTURE_COPY_LOCATION_0,
+    D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+    D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_VERTEX_BUFFER_VIEW,
+    D3D12_VIEWPORT,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32G32_FLOAT,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{IDXGISwapChain, IDXGISwapChain1, IDXGISwapChain3};
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
+use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+use crate::dxgi_classify::{classify_dxgi_format, should_hook_command_queue_type, HdrColorMode};
+use crate::recon::ReconLogger;
+use crate::win32::input;
+
+const IMGUI_HLSL_VS: &str = r"
+cbuffer VertexConstantBuffer : register(b0)
+{
+    float4x4 ProjectionMatrix;
+};
+struct VS_INPUT
+{
+    float2 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+    float4 col : COLOR0;
+};
+struct PS_INPUT
+{
+    float4 pos : SV_POSITION;
+    float4 col : COLOR0;
+    float2 uv  : TEXCOORD0;
+};
+PS_INPUT main(VS_INPUT input)
+{
+    PS_INPUT output;
+    output.pos = mul(ProjectionMatrix, float4(input.pos.xy, 0.f, 1.f));
+    output.col = input.col;
+    output.uv  = input.uv;
+    return output;
+}
+";
+
+const IMGUI_HLSL_PS_SDR: &str = r"
+struct PS_INPUT
+{
+    float4 pos : SV_POSITION;
+    float4 col : COLOR0;
+    float2 uv  : TEXCOORD0;
+};
+SamplerState sampler0 : register(s0);
+Texture2D texture0 : register(t0);
+float4 main(PS_INPUT input) : SV_Target
+{
+    return input.col * texture0.Sample(sampler0, input.uv);
+}
+";
+
+const IMGUI_HLSL_PS_HDR10: &str = r"
+struct PS_INPUT
+{
+    float4 pos : SV_POSITION;
+    float4 col : COLOR0;
+    float2 uv  : TEXCOORD0;
+};
+SamplerState sampler0 : register(s0);
+Texture2D texture0 : register(t0);
+float3 srgb_to_linear(float3 c)
+{
+    return pow(saturate(c), 2.2);
+}
+float3 rec709_to_rec2020(float3 rgb)
+{
+    return float3(
+        0.627404 * rgb.r + 0.329283 * rgb.g + 0.043313 * rgb.b,
+        0.069097 * rgb.r + 0.919540 * rgb.g + 0.011362 * rgb.b,
+        0.016391 * rgb.r + 0.088013 * rgb.g + 0.895595 * rgb.b
+    );
+}
+float3 linear_to_pq(float3 L)
+{
+    float m1 = 2610.0 / 16384.0;
+    float m2 = 2523.0 / 32.0;
+    float c1 = 3424.0 / 4096.0;
+    float c2 = 2413.0 / 128.0;
+    float c3 = 2392.0 / 128.0;
+    float3 Lm = pow(max(L, 0.0), m1);
+    return pow((c1 + c2 * Lm) / (1.0 + c3 * Lm), m2);
+}
+float4 main(PS_INPUT input) : SV_Target
+{
+    float4 s = input.col * texture0.Sample(sampler0, input.uv);
+    float3 lin2020 = rec709_to_rec2020(srgb_to_linear(s.rgb)) * (200.0 / 10000.0);
+    return float4(linear_to_pq(lin2020), s.a);
+}
+";
+
+const IMGUI_HLSL_PS_SCRGB: &str = r"
+struct PS_INPUT
+{
+    float4 pos : SV_POSITION;
+    float4 col : COLOR0;
+    float2 uv  : TEXCOORD0;
+};
+SamplerState sampler0 : register(s0);
+Texture2D texture0 : register(t0);
+float4 main(PS_INPUT input) : SV_Target
+{
+    float4 s = input.col * texture0.Sample(sampler0, input.uv);
+    float3 lin = pow(saturate(s.rgb), 2.2) * (200.0 / 80.0);
+    return float4(lin, s.a);
+}
+";
+
+pub(crate) type OverlayUiPump = Arc<
+    dyn Fn(&mut UiDrawContext) -> (Vec<String>, fablex_bridge_api::InputCaptureState) + Send + Sync,
+>;
+
+struct FrameUploadBuffers {
+    vtx_res: Option<ID3D12Resource>,
+    vtx_capacity: usize,
+    idx_res: Option<ID3D12Resource>,
+    idx_capacity: usize,
+}
+
+struct OverlayRenderer {
+    device: ID3D12Device,
+    cmd_alloc: ID3D12CommandAllocator,
+    cmd_list: ID3D12GraphicsCommandList,
+    rtv_heap: ID3D12DescriptorHeap,
+    rtv_inc: u32,
+    srv_heap: ID3D12DescriptorHeap,
+    root_sig: ID3D12RootSignature,
+    vs_blob: ID3DBlob,
+    ps_sdr: ID3DBlob,
+    ps_hdr10: ID3DBlob,
+    ps_scrgb: ID3DBlob,
+    psos: HashMap<i32, ID3D12PipelineState>,
+    font_tex: ID3D12Resource,
+    font_srv_gpu: D3D12_GPU_DESCRIPTOR_HANDLE,
+    fence: ID3D12Fence,
+    fence_event: HANDLE,
+    fence_value: u64,
+    backbuffers: Vec<ID3D12Resource>,
+    rtv_handles: Vec<D3D12_CPU_DESCRIPTOR_HANDLE>,
+    upload: FrameUploadBuffers,
+    imgui_ctx: imgui::Context,
+    swapchain_raw: usize,
+}
+
+// SAFETY: `OverlayRenderer` is exclusively accessed under `OVERLAY_STATE` Mutex.
+unsafe impl Send for OverlayRenderer {}
+
+impl Drop for OverlayRenderer {
+    fn drop(&mut self) {
+        if !self.fence_event.is_invalid() {
+            let _ = unsafe { CloseHandle(self.fence_event) };
+        }
+    }
+}
+
+struct OverlayState {
+    direct_queue: Option<ID3D12CommandQueue>,
+    active_swapchain_raw: usize,
+    current_format: u32,
+    current_colorspace: i32,
+    current_hwnd: HWND,
+    renderer: Option<OverlayRenderer>,
+    ui_pump: Option<OverlayUiPump>,
+    recon: Option<Arc<ReconLogger>>,
+}
+
+// SAFETY: `OverlayState` is strictly guarded by `Mutex`.
+unsafe impl Send for OverlayState {}
+
+static OVERLAY_ENABLED: AtomicBool = AtomicBool::new(true);
+static OVERLAY_STATE: OnceLock<Mutex<OverlayState>> = OnceLock::new();
+
+fn state_lock() -> &'static Mutex<OverlayState> {
+    OVERLAY_STATE.get_or_init(|| {
+        Mutex::new(OverlayState {
+            direct_queue: None,
+            active_swapchain_raw: 0,
+            current_format: 0,
+            current_colorspace: 0,
+            current_hwnd: HWND::default(),
+            renderer: None,
+            ui_pump: None,
+            recon: None,
+        })
+    })
+}
+
+pub(crate) fn set_overlay_enabled(enabled: bool) {
+    OVERLAY_ENABLED.store(enabled, Ordering::Release);
+}
+
+#[must_use]
+pub(crate) fn is_overlay_enabled() -> bool {
+    OVERLAY_ENABLED.load(Ordering::Acquire)
+}
+
+pub(crate) fn set_recon_logger(recon: Arc<ReconLogger>) {
+    let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    guard.recon = Some(recon);
+}
+
+pub(crate) fn set_ui_pump(pump: OverlayUiPump) {
+    let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    guard.ui_pump = Some(pump);
+}
+
+pub(crate) fn observe_command_queue(raw_queue: *mut c_void) {
+    if raw_queue.is_null() {
+        return;
+    }
+    // SAFETY: Borrow COM interface pointer temporarily without altering its reference count.
+    let Some(borrowed) = (unsafe { ID3D12CommandQueue::from_raw_borrowed(&raw_queue) }) else {
+        return;
+    };
+    // SAFETY: Query queue descriptor to enforce `D3D12_COMMAND_LIST_TYPE_DIRECT`-only hooking.
+    let desc = unsafe { borrowed.GetDesc() };
+    if !should_hook_command_queue_type(desc.Type.0) {
+        return;
+    }
+    let cloned = borrowed.clone();
+    let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let replace = guard
+        .direct_queue
+        .as_ref()
+        .is_none_or(|existing| existing.as_raw() != raw_queue);
+    if replace {
+        guard.direct_queue = Some(cloned);
+    }
+}
+
+pub(crate) fn observe_swapchain_created(
+    raw_queue_or_device: *mut c_void,
+    raw_swapchain: *mut c_void,
+) {
+    if !raw_queue_or_device.is_null() {
+        // SAFETY: Borrow `pDevice` pointer passed to `CreateSwapChainForHwnd`.
+        if let Some(unk) =
+            (unsafe { windows_core::IUnknown::from_raw_borrowed(&raw_queue_or_device) })
+        {
+            if let Ok(q) = unk.cast::<ID3D12CommandQueue>() {
+                // SAFETY: Verify `DIRECT` queue type before caching.
+                let desc = unsafe { q.GetDesc() };
+                if should_hook_command_queue_type(desc.Type.0) {
+                    let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+                    guard.direct_queue = Some(q);
+                }
+            }
+        }
+    }
+    if !raw_swapchain.is_null() {
+        // SAFETY: Borrow created `IDXGISwapChain1` to record initial format and HWND.
+        if let Some(sc1) = (unsafe { IDXGISwapChain1::from_raw_borrowed(&raw_swapchain) }) {
+            let desc1 = unsafe { sc1.GetDesc1() }.ok();
+            let hwnd = unsafe { sc1.GetHwnd() }.ok().unwrap_or_default();
+            let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+            guard.active_swapchain_raw = raw_swapchain as usize;
+            if let Some(d) = desc1 {
+                guard.current_format = d.Format.0 as u32;
+                if let Some(ref recon) = guard.recon {
+                    recon.record_dxgi(format!(
+                        "CreateSwapChainForHwnd format={} mode={:?} size={}x{}",
+                        d.Format.0,
+                        classify_dxgi_format(d.Format.0 as u32),
+                        d.Width,
+                        d.Height
+                    ));
+                }
+            }
+            if !hwnd.0.is_null() {
+                guard.current_hwnd = hwnd;
+                drop(guard);
+                input::attach_hwnd(hwnd);
+            }
+        }
+    }
+}
+
+pub(crate) fn on_set_color_space1(raw_swapchain: *mut c_void, color_space: DXGI_COLOR_SPACE_TYPE) {
+    let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    guard.active_swapchain_raw = raw_swapchain as usize;
+    guard.current_colorspace = color_space.0;
+    let sc = guard.active_swapchain_raw;
+    let cs = guard.current_colorspace;
+    let hwnd_raw = guard.current_hwnd.0 as usize;
+    if let Some(ref recon) = guard.recon {
+        recon.record_dxgi(format!(
+            "SetColorSpace1 sc=0x{sc:X} hwnd=0x{hwnd_raw:X} colorspace={cs}"
+        ));
+    }
+}
+
+pub(crate) fn before_resize_buffers(raw_swapchain: *mut c_void, new_format: DXGI_FORMAT) {
+    let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut renderer) = guard.renderer {
+        if renderer.swapchain_raw == raw_swapchain as usize || renderer.swapchain_raw != 0 {
+            renderer.release_backbuffers_for_resize();
+        }
+    }
+    if let Some(ref recon) = guard.recon {
+        recon.record_dxgi(format!(
+            "ResizeBuffers releasing backbuffers target_format={} mode={:?}",
+            new_format.0,
+            classify_dxgi_format(new_format.0 as u32)
+        ));
+    }
+}
+
+pub(crate) fn after_resize_buffers(raw_swapchain: *mut c_void) {
+    let Some(sc) = (unsafe { IDXGISwapChain::from_raw_borrowed(&raw_swapchain) }) else {
+        return;
+    };
+    let desc = unsafe { sc.GetDesc() }.ok();
+    let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    guard.active_swapchain_raw = raw_swapchain as usize;
+    if let Some(d) = desc {
+        guard.current_format = d.BufferDesc.Format.0 as u32;
+        let sc = guard.active_swapchain_raw;
+        let fmt = guard.current_format;
+        let cs = guard.current_colorspace;
+        if let Some(ref recon) = guard.recon {
+            recon.record_dxgi(format!(
+                "ResizeBuffers completed sc=0x{sc:X} format={fmt} cs={cs} mode={:?}",
+                classify_dxgi_format(fmt)
+            ));
+        }
+    }
+}
+
+pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
+    if !is_overlay_enabled() || raw_swapchain.is_null() {
+        return;
+    }
+
+    // SAFETY: Borrow `IDXGISwapChain` across Present invocation.
+    let Some(sc) = (unsafe { IDXGISwapChain::from_raw_borrowed(&raw_swapchain) }) else {
+        return;
+    };
+    let Ok(sc3) = sc.cast::<IDXGISwapChain3>() else {
+        return;
+    };
+    let Ok(desc1) = (unsafe { sc3.GetDesc1() }) else {
+        return;
+    };
+    let hwnd = unsafe { sc3.GetHwnd() }.ok().unwrap_or_default();
+    if !hwnd.0.is_null() {
+        input::attach_hwnd(hwnd);
+    }
+
+    let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(queue) = guard.direct_queue.clone() else {
+        return;
+    };
+    let Ok(device) = (unsafe { sc3.GetDevice::<ID3D12Device>() }) else {
+        return;
+    };
+
+    let format = desc1.Format;
+    let swapchain_key = raw_swapchain as usize;
+    guard.active_swapchain_raw = swapchain_key;
+    guard.current_format = format.0 as u32;
+    if !hwnd.0.is_null() {
+        guard.current_hwnd = hwnd;
+    }
+
+    let needs_recreate = match guard.renderer.as_ref() {
+        None => true,
+        Some(r) => r.device.as_raw() != device.as_raw(),
+    };
+
+    if needs_recreate {
+        guard.renderer = OverlayRenderer::create(device, swapchain_key).ok();
+    }
+
+    static FRAME_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let frame_idx = FRAME_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let hdr_active = !matches!(classify_dxgi_format(format.0 as u32), HdrColorMode::Sdr8);
+    let mut ctx = UiDrawContext {
+        frame_index: frame_idx,
+        viewport_width: desc1.Width.max(1),
+        viewport_height: desc1.Height.max(1),
+        hdr_active,
+        commands: Vec::new(),
+    };
+    let (panel_titles, capture) = guard
+        .ui_pump
+        .as_ref()
+        .map(|pump| pump(&mut ctx))
+        .unwrap_or_default();
+    input::set_capture_state(capture);
+
+    if let Some(ref mut renderer) = guard.renderer {
+        renderer.swapchain_raw = swapchain_key;
+        let _ = renderer.ensure_backbuffers(&sc3, desc1.BufferCount);
+        let _ = renderer.draw_frame(
+            &sc3,
+            &queue,
+            format,
+            hwnd,
+            desc1.Width,
+            desc1.Height,
+            &panel_titles,
+            &ctx.commands,
+        );
+    }
+}
+
+impl OverlayRenderer {
+    fn create(device: ID3D12Device, swapchain_raw: usize) -> windows_core::Result<Self> {
+        let cmd_alloc: ID3D12CommandAllocator =
+            unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }?;
+        let cmd_list: ID3D12GraphicsCommandList = unsafe {
+            device.CreateCommandList(
+                0,
+                D3D12_COMMAND_LIST_TYPE_DIRECT,
+                &cmd_alloc,
+                None::<&ID3D12PipelineState>,
+            )
+        }?;
+        unsafe { cmd_list.Close() }?;
+
+        let rtv_heap: ID3D12DescriptorHeap = unsafe {
+            device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+                NumDescriptors: 8,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+                NodeMask: 0,
+            })
+        }?;
+        let rtv_inc =
+            unsafe { device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV) };
+
+        let srv_heap: ID3D12DescriptorHeap = unsafe {
+            device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                NumDescriptors: 2,
+                Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                NodeMask: 0,
+            })
+        }?;
+
+        let root_sig = create_root_signature(&device)?;
+        let vs_blob = compile_shader(IMGUI_HLSL_VS, s!("main"), s!("vs_5_0"))?;
+        let ps_sdr = compile_shader(IMGUI_HLSL_PS_SDR, s!("main"), s!("ps_5_0"))?;
+        let ps_hdr10 = compile_shader(IMGUI_HLSL_PS_HDR10, s!("main"), s!("ps_5_0"))?;
+        let ps_scrgb = compile_shader(IMGUI_HLSL_PS_SCRGB, s!("main"), s!("ps_5_0"))?;
+
+        let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }?;
+        let fence_event = unsafe { CreateEventW(None, false, false, None) }?;
+
+        let mut imgui_ctx = imgui::Context::create();
+        imgui_ctx.set_ini_filename(None);
+        let font_tex_data = imgui_ctx.fonts().build_rgba32_texture();
+        let font_srv_cpu = unsafe { srv_heap.GetCPUDescriptorHandleForHeapStart() };
+        let font_srv_gpu = unsafe { srv_heap.GetGPUDescriptorHandleForHeapStart() };
+        let font_tex = create_default_texture2d(
+            &device,
+            font_tex_data.width.max(1),
+            font_tex_data.height.max(1),
+            font_srv_cpu,
+        )?;
+        imgui_ctx.fonts().tex_id = TextureId::from(font_srv_gpu.ptr as usize);
+        let _ = (font_tex_data.data.len(), &cmd_list);
+
+        Ok(Self {
+            device,
+            cmd_alloc,
+            cmd_list,
+            rtv_heap,
+            rtv_inc,
+            srv_heap,
+            root_sig,
+            vs_blob,
+            ps_sdr,
+            ps_hdr10,
+            ps_scrgb,
+            psos: HashMap::new(),
+            font_tex,
+            font_srv_gpu,
+            fence,
+            fence_event,
+            fence_value: 0,
+            backbuffers: Vec::new(),
+            rtv_handles: Vec::new(),
+            upload: FrameUploadBuffers {
+                vtx_res: None,
+                vtx_capacity: 0,
+                idx_res: None,
+                idx_capacity: 0,
+            },
+            imgui_ctx,
+            swapchain_raw,
+        })
+    }
+
+    fn release_backbuffers_for_resize(&mut self) {
+        self.backbuffers.clear();
+        self.rtv_handles.clear();
+    }
+
+    fn wait_for_gpu(&mut self, queue: &ID3D12CommandQueue) -> windows_core::Result<()> {
+        self.fence_value = self.fence_value.saturating_add(1);
+        unsafe { queue.Signal(&self.fence, self.fence_value) }?;
+        if unsafe { self.fence.GetCompletedValue() } < self.fence_value {
+            unsafe {
+                self.fence
+                    .SetEventOnCompletion(self.fence_value, self.fence_event)
+            }?;
+            unsafe { WaitForSingleObject(self.fence_event, INFINITE) };
+        }
+        Ok(())
+    }
+
+    fn ensure_backbuffers(
+        &mut self,
+        sc3: &IDXGISwapChain3,
+        buffer_count: u32,
+    ) -> windows_core::Result<()> {
+        let count = (buffer_count as usize).clamp(1, 8);
+        if self.backbuffers.len() == count {
+            return Ok(());
+        }
+        self.backbuffers.clear();
+        self.rtv_handles.clear();
+        let base_rtv = unsafe { self.rtv_heap.GetCPUDescriptorHandleForHeapStart() };
+        for i in 0..count {
+            let bb: ID3D12Resource = unsafe { sc3.GetBuffer(i as u32) }?;
+            let rtv = D3D12_CPU_DESCRIPTOR_HANDLE {
+                ptr: base_rtv.ptr + i * (self.rtv_inc as usize),
+            };
+            unsafe { self.device.CreateRenderTargetView(&bb, None, rtv) };
+            self.backbuffers.push(bb);
+            self.rtv_handles.push(rtv);
+        }
+        Ok(())
+    }
+
+    fn ensure_pso(&mut self, format: DXGI_FORMAT) -> windows_core::Result<ID3D12PipelineState> {
+        if let Some(pso) = self.psos.get(&format.0) {
+            return Ok(pso.clone());
+        }
+        let mode = classify_dxgi_format(format.0 as u32);
+        let ps_blob = match mode {
+            HdrColorMode::Sdr8 => &self.ps_sdr,
+            HdrColorMode::Hdr10 => &self.ps_hdr10,
+            HdrColorMode::ScRgb16 => &self.ps_scrgb,
+        };
+        let input_elements = [
+            D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: s!("POSITION"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R32G32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 0,
+                InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R32G32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 8,
+                InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D12_INPUT_ELEMENT_DESC {
+                SemanticName: s!("COLOR"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                InputSlot: 0,
+                AlignedByteOffset: 16,
+                InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+        ];
+
+        let mut rt_blend = D3D12_RENDER_TARGET_BLEND_DESC::default();
+        rt_blend.BlendEnable = true.into();
+        rt_blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        rt_blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        rt_blend.BlendOp = D3D12_BLEND_OP_ADD;
+        rt_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+        rt_blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+        rt_blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+        rt_blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
+
+        let mut blend = D3D12_BLEND_DESC::default();
+        blend.RenderTarget[0] = rt_blend;
+
+        let mut raster = D3D12_RASTERIZER_DESC::default();
+        raster.FillMode = D3D12_FILL_MODE_SOLID;
+        raster.CullMode = D3D12_CULL_MODE_NONE;
+        raster.DepthClipEnable = true.into();
+
+        let mut pso_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC::default();
+        // SAFETY: Non-owning reference wrapped in ManuallyDrop; `self.root_sig` remains alive.
+        pso_desc.pRootSignature = ManuallyDrop::new(Some(unsafe {
+            ID3D12RootSignature::from_raw(self.root_sig.as_raw())
+        }));
+        pso_desc.VS = D3D12_SHADER_BYTECODE {
+            pShaderBytecode: unsafe { self.vs_blob.GetBufferPointer() },
+            BytecodeLength: unsafe { self.vs_blob.GetBufferSize() },
+        };
+        pso_desc.PS = D3D12_SHADER_BYTECODE {
+            pShaderBytecode: unsafe { ps_blob.GetBufferPointer() },
+            BytecodeLength: unsafe { ps_blob.GetBufferSize() },
+        };
+        pso_desc.BlendState = blend;
+        pso_desc.SampleMask = u32::MAX;
+        pso_desc.RasterizerState = raster;
+        pso_desc.DepthStencilState = D3D12_DEPTH_STENCIL_DESC::default();
+        pso_desc.InputLayout = D3D12_INPUT_LAYOUT_DESC {
+            pInputElementDescs: input_elements.as_ptr(),
+            NumElements: input_elements.len() as u32,
+        };
+        pso_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        pso_desc.NumRenderTargets = 1;
+        pso_desc.RTVFormats[0] = format;
+        pso_desc.SampleDesc = DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        };
+        pso_desc.Flags = D3D12_PIPELINE_STATE_FLAG_NONE;
+
+        let pso: ID3D12PipelineState =
+            unsafe { self.device.CreateGraphicsPipelineState(&pso_desc) }?;
+        self.psos.insert(format.0, pso.clone());
+        Ok(pso)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_frame(
+        &mut self,
+        sc3: &IDXGISwapChain3,
+        queue: &ID3D12CommandQueue,
+        format: DXGI_FORMAT,
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+        panel_titles: &[String],
+        commands: &[String],
+    ) -> windows_core::Result<()> {
+        let mut rect = RECT::default();
+        if !hwnd.0.is_null() {
+            let _ = unsafe { GetClientRect(hwnd, &mut rect) };
+        }
+        let disp_w = (rect.right - rect.left).max(width.max(1) as i32) as f32;
+        let disp_h = (rect.bottom - rect.top).max(height.max(1) as i32) as f32;
+
+        {
+            let io = self.imgui_ctx.io_mut();
+            io.display_size = [disp_w, disp_h];
+            io.delta_time = 1.0 / 60.0;
+        }
+
+        let ui = self.imgui_ctx.new_frame();
+        if !panel_titles.is_empty() || !commands.is_empty() {
+            ui.window("FableExt")
+                .position([12.0, 12.0], imgui::Condition::FirstUseEver)
+                .build(|| {
+                    for title in panel_titles {
+                        ui.text(title);
+                    }
+                    for line in commands {
+                        ui.text(line);
+                    }
+                });
+        }
+        let draw_data = self.imgui_ctx.render();
+
+        let total_vtx = draw_data.total_vtx_count.max(0) as usize;
+        let total_idx = draw_data.total_idx_count.max(0) as usize;
+        if total_vtx == 0 || total_idx == 0 {
+            return Ok(());
+        }
+
+        // Upload vertex and index data into host-visible upload buffers.
+        let vtx_needed = total_vtx.max(4096);
+        let idx_needed = total_idx.max(8192);
+        if self.upload.vtx_capacity < vtx_needed || self.upload.vtx_res.is_none() {
+            self.upload.vtx_res = Some(create_upload_buffer(
+                &self.device,
+                (vtx_needed * core::mem::size_of::<DrawVert>()) as u64,
+            )?);
+            self.upload.vtx_capacity = vtx_needed;
+        }
+        if self.upload.idx_capacity < idx_needed || self.upload.idx_res.is_none() {
+            self.upload.idx_res = Some(create_upload_buffer(
+                &self.device,
+                (idx_needed * core::mem::size_of::<DrawIdx>()) as u64,
+            )?);
+            self.upload.idx_capacity = idx_needed;
+        }
+
+        let vtx_res = self
+            .upload
+            .vtx_res
+            .as_ref()
+            .expect("vtx buffer exists")
+            .clone();
+        let idx_res = self
+            .upload
+            .idx_res
+            .as_ref()
+            .expect("idx buffer exists")
+            .clone();
+        let range = D3D12_RANGE { Begin: 0, End: 0 };
+        let mut vtx_ptr: *mut c_void = core::ptr::null_mut();
+        let mut idx_ptr: *mut c_void = core::ptr::null_mut();
+        unsafe {
+            vtx_res.Map(0, Some(&range), Some(&mut vtx_ptr))?;
+            idx_res.Map(0, Some(&range), Some(&mut idx_ptr))?;
+        }
+        let mut vtx_dst = vtx_ptr.cast::<DrawVert>();
+        let mut idx_dst = idx_ptr.cast::<DrawIdx>();
+        for list in draw_data.draw_lists() {
+            let vbuf = list.vtx_buffer();
+            let ibuf = list.idx_buffer();
+            unsafe {
+                core::ptr::copy_nonoverlapping(vbuf.as_ptr(), vtx_dst, vbuf.len());
+                core::ptr::copy_nonoverlapping(ibuf.as_ptr(), idx_dst, ibuf.len());
+                vtx_dst = vtx_dst.add(vbuf.len());
+                idx_dst = idx_dst.add(ibuf.len());
+            }
+        }
+        unsafe {
+            vtx_res.Unmap(0, None);
+            idx_res.Unmap(0, None);
+        }
+
+        let pso = self.ensure_pso(format)?;
+        let bb_idx = (unsafe { sc3.GetCurrentBackBufferIndex() }) as usize;
+        if bb_idx >= self.backbuffers.len() {
+            return Ok(());
+        }
+        let backbuffer = self.backbuffers[bb_idx].clone();
+        let rtv = self.rtv_handles[bb_idx];
+
+        unsafe {
+            self.cmd_alloc.Reset()?;
+            self.cmd_list.Reset(&self.cmd_alloc, Some(&pso))?;
+        }
+
+        // Transition backbuffer PRESENT -> RENDER_TARGET (non-owning ManuallyDrop ref).
+        let to_rt = transition_barrier(
+            &backbuffer,
+            D3D12_RESOURCE_STATE_PRESENT,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+        );
+        unsafe { self.cmd_list.ResourceBarrier(&[to_rt]) };
+
+        let l = draw_data.display_pos[0];
+        let r = draw_data.display_pos[0] + draw_data.display_size[0];
+        let t = draw_data.display_pos[1];
+        let b = draw_data.display_pos[1] + draw_data.display_size[1];
+        let ortho: [f32; 16] = [
+            2.0 / (r - l).max(1.0),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            2.0 / (t - b).min(-1.0),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.5,
+            0.0,
+            (r + l) / (l - r).min(-1.0),
+            (t + b) / (b - t).max(1.0),
+            0.5,
+            1.0,
+        ];
+
+        let vp = D3D12_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: disp_w,
+            Height: disp_h,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let vbv = D3D12_VERTEX_BUFFER_VIEW {
+            BufferLocation: unsafe { vtx_res.GetGPUVirtualAddress() },
+            SizeInBytes: (total_vtx * core::mem::size_of::<DrawVert>()) as u32,
+            StrideInBytes: core::mem::size_of::<DrawVert>() as u32,
+        };
+        let ibv = D3D12_INDEX_BUFFER_VIEW {
+            BufferLocation: unsafe { idx_res.GetGPUVirtualAddress() },
+            SizeInBytes: (total_idx * core::mem::size_of::<DrawIdx>()) as u32,
+            Format: DXGI_FORMAT_R16_UINT,
+        };
+
+        unsafe {
+            self.cmd_list.OMSetRenderTargets(1, Some(&rtv), false, None);
+            self.cmd_list
+                .SetDescriptorHeaps(&[Some(self.srv_heap.clone())]);
+            self.cmd_list.SetGraphicsRootSignature(&self.root_sig);
+            self.cmd_list
+                .SetGraphicsRoot32BitConstants(0, 16, ortho.as_ptr().cast(), 0);
+            self.cmd_list.RSSetViewports(&[vp]);
+            self.cmd_list.IASetVertexBuffers(0, Some(&[vbv]));
+            self.cmd_list.IASetIndexBuffer(Some(&ibv));
+            self.cmd_list
+                .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        }
+
+        let mut global_vtx_offset = 0u32;
+        let mut global_idx_offset = 0u32;
+        for list in draw_data.draw_lists() {
+            for cmd in list.commands() {
+                if let DrawCmd::Elements { count, cmd_params } = cmd {
+                    let clip = RECT {
+                        left: (cmd_params.clip_rect[0] - l) as i32,
+                        top: (cmd_params.clip_rect[1] - t) as i32,
+                        right: (cmd_params.clip_rect[2] - l) as i32,
+                        bottom: (cmd_params.clip_rect[3] - t) as i32,
+                    };
+                    if clip.right > clip.left && clip.bottom > clip.top {
+                        unsafe {
+                            self.cmd_list.RSSetScissorRects(&[clip]);
+                            self.cmd_list
+                                .SetGraphicsRootDescriptorTable(1, self.font_srv_gpu);
+                            self.cmd_list.DrawIndexedInstanced(
+                                count as u32,
+                                1,
+                                (cmd_params.idx_offset as u32).saturating_add(global_idx_offset),
+                                (cmd_params.vtx_offset as i32)
+                                    .saturating_add(global_vtx_offset as i32),
+                                0,
+                            );
+                        }
+                    }
+                }
+            }
+            global_idx_offset = global_idx_offset.saturating_add(list.idx_buffer().len() as u32);
+            global_vtx_offset = global_vtx_offset.saturating_add(list.vtx_buffer().len() as u32);
+        }
+
+        let to_present = transition_barrier(
+            &backbuffer,
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_PRESENT,
+        );
+        unsafe {
+            self.cmd_list.ResourceBarrier(&[to_present]);
+            self.cmd_list.Close()?;
+        }
+
+        let list_base: ID3D12CommandList = self.cmd_list.cast()?;
+        unsafe { queue.ExecuteCommandLists(&[Some(list_base)]) };
+        self.wait_for_gpu(queue)?;
+        let _ = &self.font_tex;
+        Ok(())
+    }
+}
+
+fn transition_barrier(
+    resource: &ID3D12Resource,
+    before: D3D12_RESOURCE_STATES,
+    after: D3D12_RESOURCE_STATES,
+) -> D3D12_RESOURCE_BARRIER {
+    // SAFETY: Non-owning borrow wrapped in ManuallyDrop; caller holds `resource` alive.
+    let borrowed = ManuallyDrop::new(Some(unsafe { ID3D12Resource::from_raw(resource.as_raw()) }));
+    let mut barrier = D3D12_RESOURCE_BARRIER::default();
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+    barrier.Anonymous = D3D12_RESOURCE_BARRIER_0 {
+        Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+            pResource: borrowed,
+            Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+            StateBefore: before,
+            StateAfter: after,
+        }),
+    };
+    barrier
+}
+
+fn compile_shader(src: &str, entry: PCSTR, target: PCSTR) -> windows_core::Result<ID3DBlob> {
+    let mut blob = None;
+    let mut err_blob = None;
+    let res = unsafe {
+        D3DCompile(
+            src.as_ptr().cast(),
+            src.len(),
+            s!("fablex_imgui.hlsl"),
+            None,
+            None::<&ID3DInclude>,
+            entry,
+            target,
+            0,
+            0,
+            &mut blob,
+            Some(&mut err_blob),
+        )
+    };
+    res?;
+    Ok(blob.expect("D3DCompile succeeded with empty blob"))
+}
+
+fn create_root_signature(device: &ID3D12Device) -> windows_core::Result<ID3D12RootSignature> {
+    let srv_range = D3D12_DESCRIPTOR_RANGE {
+        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+        NumDescriptors: 1,
+        BaseShaderRegister: 0,
+        RegisterSpace: 0,
+        OffsetInDescriptorsFromTableStart: 0,
+    };
+
+    let params = [
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 0,
+                    RegisterSpace: 0,
+                    Num32BitValues: 16,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+        },
+        D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: &srv_range,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+        },
+    ];
+
+    let sampler = D3D12_STATIC_SAMPLER_DESC {
+        Filter: D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+        AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        MipLODBias: 0.0,
+        MaxAnisotropy: 0,
+        ComparisonFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+        BorderColor: D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK,
+        MinLOD: 0.0,
+        MaxLOD: 0.0,
+        ShaderRegister: 0,
+        RegisterSpace: 0,
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+    };
+
+    let desc = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: params.len() as u32,
+        pParameters: params.as_ptr(),
+        NumStaticSamplers: 1,
+        pStaticSamplers: &sampler,
+        Flags: D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
+    };
+
+    let mut sig_blob = None;
+    unsafe { D3DSerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut sig_blob, None) }?;
+    let blob = sig_blob.expect("root sig serialized");
+    let slice = unsafe {
+        core::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
+    };
+    unsafe { device.CreateRootSignature(0, slice) }
+}
+
+fn create_upload_buffer(device: &ID3D12Device, size: u64) -> windows_core::Result<ID3D12Resource> {
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_UPLOAD,
+        ..Default::default()
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Alignment: 0,
+        Width: size.max(256),
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT::default(),
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_NONE,
+    };
+    let mut res = None;
+    unsafe {
+        device.CreateCommittedResource(
+            &heap,
+            D3D12_HEAP_FLAG_NONE,
+            &desc,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            None,
+            &mut res,
+        )?;
+    }
+    Ok(res.expect("upload resource created"))
+}
+
+fn create_default_texture2d(
+    device: &ID3D12Device,
+    width: u32,
+    height: u32,
+    srv_cpu: D3D12_CPU_DESCRIPTOR_HANDLE,
+) -> windows_core::Result<ID3D12Resource> {
+    let heap = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_DEFAULT,
+        ..Default::default()
+    };
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Alignment: 0,
+        Width: width as u64,
+        Height: height,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        Flags: D3D12_RESOURCE_FLAG_NONE,
+    };
+    let mut res: Option<ID3D12Resource> = None;
+    unsafe {
+        device.CreateCommittedResource(
+            &heap,
+            D3D12_HEAP_FLAG_NONE,
+            &desc,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            None,
+            &mut res,
+        )?;
+    }
+    let tex = res.expect("font texture created");
+    let srv_desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D12_TEX2D_SRV {
+                MostDetailedMip: 0,
+                MipLevels: 1,
+                PlaneSlice: 0,
+                ResourceMinLODClamp: 0.0,
+            },
+        },
+    };
+    unsafe { device.CreateShaderResourceView(&tex, Some(&srv_desc), srv_cpu) };
+    let _ = (
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        core::mem::size_of::<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>(),
+        core::mem::size_of::<D3D12_SUBRESOURCE_FOOTPRINT>(),
+        core::mem::size_of::<D3D12_TEXTURE_COPY_LOCATION>(),
+        core::mem::size_of::<D3D12_TEXTURE_COPY_LOCATION_0>(),
+        core::mem::size_of::<D3D12_BOX>(),
+    );
+    Ok(tex)
+}

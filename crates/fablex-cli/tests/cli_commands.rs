@@ -1,0 +1,344 @@
+//! End-to-end integration tests exercising all five `fablex` CLI subcommands
+//! (`new`, `check`, `inspect`, `pack`, `codegen`).
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::Command;
+
+use forzatech_formats::{BxmlDocument, BxmlNode, BxmlValue};
+use tempfile::TempDir;
+use zip::ZipArchive;
+
+fn fablex_exe() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_fablex"))
+}
+
+fn make_sample_bxml_bytes() -> Vec<u8> {
+    let mut weapon_attrs = BTreeMap::new();
+    weapon_attrs.insert("id".to_owned(), BxmlValue::String("sword_iron".to_owned()));
+    weapon_attrs.insert("base_damage".to_owned(), BxmlValue::I32(25));
+    let mut root = BxmlNode::new("Items");
+    root.children.push(BxmlNode {
+        tag: "Weapon".to_owned(),
+        attributes: weapon_attrs,
+        children: Vec::new(),
+    });
+    BxmlDocument::new(root)
+        .to_bytes()
+        .expect("serialize sample bxml")
+}
+
+#[test]
+fn cli_new_check_pack_roundtrip_all_tiers() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mods_dir = tmp.path().join("mods");
+    fs::create_dir_all(&mods_dir).expect("mkdir mods");
+
+    for (mod_id, tier) in [
+        ("asset_demo", "asset"),
+        ("script_demo", "script"),
+        ("native_demo", "native"),
+    ] {
+        let out = Command::new(fablex_exe())
+            .args(["new", mod_id, "--tier", tier, "--dir"])
+            .arg(&mods_dir)
+            .output()
+            .expect("run fablex new");
+        assert!(
+            out.status.success(),
+            "fablex new {mod_id} ({tier}) failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Check all three mods together with --json
+    let chk = Command::new(fablex_exe())
+        .args(["check"])
+        .arg(&mods_dir)
+        .arg("--json")
+        .output()
+        .expect("run fablex check --json");
+    assert!(
+        chk.status.success(),
+        "fablex check --json failed: {}",
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&chk.stdout).expect("stdout must be pure JSON");
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["summary"]["errors"], 0);
+
+    // Pack asset_demo with --fomod
+    let zip_path = tmp.path().join("asset_demo.zip");
+    let pack = Command::new(fablex_exe())
+        .args(["pack"])
+        .arg(mods_dir.join("asset_demo"))
+        .arg("--fomod")
+        .arg("--out")
+        .arg(&zip_path)
+        .output()
+        .expect("run fablex pack");
+    assert!(
+        pack.status.success(),
+        "fablex pack failed: {}",
+        String::from_utf8_lossy(&pack.stderr)
+    );
+    assert!(zip_path.is_file());
+
+    let f = File::open(&zip_path).expect("open packed zip");
+    let mut zf = ZipArchive::new(f).expect("read zip");
+    let names: Vec<String> = (0..zf.len())
+        .map(|i| {
+            zf.by_index(i)
+                .expect("entry")
+                .name()
+                .expect("utf8 entry name")
+                .into_owned()
+        })
+        .collect();
+    assert!(names.contains(&"asset_demo/manifest.json".to_owned()));
+    assert!(names.contains(&"fomod/info.xml".to_owned()));
+    assert!(names.contains(&"fomod/ModuleConfig.xml".to_owned()));
+}
+
+#[test]
+fn cli_new_rejects_invalid_ids_and_nonempty_dir() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mods_dir = tmp.path().join("mods");
+    fs::create_dir_all(mods_dir.join("existing_mod")).expect("mkdir");
+    fs::write(mods_dir.join("existing_mod").join("keep.txt"), b"keep").expect("write");
+
+    for bad_id in ["../escape", "Upper", "a"] {
+        let out = Command::new(fablex_exe())
+            .args(["new", bad_id, "--tier", "asset", "--dir"])
+            .arg(&mods_dir)
+            .output()
+            .expect("run fablex new");
+        assert!(!out.status.success(), "expected failure for '{bad_id}'");
+    }
+
+    let dup = Command::new(fablex_exe())
+        .args(["new", "existing_mod", "--tier", "asset", "--dir"])
+        .arg(&mods_dir)
+        .output()
+        .expect("run fablex new existing_mod");
+    assert!(!dup.status.success(), "must refuse non-empty directory");
+    assert_eq!(
+        fs::read_to_string(mods_dir.join("existing_mod").join("keep.txt")).expect("read"),
+        "keep"
+    );
+}
+
+#[test]
+fn cli_check_detects_corrupt_asset_fx_e203_and_lua_fx_e401_and_pack_aborts() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mods_dir = tmp.path().join("mods");
+
+    // Bad asset mod
+    let bad_asset_dir = mods_dir.join("bad_asset_mod");
+    fs::create_dir_all(bad_asset_dir.join("assets/Media/Models")).expect("mkdir");
+    fs::write(
+        bad_asset_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "mod_id": "bad_asset_mod",
+            "name": "Bad Asset",
+            "version": "1.0.0",
+            "abi_version": "1.0"
+        }))
+        .expect("json"),
+    )
+    .expect("write");
+    fs::write(
+        bad_asset_dir.join("assets/Media/Models/bad.modelbin"),
+        b"BAD!\x00\x00\x00\x00",
+    )
+    .expect("write");
+
+    // Bad Lua mod
+    let bad_lua_dir = mods_dir.join("bad_lua_mod");
+    fs::create_dir_all(bad_lua_dir.join("scripts")).expect("mkdir");
+    fs::write(
+        bad_lua_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "mod_id": "bad_lua_mod",
+            "name": "Bad Lua",
+            "version": "1.0.0",
+            "abi_version": "1.0"
+        }))
+        .expect("json"),
+    )
+    .expect("write");
+    fs::write(
+        bad_lua_dir.join("scripts/broken.lua"),
+        b"function broken( do end",
+    )
+    .expect("write");
+
+    let chk = Command::new(fablex_exe())
+        .args(["check"])
+        .arg(&mods_dir)
+        .arg("--json")
+        .output()
+        .expect("run fablex check --json");
+    assert!(!chk.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&chk.stdout).expect("pure JSON");
+    assert_eq!(report["ok"], false);
+    let codes: Vec<&str> = report["diagnostics"]
+        .as_array()
+        .expect("diagnostics array")
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"FX-E203"), "missing FX-E203 in {codes:?}");
+    assert!(codes.contains(&"FX-E401"), "missing FX-E401 in {codes:?}");
+
+    // Pack must abort without creating ZIP
+    let out_zip = tmp.path().join("should_not_exist.zip");
+    let pack = Command::new(fablex_exe())
+        .args(["pack"])
+        .arg(&bad_asset_dir)
+        .arg("--out")
+        .arg(&out_zip)
+        .output()
+        .expect("run fablex pack");
+    assert!(!pack.status.success());
+    assert!(
+        !out_zip.exists(),
+        "ZIP must not be created on failed preflight"
+    );
+}
+
+#[test]
+fn cli_inspect_bxml_trace_provenance_and_error_handling() {
+    let tmp = TempDir::new().expect("tempdir");
+    let bxml_path = tmp.path().join("Media/Data/Items.bxml");
+    fs::create_dir_all(bxml_path.parent().expect("parent")).expect("mkdir");
+    fs::write(&bxml_path, make_sample_bxml_bytes()).expect("write bxml");
+
+    let mods_dir = tmp.path().join("mods");
+    for (mod_id, op_json, extra) in [
+        (
+            "mod_a",
+            serde_json::json!({"op": "multiply", "path": "Items/Weapon[@id='sword_iron']/@base_damage", "value": 1.2}),
+            serde_json::json!({}),
+        ),
+        (
+            "mod_b",
+            serde_json::json!({"op": "add", "path": "Items/Weapon[@id='sword_iron']/@base_damage", "value": 10}),
+            serde_json::json!({"load_after": ["mod_a"]}),
+        ),
+    ] {
+        let mdir = mods_dir.join(mod_id);
+        fs::create_dir_all(mdir.join("patches")).expect("mkdir");
+        let mut mf = serde_json::json!({
+            "schema_version": 1,
+            "mod_id": mod_id,
+            "name": mod_id,
+            "version": "1.0.0",
+            "abi_version": "1.0"
+        });
+        if let Some(la) = extra.get("load_after") {
+            mf["load_after"] = la.clone();
+        }
+        fs::write(
+            mdir.join("manifest.json"),
+            serde_json::to_string_pretty(&mf).expect("json"),
+        )
+        .expect("write");
+        fs::write(
+            mdir.join("patches/p.patch.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "target": "Media/Data/Items.bxml",
+                "operations": [op_json]
+            }))
+            .expect("json"),
+        )
+        .expect("write");
+    }
+
+    let trace = Command::new(fablex_exe())
+        .args(["inspect"])
+        .arg(&bxml_path)
+        .arg("--trace")
+        .arg("--patches")
+        .arg(&mods_dir)
+        .arg("--json")
+        .output()
+        .expect("run inspect --trace");
+    assert!(
+        trace.status.success(),
+        "inspect --trace failed: {}",
+        String::from_utf8_lossy(&trace.stderr)
+    );
+    let payload: serde_json::Value = serde_json::from_slice(&trace.stdout).expect("pure JSON");
+    assert_eq!(payload["load_order"], serde_json::json!(["mod_a", "mod_b"]));
+    let chain = payload["provenance"]["chains"]["Items/Weapon[@id='sword_iron']/@base_damage"]
+        .as_array()
+        .expect("provenance chain");
+    assert_eq!(chain.len(), 2);
+    assert_eq!(chain[0]["mod_id"], "mod_a");
+    assert_eq!(chain[1]["mod_id"], "mod_b");
+    assert_eq!(chain[1]["after"], "40");
+
+    // Empty / truncated files fail cleanly without panics
+    let empty_file = tmp.path().join("empty.modelbin");
+    File::create(&empty_file)
+        .expect("create")
+        .write_all(b"")
+        .expect("write");
+    let empty_res = Command::new(fablex_exe())
+        .args(["inspect"])
+        .arg(&empty_file)
+        .output()
+        .expect("run inspect");
+    assert!(!empty_res.status.success());
+    let stderr = String::from_utf8_lossy(&empty_res.stderr);
+    assert!(!stderr.contains("panicked at"));
+}
+
+#[test]
+fn cli_codegen_check_and_drift_detection() {
+    let tmp = TempDir::new().expect("tempdir");
+    let out_dir = tmp.path().join("sdk-types");
+
+    let gen = Command::new(fablex_exe())
+        .args(["codegen", "--out-dir"])
+        .arg(&out_dir)
+        .output()
+        .expect("run codegen");
+    assert!(
+        gen.status.success(),
+        "codegen failed: {}",
+        String::from_utf8_lossy(&gen.stderr)
+    );
+
+    let chk_ok = Command::new(fablex_exe())
+        .args(["codegen", "--out-dir"])
+        .arg(&out_dir)
+        .arg("--check")
+        .output()
+        .expect("run codegen --check");
+    assert!(chk_ok.status.success());
+
+    // Introduce drift
+    let header_path = out_dir.join("fablex_sdk.h");
+    let mut header = fs::read_to_string(&header_path).expect("read");
+    header.push_str("\n/* drift */\n");
+    fs::write(&header_path, header).expect("write");
+
+    let chk_fail = Command::new(fablex_exe())
+        .args(["codegen", "--out-dir"])
+        .arg(&out_dir)
+        .arg("--check")
+        .output()
+        .expect("run codegen --check");
+    assert!(!chk_fail.status.success());
+}

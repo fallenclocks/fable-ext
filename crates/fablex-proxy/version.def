@@ -1,0 +1,19 @@
+LIBRARY version
+EXPORTS
+    GetFileVersionInfoA=fablex_stub_0
+    GetFileVersionInfoByHandle=fablex_stub_1
+    GetFileVersionInfoExA=fablex_stub_2
+    GetFileVersionInfoExW=fablex_stub_3
+    GetFileVersionInfoSizeA=fablex_stub_4
+    GetFileVersionInfoSizeExA=fablex_stub_5
+    GetFileVersionInfoSizeExW=fablex_stub_6
+    GetFileVersionInfoSizeW=fablex_stub_7
+    GetFileVersionInfoW=fablex_stub_8
+    VerFindFileA=fablex_stub_9
+    VerFindFileW=fablex_stub_10
+    VerInstallFileA=fablex_stub_11
+    VerInstallFileW=fablex_stub_12
+    VerLanguageNameA=fablex_stub_13
+    VerLanguageNameW=fablex_stub_14
+    VerQueryValueA=fablex_stub_15
+    VerQueryValueW=fablex_stub_16

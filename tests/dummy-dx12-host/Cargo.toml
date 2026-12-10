@@ -11,6 +11,12 @@ description = "Headless WARP DX12 + proxy + HDR resize + Lua hot-reload + SEH cr
 name = "dummy-dx12-host"
 path = "src/main.rs"
 
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+tempfile.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",

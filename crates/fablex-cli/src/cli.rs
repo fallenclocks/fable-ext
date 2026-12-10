@@ -1,0 +1,129 @@
+//! Command-line argument definitions for the unified `fablex` CLI (`clap` derive).
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+/// Unified FableExt mod authoring, validation, inspection, packaging, and codegen CLI.
+#[derive(Debug, Parser)]
+#[command(
+    name = "fablex",
+    version,
+    about = "Unified FableExt CLI (new, check, inspect, pack, codegen)",
+    propagate_version = true
+)]
+pub struct Cli {
+    /// Subcommand to execute.
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+/// Top-level `fablex` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Scaffold a new FableExt mod directory for the requested tier.
+    New(NewArgs),
+    /// Validate mod manifests, load order, patches, Lua 5.4 scripts, and ForzaTech assets.
+    Check(CheckArgs),
+    /// Inspect ForzaTech binary assets, archives, SQLite `.slt` tables, or `.bxml` patch traces.
+    Inspect(InspectArgs),
+    /// Run preflight validation and package a mod into a Nexus/MO2-ready `.zip` archive.
+    Pack(PackArgs),
+    /// Generate or drift-check `sdk-types/fablex_sdk.h` and `sdk-types/fablex_api.lua`.
+    Codegen(CodegenArgs),
+}
+
+/// Authoring tier for `fablex new`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ModTier {
+    /// Tier 1: declarative `.patch.json` diffs and `assets/` overrides.
+    Asset,
+    /// Tier 2: sandboxed Lua 5.4 scripts (`scripts/init.lua` + `.luarc.json`).
+    Script,
+    /// Tier 3: native C-ABI Rust plugin crate + `MockEngineBridge` test template.
+    Native,
+}
+
+impl ModTier {
+    /// Returns the canonical lowercase string label (`asset`, `script`, or `native`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Asset => "asset",
+            Self::Script => "script",
+            Self::Native => "native",
+        }
+    }
+}
+
+/// Arguments for `fablex new`.
+#[derive(Debug, Clone, Args)]
+pub struct NewArgs {
+    /// Lowercase mod identifier (`^[a-z0-9][a-z0-9_-]{1,63}$`).
+    pub mod_id: String,
+    /// Target FableExt authoring tier (`asset`, `script`, or `native`).
+    #[arg(long, value_enum)]
+    pub tier: ModTier,
+    /// Parent directory under which `<mod_id>/` will be created (defaults to current directory).
+    #[arg(long, value_name = "PATH")]
+    pub dir: Option<PathBuf>,
+}
+
+/// Arguments for `fablex check`.
+#[derive(Debug, Clone, Args)]
+pub struct CheckArgs {
+    /// Path to `FableExtMods/` directory containing `<mod_id>/manifest.json` folders.
+    pub mods_dir: PathBuf,
+    /// Emit pure JSON (`CheckReport` envelope) on stdout with zero log noise.
+    #[arg(long)]
+    pub json: bool,
+    /// Optional explicit path to `fablex_load_order.json`.
+    #[arg(long, value_name = "PATH")]
+    pub load_order: Option<PathBuf>,
+    /// Active Fable game build version or Steam BuildID (checks `FX-E103` and `when.build_gte`).
+    #[arg(long, value_name = "VER")]
+    pub game_build: Option<String>,
+    /// Promote warnings (such as `FX-E210`) to non-zero exit failures.
+    #[arg(long)]
+    pub strict: bool,
+}
+
+/// Arguments for `fablex inspect`.
+#[derive(Debug, Clone, Args)]
+pub struct InspectArgs {
+    /// Path to a ForzaTech asset, archive, `.slt` SQLite database, or `.bxml` file.
+    pub file_or_archive: PathBuf,
+    /// Trace patch application and per-node provenance transformations on a `.bxml` file.
+    #[arg(long)]
+    pub trace: bool,
+    /// Mods directory containing `<mod_id>/patches/*.patch.json` to apply during `--trace`.
+    #[arg(long, value_name = "MODS_DIR")]
+    pub patches: Option<PathBuf>,
+    /// Emit structured JSON output on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `fablex pack`.
+#[derive(Debug, Clone, Args)]
+pub struct PackArgs {
+    /// Path to the mod directory (`<mod_id>/`) to validate and archive.
+    pub mod_dir: PathBuf,
+    /// Output `.zip` file path (defaults to `<mod_id>.zip` in the current working directory).
+    #[arg(long, value_name = "ZIP_PATH")]
+    pub out: Option<PathBuf>,
+    /// Include valid `fomod/info.xml` and `fomod/ModuleConfig.xml` metadata at archive root.
+    #[arg(long)]
+    pub fomod: bool,
+}
+
+/// Arguments for `fablex codegen`.
+#[derive(Debug, Clone, Args)]
+pub struct CodegenArgs {
+    /// Destination directory for `fablex_sdk.h` and `fablex_api.lua` (defaults to `sdk-types`).
+    #[arg(long, value_name = "SDK_TYPES_DIR")]
+    pub out_dir: Option<PathBuf>,
+    /// Verify existing files match generated output byte-for-byte without writing.
+    #[arg(long)]
+    pub check: bool,
+}

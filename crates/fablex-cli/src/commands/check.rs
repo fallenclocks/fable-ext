@@ -1,0 +1,437 @@
+//! `fablex check` — validates manifests, load order, `.patch.json`, Lua 5.4 syntax,
+//! and ForzaTech binary asset headers (`FX-E101`–`FX-E401`).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use fablex_bridge_api::VPath;
+use fablex_scene::{
+    check_mods_dir, CheckReport, DataDocument, Diagnostic, ErrorCode, ModManifest, PatchDocument,
+    SceneCheckOptions, Severity,
+};
+use forzatech_formats::{inspect_file, AssetInspection, BxmlDocument, SltInspection};
+
+use crate::bxml_adapter::bxml_to_data_document;
+use crate::cli::CheckArgs;
+use crate::schemas::{SchemaKind, SchemaSuite};
+
+/// Canonical ForzaTech binary extensions validated under `<mod_dir>/assets/`.
+pub const FORZATECH_EXTENSIONS: &[&str] = &[
+    "modelbin",
+    "swatchbin",
+    "pb",
+    "materialbin",
+    "shaderbin",
+    "bxml",
+    "str",
+    "zip",
+    "minizip",
+    "slt",
+];
+
+/// Executes `fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict]`.
+pub fn execute(args: &CheckArgs) -> Result<bool, String> {
+    let report = run_check_pipeline(
+        &args.mods_dir,
+        args.load_order.as_deref(),
+        args.game_build.as_deref(),
+        args.strict,
+    )?;
+
+    if args.json {
+        let json_out = serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("failed to serialize check report JSON: {e}"))?;
+        println!("{json_out}");
+    } else {
+        print_human_report(&report);
+    }
+
+    Ok(report.ok)
+}
+
+/// Runs the complete `fablex check` pipeline and returns a structured [`CheckReport`].
+pub fn run_check_pipeline(
+    mods_dir: &Path,
+    load_order_path: Option<&Path>,
+    game_build: Option<&str>,
+    strict: bool,
+) -> Result<CheckReport, String> {
+    let schemas = SchemaSuite::compile()?;
+
+    let mut base_opts = SceneCheckOptions {
+        load_order_path: load_order_path.map(Path::to_path_buf),
+        game_build: game_build.map(str::to_owned),
+        available_domains: None,
+        base_documents: BTreeMap::new(),
+        strict,
+    };
+
+    let initial_outcome = check_mods_dir(mods_dir, &base_opts);
+
+    // If an earlier mod in load order supplies a valid .bxml asset under assets/ and a later mod
+    // patches that same VPath, decode the .bxml into base_documents so PatchEngine checks concrete
+    // selector matches (FX-E214 / FX-E215 / FX-E202) as well.
+    let base_documents = collect_preceding_bxml_bases(&initial_outcome);
+    let outcome = if base_documents.is_empty() {
+        initial_outcome
+    } else {
+        base_opts.base_documents = base_documents;
+        check_mods_dir(mods_dir, &base_opts)
+    };
+
+    let mut diagnostics = outcome.report.diagnostics;
+
+    // 1. Strict JSON Schema parity validation on load_order, manifests, and patches.
+    let effective_lo = load_order_path.map(Path::to_path_buf).or_else(|| {
+        let candidate = mods_dir.join("fablex_load_order.json");
+        candidate.is_file().then_some(candidate)
+    });
+    if let Some(ref lo_path) = effective_lo {
+        validate_load_order_json_schema(&schemas, lo_path, &mut diagnostics);
+    }
+
+    for resolved in &outcome.resolved_mods {
+        if let Some(ref mod_dir) = resolved.mod_dir {
+            let mf_path = mod_dir.join("manifest.json");
+            validate_manifest_json_schema(&schemas, &mf_path, &resolved.mod_id, &mut diagnostics);
+
+            for patch_file in collect_mod_patch_files(mod_dir, &resolved.manifest) {
+                validate_patch_json_schema(
+                    &schemas,
+                    &patch_file,
+                    &resolved.mod_id,
+                    &mut diagnostics,
+                );
+            }
+
+            // 2. Tier 2 Lua 5.4 syntax checks (FX-E401).
+            diagnostics.extend(fablex_script::check_mod_scripts(
+                &resolved.mod_id,
+                mod_dir,
+                &resolved.manifest,
+            ));
+
+            // 3. Tier 1 ForzaTech binary asset header validation (FX-E203).
+            validate_mod_assets(&resolved.mod_id, mod_dir, &mut diagnostics);
+        }
+    }
+
+    Ok(CheckReport::from_parts(
+        outcome.report.load_order,
+        diagnostics,
+        strict,
+    ))
+}
+
+fn collect_preceding_bxml_bases(
+    outcome: &fablex_scene::SceneCheckOutcome,
+) -> BTreeMap<VPath, DataDocument> {
+    let mut mod_index: BTreeMap<&str, usize> = BTreeMap::new();
+    for (idx, m) in outcome.resolved_mods.iter().enumerate() {
+        mod_index.insert(m.mod_id.as_str(), idx);
+    }
+
+    let mut earliest_patcher: BTreeMap<VPath, usize> = BTreeMap::new();
+    for resolved in &outcome.resolved_mods {
+        let Some(ref mod_dir) = resolved.mod_dir else {
+            continue;
+        };
+        let Some(&idx) = mod_index.get(resolved.mod_id.as_str()) else {
+            continue;
+        };
+        for pfile in collect_mod_patch_files(mod_dir, &resolved.manifest) {
+            if let Ok(doc) = PatchDocument::from_file(&pfile, &resolved.mod_id) {
+                earliest_patcher
+                    .entry(doc.target)
+                    .and_modify(|cur| *cur = (*cur).min(idx))
+                    .or_insert(idx);
+            }
+        }
+    }
+
+    let mut bases = BTreeMap::new();
+    for (target_vpath, patch_idx) in earliest_patcher {
+        if !target_vpath
+            .as_str()
+            .to_ascii_lowercase()
+            .ends_with(".bxml")
+        {
+            continue;
+        }
+        let layers = outcome.vfs.layers_for(&target_vpath);
+        let preceding = layers.iter().rev().find(|layer| {
+            mod_index
+                .get(layer.mod_id.as_str())
+                .is_some_and(|&layer_idx| layer_idx < patch_idx)
+        });
+        if let Some(layer) = preceding {
+            if let fablex_bridge_api::OverrideSource::FilePath(ref path) = layer.source {
+                if let Ok(bytes) = fs::read(path) {
+                    if let Ok(bxml_doc) = BxmlDocument::from_bytes(&bytes) {
+                        if let Ok(data_doc) = bxml_to_data_document(&bxml_doc) {
+                            bases.insert(target_vpath, data_doc);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    bases
+}
+
+/// Validates a single mod's `assets/` tree via `forzatech-formats`, emitting `FX-E203` on
+/// invalid, truncated, or corrupt ForzaTech binary asset headers.
+pub fn validate_mod_assets(mod_id: &str, mod_dir: &Path, diagnostics: &mut Vec<Diagnostic>) {
+    let assets_dir = mod_dir.join("assets");
+    if !assets_dir.is_dir() {
+        return;
+    }
+
+    for abs_file in collect_files_sorted(&assets_dir) {
+        let Some(ext) = abs_file.extension().and_then(|e| e.to_str()) else {
+            continue;
+        };
+        if !FORZATECH_EXTENSIONS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(ext))
+        {
+            continue;
+        }
+
+        let loc = abs_file.display().to_string();
+        match inspect_file(&abs_file) {
+            Ok(AssetInspection::Unknown {
+                size_bytes,
+                magic_hex,
+            }) => {
+                diagnostics.push(
+                    Diagnostic::new(
+                        ErrorCode::FxE203,
+                        Severity::Error,
+                        format!(
+                            "Invalid ForzaTech asset header in '{}' (mod '{mod_id}')",
+                            abs_file.file_name().and_then(|n| n.to_str()).unwrap_or("asset")
+                        ),
+                        vec![mod_id.to_owned()],
+                        format!(
+                            "Asset '{}' ({size_bytes} bytes, magic=0x{magic_hex}) does not carry a valid ForzaTech header for '.{ext}'.",
+                            abs_file.display()
+                        ),
+                        "Replace the corrupt or misnamed asset under assets/ with a valid ForzaTech binary file.",
+                    )
+                    .with_location(loc),
+                );
+            }
+            Ok(AssetInspection::Slt(SltInspection::EncryptedTfit { size_bytes, .. }))
+                if size_bytes < 16 =>
+            {
+                diagnostics.push(
+                    Diagnostic::new(
+                        ErrorCode::FxE203,
+                        Severity::Error,
+                        format!("Truncated .slt asset header in mod '{mod_id}'"),
+                        vec![mod_id.to_owned()],
+                        format!(
+                            "File '{}' is only {size_bytes} bytes (minimum 16-byte header required).",
+                            abs_file.display()
+                        ),
+                        "Provide a valid SQLite 3 or complete TFIT .slt asset file.",
+                    )
+                    .with_location(loc),
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                diagnostics.push(
+                    Diagnostic::new(
+                        ErrorCode::FxE203,
+                        Severity::Error,
+                        format!(
+                            "Corrupt ForzaTech asset '{}' in mod '{mod_id}'",
+                            abs_file
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("asset")
+                        ),
+                        vec![mod_id.to_owned()],
+                        format!("forzatech-formats rejected '{}': {err}", abs_file.display()),
+                        "Repair or re-export the corrupt ForzaTech asset file under assets/.",
+                    )
+                    .with_location(loc),
+                );
+            }
+        }
+    }
+}
+
+/// Validates a raw JSON file against `schemas/manifest.schema.json`, appending `FX-E101` only
+/// if no `FX-E101` diagnostic is already recorded for `path`.
+pub fn validate_manifest_json_schema(
+    schemas: &SchemaSuite,
+    path: &Path,
+    mod_id: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let loc = path.display().to_string();
+    if has_diag_for_location(diagnostics, ErrorCode::FxE101, &loc) {
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let errors = schemas.validate(SchemaKind::Manifest, &val);
+    if !errors.is_empty() {
+        diagnostics.push(
+            Diagnostic::new(
+                ErrorCode::FxE101,
+                Severity::Error,
+                format!("Manifest for '{mod_id}' violated schemas/manifest.schema.json"),
+                vec![mod_id.to_owned()],
+                errors.join("; "),
+                "Fix the manifest fields to match schemas/manifest.schema.json.",
+            )
+            .with_location(loc),
+        );
+    }
+}
+
+/// Validates a raw JSON file against `schemas/patch.schema.json`, appending `FX-E201` only
+/// if no `FX-E201` / `FX-E202` diagnostic is already recorded for `path`.
+pub fn validate_patch_json_schema(
+    schemas: &SchemaSuite,
+    path: &Path,
+    mod_id: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let loc = path.display().to_string();
+    if has_diag_for_location(diagnostics, ErrorCode::FxE201, &loc)
+        || has_diag_for_location(diagnostics, ErrorCode::FxE202, &loc)
+    {
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let errors = schemas.validate(SchemaKind::Patch, &val);
+    if !errors.is_empty() {
+        diagnostics.push(
+            Diagnostic::new(
+                ErrorCode::FxE201,
+                Severity::Error,
+                format!("Patch file in '{mod_id}' violated schemas/patch.schema.json"),
+                vec![mod_id.to_owned()],
+                errors.join("; "),
+                "Update the .patch.json file to match schemas/patch.schema.json.",
+            )
+            .with_location(loc),
+        );
+    }
+}
+
+/// Validates a raw JSON file against `schemas/load_order.schema.json`, appending `FX-E112` only
+/// if no `FX-E112` diagnostic is already recorded for `path`.
+pub fn validate_load_order_json_schema(
+    schemas: &SchemaSuite,
+    path: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let loc = path.display().to_string();
+    if has_diag_for_location(diagnostics, ErrorCode::FxE112, &loc) {
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return;
+    };
+    let errors = schemas.validate(SchemaKind::LoadOrder, &val);
+    if !errors.is_empty() {
+        diagnostics.push(
+            Diagnostic::new(
+                ErrorCode::FxE112,
+                Severity::Error,
+                "fablex_load_order.json violated schemas/load_order.schema.json",
+                Vec::<String>::new(),
+                errors.join("; "),
+                "Regenerate fablex_load_order.json via MO2 sync or fix its schema violations.",
+            )
+            .with_location(loc),
+        );
+    }
+}
+
+fn has_diag_for_location(diagnostics: &[Diagnostic], code: ErrorCode, loc: &str) -> bool {
+    diagnostics
+        .iter()
+        .any(|d| d.code == code && d.location.as_deref() == Some(loc))
+}
+
+/// Collects all `patches/*.patch.json` and `manifest.tiers.patches` paths in deterministic order.
+pub fn collect_mod_patch_files(mod_dir: &Path, manifest: &ModManifest) -> Vec<PathBuf> {
+    let mut set = BTreeSet::new();
+    let patches_dir = mod_dir.join("patches");
+    if patches_dir.is_dir() {
+        for p in collect_files_sorted(&patches_dir) {
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".patch.json"))
+            {
+                set.insert(p);
+            }
+        }
+    }
+    if let Some(ref tiers) = manifest.tiers {
+        for rel in &tiers.patches {
+            set.insert(mod_dir.join(rel.as_str()));
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Collects all regular files recursively under `root` in deterministic lexicographical order.
+pub fn collect_files_sorted(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.is_file() {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn print_human_report(report: &CheckReport) {
+    if report.load_order.is_empty() {
+        println!("Load order: (none)");
+    } else {
+        println!("Load order: {}", report.load_order.join(" -> "));
+    }
+
+    for diag in &report.diagnostics {
+        println!("{diag}");
+        println!("  why: {}", diag.why);
+        println!("  fix: {}", diag.how_to_fix);
+    }
+
+    println!(
+        "Summary: ok={} | errors={} warnings={} info={}",
+        report.ok, report.summary.errors, report.summary.warnings, report.summary.info
+    );
+}

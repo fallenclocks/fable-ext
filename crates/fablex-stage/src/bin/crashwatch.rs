@@ -1,8 +1,242 @@
-//! Out-of-process crash bundler binary (`fablex-crashwatch`).
-//!
-//! Phase 0 M1 workspace-resolution placeholder; full out-of-process `MiniDumpWriteDump`
-//! and `crash_report_<timestamp>.zip` packer lands in M5.
+//! Out-of-process crash watcher (`fablex-crashwatch.exe`) generating `crash.dmp` via
+//! `MiniDumpWriteDump` (`ClientPointers = TRUE`) and packing `crash_report_<timestamp>.zip`.
+
+#[cfg(windows)]
+mod win_crashwatch {
+    #![allow(unsafe_code)]
+
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+
+    use fablex_core::crash_protocol::{pack_crash_report_zip, CrashSharedMemory, CRASH_SHM_MAGIC};
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE,
+    };
+    use windows::Win32::System::Diagnostics::Debug::{
+        MiniDumpNormal, MiniDumpWriteDump, EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION,
+    };
+    use windows::Win32::System::Memory::{
+        MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS,
+    };
+    use windows::Win32::System::Threading::{
+        OpenEventW, OpenProcess, SetEvent, WaitForMultipleObjects, EVENT_ALL_ACCESS, INFINITE,
+        PROCESS_QUERY_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_VM_READ,
+    };
+
+    struct CrashWatchArgs {
+        pid: u32,
+        shm_name: String,
+        trigger_event: String,
+        done_event: String,
+        crash_dir: PathBuf,
+    }
+
+    fn parse_args() -> Result<CrashWatchArgs, String> {
+        let mut pid: Option<u32> = None;
+        let mut shm_name: Option<String> = None;
+        let mut trigger_event: Option<String> = None;
+        let mut done_event: Option<String> = None;
+        let mut crash_dir: Option<PathBuf> = None;
+
+        let mut iter = std::env::args().skip(1);
+        while let Some(flag) = iter.next() {
+            let val = iter
+                .next()
+                .ok_or_else(|| format!("missing value for argument {flag}"))?;
+            match flag.as_str() {
+                "--pid" => {
+                    pid = Some(
+                        val.parse::<u32>()
+                            .map_err(|e| format!("invalid --pid '{val}': {e}"))?,
+                    );
+                }
+                "--shm" => shm_name = Some(val),
+                "--trigger-event" => trigger_event = Some(val),
+                "--done-event" => done_event = Some(val),
+                "--crash-dir" => crash_dir = Some(PathBuf::from(val)),
+                other => return Err(format!("unknown argument {other}")),
+            }
+        }
+
+        Ok(CrashWatchArgs {
+            pid: pid.ok_or("missing --pid")?,
+            shm_name: shm_name.ok_or("missing --shm")?,
+            trigger_event: trigger_event.ok_or("missing --trigger-event")?,
+            done_event: done_event.ok_or("missing --done-event")?,
+            crash_dir: crash_dir.ok_or("missing --crash-dir")?,
+        })
+    }
+
+    pub fn run() -> i32 {
+        let args = match parse_args() {
+            Ok(a) => a,
+            Err(err) => {
+                eprintln!("fablex-crashwatch: {err}");
+                return 2;
+            }
+        };
+
+        let Ok(host_proc) = (unsafe {
+            OpenProcess(
+                PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_SYNCHRONIZE,
+                false,
+                args.pid,
+            )
+        }) else {
+            eprintln!("fablex-crashwatch: failed opening host PID {}", args.pid);
+            return 1;
+        };
+
+        let shm_wide = to_wide_null(&args.shm_name);
+        let trig_wide = to_wide_null(&args.trigger_event);
+        let done_wide = to_wide_null(&args.done_event);
+
+        let Ok(shm_map) = (unsafe {
+            OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR::from_raw(shm_wide.as_ptr()))
+        }) else {
+            let _ = unsafe { CloseHandle(host_proc) };
+            return 1;
+        };
+
+        let view = unsafe {
+            MapViewOfFile(
+                shm_map,
+                FILE_MAP_READ,
+                0,
+                0,
+                core::mem::size_of::<CrashSharedMemory>(),
+            )
+        };
+        if view.Value.is_null() {
+            let _ = unsafe { CloseHandle(shm_map) };
+            let _ = unsafe { CloseHandle(host_proc) };
+            return 1;
+        }
+
+        let Ok(trig_ev) = (unsafe {
+            OpenEventW(
+                EVENT_ALL_ACCESS,
+                false,
+                PCWSTR::from_raw(trig_wide.as_ptr()),
+            )
+        }) else {
+            unsafe {
+                let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view.Value });
+                let _ = CloseHandle(shm_map);
+                let _ = CloseHandle(host_proc);
+            }
+            return 1;
+        };
+
+        let Ok(done_ev) = (unsafe {
+            OpenEventW(
+                EVENT_ALL_ACCESS,
+                false,
+                PCWSTR::from_raw(done_wide.as_ptr()),
+            )
+        }) else {
+            unsafe {
+                let _ = CloseHandle(trig_ev);
+                let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view.Value });
+                let _ = CloseHandle(shm_map);
+                let _ = CloseHandle(host_proc);
+            }
+            return 1;
+        };
+
+        // Wait until either the host signals an unhandled exception OR exits normally.
+        let handles = [trig_ev, host_proc];
+        let wait_res = unsafe { WaitForMultipleObjects(&handles, false, INFINITE) };
+        if wait_res == WAIT_OBJECT_0 {
+            let shm = unsafe { &*view.Value.cast::<CrashSharedMemory>() };
+            if shm.magic.load(Ordering::Acquire) == CRASH_SHM_MAGIC {
+                let tid = shm.faulting_thread_id.load(Ordering::Acquire);
+                let exc_ptrs_addr = shm.exception_pointers_addr.load(Ordering::Acquire);
+                let bundle = shm.to_bundle_data();
+
+                let tmp_dmp = args.crash_dir.join(format!(".tmp_crash_{}.dmp", args.pid));
+                let _ = std::fs::create_dir_all(&args.crash_dir);
+                write_minidump(host_proc, args.pid, tid, exc_ptrs_addr, &tmp_dmp);
+
+                let dmp_bytes = std::fs::read(&tmp_dmp).unwrap_or_default();
+                let _ = std::fs::remove_file(&tmp_dmp);
+                let _ = pack_crash_report_zip(&args.crash_dir, &dmp_bytes, &bundle);
+            }
+            let _ = unsafe { SetEvent(done_ev) };
+        }
+
+        unsafe {
+            let _ = CloseHandle(done_ev);
+            let _ = CloseHandle(trig_ev);
+            let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: view.Value });
+            let _ = CloseHandle(shm_map);
+            let _ = CloseHandle(host_proc);
+        }
+        0
+    }
+
+    fn write_minidump(
+        host_proc: HANDLE,
+        pid: u32,
+        thread_id: u32,
+        exc_ptrs_addr: u64,
+        out_path: &Path,
+    ) {
+        let wide = to_wide_null(&out_path.to_string_lossy());
+        let Ok(file_handle) = (unsafe {
+            CreateFileW(
+                PCWSTR::from_raw(wide.as_ptr()),
+                GENERIC_WRITE.0,
+                FILE_SHARE_NONE,
+                None,
+                CREATE_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }) else {
+            return;
+        };
+
+        let mei = MINIDUMP_EXCEPTION_INFORMATION {
+            ThreadId: thread_id,
+            ExceptionPointers: exc_ptrs_addr as *mut EXCEPTION_POINTERS,
+            ClientPointers: true.into(),
+        };
+        let exc_param =
+            (exc_ptrs_addr != 0).then_some(&mei as *const MINIDUMP_EXCEPTION_INFORMATION);
+
+        let _ = unsafe {
+            MiniDumpWriteDump(
+                host_proc,
+                pid,
+                file_handle,
+                MiniDumpNormal,
+                exc_param,
+                None,
+                None,
+            )
+        };
+        let _ = unsafe { CloseHandle(file_handle) };
+    }
+
+    fn to_wide_null(s: &str) -> Vec<u16> {
+        let mut wide: Vec<u16> = OsStr::new(s).encode_wide().collect();
+        wide.push(0);
+        wide
+    }
+}
 
 fn main() {
-    let _ = fablex_core::CRATE_NAME;
+    #[cfg(windows)]
+    {
+        std::process::exit(win_crashwatch::run());
+    }
+    #[cfg(not(windows))]
+    {
+        eprintln!("fablex-crashwatch is a Windows x64 out-of-process minidump watcher");
+    }
 }
