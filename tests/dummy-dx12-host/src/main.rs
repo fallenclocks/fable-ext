@@ -567,7 +567,13 @@ mod win_host {
                         "unhooked targets returned {before:?}, expected (100, 50)"
                     ));
                 }
-                super::prepare_addrlib_mods(&args.mods_dir)?;
+                let staged_dll = args
+                    .mods_dir
+                    .parent()
+                    .map(|p| p.join("ci_addr_native.dll"))
+                    .filter(|p| p.is_file())
+                    .ok_or("addrlib-hook expects ci_addr_native.dll next to the mods folder")?;
+                super::prepare_addrlib_mods(&args.mods_dir, Some(&staged_dll))?;
                 let _ = unsafe { (core.shutdown)() };
                 let rc = unsafe { (core.bootstrap)() };
                 if rc != 0 {
@@ -684,10 +690,15 @@ fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String>
 
 /// Writes the ID table and three mods for `--mode addrlib-hook`:
 /// - `ci_addr_lua` hooks `dummy.get_health` from Lua (+900),
-/// - `ci_addr_native` (plugin DLL copied by CI) hooks `dummy.apply_damage` (halves damage),
+/// - `ci_addr_native` hooks `dummy.apply_damage` (halves damage); CI stages its DLL next to
+///   the mods folder and it is copied in here, so the first proxy boot never sees a
+///   half-written mod folder,
 /// - `ci_addr_missing` requires an ID that is not in the table and must be disabled
 ///   alone (`FX-E304`).
-fn prepare_addrlib_mods(mods_dir: &std::path::Path) -> Result<(), String> {
+fn prepare_addrlib_mods(
+    mods_dir: &std::path::Path,
+    native_dll: Option<&std::path::Path>,
+) -> Result<(), String> {
     let abi = format!(
         "{}.{}",
         fablex_abi::FABLEX_ABI_MAJOR,
@@ -748,6 +759,14 @@ fn prepare_addrlib_mods(mods_dir: &std::path::Path) -> Result<(), String> {
         "ci_addr_native/manifest.json",
         &manifest("ci_addr_native", &["dummy.apply_damage"], true),
     )?;
+    if let Some(dll) = native_dll {
+        let dest = mods_dir.join("ci_addr_native/plugins/ci_addr_native.dll");
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(dll, &dest)
+            .map_err(|e| format!("copy {} -> {}: {e}", dll.display(), dest.display()))?;
+    }
     write(
         "ci_addr_missing/manifest.json",
         &manifest("ci_addr_missing", &["dummy.not_in_table"], false),
@@ -809,7 +828,7 @@ mod tests {
     #[test]
     fn prepares_addrlib_table_and_mods() {
         let tmp = tempfile::tempdir().unwrap();
-        prepare_addrlib_mods(tmp.path()).unwrap();
+        prepare_addrlib_mods(tmp.path(), None).unwrap();
         let table: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(tmp.path().join("_bin/fablex-ids.json")).unwrap(),
         )

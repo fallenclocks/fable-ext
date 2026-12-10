@@ -216,11 +216,13 @@ jobs:
           # disabled alone (FX-E304).
           $addrRun = Join-Path $stageRoot "run_addrlib-hook"
           $addrMods = Join-Path $addrRun "FableExtMods"
-          New-Item -ItemType Directory -Force -Path "$addrMods/_bin", "$addrMods/_config", "$addrMods/_runtime/logs", "$addrMods/ci_addr_native/plugins" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$addrMods/_bin", "$addrMods/_config", "$addrMods/_runtime/logs" | Out-Null
           Copy-Item "$stageRoot/dummy-dx12-host.exe" "$addrRun/dummy-dx12-host.exe" -Force
           Copy-Item "$stageRoot/version.dll" "$addrRun/version.dll" -Force
           Copy-Item "$stageRoot/FableExtMods/_bin/*" "$addrMods/_bin/" -Force
-          Copy-Item target/debug/addr_hook_test_plugin.dll "$addrMods/ci_addr_native/plugins/ci_addr_native.dll" -Force
+          # Staged outside the mods folder: the host writes the manifest and copies the DLL in
+          # after the first (empty) proxy boot, so that boot never sees a mod without a manifest.
+          Copy-Item target/debug/addr_hook_test_plugin.dll "$addrRun/ci_addr_native.dll" -Force
           Push-Location $addrRun
           try {
             & "$addrRun/dummy-dx12-host.exe" --mode addrlib-hook --mods-dir $addrMods
