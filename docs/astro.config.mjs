@@ -3,7 +3,7 @@ import starlight from '@astrojs/starlight';
 import starlightLinksValidator from 'starlight-links-validator';
 
 export default defineConfig({
-  site: 'https://fable-ext.pages.dev',
+  site: 'https://fable-ext-docs.pages.dev',
   output: 'static',
   integrations: [
     starlight({

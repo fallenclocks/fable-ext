@@ -29,7 +29,8 @@ jobs:
         run: npm --prefix docs run build
 
       - name: Deploy static docs to Cloudflare Pages
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        working-directory: docs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -38,4 +39,10 @@ jobs:
             echo "Cloudflare Pages secrets not configured; skipping deploy cleanly."
             exit 0
           fi
-          npx --yes wrangler@3 pages deploy docs/dist --project-name=fable-ext-docs
+          if ! create_out="$(npx --yes wrangler@4 pages project create fable-ext-docs --production-branch=main 2>&1)"; then
+            if ! printf '%s' "$create_out" | grep -qiE 'already exists|8000009'; then
+              printf '%s\n' "$create_out" >&2
+              exit 1
+            fi
+          fi
+          npx --yes wrangler@4 pages deploy dist --project-name=fable-ext-docs --branch=main --commit-dirty=true
