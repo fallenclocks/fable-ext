@@ -77,7 +77,7 @@ WINEDLLOVERRIDES="winhttp=n,b" %command%
 
 ## Safe-Mode & Recon Flags
 
-- **DX12 Overlay Safe-Mode (`FX-E310`):** Set `ui.overlay_enabled = false` in `FableExtMods/_config/fablex.toml` (or launch with safe-mode enabled) to disable the DX12 ImGui overlay while keeping Tier 1 patches, Tier 2 scripts, and Tier 3 plugins active.
+- **DX12 Overlay (off by default):** The in-game overlay ships disabled until it has been verified on real hardware (AMD GPUs, frame generation). Set `ui.overlay_enabled = true` in `FableExtMods/_config/fablex.toml` to try it. Setting it to `false` explicitly, or launching in safe mode, logs `FX-E310`; Tier 1 patches, Tier 2 scripts and Tier 3 plugins stay active either way.
 - **Launch-Day Recon Mode:** Enable `fablex.recon = true` to log loaded modules, static imports, `CreateFileW` / `IDStorageFactory::OpenFile` paths, DX12 swapchain formats, NVIDIA Streamline detection, and signature resolution results to `FableExtMods/_runtime/logs/recon.log`.
 
 ## Next Steps

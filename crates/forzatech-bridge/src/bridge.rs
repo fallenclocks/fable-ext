@@ -58,7 +58,7 @@ impl ForzaTechBridge {
             config.mods_dir.as_deref(),
         ));
 
-        if !config.overlay_enabled {
+        if config.overlay_safe_mode {
             emit_safe_mode_fx_e310(config.mods_dir.as_deref(), "ui.overlay_enabled is false");
         }
 

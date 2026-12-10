@@ -159,6 +159,7 @@ mod tests {
         let tmp = tempdir().unwrap();
         let cfg = BridgeConfig {
             overlay_enabled: false,
+            overlay_safe_mode: true,
             recon_enabled: true,
             vfs_hooks_enabled: false,
             dx12_hooks_enabled: false,

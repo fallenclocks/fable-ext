@@ -184,6 +184,9 @@ pub(crate) fn create_sandboxed_lua(
         package.raw_set("loadlib", Value::Nil)?;
         package.raw_set("path", "")?;
         package.raw_set("cpath", "")?;
+        // `searchpath` probes arbitrary filesystem paths from C; mods resolve modules
+        // only through the scoped searchers below.
+        package.raw_set("searchpath", Value::Nil)?;
 
         if let Ok(loaded) = package.get::<Table>("loaded") {
             for forbidden in ["io", "os", "debug"] {
@@ -371,6 +374,10 @@ pub(crate) fn create_sandboxed_lua(
         })?;
         coroutine.raw_set("wrap", wrap_fn)?;
     }
+
+    // The VM hook cannot interrupt C functions, so pattern matching runs on a budgeted
+    // port that charges matcher steps to the same instruction quota.
+    crate::string_guard::install_budgeted_string_functions(&lua, quota)?;
 
     install_thread_quota_hook_on_lua(&lua, quota);
     Ok(lua)

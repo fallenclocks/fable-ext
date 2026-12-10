@@ -109,8 +109,9 @@ jobs:
           # User overrides placed in FableExtMods/_config/ route cleanly into MO2 Overwrite/_config/.
 
           [ui]
-          # Set to false to enable DX12 Overlay Safe-Mode (FX-E310) while keeping Tier 1/2/3 mods active.
-          overlay_enabled = true
+          # The DX12 overlay is off by default until it has been verified on real hardware.
+          # Set to true to try it; set to false (or launch in safe mode) for FX-E310 safe mode.
+          overlay_enabled = false
 
           [fablex]
           # Set to true for Launch-Day Recon Mode (logs modules, PE imports, file/DirectStorage paths, DXGI swapchain).
@@ -141,7 +142,7 @@ jobs:
 
           3. Safe-Mode & Recon Mode:
              Edit FableExtMods\_config\fablex.toml:
-               - Set [ui] overlay_enabled = false to disable the DX12 overlay (Safe-Mode FX-E310).
+               - The DX12 overlay is off by default. Set [ui] overlay_enabled = true to try it.
                - Set [fablex] recon = true to enable Launch-Day Recon Mode logging to
                  FableExtMods\_runtime\logs\recon.log and recon_report.json.
           "@
