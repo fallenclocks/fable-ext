@@ -6,7 +6,7 @@
   "abi_version": "0.1",
   "author": "FableExt Contributors",
   "description": "Tier 3 native Rust C-ABI plugin demonstrating FablexPlugin, export_fablex_plugin!, capability-gated Character domain queries, and MockEngineBridge unit tests.",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "required_domains": {
     "character": ">=0.1, <0.2"
   },

@@ -82,7 +82,7 @@ def test_root_cargo_toml_conventions(repo_root: Path) -> None:
 
     ws_pkg = ws.get("package", {})
     assert ws_pkg.get("edition") == "2021"
-    assert ws_pkg.get("license") == "MIT OR Apache-2.0"
+    assert ws_pkg.get("license") == "MPL-2.0"
 
     lints = ws.get("lints", {})
     rust_lints = lints.get("rust", {})

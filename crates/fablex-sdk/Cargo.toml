@@ -2,7 +2,7 @@
 name = "fablex-sdk"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "MIT"
 repository.workspace = true
 description = "Safe Rust SDK wrappers, config layering, keybinds, and co-save API for FableExt"
 

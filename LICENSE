@@ -1,0 +1,45 @@
+FableExt licensing
+==================
+
+Copyright (c) 2026 FableExt contributors
+
+FableExt uses two licenses. Each directory listed below carries its own
+LICENSE file; anything not listed is covered by the MPL-2.0.
+
+MIT (LICENSE-MIT): everything a mod links against, copies or generates,
+so mods can use any license, including closed source:
+
+  crates/fablex-abi/        C ABI types (source of sdk-types/fablex_sdk.h)
+  crates/fablex-sdk/        Rust SDK for native plugins
+  sdk-types/                fablex_sdk.h and fablex_api.lua (LuaLS stubs)
+  schemas/                  JSON schemas for manifests, patches, load orders
+  examples/                 example mods
+  docs/                     documentation, including all cookbook code
+  vortex-extension/         Vortex extension
+  Files that `fablex new` generates into a mod project.
+
+MPL-2.0 (LICENSE-MPL-2.0): everything else, including the runtime
+(version.dll / winhttp.dll proxy, fablex_core.dll, crash watcher), the
+address library, script host, asset staging, the fablex CLI and the
+Mod Organizer 2 plugin.
+
+What the MPL-2.0 means in practice:
+  - Mods that load into FableExt, call its API or use the SDK are separate
+    works. They can use any license.
+  - You can ship FableExt's binaries unmodified with anything.
+  - If you distribute a modified FableExt file, the source of that modified
+    file must stay available under the MPL-2.0. Your own new files can use
+    any license.
+
+Exhibit A notice for the MPL-2.0 portions:
+
+  This Source Code Form is subject to the terms of the Mozilla Public
+  License, v. 2.0. If a copy of the MPL was not distributed with this
+  file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+Third-party code and credits are listed in THIRD-PARTY.md. Release
+archives also carry THIRD-PARTY-NOTICES.html with the license of every
+Rust dependency compiled into the binaries.
+
+Game content is not covered by either license. This repository contains no
+game code, binaries or assets, and FableExt grants no rights to them.

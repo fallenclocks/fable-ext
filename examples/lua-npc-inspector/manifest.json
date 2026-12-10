@@ -6,7 +6,7 @@
   "abi_version": "0.1",
   "author": "FableExt Contributors",
   "description": "Tier 2 sandboxed Lua 5.4 starter mod inspecting NPC social state and UI menu transitions with safe domain capability gating.",
-  "license": "MIT OR Apache-2.0",
+  "license": "MIT",
   "required_domains": {
     "npc_social": ">=0.1, <0.2",
     "ui": ">=0.1, <0.2"

@@ -23,6 +23,7 @@ export default defineConfig({
           label: 'Getting Started',
           items: [
             { label: 'Installation & Proton', slug: 'getting-started/installation' },
+            { label: 'Verifying Downloads', slug: 'getting-started/verifying-downloads' },
             { label: 'Scaffolding with fablex new', slug: 'getting-started/scaffolding' },
             { label: 'MO2 & Nexus Packaging', slug: 'getting-started/mo2-and-nexus' },
             { label: 'Vortex Diagnostics (post-launch)', slug: 'getting-started/vortex' },
@@ -52,6 +53,7 @@ export default defineConfig({
             { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },
             { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
             { label: 'Address Library & Hooks', slug: 'reference/address-library' },
+            { label: 'Licensing', slug: 'reference/licensing' },
           ],
         },
         {

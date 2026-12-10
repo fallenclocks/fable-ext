@@ -17,6 +17,39 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  licenses-and-content:
+    name: Dependency Licenses & Repo Content Guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check dependency licenses and sources (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources
+
+      - name: Guard against game binaries and archives in git
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The repo must never hold game code, binaries, extracted assets or keys.
+          # Only small, hand-written fixtures are allowed: anything binary-looking
+          # must be on this list.
+          allowed=(
+            "examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml"
+          )
+          bad=0
+          while IFS= read -r f; do
+            case "$f" in
+              *.exe|*.dll|*.pdb|*.sys|*.pak|*.zip|*.minizip|*.slt|*.modelbin|*.swatchbin|*.materialbin|*.shaderbin|*.pb|*.str|*.bxml|*.dmp|*.key|*.pem|*.pfx)
+                if [[ ! " ${allowed[*]} " == *" $f "* ]]; then echo "::error file=$f::binary or game-format file is tracked in git"; bad=1; fi ;;
+            esac
+            size=$(stat -c%s "$f")
+            if (( size > 1048576 )) && [[ "$f" != *package-lock.json ]]; then echo "::error file=$f::file over 1 MiB is tracked in git"; bad=1; fi
+          done < <(git ls-files)
+          exit $bad
+
   rust-core:
     name: Rust Workspace (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
