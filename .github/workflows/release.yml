@@ -37,6 +37,19 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
+      - name: Generate third-party notices
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path _stage_win64 | Out-Null
+          cargo about generate --locked --workspace about.hbs -o _stage_win64/THIRD-PARTY-NOTICES.html
+          if ($LASTEXITCODE -ne 0) { throw "cargo about generate failed" }
+
       - name: Build release proxy variants & verify exports via dumpbin
         shell: pwsh
         run: |
@@ -167,10 +180,15 @@ jobs:
                - The DX12 overlay is off by default. Set [ui] overlay_enabled = true to try it.
                - Set [fablex] recon = true to enable Launch-Day Recon Mode logging to
                  FableExtMods\_runtime\logs\recon.log and recon_report.json.
+
+          FableExt is an unofficial fan project, not affiliated with, endorsed by or
+          sponsored by Microsoft, Xbox Game Studios or Playground Games. Fable is a
+          trademark of the Microsoft group of companies. Licenses and third-party
+          notices are in FableExtMods\licenses\.
           "@
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $runtimeStage).Path "INSTALL.txt"), $installTxt + "`n", $utf8NoBom)
 
-          $licenseFiles = @("LICENSE", "LICENSE-MIT", "LICENSE-MPL-2.0")
+          $licenseFiles = @("LICENSE", "LICENSE-MIT", "LICENSE-MPL-2.0", "THIRD-PARTY.md", "third_party/vendored-c-libraries.txt", "_stage_win64/THIRD-PARTY-NOTICES.html")
           New-Item -ItemType Directory -Force -Path "$runtimeStage/FableExtMods/licenses" | Out-Null
           Copy-Item $licenseFiles "$runtimeStage/FableExtMods/licenses/" -Force
 
@@ -225,6 +243,8 @@ jobs:
             "FableExtMods/_config/fablex.toml",
             "FableExtMods/SHA256SUMS.txt",
             "FableExtMods/licenses/LICENSE-MPL-2.0",
+            "FableExtMods/licenses/THIRD-PARTY-NOTICES.html",
+            "FableExtMods/licenses/vendored-c-libraries.txt",
             "fallback-winhttp/winhttp.dll",
             "INSTALL.txt"
           )
@@ -237,6 +257,7 @@ jobs:
             "schemas/load_order.schema.json",
             "SHA256SUMS.txt",
             "LICENSE-MIT",
+            "THIRD-PARTY-NOTICES.html",
             "README.md"
           )
           Assert-ZipEntries $mo2Zip @(
@@ -268,6 +289,11 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
 
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+
       - name: Build release CLI & verify SDK codegen sync
         run: cargo run --release --locked -p fablex-cli -- codegen --check
 
@@ -290,12 +316,13 @@ jobs:
           cp -R sdk-types "$stage_dir/sdk-types"
           cp -R schemas "$stage_dir/schemas"
           cp README.md "$stage_dir/README.md"
-          cp LICENSE LICENSE-MIT LICENSE-MPL-2.0 "$stage_dir/"
+          cp LICENSE LICENSE-MIT LICENSE-MPL-2.0 THIRD-PARTY.md third_party/vendored-c-libraries.txt "$stage_dir/"
+          cargo about generate --locked --workspace about.hbs -o "$stage_dir/THIRD-PARTY-NOTICES.html"
 
           (cd "$stage_dir" && sha256sum fablex > SHA256SUMS.txt)
 
           tarball="_dist/fable-ext-${tag}-linux-x64-cli.tar.gz"
-          tar -C "$stage_dir" -czf "$tarball" fablex sdk-types schemas README.md SHA256SUMS.txt LICENSE LICENSE-MIT LICENSE-MPL-2.0
+          tar -C "$stage_dir" -czf "$tarball" fablex sdk-types schemas README.md SHA256SUMS.txt LICENSE LICENSE-MIT LICENSE-MPL-2.0 THIRD-PARTY.md vendored-c-libraries.txt THIRD-PARTY-NOTICES.html
           tar -tzf "$tarball"
 
       - name: Upload Linux x64 CLI bundle

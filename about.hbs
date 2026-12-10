@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FableExt third-party notices</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+pre { white-space: pre-wrap; background: #f4f4f4; padding: 1rem; border-radius: 4px; font-size: 0.85rem; }
+h2 { border-top: 1px solid #ddd; padding-top: 1.5rem; }
+</style>
+</head>
+<body>
+<h1>FableExt third-party notices</h1>
+<p>FableExt includes the open-source software listed below. FableExt's own licenses are in LICENSE, LICENSE-MIT and LICENSE-MPL-2.0. C libraries compiled in through Rust crates (Lua, MinHook) are listed in vendored-c-libraries.txt.</p>
+<h2>Overview</h2>
+<ul>
+{{#each overview}}
+<li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+{{#each licenses}}
+<h2 id="{{id}}">{{name}}</h2>
+<p>Used by:</p>
+<ul>
+{{#each used_by}}
+<li>{{crate.name}} {{crate.version}}</li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>

@@ -37,5 +37,9 @@ Exhibit A notice for the MPL-2.0 portions:
   License, v. 2.0. If a copy of the MPL was not distributed with this
   file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+Third-party code and credits are listed in THIRD-PARTY.md. Release
+archives also carry THIRD-PARTY-NOTICES.html with the license of every
+Rust dependency compiled into the binaries.
+
 Game content is not covered by either license. This repository contains no
 game code, binaries or assets, and FableExt grants no rights to them.
