@@ -36,6 +36,11 @@ overlay_enabled = false   # off by default; FX-E310 only when turned off on purp
 console_enabled = true    # the in-game console window (needs the overlay)
 console_hotkey = "Grave"  # key that opens it: "F1", "Insert", "Ctrl+Shift+K", "~" ...
 
+[settings_menu]           # optional mod settings menu; needs the overlay
+enabled = true
+hotkey = "F10"
+pause_menu = "auto"       # "auto" | "overlay" | "off"; see reference/settings-menu
+
 [safety]
 kill_switch = false       # true = FX-E501, fable-ext stays off (also: FABLEX_DISABLE=1
                           # or an empty _config/DISABLE_FABLEX file)

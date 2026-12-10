@@ -13,6 +13,7 @@ members = [
     "crates/fablex-stage",
     "crates/fablex-bxml",
     "crates/fablex-cli",
+    "crates/fablex-settings-menu",
     "tests/dummy-dx12-host",
     "tests/dummy-dx12-host/faulty-plugin",
     "tests/dummy-dx12-host/hook-plugin",
@@ -39,6 +40,7 @@ fablex-proxy = { path = "crates/fablex-proxy" }
 fablex-stage = { path = "crates/fablex-stage" }
 fablex-bxml = { path = "crates/fablex-bxml" }
 fablex-cli = { path = "crates/fablex-cli" }
+fablex-settings-menu = { path = "crates/fablex-settings-menu" }
 
 # Cross-platform external dependencies
 serde = { version = "1.0", features = ["derive"] }

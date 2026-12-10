@@ -9,14 +9,15 @@
 
 pub mod bxml_adapter;
 pub mod cli;
+pub mod codes;
 pub mod commands;
 pub mod schemas;
 
 use std::process::ExitCode;
 
 pub use cli::{
-    AddrlibArgs, AddrlibCommand, CheckArgs, Cli, CodegenArgs, Commands, InspectArgs, ModTier,
-    NewArgs, PackArgs, ReconArgs,
+    AddrlibArgs, AddrlibCommand, CheckArgs, Cli, CodegenArgs, Commands, DoctorArgs, ExplainArgs,
+    InspectArgs, ModManager, ModTier, NewArgs, PackArgs, ReconArgs,
 };
 
 /// Canonical workspace crate name for `fablex-cli`.
@@ -88,6 +89,21 @@ pub fn run(cli: Cli) -> ExitCode {
         },
         Commands::Addrlib(args) => match commands::addrlib::execute(&args) {
             Ok(code) => code,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Doctor(args) => match commands::doctor::execute(&args) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(1),
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(2)
+            }
+        },
+        Commands::Explain(args) => match commands::explain::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
                 ExitCode::from(1)

@@ -34,6 +34,7 @@ fablex-scene.workspace = true
 fablex-script.workspace = true
 forzatech-bridge.workspace = true
 fablex-bxml.workspace = true
+fablex-settings-menu.workspace = true
 arc-swap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

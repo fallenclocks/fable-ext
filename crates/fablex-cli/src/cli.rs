@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[command(
     name = "fablex",
     version,
-    about = "Unified FableExt CLI (new, check, inspect, pack, codegen, recon)",
+    about = "Unified FableExt CLI (new, check, inspect, pack, codegen, recon, doctor, explain)",
     propagate_version = true
 )]
 pub struct Cli {
@@ -37,6 +37,64 @@ pub enum Commands {
     Addrlib(AddrlibArgs),
     /// Analyze Day-1 Recon Mode reports (`recon_report.json` / `recon.log`) or offline PE32+ binaries.
     Recon(ReconArgs),
+    /// For players: check a FableExt install and explain, in plain words, why it is not working.
+    Doctor(DoctorArgs),
+    /// Explain an `FX-*` code in plain words and say what to do about it.
+    Explain(ExplainArgs),
+}
+
+/// Which mod manager deploys mods (changes what `fablex doctor` can see on disk).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ModManager {
+    /// Work it out from the files on disk.
+    Auto,
+    /// Mod Organizer 2: mod files only exist inside MO2's virtual folder.
+    Mo2,
+    /// Vortex: mods are deployed into `FableExtMods/` as links.
+    Vortex,
+    /// Mods are installed by hand.
+    None,
+}
+
+/// Arguments for `fablex doctor`.
+#[derive(Debug, Clone, Args)]
+pub struct DoctorArgs {
+    /// The game folder (the one with the game's `.exe`). Found automatically when run from
+    /// `FableExtMods/_bin/` or from the game folder.
+    #[arg(long, value_name = "PATH")]
+    pub game_dir: Option<PathBuf>,
+    /// The `FableExtMods` folder, if it is not inside the game folder.
+    #[arg(long, value_name = "PATH")]
+    pub mods_dir: Option<PathBuf>,
+    /// File name of the game's `.exe`, if the doctor picks the wrong one.
+    #[arg(long, value_name = "NAME")]
+    pub exe: Option<String>,
+    /// Which mod manager deploys your mods.
+    #[arg(long, value_enum)]
+    pub mod_manager: Option<ModManager>,
+    /// Do not hash the game `.exe` (faster; skips the game version check).
+    #[arg(long)]
+    pub no_hash: bool,
+    /// Print the report as JSON (for Vortex, MO2 and bug reports).
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `fablex explain`.
+#[derive(Debug, Clone, Args)]
+pub struct ExplainArgs {
+    /// The code, such as `FX-E304` (case does not matter).
+    #[arg(required_unless_present = "all")]
+    pub code: Option<String>,
+    /// List every code.
+    #[arg(long)]
+    pub all: bool,
+    /// Print JSON instead of text.
+    #[arg(long)]
+    pub json: bool,
+    /// Print the Markdown used by the docs' troubleshooting page (with `--all`).
+    #[arg(long, requires = "all")]
+    pub markdown: bool,
 }
 
 /// Authoring tier for `fablex new`.

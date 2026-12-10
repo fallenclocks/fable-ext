@@ -122,6 +122,9 @@ jobs:
             # Game profiles load and the profile helpers work on fake install folders.
             & $ps -NoProfile -ExecutionPolicy Bypass -File tests/selftest/profiles.ps1
             if ($LASTEXITCODE -ne 0) { throw "game profile checks failed in $ps" }
+            # Posting the report to the pull request asks first and uses the tester's own gh (fake gh here).
+            & $ps -NoProfile -ExecutionPolicy Bypass -File tests/selftest/post-report.ps1
+            if ($LASTEXITCODE -ne 0) { throw "post-report checks failed in $ps" }
           }
           $dir = Join-Path (Get-Location) "_report_smoke"
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -144,6 +147,7 @@ jobs:
         shell: pwsh
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number || 0 }}
         run: |
           $ErrorActionPreference = "Stop"
           $b = "_bundle/fable-ext-selftest"
@@ -170,7 +174,7 @@ jobs:
           # both into the in-game report, which the "In-game test gate" checks against the
           # manifest artifact uploaded below.
           . scripts/selftest/ingame-report.ps1
-          $stamp = Write-BundleStamp (Resolve-Path $b).Path $commit "$env:GITHUB_SHA"
+          $stamp = Write-BundleStamp (Resolve-Path $b).Path $commit "$env:GITHUB_SHA" "$env:GITHUB_REPOSITORY" ([int]$env:PR_NUMBER)
           $check = Get-BundleDigest (Resolve-Path $b).Path
           if ($check.Digest -ne $stamp.Digest) { throw "bundle digest is not stable" }
           "bundle_sha256 $($stamp.Digest) over $($stamp.Files) files for commit $commit"

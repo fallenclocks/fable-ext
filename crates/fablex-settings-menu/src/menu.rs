@@ -1,0 +1,494 @@
+//! The settings window: a mod list on the left, the selected mod's pages on the right.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
+
+use fablex_bridge_api::widgets::key_name;
+use fablex_bridge_api::{KeyChord, WidgetUi};
+use fablex_script::ModSettings;
+use fablex_sdk::config_ui::{Page, Setting, SettingKind};
+use fablex_sdk::{get_dotted, Modifiers};
+use serde_json::{Number, Value};
+
+use crate::backend::SettingsBackend;
+
+const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
+const RED: [f32; 4] = [1.0, 0.45, 0.4, 1.0];
+const GREEN: [f32; 4] = [0.55, 0.9, 0.55, 1.0];
+/// Space kept right of each control for the "Reset" button and the restart marker.
+const ROW_TAIL: f32 = -140.0;
+
+/// An edit in progress (slider being dragged, text being typed): shown instead of the
+/// stored value until the player lets go, then applied once.
+#[derive(Debug, Clone, PartialEq)]
+enum Draft {
+    Int(i64),
+    Float(f64),
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Status {
+    text: String,
+    error: bool,
+}
+
+type SettingId = (String, String);
+
+#[derive(Debug, Default)]
+struct MenuState {
+    selected: Option<String>,
+    search: String,
+    drafts: BTreeMap<SettingId, Draft>,
+    capturing: Option<SettingId>,
+    status: Option<Status>,
+    restart_needed: BTreeSet<String>,
+}
+
+/// The in-game mod settings menu. Draw it with [`SettingsMenu::draw`] from an overlay
+/// window callback; it reads every mod's settings from its [`SettingsBackend`] each frame
+/// it is drawn, so values changed by scripts show up immediately.
+pub struct SettingsMenu {
+    backend: Arc<dyn SettingsBackend>,
+    state: Mutex<MenuState>,
+}
+
+impl std::fmt::Debug for SettingsMenu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SettingsMenu").finish_non_exhaustive()
+    }
+}
+
+impl SettingsMenu {
+    /// Creates a menu over `backend`.
+    #[must_use]
+    pub fn new(backend: Arc<dyn SettingsBackend>) -> Self {
+        Self {
+            backend,
+            state: Mutex::new(MenuState::default()),
+        }
+    }
+
+    /// Selects the mod shown on the right (for deep links such as "open my mod's page").
+    pub fn select_mod(&self, mod_id: &str) {
+        self.lock().selected = Some(mod_id.to_owned());
+    }
+
+    /// Forgets edits in progress and any pending key capture (call when the window closes).
+    pub fn reset_transient_state(&self) {
+        let mut st = self.lock();
+        st.drafts.clear();
+        st.capturing = None;
+        st.status = None;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, MenuState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Draws one frame of the menu.
+    pub fn draw(&self, ui: &mut dyn WidgetUi) {
+        let mods = self.backend.mods();
+        let backend = &*self.backend;
+        let mut guard = self.lock();
+        let st = &mut *guard;
+
+        if mods.is_empty() {
+            ui.text_wrapped(
+                "No installed mod has settings yet. A mod gets a page here by shipping a config.ui.toml file.",
+            );
+            return;
+        }
+
+        let filter = st.search.trim().to_lowercase();
+        let visible: Vec<&ModSettings> = mods
+            .iter()
+            .filter(|m| filter.is_empty() || mod_matches(m, &filter))
+            .collect();
+        let selected_visible = st
+            .selected
+            .as_ref()
+            .is_some_and(|id| visible.iter().any(|m| &m.mod_id == id));
+        if !selected_visible {
+            st.selected = visible.first().map(|m| m.mod_id.clone());
+        }
+
+        let avail = ui.content_region_avail();
+        let list_w = (avail[0] * 0.28).clamp(160.0, 320.0);
+        ui.child("mods", [list_w, 0.0], true, &mut |ui| {
+            ui.set_next_item_width(-1.0);
+            ui.input_text(
+                "##search",
+                &mut st.search,
+                fablex_bridge_api::InputTextOptions {
+                    hint: Some("Search mods and settings"),
+                    ..Default::default()
+                },
+            );
+            ui.separator();
+            if visible.is_empty() {
+                ui.text_disabled("Nothing matches.");
+            }
+            for m in &visible {
+                let is_sel = st.selected.as_deref() == Some(m.mod_id.as_str());
+                if ui.selectable(&format!("{}##{}", m.name, m.mod_id), is_sel) && !is_sel {
+                    st.selected = Some(m.mod_id.clone());
+                    st.drafts.clear();
+                    st.capturing = None;
+                    st.status = None;
+                }
+            }
+        });
+        ui.same_line();
+        ui.child("page", [0.0, 0.0], false, &mut |ui| {
+            let Some(m) = visible
+                .iter()
+                .find(|m| st.selected.as_deref() == Some(m.mod_id.as_str()))
+            else {
+                return;
+            };
+            draw_mod(ui, m, &filter, st, backend);
+        });
+    }
+}
+
+fn contains(hay: &str, needle: &str) -> bool {
+    hay.to_lowercase().contains(needle)
+}
+
+fn setting_matches(s: &Setting, filter: &str) -> bool {
+    contains(&s.label, filter)
+        || contains(&s.key, filter)
+        || s.tooltip.as_deref().is_some_and(|t| contains(t, filter))
+}
+
+fn mod_matches(m: &ModSettings, filter: &str) -> bool {
+    contains(&m.name, filter)
+        || contains(&m.mod_id, filter)
+        || m.ui.settings().any(|s| setting_matches(s, filter))
+}
+
+fn draw_mod(
+    ui: &mut dyn WidgetUi,
+    m: &ModSettings,
+    filter: &str,
+    st: &mut MenuState,
+    backend: &dyn SettingsBackend,
+) {
+    let title = m.ui.title.as_deref().unwrap_or(&m.name);
+    ui.text(title);
+    ui.same_line();
+    ui.text_disabled(&m.mod_id);
+    if st.restart_needed.contains(&m.mod_id) {
+        ui.text_colored(
+            YELLOW,
+            "Some changes take effect after you restart the game.",
+        );
+    }
+    if let Some(status) = &st.status {
+        ui.text_colored(if status.error { RED } else { GREEN }, &status.text);
+    }
+    ui.separator();
+
+    // With a search that matches the mod itself, show everything; otherwise only the
+    // settings that match.
+    let setting_filter =
+        if filter.is_empty() || contains(&m.name, filter) || contains(&m.mod_id, filter) {
+            ""
+        } else {
+            filter
+        };
+    let pages: Vec<&Page> =
+        m.ui.pages
+            .iter()
+            .filter(|p| {
+                setting_filter.is_empty()
+                    || p.sections
+                        .iter()
+                        .flat_map(|s| &s.settings)
+                        .any(|s| setting_matches(s, setting_filter))
+            })
+            .collect();
+    if pages.len() == 1 {
+        draw_page(ui, m, pages[0], setting_filter, st, backend);
+    } else {
+        ui.tab_bar("pages", &mut |ui| {
+            for page in &pages {
+                ui.tab_item(&format!("{}##{}", page.label, page.id), &mut |ui| {
+                    draw_page(ui, m, page, setting_filter, st, backend);
+                });
+            }
+        });
+    }
+}
+
+fn draw_page(
+    ui: &mut dyn WidgetUi,
+    m: &ModSettings,
+    page: &Page,
+    filter: &str,
+    st: &mut MenuState,
+    backend: &dyn SettingsBackend,
+) {
+    if let Some(d) = &page.description {
+        ui.text_wrapped(d);
+    }
+    for section in &page.sections {
+        let settings: Vec<&Setting> = section
+            .settings
+            .iter()
+            .filter(|s| filter.is_empty() || setting_matches(s, filter))
+            .collect();
+        if settings.is_empty() {
+            continue;
+        }
+        let header = format!("{}##{}.{}", section.label, page.id, section.id);
+        if !ui.collapsing_header(&header, true) {
+            continue;
+        }
+        if let Some(d) = &section.description {
+            ui.text_wrapped(d);
+        }
+        for s in settings {
+            ui.with_id(&s.key, &mut |ui| draw_setting(ui, m, s, st, backend));
+        }
+        ui.spacing();
+    }
+    ui.separator();
+    let changed: Vec<&Setting> = page
+        .sections
+        .iter()
+        .flat_map(|s| &s.settings)
+        .filter(|s| !is_default(m, &s.key))
+        .collect();
+    ui.disabled(changed.is_empty(), &mut |ui| {
+        if ui.button(&format!("Reset page to defaults##{}", page.id)) {
+            let mut failed = 0usize;
+            let mut restart = false;
+            for s in &changed {
+                match backend.set(&m.mod_id, &s.key, Value::Null) {
+                    Ok(_) => restart |= s.requires_restart,
+                    Err(_) => failed += 1,
+                }
+            }
+            st.drafts.retain(|(id, _), _| id != &m.mod_id);
+            if restart {
+                st.restart_needed.insert(m.mod_id.clone());
+            }
+            st.status = Some(if failed == 0 {
+                Status {
+                    text: format!("Reset {} setting(s) on \"{}\".", changed.len(), page.label),
+                    error: false,
+                }
+            } else {
+                Status {
+                    text: format!("{failed} setting(s) could not be reset."),
+                    error: true,
+                }
+            });
+        }
+    });
+}
+
+fn is_default(m: &ModSettings, key: &str) -> bool {
+    match (get_dotted(&m.values, key), get_dotted(&m.defaults, key)) {
+        (Some(v), Some(d)) => json_eq(v, d),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn json_eq(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) if a.is_number() && b.is_number() => x == y,
+        _ => a == b,
+    }
+}
+
+fn draw_setting(
+    ui: &mut dyn WidgetUi,
+    m: &ModSettings,
+    s: &Setting,
+    st: &mut MenuState,
+    backend: &dyn SettingsBackend,
+) {
+    let id: SettingId = (m.mod_id.clone(), s.key.clone());
+    let current = get_dotted(&m.values, &s.key)
+        .cloned()
+        .unwrap_or(Value::Null);
+    let label = format!("{}##{}", s.label, s.key);
+    let mut commit: Option<Value> = None;
+
+    match &s.kind {
+        SettingKind::Bool => {
+            let mut v = current.as_bool().unwrap_or(false);
+            if ui.checkbox(&label, &mut v) {
+                commit = Some(Value::Bool(v));
+            }
+        }
+        SettingKind::Int { min, max, .. } => {
+            let mut v = match st.drafts.get(&id) {
+                Some(Draft::Int(d)) => *d,
+                _ => current.as_i64().unwrap_or(*min),
+            };
+            ui.set_next_item_width(ROW_TAIL);
+            if ui.slider_int(&label, &mut v, *min, *max) {
+                st.drafts.insert(id.clone(), Draft::Int(v));
+            }
+            if ui.is_item_deactivated_after_edit() {
+                st.drafts.remove(&id);
+                commit = Some(Value::from(v));
+            }
+        }
+        SettingKind::Float { min, max, .. } => {
+            let mut v = match st.drafts.get(&id) {
+                Some(Draft::Float(d)) => *d,
+                _ => current.as_f64().unwrap_or(*min),
+            };
+            ui.set_next_item_width(ROW_TAIL);
+            if ui.slider_float(&label, &mut v, *min, *max) {
+                st.drafts.insert(id.clone(), Draft::Float(v));
+            }
+            if ui.is_item_deactivated_after_edit() {
+                st.drafts.remove(&id);
+                commit = Number::from_f64(v).map(Value::Number);
+            }
+        }
+        SettingKind::Enum { options } => {
+            let mut idx = options
+                .iter()
+                .position(|o| current.as_str() == Some(o.value.as_str()))
+                .unwrap_or(0);
+            let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
+            ui.set_next_item_width(ROW_TAIL);
+            if ui.combo(&label, &mut idx, &labels) {
+                if let Some(o) = options.get(idx) {
+                    commit = Some(Value::String(o.value.clone()));
+                }
+            }
+        }
+        SettingKind::String { .. } => {
+            let mut buf = match st.drafts.get(&id) {
+                Some(Draft::Text(t)) => t.clone(),
+                _ => current.as_str().unwrap_or_default().to_owned(),
+            };
+            ui.set_next_item_width(ROW_TAIL);
+            let res = ui.input_text(
+                &label,
+                &mut buf,
+                fablex_bridge_api::InputTextOptions {
+                    enter_returns_true: true,
+                    ..Default::default()
+                },
+            );
+            let done = res.submitted || ui.is_item_deactivated_after_edit();
+            if done {
+                st.drafts.remove(&id);
+                commit = Some(Value::String(buf));
+            } else if res.changed {
+                st.drafts.insert(id.clone(), Draft::Text(buf));
+            }
+        }
+        SettingKind::Keybind => {
+            ui.text(&s.label);
+            ui.same_line();
+            if st.capturing.as_ref() == Some(&id) {
+                ui.button(&format!("Press a key...##{}", s.key));
+                if let Some(chord) = ui.capture_key_chord() {
+                    st.capturing = None;
+                    commit = chord_to_value(chord);
+                    if commit.is_none() {
+                        st.status = Some(Status {
+                            text: format!("{chord} cannot be used as a key binding."),
+                            error: true,
+                        });
+                    }
+                }
+                ui.same_line();
+                if ui.small_button(&format!("Cancel##{}", s.key)) {
+                    st.capturing = None;
+                }
+            } else if ui.button(&format!("{}##{}", keybind_display(&current), s.key)) {
+                st.capturing = Some(id.clone());
+                st.status = None;
+            }
+        }
+    }
+
+    if let Some(t) = &s.tooltip {
+        ui.tooltip(t);
+    }
+    if s.requires_restart {
+        ui.same_line();
+        ui.text_disabled("(restart)");
+    }
+    if get_dotted(&m.defaults, &s.key).is_some() && !is_default(m, &s.key) {
+        ui.same_line();
+        if ui.small_button(&format!("Reset##{}", s.key)) {
+            st.drafts.remove(&id);
+            commit = Some(Value::Null);
+        }
+    }
+
+    if let Some(value) = commit {
+        apply(m, s, value, st, backend);
+    }
+}
+
+fn apply(
+    m: &ModSettings,
+    s: &Setting,
+    value: Value,
+    st: &mut MenuState,
+    backend: &dyn SettingsBackend,
+) {
+    match backend.set(&m.mod_id, &s.key, value) {
+        Ok(_) => {
+            if s.requires_restart {
+                st.restart_needed.insert(m.mod_id.clone());
+            }
+            st.status = None;
+        }
+        Err(msg) => {
+            st.status = Some(Status {
+                text: format!("{}: {msg}", s.label),
+                error: true,
+            });
+        }
+    }
+}
+
+/// `{ key = "F8", modifiers = ["ctrl"] }` for a captured chord (the `config.ui.toml`
+/// keybind value). `None` for keys that have no name.
+#[must_use]
+pub fn chord_to_value(chord: KeyChord) -> Option<Value> {
+    let key = key_name(chord.key)?;
+    let mods = serde_json::to_value(chord.modifiers).ok()?;
+    Some(serde_json::json!({ "key": key, "modifiers": mods }))
+}
+
+/// "Ctrl+Shift+F8" for a keybind value; "(not set)" when it has no key.
+#[must_use]
+pub fn keybind_display(value: &Value) -> String {
+    let Some(key) = value.get("key").and_then(Value::as_str) else {
+        return "(not set)".to_owned();
+    };
+    let mods: Modifiers = value
+        .get("modifiers")
+        .cloned()
+        .and_then(|m| serde_json::from_value(m).ok())
+        .unwrap_or_default();
+    let mut out = String::new();
+    for (flag, name) in [
+        (Modifiers::CTRL, "Ctrl+"),
+        (Modifiers::SHIFT, "Shift+"),
+        (Modifiers::ALT, "Alt+"),
+        (Modifiers::SUPER, "Super+"),
+    ] {
+        if mods.contains(flag) {
+            out.push_str(name);
+        }
+    }
+    out.push_str(key);
+    out
+}

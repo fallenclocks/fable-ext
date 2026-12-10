@@ -2,6 +2,7 @@
 //! deterministic standalone topological fallback (`FX-E101`–`FX-E112`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use fablex_bridge_api::DomainId;
@@ -112,25 +113,45 @@ pub fn discover_mods_dir(mods_dir: &Path) -> Result<DiscoveredMods, Diagnostic> 
         let Some(dir_name) = entry_path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if dir_name.starts_with('.') || matches!(dir_name, "_bin" | "_config" | "_runtime") {
+        // `_bin`, `_config`, `_runtime`, `_selftest`, ... belong to FableExt, and a mod id can
+        // never start with `_`. Release archives also ship a `licenses/` folder here.
+        let mf_path = entry_path.join("manifest.json");
+        if dir_name.starts_with('.')
+            || dir_name.starts_with('_')
+            || (dir_name.eq_ignore_ascii_case("licenses") && !mf_path.is_file())
+        {
             continue;
         }
 
-        let mf_path = entry_path.join("manifest.json");
         if !mf_path.is_file() {
+            let nested = nested_manifest_dir(&entry_path);
+            let how_to_fix = match &nested {
+                Some(inner) => format!(
+                    "The mod is one folder too deep: move '{}' up so its manifest.json sits at FableExtMods/<mod_id>/manifest.json, then delete the empty '{dir_name}/' folder.",
+                    inner.strip_prefix(mods_dir).unwrap_or(inner).display()
+                ),
+                None => format!(
+                    "Add a valid manifest.json inside '{dir_name}/' or remove the folder if it is not a mod."
+                ),
+            };
             out.diagnostics.push(
                 Diagnostic::new(
                     ErrorCode::FxE101,
                     Severity::Error,
                     format!("Mod directory '{dir_name}' is missing manifest.json"),
                     vec![dir_name.to_owned()],
-                    format!(
-                        "Directory '{}' has no manifest.json file.",
-                        entry_path.display()
-                    ),
-                    format!(
-                        "Add a valid manifest.json inside '{dir_name}/' or remove the empty folder."
-                    ),
+                    match &nested {
+                        Some(inner) => format!(
+                            "Directory '{}' has no manifest.json, but '{}' does (usually an archive unpacked into an extra folder).",
+                            entry_path.display(),
+                            inner.display()
+                        ),
+                        None => format!(
+                            "Directory '{}' has no manifest.json file.",
+                            entry_path.display()
+                        ),
+                    },
+                    how_to_fix,
                 )
                 .with_location(mf_path.display().to_string()),
             );
@@ -825,4 +846,32 @@ fn find_cycle_sccs(adj: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>>
 
     state.cycles.sort();
     state.cycles
+}
+
+/// Returns the first subfolder (up to two levels down) of `dir` that has a `manifest.json`.
+fn nested_manifest_dir(dir: &Path) -> Option<PathBuf> {
+    let mut subdirs: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    subdirs.sort();
+    for sub in &subdirs {
+        if sub.join("manifest.json").is_file() {
+            return Some(sub.clone());
+        }
+    }
+    for sub in &subdirs {
+        let Ok(rd) = fs::read_dir(sub) else { continue };
+        let mut inner: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+        inner.sort();
+        if let Some(found) = inner
+            .into_iter()
+            .find(|p| p.join("manifest.json").is_file())
+        {
+            return Some(found);
+        }
+    }
+    None
 }

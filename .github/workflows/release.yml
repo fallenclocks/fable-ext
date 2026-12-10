@@ -135,6 +135,10 @@ jobs:
           Copy-Item _stage_win64/bin/fablex_core.dll "$runtimeStage/FableExtMods/_bin/fablex_core.dll" -Force
           Copy-Item _stage_win64/bin/fablex-crashwatch.exe "$runtimeStage/FableExtMods/_bin/fablex-crashwatch.exe" -Force
           Copy-Item _stage_win64/bin/winhttp.dll "$runtimeStage/fallback-winhttp/winhttp.dll" -Force
+          # Players get the CLI too, for `fablex doctor` (the MO2 plugin also finds it in _bin).
+          Copy-Item _stage_win64/bin/fablex.exe "$runtimeStage/FableExtMods/_bin/fablex.exe" -Force
+          $doctorCmd = "@echo off`r`nrem FableExt doctor: checks this install and explains what is wrong. It only reads files.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Run-FableExt-Doctor.cmd"), $doctorCmd, [System.Text.UTF8Encoding]::new($false))
 
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           $fablexToml = @"
@@ -180,7 +184,13 @@ jobs:
              seconds on first launch while it runs a cloud check. See "Verifying downloads"
              in the FableExt docs.
 
-          4. Safe-Mode & Recon Mode:
+          4. Something not working?
+             Double-click FableExtMods\Run-FableExt-Doctor.cmd. It checks the install
+             (proxy DLL, missing files, game version, mod folders, last start's log and
+             crash reports) and says what to fix. It only reads files. "fablex explain
+             FX-E304" (any code) explains a code from a log or a mod manager.
+
+          5. Safe-Mode & Recon Mode:
              Edit FableExtMods\_config\fablex.toml:
                - The DX12 overlay is off by default. Set [ui] overlay_enabled = true to try it.
                - Set [fablex] recon = true to enable Launch-Day Recon Mode logging to
@@ -246,6 +256,8 @@ jobs:
             "version.dll",
             "FableExtMods/_bin/fablex_core.dll",
             "FableExtMods/_bin/fablex-crashwatch.exe",
+            "FableExtMods/_bin/fablex.exe",
+            "FableExtMods/Run-FableExt-Doctor.cmd",
             "FableExtMods/_config/fablex.toml",
             "FableExtMods/SHA256SUMS.txt",
             "FableExtMods/licenses/LICENSE-MPL-2.0",
