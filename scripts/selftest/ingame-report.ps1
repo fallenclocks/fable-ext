@@ -39,8 +39,10 @@ function Get-BundleDigest([string]$root) {
     return @{ Text = $text; Digest = $digest; Files = $sorted.Count }
 }
 
-function Write-BundleStamp([string]$root, [string]$commit, [string]$builtFrom) {
-    # CI only: write BUNDLE-FILES.sha256 and BUILD.json into the assembled bundle.
+function Write-BundleStamp([string]$root, [string]$commit, [string]$builtFrom, [string]$repo = '', [int]$pr = 0) {
+    # CI only: write BUNDLE-FILES.sha256 and BUILD.json into the assembled bundle. $repo and
+    # $pr name the pull request the bundle was built for, so the runner can offer to post
+    # the report there (BUILD.json is not part of the bundle hash).
     $d = Get-BundleDigest $root
     $enc = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText((Join-Path $root 'BUNDLE-FILES.sha256'), $d.Text, $enc)
@@ -50,6 +52,8 @@ function Write-BundleStamp([string]$root, [string]$commit, [string]$builtFrom) {
         built_from    = $builtFrom
         bundle_sha256 = $d.Digest
         files         = $d.Files
+        repo          = $repo
+        pr            = $pr
     }
     [System.IO.File]::WriteAllText((Join-Path $root 'BUILD.json'), ((ConvertTo-Json -InputObject $build -Compress) + "`n"), $enc)
     return $d
@@ -143,4 +147,111 @@ function Write-IngameReport {
     $comment = $md.ToString()
     [System.IO.File]::WriteAllText((Join-Path $RunDir 'pr-comment.md'), $comment, (New-Object System.Text.UTF8Encoding($false)))
     return @{ Json = $json; Comment = $comment; Signed = [bool]$sig; Commit = $commit; Modified = $report.bundle_modified }
+}
+
+# ------------------------------------------------------------------------------------
+# Posting the report comment to the pull request, with the tester's own GitHub CLI login.
+# Nothing is posted without a "y" from the person at the keyboard, and the prompt names the
+# GitHub account it will post as. No token ever comes from the bundle or the repository:
+# gh uses whatever account the tester signed in with (gh auth login).
+# ------------------------------------------------------------------------------------
+$script:DefaultReportRepo = 'fallenclocks/fable-ext'
+
+function Invoke-Gh {
+    # Runs gh and returns @{ Code; Out } without letting stderr become a terminating error
+    # (Windows PowerShell 5.1 turns redirected native stderr into errors under 'Stop').
+    param([string]$Gh, [string[]]$GhArgs)
+    $ErrorActionPreference = 'Continue'
+    $out = & $Gh @GhArgs 2>$null
+    return @{ Code = $LASTEXITCODE; Out = (@($out) -join "`n").Trim() }
+}
+
+function Get-StampValue($stamp, [string]$name) {
+    if ($stamp -and $stamp.PSObject.Properties[$name]) { return $stamp.$name }
+    return $null
+}
+
+function Resolve-ReportPr([string]$gh, [string]$repo, [string]$commit, $stamp) {
+    # The pull request the bundle was built for (CI writes it into BUILD.json), else an open
+    # pull request whose head is the tested commit, else 0.
+    $pr = 0
+    $v = Get-StampValue $stamp 'pr'
+    if ($v) { [void][int]::TryParse([string]$v, [ref]$pr) }
+    if ($pr -gt 0) { return $pr }
+    if ($commit -notmatch '^[0-9a-f]{40}$') { return 0 }
+    # No double quotes in gh arguments: Windows PowerShell 5.1 passes them to native programs unescaped.
+    $r = Invoke-Gh $gh @('api', "repos/$repo/commits/$commit/pulls", '--jq', '.[] | [.state, .number] | @tsv')
+    if ($r.Code -ne 0) { return 0 }
+    foreach ($line in ($r.Out -split "`n")) {
+        $f = $line.Trim() -split "`t"
+        if ($f.Count -eq 2 -and $f[0] -eq 'open' -and [int]::TryParse($f[1], [ref]$pr) -and $pr -gt 0) { return $pr }
+    }
+    return 0
+}
+
+function Send-ReportComment {
+    # Offers to post pr-comment.md from $RunDir to the pull request. Returns the comment URL,
+    # or $null when nothing was posted (the clipboard / pr-comment.md flow still works).
+    param([string]$RunDir, $Stamp, [string]$Commit, [int]$Pr = 0, [string]$GhPath = '')
+    $commentFile = Join-Path $RunDir 'pr-comment.md'
+    if (-not (Test-Path -LiteralPath $commentFile)) { Write-Host "    !!  no pr-comment.md in $RunDir" -ForegroundColor Yellow; return $null }
+    # -GhPath is for the script's own tests (a fake gh); normally gh comes from PATH.
+    $ghCmd = if ($GhPath) { Get-Command $GhPath -ErrorAction SilentlyContinue } else { Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if (-not $ghCmd) {
+        Write-Host '    The GitHub CLI (gh) is not installed, so the report was not posted for you.'
+        Write-Host '    To post it yourself next time: winget install --id GitHub.cli, then gh auth login.'
+        return $null
+    }
+    $gh = $ghCmd.Source
+    $me = Invoke-Gh $gh @('api', 'user', '--jq', '.login')
+    if ($me.Code -ne 0 -or -not $me.Out) {
+        Write-Host '    gh is installed but not signed in, so the report was not posted for you.'
+        Write-Host '    Run gh auth login, then post this run with: .\selftest.ps1 -PostReport "<run folder>"'
+        return $null
+    }
+    $login = $me.Out
+    $repo = [string](Get-StampValue $Stamp 'repo')
+    if ($repo -notmatch '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$') { $repo = $script:DefaultReportRepo }
+    if ($Pr -le 0) { $Pr = Resolve-ReportPr $gh $repo $Commit $Stamp }
+    if ($Pr -le 0) {
+        $typed = Read-Host '    Which pull request did you test? Type its number (Enter to skip posting)'
+        if (-not [int]::TryParse(($typed -replace '^#', '').Trim(), [ref]$Pr) -or $Pr -le 0) { return $null }
+    }
+    $info = Invoke-Gh $gh @('api', "repos/$repo/pulls/$Pr", '--jq', '[.state, .head.sha, .title] | @tsv')
+    if ($info.Code -ne 0) {
+        Write-Host "    !!  could not read pull request #$Pr in $repo (check the number, or gh auth status)" -ForegroundColor Yellow
+        return $null
+    }
+    $parts = $info.Out -split "`t", 3
+    $state = $parts[0]; $head = $parts[1]; $title = if ($parts.Count -gt 2) { $parts[2] } else { '' }
+    Write-Host ''
+    Write-Host "    Pull request #${Pr}: $title"
+    Write-Host "    https://github.com/$repo/pull/$Pr"
+    if ($state -ne 'open') { Write-Host "    !!  this pull request is $state" -ForegroundColor Yellow }
+    if ($Commit -and $head -and $head -ne $Commit) {
+        Write-Host "    !!  it has newer commits than the one you tested ($($Commit.Substring(0, [Math]::Min(12, $Commit.Length))) vs $($head.Substring(0, 12)))." -ForegroundColor Yellow
+        Write-Host '        The In-game test check may not accept this report; the latest bundle is linked on the pull request.' -ForegroundColor Yellow
+    }
+    Write-Host "    The comment will be posted as GitHub user: $login" -ForegroundColor Cyan
+    Write-Host '    (Wrong account? Answer n, run gh auth switch or gh auth login, then .\selftest.ps1 -PostReport "<run folder>".)'
+    $answer = Read-Host "    Post the report to pull request #$Pr as $login now? [y/N]"
+    if ($answer -notmatch '^\s*(y|yes)\s*$') {
+        Write-Host '    Not posted. The comment is on your clipboard and in pr-comment.md if you want to paste it yourself.'
+        return $null
+    }
+    # Send the body as a JSON file so gh never reinterprets its text.
+    $payload = Join-Path $RunDir 'pr-comment.post.json'
+    $body = [System.IO.File]::ReadAllText($commentFile)
+    [System.IO.File]::WriteAllText($payload, (ConvertTo-Json -InputObject @{ body = $body } -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    try {
+        $posted = Invoke-Gh $gh @('api', '--method', 'POST', "repos/$repo/issues/$Pr/comments", '--input', $payload, '--jq', '.html_url')
+    } finally {
+        Remove-Item -LiteralPath $payload -Force -ErrorAction SilentlyContinue
+    }
+    if ($posted.Code -ne 0 -or -not $posted.Out) {
+        Write-Host '    !!  posting failed (gh api returned an error). Paste the comment from your clipboard instead.' -ForegroundColor Yellow
+        return $null
+    }
+    Write-Host "    Posted: $($posted.Out)" -ForegroundColor Green
+    return $posted.Out
 }

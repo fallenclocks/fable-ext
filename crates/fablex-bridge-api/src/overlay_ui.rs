@@ -15,6 +15,9 @@ use crate::domains::{
 };
 use crate::error::{BridgeError, BridgeResult};
 use crate::types::{CallbackHandle, UiPanelHandle};
+use crate::widgets::{
+    validate_window_id, vk, KeyChord, UiWindowHandle, WindowDrawCallback, WindowSpec,
+};
 
 fn read_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(|e| e.into_inner())
@@ -38,6 +41,65 @@ fn validate_non_empty(param: &'static str, value: &str) -> BridgeResult<()> {
     Ok(())
 }
 
+struct OverlayWindow {
+    mod_id: String,
+    spec: WindowSpec,
+    draw_cb: WindowDrawCallback,
+}
+
+/// An open interactive window, as handed to the renderer for one frame.
+#[derive(Clone)]
+pub struct OpenWindow {
+    /// Registration handle.
+    pub handle: UiWindowHandle,
+    /// Owning mod (`fablex` for built-in windows).
+    pub mod_id: String,
+    /// Window description.
+    pub spec: WindowSpec,
+    /// Draw callback.
+    pub draw_cb: WindowDrawCallback,
+}
+
+impl fmt::Debug for OpenWindow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenWindow")
+            .field("handle", &self.handle)
+            .field("mod_id", &self.mod_id)
+            .field("spec", &self.spec)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Default)]
+struct WindowTable {
+    windows: BTreeMap<UiWindowHandle, OverlayWindow>,
+    /// Open windows, least recently opened first.
+    open_order: Vec<UiWindowHandle>,
+    /// Bumped on every open/close, so the input layer can react to changes.
+    generation: u64,
+}
+
+impl WindowTable {
+    fn find(&self, id: &str) -> Option<UiWindowHandle> {
+        self.windows
+            .iter()
+            .find(|(_, w)| w.spec.id == id)
+            .map(|(h, _)| *h)
+    }
+    fn set_open(&mut self, handle: UiWindowHandle, open: bool) {
+        let was_open = self.open_order.contains(&handle);
+        if open == was_open {
+            return;
+        }
+        if open {
+            self.open_order.push(handle);
+        } else {
+            self.open_order.retain(|h| *h != handle);
+        }
+        self.generation += 1;
+    }
+}
+
 struct OverlayPanel {
     handle: UiPanelHandle,
     mod_id: String,
@@ -57,6 +119,8 @@ pub struct OverlayUiRegistry {
     input_capture: RwLock<InputCaptureState>,
     menu_listeners: RwLock<BTreeMap<CallbackHandle, MenuEventCallback>>,
     keybinds: RwLock<BTreeMap<(String, String), KeybindDescriptor>>,
+    next_window_id: AtomicU64,
+    windows: RwLock<WindowTable>,
 }
 
 impl Default for OverlayUiRegistry {
@@ -69,6 +133,8 @@ impl Default for OverlayUiRegistry {
             input_capture: RwLock::new(InputCaptureState::default()),
             menu_listeners: RwLock::new(BTreeMap::new()),
             keybinds: RwLock::new(BTreeMap::new()),
+            next_window_id: AtomicU64::new(1),
+            windows: RwLock::new(WindowTable::default()),
         }
     }
 }
@@ -83,6 +149,7 @@ impl fmt::Debug for OverlayUiRegistry {
             .field("panels", &read_lock(&self.panels).len())
             .field("menu_listeners", &read_lock(&self.menu_listeners).len())
             .field("keybinds", &read_lock(&self.keybinds).len())
+            .field("windows", &read_lock(&self.windows).windows.len())
             .finish()
     }
 }
@@ -146,6 +213,233 @@ impl OverlayUiRegistry {
     #[must_use]
     pub fn registered_keybinds(&self) -> BTreeMap<(String, String), KeybindDescriptor> {
         read_lock(&self.keybinds).clone()
+    }
+
+    // ------------------------------------------------------------------------
+    // Interactive windows
+    // ------------------------------------------------------------------------
+
+    /// Registers an interactive window drawn through [`crate::WidgetUi`] (`0.x-experimental`).
+    ///
+    /// Window ids are global: a second window with the same id is refused. A toggle key
+    /// already used by another window is refused too, so two mods cannot fight over a key.
+    pub fn register_window(
+        &self,
+        mod_id: &str,
+        spec: WindowSpec,
+        draw_cb: WindowDrawCallback,
+    ) -> BridgeResult<UiWindowHandle> {
+        if !self.is_overlay_enabled() {
+            return Err(BridgeError::OverlayDisabled {
+                reason: "overlay disabled via safe mode".to_owned(),
+            });
+        }
+        validate_mod_id(mod_id).map_err(|e| BridgeError::InvalidArgument {
+            param: "mod_id",
+            reason: e.to_string(),
+        })?;
+        validate_window_id(&spec.id).map_err(|reason| BridgeError::InvalidArgument {
+            param: "spec.id",
+            reason,
+        })?;
+        validate_non_empty("spec.title", &spec.title)?;
+        if spec
+            .toggle_key
+            .is_some_and(|k| k == KeyChord::key(vk::ESCAPE))
+        {
+            return Err(BridgeError::InvalidArgument {
+                param: "spec.toggle_key",
+                reason: "Escape is reserved for closing windows".to_owned(),
+            });
+        }
+        let mut table = write_lock(&self.windows);
+        if table.find(&spec.id).is_some() {
+            return Err(BridgeError::InvalidArgument {
+                param: "spec.id",
+                reason: format!("a window with id '{}' is already registered", spec.id),
+            });
+        }
+        if let Some(key) = spec.toggle_key {
+            if let Some(other) = table
+                .windows
+                .values()
+                .find(|w| w.spec.toggle_key == Some(key))
+            {
+                return Err(BridgeError::InvalidArgument {
+                    param: "spec.toggle_key",
+                    reason: format!("{key} already toggles window '{}'", other.spec.id),
+                });
+            }
+        }
+        let handle = UiWindowHandle(next_id(&self.next_window_id));
+        let open = spec.initially_open;
+        table.windows.insert(
+            handle,
+            OverlayWindow {
+                mod_id: mod_id.to_owned(),
+                spec,
+                draw_cb,
+            },
+        );
+        if open {
+            table.set_open(handle, true);
+        }
+        Ok(handle)
+    }
+
+    /// Removes a window registered with [`Self::register_window`].
+    pub fn unregister_window(&self, handle: UiWindowHandle) -> BridgeResult<()> {
+        let mut table = write_lock(&self.windows);
+        if table.windows.remove(&handle).is_none() {
+            return Err(BridgeError::UnknownHandle {
+                kind: "ui_window",
+                handle: handle.raw(),
+            });
+        }
+        table.set_open(handle, false);
+        Ok(())
+    }
+
+    /// Opens or closes a window by id.
+    pub fn set_window_open(&self, id: &str, open: bool) -> BridgeResult<()> {
+        let mut table = write_lock(&self.windows);
+        let handle = table.find(id).ok_or_else(|| unknown_window(id))?;
+        table.set_open(handle, open);
+        Ok(())
+    }
+
+    /// Toggles a window by id; returns whether it is now open.
+    pub fn toggle_window(&self, id: &str) -> BridgeResult<bool> {
+        let mut table = write_lock(&self.windows);
+        let handle = table.find(id).ok_or_else(|| unknown_window(id))?;
+        let open = !table.open_order.contains(&handle);
+        table.set_open(handle, open);
+        Ok(open)
+    }
+
+    /// `true` when the window with this id is registered and open.
+    #[must_use]
+    pub fn is_window_open(&self, id: &str) -> bool {
+        let table = read_lock(&self.windows);
+        table
+            .find(id)
+            .is_some_and(|h| table.open_order.contains(&h))
+    }
+
+    /// `true` when any interactive window is open.
+    #[must_use]
+    pub fn any_window_open(&self) -> bool {
+        !read_lock(&self.windows).open_order.is_empty()
+    }
+
+    /// Closes every window (used when the overlay stops drawing, so input is never left
+    /// captured behind an invisible window).
+    pub fn close_all_windows(&self) {
+        let mut table = write_lock(&self.windows);
+        if !table.open_order.is_empty() {
+            table.open_order.clear();
+            table.generation += 1;
+        }
+    }
+
+    /// Counter bumped on every window open/close.
+    #[must_use]
+    pub fn window_generation(&self) -> u64 {
+        read_lock(&self.windows).generation
+    }
+
+    /// Ids of all registered windows with their toggle keys, in handle order.
+    #[must_use]
+    pub fn registered_windows(&self) -> Vec<(String, String, Option<KeyChord>)> {
+        read_lock(&self.windows)
+            .windows
+            .values()
+            .map(|w| (w.mod_id.clone(), w.spec.id.clone(), w.spec.toggle_key))
+            .collect()
+    }
+
+    /// Open windows in draw order (least recently opened first, so the newest is on top).
+    #[must_use]
+    pub fn open_windows(&self) -> Vec<OpenWindow> {
+        let table = read_lock(&self.windows);
+        table
+            .open_order
+            .iter()
+            .filter_map(|h| {
+                table.windows.get(h).map(|w| OpenWindow {
+                    handle: *h,
+                    mod_id: w.mod_id.clone(),
+                    spec: w.spec.clone(),
+                    draw_cb: w.draw_cb.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Routes a key press from the input layer. Returns `true` when the key was used
+    /// (a window toggled, or Escape closed the newest window) and must not reach the game.
+    ///
+    /// `vk_code` and `scan` come from the key message; `mods` are the modifiers held.
+    pub fn handle_key(&self, vk_code: u16, scan: u16, mods: fablex_sdk::Modifiers) -> bool {
+        if !self.is_overlay_enabled() {
+            return false;
+        }
+        let mut table = write_lock(&self.windows);
+        if vk_code == vk::ESCAPE && mods.is_empty() {
+            let top = table.open_order.last().copied();
+            if let Some(top) = top {
+                if table
+                    .windows
+                    .get(&top)
+                    .is_some_and(|w| w.spec.close_on_escape)
+                {
+                    table.set_open(top, false);
+                    return true;
+                }
+            }
+            return false;
+        }
+        let hit = table
+            .windows
+            .iter()
+            .find(|(_, w)| {
+                w.spec
+                    .toggle_key
+                    .is_some_and(|k| k.matches(vk_code, scan, mods))
+            })
+            .map(|(h, _)| *h);
+        if let Some(h) = hit {
+            let open = !table.open_order.contains(&h);
+            table.set_open(h, open);
+            return true;
+        }
+        false
+    }
+
+    /// Input the game must not see right now: what mods requested with
+    /// [`FableUiBridge::set_input_capture`] plus what every open window captures.
+    #[must_use]
+    pub fn effective_capture(&self) -> InputCaptureState {
+        if !self.is_overlay_enabled() {
+            return InputCaptureState::default();
+        }
+        let mut cap = *read_lock(&self.input_capture);
+        let table = read_lock(&self.windows);
+        for h in &table.open_order {
+            if let Some(w) = table.windows.get(h) {
+                cap.keyboard |= w.spec.captures_input.keyboard;
+                cap.mouse |= w.spec.captures_input.mouse;
+                cap.gamepad |= w.spec.captures_input.gamepad;
+            }
+        }
+        cap
+    }
+}
+
+fn unknown_window(id: &str) -> BridgeError {
+    BridgeError::InvalidArgument {
+        param: "id",
+        reason: format!("no window with id '{id}' is registered"),
     }
 }
 
@@ -236,5 +530,105 @@ impl FableUiBridge for OverlayUiRegistry {
             })?;
         write_lock(&self.keybinds).insert((mod_id.to_owned(), keybind.id.clone()), keybind.clone());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use crate::widgets::{RecordingUi, WidgetUi};
+    use fablex_sdk::Modifiers;
+    use std::sync::Arc;
+
+    fn spec(id: &str, key: &str) -> WindowSpec {
+        let mut s = WindowSpec::interactive(id, "Title");
+        s.toggle_key = Some(KeyChord::parse(key).unwrap());
+        s
+    }
+
+    fn noop() -> WindowDrawCallback {
+        Arc::new(|ui: &mut dyn WidgetUi| ui.text("hi"))
+    }
+
+    #[test]
+    fn hotkey_toggles_and_escape_closes_newest() {
+        let reg = OverlayUiRegistry::default();
+        reg.register_window("fablex", spec("fablex.console", "Grave"), noop())
+            .unwrap();
+        reg.register_window("mcm", spec("fablex.settings", "F10"), noop())
+            .unwrap();
+        assert_eq!(reg.effective_capture(), InputCaptureState::default());
+
+        assert!(reg.handle_key(vk::OEM_3, 0x29, Modifiers::empty()));
+        assert!(reg.is_window_open("fablex.console"));
+        assert!(reg.effective_capture().keyboard);
+        assert!(reg.handle_key(vk::F1 + 9, 0, Modifiers::empty()));
+        let order: Vec<String> = reg.open_windows().into_iter().map(|w| w.spec.id).collect();
+        assert_eq!(order, ["fablex.console", "fablex.settings"]);
+
+        // Escape closes the newest first.
+        assert!(reg.handle_key(vk::ESCAPE, 0x01, Modifiers::empty()));
+        assert!(!reg.is_window_open("fablex.settings"));
+        assert!(reg.is_window_open("fablex.console"));
+        assert!(reg.handle_key(vk::ESCAPE, 0x01, Modifiers::empty()));
+        assert!(!reg.any_window_open());
+        // Nothing open: Escape goes to the game.
+        assert!(!reg.handle_key(vk::ESCAPE, 0x01, Modifiers::empty()));
+        // Modifiers must match exactly.
+        assert!(!reg.handle_key(vk::OEM_3, 0x29, Modifiers::SHIFT));
+        assert!(!reg.handle_key(u16::from(b'W'), 0x11, Modifiers::empty()));
+    }
+
+    #[test]
+    fn refuses_duplicates_and_escape_binding() {
+        let reg = OverlayUiRegistry::default();
+        reg.register_window("fablex", spec("fablex.console", "F1"), noop())
+            .unwrap();
+        assert!(reg
+            .register_window("other", spec("fablex.console", "F2"), noop())
+            .is_err());
+        assert!(reg
+            .register_window("other", spec("other.window", "F1"), noop())
+            .is_err());
+        assert!(reg
+            .register_window("other", spec("other.window", "Escape"), noop())
+            .is_err());
+        assert!(reg
+            .register_window("other", spec("Bad Id", "F3"), noop())
+            .is_err());
+    }
+
+    #[test]
+    fn disabled_overlay_never_captures() {
+        let reg = OverlayUiRegistry::default();
+        let mut s = spec("fablex.console", "F1");
+        s.initially_open = true;
+        reg.register_window("fablex", s, noop()).unwrap();
+        assert!(reg.effective_capture().mouse);
+        reg.set_overlay_enabled(false);
+        assert_eq!(reg.effective_capture(), InputCaptureState::default());
+        assert!(!reg.handle_key(vk::F1, 0, Modifiers::empty()));
+        reg.set_overlay_enabled(true);
+        reg.close_all_windows();
+        assert_eq!(reg.effective_capture(), InputCaptureState::default());
+    }
+
+    #[test]
+    fn unregister_closes_and_draws() {
+        let reg = OverlayUiRegistry::default();
+        let h = reg
+            .register_window("fablex", spec("fablex.console", "F1"), noop())
+            .unwrap();
+        reg.set_window_open("fablex.console", true).unwrap();
+        let mut ui = RecordingUi::new();
+        for w in reg.open_windows() {
+            (w.draw_cb)(&mut ui);
+        }
+        assert!(ui.drew("text:hi"));
+        let gen = reg.window_generation();
+        reg.unregister_window(h).unwrap();
+        assert!(!reg.any_window_open());
+        assert!(reg.window_generation() > gen);
+        assert!(reg.set_window_open("fablex.console", true).is_err());
     }
 }

@@ -1,0 +1,23 @@
+name: In-game test gate trigger
+
+# Does nothing but finish, so that "In-game test gate" (ingame-test-gate.yml) starts through
+# workflow_run with a token that can set the commit status, for fork pull requests too.
+#
+# Why not pull_request_target: GitHub blocks pull_request_target in public repositories by
+# default since 2026-12-02 (every run ends in startup_failure unless an Actions policy allows
+# it). This workflow gets the pull request's read-only token, checks nothing out and runs no
+# pull request code.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+
+permissions: {}
+
+jobs:
+  trigger:
+    name: Queue the in-game test gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "The In-game test gate runs next, from the default branch."

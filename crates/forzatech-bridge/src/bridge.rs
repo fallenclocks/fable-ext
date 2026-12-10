@@ -160,6 +160,20 @@ impl ForzaTechBridge {
         }
     }
 
+    /// Overlay input status: whether the game window is subclassed (toggle keys work), the
+    /// input currently kept from the game, and whether the user32 input hooks are in place.
+    #[must_use]
+    pub fn overlay_input_status(&self) -> OverlayInputStatus {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            crate::win32::input::status()
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        {
+            OverlayInputStatus::default()
+        }
+    }
+
     /// Returns `true` if NVIDIA Streamline (`sl.interposer.dll`) was detected in process memory.
     #[must_use]
     pub fn streamline_detected(&self) -> bool {
@@ -286,6 +300,23 @@ impl EngineBridge for ForzaTechBridge {
     fn query_rpg_domain(&self) -> Option<&dyn FableRpgBridge> {
         Some(self)
     }
+}
+
+/// Overlay input layer status, for diagnostics and the self-test.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayInputStatus {
+    /// The game window's procedure is subclassed: toggle keys and typing reach the overlay.
+    pub window_attached: bool,
+    /// Input currently kept from the game.
+    pub capture: fablex_bridge_api::InputCaptureState,
+    /// `GetRawInputData`/`GetRawInputBuffer` are hooked (raw input is neutralised, not dropped).
+    pub raw_input_hooked: bool,
+    /// `ClipCursor`/`SetCursorPos`/`GetCursorPos` are hooked.
+    pub cursor_hooked: bool,
+    /// Keyboard/mouse raw-input registrations switched to legacy messages right now.
+    pub legacy_messages_forced: usize,
+    /// Overlay frames submitted with at least one interactive window drawn.
+    pub window_frames_drawn: u64,
 }
 
 /// Only the host-owned overlay UI is exposed. The game-side domains keep the trait's default

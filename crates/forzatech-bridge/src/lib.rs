@@ -6,6 +6,8 @@ pub mod config;
 pub mod dxgi_classify;
 pub mod frame;
 pub mod multiplexer;
+#[cfg(windows)]
+pub mod overlay_imgui;
 pub mod pe_imports;
 pub mod recon;
 pub mod vfs;
@@ -13,7 +15,7 @@ pub mod vfs;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) mod win32;
 
-pub use bridge::ForzaTechBridge;
+pub use bridge::{ForzaTechBridge, OverlayInputStatus};
 pub use build_id::{
     gating_build_string, probe_build_identity, probe_current_process, BuildIdentity,
 };

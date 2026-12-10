@@ -362,3 +362,18 @@ def test_label_removed_when_no_longer_verified() -> None:
     pr, d = vr.evaluate(gh, 7, vr.load_patterns())
     vr.apply(gh, pr, d, "https://github.com")
     assert any(m == "DELETE" and p.startswith("issues/7/labels/") for m, p, _ in gh.sent)
+
+
+def test_prs_for_head_matches_fork_and_branch_prs() -> None:
+    class PullsGH:
+        def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[Any]:
+            assert path == "pulls?state=open"
+            return [
+                {"number": 9, "head": {"sha": HEAD}},
+                {"number": 3, "head": {"sha": "b" * 40}},
+                {"number": 5, "head": {"sha": HEAD}},
+            ]
+
+    assert vr.prs_for_head(PullsGH(), HEAD) == [5, 9]  # type: ignore[arg-type]
+    with pytest.raises(SystemExit):
+        vr.prs_for_head(PullsGH(), "main")  # type: ignore[arg-type]

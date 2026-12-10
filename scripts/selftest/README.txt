@@ -1,5 +1,10 @@
-FableExt self-test (Cyberpunk 2077 stand-in)
-============================================
+FableExt self-test (Cyberpunk 2077 stand-in, and Fable from Early Access)
+=========================================================================
+
+Until Fable is out, the test game is Cyberpunk 2077: use Run-SelfTest.cmd and
+Run-OverlayCheck.cmd. From Fable's Early Access (Feb 18 2027) use
+Run-SelfTest-Fable.cmd and Run-OverlayCheck-Fable.cmd instead; the steps below are the
+same, and the "Fable" section near the end lists what differs.
 
 What this does
 --------------
@@ -41,11 +46,17 @@ Run it
    itself up to four times (once more if a run crashes).
    During the crash run the game is crashed on purpose. If Cyberpunk's own crash
    reporter window pops up, close it without sending.
-3. The report opens in your browser. A pull request comment with the summary and a
-   small machine-readable report (ingame-report.json) is copied to your clipboard:
-   paste it as a comment on the pull request you tested, or into the chat. The report
-   names the commit and bundle you tested, so use the bundle built for that pull
-   request's latest commit. Trusted testers can sign it: see "In-game test reports" in
+3. The report opens in your browser. The window then offers to post the result as a
+   comment on the pull request you tested. It shows the pull request and the GitHub
+   account it will post as, and posts only if you type y. This needs the GitHub CLI,
+   signed in as you (one time: winget install --id GitHub.cli, then gh auth login);
+   no password or token is stored in this folder. Wrong account? Type n, run
+   gh auth switch, then: .\selftest.ps1 -PostReport "local\selftest\<folder>"
+   Either way the same comment (a summary plus a small machine-readable report,
+   ingame-report.json) is copied to your clipboard, so you can paste it on the pull
+   request or into the chat yourself. The report names the commit and bundle you
+   tested, so use the bundle linked in the "Self-test bundle" comment on the pull
+   request: it always points at the latest commit. Trusted testers can sign it: see "In-game test reports" in
    CONTRIBUTING.md. If something failed, also attach the newest folder in
    local\selftest (it has the logs; it contains no personal files, but it does show
    your folder names, so only share it with people you trust).
@@ -57,7 +68,9 @@ Double-click Run-OverlayCheck.cmd. The game opens with the FableExt overlay on: 
 "FableExt self-test" box in the top-left with a frame counter. Leave the game running,
 switch back to the black window with Alt+Tab and answer the questions (y/n). It will
 ask you to turn AMD FSR frame generation on and off in the game's graphics settings
-while the game runs. The answers go into the same kind of report.
+while the game runs. It then asks you to try the in-game console: press the key left
+of 1 (` or ~), type help and press Enter, use the Up arrow, move the mouse over it, and
+close it with Escape. The answers go into the same kind of report.
 
 
 Optional checks
@@ -76,6 +89,23 @@ address bar, type powershell, press Enter):
   (point -GameDir at the folder that contains bin\x64\Cyberpunk2077.exe)
 
 - One scenario only: .\selftest.ps1 -Scenario full   (or late-boot, crash)
+
+
+Fable (from Early Access)
+-------------------------
+- Same preparation: Steam offline, no other mods (ReShade or any DLL loader next to the
+  game EXE counts), HDR, frame generation and dynamic resolution off, one save.
+- The first launch after an install or update compiles shaders, so a run can take
+  longer than with Cyberpunk. The watchdog waits up to 15 minutes for the first frame.
+- Until the Fable profile is confirmed, the window lists "values to confirm" before it
+  starts. That is expected: the run carries on. If it says it could not pick the game
+  EXE, run it again from PowerShell with the EXE it lists, for example:
+    .\selftest.ps1 -Game fable -ExeRel "Fable.exe"
+- Loading straight into a save (-Save) is not supported for Fable yet.
+- Game Pass copy (FableExt must refuse it):
+    .\selftest.ps1 -Game fable -Scenario gamepass
+  It finds the copy in the Xbox app's XboxGames folder; if not, add
+  -GameDir "C:\XboxGames\Fable\Content".
 
 
 If something goes wrong

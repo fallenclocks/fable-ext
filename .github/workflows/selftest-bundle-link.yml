@@ -1,0 +1,49 @@
+name: Self-test bundle link
+
+# Keeps one comment on each pull request with a direct download link to the self-test
+# bundle built for the PR's latest commit. The comment is edited in place on every new
+# push (it says "building" while the bundle builds), so testers never hunt through the
+# checks for the artifact and nobody gets a new notification per push.
+#
+# Security: workflow_run runs this file from the default branch, for fork pull requests
+# too, with a token that can write comments. It never checks out or runs pull request
+# code: the checkout is the default branch, the script reads the bundle run through the
+# API, and only numbers and commit SHAs from GitHub go into the comment. No secrets.
+
+on:
+  workflow_run:
+    workflows: [Self-test bundle]
+    types: [requested, completed]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  # One at a time per commit; the script reads the run's live state, so whichever job
+  # runs last writes the current state.
+  group: selftest-bundle-link-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  link:
+    name: Link the self-test bundle on the pull request
+    if: github.event.workflow_run.event == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout the default branch (never the pull request)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ingame-report
+
+      - name: Post or update the bundle comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/ingame-report/bundle_comment.py --run-id "$RUN_ID"
