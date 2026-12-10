@@ -3,6 +3,7 @@
 
 pub mod crash_protocol;
 pub mod hot_reload;
+pub mod isolation;
 pub mod native_loader;
 pub mod runtime;
 
@@ -11,6 +12,7 @@ pub use crash_protocol::{
     RING_BUFFER_CAPACITY,
 };
 pub use hot_reload::{HotReloader, WatchedModRoot};
+pub use isolation::{check_with_isolation, dependents_closure, DisabledMod, IsolatedScene};
 pub use native_loader::{NativeHostContext, NativePluginManager};
 pub use runtime::{
     active_script_host, bootstrap_runtime_with_dir, fablex_bootstrap,
@@ -300,5 +302,108 @@ mod tests {
             })
             .expect("spawn recon report test thread");
         handle.join().expect("stage recon test thread panicked");
+    }
+
+    fn write_manifest(dir: &std::path::Path, id: &str, extra: serde_json::Value) {
+        fs::create_dir_all(dir).unwrap();
+        let mut m = serde_json::json!({
+            "schema_version": 1,
+            "mod_id": id,
+            "name": id,
+            "version": "1.0.0",
+            "author": "Test",
+            "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+    }
+
+    #[test]
+    fn one_failing_mod_does_not_abort_boot() {
+        let _runtime_guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = std::thread::Builder::new()
+            .name("stage_isolation".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let tmp = tempdir().unwrap();
+                let mods_dir = tmp.path().join("FableExtMods");
+                fs::create_dir_all(mods_dir.join("_config")).unwrap();
+                fs::write(
+                    mods_dir.join("_config/fablex.toml"),
+                    "[dev]\ngame_build_override = \"1.0.0\"\n",
+                )
+                .unwrap();
+
+                let healthy = mods_dir.join("healthy");
+                write_manifest(
+                    &healthy,
+                    "healthy",
+                    serde_json::json!({ "tiers": { "scripts": ["scripts/main.lua"] } }),
+                );
+                fs::create_dir_all(healthy.join("scripts")).unwrap();
+                fs::write(healthy.join("scripts/main.lua"), "OK = true\n").unwrap();
+
+                write_manifest(
+                    &mods_dir.join("future_only"),
+                    "future_only",
+                    serde_json::json!({ "game_build_range": ">=9.0.0" }),
+                );
+
+                let native = mods_dir.join("bad_native");
+                write_manifest(
+                    &native,
+                    "bad_native",
+                    serde_json::json!({ "tiers": { "plugins": ["plugins/bad_native.dll"] } }),
+                );
+                fs::create_dir_all(native.join("plugins")).unwrap();
+                fs::write(native.join("plugins/bad_native.dll"), b"not a library").unwrap();
+
+                let needs_native = mods_dir.join("needs_native");
+                write_manifest(
+                    &needs_native,
+                    "needs_native",
+                    serde_json::json!({
+                        "dependencies": { "bad_native": ">=1.0.0" },
+                        "tiers": { "scripts": ["scripts/main.lua"] }
+                    }),
+                );
+                fs::create_dir_all(needs_native.join("scripts")).unwrap();
+                fs::write(needs_native.join("scripts/main.lua"), "DEP = true\n").unwrap();
+
+                let _ = shutdown_runtime();
+                bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+                assert_eq!(fablex_is_bootstrapped(), 1);
+
+                let host = active_script_host().unwrap();
+                assert_eq!(
+                    host.eval_json_in_mod("healthy", "ok", "return OK").unwrap(),
+                    serde_json::json!(true)
+                );
+                assert!(
+                    host.mod_status("needs_native").is_none(),
+                    "dependent of a failed native plugin must be unloaded"
+                );
+
+                let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+                let disabled: Vec<serde_json::Value> = log
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                    .filter(|v| v["disabled"] == serde_json::json!(true))
+                    .collect();
+                let ids: Vec<&str> = disabled
+                    .iter()
+                    .map(|v| v["mod_id"].as_str().unwrap())
+                    .collect();
+                assert!(ids.contains(&"future_only"), "{log}");
+                assert!(ids.contains(&"bad_native"), "{log}");
+                assert!(ids.contains(&"needs_native"), "{log}");
+                assert!(!ids.contains(&"healthy"));
+
+                shutdown_runtime();
+            })
+            .expect("spawn isolation test thread");
+        handle.join().expect("isolation test thread panicked");
     }
 }

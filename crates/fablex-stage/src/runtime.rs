@@ -3,7 +3,7 @@
 
 #![allow(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use fablex_abi::{FablexStatus, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::{DomainId, EngineBridge, HookContext, HookPoint, OverrideSource, VPath};
 use fablex_scene::data_doc::DataDocument;
-use fablex_scene::{check_mods_dir, LoadOrderFile, SceneCheckOptions, TransactionLog};
+use fablex_scene::{LoadOrderFile, SceneCheckOptions, TransactionLog};
 use fablex_script::{ScriptHost, ScriptHostOptions};
 use forzatech_bridge::{
     detect_safe_mode_from_env_and_args, gating_build_string, probe_current_process, BridgeConfig,
@@ -24,6 +24,7 @@ use tracing::{error, info, warn};
 #[cfg(windows)]
 use crate::crash_protocol::win_host::CrashWatchSession;
 use crate::hot_reload::HotReloader;
+use crate::isolation::{check_with_isolation, dependents_closure};
 use crate::native_loader::{NativeHostContext, NativePluginManager};
 
 static IS_BOOTSTRAPPED: AtomicBool = AtomicBool::new(false);
@@ -214,6 +215,7 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
     }
 
     // Steps 1-3: Discovery, manifest/schema checks, load-order solver, VFS + patch dry-run.
+    // A failing mod is disabled together with its dependents; the rest still boot.
     let mut tx = TransactionLog::new();
     let check_opts = SceneCheckOptions {
         available_domains: Some(domain_availability_map(&*bridge)),
@@ -223,13 +225,21 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
             .or_else(|| gating_build_string(&identity.info)),
         ..SceneCheckOptions::default()
     };
-    let outcome = check_mods_dir(&mods_dir, &check_opts);
+    let isolated = check_with_isolation(&mods_dir, &check_opts);
+    let outcome = &isolated.outcome;
+    let mut disabled_mods: BTreeSet<String> = BTreeSet::new();
+    for disabled in &isolated.disabled {
+        disabled_mods.insert(disabled.mod_id.clone());
+    }
+    // Report every diagnostic seen across passes once: the disabled mods' own errors come from
+    // the pass that disabled them, so log them through the per-mod FX-E407 lines below.
     for diag in &outcome.report.diagnostics {
         let line = serde_json::json!({
             "code": diag.code.as_str(),
             "level": diag.severity.to_string(),
             "component": "fablex-scene",
             "message": diag.what,
+            "mods": diag.mods,
         })
         .to_string();
         append_runtime_log(&mods_dir, &line);
@@ -238,18 +248,13 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
             cw.push_log(&line);
         }
     }
-
-    if outcome.report.summary.errors > 0 {
-        let report = tx.rollback(
-            "scene preflight validation errors",
-            outcome.report.load_order.clone(),
-        );
-        bridge.shutdown();
-        return Err(format!(
-            "FX-E407: scene preflight failed with {} error(s); rolled back {} steps",
-            outcome.report.summary.errors,
-            report.reverted_steps.len()
-        ));
+    for disabled in &isolated.disabled {
+        let line = mod_disabled_log_line(&disabled.mod_id, &disabled.codes, &disabled.reason);
+        append_runtime_log(&mods_dir, &line);
+        #[cfg(windows)]
+        if let Some(ref cw) = crashwatch {
+            cw.push_log(&line);
+        }
     }
 
     // Step 4: Materialize patched cache files into `_runtime/cache/` and mount VFS overrides.
@@ -268,7 +273,7 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
         ));
     }
 
-    // Step 5-6: Boot Tier 2 Lua 5.4 VMs (with per-mod quarantine isolation).
+    // Step 5: Shared script host state (event bus, co-saves) used by both tiers.
     let cfg_override_dir = mods_dir.join("_config");
     let script_host = Arc::new(ScriptHost::new(ScriptHostOptions {
         engine_bridge: bridge.clone(),
@@ -278,24 +283,8 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
             .is_dir()
             .then_some(cfg_override_dir.clone()),
     }));
-    script_host.load_resolved_mods(&outcome.resolved_mods, Some(&mut tx));
-    let lua_diags = script_host.take_diagnostics();
-    for diag in &lua_diags {
-        let line = serde_json::json!({
-            "code": diag.code.as_str(),
-            "level": diag.severity.to_string(),
-            "component": "fablex-script",
-            "message": diag.what,
-        })
-        .to_string();
-        append_runtime_log(&mods_dir, &line);
-        #[cfg(windows)]
-        if let Some(ref cw) = crashwatch {
-            cw.push_log(&line);
-        }
-    }
-
-    // Step 7: Load Tier 3 native plugins under C SEH guard (atomic rollback on registration error).
+    // Step 6: Load Tier 3 native plugins under the C SEH guard. Native plugins load before Lua
+    // so a failing plugin disables its dependents before any of their scripts run.
     let mut merged_configs = BTreeMap::new();
     for resolved in &outcome.resolved_mods {
         let user_toml = mods_dir
@@ -313,6 +302,9 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
     });
 
     for resolved in &outcome.resolved_mods {
+        if disabled_mods.contains(&resolved.mod_id) {
+            continue;
+        }
         if let (Some(ref mod_dir), Some(ref tiers)) = (&resolved.mod_dir, &resolved.manifest.tiers)
         {
             for rel_dll in &tiers.plugins {
@@ -332,16 +324,58 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
                 }
 
                 if let Err(err) = native_plugins.load_plugin(&resolved.mod_id, &dll_path) {
-                    native_plugins.unload_all();
-                    let rb = tx.rollback(err.clone(), [resolved.mod_id.clone()]);
-                    bridge.shutdown();
-                    return Err(format!(
-                        "FX-E407: failed loading Tier 3 plugin '{}' ({err}); rolled back {} steps",
-                        dll_path.display(),
-                        rb.reverted_steps.len()
-                    ));
+                    // Disable this mod and everything that requires it; keep the rest.
+                    let closure = dependents_closure(&resolved.mod_id, &outcome.resolved_mods);
+                    for id in &closure {
+                        if !disabled_mods.insert(id.clone()) {
+                            continue;
+                        }
+                        native_plugins.unload_mod(id);
+                        let (codes, reason) = if id == &resolved.mod_id {
+                            (
+                                vec!["FX-E406".to_owned()],
+                                format!("native plugin '{}' failed: {err}", dll_path.display()),
+                            )
+                        } else {
+                            (
+                                vec!["FX-E102".to_owned()],
+                                format!("requires '{}', which was disabled", resolved.mod_id),
+                            )
+                        };
+                        let line = mod_disabled_log_line(id, &codes, &reason);
+                        append_runtime_log(&mods_dir, &line);
+                        #[cfg(windows)]
+                        if let Some(ref cw) = crashwatch {
+                            cw.push_log(&line);
+                        }
+                    }
+                    break;
                 }
             }
+        }
+    }
+
+    // Step 7: Boot Tier 2 Lua 5.4 VMs (with per-mod quarantine isolation) for enabled mods.
+    let lua_mods: Vec<_> = outcome
+        .resolved_mods
+        .iter()
+        .filter(|m| !disabled_mods.contains(&m.mod_id))
+        .cloned()
+        .collect();
+    script_host.load_resolved_mods(&lua_mods, Some(&mut tx));
+    let lua_diags = script_host.take_diagnostics();
+    for diag in &lua_diags {
+        let line = serde_json::json!({
+            "code": diag.code.as_str(),
+            "level": diag.severity.to_string(),
+            "component": "fablex-script",
+            "message": diag.what,
+        })
+        .to_string();
+        append_runtime_log(&mods_dir, &line);
+        #[cfg(windows)]
+        if let Some(ref cw) = crashwatch {
+            cw.push_log(&line);
         }
     }
 
@@ -350,6 +384,7 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
     let resolved_dirs: Vec<(String, PathBuf)> = outcome
         .resolved_mods
         .iter()
+        .filter(|m| !disabled_mods.contains(&m.mod_id))
         .filter_map(|m| m.mod_dir.as_ref().map(|d| (m.mod_id.clone(), d.clone())))
         .collect();
     let watch_roots = HotReloader::resolve_watch_roots(&mods_dir, lo_file.as_ref(), &resolved_dirs);
@@ -619,6 +654,20 @@ fn log_build_identity(mods_dir: &Path, identity: &BuildIdentity) {
         })
     };
     append_runtime_log(mods_dir, &line.to_string());
+}
+
+/// `FX-E407` line for one mod disabled for this session (its dependents get their own line).
+fn mod_disabled_log_line(mod_id: &str, codes: &[String], reason: &str) -> String {
+    serde_json::json!({
+        "code": "FX-E407",
+        "level": "warn",
+        "component": "fablex-stage",
+        "message": format!("Mod '{mod_id}' disabled for this session: {reason}"),
+        "mod_id": mod_id,
+        "disabled": true,
+        "cause_codes": codes,
+    })
+    .to_string()
 }
 
 fn load_order_if_present(mods_dir: &Path) -> Option<LoadOrderFile> {

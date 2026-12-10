@@ -114,7 +114,25 @@ impl NativePluginManager {
     }
 
     /// Loads and initializes a Tier 3 plugin DLL attributed to `mod_id`.
+    ///
+    /// On failure the DLL is unloaded and any event subscriptions it made during
+    /// `fablex_plugin_entry` / `on_register` are removed first, so nothing keeps pointing
+    /// into unloaded code. Other loaded plugins are untouched.
     pub fn load_plugin(&mut self, mod_id: &str, dll_path: &Path) -> Result<(), String> {
+        let result = self.load_plugin_inner(mod_id, dll_path);
+        if result.is_err() {
+            self.detach_mod_subscriptions(mod_id);
+        }
+        result
+    }
+
+    fn detach_mod_subscriptions(&self, mod_id: &str) {
+        if let Some(ref ctx) = self.host_ctx {
+            let _ = ctx.event_bus.detach_mod(mod_id);
+        }
+    }
+
+    fn load_plugin_inner(&mut self, mod_id: &str, dll_path: &Path) -> Result<(), String> {
         let Some(ref host_api) = self.host_api else {
             return Err("native host API uninitialized".to_string());
         };
@@ -257,23 +275,46 @@ impl NativePluginManager {
     /// Unloads all Tier 3 native plugins in reverse load order (`on_unload` -> library unload).
     pub fn unload_all(&mut self) {
         while let Some(plugin) = self.plugins.pop() {
-            if let Some(on_unload) = plugin.vtable.on_unload {
-                let unload_fn = unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                        unsafe extern "C" fn(*mut c_void) -> i32,
-                    >(on_unload)
-                };
-                let _ = call_ptr1_guarded(
-                    &plugin.mod_id_c,
-                    c"on_unload",
-                    Some(unload_fn),
-                    plugin.vtable.plugin_ctx,
-                );
-            }
-            drop(plugin);
+            self.unload_one(plugin);
         }
-        let _ = &self.host_ctx;
+    }
+
+    /// Unloads every plugin belonging to `mod_id` (reverse load order), leaving the others.
+    pub fn unload_mod(&mut self, mod_id: &str) {
+        let mut idx = self.plugins.len();
+        while idx > 0 {
+            idx -= 1;
+            if self.plugins[idx].mod_id == mod_id {
+                let plugin = self.plugins.remove(idx);
+                self.unload_one(plugin);
+            }
+        }
+    }
+
+    fn unload_one(&self, plugin: LoadedNativePlugin) {
+        if let Some(on_unload) = plugin.vtable.on_unload {
+            let unload_fn = unsafe {
+                core::mem::transmute::<
+                    unsafe extern "C" fn(*mut c_void) -> FablexStatus,
+                    unsafe extern "C" fn(*mut c_void) -> i32,
+                >(on_unload)
+            };
+            let _ = call_ptr1_guarded(
+                &plugin.mod_id_c,
+                c"on_unload",
+                Some(unload_fn),
+                plugin.vtable.plugin_ctx,
+            );
+        }
+        // Drop subscriptions before the library goes away so nothing calls into unloaded code.
+        self.detach_mod_subscriptions(&plugin.mod_id);
+        drop(plugin);
+    }
+
+    /// Returns the `mod_id`s of loaded plugins, in load order.
+    #[must_use]
+    pub fn loaded_mod_ids(&self) -> Vec<String> {
+        self.plugins.iter().map(|p| p.mod_id.clone()).collect()
     }
 
     /// Returns the count of active loaded native Tier 3 plugins.

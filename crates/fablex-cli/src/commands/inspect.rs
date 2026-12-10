@@ -218,6 +218,7 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
                 load_order: lo_input,
                 game_build: args.game_build.clone(),
                 available_domains: None,
+                ..SolveOptions::default()
             },
         );
         diagnostics.extend(solved.diagnostics);
