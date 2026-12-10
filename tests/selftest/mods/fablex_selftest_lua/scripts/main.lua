@@ -56,6 +56,28 @@ if SELFTEST_REV == 1 then
     return v ~= nil and v.n == 3 and v.s == "x", "read back " .. tostring(v and v.n)
   end)
 
+  check("lua.interop", function()
+    local full = fablex.interop.provide("probe", "1.0.0", {
+      echo = function(args) return args end,
+    })
+    local version = fablex.interop.version(full)
+    local has = fablex.has("core.interop")
+    -- A mod may not call its own interface (re-entry); the call must fail cleanly.
+    local res, err = fablex.interop.call(full, "echo", { v = 1 })
+    local ok = full == fablex.mod.id .. "/probe" and version == "1.0.0" and has and res == nil and err ~= nil
+    return ok, string.format("full=%s version=%s has=%s self_call_err=%s",
+      tostring(full), tostring(version), tostring(has), tostring(err))
+  end)
+
+  check("lua.cosave_actor", function()
+    local a = fablex.cosave.actor(4242)
+    a:set("probe", { mood = "calm" })
+    local v = a:get("probe")
+    local other = fablex.cosave.actor("4243"):get("probe")
+    return v ~= nil and v.mood == "calm" and other == nil and a.id == "4242",
+      "read back " .. tostring(v and v.mood) .. ", other actor " .. tostring(other)
+  end)
+
   check("lua.error_contained", function()
     local ok = pcall(function() error("deliberate error inside pcall") end)
     return ok == false, "pcall returned " .. tostring(ok)

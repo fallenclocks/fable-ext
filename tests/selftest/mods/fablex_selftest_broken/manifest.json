@@ -3,7 +3,7 @@
   "mod_id": "fablex_selftest_broken",
   "name": "FableExt Self-Test (deliberately broken)",
   "version": "0.1.0",
-  "abi_version": "0.1",
+  "abi_version": "0.2",
   "author": "FableExt Contributors",
   "description": "Deliberately broken test mod: it depends on a mod that does not exist, so boot must disable it and keep every other mod running. Not for players.",
   "license": "MIT OR Apache-2.0",

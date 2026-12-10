@@ -52,6 +52,7 @@ include = [
   "FablexMenuEventKind",
   "FablexDamageKind",
   "FablexEventCallbackFn",
+  "FablexInterfaceInvokeFn",
   "FablexPluginEntryFn",
   "FablexHostApi",
   "FablexPluginVTable",

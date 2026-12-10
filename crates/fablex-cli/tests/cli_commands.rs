@@ -144,7 +144,7 @@ fn cli_check_detects_corrupt_asset_fx_e203_and_lua_fx_e401_and_pack_aborts() {
             "mod_id": "bad_asset_mod",
             "name": "Bad Asset",
             "version": "1.0.0",
-            "abi_version": "0.1"
+            "abi_version": "0.2"
         }))
         .expect("json"),
     )
@@ -165,7 +165,7 @@ fn cli_check_detects_corrupt_asset_fx_e203_and_lua_fx_e401_and_pack_aborts() {
             "mod_id": "bad_lua_mod",
             "name": "Bad Lua",
             "version": "1.0.0",
-            "abi_version": "0.1"
+            "abi_version": "0.2"
         }))
         .expect("json"),
     )
@@ -237,7 +237,7 @@ fn cli_inspect_bxml_trace_provenance_and_error_handling() {
             "mod_id": mod_id,
             "name": mod_id,
             "version": "1.0.0",
-            "abi_version": "0.1"
+            "abi_version": "0.2"
         });
         if let Some(la) = extra.get("load_after") {
             mf["load_after"] = la.clone();

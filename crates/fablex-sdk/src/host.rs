@@ -199,6 +199,14 @@ impl<'a> HostApi<'a> {
         (self.raw.abi_major, self.raw.abi_minor)
     }
 
+    pub(crate) fn raw(&self) -> &'a FablexHostApi {
+        self.raw
+    }
+
+    pub(crate) fn cleanup_sink(&self) -> Option<&'a Mutex<Vec<OwnedCallback>>> {
+        self.cleanup_sink
+    }
+
     /// Returns the bound `mod_id`, if any.
     #[must_use]
     pub fn mod_id(&self) -> Option<&'a str> {
@@ -735,6 +743,18 @@ impl<'a> HostCoSave<'a> {
         self.mod_id
     }
 
+    /// Per-actor data for `actor_id` (a persistent actor ID, never `0`) (ABI 0.2).
+    pub fn actor(&self, actor_id: u64) -> Result<HostActorCoSave<'a>, SdkError> {
+        if actor_id == 0 {
+            return Err(SdkError::CoSave(CoSaveError::InvalidActor));
+        }
+        Ok(HostActorCoSave {
+            raw: self.raw,
+            mod_id: self.mod_id,
+            actor_id,
+        })
+    }
+
     /// Reads a mod-local co-save entry (`slug` must not contain `:` or invalid chars).
     #[allow(unsafe_code)]
     pub fn get(&self, slug: &str) -> Result<Option<Vec<u8>>, SdkError> {
@@ -812,6 +832,101 @@ impl<'a> HostCoSave<'a> {
             FablexStatus::ErrNotFound => Ok(false),
             other => Err(SdkError::HostStatus {
                 operation: "cosave_delete",
+                status: other,
+                code: other.as_i32(),
+            }),
+        }
+    }
+}
+
+/// Host-backed per-actor co-save handle for one mod and one actor (ABI 0.2).
+#[derive(Debug)]
+pub struct HostActorCoSave<'a> {
+    raw: &'a FablexHostApi,
+    mod_id: &'a str,
+    actor_id: u64,
+}
+
+impl HostActorCoSave<'_> {
+    /// The actor this handle is for.
+    #[must_use]
+    pub fn actor_id(&self) -> u64 {
+        self.actor_id
+    }
+
+    /// Reads `slug` for this actor.
+    #[allow(unsafe_code)]
+    pub fn get(&self, slug: &str) -> Result<Option<Vec<u8>>, SdkError> {
+        validate_cosave_slug(slug)?;
+        let Some(f) = self.raw.cosave_actor_get else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi (ABI 0.2)",
+                field: "cosave_actor_get",
+            });
+        };
+        read_host_bytes("cosave_actor_get", true, |ptr, cap, out_len| {
+            // SAFETY: validated host vtable; slices and out pointer are valid for the call.
+            unsafe {
+                f(
+                    self.raw.host_ctx,
+                    FablexStr::from_str(self.mod_id),
+                    self.actor_id,
+                    FablexStr::from_str(slug),
+                    ptr,
+                    cap,
+                    out_len,
+                )
+            }
+        })
+    }
+
+    /// Writes `slug` for this actor. `ErrQuotaExceeded` when over the per-actor or per-mod limit.
+    #[allow(unsafe_code)]
+    pub fn set(&self, slug: &str, value: &[u8]) -> Result<(), SdkError> {
+        validate_cosave_slug(slug)?;
+        let Some(f) = self.raw.cosave_actor_set else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi (ABI 0.2)",
+                field: "cosave_actor_set",
+            });
+        };
+        // SAFETY: validated host vtable; slices live for the call.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id),
+                self.actor_id,
+                FablexStr::from_str(slug),
+                FablexBytes::from_slice(value),
+            )
+        };
+        check_host_status("cosave_actor_set", status)
+    }
+
+    /// Deletes `slug` for this actor; `Ok(false)` if it was absent.
+    #[allow(unsafe_code)]
+    pub fn delete(&self, slug: &str) -> Result<bool, SdkError> {
+        validate_cosave_slug(slug)?;
+        let Some(f) = self.raw.cosave_actor_delete else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi (ABI 0.2)",
+                field: "cosave_actor_delete",
+            });
+        };
+        // SAFETY: validated host vtable; slices live for the call.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id),
+                self.actor_id,
+                FablexStr::from_str(slug),
+            )
+        };
+        match status {
+            FablexStatus::Ok => Ok(true),
+            FablexStatus::ErrNotFound => Ok(false),
+            other => Err(SdkError::HostStatus {
+                operation: "cosave_actor_delete",
                 status: other,
                 code: other.as_i32(),
             }),

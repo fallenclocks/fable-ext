@@ -4,10 +4,13 @@
 //! `severity`, `what`, `mods`, `why`, `how_to_fix`) plus an optional `location`,
 //! matching `fablex check --json` and `mo2-plugin/fablex_diagnose.py`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::manifest::ContentRating;
 
 /// Severity classification for structured [`Diagnostic`] entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -67,6 +70,10 @@ pub enum ErrorCode {
     FxE108,
     /// Required `0.x-experimental` RPG domain is unavailable or degraded.
     FxE109,
+    /// Required interface (`requires_interfaces`) is missing or too old.
+    FxE110,
+    /// Required capability flag (`required_capabilities`) is absent on this game build.
+    FxE111,
     /// Invalid `fablex_load_order.json` syntax or schema violation.
     FxE112,
     /// Invalid `config.ui.toml` settings description (syntax, schema, or internal consistency).
@@ -115,13 +122,15 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 30] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
         Self::FxE104,
         Self::FxE108,
         Self::FxE109,
+        Self::FxE110,
+        Self::FxE111,
         Self::FxE112,
         Self::FxE113,
         Self::FxE114,
@@ -156,6 +165,8 @@ impl ErrorCode {
             Self::FxE104 => "FX-E104",
             Self::FxE108 => "FX-E108",
             Self::FxE109 => "FX-E109",
+            Self::FxE110 => "FX-E110",
+            Self::FxE111 => "FX-E111",
             Self::FxE112 => "FX-E112",
             Self::FxE113 => "FX-E113",
             Self::FxE114 => "FX-E114",
@@ -191,6 +202,8 @@ impl ErrorCode {
             | Self::FxE104
             | Self::FxE108
             | Self::FxE109
+            | Self::FxE110
+            | Self::FxE111
             | Self::FxE112
             | Self::FxE113
             | Self::FxE114 => ErrorCategory::ManifestAndLoadOrder,
@@ -226,6 +239,8 @@ impl ErrorCode {
             | Self::FxE104
             | Self::FxE108
             | Self::FxE109
+            | Self::FxE110
+            | Self::FxE111
             | Self::FxE112
             | Self::FxE113
             | Self::FxE114
@@ -254,6 +269,8 @@ impl ErrorCode {
             Self::FxE104 => "Circular dependency or load_after cycle in mod graph",
             Self::FxE108 => "Mod requires an unsupported FableExt C ABI version",
             Self::FxE109 => "Required 0.x-experimental RPG domain is unavailable",
+            Self::FxE110 => "Required interface is missing or too old",
+            Self::FxE111 => "Required capability is absent on this game build",
             Self::FxE112 => "Invalid fablex_load_order.json schema or syntax",
             Self::FxE113 => "Invalid config.ui.toml settings description",
             Self::FxE114 => "config.ui.toml setting disagrees with config.defaults.toml",
@@ -323,6 +340,8 @@ impl FromStr for ErrorCode {
             "FX-E104" => Ok(Self::FxE104),
             "FX-E108" => Ok(Self::FxE108),
             "FX-E109" => Ok(Self::FxE109),
+            "FX-E110" => Ok(Self::FxE110),
+            "FX-E111" => Ok(Self::FxE111),
             "FX-E112" => Ok(Self::FxE112),
             "FX-E113" => Ok(Self::FxE113),
             "FX-E114" => Ok(Self::FxE114),
@@ -532,6 +551,9 @@ pub struct CheckReport {
     pub diagnostics: Vec<Diagnostic>,
     /// Severity breakdown matching `diagnostics`.
     pub summary: DiagnosticSummary,
+    /// Each loaded mod's `content_rating` (information only, for mod managers).
+    #[serde(default)]
+    pub content_ratings: BTreeMap<String, ContentRating>,
 }
 
 impl CheckReport {
@@ -549,6 +571,30 @@ impl CheckReport {
             load_order,
             diagnostics,
             summary,
+            content_ratings: BTreeMap::new(),
         }
+    }
+
+    /// Records the `content_rating` of each mod in `mods` (`(mod_id, rating)` pairs).
+    #[must_use]
+    pub fn with_content_ratings<'a>(
+        mut self,
+        mods: impl IntoIterator<Item = (&'a str, ContentRating)>,
+    ) -> Self {
+        self.content_ratings = mods
+            .into_iter()
+            .map(|(id, rating)| (id.to_owned(), rating))
+            .collect();
+        self
+    }
+
+    /// Mods rated `mature`, in sorted order.
+    #[must_use]
+    pub fn mature_mods(&self) -> Vec<&str> {
+        self.content_ratings
+            .iter()
+            .filter(|(_, r)| **r == ContentRating::Mature)
+            .map(|(id, _)| id.as_str())
+            .collect()
     }
 }

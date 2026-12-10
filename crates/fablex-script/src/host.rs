@@ -23,6 +23,7 @@ use crate::frame::{
     FrameEvent, FrameReport, FrameSettings, FrameState, ModFrameStats,
     BUDGET_REPORT_INTERVAL_FRAMES, OVERRUN_STRIKES_TO_QUARANTINE,
 };
+use crate::interop::InteropRegistry;
 use crate::runtime::{HostShared, ModOwnedHandles, ModVmHandle, ModVmStatus, ScriptLogEntry};
 use crate::sandbox::{
     activate_memory_limit, classify_lua_error, create_sandboxed_lua, json_to_lua, lua_to_json,
@@ -155,6 +156,22 @@ impl ScriptHost {
         &self.shared.event_bus
     }
 
+    /// Returns the interop registry (`fablex.interop`, capability flags). Native plugins
+    /// register and call interfaces through the same registry.
+    #[must_use]
+    pub fn interop(&self) -> &Arc<InteropRegistry> {
+        &self.shared.interop
+    }
+
+    /// Records every mod's declared `provides`, so an undeclared runtime `provide` gets an
+    /// `FX-W110` warning. [`Self::load_resolved_mods`] does this too; call it first when native
+    /// plugins load before Lua.
+    pub fn declare_interfaces(&self, resolved_mods: &[ResolvedMod]) {
+        for m in resolved_mods {
+            self.shared.interop.declare(&m.mod_id, &m.manifest.provides);
+        }
+    }
+
     /// Returns the shared [`CoSaveStore`].
     #[must_use]
     pub fn cosave(&self) -> &Arc<Mutex<CoSaveStore>> {
@@ -177,6 +194,7 @@ impl ScriptHost {
             .active_load_order
             .write()
             .unwrap_or_else(|e| e.into_inner()) = ids;
+        self.declare_interfaces(resolved_mods);
 
         for (idx, resolved) in resolved_mods.iter().enumerate() {
             let has_scripts = has_any_entry_scripts(resolved);
@@ -331,6 +349,7 @@ impl ScriptHost {
             handles: Mutex::new(ModOwnedHandles::default()),
             config: RwLock::new(config_map),
             scheduler: Mutex::new(crate::scheduler::ModScheduler::default()),
+            loading: AtomicBool::new(true),
         });
 
         if let Err(err) = install_fablex_bindings(&vm, &self.shared) {
@@ -368,11 +387,15 @@ impl ScriptHost {
                 return Err(diag);
             }
         };
+        let mut outcome = Ok(());
         for (chunk_label, source) in scripts_to_run {
-            self.run_chunk_on_vm(&vm, &chunk_label, &source)?;
+            if let Err(diag) = self.run_chunk_on_vm(&vm, &chunk_label, &source) {
+                outcome = Err(diag);
+                break;
+            }
         }
-
-        Ok(())
+        vm.loading.store(false, Ordering::Release);
+        outcome
     }
 
     #[allow(clippy::result_large_err)]
@@ -927,6 +950,10 @@ impl ScriptHost {
         } else {
             let _ = self.shared.multiplexer.detach_mod(mod_id);
             let _ = self.shared.event_bus.detach_mod(mod_id);
+            let _ = self
+                .shared
+                .interop
+                .detach(mod_id, Some(crate::interop::ProviderKind::Lua));
         }
     }
 

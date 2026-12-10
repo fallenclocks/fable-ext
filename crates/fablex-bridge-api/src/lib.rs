@@ -11,6 +11,7 @@
 #![deny(missing_docs)]
 
 pub mod bridge;
+pub mod capabilities;
 pub mod contract;
 pub mod domains;
 pub mod error;
@@ -27,6 +28,9 @@ pub mod widgets;
 pub const CRATE_NAME: &str = "fablex-bridge-api";
 
 pub use bridge::{EngineBridge, FableRpgBridge};
+pub use capabilities::{
+    is_valid_capability_name, CapabilityInfo, CapabilitySet, CORE_CAPABILITIES, KNOWN_CAPABILITIES,
+};
 pub use domains::{
     CharacterSlot, CombatDamageCallback, CombatDamageEvent, CombatFinisherCallback,
     CombatFinisherEvent, DamageKind, DemonDoorCallback, DemonDoorEvent, EncounterSpawnCallback,

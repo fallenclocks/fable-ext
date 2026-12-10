@@ -12,10 +12,10 @@ use fablex_bridge_api::{
 };
 use fablex_scene::{
     check_mods_dir, coerce_json_value, discover_mods_dir, AbiVersion, CallbackMultiplexer,
-    DataDocument, DataNode, ErrorCode, KeyedPath, LoadOrderEntry, LoadOrderFile,
-    LoadOrderGenerator, LoadOrderInput, LoadOrderSolver, ModCandidate, ModManifest, ModPatch,
-    PatchDocument, PatchEngine, SceneCheckOptions, Severity, SolveOptions, TransactionLog,
-    TypedValue, ValueType, VfsRegistry,
+    CheckReport, ContentRating, DataDocument, DataNode, ErrorCode, KeyedPath, LoadOrderEntry,
+    LoadOrderFile, LoadOrderGenerator, LoadOrderInput, LoadOrderSolver, ModCandidate, ModManifest,
+    ModPatch, PatchDocument, PatchEngine, SceneCheckOptions, Severity, SolveOptions,
+    TransactionLog, TypedValue, ValueType, VfsRegistry,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -88,6 +88,8 @@ fn diagnostics_catalog_roundtrip_and_serialization() {
         ErrorCode::FxE104,
         ErrorCode::FxE108,
         ErrorCode::FxE109,
+        ErrorCode::FxE110,
+        ErrorCode::FxE111,
         ErrorCode::FxE112,
         ErrorCode::FxE113,
         ErrorCode::FxE114,
@@ -150,7 +152,7 @@ fn schema_parity_valid_and_invalid_fixtures() {
         "name": "Combat Overhaul",
         "version": "1.2.3",
         "author": "Author",
-        "abi_version": "0.1",
+        "abi_version": "0.2",
         "required_domains": {
             "combat": "0.1.0",
             "character": "0.1.0"
@@ -189,7 +191,7 @@ fn schema_parity_valid_and_invalid_fixtures() {
         "name": "Bad",
         "version": "1.0.0",
         "author": "A",
-        "abi_version": "0.1"
+        "abi_version": "0.2"
     });
     assert!(!manifest_validator.is_valid(&bad_mod_id));
     let err = ModManifest::from_json_value(bad_mod_id, None, None).unwrap_err();
@@ -1111,4 +1113,166 @@ fn multiplexer_registers_ten_thousand_hooks_without_copying_everything() {
     // Detaching one mod leaves the other hook points' lists untouched.
     assert_eq!(mux.detach_mod("mod_000"), 40);
     assert_eq!(mux.total_count(), 9_960);
+}
+
+#[test]
+fn content_rating_schema_default_and_report_json() {
+    let validator =
+        jsonschema::validator_for(&load_schema("manifest.schema.json")).expect("manifest schema");
+    for rating in ["general", "mature"] {
+        let mut v = minimal_manifest_value("rated_mod");
+        v["content_rating"] = json!(rating);
+        assert!(validator.is_valid(&v), "{rating} must be accepted");
+        let m = ModManifest::from_json_value(v, None, None).expect("valid");
+        assert_eq!(m.content_rating.as_str(), rating);
+    }
+    for bad in [json!("adult"), json!("Mature"), json!(1), json!(null)] {
+        let mut v = minimal_manifest_value("rated_mod");
+        v["content_rating"] = bad.clone();
+        assert!(
+            !validator.is_valid(&v),
+            "{bad} must be rejected by the schema"
+        );
+        assert!(
+            ModManifest::from_json_value(v, None, None).is_err(),
+            "{bad} must be rejected"
+        );
+    }
+    let plain = ModManifest::from_json_value(minimal_manifest_value("plain_mod"), None, None)
+        .expect("valid");
+    assert_eq!(plain.content_rating, ContentRating::General);
+    // The default is not written back out.
+    let out = serde_json::to_value(&plain).expect("serialize");
+    assert!(out.get("content_rating").is_none(), "{out}");
+
+    let report = CheckReport::from_parts(vec!["a_mod".into(), "b_mod".into()], Vec::new(), false)
+        .with_content_ratings([
+            ("a_mod", ContentRating::Mature),
+            ("b_mod", ContentRating::General),
+        ]);
+    let j = serde_json::to_value(&report).expect("serialize report");
+    assert_eq!(
+        j["content_ratings"],
+        json!({ "a_mod": "mature", "b_mod": "general" })
+    );
+    assert_eq!(report.mature_mods(), vec!["a_mod"]);
+    // Ratings never change the verdict.
+    assert!(report.ok);
+}
+
+#[test]
+fn interface_and_capability_requirements_report_fx_e110_and_fx_e111() {
+    let validator =
+        jsonschema::validator_for(&load_schema("manifest.schema.json")).expect("manifest schema");
+
+    let mut provider_val = minimal_manifest_value("body_core");
+    provider_val["provides"] = json!({ "bodies": "1.2.0" });
+    assert!(validator.is_valid(&provider_val));
+    let provider = candidate_from_value(provider_val);
+
+    let consumer_with = |req: &str| {
+        let mut v = minimal_manifest_value("a_consumer");
+        v["requires_interfaces"] = json!({ "body_core/bodies": req });
+        v["required_capabilities"] = json!(["actors.identity"]);
+        assert!(validator.is_valid(&v), "{v}");
+        candidate_from_value(v)
+    };
+
+    // Satisfied: provider loads first even though the consumer sorts earlier by name.
+    let caps: BTreeSet<String> = ["core.interop", "actors.identity"]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    let ok = LoadOrderSolver::solve(
+        &[consumer_with("^1.1"), provider.clone()],
+        Vec::new(),
+        &SolveOptions {
+            available_capabilities: Some(caps.clone()),
+            ..Default::default()
+        },
+    );
+    assert!(ok.diagnostics.is_empty(), "{:?}", ok.diagnostics);
+    assert_eq!(
+        ok.load_order_ids,
+        vec!["body_core".to_owned(), "a_consumer".to_owned()]
+    );
+
+    // Version too old.
+    let old = LoadOrderSolver::solve(
+        &[consumer_with("^2"), provider.clone()],
+        Vec::new(),
+        &SolveOptions {
+            available_capabilities: Some(caps.clone()),
+            ..Default::default()
+        },
+    );
+    let e110: Vec<_> = old
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == ErrorCode::FxE110)
+        .collect();
+    assert_eq!(e110.len(), 1, "{:?}", old.diagnostics);
+    assert_eq!(e110[0].mods, vec!["a_consumer".to_owned()]);
+
+    // Provider missing entirely.
+    let missing = LoadOrderSolver::solve(
+        &[consumer_with("^1")],
+        Vec::new(),
+        &SolveOptions {
+            available_capabilities: Some(caps),
+            ..Default::default()
+        },
+    );
+    assert!(missing
+        .diagnostics
+        .iter()
+        .any(|d| d.code == ErrorCode::FxE110));
+
+    // Capability absent; not checked at all when capabilities are unknown (None).
+    let no_cap = LoadOrderSolver::solve(
+        &[consumer_with("^1"), provider.clone()],
+        Vec::new(),
+        &SolveOptions {
+            available_capabilities: Some(["core.interop".to_owned()].into_iter().collect()),
+            ..Default::default()
+        },
+    );
+    let e111: Vec<_> = no_cap
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == ErrorCode::FxE111)
+        .collect();
+    assert_eq!(e111.len(), 1, "{:?}", no_cap.diagnostics);
+    assert_eq!(e111[0].mods, vec!["a_consumer".to_owned()]);
+    let unknown = LoadOrderSolver::solve(
+        &[consumer_with("^1"), provider],
+        Vec::new(),
+        &SolveOptions::default(),
+    );
+    assert!(unknown
+        .diagnostics
+        .iter()
+        .all(|d| d.code != ErrorCode::FxE111));
+
+    // Manifest validation: bad names are refused by both the schema and the parser.
+    for (field, value) in [
+        ("provides", json!({ "Bad Name": "1.0.0" })),
+        ("provides", json!({ "bodies": "not-semver" })),
+        ("requires_interfaces", json!({ "no_slash": "^1" })),
+        ("requires_interfaces", json!({ "body_core/bodies": "???" })),
+        ("required_capabilities", json!(["Not.Valid"])),
+    ] {
+        let mut v = minimal_manifest_value("bad_mod");
+        v[field] = value.clone();
+        assert!(
+            ModManifest::from_json_value(v.clone(), None, None).is_err(),
+            "{field}={value} must be rejected by the parser"
+        );
+        if field != "provides" || value.get("bodies").is_none() {
+            assert!(
+                !validator.is_valid(&v),
+                "{field}={value} must be rejected by the schema"
+            );
+        }
+    }
 }

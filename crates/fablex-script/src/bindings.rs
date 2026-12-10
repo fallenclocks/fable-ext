@@ -174,6 +174,15 @@ pub(crate) fn install_fablex_bindings(
     fablex_tbl.raw_set("hooks", build_hooks_table(vm, host)?)?;
     fablex_tbl.raw_set("domains", build_domains_table(vm, host)?)?;
     fablex_tbl.raw_set("addr", build_addr_table(vm, host)?)?;
+    fablex_tbl.raw_set(
+        "interop",
+        crate::interop_lua::build_interop_table(vm, host)?,
+    )?;
+    let host_has = Arc::clone(host);
+    fablex_tbl.raw_set(
+        "has",
+        lua.create_function(move |_, name: String| Ok(host_has.interop.has_capability(&name)))?,
+    )?;
     crate::gameplay::install_gameplay_bindings(lua, &fablex_tbl, host)?;
     install_scheduler_bindings(vm, host, &fablex_tbl)?;
 
@@ -527,6 +536,16 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     )?;
 
     let mod_id = vm.mod_id.clone();
+    let host_actor = Arc::clone(host);
+    tbl.raw_set(
+        "actor",
+        lua.create_function(move |lua_ref, actor: Value| {
+            let id = actor_id_from_lua(&actor)?;
+            build_actor_cosave_table(lua_ref, &mod_id, id, &host_actor)
+        })?,
+    )?;
+
+    let mod_id = vm.mod_id.clone();
     let host_keys = Arc::clone(host);
     tbl.raw_set(
         "list_keys",
@@ -547,6 +566,145 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     )?;
 
     Ok(tbl)
+}
+
+/// Reads a persistent actor ID from Lua: an integer, a decimal string (IDs above 2^53, such
+/// as core-issued ones, travel as strings), or an actor table with a `persistent_id` field.
+fn actor_id_from_lua(v: &Value) -> LuaResult<u64> {
+    let bad = || {
+        LuaError::RuntimeError(
+            "cosave.actor: expected a persistent actor ID (integer or decimal string) or an actor with persistent_id"
+                .to_owned(),
+        )
+    };
+    let id = match v {
+        // Lua integers are signed; IDs with the top bit set arrive as negative values.
+        Value::Integer(i) => *i as u64,
+        Value::Number(n) if n.fract() == 0.0 && *n >= 1.0 && *n <= 9_007_199_254_740_992.0 => {
+            *n as u64
+        }
+        Value::String(s) => s.to_str()?.trim().parse::<u64>().map_err(|_| bad())?,
+        Value::Table(t) => return actor_id_from_lua(&t.raw_get::<Value>("persistent_id")?),
+        _ => return Err(bad()),
+    };
+    if id == 0 {
+        return Err(LuaError::RuntimeError(
+            "cosave.actor: actor ID 0 means no actor".to_owned(),
+        ));
+    }
+    Ok(id)
+}
+
+fn cosave_err(op: &str, e: impl std::fmt::Display) -> LuaError {
+    LuaError::RuntimeError(format!("cosave.actor {op}: {e}"))
+}
+
+/// `fablex.cosave.actor(actor)`: `get`, `set`, `delete`, `keys` for one actor, scoped to
+/// the calling mod. Values are JSON, like `fablex.cosave.get/set`.
+fn build_actor_cosave_table(
+    lua: &mlua::Lua,
+    mod_id: &str,
+    actor: u64,
+    host: &Arc<HostShared>,
+) -> LuaResult<Table> {
+    let tbl = lua.create_table()?;
+    let id_text = actor.to_string();
+    tbl.raw_set("id", id_text.as_str())?;
+
+    let (m, h) = (mod_id.to_owned(), Arc::clone(host));
+    tbl.raw_set(
+        "get",
+        lua.create_function(move |lua_ref, args: mlua::MultiValue| {
+            let key = last_string_arg(&args, "get")?;
+            let val: Option<JsonValue> = {
+                let guard = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
+                let view = guard
+                    .scoped(&m)
+                    .and_then(|s| s.actor(actor))
+                    .map_err(|e| cosave_err("get", e))?;
+                view.get_json(&key).map_err(|e| cosave_err("get", e))?
+            };
+            match val {
+                Some(v) => json_to_lua(lua_ref, &v),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+
+    let (m, h) = (mod_id.to_owned(), Arc::clone(host));
+    tbl.raw_set(
+        "set",
+        lua.create_function(move |_, args: mlua::MultiValue| {
+            let mut vals: Vec<Value> = args.into_iter().collect();
+            if matches!(vals.first(), Some(Value::Table(_))) {
+                vals.remove(0); // colon-call: a:set(key, value)
+            }
+            let (Some(Value::String(key)), value) = (vals.first().cloned(), vals.get(1).cloned())
+            else {
+                return Err(cosave_err("set", "expected (key, value)"));
+            };
+            let key = key.to_str()?.to_owned();
+            let json = lua_to_json(&value.unwrap_or(Value::Nil))?;
+            let mut guard = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
+            let mut scoped = guard.scoped_mut(&m).map_err(|e| cosave_err("set", e))?;
+            let mut view = scoped.actor(actor).map_err(|e| cosave_err("set", e))?;
+            let res = if json.is_null() {
+                view.delete(&key).map(|_| ())
+            } else {
+                view.set_json(&key, &json)
+            };
+            if let Err(fablex_sdk::CoSaveError::ActorQuotaExceeded { .. }) = &res {
+                let msg = format!("FX-W420: {}", res.as_ref().unwrap_err());
+                drop(guard);
+                h.record_log(&m, "warn", msg);
+            }
+            res.map_err(|e| cosave_err("set", e))
+        })?,
+    )?;
+
+    let (m, h) = (mod_id.to_owned(), Arc::clone(host));
+    tbl.raw_set(
+        "delete",
+        lua.create_function(move |_, args: mlua::MultiValue| {
+            let key = last_string_arg(&args, "delete")?;
+            let mut guard = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
+            let mut scoped = guard.scoped_mut(&m).map_err(|e| cosave_err("delete", e))?;
+            let removed = scoped
+                .actor(actor)
+                .and_then(|mut v| v.delete(&key))
+                .map_err(|e| cosave_err("delete", e))?;
+            Ok(removed)
+        })?,
+    )?;
+
+    let (m, h) = (mod_id.to_owned(), Arc::clone(host));
+    tbl.raw_set(
+        "keys",
+        lua.create_function(move |lua_ref, _: mlua::MultiValue| {
+            let keys: Vec<String> = {
+                let guard = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
+                let view = guard
+                    .scoped(&m)
+                    .and_then(|s| s.actor(actor))
+                    .map_err(|e| cosave_err("keys", e))?;
+                view.keys().into_iter().map(str::to_owned).collect()
+            };
+            let out = lua_ref.create_table_with_capacity(keys.len(), 0)?;
+            for (i, k) in keys.iter().enumerate() {
+                out.raw_set(i + 1, k.as_str())?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    Ok(tbl)
+}
+
+/// Takes the key argument of `get`/`delete`, accepting both `a.get(k)` and `a:get(k)`.
+fn last_string_arg(args: &mlua::MultiValue, op: &str) -> LuaResult<String> {
+    match args.iter().last() {
+        Some(Value::String(s)) => Ok(s.to_str()?.to_owned()),
+        _ => Err(cosave_err(op, "expected a key string")),
+    }
 }
 
 fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {

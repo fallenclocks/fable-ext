@@ -13,6 +13,7 @@ use mlua::{Function, Lua, Result as LuaResult, Table};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::events::EventBus;
+use crate::interop::{InteropError, InteropRegistry, ProviderKind};
 use crate::sandbox::{classify_lua_error, in_frame_mode, LuaExecOutcome, QuotaState};
 use crate::scheduler::ModScheduler;
 
@@ -70,6 +71,8 @@ pub(crate) struct ModVmHandle {
     pub config: RwLock<JsonMap<String, JsonValue>>,
     /// Timers and tasks (`fablex.after`, `fablex.every`, `fablex.task`).
     pub scheduler: Mutex<ModScheduler>,
+    /// `true` while the mod's entry scripts run (`fablex.interop.provide` is allowed).
+    pub loading: AtomicBool,
 }
 
 impl ModVmHandle {
@@ -151,6 +154,7 @@ pub(crate) struct HostShared {
     pub engine_bridge: Arc<dyn EngineBridge>,
     pub multiplexer: Arc<CallbackMultiplexer>,
     pub event_bus: Arc<EventBus>,
+    pub interop: Arc<InteropRegistry>,
     pub cosave: Arc<Mutex<CoSaveStore>>,
     pub config_override_dir: Option<PathBuf>,
     pub active_load_order: RwLock<Vec<String>>,
@@ -187,10 +191,13 @@ impl HostShared {
         cosave: Arc<Mutex<CoSaveStore>>,
         config_override_dir: Option<PathBuf>,
     ) -> Self {
+        let interop = Arc::new(InteropRegistry::new());
+        interop.set_capabilities(&engine_bridge.capabilities());
         Self {
             engine_bridge,
             multiplexer,
             event_bus,
+            interop,
             cosave,
             config_override_dir,
             active_load_order: RwLock::new(Vec::new()),
@@ -252,6 +259,7 @@ impl HostShared {
         };
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
+        let _ = self.interop.detach(&vm.mod_id, Some(ProviderKind::Lua));
         if let Some(addressing) = self.addressing() {
             addressing.unhook_all(&vm.mod_id);
         }
@@ -320,6 +328,91 @@ impl HostShared {
                 "Quarantined Lua mod"
             );
             self.push_diagnostic(diag);
+        }
+    }
+
+    /// Runs an interop handler inside the provider `vm` under the provider's quota.
+    ///
+    /// Unlike [`Self::invoke_mod_callback`], a Lua error raised by the handler does not
+    /// quarantine the provider: it is returned to the caller as [`InteropError::Handler`] and
+    /// logged against the provider. Going over the provider's quota quarantines the provider
+    /// (`FX-E402`), never the caller.
+    pub fn invoke_interop<F>(
+        &self,
+        weak_vm: &Weak<ModVmHandle>,
+        full: &str,
+        method: &str,
+        call: F,
+    ) -> Result<JsonValue, InteropError>
+    where
+        F: FnOnce(&ModVmHandle) -> LuaResult<Option<JsonValue>>,
+    {
+        let unavailable = || InteropError::ProviderUnavailable(full.to_owned());
+        let vm = weak_vm.upgrade().ok_or_else(unavailable)?;
+        if !vm.alive.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
+        let timed = in_frame_mode().then(Instant::now);
+        let result = {
+            let _guard = vm.quota.enter_call();
+            call(&vm)
+        };
+        if let Some(start) = timed {
+            let took = start.elapsed();
+            let mut costs = self.frame_costs.lock().unwrap_or_else(|e| e.into_inner());
+            *costs.entry(vm.mod_id.clone()).or_default() += took;
+        }
+        if vm.quota.take_soft_trip() {
+            self.soft_overruns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(vm.mod_id.clone());
+            return Err(InteropError::Handler {
+                name: full.to_owned(),
+                method: method.to_owned(),
+                message: format!(
+                    "provider '{}' went over its per-frame Lua budget; try again next frame",
+                    vm.mod_id
+                ),
+            });
+        }
+        if vm.quota.is_tripped() {
+            let err = match &result {
+                Err(e) => e.clone(),
+                Ok(_) => {
+                    mlua::Error::RuntimeError(format!("resource quota tripped for '{}'", vm.mod_id))
+                }
+            };
+            let LuaExecOutcome::Quarantine { diagnostic } =
+                classify_lua_error(&vm.mod_id, None, &vm.quota, &err);
+            self.quarantine_vm(&vm, diagnostic);
+            return Err(unavailable());
+        }
+        match result {
+            Ok(Some(val)) => Ok(val),
+            Ok(None) => Err(InteropError::NoSuchMethod {
+                name: full.to_owned(),
+                method: method.to_owned(),
+            }),
+            Err(err) => {
+                let message = match &err {
+                    mlua::Error::CallbackError { cause, .. } => cause.to_string(),
+                    other => other.to_string(),
+                };
+                let message = message.lines().next().unwrap_or_default().to_owned();
+                self.record_log(
+                    &vm.mod_id,
+                    "warn",
+                    format!(
+                        "FX-W111: interface '{full}' method '{method}' raised an error for a caller: {message}"
+                    ),
+                );
+                Err(InteropError::Handler {
+                    name: full.to_owned(),
+                    method: method.to_owned(),
+                    message,
+                })
+            }
         }
     }
 

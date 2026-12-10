@@ -90,6 +90,11 @@ pub struct CheckArgs {
     /// Promote warnings (such as `FX-E210`) to non-zero exit failures.
     #[arg(long)]
     pub strict: bool,
+    /// Comma-separated capability flags to assume live (for example `bodies.assign`). When
+    /// given, each mod's `required_capabilities` is checked (`FX-E111`); the core's own
+    /// capabilities are always included.
+    #[arg(long, value_name = "LIST")]
+    pub capabilities: Option<String>,
 }
 
 /// Arguments for `fablex inspect`.

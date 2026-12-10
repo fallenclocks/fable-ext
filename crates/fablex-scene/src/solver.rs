@@ -8,7 +8,7 @@ use fablex_bridge_api::DomainId;
 
 use crate::diagnostics::{Diagnostic, ErrorCode, Severity};
 use crate::load_order::{LoadOrderEntry, LoadOrderFile};
-use crate::manifest::{parse_semver_req, parse_strict_semver, ModManifest};
+use crate::manifest::{parse_semver_req, parse_strict_semver, split_interface_name, ModManifest};
 
 /// Phase 0 experimental domain version exposed by all available RPG domains (`0.1.0`).
 pub const PHASE0_DOMAIN_VERSION: (u64, u64, u64) = (0, 1, 0);
@@ -174,6 +174,9 @@ pub struct SolveOptions {
     pub game_build: Option<String>,
     /// Optional runtime RPG domain availability matrix (`FX-E109`); when `None`, all 6 Phase 0 domains are assumed at `0.1.0`.
     pub available_domains: Option<BTreeMap<DomainId, bool>>,
+    /// Optional live capability flags (`FX-E111`); when `None`, `required_capabilities` is not
+    /// checked (offline `fablex check` without `--capabilities`).
+    pub available_capabilities: Option<BTreeSet<String>>,
     /// Mods the runtime has disabled for this session (failed checks, failed plugins, missing
     /// address-library IDs). They are treated as not enabled, without an `FX-E112` error.
     pub excluded_mods: BTreeSet<String>,
@@ -491,6 +494,75 @@ impl LoadOrderSolver {
                 }
             }
 
+            // Required capability flags (FX-E111).
+            if let Some(ref caps) = options.available_capabilities {
+                for cap in &mf.required_capabilities {
+                    if !caps.contains(cap) {
+                        let mut diag = Diagnostic::new(
+                            ErrorCode::FxE111,
+                            Severity::Error,
+                            format!("Required capability '{cap}' is absent for mod '{id}'"),
+                            vec![id.clone()],
+                            format!(
+                                "Mod '{id}' lists '{cap}' in required_capabilities, but this game build does not provide it yet."
+                            ),
+                            format!(
+                                "Wait for a FableExt update that provides '{cap}', or update '{id}' to check fablex.has(\"{cap}\") at runtime instead."
+                            ),
+                        );
+                        if let Some(ref l) = loc {
+                            diag = diag.with_location(l.clone());
+                        }
+                        diagnostics.push(diag);
+                    }
+                }
+            }
+
+            // Required interfaces (FX-E110): the provider must be active and declare the
+            // interface in `provides` at a version matching the requirement.
+            for (full, req_str) in &mf.requires_interfaces {
+                let Ok((provider, short)) = split_interface_name(full) else {
+                    continue;
+                };
+                let offered = active_set
+                    .contains(provider)
+                    .then(|| by_id[provider].manifest.provides.get(short))
+                    .flatten();
+                let problem = match offered {
+                    None if !active_set.contains(provider) => Some(format!(
+                        "Interface '{full}' comes from mod '{provider}', which is not installed or not enabled."
+                    )),
+                    None => Some(format!(
+                        "Mod '{provider}' is enabled but does not declare '{short}' in its manifest's provides."
+                    )),
+                    Some(ver_str) => match (
+                        parse_semver_req("requires_interfaces", req_str),
+                        parse_strict_semver(ver_str),
+                    ) {
+                        (Ok(req), Ok(ver)) if !req.matches(&ver) => Some(format!(
+                            "Mod '{provider}' provides '{short}' {ver}, which does not satisfy '{req_str}'."
+                        )),
+                        _ => None,
+                    },
+                };
+                if let Some(why) = problem {
+                    let mut diag = Diagnostic::new(
+                        ErrorCode::FxE110,
+                        Severity::Error,
+                        format!("Mod '{id}' needs interface '{full}' ({req_str})"),
+                        vec![id.clone()],
+                        why,
+                        format!(
+                            "Install or update '{provider}' so it provides '{short}' matching '{req_str}', or move '{full}' out of requires_interfaces and treat it as optional with fablex.interop.get."
+                        ),
+                    );
+                    if let Some(ref l) = loc {
+                        diag = diag.with_location(l.clone());
+                    }
+                    diagnostics.push(diag);
+                }
+            }
+
             // Required dependencies (FX-E102)
             for (dep_id, req_str) in &mf.dependencies {
                 match active_versions.get(dep_id) {
@@ -595,6 +667,15 @@ impl LoadOrderSolver {
             for after in &mf.load_after {
                 if active_set.contains(after) {
                     predecessors.insert(after.as_str());
+                }
+            }
+            // A provider loads before the mods that require its interfaces, so the
+            // interface is registered by the time they call `fablex.interop.get`.
+            for full in mf.requires_interfaces.keys() {
+                if let Ok((provider, _)) = split_interface_name(full) {
+                    if provider != id && active_set.contains(provider) {
+                        predecessors.insert(provider);
+                    }
                 }
             }
 

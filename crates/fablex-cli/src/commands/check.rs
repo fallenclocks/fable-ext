@@ -32,11 +32,13 @@ pub const FORZATECH_EXTENSIONS: &[&str] = &[
 
 /// Executes `fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict]`.
 pub fn execute(args: &CheckArgs) -> Result<bool, String> {
-    let report = run_check_pipeline(
+    let capabilities = args.capabilities.as_deref().map(parse_capability_list);
+    let report = run_check_pipeline_with(
         &args.mods_dir,
         args.load_order.as_deref(),
         args.game_build.as_deref(),
         args.strict,
+        capabilities,
     )?;
 
     if args.json {
@@ -50,12 +52,39 @@ pub fn execute(args: &CheckArgs) -> Result<bool, String> {
     Ok(report.ok)
 }
 
+/// Parses `--capabilities a.b,c.d` into a set that also holds the core's own capabilities.
+#[must_use]
+pub fn parse_capability_list(raw: &str) -> BTreeSet<String> {
+    let mut caps = fablex_bridge_api::CapabilitySet::core().to_set();
+    caps.extend(
+        raw.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+    );
+    caps
+}
+
 /// Runs the complete `fablex check` pipeline and returns a structured [`CheckReport`].
+///
+/// `required_capabilities` is not checked; see [`run_check_pipeline_with`].
 pub fn run_check_pipeline(
     mods_dir: &Path,
     load_order_path: Option<&Path>,
     game_build: Option<&str>,
     strict: bool,
+) -> Result<CheckReport, String> {
+    run_check_pipeline_with(mods_dir, load_order_path, game_build, strict, None)
+}
+
+/// Runs the complete `fablex check` pipeline. With `capabilities`, each mod's
+/// `required_capabilities` is checked against that set (`FX-E111`).
+pub fn run_check_pipeline_with(
+    mods_dir: &Path,
+    load_order_path: Option<&Path>,
+    game_build: Option<&str>,
+    strict: bool,
+    capabilities: Option<BTreeSet<String>>,
 ) -> Result<CheckReport, String> {
     let schemas = SchemaSuite::compile()?;
 
@@ -63,6 +92,7 @@ pub fn run_check_pipeline(
         load_order_path: load_order_path.map(Path::to_path_buf),
         game_build: game_build.map(str::to_owned),
         available_domains: None,
+        available_capabilities: capabilities,
         base_documents: BTreeMap::new(),
         strict,
         excluded_mods: Default::default(),
@@ -121,11 +151,11 @@ pub fn run_check_pipeline(
         }
     }
 
-    Ok(CheckReport::from_parts(
-        outcome.report.load_order,
-        diagnostics,
-        strict,
-    ))
+    let ratings = outcome.report.content_ratings;
+    Ok(
+        CheckReport::from_parts(outcome.report.load_order, diagnostics, strict)
+            .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r))),
+    )
 }
 
 fn collect_preceding_bxml_bases(
@@ -426,6 +456,11 @@ fn print_human_report(report: &CheckReport) {
         println!("Load order: (none)");
     } else {
         println!("Load order: {}", report.load_order.join(" -> "));
+    }
+    let mature = report.mature_mods();
+    if !mature.is_empty() {
+        // Information only: FableExt makes no decision from a mod's content rating.
+        println!("Content rating mature: {}", mature.join(", "));
     }
 
     for diag in &report.diagnostics {
