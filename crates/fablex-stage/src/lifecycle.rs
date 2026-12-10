@@ -282,9 +282,8 @@ pub fn decode_path(bytes: &[u8], encoding: PathEncoding) -> Option<PathBuf> {
             String::from_utf8(bytes[..end].to_vec()).ok()?
         }
         PathEncoding::Utf16 => {
-            let units: Vec<u16> = bytes
-                .chunks_exact(2)
-                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            let units: Vec<u16> = (0..bytes.len() / 2)
+                .map(|i| u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]))
                 .take_while(|u| *u != 0)
                 .collect();
             if units.len() * 2 >= bytes.len() {
