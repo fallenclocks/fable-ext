@@ -23,6 +23,7 @@ export default defineConfig({
           label: 'Getting Started',
           items: [
             { label: 'Installation & Proton', slug: 'getting-started/installation' },
+            { label: 'Troubleshooting (players)', slug: 'getting-started/troubleshooting' },
             { label: 'Verifying Downloads', slug: 'getting-started/verifying-downloads' },
             { label: 'Scaffolding with fablex new', slug: 'getting-started/scaffolding' },
             { label: 'MO2 & Nexus Packaging', slug: 'getting-started/mo2-and-nexus' },

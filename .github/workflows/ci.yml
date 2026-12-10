@@ -186,6 +186,11 @@ jobs:
       - name: Run mo2-plugin unit tests
         run: pytest mo2-plugin
 
+      # The Vortex extension's helpers need only Node (preinstalled on the runner image).
+      - name: Run vortex-extension unit tests
+        working-directory: vortex-extension
+        run: node --test
+
       - name: Run Linux-compatible E2E test suite
         # -n auto: one worker per vCPU. Cargo serialises builds on its own lock, and the
         # shared docs build is guarded by a file lock in conftest.py.

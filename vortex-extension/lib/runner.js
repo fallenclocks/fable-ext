@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const check = require('./check');
+const doctor = require('./doctor');
 
 function runCheck({ modsDir, explicitPath, includeWarnings = true, includeInfo = false, timeoutMs = 15000, env = process.env, exec = execFile }) {
   const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch (_) { return false; } };
@@ -39,4 +40,21 @@ function runCheck({ modsDir, explicitPath, includeWarnings = true, includeInfo =
   });
 }
 
-module.exports = { runCheck };
+// Runs `fablex doctor --json` against the game folder. Resolves { report } or { problem }.
+function runDoctor({ gameDir, explicitPath, timeoutMs = 30000, env = process.env, exec = execFile }) {
+  const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch (_) { return false; } };
+  const { found } = check.findBinary({ explicitPath, env }, isFile);
+  if (!found) return Promise.resolve({ problem: { short: "FableExt CLI ('fablex') not found; install checks disabled", long: 'Set cliPath in the extension settings file, set FABLEX_BIN, or add fablex to PATH.' } });
+  const args = doctor.buildDoctorArgs(gameDir);
+  return new Promise((resolve) => {
+    exec(found, args, { timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err, stdout) => {
+      if (err && err.killed) return resolve({ problem: { short: `fablex doctor timed out after ${Math.round(timeoutMs / 1000)}s`, long: `Command: ${found} ${args.join(' ')}` } });
+      if (err && typeof err.code !== 'number') return resolve({ problem: { short: `Failed to execute fablex CLI: ${err.message}`, long: `Command: ${found} ${args.join(' ')}` } });
+      // fablex doctor exits 1 when a check fails; the JSON is still complete.
+      const parsed = doctor.parseDoctor(stdout);
+      resolve(parsed.ok ? { report: parsed.report } : { problem: parsed.problem });
+    });
+  });
+}
+
+module.exports = { runCheck, runDoctor };

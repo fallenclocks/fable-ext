@@ -432,6 +432,7 @@ fn print_human_report(report: &CheckReport) {
         println!("{diag}");
         println!("  why: {}", diag.why);
         println!("  fix: {}", diag.how_to_fix);
+        println!("  more: fablex explain {}", diag.code.as_str());
     }
 
     println!(
