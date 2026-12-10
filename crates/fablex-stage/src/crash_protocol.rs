@@ -907,6 +907,25 @@ pub(crate) mod win_host {
             }
         }
 
+        /// Puts our unhandled-exception filter back on top if the game replaced it, and
+        /// chains to the game's filter from then on. Games install their own crash
+        /// handler after Stage 0 (Cyberpunk's freezes the process with its reporter), so
+        /// this runs from the frame tick. Returns `true` when it took the slot back.
+        pub fn reassert_filter(&self) -> bool {
+            let ours = unhandled_exception_filter as *const () as usize;
+            // SAFETY: Installing our own filter; the OS returns the current one.
+            let current = filter_addr(unsafe {
+                SetUnhandledExceptionFilter(Some(unhandled_exception_filter))
+            });
+            if current == ours {
+                return false;
+            }
+            // Someone installed over us: chain to them. Their filter chains to whatever it
+            // replaced (ours, or the one we chained to), so nothing is lost.
+            PREVIOUS_FILTER.store(current, Ordering::Release);
+            true
+        }
+
         /// Returns `true` once the watcher has completed its handshake and is still running.
         /// Marks the watcher dead (and returns `false`) if it has exited.
         #[allow(dead_code)]

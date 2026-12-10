@@ -625,7 +625,9 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
     switch ($scenario) {
         'crash' {
             $first = $launches[0]
-            $died = $first.Outcome -eq 'crashed-as-planned'
+            # Cyberpunk's own crash reporter freezes the game instead of closing it, which the
+            # watcher sees as a hang once the heartbeats stop.
+            $died = @('crashed-as-planned', 'hang') -contains $first.Outcome
             $rows += New-Row $scenario 'crash.game_died' ($(if ($died) { 'PASS' } else { 'FAIL' })) "outcome: $($first.Outcome)"
             if ($first.CrashCheck) {
                 $ok = ($first.CrashCheck.Missing.Count -eq 0) -and ($first.CrashCheck.DumpBytes -gt 0)
