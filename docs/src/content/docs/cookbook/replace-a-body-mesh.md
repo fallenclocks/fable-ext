@@ -45,11 +45,11 @@ fablex check ./FableExtMods
 
 ## 4. Materials and morphs
 
-Your replacement may need matching material and texture files, shipped the same way under `assets/`. Morph weights and wardrobe slots exist in the character domain, but that RPG domain API is parked (issue #12) and is not the launch path. Do not build a body replacer on `fablex.domains.character()`; the existing [RPG recipes](/cookbook/rpg-recipes/) page documents it as `0.x-experimental` only.
+Your replacement may need matching material and texture files, shipped the same way under `assets/`. Morph weights and wardrobe slots exist in the character domain, but that RPG domain API is parked (issue #12) and is not the launch path. Per-actor bodies, morphs and attachments are planned in [Character Extension Points](/architecture/character-extension-points/). Do not build a body replacer on `fablex.domains.character()`; the existing [RPG recipes](/cookbook/rpg-recipes/) page documents it as `0.x-experimental` only.
 
 ## 5. Packaging and content rules
 
-Package for Nexus following [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/). If your mod contains adult content, you must follow Nexus Mods' rules for adult content: tag it correctly according to Nexus's current adult content policy, and do not publish it where it does not belong. Check those rules before uploading.
+Package for Nexus following [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/). If your mod contains adult content, you must follow Nexus Mods' rules for adult content: tag it correctly according to Nexus's current adult content policy, and do not publish it where it does not belong. Check those rules before uploading. See [Rules for mods built on these hooks](/architecture/character-extension-points/#rules-for-mods-built-on-these-hooks) for a summary.
 
 ## What to expect next
 

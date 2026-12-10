@@ -62,6 +62,7 @@ export default defineConfig({
             { label: 'Workspace Crate DAG', slug: 'architecture/workspace-dag' },
             { label: 'USVFS & DirectStorage Layering', slug: 'architecture/vfs-and-directstorage' },
             { label: 'Runtime Asset Serving', slug: 'architecture/runtime-asset-serving' },
+            { label: 'Character Extension Points', slug: 'architecture/character-extension-points' },
             { label: 'Fault Isolation & SEH Crash Bundles', slug: 'architecture/fault-isolation-and-seh' },
             { label: 'Day-1 Recon Triage Playbook', slug: 'architecture/day1-recon-playbook' },
             { label: 'In-Game Self-Test', slug: 'architecture/in-game-self-test' },
