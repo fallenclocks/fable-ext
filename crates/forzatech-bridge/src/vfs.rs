@@ -281,48 +281,113 @@ impl VfsOverrideTable {
     }
 
     /// Mounts a virtual override, returning an [`OverrideHandle`].
+    ///
+    /// Each call rebuilds the redirect index, so mounting many files one at a time costs
+    /// time proportional to the square of the file count. Boot code should use
+    /// [`Self::mount_many`], which rebuilds the index once for the whole batch.
     pub fn mount(&self, vpath: &VPath, source: &OverrideSource) -> BridgeResult<OverrideHandle> {
-        let key = normalize_vpath_key(vpath.as_str());
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let handle = OverrideHandle(id);
-        let disk_path = match source {
-            OverrideSource::FilePath(p) => p.clone(),
-            OverrideSource::InMemory(bytes) => self.materialize_bytes_override(id, &key, bytes)?,
-        };
+        let mut handles = self.mount_many(std::iter::once((vpath, source)))?;
+        Ok(handles.remove(0))
+    }
+
+    /// Mounts every `(vpath, source)` pair as one batch and returns their handles in order.
+    ///
+    /// All payloads are materialized first, then the table and the redirect index are
+    /// rebuilt and published once, so the cost grows linearly with the total mount count.
+    /// The batch is all or nothing: if any in-memory payload cannot be written, nothing is
+    /// published. Later entries for the same path stack above earlier ones (last wins).
+    pub fn mount_many<'a, I>(&self, mounts: I) -> BridgeResult<Vec<OverrideHandle>>
+    where
+        I: IntoIterator<Item = (&'a VPath, &'a OverrideSource)>,
+    {
+        let mut staged = Vec::new();
+        let mut written: Vec<PathBuf> = Vec::new();
+        for (vpath, source) in mounts {
+            let key = normalize_vpath_key(vpath.as_str());
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let handle = OverrideHandle(id);
+            let disk_path = match source {
+                OverrideSource::FilePath(p) => p.clone(),
+                OverrideSource::InMemory(bytes) => {
+                    match self.materialize_bytes_override(id, &key, bytes) {
+                        Ok(path) => {
+                            written.push(path.clone());
+                            path
+                        }
+                        Err(err) => {
+                            for path in &written {
+                                let _ = fs::remove_file(path);
+                            }
+                            return Err(err);
+                        }
+                    }
+                }
+            };
+            staged.push(VfsMountedEntry {
+                handle,
+                vpath: vpath.clone(),
+                match_key: key,
+                disk_path,
+            });
+        }
+        if staged.is_empty() {
+            return Ok(Vec::new());
+        }
 
         let mut handles_guard = self.by_handle.lock().unwrap_or_else(|e| e.into_inner());
         let current = self.entries.load();
         let mut next = (**current).clone();
-        next.entry(key.clone()).or_default().push(VfsMountedEntry {
-            handle,
-            vpath: vpath.clone(),
-            match_key: key.clone(),
-            disk_path,
-        });
+        let mut handles = Vec::with_capacity(staged.len());
+        for entry in staged {
+            handles.push(entry.handle);
+            handles_guard.insert(entry.handle, entry.match_key.clone());
+            next.entry(entry.match_key.clone()).or_default().push(entry);
+        }
         self.publish(next);
-        handles_guard.insert(handle, key);
-        Ok(handle)
+        Ok(handles)
     }
 
     /// Unmounts a previously registered virtual override handle.
     pub fn unmount(&self, handle: OverrideHandle) -> BridgeResult<()> {
+        self.unmount_many(&[handle])
+    }
+
+    /// Unmounts every handle in `handles` and republishes the index once.
+    ///
+    /// Unknown handles are reported as an error after every known handle has been removed,
+    /// so a partial rollback still cleans up as much as it can.
+    pub fn unmount_many(&self, handles: &[OverrideHandle]) -> BridgeResult<()> {
+        if handles.is_empty() {
+            return Ok(());
+        }
         let mut handles_guard = self.by_handle.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(key) = handles_guard.remove(&handle) else {
-            return Err(BridgeError::UnknownHandle {
-                kind: "OverrideHandle",
-                handle: handle.raw(),
-            });
-        };
         let current = self.entries.load();
         let mut next = (**current).clone();
-        if let Some(stack) = next.get_mut(&key) {
-            stack.retain(|entry| entry.handle != handle);
-            if stack.is_empty() {
-                next.remove(&key);
+        let mut unknown = None;
+        let mut removed_any = false;
+        for &handle in handles {
+            let Some(key) = handles_guard.remove(&handle) else {
+                unknown.get_or_insert(handle);
+                continue;
+            };
+            removed_any = true;
+            if let Some(stack) = next.get_mut(&key) {
+                stack.retain(|entry| entry.handle != handle);
+                if stack.is_empty() {
+                    next.remove(&key);
+                }
             }
         }
-        self.publish(next);
-        Ok(())
+        if removed_any {
+            self.publish(next);
+        }
+        match unknown {
+            Some(handle) => Err(BridgeError::UnknownHandle {
+                kind: "OverrideHandle",
+                handle: handle.raw(),
+            }),
+            None => Ok(()),
+        }
     }
 
     fn publish(&self, next: BTreeMap<String, Vec<VfsMountedEntry>>) {

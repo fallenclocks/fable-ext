@@ -1,9 +1,10 @@
 //! Shared host runtime state, per-mod handle registry, and quarantine teardown.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::{Duration, Instant};
 
 use fablex_bridge_api::{CallbackHandle, DomainId, EngineBridge, OverrideHandle};
 use fablex_scene::{CallbackMultiplexer, Diagnostic, ModManifest};
@@ -12,7 +13,8 @@ use mlua::{Function, Lua, Result as LuaResult, Table};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::events::EventBus;
-use crate::sandbox::{classify_lua_error, LuaExecOutcome, QuotaState};
+use crate::sandbox::{classify_lua_error, in_frame_mode, LuaExecOutcome, QuotaState};
+use crate::scheduler::ModScheduler;
 
 /// Structured log entry emitted from Lua via `fablex.log.*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +68,8 @@ pub(crate) struct ModVmHandle {
     pub next_cb_token: AtomicU64,
     pub handles: Mutex<ModOwnedHandles>,
     pub config: RwLock<JsonMap<String, JsonValue>>,
+    /// Timers and tasks (`fablex.after`, `fablex.every`, `fablex.task`).
+    pub scheduler: Mutex<ModScheduler>,
 }
 
 impl ModVmHandle {
@@ -91,6 +95,11 @@ impl ModVmHandle {
     }
 
     pub fn register_lua_callback(&self, func: Function) -> LuaResult<u64> {
+        self.register_lua_value(mlua::Value::Function(func))
+    }
+
+    /// Stores `value` (a function or coroutine) in this VM's callback registry.
+    pub fn register_lua_value(&self, value: mlua::Value) -> LuaResult<u64> {
         let token = self.next_cb_token.fetch_add(1, Ordering::Relaxed);
         let table: Table = self
             .lua
@@ -101,8 +110,27 @@ impl ModVmHandle {
                     .set_named_registry_value("__fablex_callbacks", tbl.clone())?;
                 Ok::<Table, mlua::Error>(tbl)
             })?;
-        table.raw_set(token, func)?;
+        table.raw_set(token, value)?;
         Ok(token)
+    }
+
+    /// Drops a registry entry so the Lua garbage collector can free it.
+    pub fn release_lua_value(&self, token: u64) {
+        if let Ok(table) = self.lua.named_registry_value::<Table>("__fablex_callbacks") {
+            let _ = table.raw_set(token, mlua::Value::Nil);
+        }
+    }
+
+    /// Looks up a coroutine stored with [`Self::register_lua_value`].
+    pub fn lookup_lua_thread(&self, token: u64) -> Option<mlua::Thread> {
+        if !self.alive.load(Ordering::Acquire) {
+            return None;
+        }
+        let table: Table = self.lua.named_registry_value("__fablex_callbacks").ok()?;
+        match table.raw_get(token).ok()? {
+            mlua::Value::Thread(t) => Some(t),
+            _ => None,
+        }
     }
 
     pub fn lookup_lua_callback(&self, token: u64) -> Option<Function> {
@@ -133,6 +161,14 @@ pub(crate) struct HostShared {
     pub diagnostics_drained: std::sync::atomic::AtomicU64,
     pub logs: Mutex<Vec<ScriptLogEntry>>,
     pub addressing: RwLock<Option<Arc<dyn fablex_addrlib::Addressing>>>,
+    /// Game-time clock for timers and tasks, in microseconds. Advanced by each frame's
+    /// `dt`, so it stops while the game is not presenting frames.
+    pub clock_us: AtomicU64,
+    /// Mods whose per-frame work went over `max_instructions_per_tick` since the frame
+    /// runner last looked (soft trips; see `QuotaState::take_soft_trip`).
+    pub soft_overruns: Mutex<Vec<String>>,
+    /// Lua time spent per mod in the current frame (hooks, events, `on_tick`, timers).
+    pub frame_costs: Mutex<HashMap<String, Duration>>,
 }
 
 impl HostShared {
@@ -163,6 +199,9 @@ impl HostShared {
             diagnostics_drained: std::sync::atomic::AtomicU64::new(0),
             logs: Mutex::new(Vec::new()),
             addressing: RwLock::new(None),
+            clock_us: AtomicU64::new(0),
+            soft_overruns: Mutex::new(Vec::new()),
+            frame_costs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -294,8 +333,31 @@ impl HostShared {
         if !vm.alive.load(Ordering::Acquire) {
             return None;
         }
-        let _guard = vm.quota.enter_call();
-        match call(&vm) {
+        let timed = in_frame_mode().then(Instant::now);
+        let result = {
+            let _guard = vm.quota.enter_call();
+            call(&vm)
+        };
+        if let Some(start) = timed {
+            let took = start.elapsed();
+            let mut costs = self.frame_costs.lock().unwrap_or_else(|e| e.into_inner());
+            match costs.get_mut(&vm.mod_id) {
+                Some(total) => *total += took,
+                None => {
+                    costs.insert(vm.mod_id.clone(), took);
+                }
+            }
+        }
+        if vm.quota.take_soft_trip() {
+            // Per-frame work went over `max_instructions_per_tick`: this call is stopped,
+            // the mod keeps running, and the frame runner counts the overrun.
+            self.soft_overruns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(vm.mod_id.clone());
+            return None;
+        }
+        match result {
             Ok(val) => {
                 if vm.quota.is_tripped() {
                     let dummy = mlua::Error::RuntimeError(format!(

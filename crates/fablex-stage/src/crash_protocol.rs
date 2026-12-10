@@ -27,6 +27,12 @@ pub const RING_BUFFER_CAPACITY: usize = 250;
 /// Maximum UTF-8 byte length stored in a single ring buffer slot.
 pub const RING_SLOT_BYTES: usize = 512;
 
+/// Bytes reserved for the load-order and mod-graph snapshots in shared memory.
+///
+/// Compact JSON of a few thousand mods fits; past that, [`fit_json_array`] keeps the JSON
+/// valid and records how many entries were left out.
+pub const SNAPSHOT_LIST_BYTES: usize = 65_536;
+
 /// Ring-slot `seq` value while a writer owns the slot.
 const SLOT_BUSY: u32 = u32::MAX;
 
@@ -140,11 +146,11 @@ pub struct CrashSharedMemory {
     /// Snapshot `load_order.json` length.
     pub load_order_len: AtomicU32,
     /// Snapshot `load_order.json` UTF-8 bytes.
-    pub load_order_json: [AtomicU8; 16_384],
+    pub load_order_json: [AtomicU8; SNAPSHOT_LIST_BYTES],
     /// Snapshot `mod_graph.json` length.
     pub mod_graph_len: AtomicU32,
     /// Snapshot `mod_graph.json` UTF-8 bytes.
-    pub mod_graph_json: [AtomicU8; 16_384],
+    pub mod_graph_json: [AtomicU8; SNAPSHOT_LIST_BYTES],
     /// Snapshot `domains.json` length.
     pub domains_len: AtomicU32,
     /// Snapshot `domains.json` UTF-8 bytes.
@@ -201,9 +207,9 @@ impl CrashSharedMemory {
             error_code_len: AtomicU32::new(0),
             error_code: [const { AtomicU8::new(0) }; 16],
             load_order_len: AtomicU32::new(0),
-            load_order_json: [const { AtomicU8::new(0) }; 16_384],
+            load_order_json: [const { AtomicU8::new(0) }; SNAPSHOT_LIST_BYTES],
             mod_graph_len: AtomicU32::new(0),
-            mod_graph_json: [const { AtomicU8::new(0) }; 16_384],
+            mod_graph_json: [const { AtomicU8::new(0) }; SNAPSHOT_LIST_BYTES],
             domains_len: AtomicU32::new(0),
             domains_json: [const { AtomicU8::new(0) }; 8_192],
             environment_len: AtomicU32::new(0),
@@ -507,6 +513,50 @@ impl std::fmt::Write for StackLine {
             Err(std::fmt::Error)
         }
     }
+}
+
+/// Serializes `items` as a compact JSON array of at most `max_bytes` bytes.
+///
+/// When everything does not fit, it keeps as many leading items as fit and ends the array
+/// with `{"truncated":true,"total":N,"shown":K}`, so the snapshot stays valid JSON and the
+/// crash report still says how many mods there were. Cutting a string at a byte limit
+/// instead would leave invalid JSON that crash tools cannot read.
+#[must_use]
+pub fn fit_json_array(items: &[serde_json::Value], max_bytes: usize) -> String {
+    let encoded: Vec<String> = items
+        .iter()
+        .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "null".to_owned()))
+        .collect();
+    let full = 2 + encoded.iter().map(String::len).sum::<usize>() + encoded.len().saturating_sub(1);
+    if full <= max_bytes {
+        return format!("[{}]", encoded.join(","));
+    }
+    let total = encoded.len();
+    // Reserve room for the marker with the largest `shown` it could carry.
+    let marker_room = format!(r#",{{"truncated":true,"total":{total},"shown":{total}}}"#).len();
+    let mut out = String::from("[");
+    let mut shown = 0usize;
+    for item in &encoded {
+        let sep = usize::from(shown > 0);
+        if out.len() + sep + item.len() + marker_room + 1 > max_bytes {
+            break;
+        }
+        if sep == 1 {
+            out.push(',');
+        }
+        out.push_str(item);
+        shown += 1;
+    }
+    if shown > 0 {
+        out.push(',');
+    }
+    out.push_str(&format!(
+        r#"{{"truncated":true,"total":{total},"shown":{shown}}}]"#
+    ));
+    if out.len() > max_bytes {
+        return "[]".to_owned();
+    }
+    out
 }
 
 /// Returns the longest prefix of `s` that fits in `max` bytes without splitting a character.
@@ -1164,6 +1214,32 @@ pub(crate) mod win_host {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fit_json_array_keeps_valid_json_and_counts_what_was_cut() {
+        let items: Vec<serde_json::Value> = (0..5_000)
+            .map(|i| serde_json::json!(format!("some_long_mod_name_{i:05}")))
+            .collect();
+        let small = super::fit_json_array(&items[..3], 1_024);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&small).unwrap(),
+            serde_json::json!([
+                "some_long_mod_name_00000",
+                "some_long_mod_name_00001",
+                "some_long_mod_name_00002"
+            ])
+        );
+
+        let cut = super::fit_json_array(&items, super::SNAPSHOT_LIST_BYTES);
+        assert!(cut.len() <= super::SNAPSHOT_LIST_BYTES);
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(&cut).unwrap();
+        let marker = parsed.last().unwrap();
+        assert_eq!(marker["truncated"], true);
+        assert_eq!(marker["total"], 5_000);
+        let shown = marker["shown"].as_u64().unwrap() as usize;
+        assert_eq!(shown, parsed.len() - 1);
+        assert!(shown > 2_000, "only {shown} mod ids fit in 64 KiB");
+    }
+
     use super::*;
     use std::sync::Arc;
 

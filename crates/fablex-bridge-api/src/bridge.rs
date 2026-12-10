@@ -37,6 +37,45 @@ pub trait EngineBridge: Send + Sync {
     /// Unmounts a previously mounted virtual asset override handle.
     fn unmount_virtual_override(&self, handle: OverrideHandle) -> BridgeResult<()>;
 
+    /// Mounts a batch of overrides and returns their handles in input order.
+    ///
+    /// Boot mounts every mod's files through this call. Implementations should publish the
+    /// whole batch at once so the cost grows linearly with the file count; the default
+    /// mounts one at a time. The batch is all or nothing: on error, every override this
+    /// call already mounted is unmounted again.
+    fn mount_virtual_overrides(
+        &self,
+        mounts: Vec<(VPath, OverrideSource)>,
+    ) -> BridgeResult<Vec<OverrideHandle>> {
+        let mut handles = Vec::with_capacity(mounts.len());
+        for (vpath, source) in mounts {
+            match self.mount_virtual_override(&vpath, source) {
+                Ok(handle) => handles.push(handle),
+                Err(err) => {
+                    for handle in handles.into_iter().rev() {
+                        let _ = self.unmount_virtual_override(handle);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        Ok(handles)
+    }
+
+    /// Unmounts a batch of override handles.
+    ///
+    /// Removes every known handle, then reports the first failure, if any. The default
+    /// unmounts one at a time.
+    fn unmount_virtual_overrides(&self, handles: &[OverrideHandle]) -> BridgeResult<()> {
+        let mut first_err = None;
+        for &handle in handles {
+            if let Err(err) = self.unmount_virtual_override(handle) {
+                first_err.get_or_insert(err);
+            }
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+
     /// Resolves a byte-pattern signature in the target executable, returning
     /// [`crate::BridgeError::SignatureUnresolved`] (`FX-E302`) if not found.
     fn resolve_signature(&self, pattern: &BytePattern) -> BridgeResult<usize>;

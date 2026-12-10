@@ -203,6 +203,25 @@ impl EngineBridge for ForzaTechBridge {
         self.vfs.unmount(handle)
     }
 
+    fn mount_virtual_overrides(
+        &self,
+        mounts: Vec<(VPath, OverrideSource)>,
+    ) -> BridgeResult<Vec<OverrideHandle>> {
+        let handles = self
+            .vfs
+            .mount_many(mounts.iter().map(|(vpath, source)| (vpath, source)))?;
+        self.recon.record_vfs(format!(
+            "mounted {} overrides in one batch ({} distinct paths now mounted)",
+            handles.len(),
+            self.vfs.mounted_vpath_count()
+        ));
+        Ok(handles)
+    }
+
+    fn unmount_virtual_overrides(&self, handles: &[OverrideHandle]) -> BridgeResult<()> {
+        self.vfs.unmount_many(handles)
+    }
+
     fn resolve_signature(&self, pattern: &BytePattern) -> BridgeResult<usize> {
         let cached = self
             .signature_cache

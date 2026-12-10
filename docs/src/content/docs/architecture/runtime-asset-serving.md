@@ -46,6 +46,13 @@ File hooks run on the game's streaming threads, so they must be cheap and must n
 
 - **Precomputed index.** Mounting or unmounting rebuilds a `RedirectIndex` off the hot path and
   swaps it in atomically (`ArcSwap`). Lookups never take a lock.
+- **One rebuild at boot.** Boot mounts every mod's files in a single batch
+  (`EngineBridge::mount_virtual_overrides` / `VfsOverrideTable::mount_many`), so the index is
+  built once and boot time grows linearly with the number of replaced files. Mounting files one
+  at a time rebuilds the index each time; that took about 8 minutes for 20,000 files, against
+  about 35 ms for the batch (release build). Lookups cost about 0.2 µs per file open at any size.
+  `cargo test -p forzatech-bridge --release --test vfs_scale -- --ignored --nocapture` prints
+  the benchmark.
 - **No allocation.** `VfsOverrideTable::resolve_wide` takes the raw UTF-16 path straight from
   the hook. One right-to-left pass hashes every `\`-separated suffix; candidates are confirmed by
   a case-insensitive compare. The redirect target is stored as a NUL-terminated UTF-16 path, so

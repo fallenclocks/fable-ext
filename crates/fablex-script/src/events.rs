@@ -21,22 +21,25 @@ pub type EventHandlerFn = Arc<dyn Fn(&str, &JsonValue) + Send + Sync>;
 #[derive(Clone)]
 struct Subscription {
     id: u64,
-    mod_id: String,
-    topic: String,
+    mod_id: Arc<str>,
     handler: EventHandlerFn,
 }
+
+/// Subscribers of one topic. Shared behind an `Arc`, so sending an event takes one
+/// reference count instead of copying every subscription; changes copy only that topic.
+type SubList = Arc<Vec<Subscription>>;
 
 /// Cross-VM typed event bus backing `fablex.events`.
 #[derive(Default)]
 pub struct EventBus {
     next_id: AtomicU64,
-    subs_by_topic: RwLock<BTreeMap<String, Vec<Subscription>>>,
+    subs_by_topic: RwLock<BTreeMap<String, SubList>>,
 }
 
 impl fmt::Debug for EventBus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let guard = self.subs_by_topic.read().unwrap_or_else(|e| e.into_inner());
-        let total: usize = guard.values().map(Vec::len).sum();
+        let total: usize = guard.values().map(|l| l.len()).sum();
         f.debug_struct("EventBus")
             .field("topics", &guard.len())
             .field("subscriptions", &total)
@@ -59,6 +62,23 @@ pub enum EventEmitError {
         /// Configured recursion limit.
         max: usize,
     },
+}
+
+/// Removes matching subscriptions, copying only the topics that change. Returns the count.
+fn remove_where(
+    subs: &mut BTreeMap<String, SubList>,
+    matches: impl Fn(&Subscription) -> bool,
+) -> usize {
+    let mut removed = 0usize;
+    subs.retain(|_, list| {
+        let hits = list.iter().filter(|s| matches(s)).count();
+        if hits > 0 {
+            removed += hits;
+            Arc::make_mut(list).retain(|s| !matches(s));
+        }
+        !list.is_empty()
+    });
+    removed
 }
 
 thread_local! {
@@ -116,15 +136,14 @@ impl EventBus {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let sub = Subscription {
             id,
-            mod_id: mod_id.into(),
-            topic: topic.clone(),
+            mod_id: Arc::from(mod_id.into()),
             handler,
         };
         let mut guard = self
             .subs_by_topic
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        guard.entry(topic).or_default().push(sub);
+        Arc::make_mut(guard.entry(topic).or_default()).push(sub);
         Ok(id)
     }
 
@@ -134,16 +153,8 @@ impl EventBus {
             .subs_by_topic
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        let mut removed = false;
-        guard.retain(|_, list| {
-            let before = list.len();
-            list.retain(|s| !(s.id == sub_id && s.mod_id == mod_id));
-            if list.len() != before {
-                removed = true;
-            }
-            !list.is_empty()
-        });
-        removed
+        let removed = remove_where(&mut guard, |s| s.id == sub_id && &*s.mod_id == mod_id);
+        removed > 0
     }
 
     /// Removes a subscription unconditionally by `sub_id`, returning `true` if removed.
@@ -152,16 +163,7 @@ impl EventBus {
             .subs_by_topic
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        let mut removed = false;
-        guard.retain(|_, list| {
-            let before = list.len();
-            list.retain(|s| s.id != sub_id);
-            if list.len() != before {
-                removed = true;
-            }
-            !list.is_empty()
-        });
-        removed
+        remove_where(&mut guard, |s| s.id == sub_id) > 0
     }
 
     /// Removes all subscriptions owned by `mod_id` (used for quarantine, hot-reload, rollback).
@@ -170,14 +172,7 @@ impl EventBus {
             .subs_by_topic
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        let mut removed = 0usize;
-        guard.retain(|_, list| {
-            let before = list.len();
-            list.retain(|s| s.mod_id != mod_id);
-            removed += before - list.len();
-            !list.is_empty()
-        });
-        removed
+        remove_where(&mut guard, |s| &*s.mod_id == mod_id)
     }
 
     /// Dispatches `topic` with a cloned JSON payload across all subscribers without holding
@@ -189,28 +184,34 @@ impl EventBus {
             return Err(EventEmitError::EmptyTopic);
         }
         let _depth = DispatchDepthGuard::enter(topic)?;
-        let snapshot: Vec<Subscription> = {
-            let guard = self.subs_by_topic.read().unwrap_or_else(|e| e.into_inner());
-            guard.get(topic).cloned().unwrap_or_default()
+        // Handlers run without the lock held (they may subscribe or emit); the `Arc`
+        // keeps this snapshot alive even if the topic changes meanwhile.
+        let Some(snapshot) = self
+            .subs_by_topic
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(topic)
+            .cloned()
+        else {
+            return Ok(0);
         };
-        let count = snapshot.len();
-        for sub in snapshot {
-            (sub.handler)(&sub.topic, payload);
+        for sub in snapshot.iter() {
+            (sub.handler)(topic, payload);
         }
-        Ok(count)
+        Ok(snapshot.len())
     }
 
     /// Returns the active subscription count for `topic`.
     #[must_use]
     pub fn subscriber_count(&self, topic: &str) -> usize {
         let guard = self.subs_by_topic.read().unwrap_or_else(|e| e.into_inner());
-        guard.get(topic).map_or(0, Vec::len)
+        guard.get(topic).map_or(0, |l| l.len())
     }
 
     /// Returns the total active subscription count across all topics.
     #[must_use]
     pub fn total_subscriptions(&self) -> usize {
         let guard = self.subs_by_topic.read().unwrap_or_else(|e| e.into_inner());
-        guard.values().map(Vec::len).sum()
+        guard.values().map(|l| l.len()).sum()
     }
 }

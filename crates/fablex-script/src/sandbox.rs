@@ -6,10 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use fablex_scene::{
-    Diagnostic, ErrorCode, LuaLimits, Severity, DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL,
-    DEFAULT_LUA_MAX_MEMORY_BYTES,
-};
+use fablex_scene::{Diagnostic, ErrorCode, LuaLimits, Severity};
 use mlua::{
     ChunkMode, Error as LuaError, Function, HookTriggers, Lua, LuaOptions, MultiValue,
     Result as LuaResult, StdLib, Table, Thread, Value, Variadic, VmState,
@@ -20,40 +17,78 @@ use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 /// `xpcall` cannot catch and survive resource exhaustion (`FX-E402`).
 pub(crate) const QUOTA_SENTINEL: &str = "__FABLEX_FX_E402_QUOTA__";
 
+thread_local! {
+    /// Set while the host runs per-frame Lua work, so the outermost call on this thread
+    /// uses the smaller per-tick instruction limit.
+    static FRAME_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with per-frame quota rules: any outermost mod call started inside it gets the
+/// mod's `max_instructions_per_tick` limit, and going over is a soft trip (see
+/// [`QuotaState::take_soft_trip`]) instead of a quarantine.
+pub(crate) fn with_frame_mode<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FRAME_MODE.with(|m| m.set(self.0));
+        }
+    }
+    let _reset = Reset(FRAME_MODE.with(|m| m.replace(true)));
+    f()
+}
+
+/// True while [`with_frame_mode`] is active on this thread.
+pub(crate) fn in_frame_mode() -> bool {
+    FRAME_MODE.with(std::cell::Cell::get)
+}
+
 /// Shared resource-limit state for one isolated mod Lua 5.4 VM.
 #[derive(Debug)]
 pub(crate) struct QuotaState {
     pub max_memory_bytes: usize,
     pub effective_memory_bytes: AtomicUsize,
     pub max_instructions: u64,
+    /// Limit for per-frame work (`max_instructions_per_tick`, clamped to `max_instructions`).
+    pub max_instructions_per_tick: u64,
+    /// Limit of the current outermost call: per-call, or per-tick inside frame work.
+    pub call_limit: AtomicU64,
+    /// True while the current outermost call is per-frame work.
+    pub frame_call: AtomicBool,
     pub step: u32,
     pub active_calls: AtomicUsize,
     pub instructions: AtomicU64,
     pub tripped_instructions: AtomicBool,
     pub tripped_memory: AtomicBool,
+    /// Per-frame work went over the per-tick limit: the call is stopped, but the mod is not
+    /// quarantined for it unless it keeps happening.
+    pub tripped_tick: AtomicBool,
 }
 
 impl QuotaState {
     pub fn new(limits: &LuaLimits) -> Self {
         let max_instructions = limits.max_instructions_per_call.max(1);
-        let step = (max_instructions / 10).clamp(1, 500) as u32;
+        let max_instructions_per_tick = limits.max_instructions_per_tick.clamp(1, max_instructions);
+        // The hook fires every `step` instructions, so a step must stay well under the
+        // smallest limit it enforces.
+        let step = (max_instructions_per_tick / 10).clamp(1, 500) as u32;
         Self {
             max_memory_bytes: limits.max_memory_bytes,
             effective_memory_bytes: AtomicUsize::new(limits.max_memory_bytes),
             max_instructions,
+            max_instructions_per_tick,
+            call_limit: AtomicU64::new(max_instructions),
+            frame_call: AtomicBool::new(false),
             step,
             active_calls: AtomicUsize::new(0),
             instructions: AtomicU64::new(0),
             tripped_instructions: AtomicBool::new(false),
             tripped_memory: AtomicBool::new(false),
+            tripped_tick: AtomicBool::new(false),
         }
     }
 
     pub fn from_optional(limits: Option<&LuaLimits>) -> Self {
-        let effective = limits.cloned().unwrap_or(LuaLimits {
-            max_memory_bytes: DEFAULT_LUA_MAX_MEMORY_BYTES,
-            max_instructions_per_call: DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL,
-        });
+        let effective = limits.cloned().unwrap_or_default();
         Self::new(&effective)
     }
 
@@ -66,6 +101,7 @@ impl QuotaState {
     pub fn is_tripped(&self) -> bool {
         self.tripped_instructions.load(Ordering::Acquire)
             || self.tripped_memory.load(Ordering::Acquire)
+            || self.tripped_tick.load(Ordering::Acquire)
     }
 
     #[inline]
@@ -78,10 +114,71 @@ impl QuotaState {
         self.tripped_memory.store(true, Ordering::Release);
     }
 
+    /// Instruction limit of the current call (the per-call limit outside any call).
+    #[inline]
+    pub fn current_limit(&self) -> u64 {
+        if self.active_calls.load(Ordering::Acquire) > 0 {
+            self.call_limit.load(Ordering::Acquire)
+        } else {
+            self.max_instructions
+        }
+    }
+
+    /// Marks the current call as over its instruction limit: a soft trip for per-frame
+    /// work under the per-tick limit, a hard (quarantining) trip otherwise.
+    pub fn trip_instruction_limit(&self) {
+        let soft = self.active_calls.load(Ordering::Acquire) > 0
+            && self.frame_call.load(Ordering::Acquire)
+            && self.call_limit.load(Ordering::Acquire) < self.max_instructions;
+        if soft {
+            self.tripped_tick.store(true, Ordering::Release);
+        } else {
+            self.trip_instructions();
+        }
+    }
+
+    /// Error raised when the current call is over its instruction limit.
+    pub fn instruction_error(&self, context: &str) -> LuaError {
+        if self.tripped_tick.load(Ordering::Acquire)
+            && !self.tripped_instructions.load(Ordering::Acquire)
+        {
+            LuaError::RuntimeError(format!(
+                "{QUOTA_SENTINEL}: per-frame instruction budget ({}) exceeded{context}",
+                self.max_instructions_per_tick
+            ))
+        } else {
+            LuaError::RuntimeError(format!(
+                "{QUOTA_SENTINEL}: instruction budget ({}) exceeded{context}",
+                self.max_instructions
+            ))
+        }
+    }
+
+    /// If the last call only went over the per-tick limit, clears that trip so the mod
+    /// keeps running and returns `true`. Returns `false` for hard trips or no trip.
+    pub fn take_soft_trip(&self) -> bool {
+        if self.tripped_instructions.load(Ordering::Acquire)
+            || self.tripped_memory.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        self.tripped_tick.swap(false, Ordering::AcqRel)
+    }
+
     pub fn enter_call(&self) -> QuotaCallGuard<'_> {
         let prev_depth = self.active_calls.fetch_add(1, Ordering::AcqRel);
         if prev_depth == 0 {
+            let frame = FRAME_MODE.with(std::cell::Cell::get);
             self.instructions.store(0, Ordering::Release);
+            self.frame_call.store(frame, Ordering::Release);
+            self.call_limit.store(
+                if frame {
+                    self.max_instructions_per_tick
+                } else {
+                    self.max_instructions
+                },
+                Ordering::Release,
+            );
         }
         QuotaCallGuard { quota: self }
     }
@@ -96,6 +193,10 @@ impl Drop for QuotaCallGuard<'_> {
         let prev = self.quota.active_calls.fetch_sub(1, Ordering::AcqRel);
         if prev <= 1 {
             self.quota.instructions.store(0, Ordering::Release);
+            self.quota.frame_call.store(false, Ordering::Release);
+            self.quota
+                .call_limit
+                .store(self.quota.max_instructions, Ordering::Release);
         }
     }
 }
@@ -125,11 +226,8 @@ fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState) -> LuaResult<VmState> {
             "{QUOTA_SENTINEL}: memory limit ({mem_cap} bytes) exceeded"
         )));
     }
-    if q.tripped_instructions.load(Ordering::Acquire) {
-        return Err(LuaError::RuntimeError(format!(
-            "{QUOTA_SENTINEL}: instruction budget ({}) exceeded",
-            q.max_instructions
-        )));
+    if q.tripped_instructions.load(Ordering::Acquire) || q.tripped_tick.load(Ordering::Acquire) {
+        return Err(q.instruction_error(""));
     }
 
     if lua_ref.used_memory() > mem_cap {
@@ -142,12 +240,9 @@ fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState) -> LuaResult<VmState> {
     if q.active_calls.load(Ordering::Acquire) > 0 {
         let step = u64::from(q.step);
         let prev = q.instructions.fetch_add(step, Ordering::AcqRel);
-        if prev.saturating_add(step) > q.max_instructions {
-            q.trip_instructions();
-            return Err(LuaError::RuntimeError(format!(
-                "{QUOTA_SENTINEL}: instruction budget ({}) exceeded",
-                q.max_instructions
-            )));
+        if prev.saturating_add(step) > q.call_limit.load(Ordering::Acquire) {
+            q.trip_instruction_limit();
+            return Err(q.instruction_error(""));
         }
     }
 
@@ -390,11 +485,10 @@ fn check_quota_after_protected(lua_ref: &Lua, quota: &QuotaState) -> LuaResult<(
             "{QUOTA_SENTINEL}: memory limit ({mem_cap} bytes) exceeded"
         )));
     }
-    if quota.tripped_instructions.load(Ordering::Acquire) {
-        return Err(LuaError::RuntimeError(format!(
-            "{QUOTA_SENTINEL}: instruction budget ({}) exceeded",
-            quota.max_instructions
-        )));
+    if quota.tripped_instructions.load(Ordering::Acquire)
+        || quota.tripped_tick.load(Ordering::Acquire)
+    {
+        return Err(quota.instruction_error(""));
     }
     if lua_ref.used_memory() > mem_cap {
         quota.trip_memory();

@@ -646,6 +646,11 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     script_host.set_addressing(
         crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
     );
+    script_host.set_frame_settings(fablex_script::FrameSettings {
+        budget: std::time::Duration::from_micros(rt.boot_cfg.lua_frame_budget_us),
+        slow_mod: std::time::Duration::from_micros(rt.boot_cfg.lua_slow_mod_us),
+        throttle_slow_mods: rt.boot_cfg.lua_throttle_slow_mods,
+    });
     // The self-test listens before any plugin or script loads, so boot-time reports count.
     crate::selftest::attach_event_bus(script_host.event_bus());
 
@@ -887,13 +892,17 @@ fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         }
     }
 
+    // Lua: `tick` hooks, `on_tick`, timers and tasks, inside the shared frame budget.
+    let frame = live.script_host.run_frame(dt_seconds);
+    for ev in &frame.events {
+        emit_log(
+            &rt.mods_dir,
+            rt.crashwatch.as_ref(),
+            &frame_event_log_line(ev),
+        );
+    }
     let mut hook_ctx = HookContext::tick(dt_seconds);
-    live.script_host
-        .dispatch_hook(&HookPoint::Tick, &mut hook_ctx);
     rt.bridge.dispatch_hook(HookPoint::Tick, &mut hook_ctx);
-    let _ = live
-        .script_host
-        .dispatch_lifecycle_global("on_tick", Some(f64::from(dt_seconds)));
     live.native_plugins.tick_all(dt_seconds);
 
     if rt.world_ready_count == 0 {
@@ -1056,6 +1065,63 @@ fn selftest_cosave_roundtrip(save_path: &Path) -> Result<String, String> {
     }
     notify_game_loaded(save_path)?;
     Ok(format!("co-save written ({size} bytes) and read back"))
+}
+
+/// Structured log line for a frame-runner event (`FX-W410`, `FX-W411`, `FX-I411`, `FX-W412`).
+fn frame_event_log_line(ev: &fablex_script::FrameEvent) -> String {
+    use fablex_script::FrameEvent;
+    let line = match ev {
+        FrameEvent::TickOverBudget {
+            mod_id,
+            limit,
+            strikes,
+            quarantined,
+        } => serde_json::json!({
+            "code": "FX-W410",
+            "level": "warn",
+            "component": "fablex-frame",
+            "mod_id": mod_id,
+            "message": "Lua work went over max_instructions_per_tick and was stopped for this frame",
+            "limit": limit,
+            "strikes": strikes,
+            "quarantined": quarantined,
+        }),
+        FrameEvent::SlowMod {
+            mod_id,
+            avg_ms,
+            interval,
+        } => serde_json::json!({
+            "code": "FX-W411",
+            "level": "warn",
+            "component": "fablex-frame",
+            "mod_id": mod_id,
+            "message": "Lua mod is slow; throttled to run every `interval` frames",
+            "avg_ms": avg_ms,
+            "interval": interval,
+        }),
+        FrameEvent::Recovered { mod_id, interval } => serde_json::json!({
+            "code": "FX-I411",
+            "level": "info",
+            "component": "fablex-frame",
+            "mod_id": mod_id,
+            "message": "Lua mod is fast again",
+            "interval": interval,
+        }),
+        FrameEvent::BudgetExceeded {
+            frames_over,
+            deferred_runs,
+            budget_ms,
+        } => serde_json::json!({
+            "code": "FX-W412",
+            "level": "warn",
+            "component": "fablex-frame",
+            "message": "Lua work went over the shared frame budget; some mods ran a frame late",
+            "frames_over": frames_over,
+            "deferred_runs": deferred_runs,
+            "budget_ms": budget_ms,
+        }),
+    };
+    line.to_string()
 }
 
 /// Fires `on_world_ready` (Lua global, `WorldReady` hook point, native plugins).
@@ -1441,22 +1507,32 @@ fn update_crashwatch_snapshots(rt: &StageRuntime) {
     let Some(ref cw) = rt.crashwatch else {
         return;
     };
-    let load_order_json =
-        serde_json::to_string_pretty(&rt.load_order).unwrap_or_else(|_| "[]".to_string());
-    let mod_graph_json = serde_json::to_string_pretty(
-        &rt.resolved_mods
-            .iter()
-            .map(|m| {
-                serde_json::json!({
-                    "mod_id": m.mod_id,
-                    "version": m.manifest.version,
-                    "dependencies": m.manifest.dependencies,
-                    "disabled": rt.disabled_mods.contains(&m.mod_id),
-                })
+    // Compact JSON, cut item by item so the snapshot stays valid with thousands of mods.
+    let load_order_items: Vec<serde_json::Value> = rt
+        .load_order
+        .iter()
+        .map(|id| serde_json::Value::String(id.clone()))
+        .collect();
+    let load_order_json = crate::crash_protocol::fit_json_array(
+        &load_order_items,
+        crate::crash_protocol::SNAPSHOT_LIST_BYTES,
+    );
+    let mod_graph_items: Vec<serde_json::Value> = rt
+        .resolved_mods
+        .iter()
+        .map(|m| {
+            serde_json::json!({
+                "mod_id": m.mod_id,
+                "version": m.manifest.version,
+                "dependencies": m.manifest.dependencies,
+                "disabled": rt.disabled_mods.contains(&m.mod_id),
             })
-            .collect::<Vec<_>>(),
-    )
-    .unwrap_or_else(|_| "[]".to_string());
+        })
+        .collect();
+    let mod_graph_json = crate::crash_protocol::fit_json_array(
+        &mod_graph_items,
+        crate::crash_protocol::SNAPSHOT_LIST_BYTES,
+    );
     let domains_json = serde_json::to_string(&domain_availability_map(&*rt.bridge))
         .unwrap_or_else(|_| "{}".to_string());
     let env_json = serde_json::json!({
@@ -1515,6 +1591,10 @@ fn materialize_cache_and_vfs(
     let cache_dir = mods_dir.join("_runtime").join("cache");
     fs::create_dir_all(&cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
 
+    // Every override goes into one batch: the bridge rebuilds its redirect index once, so
+    // boot time grows linearly with the number of replaced files. Patched documents come
+    // first and asset layers after them, so an asset layer for the same path wins.
+    let mut mounts: Vec<(VPath, OverrideSource)> = Vec::with_capacity(patched_docs.len());
     for (vpath, doc) in patched_docs {
         let rel = vpath.as_str().trim_start_matches('/');
         let out_file = cache_dir.join(rel);
@@ -1530,24 +1610,26 @@ fn materialize_cache_and_vfs(
         fs::write(&out_file, &serialized)
             .map_err(|e| format!("write cache file {}: {e}", out_file.display()))?;
         tx.record_cache_file(out_file.clone());
-
-        let handle = bridge
-            .mount_virtual_override(vpath, OverrideSource::FilePath(out_file))
-            .map_err(|e| format!("mount patched '{vpath}': {e}"))?;
-        tx.record_bridge_override(bridge.clone(), handle, vpath.to_string());
+        mounts.push((vpath.clone(), OverrideSource::FilePath(out_file)));
     }
-
-    for layer in vfs.active_overrides() {
-        let handle = bridge
-            .mount_virtual_override(&layer.vpath, layer.source.clone())
-            .map_err(|e| format!("mount VFS layer '{}': {e}", layer.vpath))?;
-        tx.record_bridge_override(bridge.clone(), handle, layer.vpath.to_string());
+    let active_layers = vfs.active_overrides();
+    for layer in &active_layers {
+        mounts.push((layer.vpath.clone(), layer.source.clone()));
     }
+    let mount_count = mounts.len();
+    let handles = bridge
+        .mount_virtual_overrides(mounts)
+        .map_err(|e| format!("mount {mount_count} overrides: {e}"))?;
+    tx.record_bridge_overrides(
+        bridge.clone(),
+        handles,
+        format!("{mount_count} boot overrides"),
+    );
 
     let manifest_cache = cache_dir.join("cache_index.json");
     let index_json = serde_json::json!({
         "patched_targets": patched_docs.keys().map(|v| v.as_str()).collect::<Vec<_>>(),
-        "vfs_layers": vfs.active_overrides().len(),
+        "vfs_layers": active_layers.len(),
     })
     .to_string();
     fs::write(&manifest_cache, index_json)

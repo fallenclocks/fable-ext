@@ -1075,3 +1075,40 @@ fn excluded_mods_are_skipped_and_dependents_report_fx_e102() {
         with_lo.diagnostics
     );
 }
+
+#[test]
+fn multiplexer_registers_ten_thousand_hooks_without_copying_everything() {
+    // Each registration used to copy and re-sort every callback of every hook point.
+    let mux = CallbackMultiplexer::new();
+    let points = [
+        HookPoint::Tick,
+        HookPoint::WorldReady,
+        HookPoint::UiRender,
+        HookPoint::MenuEvent,
+    ];
+    let start = std::time::Instant::now();
+    for i in 0..10_000usize {
+        let mod_id = format!("mod_{:03}", i % 250);
+        let _ = mux.register(
+            mod_id,
+            points[i % points.len()].clone(),
+            (i % 7) as i32,
+            Arc::new(|_ctx: &mut HookContext| HookControl::Continue),
+        );
+    }
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
+    assert_eq!(mux.total_count(), 10_000);
+
+    // Order is still (priority, registration order).
+    let prios: Vec<i32> = mux
+        .entries_for(&HookPoint::Tick)
+        .into_iter()
+        .map(|(_, _, p)| p)
+        .collect();
+    assert!(prios.windows(2).all(|w| w[0] <= w[1]));
+
+    // Detaching one mod leaves the other hook points' lists untouched.
+    assert_eq!(mux.detach_mod("mod_000"), 40);
+    assert_eq!(mux.total_count(), 9_960);
+}

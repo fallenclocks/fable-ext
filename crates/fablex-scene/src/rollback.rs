@@ -21,6 +21,11 @@ enum RollbackStep {
         handle: OverrideHandle,
         label: String,
     },
+    UnmountBridgeOverrides {
+        bridge: Arc<dyn EngineBridge>,
+        handles: Vec<OverrideHandle>,
+        label: String,
+    },
     UnregisterBridgeCallback {
         bridge: Arc<dyn EngineBridge>,
         handle: CallbackHandle,
@@ -48,6 +53,9 @@ impl RollbackStep {
             Self::UnmountBridgeOverride { handle, label, .. } => {
                 format!("unmount override #{:?} ({label})", handle.raw())
             }
+            Self::UnmountBridgeOverrides { handles, label, .. } => {
+                format!("unmount {} overrides ({label})", handles.len())
+            }
             Self::UnregisterBridgeCallback { handle, .. } => {
                 format!("unregister bridge callback #{}", handle.raw())
             }
@@ -66,6 +74,11 @@ impl RollbackStep {
         match self {
             Self::UnmountBridgeOverride { bridge, handle, .. } => bridge
                 .unmount_virtual_override(handle)
+                .map_err(|e| e.to_string()),
+            Self::UnmountBridgeOverrides {
+                bridge, handles, ..
+            } => bridge
+                .unmount_virtual_overrides(&handles)
                 .map_err(|e| e.to_string()),
             Self::UnregisterBridgeCallback { bridge, handle } => bridge
                 .unregister_callback(handle)
@@ -154,6 +167,24 @@ impl TransactionLog {
         self.steps.push(RollbackStep::UnmountBridgeOverride {
             bridge,
             handle,
+            label: label.into(),
+        });
+    }
+
+    /// Records a batch of overrides mounted on `bridge` with one call, undone as one step
+    /// (see [`EngineBridge::unmount_virtual_overrides`]).
+    pub fn record_bridge_overrides(
+        &mut self,
+        bridge: Arc<dyn EngineBridge>,
+        handles: Vec<OverrideHandle>,
+        label: impl Into<String>,
+    ) {
+        if handles.is_empty() {
+            return;
+        }
+        self.steps.push(RollbackStep::UnmountBridgeOverrides {
+            bridge,
+            handles,
             label: label.into(),
         });
     }

@@ -39,6 +39,16 @@ kill_switch = false       # true = FX-E501, fable-ext stays off (also: FABLEX_DI
                           # or an empty _config/DISABLE_FABLEX file)
 allow_store_build = false # Store/Game Pass builds are refused (FX-E502)
 
+[lua]
+# Shared Lua time per frame, across all Lua mods. Once a frame's Lua work passes it, the
+# remaining mods run next frame instead (their on_tick gets the combined dt). 0 = never defer.
+frame_budget_ms = 2.0
+# A mod whose Lua work averages more than this per frame is slow: FX-W411, then throttled.
+slow_mod_ms = 1.0
+# true = slow mods run every 2nd, 4th, then 8th frame until they are fast again (FX-I411).
+# false = only warn.
+throttle_slow_mods = true
+
 [dev]
 # Watch mods' scripts/ folders and hot-reload Lua on change. Off for players.
 hot_reload = true
@@ -55,6 +65,8 @@ game_build_override = "1.0.0.0"
 enabled = false
 plan = "_selftest/plan.json"
 ```
+
+Both `[lua]` times accept 0 to 100 ms. See [Keep frames smooth](/cookbook/tier2-lua-scripting/#keep-frames-smooth) for what mod authors should do.
 
 The executable name for Fable is not confirmed until Early Access, so the shipped config leaves `allowed_exes` unset (any executable except the built-in deny list).
 

@@ -55,7 +55,7 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
 | `FX-E401` | `error` | Tier 2 Lua 5.4 syntax or runtime error; offending mod is quarantined (all its callbacks detached) with file/line traceback while host and healthy mods stay alive. | Fix the Lua error shown in the traceback inside `scripts/*.lua`; hot-reload clears quarantine once fixed. |
-| `FX-E402` | `error` | Tier 2 Lua mod exceeded `max_memory_bytes` or `max_instructions_per_call` budget and was quarantined. | Optimize allocations/loops in the callback or raise `lua_limits` in `manifest.json` if justified. |
+| `FX-E402` | `error` | Tier 2 Lua mod exceeded `max_memory_bytes` or `max_instructions_per_call`, or went over `max_instructions_per_tick` three times within about 10 seconds (600 frames), and was quarantined. | Optimize allocations/loops, spread per-frame work with `fablex.task`, or raise `lua_limits` in `manifest.json` if justified. |
 | `FX-E403` | `error` | Co-save could not be written next to the game save, or the existing `<save>.fablex` file was unreadable. A corrupt file is renamed to `<save>.fablex.corrupt`; a file that exists but can't be read is left in place and moved to `<save>.fablex.unread` before the next save. Either way the session starts with an empty co-save. | Check disk space and write access to the save folder. Send the `.fablex.corrupt` file with your bug report. |
 | `FX-E405` | `error` | Tier 3 native plugin triggered an SEH hardware fault (e.g. `STATUS_ACCESS_VIOLATION`), attributed at the FFI boundary before fail-fast + crash zip capture. | Inspect `attribution.json` and `crash.dmp` inside `FableExtMods/_runtime/crash_reports/crash_report_*.zip` and disable or fix the attributed DLL. |
 | `FX-E406` | `error` / `warning` | Tier 3 native plugin returned a logical `FablexStatus::Err*` error code. | Check structured logs for the `FablexStatus` code and plugin `mod_id`. |
@@ -85,3 +85,7 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-W001` | `warn` | This executable is not in `boot.allowed_exes` (or is a known crash reporter/launcher); FableExt stays passive. |
 | `FX-W002` | `warn` | No file version in the game executable; `game_build_range` checks are skipped (any hash or Steam build id is still logged). |
 | `FX-W003` | `warn` | No DX12 Present was seen within `boot.stage1_fallback_seconds`; Stage 1 ran without a frame hook and scripts will not tick. |
+| `FX-W410` | `warn` | A Lua mod's work in one frame (`on_tick`, timers, tasks, `tick` hooks) went over `lua_limits.max_instructions_per_tick` and was stopped for that frame. The mod keeps running; the third overrun within 600 frames quarantines it (`FX-E402`). Also shown in the console. |
+| `FX-W411` | `warn` | A Lua mod's work averages more than `lua.slow_mod_ms` per frame. With `lua.throttle_slow_mods` on, it now runs every 2nd, 4th or 8th frame (`interval`). Also shown in the console. |
+| `FX-I411` | `info` | A throttled Lua mod is fast again and runs more often (`interval` 1 = every frame). |
+| `FX-W412` | `warn` | Lua work went over the shared `lua.frame_budget_ms`, so some mods ran a frame late. Logged at most once every 600 frames with counts. |

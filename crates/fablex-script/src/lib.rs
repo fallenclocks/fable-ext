@@ -13,11 +13,13 @@ mod bindings;
 pub mod codegen;
 pub mod console;
 pub mod events;
+pub mod frame;
 mod gameplay;
 pub mod host;
 mod lua_pattern;
 mod runtime;
 mod sandbox;
+mod scheduler;
 mod string_guard;
 pub mod syntax;
 
@@ -36,6 +38,8 @@ pub const WORKSPACE_DEPS: &[&str] = &[
 pub use codegen::generate_luals_stubs;
 pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
 pub use events::{EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH};
+pub use frame::{FrameEvent, FrameReport, FrameSettings, ModFrameStats};
 pub use host::{ScriptHost, ScriptHostOptions};
 pub use runtime::{ModVmStatus, ScriptLogEntry};
+pub use scheduler::MAX_PENDING_PER_MOD;
 pub use syntax::{check_lua_syntax, check_mod_scripts};

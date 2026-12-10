@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::{EngineBridge, HookContext, HookPoint};
@@ -13,16 +14,21 @@ use fablex_scene::{
     TransactionLog,
 };
 use fablex_sdk::{validate_mod_id, CoSaveStore};
-use mlua::{ChunkMode, Function, Value};
+use mlua::{ChunkMode, Function, MultiValue, ThreadStatus, Value};
 use serde_json::Value as JsonValue;
 
 use crate::bindings::{install_fablex_bindings, load_effective_config_map};
 use crate::events::EventBus;
+use crate::frame::{
+    FrameEvent, FrameReport, FrameSettings, FrameState, ModFrameStats,
+    BUDGET_REPORT_INTERVAL_FRAMES, OVERRUN_STRIKES_TO_QUARANTINE,
+};
 use crate::runtime::{HostShared, ModOwnedHandles, ModVmHandle, ModVmStatus, ScriptLogEntry};
 use crate::sandbox::{
     activate_memory_limit, classify_lua_error, create_sandboxed_lua, json_to_lua, lua_to_json,
-    LuaExecOutcome, QuotaState,
+    with_frame_mode, LuaExecOutcome, QuotaState,
 };
+use crate::scheduler::DueWork;
 
 #[derive(Clone)]
 struct RegisteredModSpec {
@@ -74,6 +80,7 @@ pub struct ScriptHost {
     shared: Arc<HostShared>,
     vms: RwLock<BTreeMap<String, Arc<ModVmHandle>>>,
     specs: RwLock<BTreeMap<String, RegisteredModSpec>>,
+    frame: Mutex<FrameState>,
 }
 
 impl std::fmt::Debug for ScriptHost {
@@ -106,6 +113,7 @@ impl ScriptHost {
             )),
             vms: RwLock::new(BTreeMap::new()),
             specs: RwLock::new(BTreeMap::new()),
+            frame: Mutex::new(FrameState::default()),
         }
     }
 
@@ -322,6 +330,7 @@ impl ScriptHost {
             next_cb_token: AtomicU64::new(1),
             handles: Mutex::new(ModOwnedHandles::default()),
             config: RwLock::new(config_map),
+            scheduler: Mutex::new(crate::scheduler::ModScheduler::default()),
         });
 
         if let Err(err) = install_fablex_bindings(&vm, &self.shared) {
@@ -500,6 +509,295 @@ impl ScriptHost {
             }
         }
         emitted
+    }
+
+    /// Sets the shared frame budget and slow-mod rules (`[lua]` in `fablex.toml`).
+    pub fn set_frame_settings(&self, settings: FrameSettings) {
+        self.frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings = settings;
+    }
+
+    /// Current frame budget and slow-mod rules.
+    #[must_use]
+    pub fn frame_settings(&self) -> FrameSettings {
+        self.frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+    }
+
+    /// Per-mod frame timing, slowest average first (the console's `perf` command).
+    #[must_use]
+    pub fn frame_stats(&self) -> Vec<ModFrameStats> {
+        let mut out: Vec<ModFrameStats> = {
+            let frame = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            frame.mods.values().map(|m| m.stats.clone()).collect()
+        };
+        let vms = self.vms.read().unwrap_or_else(|e| e.into_inner());
+        for st in &mut out {
+            if let Some(vm) = vms.get(&st.mod_id) {
+                let sched = vm.scheduler.lock().unwrap_or_else(|e| e.into_inner());
+                st.timers = sched.timer_count();
+                st.tasks = sched.task_count();
+            }
+        }
+        out.sort_by(|a, b| {
+            b.avg_ms
+                .partial_cmp(&a.avg_ms)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.mod_id.cmp(&b.mod_id))
+        });
+        out
+    }
+
+    /// Runs one frame of Lua work: `tick` hooks, then each mod's `on_tick`, due timers and
+    /// due tasks, inside the shared frame budget (see [`crate::frame`]).
+    ///
+    /// Call once per presented frame with the real frame time in seconds.
+    pub fn run_frame(&self, dt_seconds: f32) -> FrameReport {
+        let start = Instant::now();
+        let dt = f64::from(dt_seconds.max(0.0));
+        let now = self
+            .shared
+            .clock_us
+            .fetch_add((dt * 1_000_000.0).round() as u64, Ordering::AcqRel)
+            .saturating_add((dt * 1_000_000.0).round() as u64);
+        let (settings, frame_no, cursor) = {
+            let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            fs.frame += 1;
+            (fs.settings, fs.frame, fs.cursor)
+        };
+        self.shared
+            .frame_costs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+
+        let mut report = FrameReport::default();
+        let order = self
+            .shared
+            .active_load_order
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+
+        with_frame_mode(|| {
+            let mut ctx = HookContext::tick(dt_seconds);
+            self.dispatch_hook(&HookPoint::Tick, &mut ctx);
+
+            let n = order.len();
+            let mut first_deferred: Option<usize> = None;
+            let mut ran_any = false;
+            for k in 0..n {
+                let idx = (cursor + k) % n;
+                let mod_id = &order[idx];
+                let Some(vm) = self
+                    .vms
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(mod_id)
+                    .cloned()
+                else {
+                    continue;
+                };
+                if !vm.alive.load(Ordering::Acquire) || !self.mod_has_frame_work(&vm, now) {
+                    // Mods with nothing to do this frame are never called or charged.
+                    continue;
+                }
+                let pending_dt = {
+                    let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+                    let m = fs.mod_state(mod_id);
+                    m.pending_dt += dt;
+                    if !m.throttle_allows_run() {
+                        report.mods_throttled += 1;
+                        continue;
+                    }
+                    let over = !settings.budget.is_zero() && start.elapsed() >= settings.budget;
+                    if ran_any && over {
+                        m.stats.deferred += 1;
+                        report.mods_deferred += 1;
+                        first_deferred.get_or_insert(idx);
+                        continue;
+                    }
+                    std::mem::take(&mut m.pending_dt)
+                };
+                ran_any = true;
+                report.mods_run += 1;
+                let weak = Arc::downgrade(&vm);
+                self.shared
+                    .invoke_mod_callback(&weak, |v| run_mod_frame(v, pending_dt, now));
+            }
+            let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            fs.cursor = first_deferred.unwrap_or(0);
+        });
+
+        // Charge each mod for everything it ran this frame (hooks and events included).
+        let costs: Vec<(String, Duration)> = self
+            .shared
+            .frame_costs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .collect();
+        let overruns: Vec<String> = std::mem::take(
+            &mut *self
+                .shared
+                .soft_overruns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+
+        let mut to_quarantine = Vec::new();
+        {
+            let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            for (mod_id, took) in costs {
+                if let Some(ev) = fs.mod_state(&mod_id).record_run(took, &settings) {
+                    report.events.push(ev);
+                }
+            }
+            for mod_id in overruns {
+                let strikes = fs.mod_state(&mod_id).record_overrun(frame_no);
+                let quarantined = strikes >= OVERRUN_STRIKES_TO_QUARANTINE;
+                if quarantined {
+                    to_quarantine.push(mod_id.clone());
+                }
+                let limit = self
+                    .vms
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&mod_id)
+                    .map_or(0, |vm| vm.quota.max_instructions_per_tick);
+                report.events.push(FrameEvent::TickOverBudget {
+                    mod_id,
+                    limit,
+                    strikes,
+                    quarantined,
+                });
+            }
+
+            if report.mods_deferred > 0 {
+                fs.frames_over_since_report += 1;
+                fs.deferred_since_report += report.mods_deferred as u64;
+            }
+            if fs.frames_over_since_report > 0
+                && frame_no.saturating_sub(fs.last_budget_report) >= BUDGET_REPORT_INTERVAL_FRAMES
+            {
+                report.events.push(FrameEvent::BudgetExceeded {
+                    frames_over: fs.frames_over_since_report,
+                    deferred_runs: fs.deferred_since_report,
+                    budget_ms: settings.budget.as_secs_f64() * 1000.0,
+                });
+                fs.frames_over_since_report = 0;
+                fs.deferred_since_report = 0;
+                fs.last_budget_report = frame_no;
+            }
+            // Forget mods that are no longer loaded so stats do not pile up across reloads.
+            if frame_no % BUDGET_REPORT_INTERVAL_FRAMES == 0 {
+                let vms = self.vms.read().unwrap_or_else(|e| e.into_inner());
+                fs.mods.retain(|id, _| vms.contains_key(id));
+            }
+        }
+
+        for mod_id in to_quarantine {
+            self.quarantine_for_overruns(&mod_id);
+        }
+        for ev in &report.events {
+            self.log_frame_event(ev);
+        }
+        report.lua_time = start.elapsed();
+        report
+    }
+
+    fn mod_has_frame_work(&self, vm: &ModVmHandle, now: u64) -> bool {
+        if vm
+            .scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_due(now)
+        {
+            return true;
+        }
+        matches!(
+            vm.lua.globals().get::<Value>("on_tick"),
+            Ok(Value::Function(_))
+        )
+    }
+
+    fn quarantine_for_overruns(&self, mod_id: &str) {
+        let Some(vm) = self
+            .vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .cloned()
+        else {
+            return;
+        };
+        let diag = Diagnostic::new(
+            ErrorCode::FxE402,
+            Severity::Error,
+            format!("Lua mod '{mod_id}' kept going over its per-frame instruction budget and was quarantined"),
+            vec![mod_id.to_owned()],
+            format!(
+                "Mod '{mod_id}' went over `lua_limits.max_instructions_per_tick` ({}) {OVERRUN_STRIKES_TO_QUARANTINE} times within a few seconds.",
+                vm.quota.max_instructions_per_tick
+            ),
+            format!(
+                "Spread heavy work across frames with fablex.task and fablex.yield, or raise `lua_limits.max_instructions_per_tick` in '{mod_id}/manifest.json'."
+            ),
+        );
+        self.shared.quarantine_vm(&vm, diag);
+    }
+
+    fn log_frame_event(&self, ev: &FrameEvent) {
+        match ev {
+            FrameEvent::TickOverBudget {
+                mod_id,
+                limit,
+                strikes,
+                quarantined,
+            } => {
+                if !quarantined {
+                    self.shared.record_log(
+                        mod_id,
+                        "warn",
+                        format!(
+                            "FX-W410: this frame's Lua work went over max_instructions_per_tick ({limit}) and was stopped ({strikes} of {OVERRUN_STRIKES_TO_QUARANTINE} before quarantine). Spread the work with fablex.task."
+                        ),
+                    );
+                }
+            }
+            FrameEvent::SlowMod {
+                mod_id,
+                avg_ms,
+                interval,
+            } => {
+                let what = if *interval > 1 {
+                    format!("it now runs every {interval} frames")
+                } else {
+                    "throttling is off, so it still runs every frame".to_owned()
+                };
+                self.shared.record_log(
+                    mod_id,
+                    "warn",
+                    format!(
+                        "FX-W411: Lua work averages {avg_ms:.2} ms per frame; {what}. Spread the work with fablex.task or fablex.every."
+                    ),
+                );
+            }
+            FrameEvent::Recovered { mod_id, interval } => {
+                self.shared.record_log(
+                    mod_id,
+                    "info",
+                    format!(
+                        "FX-I411: Lua work is fast again; it now runs every {interval} frame(s)."
+                    ),
+                );
+            }
+            FrameEvent::BudgetExceeded { .. } => {}
+        }
     }
 
     /// Convenience helper dispatching `HookPoint` through [`CallbackMultiplexer`] so
@@ -794,4 +1092,90 @@ fn collect_entry_scripts(spec: &RegisteredModSpec) -> Result<Vec<(String, String
     }
 
     Ok(out)
+}
+
+/// One mod's per-frame work: `on_tick(dt)`, then due timers, then due tasks.
+///
+/// Runs inside one quota call, so all of it shares the mod's per-tick instruction limit.
+/// Timers are taken one at a time, so if the limit stops the frame early the rest stay
+/// scheduled for the next frame.
+fn run_mod_frame(v: &ModVmHandle, dt: f64, now: u64) -> mlua::Result<()> {
+    if let Value::Function(on_tick) = v.lua.globals().get::<Value>("on_tick")? {
+        on_tick.call::<()>(dt)?;
+    }
+
+    loop {
+        let next = v
+            .scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_due_timer(now);
+        let Some(DueWork::Timer { id, token }) = next else {
+            break;
+        };
+        let Some(func) = v.lookup_lua_callback(token) else {
+            continue;
+        };
+        let repeating = v
+            .scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .timer_pending(id);
+        if !repeating {
+            v.release_lua_value(token);
+        }
+        func.call::<()>(())?;
+    }
+
+    let tasks = v
+        .scheduler
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .due_tasks(now);
+    for work in tasks {
+        let DueWork::Task { id, token } = work else {
+            continue;
+        };
+        let finish = |v: &ModVmHandle| {
+            let token = v
+                .scheduler
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .finish_task(id);
+            if let Some(token) = token {
+                v.release_lua_value(token);
+            }
+        };
+        let Some(thread) = v.lookup_lua_thread(token) else {
+            // Cancelled while an earlier entry ran.
+            continue;
+        };
+        if thread.status() != ThreadStatus::Resumable {
+            finish(v);
+            continue;
+        }
+        let yielded = match thread.resume::<MultiValue>(()) {
+            Ok(values) => values,
+            Err(err) => {
+                finish(v);
+                return Err(err);
+            }
+        };
+        if thread.status() == ThreadStatus::Resumable {
+            let wait_us = match yielded.into_iter().next() {
+                Some(Value::Number(secs)) if secs.is_finite() && secs > 0.0 => {
+                    (secs * 1_000_000.0).round() as u64
+                }
+                Some(Value::Integer(secs)) if secs > 0 => (secs as u64).saturating_mul(1_000_000),
+                _ => 0,
+            };
+            v.scheduler
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_task_wake(id, now.saturating_add(wait_us.max(1)));
+        } else {
+            finish(v);
+        }
+    }
+    Ok(())
 }
