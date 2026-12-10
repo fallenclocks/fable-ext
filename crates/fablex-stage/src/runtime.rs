@@ -31,7 +31,7 @@ use fablex_bridge_api::{DomainId, EngineBridge, HookContext, HookPoint, Override
 use fablex_scene::data_doc::DataDocument;
 use fablex_scene::{LoadOrderFile, ResolvedMod, SceneCheckOptions, TransactionLog};
 use fablex_script::{ScriptHost, ScriptHostOptions};
-use fablex_sdk::{cosave_path_for_save, CoSaveStore};
+use fablex_sdk::{cosave_path_for_save, CoSaveError, CoSaveStore};
 use forzatech_bridge::{
     detect_safe_mode_from_env_and_args, frame, gating_build_string, probe_current_process,
     BridgeConfig, BuildIdentity, ForzaTechBridge, FX_E310_CODE,
@@ -81,6 +81,7 @@ fn lock_runtime() -> MutexGuard<'static, Option<StageRuntime>> {
     runtime_lock().lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Only call while holding the runtime lock.
 fn set_stage(stage: BootStage) {
     BOOT_STAGE.store(stage as u8, Ordering::Release);
 }
@@ -122,8 +123,12 @@ pub struct StageRuntime {
     live: Option<LiveRuntime>,
     frames_ticked: u64,
     world_ready_count: u64,
+    /// Preflight options from Stage 0, reused to remount without mods disabled in Stage 1.
+    check_opts: SceneCheckOptions,
     /// Save file the current co-save belongs to (last save written or loaded).
     current_save: Option<PathBuf>,
+    /// A co-save that failed to read this session (I/O error); moved aside before the next save.
+    unread_cosave: Option<PathBuf>,
     crashwatch: Option<CrashWatchSession>,
 }
 
@@ -337,6 +342,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     };
     let isolated = check_with_isolation(&mods_dir, &check_opts);
     let outcome = isolated.outcome;
+    let check_opts_for_stage1 = check_opts.clone();
     let disabled_mods: BTreeSet<String> =
         isolated.disabled.iter().map(|d| d.mod_id.clone()).collect();
     for diag in &outcome.report.diagnostics {
@@ -379,6 +385,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
 
     let rt = StageRuntime {
         mods_dir,
+        check_opts: check_opts_for_stage1,
         bridge,
         identity,
         disabled_mods,
@@ -391,15 +398,17 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         frames_ticked: 0,
         world_ready_count: 0,
         current_save: None,
+        unread_cosave: None,
         crashwatch,
     };
     update_crashwatch_snapshots(&rt);
     let fallback_secs = rt.boot_cfg.stage1_fallback_seconds;
     *slot = Some(rt);
-    drop(slot);
-
+    // Stage and generation change only under the runtime lock, so a Present or fallback
+    // timer that takes the lock next always sees Stage 0 and never races it backwards.
     let generation = BOOT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     set_stage(BootStage::Stage0);
+    drop(slot);
     frame::set_frame_callback(Some(Arc::new(on_present_frame)));
     frame::set_exit_callback(Some(Arc::new(on_process_exit)));
     if fallback_secs > 0 {
@@ -469,6 +478,7 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         domain_available: domain_availability_array(&*rt.bridge),
     });
     let resolved_mods = rt.resolved_mods.clone();
+    let disabled_before_plugins = rt.disabled_mods.len();
     for resolved in &resolved_mods {
         if rt.disabled_mods.contains(&resolved.mod_id) {
             continue;
@@ -511,6 +521,12 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
                 break;
             }
         }
+    }
+
+    // Stage 0 already mounted every enabled mod's data patches and VFS files. If a plugin
+    // failure disabled mods here, remount without them so the game never reads half a mod.
+    if rt.disabled_mods.len() != disabled_before_plugins {
+        tx = remount_without_disabled(rt, tx);
     }
 
     // Tier 2 Lua 5.4 VMs (with per-mod quarantine isolation) for enabled mods.
@@ -773,6 +789,13 @@ pub fn notify_game_saved(save_path: &Path) -> Result<PathBuf, String> {
         .emit(TOPIC_GAME_SAVING, &payload);
 
     let sidecar = cosave_path_for_save(save_path);
+    if rt.unread_cosave.as_deref() == Some(sidecar.as_path()) && sidecar.exists() {
+        // This sidecar failed to load earlier; keep the original instead of overwriting it.
+        let kept = sidecar.with_extension("fablex.unread");
+        if fs::rename(&sidecar, &kept).is_ok() {
+            rt.unread_cosave = None;
+        }
+    }
     let result = live
         .cosave
         .lock()
@@ -814,18 +837,39 @@ pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
         boot_stage1_locked(rt, "game-loaded");
     }
     let sidecar = cosave_path_for_save(save_path);
-    let had_cosave = sidecar.is_file();
-    let (store, line) = match CoSaveStore::load_or_new(&sidecar) {
-        Ok(store) => (
-            store,
-            serde_json::json!({
-                "code": "FX-I031",
-                "level": "info",
-                "component": "fablex-cosave",
-                "message": if had_cosave { "Co-save loaded" } else { "Save has no co-save; starting empty" },
-                "path": sidecar.to_string_lossy(),
-            }),
-        ),
+    let file_present = sidecar.is_file();
+    rt.unread_cosave = None;
+    let mut had_cosave = false;
+    let (store, line) = match load_cosave_with_retry(&sidecar) {
+        Ok(store) => {
+            had_cosave = file_present;
+            (
+                store,
+                serde_json::json!({
+                    "code": "FX-I031",
+                    "level": "info",
+                    "component": "fablex-cosave",
+                    "message": if had_cosave { "Co-save loaded" } else { "Save has no co-save; starting empty" },
+                    "path": sidecar.to_string_lossy(),
+                }),
+            )
+        }
+        Err(CoSaveError::Io { source, .. }) => {
+            // Locked or unreadable right now (antivirus scan, sharing violation): the file
+            // may be fine, so leave it where it is. The next save moves it aside before
+            // writing, so the player's data is never overwritten with an empty store.
+            rt.unread_cosave = Some(sidecar.clone());
+            (
+                CoSaveStore::new(),
+                serde_json::json!({
+                    "code": "FX-E403",
+                    "level": "error",
+                    "component": "fablex-cosave",
+                    "message": format!("Co-save could not be read, left in place; starting empty this session: {source}"),
+                    "path": sidecar.to_string_lossy(),
+                }),
+            )
+        }
         Err(err) => {
             let quarantine = sidecar.with_extension("fablex.corrupt");
             let _ = fs::rename(&sidecar, &quarantine);
@@ -835,7 +879,7 @@ pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
                     "code": "FX-E403",
                     "level": "error",
                     "component": "fablex-cosave",
-                    "message": format!("Co-save unreadable, moved aside and starting empty: {err}"),
+                    "message": format!("Co-save corrupt, moved aside and starting empty: {err}"),
                     "path": sidecar.to_string_lossy(),
                     "moved_to": quarantine.to_string_lossy(),
                 }),
@@ -858,6 +902,20 @@ pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Reads a co-save, retrying briefly on I/O errors (scanners and sync tools hold files open).
+fn load_cosave_with_retry(sidecar: &Path) -> Result<CoSaveStore, CoSaveError> {
+    let mut attempt = 0;
+    loop {
+        match CoSaveStore::load_or_new(sidecar) {
+            Err(CoSaveError::Io { .. }) if attempt < 3 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(50 * attempt));
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Number of runtime ticks since Stage 1 (Present-driven or manual).
 #[must_use]
 pub fn frames_ticked() -> u64 {
@@ -867,9 +925,10 @@ pub fn frames_ticked() -> u64 {
 /// Shuts down the active runtime: `on_shutdown`, native plugins, Lua VMs, bridge hooks.
 /// Safe to call more than once.
 pub fn shutdown_runtime() -> FablexStatus {
+    let mut slot = lock_runtime();
+    // Under the lock, so a Stage 1 already running cannot set Running after this.
     BOOT_GENERATION.fetch_add(1, Ordering::AcqRel);
     set_stage(BootStage::NotBooted);
-    let mut slot = lock_runtime();
     if let Some(mut rt) = slot.take() {
         if let Some(mut live) = rt.live.take() {
             let _ = live
@@ -1069,16 +1128,20 @@ fn update_crashwatch_snapshots(rt: &StageRuntime) {
     cw.update_snapshots(&load_order_json, &mod_graph_json, &domains_json, &env_json);
 }
 
-/// `FX-I002` line for the probed game build, or `FX-W002` when nothing identified it (in
-/// which case `game_build_range` checks are skipped).
+/// `FX-I002` line for the probed game build, or `FX-W002` when no file version was found
+/// (in which case `game_build_range` checks are skipped; any hash or Steam build id found is
+/// still logged).
 fn build_identity_log_line(identity: &BuildIdentity) -> String {
-    let line = if identity.is_unknown() {
+    let line = if gating_build_string(&identity.info).is_none() {
         serde_json::json!({
             "code": "FX-W002",
             "level": "warn",
             "component": "fablex-stage",
-            "message": "Could not identify the game build; game_build_range checks are skipped",
+            "message": "No game file version found; game_build_range checks are skipped",
             "exe_path": identity.exe_path,
+            "exe_sha256": identity.info.exe_sha256,
+            "steam_app_id": identity.info.steam_app_id,
+            "steam_build_id": identity.info.steam_build_id,
         })
     } else {
         serde_json::json!({
@@ -1143,6 +1206,59 @@ fn materialize_cache_and_vfs(
         .map_err(|e| format!("write cache index {}: {e}", manifest_cache.display()))?;
     tx.record_cache_file(manifest_cache);
     Ok(())
+}
+
+/// Recomputes patches and VFS layers with `rt.disabled_mods` excluded and swaps the mounts:
+/// the new plan is computed first, then the Stage 0 mounts are rolled back and the new ones
+/// mounted, keeping the window without overrides as short as possible.
+fn remount_without_disabled(rt: &mut StageRuntime, old_tx: TransactionLog) -> TransactionLog {
+    let opts = SceneCheckOptions {
+        excluded_mods: rt.disabled_mods.clone(),
+        ..rt.check_opts.clone()
+    };
+    let isolated = check_with_isolation(&rt.mods_dir, &opts);
+    for extra in &isolated.disabled {
+        if rt.disabled_mods.insert(extra.mod_id.clone()) {
+            rt.log(&mod_disabled_log_line(
+                &extra.mod_id,
+                &extra.codes,
+                &extra.reason,
+            ));
+        }
+    }
+    let _ = old_tx.rollback(
+        "remount without mods disabled in Stage 1",
+        rt.disabled_mods.iter().cloned(),
+    );
+    let mut tx = TransactionLog::new();
+    let line = match materialize_cache_and_vfs(
+        &rt.mods_dir,
+        &isolated.outcome.patched_documents,
+        &isolated.outcome.vfs,
+        &rt.bridge,
+        &mut tx,
+    ) {
+        Ok(()) => serde_json::json!({
+            "code": "FX-I005",
+            "level": "info",
+            "component": "fablex-stage",
+            "message": "Data patches and VFS files remounted without disabled mods",
+            "disabled": rt.disabled_mods,
+        }),
+        Err(err) => {
+            let _ = std::mem::take(&mut tx).rollback(err.clone(), std::iter::empty::<String>());
+            serde_json::json!({
+                "code": "FX-E407",
+                "level": "error",
+                "component": "fablex-stage",
+                "message": format!("Remount failed; running with no data patches or VFS files: {err}"),
+            })
+        }
+    };
+    rt.log(&line.to_string());
+    rt.resolved_mods = isolated.outcome.resolved_mods;
+    rt.load_order = isolated.outcome.report.load_order;
+    tx
 }
 
 /// `FX-E407` line for one mod disabled for this session (its dependents get their own line).

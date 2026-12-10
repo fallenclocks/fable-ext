@@ -119,11 +119,27 @@ impl NativePluginManager {
     /// `fablex_plugin_entry` / `on_register` are removed first, so nothing keeps pointing
     /// into unloaded code. Other loaded plugins are untouched.
     pub fn load_plugin(&mut self, mod_id: &str, dll_path: &Path) -> Result<(), String> {
-        let result = self.load_plugin_inner(mod_id, dll_path);
-        if result.is_err() {
-            self.detach_mod_subscriptions(mod_id);
+        // SAFETY: `dll_path` points to a plugin DLL validated in the mod load order.
+        let lib = unsafe { Library::new(dll_path) }
+            .map_err(|e| format!("failed loading plugin '{}': {e}", dll_path.display()))?;
+        match self.init_plugin(mod_id, dll_path, &lib) {
+            Ok((mod_id_c, vtable)) => {
+                self.plugins.push(LoadedNativePlugin {
+                    mod_id: mod_id.to_string(),
+                    mod_id_c,
+                    vtable,
+                    _library: lib,
+                });
+                Ok(())
+            }
+            Err(err) => {
+                // Detach while the DLL is still mapped, so no callback can be invoked into
+                // unloaded code; only then free the library.
+                self.detach_mod_subscriptions(mod_id);
+                drop(lib);
+                Err(err)
+            }
         }
-        result
     }
 
     fn detach_mod_subscriptions(&self, mod_id: &str) {
@@ -132,15 +148,17 @@ impl NativePluginManager {
         }
     }
 
-    fn load_plugin_inner(&mut self, mod_id: &str, dll_path: &Path) -> Result<(), String> {
+    /// Runs `fablex_plugin_entry` and `on_register`; the caller owns `lib` for the whole call.
+    fn init_plugin(
+        &self,
+        mod_id: &str,
+        dll_path: &Path,
+        lib: &Library,
+    ) -> Result<(CString, FablexPluginVTable), String> {
         let Some(ref host_api) = self.host_api else {
             return Err("native host API uninitialized".to_string());
         };
         let host_ptr: *const FablexHostApi = &**host_api;
-
-        // SAFETY: `dll_path` points to a plugin DLL validated in the mod load order.
-        let lib = unsafe { Library::new(dll_path) }
-            .map_err(|e| format!("failed loading plugin '{}': {e}", dll_path.display()))?;
 
         type EntryFn =
             unsafe extern "C" fn(*const FablexHostApi, *mut FablexPluginVTable) -> FablexStatus;
@@ -180,10 +198,10 @@ impl NativePluginManager {
 
         if (vtable.struct_size as usize) < core::mem::size_of::<FablexPluginVTable>()
             || !is_abi_compatible(
-                FABLEX_ABI_MAJOR,
-                FABLEX_ABI_MINOR,
                 vtable.abi_major,
                 vtable.abi_minor,
+                FABLEX_ABI_MAJOR,
+                FABLEX_ABI_MINOR,
             )
         {
             return Err(format!(
@@ -214,14 +232,7 @@ impl NativePluginManager {
         // World lifecycle callbacks are not fired here: the runtime fires them at real game
         // points (see `fire_world_pre_init` / `fire_world_ready`).
 
-        self.plugins.push(LoadedNativePlugin {
-            mod_id: mod_id.to_string(),
-            mod_id_c,
-            vtable,
-            _library: lib,
-        });
-
-        Ok(())
+        Ok((mod_id_c, vtable))
     }
 
     /// Fires `on_world_pre_init` on every loaded plugin (Stage 1, after all plugins load).

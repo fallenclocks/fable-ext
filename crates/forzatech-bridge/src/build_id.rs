@@ -50,14 +50,13 @@ impl BuildIdentity {
 /// Returns the build string used for `game_build_range` (`FX-E103`) checks.
 ///
 /// Mod authors write ranges against the game's file version (`"1.2.3.4"` is read as
-/// `1.2.3`). When no file version is known, the Steam build ID is used instead; when neither
-/// is known, `None` disables build gating.
+/// `1.2.3`). When no file version is known, `None` disables build gating: the Steam build ID
+/// is a different number space (comparing `16543210.0.0` against a file-version range would
+/// fail every bounded range), so it is logged but never used for gating.
 #[must_use]
 pub fn gating_build_string(info: &GameBuildInfo) -> Option<String> {
-    if !info.exe_version.trim().is_empty() {
-        return Some(info.exe_version.clone());
-    }
-    (info.steam_build_id != 0).then(|| info.steam_build_id.to_string())
+    let version = info.exe_version.trim();
+    (!version.is_empty()).then(|| version.to_owned())
 }
 
 /// Probes `exe_path` (file version, SHA-256, Steam app manifest), using and refreshing the
@@ -540,7 +539,11 @@ mod tests {
         };
         assert_eq!(gating_build_string(&info).as_deref(), Some("1.4.0.2"));
         info.exe_version.clear();
-        assert_eq!(gating_build_string(&info).as_deref(), Some("77"));
+        assert_eq!(
+            gating_build_string(&info),
+            None,
+            "Steam build ids never gate"
+        );
         info.steam_build_id = 0;
         assert_eq!(gating_build_string(&info), None);
     }

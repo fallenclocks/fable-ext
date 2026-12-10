@@ -360,10 +360,14 @@ mod tests {
                 write_manifest(
                     &native,
                     "bad_native",
-                    serde_json::json!({ "tiers": { "plugins": ["plugins/bad_native.dll"] } }),
+                    serde_json::json!({
+                        "tiers": { "assets": true, "plugins": ["plugins/bad_native.dll"] }
+                    }),
                 );
                 fs::create_dir_all(native.join("plugins")).unwrap();
                 fs::write(native.join("plugins/bad_native.dll"), b"not a library").unwrap();
+                fs::create_dir_all(native.join("assets/ui")).unwrap();
+                fs::write(native.join("assets/ui/bad_native.dds"), b"DDS ").unwrap();
 
                 let needs_native = mods_dir.join("needs_native");
                 write_manifest(
@@ -405,6 +409,14 @@ mod tests {
                 assert!(ids.contains(&"bad_native"), "{log}");
                 assert!(ids.contains(&"needs_native"), "{log}");
                 assert!(!ids.contains(&"healthy"));
+
+                // Stage 0 mounted bad_native's asset; Stage 1 must remount without it.
+                assert!(log.contains("FX-I005"), "{log}");
+                let index: serde_json::Value = serde_json::from_str(
+                    &fs::read_to_string(mods_dir.join("_runtime/cache/cache_index.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(index["vfs_layers"], serde_json::json!(0), "{index}");
 
                 shutdown_runtime();
             })
@@ -599,6 +611,18 @@ mod tests {
             assert_eq!(eval("return GOLD"), serde_json::json!(-1));
             let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
             assert!(log.contains("FX-E403"));
+
+            // An I/O error (here: the sidecar is a directory) leaves the file in place, and
+            // the next save moves it aside instead of overwriting it.
+            let locked = saves.join("slot3.sav");
+            fs::write(&locked, b"x").unwrap();
+            fs::create_dir_all(saves.join("slot3.fablex")).unwrap();
+            notify_game_loaded(&locked).unwrap();
+            assert!(saves.join("slot3.fablex").is_dir());
+            assert!(!saves.join("slot3.fablex.corrupt").exists());
+            notify_game_saved(&locked).unwrap();
+            assert!(saves.join("slot3.fablex").is_file());
+            assert!(saves.join("slot3.fablex.unread").is_dir());
             shutdown_runtime();
         });
     }

@@ -47,10 +47,18 @@ impl WindowsRuntime {
             }
         }));
         // Present is always hooked when DX12 hooks are on: it drives the runtime tick and
-        // Stage 1 boot even with the overlay and recon off.
-        let install_dx12 = config.dx12_hooks_enabled;
+        // Stage 1 boot even with the overlay and recon off. The rest of the swapchain/queue
+        // detours and XInput are only for the overlay and recon, so safe mode (FX-E310)
+        // leaves them out and keeps the hook surface to Present/Present1.
+        let dx12 = if !config.dx12_hooks_enabled {
+            hooks::Dx12Hooks::None
+        } else if config.overlay_enabled || config.recon_enabled {
+            hooks::Dx12Hooks::Full
+        } else {
+            hooks::Dx12Hooks::PresentOnly
+        };
         if config.vfs_hooks_enabled || config.dx12_hooks_enabled {
-            hooks::install_hooks_once(vfs, recon.clone(), config.vfs_hooks_enabled, install_dx12);
+            hooks::install_hooks_once(vfs, recon.clone(), config.vfs_hooks_enabled, dx12);
         }
         Self {
             recon,

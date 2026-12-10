@@ -129,12 +129,24 @@ type SetColorSpace1Fn = unsafe extern "system" fn(*mut c_void, DXGI_COLOR_SPACE_
 type ExecuteCommandListsFn = unsafe extern "system" fn(*mut c_void, u32, *const *mut c_void);
 type ExitProcessFn = unsafe extern "system" fn(u32);
 
+/// Which DX12/DXGI detours to install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dx12Hooks {
+    /// No DX12 hooks (`dx12_hooks_enabled = false`).
+    None,
+    /// Present and Present1 only: enough to drive boot and ticks (safe mode).
+    PresentOnly,
+    /// Present plus resize, color space, queue and swapchain creation, and XInput (overlay
+    /// or recon on).
+    Full,
+}
+
 /// Installs runtime MinHook detours once per process.
 pub(crate) fn install_hooks_once(
     vfs: Arc<VfsOverrideTable>,
     recon: Arc<ReconLogger>,
     install_vfs: bool,
-    install_dx12: bool,
+    dx12: Dx12Hooks,
 ) {
     let recon_enabled = recon.is_enabled();
     let _ = VFS_HOOK_CONTEXT.set(vfs);
@@ -156,9 +168,13 @@ pub(crate) fn install_hooks_once(
             }
         }
 
-        if install_dx12 {
-            install_dx12_vtable_hooks(&mut seen_targets);
-            input::install_dynamic_xinput_hook();
+        match dx12 {
+            Dx12Hooks::None => {}
+            Dx12Hooks::PresentOnly => install_dx12_vtable_hooks(&mut seen_targets, false),
+            Dx12Hooks::Full => {
+                install_dx12_vtable_hooks(&mut seen_targets, true);
+                input::install_dynamic_xinput_hook();
+            }
         }
 
         install_exit_process_hook(&mut seen_targets);
@@ -306,7 +322,9 @@ fn install_dynamic_directstorage_hook(seen: &mut HashSet<usize>) {
     }
 }
 
-fn install_dx12_vtable_hooks(seen: &mut HashSet<usize>) {
+/// Hooks DXGI/D3D12 vtables via a throwaway device and swapchain. With `overlay_hooks`
+/// false only Present and Present1 are detoured.
+fn install_dx12_vtable_hooks(seen: &mut HashSet<usize>, overlay_hooks: bool) {
     let class_name = w!("FableExtTempDx12ProbeWindow");
     let wc = WNDCLASSEXW {
         cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -360,22 +378,26 @@ fn install_dx12_vtable_hooks(seen: &mut HashSet<usize>) {
                 NodeMask: 0,
             };
             if let Ok(queue) = unsafe { device.CreateCommandQueue::<ID3D12CommandQueue>(&q_desc) } {
-                let q_vt: &ID3D12CommandQueue_Vtbl = Interface::vtable(&queue);
-                install_unique_hook(
-                    seen,
-                    q_vt.ExecuteCommandLists as *mut c_void,
-                    execute_command_lists_detour as *mut c_void,
-                    &ORIG_EXECUTE_COMMAND_LISTS,
-                );
-
-                if let Ok(factory2) = factory4.cast::<IDXGIFactory2>() {
-                    let f_vt: &IDXGIFactory2_Vtbl = Interface::vtable(&factory2);
+                if overlay_hooks {
+                    let q_vt: &ID3D12CommandQueue_Vtbl = Interface::vtable(&queue);
                     install_unique_hook(
                         seen,
-                        f_vt.CreateSwapChainForHwnd as *mut c_void,
-                        create_swap_chain_for_hwnd_detour as *mut c_void,
-                        &ORIG_CREATE_SWAPCHAIN_FOR_HWND,
+                        q_vt.ExecuteCommandLists as *mut c_void,
+                        execute_command_lists_detour as *mut c_void,
+                        &ORIG_EXECUTE_COMMAND_LISTS,
                     );
+                }
+
+                if let Ok(factory2) = factory4.cast::<IDXGIFactory2>() {
+                    if overlay_hooks {
+                        let f_vt: &IDXGIFactory2_Vtbl = Interface::vtable(&factory2);
+                        install_unique_hook(
+                            seen,
+                            f_vt.CreateSwapChainForHwnd as *mut c_void,
+                            create_swap_chain_for_hwnd_detour as *mut c_void,
+                            &ORIG_CREATE_SWAPCHAIN_FOR_HWND,
+                        );
+                    }
 
                     let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
                         Width: 64,
@@ -416,24 +438,26 @@ fn install_dx12_vtable_hooks(seen: &mut HashSet<usize>) {
                                 present1_detour as *mut c_void,
                                 &ORIG_PRESENT1,
                             );
-                            install_unique_hook(
-                                seen,
-                                vt3.base__.base__.base__.ResizeBuffers as *mut c_void,
-                                resize_buffers_detour as *mut c_void,
-                                &ORIG_RESIZE_BUFFERS,
-                            );
-                            install_unique_hook(
-                                seen,
-                                vt3.ResizeBuffers1 as *mut c_void,
-                                resize_buffers1_detour as *mut c_void,
-                                &ORIG_RESIZE_BUFFERS1,
-                            );
-                            install_unique_hook(
-                                seen,
-                                vt3.SetColorSpace1 as *mut c_void,
-                                set_color_space1_detour as *mut c_void,
-                                &ORIG_SET_COLOR_SPACE1,
-                            );
+                            if overlay_hooks {
+                                install_unique_hook(
+                                    seen,
+                                    vt3.base__.base__.base__.ResizeBuffers as *mut c_void,
+                                    resize_buffers_detour as *mut c_void,
+                                    &ORIG_RESIZE_BUFFERS,
+                                );
+                                install_unique_hook(
+                                    seen,
+                                    vt3.ResizeBuffers1 as *mut c_void,
+                                    resize_buffers1_detour as *mut c_void,
+                                    &ORIG_RESIZE_BUFFERS1,
+                                );
+                                install_unique_hook(
+                                    seen,
+                                    vt3.SetColorSpace1 as *mut c_void,
+                                    set_color_space1_detour as *mut c_void,
+                                    &ORIG_SET_COLOR_SPACE1,
+                                );
+                            }
                         }
                     }
                 }
