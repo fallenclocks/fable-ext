@@ -642,7 +642,7 @@ th{background:#f5f5f5} .st{font-weight:700} code{font-size:12px} pre{background:
 </style></head><body>
 <h1>FableExt self-test</h1>
 <div class="sub">$(HtmlEnc $meta.Game) &middot; $(HtmlEnc $meta.When) &middot; bundle $(HtmlEnc $meta.BundleVersion) &middot; exe $(HtmlEnc $meta.ExeHashShort)... &middot; Steam build $(HtmlEnc $meta.SteamBuild)</div>
-<div class="big" style="background:$(if ($overall -eq 'PASSED') { '#1f7a3a' } else { '#b3261e' })">$overall: $($counts.PASS) pass, $($counts.FAIL) fail, $($counts.SKIP) skip, $($counts.OK) canaries OK$(if ($counts.BROKEN) { ", $($counts.BROKEN) HARNESS BROKEN" })</div>
+<div class="big" style="background:$(if ($overall -eq 'PASSED') { '#1f7a3a' } else { '#b3261e' })">${overall}: $($counts.PASS) pass, $($counts.FAIL) fail, $($counts.SKIP) skip, $($counts.OK) canaries OK$(if ($counts.BROKEN) { ", $($counts.BROKEN) HARNESS BROKEN" })</div>
 <p>Canaries are checks that must fail on purpose; "OK" means they did. SKIP means the check could not run here (the reason says why).</p>
 <table><tr><th>Result</th><th>Scenario</th><th>Check</th><th>Details</th></tr>
 "@)
