@@ -1316,6 +1316,104 @@ mod tests {
         ));
     }
 
+    fn field_mod(id: &str, requires: &[&str]) -> ResolvedMod {
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "mod_id": id,
+            "name": id,
+            "version": "1.0.0",
+            "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
+            "requires_ids": requires,
+        });
+        ResolvedMod {
+            mod_id: id.to_owned(),
+            priority: 0,
+            manifest: fablex_scene::ModManifest::from_json_value(manifest, Some(id), None).unwrap(),
+            mod_dir: None,
+            real_path: None,
+            source_mod_name: None,
+        }
+    }
+
+    fn boot_mock(world: &fablex_addrlib::MockWorld, table: &IdTable) -> AddressingHost {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("_bin")).unwrap();
+        std::fs::write(dir.path().join(ID_TABLE_RELATIVE_PATH), table.to_json().unwrap()).unwrap();
+        let mapped = world.image_mapped();
+        AddressingHost::boot(
+            AddressingBoot {
+                mods_dir: dir.path(),
+                build: GameBuildInfo::default(),
+                image: Some((&mapped, world.load_base())),
+            },
+            Box::new(UnsupportedBackend),
+        )
+        .0
+    }
+
+    #[test]
+    fn field_ids_follow_the_build_and_gate_required_ids() {
+        use fablex_addrlib::MockWorld;
+        for shift in [0, 0x30] {
+            let world = MockWorld::new(0, shift);
+            let host = boot_mock(&world, &MockWorld::table());
+            let f = host.field("character.health").unwrap();
+            assert_eq!(f.offset, 0x130 + shift);
+            assert_eq!(f.value_type, fablex_bridge_api::ValueType::F32);
+            assert!(host.resolve_id("character.health").unwrap_err().contains("field offset"));
+            assert!(host.field("character.apply_damage").unwrap_err().contains("not a field"));
+            assert!(host.field("nope.nope").unwrap_err().contains("not defined"));
+            let kept = host.filter_required_ids(vec![field_mod("cheats", &["character.health"])]);
+            assert!(kept.disabled.is_empty(), "{:?}", kept.diagnostics);
+        }
+
+        // A build where the health signature no longer matches disables only the mod that needs it.
+        let mut table = MockWorld::table();
+        let sig = r#"{ "kind": "field_disp", "pattern": "11 22 33 44 55 66", "disp_at": 2, "size": 4 }"#;
+        table.ids.get_mut("character.health").unwrap().signatures =
+            vec![serde_json::from_str(sig).unwrap()];
+        let host = boot_mock(&MockWorld::new(0, 0), &table);
+        let out = host.filter_required_ids(vec![
+            field_mod("cheats", &["character.health"]),
+            field_mod("gold", &["player.gold"]),
+        ]);
+        assert_eq!(out.disabled, ["cheats"]);
+        assert_eq!(out.kept.len(), 1);
+        assert!(out.diagnostics[0].to_string().contains("FX-E304"), "{}", out.diagnostics[0]);
+    }
+
+    #[test]
+    fn native_resolve_field_reports_offset_and_type() {
+        use fablex_abi::{FablexStatus, FablexStr};
+        let world = fablex_addrlib::MockWorld::new(0, 0x10);
+        let host = Arc::new(boot_mock(&world, &fablex_addrlib::MockWorld::table()));
+        set_active(Some(Arc::clone(&host)));
+        let (mut off, mut ty) = (0u32, 0u32);
+        let st = unsafe {
+            ffi::host_resolve_field(
+                core::ptr::null_mut(),
+                FablexStr::from_str("m"),
+                FablexStr::from_str("player.gold"),
+                &mut off,
+                &mut ty,
+            )
+        };
+        let miss = unsafe {
+            ffi::host_resolve_field(
+                core::ptr::null_mut(),
+                FablexStr::from_str("m"),
+                FablexStr::from_str("character.apply_damage"),
+                &mut off,
+                core::ptr::null_mut(),
+            )
+        };
+        set_active(None);
+        assert_eq!(st, FablexStatus::Ok);
+        assert_eq!(off, 0x1B0);
+        assert_eq!(ty, fablex_abi::FABLEX_VALUE_I32);
+        assert_eq!(miss, FablexStatus::ErrNotFound);
+    }
+
     #[test]
     fn boot_without_table_or_image_leaves_everything_unresolved() {
         let dir = tempfile::tempdir().unwrap();
