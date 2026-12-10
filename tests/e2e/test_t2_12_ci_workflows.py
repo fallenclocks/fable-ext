@@ -160,11 +160,11 @@ def test_t2_12_01_docs_deploy_secret_guarded_and_never_runs_on_pr(
     jobs = docs_wf.jobs()
     deploy_steps = docs_wf.find_steps(
         lambda _j, s: bool(
-            (s.run and "pages deploy" in s.run)
+            (s.run and ("pages deploy" in s.run or ("wrangler" in s.run and "deploy" in s.run)))
             or (s.uses and ("wrangler-action" in s.uses or "pages-action" in s.uses))
         )
     )
-    assert deploy_steps, "Missing Cloudflare Pages deploy step in docs.yml"
+    assert deploy_steps, "Missing Cloudflare deploy step in docs.yml"
 
     assert _CF_TOKEN_SECRET_RE.search(docs_wf.raw_text), (
         "docs.yml must reference secrets.CLOUDFLARE_API_TOKEN"

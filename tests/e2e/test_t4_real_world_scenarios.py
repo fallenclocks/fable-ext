@@ -703,7 +703,13 @@ def test_t4_s09_astro_starlight_docs_build_links_and_cloudflare_pages_readiness(
 
     assert (docs_dir / ".node-version").read_text(encoding="utf-8").strip().startswith("22")
     wrangler = load_toml(docs_dir / "wrangler.toml")
-    assert str(wrangler.get("pages_build_output_dir", "")).lstrip("./") == "dist"
+    assets_tbl = wrangler.get("assets")
+    assets_dir = (
+        str(assets_tbl.get("directory", "")).lstrip("./")
+        if isinstance(assets_tbl, dict)
+        else ""
+    )
+    assert assets_dir == "dist" or str(wrangler.get("pages_build_output_dir", "")).lstrip("./") == "dist"
     assert (docs_dir / "public" / "_headers").is_file()
 
     handoff = (docs_dir / "ARCHITECTURE_HANDOFF.md").read_text(encoding="utf-8").lower()

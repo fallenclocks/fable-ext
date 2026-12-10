@@ -1,4 +1,4 @@
-name: Docs (Astro Starlight -> Cloudflare Pages)
+name: Docs (Astro Starlight -> Cloudflare)
 
 on:
   push:
@@ -28,7 +28,7 @@ jobs:
       - name: Build static Astro Starlight site & validate links
         run: npm --prefix docs run build
 
-      - name: Deploy static docs to Cloudflare Pages
+      - name: Deploy static docs to Cloudflare Workers Static Assets
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         working-directory: docs
         env:
@@ -36,13 +36,8 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -z "${CLOUDFLARE_API_TOKEN:-}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-            echo "Cloudflare Pages secrets not configured; skipping deploy cleanly."
+            echo "Cloudflare Actions secrets not configured; skipping CI deploy (Cloudflare Git Builds handles auto-deploy)."
             exit 0
           fi
-          if ! create_out="$(npx --yes wrangler@4 pages project create fable-ext-docs --production-branch=main 2>&1)"; then
-            if ! printf '%s' "$create_out" | grep -qiE 'already exists|8000009'; then
-              printf '%s\n' "$create_out" >&2
-              exit 1
-            fi
-          fi
-          npx --yes wrangler@4 pages deploy dist --project-name=fable-ext-docs --branch=main --commit-dirty=true
+          # Publishes ./dist via [assets] in docs/wrangler.toml
+          npx --yes wrangler@4 deploy

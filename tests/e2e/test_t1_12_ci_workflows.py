@@ -149,12 +149,12 @@ def test_t1_12_06_docs_workflow_builds_astro_on_node22_and_deploys_cf_pages(
 
     deploy_steps = docs_wf.find_steps(
         lambda _j, s: bool(
-            (s.run and "pages deploy" in s.run)
+            (s.run and ("pages deploy" in s.run or ("wrangler" in s.run and "deploy" in s.run)))
             or (s.uses and ("wrangler-action" in s.uses or "pages-action" in s.uses))
         )
     )
-    assert deploy_steps, "docs.yml must define a Cloudflare Pages deploy step"
+    assert deploy_steps, "docs.yml must define a Cloudflare deploy step"
     deploy_blob = "\n".join(
         f"{s.run or ''}\n{s.with_map}" for _j, s in deploy_steps
     )
-    assert "dist" in deploy_blob, "Cloudflare Pages deploy step must publish 'dist'"
+    assert "dist" in deploy_blob, "Cloudflare deploy step must publish 'dist'"

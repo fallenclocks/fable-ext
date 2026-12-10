@@ -63,8 +63,16 @@ def test_t1_11_02_cloudflare_pages_deployment_files(repo_root: Path) -> None:
     wrangler_path = docs_dir / "wrangler.toml"
     assert wrangler_path.is_file(), f"Missing {wrangler_path}"
     wrangler = load_toml(wrangler_path)
-    out_dir = str(wrangler.get("pages_build_output_dir", "")).lstrip("./")
-    assert out_dir == "dist", f"Expected pages_build_output_dir='dist', got {wrangler.get('pages_build_output_dir')!r}"
+    assets_tbl = wrangler.get("assets")
+    assets_dir = (
+        str(assets_tbl.get("directory", "")).lstrip("./")
+        if isinstance(assets_tbl, dict)
+        else ""
+    )
+    pages_dir = str(wrangler.get("pages_build_output_dir", "")).lstrip("./")
+    assert assets_dir == "dist" or pages_dir == "dist", (
+        f"Expected assets.directory='dist' or pages_build_output_dir='dist', got {wrangler!r}"
+    )
     assert str(wrangler.get("name", "")).strip(), "wrangler.toml must set non-empty project name"
     compat_date = str(wrangler.get("compatibility_date", ""))
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", compat_date), (
