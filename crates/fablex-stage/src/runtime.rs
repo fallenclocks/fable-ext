@@ -909,6 +909,9 @@ fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     }
 }
 
+/// Set once the self-test overlay panel is registered (overlay scenario).
+static SELFTEST_PANEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Stage 0 facts for the self-test runner.
 fn selftest_boot_facts(
     rt: &StageRuntime,
@@ -987,6 +990,27 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
             .and_then(|m| m.mod_dir.clone()),
         lua_rev,
     };
+    if rt.flags.overlay_enabled && !SELFTEST_PANEL.swap(true, Ordering::AcqRel) {
+        // Something visible for the manual overlay check: a small panel with a frame
+        // counter (a stuck counter on screen means generated frames reuse an old overlay).
+        use fablex_bridge_api::FableUiBridge as _;
+        let cb: fablex_bridge_api::UiDrawCallback = Arc::new(|ctx| {
+            ctx.commands
+                .push("FableExt self-test: overlay is drawing".to_owned());
+            ctx.commands.push(format!(
+                "overlay frame {}  ({}x{}{})",
+                ctx.frame_index,
+                ctx.viewport_width,
+                ctx.viewport_height,
+                if ctx.hdr_active { ", HDR" } else { "" }
+            ));
+        });
+        let _ = rt.bridge.overlay_ui().register_panel(
+            crate::selftest::RUNNER_MOD_ID,
+            "FableExt self-test",
+            cb,
+        );
+    }
     for work in crate::selftest::tick(&facts) {
         match work {
             Deferred::CosaveRoundtrip { save_path } => {

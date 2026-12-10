@@ -1,0 +1,163 @@
+name: Self-test bundle
+
+# Builds the in-game self-test bundle (FableExt binaries, test mods and the one-click
+# scripts) as a downloadable artifact, after running the same self-test inside the WARP
+# dummy DX12 host. The bundle holds only files built from this repository: no game
+# files, no game data, nothing produced by a game.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  bundle:
+    name: Build and verify the self-test bundle (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Guard against committed self-test output
+        shell: pwsh
+        run: |
+          # Game logs, crash dumps and stand-in ID tables (which hold bytes copied from a
+          # game EXE) must stay on the tester's PC.
+          $bad = @(git ls-files | Where-Object {
+            $_ -match '(^|/)local/' -or $_ -match 'results\.jsonl$' -or $_ -match '\.dmp$' -or
+            ($_ -match 'fablex-ids\.json$' -and $_ -ne 'data/addrlib/fablex-ids.json')
+          })
+          if ($bad.Count -gt 0) { throw ("self-test output is tracked in git:`n" + ($bad -join "`n")) }
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up MSVC Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --locked -p fablex-proxy
+          if ($LASTEXITCODE -ne 0) { throw "fablex-proxy build failed" }
+          Copy-Item target/release/fablex_proxy.dll target/release/version.dll -Force
+          cargo build --release --locked -p fablex-stage -p fablex-cli -p fablex-selftest-native -p dummy-dx12-host
+          if ($LASTEXITCODE -ne 0) { throw "release build failed" }
+
+      - name: Run the self-test inside the WARP dummy DX12 host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = Join-Path (Get-Location) "_selftest_ci"
+          $mods = Join-Path $root "FableExtMods"
+          New-Item -ItemType Directory -Force -Path "$mods/_bin", "$mods/_config", "$mods/_selftest" | Out-Null
+          Copy-Item target/release/dummy-dx12-host.exe $root -Force
+          Copy-Item target/release/version.dll $root -Force
+          Copy-Item target/release/fablex_core.dll, target/release/fablex-crashwatch.exe "$mods/_bin" -Force
+          Copy-Item tests/selftest/mods/* $mods -Recurse -Force
+          New-Item -ItemType Directory -Force -Path "$mods/fablex_selftest_native/plugins" | Out-Null
+          Copy-Item target/release/fablex_selftest_native.dll "$mods/fablex_selftest_native/plugins" -Force
+
+          # Local stand-in table for the host EXE: exercises stored-offset and signature resolution
+          # and a real hook install/remove on the host's own code.
+          & target/release/fablex.exe addrlib standin-table --exe "$root/dummy-dx12-host.exe" --out "$mods/_bin/fablex-ids.json"
+          if ($LASTEXITCODE -ne 0) { throw "standin-table failed" }
+
+          @"
+          [boot]
+          allowed_exes = ["dummy-dx12-host.exe"]
+          stage1_fallback_seconds = 0
+          [dev]
+          hot_reload = true
+          world_ready_after_frames = 600
+          [selftest]
+          enabled = true
+          "@ | Set-Content "$mods/_config/fablex.toml" -Encoding utf8
+          @{ nonce = "ci"; scenario = "ci-warp"; budgets = @{ live_frames = 6000; world_ready_frames = 6000; world_case_frames = 3000; hot_reload_frames = 4000; tick_sample_frames = 120 } } |
+            ConvertTo-Json -Depth 4 | Set-Content "$mods/_selftest/plan.json" -Encoding utf8
+
+          & "$root/dummy-dx12-host.exe" --mode selftest --mods-dir $mods
+          $code = $LASTEXITCODE
+          $results = Get-Content "$mods/_runtime/selftest/results.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
+          $final = @{}
+          foreach ($l in $results) { if ($l.type -eq "case" -and $l.status -ne "started" -and -not $final.ContainsKey($l.id)) { $final[$l.id] = $l } }
+          $final.Values | Sort-Object id | ForEach-Object { "{0,-5} {1,-34} {2}" -f $_.status, $_.id, $_.detail }
+          if ($code -ne 0) { throw "dummy-dx12-host --mode selftest exited with $code" }
+
+          # Cases that cannot pass on a WARP host with no game world, and why.
+          $allowedSkip = @("domains.contract")
+          $bad = @()
+          foreach ($r in $final.Values) {
+            $canary = ($r.PSObject.Properties["canary"] -and $r.canary)
+            if ($canary) { if ($r.status -ne "FAIL") { $bad += "$($r.id): canary did not fail" }; continue }
+            if ($r.status -eq "PASS") { continue }
+            if ($r.status -eq "SKIP" -and $allowedSkip -contains $r.id) { continue }
+            $bad += "$($r.id): $($r.status) $($r.detail)"
+          }
+          if ($bad.Count -gt 0) { throw ("self-test failures:`n" + ($bad -join "`n")) }
+
+      - name: Check the orchestrator script parses (Windows PowerShell 5.1 and 7) and renders a report
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($ps in @("powershell", "pwsh")) {
+            & $ps -NoProfile -Command "`$e = `$null; [void][System.Management.Automation.Language.Parser]::ParseFile('scripts/selftest/selftest.ps1', [ref]`$null, [ref]`$e); if (`$e) { `$e | ForEach-Object { `$_.ToString() }; exit 1 }"
+            if ($LASTEXITCODE -ne 0) { throw "selftest.ps1 does not parse in $ps" }
+          }
+          $dir = Join-Path (Get-Location) "_report_smoke"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          @(
+            @{ Scenario = "full"; Id = "boot.stage0"; Status = "PASS"; Detail = "exe=Game.exe"; Canary = $false; Title = "" },
+            @{ Scenario = "full"; Id = "canary.lua"; Status = "FAIL"; Detail = "deliberate"; Canary = $true; Title = "" },
+            @{ Scenario = "full"; Id = "world.ready"; Status = "SKIP"; Detail = "world not loaded"; Canary = $false; Title = "" }
+          ) | ConvertTo-Json | Set-Content "$dir/rows.json" -Encoding utf8
+          @{ Game = "Smoke"; When = "now"; BundleVersion = "ci"; ExeHashShort = "000000000000"; SteamBuild = "0"; Scenarios = @("full") } |
+            ConvertTo-Json | Set-Content "$dir/meta.json" -Encoding utf8
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/selftest/selftest.ps1 -RenderReport $dir -NoOpen
+          if ($LASTEXITCODE -ne 0) { throw "report rendering failed" }
+          $html = Get-Content "$dir/report.html" -Raw
+          if ($html -notmatch "PASSED" -or $html -notmatch "OK \(canary\)") { throw "report.html is missing the verdict" }
+
+      - name: Assemble the bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $b = "_bundle/fable-ext-selftest"
+          New-Item -ItemType Directory -Force -Path "$b/bin", "$b/mods" | Out-Null
+          Copy-Item target/release/version.dll, target/release/fablex_core.dll, target/release/fablex-crashwatch.exe, target/release/fablex.exe "$b/bin" -Force
+          Copy-Item tests/selftest/mods/* "$b/mods" -Recurse -Force
+          New-Item -ItemType Directory -Force -Path "$b/mods/fablex_selftest_native/plugins" | Out-Null
+          Copy-Item target/release/fablex_selftest_native.dll "$b/mods/fablex_selftest_native/plugins" -Force
+          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/README.txt $b -Force
+          "$env:GITHUB_SHA".Substring(0, 12) + " " + (Get-Date -Format "yyyy-MM-dd") | Set-Content "$b/BUILD.txt" -Encoding ascii
+
+          # Guard: the bundle may only hold files built or written in this repository.
+          $allowedExt = @(".dll", ".exe", ".ps1", ".cmd", ".txt", ".json", ".lua", ".toml")
+          $ourBinaries = @("version.dll", "fablex_core.dll", "fablex-crashwatch.exe", "fablex.exe", "fablex_selftest_native.dll")
+          foreach ($f in Get-ChildItem $b -Recurse -File) {
+            if ($allowedExt -notcontains $f.Extension.ToLower()) { throw "unexpected file in bundle: $($f.FullName)" }
+            if (@(".dll", ".exe") -contains $f.Extension.ToLower() -and $ourBinaries -notcontains $f.Name) {
+              throw "unexpected binary in bundle: $($f.FullName)"
+            }
+          }
+          Get-ChildItem $b -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path $b).Path.Length + 1) }
+
+      - name: Upload the bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: fable-ext-selftest-win64
+          path: _bundle/
+          retention-days: 30
+          if-no-files-found: error

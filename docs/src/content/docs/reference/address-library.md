@@ -116,3 +116,7 @@ fablex addrlib regen --table fablex-ids.json --exe "<game>/Fable.exe" \
 ```
 
 `regen` rescans every ID, diffs against the last known build and reports each ID as unchanged, moved, added or **broken** (exit code 2 when any ID is broken). The `Address library regeneration` workflow runs this only on a self-hosted runner that has the game installed. It reads the local Steam app manifest (no Steam credentials), reads the EXE in place, and opens a pull request that changes only the ID table (or updates the one already open for that build). Set the `ADDRLIB_PR_TOKEN` secret to a token with contents and pull-request write access so CI runs on those pull requests; with the default token GitHub does not start other workflows. A GitHub-hosted dry run exercises the same pipeline on a synthetic sample game.
+
+## Stand-in tables for testing
+
+`fablex addrlib standin-table --exe <game.exe> --out <FableExtMods>/_bin/fablex-ids.json` writes a table for any x64 game with two IDs at its entry point: `selftest.entry_by_offset` (stored offset for this exact EXE) and `selftest.entry_by_signature` (signature scan only). The in-game self-test uses it on the pre-release stand-in game to exercise both resolution paths and a real hook install and removal. The table contains a short byte pattern copied from that EXE, so it is generated on the tester's PC and must never be committed or uploaded.

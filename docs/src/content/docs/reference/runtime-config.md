@@ -48,6 +48,12 @@ world_ready_after_frames = 600
 # file version in the game executable, build gating is skipped (FX-W002); Steam build
 # ids are logged but never compared against game_build_range.
 game_build_override = "1.0.0.0"
+
+[selftest]
+# Test beds only: run the in-game self-test from _selftest/plan.json and write
+# _runtime/selftest/results.jsonl. Written by the self-test script, never by players.
+enabled = false
+plan = "_selftest/plan.json"
 ```
 
 The executable name for Fable is not confirmed until Early Access, so the shipped config leaves `allowed_exes` unset (any executable except the built-in deny list).

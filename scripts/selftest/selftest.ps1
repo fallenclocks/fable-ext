@@ -1,0 +1,825 @@
+<#
+.SYNOPSIS
+  FableExt in-game self-test: installs a scratch copy of FableExt into a test game,
+  launches it, lets the in-game runner check every feature, closes the game and writes
+  a report.
+
+.DESCRIPTION
+  Double-click Run-SelfTest.cmd instead of running this directly.
+
+  For each scenario the script:
+    1. checks the PC is safe to test on (Steam offline, no other mods hooking the game),
+    2. installs version.dll and a scratch FableExtMods folder (test mods only) next to
+       the game EXE, plus a local-only address-library table made from the EXE,
+    3. launches the game and watches the results file and its heartbeat,
+    4. closes the game when the runner says it is done (WM_CLOSE, then kills only the
+       process it launched),
+    5. on a crash, names the case or test mod that was running and relaunches once
+       without it,
+  then removes everything it installed and writes local\selftest\<run>\report.html,
+  results.jsonl, the runtime log and summary.txt (safe to paste: IDs, counts and short
+  reasons only, no paths or game data).
+
+  Nothing from the game is uploaded anywhere. Captured logs and the local ID table stay
+  on this PC.
+
+.PARAMETER Game
+  Test game profile. Only "cyberpunk" (Cyberpunk 2077, the pre-release stand-in) works
+  today; "fable" is reserved for Early Access.
+
+.PARAMETER GameDir
+  Game install folder (the one that contains bin\x64\Cyberpunk2077.exe). Found from
+  Steam automatically when omitted.
+
+.PARAMETER Scenario
+  One or more of: full, late-boot, crash, overlay, gamepass.
+    full       every automated check (default)
+    late-boot  same checks with the proxy's fallback boot thread forced
+    crash      a test plugin crashes the game on purpose; checks the crash dump
+    overlay    turns the overlay on and asks you what you see (needs you watching)
+    gamepass   expects FableExt to refuse a Microsoft Store / Game Pass copy
+  Default: full, late-boot, crash.
+
+.PARAMETER Save
+  Optional save name for Cyberpunk's -save=<name> argument (loads straight into a save).
+
+.PARAMETER RenderReport
+  Only rebuild report.html and summary.txt from an existing run folder.
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('cyberpunk', 'fable')]
+    [string]$Game = 'cyberpunk',
+    [string]$GameDir = '',
+    [ValidateSet('full', 'late-boot', 'crash', 'overlay', 'gamepass')]
+    [string[]]$Scenario = @('full', 'late-boot', 'crash'),
+    [string]$Save = '',
+    [switch]$SkipOfflineCheck,
+    [switch]$AllowOtherMods,
+    [switch]$KeepInstalled,
+    [switch]$NoOpen,
+    [string]$RenderReport = ''
+)
+
+Set-StrictMode -Version 2.0
+$ErrorActionPreference = 'Stop'
+
+$BundleDir = $PSScriptRoot
+$MarkerName = '.fablex-selftest'
+$ResultsRel = '_runtime\selftest\results.jsonl'
+
+# ------------------------------------------------------------------------------------
+# Game profiles
+# ------------------------------------------------------------------------------------
+$Profiles = @{
+    cyberpunk = @{
+        Name          = 'Cyberpunk 2077'
+        SteamAppId    = '1091500'
+        ExeRel        = 'bin\x64\Cyberpunk2077.exe'
+        ProcessName   = 'Cyberpunk2077'
+        Args          = @('-skipStartScreen')
+        # Files and folders other mod frameworks drop into the game. Any of them can hook
+        # DX12 or the loader and would make results meaningless.
+        OtherModFiles = @(
+            'bin\x64\winmm.dll', 'bin\x64\dxgi.dll', 'bin\x64\d3d12.dll', 'bin\x64\d3d11.dll',
+            'bin\x64\dinput8.dll', 'bin\x64\global.ini', 'bin\x64\ReShade.ini', 'bin\x64\reshade-shaders',
+            'bin\x64\plugins\cyber_engine_tweaks', 'red4ext', 'engine\tools\scc.exe.bak'
+        )
+        OtherModDirsNonEmpty = @('archive\pc\mod', 'r6\scripts', 'r6\tweaks', 'mods')
+    }
+    fable = @{
+        Name = 'Fable'
+    }
+}
+
+# ------------------------------------------------------------------------------------
+# Small helpers (Windows PowerShell 5.1 compatible)
+# ------------------------------------------------------------------------------------
+function Write-Step([string]$msg) { Write-Host ''; Write-Host "==> $msg" -ForegroundColor Cyan }
+function Write-Ok([string]$msg) { Write-Host "    OK  $msg" -ForegroundColor Green }
+function Write-Warn2([string]$msg) { Write-Host "    !!  $msg" -ForegroundColor Yellow }
+function Write-Bad([string]$msg) { Write-Host "    XX  $msg" -ForegroundColor Red }
+
+function Stop-WithMessage([string]$msg) {
+    Write-Host ''
+    Write-Host $msg -ForegroundColor Red
+    Write-Host ''
+    throw 'Self-test stopped before launching the game (see the message above).'
+}
+
+function Read-SharedText([string]$path) {
+    # The game holds the results file open; read it without locking it.
+    if (-not (Test-Path -LiteralPath $path)) { return '' }
+    $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+    try {
+        $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+        return $sr.ReadToEnd()
+    } finally { $fs.Dispose() }
+}
+
+function Read-JsonLines([string]$path) {
+    $out = New-Object System.Collections.ArrayList
+    foreach ($line in ((Read-SharedText $path) -split "`n")) {
+        $t = $line.Trim()
+        if ($t.Length -eq 0) { continue }
+        try { [void]$out.Add(($t | ConvertFrom-Json)) } catch { }
+    }
+    return , $out
+}
+
+function Write-Utf8([string]$path, [string]$text) {
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($path, $text, $enc)
+}
+
+function Get-Prop($obj, [string]$name, $default = $null) {
+    if ($null -eq $obj) { return $default }
+    $p = $obj.PSObject.Properties[$name]
+    if ($null -eq $p -or $null -eq $p.Value) { return $default }
+    return $p.Value
+}
+
+function HtmlEnc([string]$s) { return [System.Net.WebUtility]::HtmlEncode($s) }
+
+function Get-VdfValues([string]$text, [string]$key) {
+    $rx = '"' + [regex]::Escape($key) + '"\s+"([^"]*)"'
+    return @([regex]::Matches($text, $rx) | ForEach-Object { $_.Groups[1].Value })
+}
+
+# ------------------------------------------------------------------------------------
+# Steam discovery and safety checks
+# ------------------------------------------------------------------------------------
+function Get-SteamRoot {
+    foreach ($k in @('HKCU:\Software\Valve\Steam', 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam', 'HKLM:\SOFTWARE\Valve\Steam')) {
+        try {
+            $item = Get-ItemProperty -Path $k -ErrorAction Stop
+            foreach ($name in @('SteamPath', 'InstallPath')) {
+                $v = Get-Prop $item $name
+                if ($v -and (Test-Path -LiteralPath $v)) { return ($v -replace '/', '\') }
+            }
+        } catch { }
+    }
+    return $null
+}
+
+function Find-SteamGame([string]$steamRoot, [string]$appId) {
+    if (-not $steamRoot) { return $null }
+    $libs = @($steamRoot)
+    $vdf = Join-Path $steamRoot 'steamapps\libraryfolders.vdf'
+    if (Test-Path -LiteralPath $vdf) {
+        $libs += Get-VdfValues (Get-Content -LiteralPath $vdf -Raw) 'path' | ForEach-Object { $_ -replace '\\\\', '\' }
+    }
+    foreach ($lib in ($libs | Select-Object -Unique)) {
+        $acf = Join-Path $lib "steamapps\appmanifest_$appId.acf"
+        if (Test-Path -LiteralPath $acf) {
+            $text = Get-Content -LiteralPath $acf -Raw
+            $dir = (Get-VdfValues $text 'installdir') | Select-Object -First 1
+            $build = (Get-VdfValues $text 'buildid') | Select-Object -First 1
+            if ($dir) {
+                return @{ Dir = (Join-Path $lib "steamapps\common\$dir"); BuildId = $build }
+            }
+        }
+    }
+    return $null
+}
+
+function Test-SteamOffline([string]$steamRoot) {
+    # Returns @{ Running; Offline; Detail }.
+    $running = $null -ne (Get-Process -Name steam -ErrorAction SilentlyContinue)
+    $offline = $false
+    $detail = 'Steam not found'
+    if ($steamRoot) {
+        $users = Join-Path $steamRoot 'config\loginusers.vdf'
+        if (Test-Path -LiteralPath $users) {
+            $text = Get-Content -LiteralPath $users -Raw
+            # Each user block holds MostRecent and WantsOfflineMode.
+            foreach ($m in [regex]::Matches($text, '"\d{17}"\s*\{([^}]*)\}')) {
+                $block = $m.Groups[1].Value
+                if (((Get-VdfValues $block 'MostRecent') -contains '1')) {
+                    $offline = ((Get-VdfValues $block 'WantsOfflineMode') -contains '1')
+                }
+            }
+            $detail = "Steam running=$running, offline mode=$offline"
+        }
+    }
+    return @{ Running = $running; Offline = $offline; Detail = $detail }
+}
+
+function Find-OtherMods($prof, [string]$gameDir) {
+    $found = @()
+    foreach ($rel in $prof.OtherModFiles) {
+        if (Test-Path -LiteralPath (Join-Path $gameDir $rel)) { $found += $rel }
+    }
+    foreach ($rel in $prof.OtherModDirsNonEmpty) {
+        $p = Join-Path $gameDir $rel
+        if ((Test-Path -LiteralPath $p) -and (Get-ChildItem -LiteralPath $p -Force -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+            $found += "$rel\ (not empty)"
+        }
+    }
+    return , $found
+}
+
+# ------------------------------------------------------------------------------------
+# Install / uninstall the scratch copy
+# ------------------------------------------------------------------------------------
+function Get-InstallPaths([string]$exeDir) {
+    return @{
+        Proxy   = Join-Path $exeDir 'version.dll'
+        Mods    = Join-Path $exeDir 'FableExtMods'
+        Marker  = Join-Path (Join-Path $exeDir 'FableExtMods') $MarkerName
+    }
+}
+
+function Test-OurInstall($paths) {
+    # Our scratch install leaves a marker with the hash of the version.dll it placed.
+    if (-not (Test-Path -LiteralPath $paths.Marker)) { return $false }
+    $want = (Get-Content -LiteralPath $paths.Marker -Raw).Trim()
+    if (-not (Test-Path -LiteralPath $paths.Proxy)) { return $true }
+    return ((Get-FileHash -LiteralPath $paths.Proxy -Algorithm SHA256).Hash -eq $want)
+}
+
+function Assert-CanInstall($paths) {
+    if (Test-OurInstall $paths) { return }
+    if (Test-Path -LiteralPath $paths.Proxy) {
+        Stop-WithMessage ("Another mod already uses version.dll in the game folder:`n  $($paths.Proxy)`n" +
+            "That is usually Cyber Engine Tweaks. Switch Vortex to an empty profile (or Purge), " +
+            "then run the self-test again.")
+    }
+    if (Test-Path -LiteralPath $paths.Mods) {
+        Stop-WithMessage ("A FableExtMods folder that the self-test did not create is in the game folder:`n  $($paths.Mods)`n" +
+            "Move it somewhere else first; the self-test will not overwrite it.")
+    }
+}
+
+function Uninstall-Scratch($paths) {
+    if (-not (Test-OurInstall $paths)) { return }
+    if (Test-Path -LiteralPath $paths.Proxy) { Remove-Item -LiteralPath $paths.Proxy -Force }
+    if (Test-Path -LiteralPath $paths.Mods) { Remove-Item -LiteralPath $paths.Mods -Recurse -Force }
+}
+
+function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$nonce, [string[]]$exclude, [string[]]$dropMods, [string]$runDir) {
+    Uninstall-Scratch $paths
+    $bin = Join-Path $BundleDir 'bin'
+    $mods = $paths.Mods
+    New-Item -ItemType Directory -Force -Path (Join-Path $mods '_bin'), (Join-Path $mods '_config'), (Join-Path $mods '_selftest') | Out-Null
+    Copy-Item -LiteralPath (Join-Path $bin 'version.dll') -Destination $paths.Proxy -Force
+    $hash = (Get-FileHash -LiteralPath $paths.Proxy -Algorithm SHA256).Hash
+    Write-Utf8 $paths.Marker $hash
+    foreach ($f in @('fablex_core.dll', 'fablex-crashwatch.exe')) {
+        Copy-Item -LiteralPath (Join-Path $bin $f) -Destination (Join-Path $mods "_bin\$f") -Force
+    }
+    foreach ($m in (Get-ChildItem -LiteralPath (Join-Path $BundleDir 'mods') -Directory)) {
+        if ($dropMods -contains $m.Name) { continue }
+        Copy-Item -LiteralPath $m.FullName -Destination (Join-Path $mods $m.Name) -Recurse -Force
+    }
+
+    # Local-only address-library table for this exact EXE (never leaves this PC).
+    $table = Join-Path $mods '_bin\fablex-ids.json'
+    $out = & (Join-Path $bin 'fablex.exe') addrlib standin-table --exe $exePath --out $table 2>&1
+    $tableOk = ($LASTEXITCODE -eq 0)
+    Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("standin-table: " + ($out -join ' '))
+
+    $overlay = if ($scenario -eq 'overlay') { 'true' } else { 'false' }
+    $exeName = Split-Path -Leaf $exePath
+    $toml = @"
+# Written by the FableExt self-test. Removed when the run ends.
+[boot]
+allowed_exes = ["$exeName"]
+stage1_fallback_seconds = 90
+
+[ui]
+overlay_enabled = $overlay
+
+[dev]
+hot_reload = true
+world_ready_after_frames = 900
+
+[selftest]
+enabled = true
+"@
+    Write-Utf8 (Join-Path $mods '_config\fablex.toml') ($toml + "`r`n")
+    if ($scenario -eq 'crash') {
+        Write-Utf8 (Join-Path $mods '_config\fablex_selftest_native.toml') "fault_on_tick = true`r`n"
+    }
+
+    $cases = @()
+    if ($scenario -eq 'crash') {
+        $cases = @('boot.stage0', 'boot.safety_armed', 'mods.native_loaded', 'native.handshake')
+    }
+    $plan = @{
+        nonce    = $nonce
+        scenario = $scenario
+        cases    = $cases
+        exclude  = @($exclude)
+        budgets  = @{ live_frames = 2400; world_ready_frames = 3000; world_case_frames = 1800; hot_reload_frames = 1200; tick_sample_frames = 300 }
+    }
+    Write-Utf8 (Join-Path $mods '_selftest\plan.json') ($plan | ConvertTo-Json -Depth 5)
+    return $tableOk
+}
+
+# ------------------------------------------------------------------------------------
+# Launch and watch
+# ------------------------------------------------------------------------------------
+function Find-GameProcess($prof, [string]$exePath, [datetime]$after) {
+    foreach ($p in @(Get-Process -Name $prof.ProcessName -ErrorAction SilentlyContinue)) {
+        try {
+            if ($p.Path -and ($p.Path -ieq $exePath) -and ($p.StartTime -ge $after.AddSeconds(-2))) { return $p }
+        } catch { }
+    }
+    return $null
+}
+
+function Close-Game($proc) {
+    if ($null -eq $proc -or $proc.HasExited) { return 'already exited' }
+    try { [void]$proc.CloseMainWindow() } catch { }
+    if ($proc.WaitForExit(20000)) { return 'closed (WM_CLOSE)' }
+    # Kill only the process this script launched.
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    [void]$proc.WaitForExit(10000)
+    return 'killed after WM_CLOSE timed out'
+}
+
+function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$dropMods, [int]$attempt) {
+    $prof = $ctx.Profile
+    $nonce = [guid]::NewGuid().ToString('N')
+    $launchDir = Join-Path $ctx.RunDir ("{0}-{1}" -f $scenario, $attempt)
+    New-Item -ItemType Directory -Force -Path $launchDir | Out-Null
+    $tableOk = Install-Scratch $ctx.Paths $ctx.ExePath $scenario $nonce $exclude $dropMods $ctx.RunDir
+    $resultsPath = Join-Path $ctx.Paths.Mods $ResultsRel
+
+    $gameArgs = @($prof.Args)
+    if ($Save) { $gameArgs += "-save=$Save" }
+    if ($scenario -eq 'late-boot') { $env:FABLEX_PROXY_FORCE_FALLBACK = '1' }
+    $started = Get-Date
+    Write-Host "    launching $($prof.Name) ($scenario, attempt $attempt)..."
+    try {
+        $proc = Start-Process -FilePath $ctx.ExePath -ArgumentList $gameArgs -WorkingDirectory (Split-Path $ctx.ExePath) -PassThru
+    } finally {
+        Remove-Item Env:FABLEX_PROXY_FORCE_FALLBACK -ErrorAction SilentlyContinue
+    }
+
+    $outcome = 'timeout'
+    $note = ''
+    $relaunched = $false
+    $firstHeartbeatAt = $null
+    $lastHeartbeat = $null
+    $lastHeartbeatChange = Get-Date
+    $deadline = $started.AddMinutes(15)
+    $lines = New-Object System.Collections.ArrayList
+
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 2
+        $lines = Read-JsonLines $resultsPath
+        $mine = @($lines | Where-Object { (Get-Prop $_ 'nonce') -eq $nonce })
+        $hb = @($mine | Where-Object { $_.type -eq 'heartbeat' }) | Select-Object -Last 1
+        if ($hb) {
+            if ($null -eq $firstHeartbeatAt) { $firstHeartbeatAt = Get-Date }
+            if ($null -eq $lastHeartbeat -or $hb.frame -ne $lastHeartbeat) {
+                $lastHeartbeat = $hb.frame
+                $lastHeartbeatChange = Get-Date
+            }
+        }
+        if (@($mine | Where-Object { $_.type -eq 'done' }).Count -gt 0) { $outcome = 'done'; break }
+
+        if ($proc.HasExited) {
+            # Steam can restart the game through itself; follow the new process once.
+            $other = Find-GameProcess $prof $ctx.ExePath $started
+            if (-not $relaunched -and $other -and $other.Id -ne $proc.Id) {
+                $proc = $other
+                $relaunched = $true
+                $note = 'Steam relaunched the game; environment-based switches were lost.'
+                continue
+            }
+            if ($scenario -eq 'crash') { $outcome = 'crashed-as-planned' } else { $outcome = 'crash' }
+            break
+        }
+        $sinceStart = ((Get-Date) - $started).TotalSeconds
+        if (@($mine).Count -eq 0 -and $sinceStart -gt 180) { $outcome = 'no-boot'; break }
+        if ($null -eq $firstHeartbeatAt -and $sinceStart -gt 420) { $outcome = 'no-frames'; break }
+        if ($firstHeartbeatAt -and ((Get-Date) - $lastHeartbeatChange).TotalSeconds -gt 90) { $outcome = 'hang'; break }
+    }
+
+    $closeNote = Close-Game $proc
+    if ($scenario -eq 'crash') {
+        # The watcher writes the dump and the bundle after the game dies.
+        Start-Sleep -Seconds 10
+    }
+
+    # Collect what this launch produced (stays on this PC).
+    $lines = Read-JsonLines $resultsPath
+    $mine = @($lines | Where-Object { (Get-Prop $_ 'nonce') -eq $nonce })
+    $mine | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 6 } | Set-Content -LiteralPath (Join-Path $launchDir 'results.jsonl') -Encoding UTF8
+    $logDir = Join-Path $ctx.Paths.Mods '_runtime\logs'
+    if (Test-Path -LiteralPath $logDir) { Copy-Item -LiteralPath $logDir -Destination (Join-Path $launchDir 'logs') -Recurse -Force }
+    $crashDir = Join-Path $ctx.Paths.Mods '_runtime\crash_reports'
+    $crashZips = @()
+    if (Test-Path -LiteralPath $crashDir) {
+        $crashZips = @(Get-ChildItem -LiteralPath $crashDir -Filter 'crash_report_*.zip' -ErrorAction SilentlyContinue)
+        if ($crashZips.Count -gt 0) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $launchDir 'crash_reports') | Out-Null
+            $crashZips | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $launchDir 'crash_reports') -Force }
+        }
+    }
+
+    # Which case or test mod was running when the game died.
+    $settled = @{}
+    foreach ($l in $mine) { if ($l.type -eq 'case' -and $l.status -ne 'started') { $settled[$l.id] = $true } }
+    $lastStarted = $null
+    foreach ($l in $mine) { if ($l.type -eq 'case' -and $l.status -eq 'started' -and -not $settled.ContainsKey($l.id)) { $lastStarted = $l.id } }
+    $crashMod = $null
+    if ($crashZips.Count -gt 0) {
+        $crashMod = Get-CrashAttribution ($crashZips | Sort-Object LastWriteTime | Select-Object -Last 1).FullName
+    }
+
+    return [pscustomobject]@{
+        Scenario    = $scenario
+        Attempt     = $attempt
+        Nonce       = $nonce
+        Outcome     = $outcome
+        Note        = $note
+        Close       = $closeNote
+        Relaunched  = $relaunched
+        TableOk     = $tableOk
+        Lines       = $mine
+        LastStarted = $lastStarted
+        CrashZips   = $crashZips.Count
+        CrashMod    = $crashMod
+        CrashCheck  = if ($crashZips.Count -gt 0) { Test-CrashBundle ($crashZips | Sort-Object LastWriteTime | Select-Object -Last 1).FullName } else { $null }
+        Dir         = $launchDir
+        Excluded    = @($exclude)
+        Dropped     = @($dropMods)
+    }
+}
+
+function Open-Zip([string]$zip) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    return [System.IO.Compression.ZipFile]::OpenRead($zip)
+}
+
+function Get-CrashAttribution([string]$zip) {
+    try {
+        $z = Open-Zip $zip
+        try {
+            $e = $z.GetEntry('attribution.json')
+            if ($null -eq $e) { return $null }
+            $sr = New-Object System.IO.StreamReader($e.Open())
+            $j = $sr.ReadToEnd() | ConvertFrom-Json
+            $sr.Dispose()
+            return (Get-Prop $j 'mod_id')
+        } finally { $z.Dispose() }
+    } catch { return $null }
+}
+
+function Test-CrashBundle([string]$zip) {
+    $need = @('crash.dmp', 'attribution.json', 'load_order.json', 'mod_graph.json', 'domains.json', 'environment.json', 'recent_logs.jsonl')
+    try {
+        $z = Open-Zip $zip
+        try {
+            $names = @($z.Entries | ForEach-Object { $_.FullName })
+            $missing = @($need | Where-Object { $names -notcontains $_ })
+            $dmp = $z.GetEntry('crash.dmp')
+            $dmpSize = if ($dmp) { $dmp.Length } else { 0 }
+            return [pscustomobject]@{ Missing = $missing; DumpBytes = $dmpSize }
+        } finally { $z.Dispose() }
+    } catch { return [pscustomobject]@{ Missing = @('(zip unreadable)'); DumpBytes = 0 } }
+}
+
+# ------------------------------------------------------------------------------------
+# Scenario evaluation: turns launches into report rows
+# ------------------------------------------------------------------------------------
+function New-Row([string]$scenario, [string]$id, [string]$status, [string]$detail, [bool]$canary = $false, [string]$title = '') {
+    return [pscustomobject]@{ Scenario = $scenario; Id = $id; Status = $status; Detail = $detail; Canary = $canary; Title = $title }
+}
+
+function Get-CaseRows($launch) {
+    $rows = @()
+    $final = [ordered]@{}
+    $planned = @()
+    foreach ($l in $launch.Lines) {
+        if ($l.type -eq 'run_start') { $planned = @($l.cases) }
+        if ($l.type -eq 'case' -and $l.status -ne 'started' -and -not $final.Contains($l.id)) { $final[$l.id] = $l }
+    }
+    foreach ($id in $planned) {
+        if ($final.Contains($id)) {
+            $l = $final[$id]
+            $rows += New-Row $launch.Scenario $id $l.status (Get-Prop $l 'detail' '') ([bool](Get-Prop $l 'canary' $false))
+        } else {
+            # A planned case with no result from this run's nonce is a failure.
+            $why = 'no result'
+            if ($launch.Outcome -ne 'done') { $why = "no result (game outcome: $($launch.Outcome))" }
+            if ($launch.LastStarted -eq $id) { $why = "running when the game stopped ($($launch.Outcome))" }
+            $rows += New-Row $launch.Scenario $id 'FAIL' $why
+        }
+    }
+    return , $rows
+}
+
+function Get-ScenarioRows($scenario, $launches, $ctx) {
+    $rows = @()
+    $last = $launches[-1]
+    switch ($scenario) {
+        'crash' {
+            $first = $launches[0]
+            $died = $first.Outcome -eq 'crashed-as-planned'
+            $rows += New-Row $scenario 'crash.game_died' ($(if ($died) { 'PASS' } else { 'FAIL' })) "outcome: $($first.Outcome)"
+            if ($first.CrashCheck) {
+                $ok = ($first.CrashCheck.Missing.Count -eq 0) -and ($first.CrashCheck.DumpBytes -gt 0)
+                $detail = "dump $([math]::Round($first.CrashCheck.DumpBytes / 1MB, 1)) MB"
+                if ($first.CrashCheck.Missing.Count -gt 0) { $detail += "; missing: $($first.CrashCheck.Missing -join ', ')" }
+                $rows += New-Row $scenario 'crash.bundle_written' ($(if ($ok) { 'PASS' } else { 'FAIL' })) $detail
+                $attrOk = $first.CrashMod -eq 'fablex_selftest_native'
+                $rows += New-Row $scenario 'crash.attributed_to_mod' ($(if ($attrOk) { 'PASS' } else { 'FAIL' })) "attribution: $($first.CrashMod)"
+            } else {
+                $rows += New-Row $scenario 'crash.bundle_written' 'FAIL' 'no crash_report_*.zip written'
+                $rows += New-Row $scenario 'crash.attributed_to_mod' 'FAIL' 'no crash bundle'
+            }
+            foreach ($r in (Get-CaseRows $first)) { if ($r.Status -ne 'FAIL' -or $r.Detail -notlike 'no result*') { $rows += $r } }
+        }
+        'gamepass' {
+            $log = Join-Path $last.Dir 'logs\fablex.jsonl'
+            $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+            $refused = $text -match 'FX-E502'
+            $rows += New-Row $scenario 'gamepass.refused' ($(if ($refused) { 'PASS' } else { 'FAIL' })) ($(if ($refused) { 'FX-E502 logged, no mods loaded' } else { 'FX-E502 not found in the runtime log' }))
+            $ran = @($last.Lines | Where-Object { $_.type -eq 'run_start' }).Count -gt 0
+            $rows += New-Row $scenario 'gamepass.no_selftest' ($(if (-not $ran) { 'PASS' } else { 'FAIL' })) ($(if ($ran) { 'runtime armed on a Store build' } else { 'runtime stayed off' }))
+        }
+        default {
+            foreach ($l in $launches) {
+                if ($l.Attempt -gt 1 -or $launches.Count -eq 1) {
+                    $rows += Get-CaseRows $l
+                }
+            }
+            if ($launches.Count -gt 1) {
+                $c = $launches[0]
+                $culprit = if ($c.CrashMod) { "test mod $($c.CrashMod)" } elseif ($c.LastStarted) { "case $($c.LastStarted)" } else { 'unknown' }
+                $rows += New-Row $scenario 'launch.first_attempt' 'FAIL' "game $($c.Outcome) on the first launch; running: $culprit; relaunched without it"
+            }
+            if ($scenario -eq 'late-boot') {
+                $s0 = @($last.Lines | Where-Object { $_.type -eq 'case' -and $_.id -eq 'boot.stage0' -and $_.status -eq 'PASS' }) | Select-Object -First 1
+                $detail = Get-Prop $s0 'detail' ''
+                if ($last.Relaunched) {
+                    $rows += New-Row $scenario 'late_boot.fallback_thread' 'SKIP' 'Steam relaunched the game, which dropped the switch that forces the fallback thread'
+                } elseif ($detail -match 'proxy boot path=fallback-thread') {
+                    $rows += New-Row $scenario 'late_boot.fallback_thread' 'PASS' 'booted from the fallback thread'
+                } else {
+                    $rows += New-Row $scenario 'late_boot.fallback_thread' 'FAIL' "boot path: $detail"
+                }
+            }
+        }
+    }
+    foreach ($l in $launches) {
+        if ($l.Note) { $rows += New-Row $scenario 'launch.note' 'SKIP' $l.Note }
+    }
+    return , $rows
+}
+
+function Invoke-OverlayQuestions($ctx) {
+    $rows = @()
+    Write-Host ''
+    Write-Host '  The game is running with the FableExt overlay on. Answer y or n for each question.' -ForegroundColor Yellow
+    Write-Host '  Switch to the game with Alt+Tab to look, then come back to this window.' -ForegroundColor Yellow
+    $questions = @(
+        @('overlay.visible_fg_off', 'With frame generation OFF in the game settings: is the FableExt overlay visible?'),
+        @('overlay.no_flicker_fg_off', 'With frame generation OFF: is the overlay steady (no flicker or tearing)?'),
+        @('overlay.visible_fg_on', 'Now turn frame generation ON (Settings > Graphics, AMD FSR frame generation). Is the overlay still visible and steady?'),
+        @('overlay.game_ok_fg_on', 'With frame generation ON: does the game itself still look and run normally?'),
+        @('overlay.toggle_ok', 'Toggle frame generation OFF again. Did the game keep running without a crash or freeze?')
+    )
+    foreach ($q in $questions) {
+        $a = ''
+        while ($a -notin @('y', 'n', 's')) { $a = (Read-Host "  $($q[1]) [y = yes, n = no, s = skip]").Trim().ToLower() }
+        $st = @{ y = 'PASS'; n = 'FAIL'; s = 'SKIP' }[$a]
+        $note = ''
+        if ($a -eq 'n') { $note = (Read-Host '  What did you see? (one line, optional)') }
+        $rows += New-Row 'overlay' $q[0] $st ("manual: " + $note) $false $q[1]
+    }
+    return , $rows
+}
+
+# ------------------------------------------------------------------------------------
+# Report
+# ------------------------------------------------------------------------------------
+function Get-Verdict($row) {
+    if ($row.Canary) {
+        if ($row.Status -eq 'FAIL') { return 'OK' }
+        return 'BROKEN'
+    }
+    return $row.Status
+}
+
+function Write-Report([string]$runDir, $rows, $meta) {
+    $rows | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $runDir 'rows.json') -Encoding UTF8
+    $meta | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $runDir 'meta.json') -Encoding UTF8
+
+    $counts = @{ PASS = 0; FAIL = 0; SKIP = 0; OK = 0; BROKEN = 0 }
+    foreach ($r in $rows) { $counts[(Get-Verdict $r)]++ }
+    $overall = if (($counts.FAIL + $counts.BROKEN) -eq 0) { 'PASSED' } else { 'FAILED' }
+
+    # Redacted summary: IDs, statuses, counts and short reasons. No paths or user names.
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine("FableExt self-test: $overall")
+    [void]$sb.AppendLine("game: $($meta.Game); exe sha256 $($meta.ExeHashShort)...; steam build $($meta.SteamBuild); bundle $($meta.BundleVersion)")
+    [void]$sb.AppendLine("pass $($counts.PASS), fail $($counts.FAIL), skip $($counts.SKIP), canaries ok $($counts.OK), harness broken $($counts.BROKEN)")
+    foreach ($r in $rows) {
+        $v = Get-Verdict $r
+        $d = ($r.Detail -replace '[A-Za-z]:\\[^\s;,]*', '<path>') -replace '\s+', ' '
+        if ($d.Length -gt 160) { $d = $d.Substring(0, 160) + '...' }
+        [void]$sb.AppendLine(("{0,-7} {1,-10} {2} {3}" -f $v, $r.Scenario, $r.Id, $d))
+    }
+    $summary = $sb.ToString()
+    Write-Utf8 (Join-Path $runDir 'summary.txt') $summary
+
+    $color = @{ PASS = '#1f7a3a'; OK = '#1f7a3a'; FAIL = '#b3261e'; BROKEN = '#b3261e'; SKIP = '#666' }
+    $html = New-Object System.Text.StringBuilder
+    [void]$html.Append(@"
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>FableExt self-test: $overall</title>
+<style>
+body{font:14px/1.45 system-ui,Segoe UI,sans-serif;margin:24px;color:#1b1b1b;max-width:1100px}
+h1{margin:0 0 4px} .sub{color:#555;margin-bottom:16px}
+.big{font-size:20px;font-weight:600;padding:10px 14px;border-radius:8px;display:inline-block;color:#fff}
+table{border-collapse:collapse;width:100%;margin-top:12px} th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #e3e3e3;vertical-align:top}
+th{background:#f5f5f5} .st{font-weight:700} code{font-size:12px} pre{background:#f6f6f6;padding:10px;overflow:auto}
+</style></head><body>
+<h1>FableExt self-test</h1>
+<div class="sub">$(HtmlEnc $meta.Game) &middot; $(HtmlEnc $meta.When) &middot; bundle $(HtmlEnc $meta.BundleVersion) &middot; exe $(HtmlEnc $meta.ExeHashShort)... &middot; Steam build $(HtmlEnc $meta.SteamBuild)</div>
+<div class="big" style="background:$(if ($overall -eq 'PASSED') { '#1f7a3a' } else { '#b3261e' })">$overall: $($counts.PASS) pass, $($counts.FAIL) fail, $($counts.SKIP) skip, $($counts.OK) canaries OK$(if ($counts.BROKEN) { ", $($counts.BROKEN) HARNESS BROKEN" })</div>
+<p>Canaries are checks that must fail on purpose; "OK" means they did. SKIP means the check could not run here (the reason says why).</p>
+<table><tr><th>Result</th><th>Scenario</th><th>Check</th><th>Details</th></tr>
+"@)
+    foreach ($r in $rows) {
+        $v = Get-Verdict $r
+        $label = $v
+        if ($r.Canary -and $v -eq 'OK') { $label = 'OK (canary)' }
+        if ($v -eq 'BROKEN') { $label = 'HARNESS BROKEN' }
+        $title = $r.Title
+        $known = $script:Catalogue[$r.Id]
+        if (-not $title -and $known) { $title = $known }
+        [void]$html.Append("<tr><td class=`"st`" style=`"color:$($color[$v])`">$label</td><td>$(HtmlEnc $r.Scenario)</td><td><code>$(HtmlEnc $r.Id)</code><br>$(HtmlEnc $title)</td><td>$(HtmlEnc $r.Detail)</td></tr>`n")
+    }
+    [void]$html.Append("</table><h2>Summary to paste back</h2><pre>$(HtmlEnc $summary)</pre></body></html>")
+    Write-Utf8 (Join-Path $runDir 'report.html') $html.ToString()
+    return @{ Overall = $overall; Summary = $summary }
+}
+
+# Titles for report rows (mirrors the in-game catalogue; unknown IDs show without one).
+$script:Catalogue = @{
+    'boot.stage0' = 'Stage 0 ran inside the game process'
+    'boot.safety_armed' = 'Safety gate armed (no store build, anti-cheat or kill switch)'
+    'boot.build_identity' = 'Game build identified'
+    'boot.broken_mod_isolated' = 'A broken mod is disabled and the others still boot'
+    'addr.table_loaded' = 'Address library table loaded for this build'
+    'addr.resolve_offset' = 'ID resolved from the stored offset'
+    'addr.resolve_signature' = 'ID resolved by signature scan'
+    'addr.missing_id_disables_mod' = 'A mod needing a missing ID is disabled (FX-E304)'
+    'frame.stage1_from_present' = "Stage 1 started from the game's own Present"
+    'frame.ticking' = 'Runtime ticks every frame'
+    'frame.dt_sane' = 'Frame times are plausible'
+    'mods.lua_active' = 'Lua test mod loaded'
+    'mods.native_loaded' = 'Native test plugin loaded'
+    'hotreload.lua' = 'Editing a Lua file reloads it in-game'
+    'native.hook_roundtrip' = 'Hook install and remove on real game code'
+    'world.ready' = 'World-ready event fired'
+    'cosave.disk_roundtrip' = 'Co-save written next to a save and read back'
+    'domains.contract' = 'Gameplay domain contract (mock-backed domains skip)'
+    'crash.game_died' = 'Test plugin crashed the game on purpose'
+    'crash.bundle_written' = 'Crash dump and report bundle written'
+    'crash.attributed_to_mod' = 'Crash blamed on the right mod'
+    'late_boot.fallback_thread' = 'Booted from the proxy fallback thread'
+    'gamepass.refused' = 'Store / Game Pass copy refused (FX-E502)'
+}
+
+# ------------------------------------------------------------------------------------
+# Main
+# ------------------------------------------------------------------------------------
+if ($RenderReport) {
+    $rows = Get-Content -LiteralPath (Join-Path $RenderReport 'rows.json') -Raw | ConvertFrom-Json
+    $meta = Get-Content -LiteralPath (Join-Path $RenderReport 'meta.json') -Raw | ConvertFrom-Json
+    $r = Write-Report $RenderReport @($rows) $meta
+    Write-Host $r.Summary
+    exit 0
+}
+
+if ($Game -ne 'cyberpunk') {
+    Stop-WithMessage 'Only the Cyberpunk 2077 stand-in profile is ready. The Fable profile arrives with Early Access.'
+}
+$prof = $Profiles[$Game]
+
+foreach ($f in @('bin\version.dll', 'bin\fablex_core.dll', 'bin\fablex-crashwatch.exe', 'bin\fablex.exe', 'mods')) {
+    if (-not (Test-Path -LiteralPath (Join-Path $BundleDir $f))) {
+        Stop-WithMessage "This folder is missing $f. Extract the whole self-test zip and run Run-SelfTest.cmd from inside it."
+    }
+}
+$bundleVersion = 'unknown'
+if (Test-Path -LiteralPath (Join-Path $BundleDir 'BUILD.txt')) { $bundleVersion = (Get-Content -LiteralPath (Join-Path $BundleDir 'BUILD.txt') -TotalCount 1).Trim() }
+
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$runDir = Join-Path $BundleDir "local\selftest\$stamp"
+New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+
+Write-Step "Finding $($prof.Name)"
+$steamRoot = Get-SteamRoot
+$steamBuild = ''
+if (-not $GameDir) {
+    $found = Find-SteamGame $steamRoot $prof.SteamAppId
+    if (-not $found) { Stop-WithMessage "Could not find $($prof.Name) in Steam. Run again with -GameDir `"<install folder>`"." }
+    $GameDir = $found.Dir
+    $steamBuild = $found.BuildId
+}
+$exePath = Join-Path $GameDir $prof.ExeRel
+if (-not (Test-Path -LiteralPath $exePath)) { Stop-WithMessage "Game EXE not found: $exePath" }
+Write-Ok "game EXE found (Steam build $steamBuild)"
+$exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLower()
+
+$isGamePassRun = $Scenario -contains 'gamepass'
+Write-Step 'Safety checks'
+if (Get-Process -Name $prof.ProcessName -ErrorAction SilentlyContinue) {
+    Stop-WithMessage "$($prof.Name) is already running. Quit it first."
+}
+if (-not $isGamePassRun) {
+    $st = Test-SteamOffline $steamRoot
+    if (-not $st.Running) {
+        if (-not $SkipOfflineCheck) { Stop-WithMessage "Start Steam and switch it to offline mode first (Steam menu > Go Offline)." }
+        Write-Warn2 'Steam is not running (check skipped on request)'
+    } elseif (-not $st.Offline) {
+        if (-not $SkipOfflineCheck) { Stop-WithMessage "Steam is online. Use Steam menu > Go Offline, then run the self-test again.`n(To test anyway, run with -SkipOfflineCheck.)" }
+        Write-Warn2 'Steam is online (check skipped on request)'
+    } else { Write-Ok 'Steam is in offline mode' }
+}
+$others = Find-OtherMods $prof $GameDir
+if ($others.Count -gt 0) {
+    $list = ($others | ForEach-Object { "  - $_" }) -join "`n"
+    if (-not $AllowOtherMods) {
+        Stop-WithMessage ("Other mods are installed in the game folder and could hook the game:`n$list`n" +
+            "In Vortex, switch to an empty profile (or use Purge), then run the self-test again.")
+    }
+    Write-Warn2 "other mods present (allowed on request): $($others -join ', ')"
+} else { Write-Ok 'no other mod frameworks in the game folder' }
+
+$paths = Get-InstallPaths (Split-Path $exePath)
+Assert-CanInstall $paths
+
+Write-Step 'Checking the game imports version.dll (how FableExt loads)'
+$recon = & (Join-Path $BundleDir 'bin\fablex.exe') recon $exePath --json 2>$null
+$importsVersion = $false
+try { $importsVersion = @((($recon -join "`n") | ConvertFrom-Json).pe_imports | Where-Object { $_.dll -ieq 'version.dll' }).Count -gt 0 } catch { }
+if ($importsVersion) { Write-Ok 'version.dll is imported by the EXE' } else { Write-Warn2 'version.dll is not a direct import; it may still load through another DLL' }
+
+$ctx = @{ Profile = $prof; ExePath = $exePath; Paths = $paths; RunDir = $runDir }
+$rows = @()
+$rows += New-Row 'setup' 'setup.recon_imports_version_dll' ($(if ($importsVersion) { 'PASS' } else { 'SKIP' })) ($(if ($importsVersion) { 'direct import' } else { 'not a direct import' }))
+
+try {
+    foreach ($sc in $Scenario) {
+        Write-Step "Scenario: $sc"
+        $launches = @()
+        $first = Invoke-Launch $ctx $sc @() @() 1
+        $launches += $first
+        if ($sc -eq 'crash') {
+            Write-Host "    outcome: $($first.Outcome)"
+        } elseif ($first.Outcome -eq 'crash' -or $first.Outcome -eq 'hang') {
+            # Relaunch once without whatever was running.
+            $exclude = @()
+            $drop = @()
+            if ($first.CrashMod -and $first.CrashMod -like 'fablex_selftest_*') { $drop += $first.CrashMod }
+            elseif ($first.LastStarted) { $exclude += $first.LastStarted }
+            Write-Warn2 "game $($first.Outcome) during $($first.LastStarted) $($first.CrashMod); relaunching once without it"
+            $launches += Invoke-Launch $ctx $sc $exclude $drop 2
+        } else {
+            Write-Host "    outcome: $($first.Outcome)"
+        }
+        if ($sc -eq 'overlay' -and $first.Outcome -eq 'done') {
+            # Keep the game open for the questions: relaunch interactively.
+            Write-Host '    starting the game again for the overlay questions...'
+            [void](Install-Scratch $paths $exePath 'overlay' ([guid]::NewGuid().ToString('N')) @() @() $runDir)
+            $p = Start-Process -FilePath $exePath -ArgumentList $prof.Args -WorkingDirectory (Split-Path $exePath) -PassThru
+            $rows += Invoke-OverlayQuestions $ctx
+            [void](Close-Game $p)
+        }
+        $rows += Get-ScenarioRows $sc $launches $ctx
+    }
+} finally {
+    if (-not $KeepInstalled) {
+        Uninstall-Scratch $paths
+        Write-Ok 'removed the self-test files from the game folder'
+    } else {
+        Write-Warn2 'left the self-test files in the game folder (-KeepInstalled)'
+    }
+}
+
+$meta = [pscustomobject]@{
+    Game          = $prof.Name
+    When          = (Get-Date -Format 'yyyy-MM-dd HH:mm')
+    BundleVersion = $bundleVersion
+    ExeHashShort  = $exeHash.Substring(0, 12)
+    SteamBuild    = $steamBuild
+    Scenarios     = $Scenario
+}
+$result = Write-Report $runDir $rows $meta
+
+Write-Step "Done: $($result.Overall)"
+Write-Host "    Report: $runDir\report.html"
+Write-Host "    Summary (copied to the clipboard, paste it back into the chat):"
+Write-Host ''
+Write-Host $result.Summary
+try { Set-Clipboard -Value $result.Summary } catch { }
+if (-not $NoOpen) { Start-Process (Join-Path $runDir 'report.html') }

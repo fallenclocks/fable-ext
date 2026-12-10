@@ -79,6 +79,7 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-I020` | `info` | A Lua mod was hot-reloaded. |
 | `FX-I030` | `info` | Co-save written next to the game save. |
 | `FX-I031` | `info` | Co-save loaded (or the save had none and an empty one was started). |
+| `FX-I040` | `info` | The in-game self-test is on (`[selftest] enabled = true`): case count and run nonce, or why its plan could not be read. |
 | `FX-W001` | `warn` | This executable is not in `boot.allowed_exes` (or is a known crash reporter/launcher); FableExt stays passive. |
 | `FX-W002` | `warn` | No file version in the game executable; `game_build_range` checks are skipped (any hash or Steam build id is still logged). |
 | `FX-W003` | `warn` | No DX12 Present was seen within `boot.stage1_fallback_seconds`; Stage 1 ran without a frame hook and scripts will not tick. |

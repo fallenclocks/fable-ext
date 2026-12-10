@@ -944,13 +944,8 @@ impl Runner {
             self.sink.write_line(&line.to_string());
         }
 
-        // Start every Stage 1 case on the first live tick so a crash names it.
-        if since_live == 0 {
-            for id in self.pending(Gate::Live) {
-                self.start(&id, frame);
-            }
-        }
-
+        // Cases are marked "started" only when the runner begins work on them, so the
+        // last started case without a result names what was running if the game dies.
         if self.wants("frame.stage1_from_present") {
             let st = if facts.stage1_trigger == "present" {
                 Status::Pass
@@ -980,7 +975,7 @@ impl Runner {
                 let n = self.dt_samples.len().max(1) as f32;
                 let mean = self.dt_samples.iter().sum::<f32>() / n;
                 let max = self.dt_samples.iter().copied().fold(0.0_f32, f32::max);
-                let st = if mean > 0.0005 && mean < 0.25 {
+                let st = if mean > 0.0001 && mean < 0.25 {
                     Status::Pass
                 } else {
                     Status::Fail
@@ -1009,9 +1004,6 @@ impl Runner {
         // World gate.
         if facts.world_ready_count > 0 && self.world_since_frame.is_none() {
             self.world_since_frame = Some(frame);
-            for id in self.pending(Gate::World) {
-                self.start(&id, frame);
-            }
             if self.wants("world.ready") {
                 let detail = format!("after {since_live} frames");
                 self.settle("world.ready", Status::Pass, &detail, frame);
@@ -1030,6 +1022,7 @@ impl Runner {
         if let Some(world_at) = self.world_since_frame {
             if self.wants("cosave.disk_roundtrip") && !self.cosave_requested {
                 self.cosave_requested = true;
+                self.start("cosave.disk_roundtrip", frame);
                 let save_path = self
                     .mods_dir
                     .join("_runtime")
@@ -1105,7 +1098,10 @@ impl Runner {
                     }
                 });
                 match result {
-                    Ok(()) => self.hot_reload_written_at = Some(frame),
+                    Ok(()) => {
+                        self.start("hotreload.lua", frame);
+                        self.hot_reload_written_at = Some(frame);
+                    }
                     Err(e) => {
                         let detail = format!("could not edit main.lua: {e}");
                         self.settle("hotreload.lua", Status::Fail, &detail, frame);

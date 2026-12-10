@@ -34,3 +34,7 @@ sdk-types/** text eol=lf
 *.zip binary
 *.png binary
 *.ico binary
+
+# Windows scripts run by cmd.exe / Windows PowerShell
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
