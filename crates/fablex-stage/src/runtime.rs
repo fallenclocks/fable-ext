@@ -44,6 +44,7 @@ use crate::crash_protocol::win_host::CrashWatchSession;
 use crate::hot_reload::HotReloader;
 use crate::isolation::{check_with_isolation, dependents_closure};
 use crate::native_loader::{NativeHostContext, NativePluginManager};
+use crate::safety_gate::{self, OnlineState, SafetyMode, SafetyVerdict};
 
 /// No-op stand-in so the boot code reads the same on every OS.
 #[cfg(not(windows))]
@@ -130,6 +131,10 @@ pub struct StageRuntime {
     /// A co-save that failed to read this session (I/O error); moved aside before the next save.
     unread_cosave: Option<PathBuf>,
     crashwatch: Option<CrashWatchSession>,
+    /// Safety gate verdict from Stage 0; Stage 1 re-checks against it.
+    safety: SafetyVerdict,
+    /// Stage 1's re-check found a stricter verdict: no mods load this session.
+    disarmed: bool,
 }
 
 impl std::fmt::Debug for StageRuntime {
@@ -162,8 +167,12 @@ fn emit_log(mods_dir: &Path, cw: Option<&CrashWatchSession>, line: &str) {
 /// User-level `_config/fablex.toml` flags parsed during bootstrap.
 #[derive(Debug, Clone, Default)]
 pub struct FablexUserFlags {
-    /// `ui.overlay_enabled` (defaults to `true`; `false` triggers safe-mode `FX-E310`).
+    /// `ui.overlay_enabled`. Defaults to `false` until the overlay is verified on real
+    /// hardware; safe mode forces it off.
     pub overlay_enabled: bool,
+    /// Overlay was turned off on purpose (safe mode or explicit `overlay_enabled = false`):
+    /// logs `FX-E310`. Off-by-default alone does not.
+    pub overlay_safe_mode: bool,
     /// `fablex.recon` (defaults to `false`).
     pub recon_enabled: bool,
     /// `dev.game_build_override`: pretend to be this game build for `game_build_range`
@@ -175,7 +184,9 @@ impl FablexUserFlags {
     /// Reads `<mods_dir>/_config/fablex.toml` merged with process env and CLI flags.
     #[must_use]
     pub fn load(mods_dir: &Path) -> Self {
-        let mut overlay_enabled = !detect_safe_mode_from_env_and_args();
+        let safe_mode = detect_safe_mode_from_env_and_args();
+        let mut overlay_enabled = false;
+        let mut overlay_explicitly_off = false;
         let mut recon_enabled = std::env::var("FABLEX_RECON")
             .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
             .unwrap_or(false);
@@ -189,7 +200,8 @@ impl FablexUserFlags {
                     .and_then(|t| t.get("overlay_enabled"))
                     .and_then(toml::Value::as_bool)
                 {
-                    overlay_enabled = overlay_enabled && flag;
+                    overlay_enabled = flag;
+                    overlay_explicitly_off = !flag;
                 }
                 if let Some(flag) = val
                     .get("fablex")
@@ -207,7 +219,8 @@ impl FablexUserFlags {
         }
 
         Self {
-            overlay_enabled,
+            overlay_enabled: overlay_enabled && !safe_mode,
+            overlay_safe_mode: safe_mode || overlay_explicitly_off,
             recon_enabled,
             game_build_override,
         }
@@ -276,7 +289,25 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         info!("FableExt not booting: {reason}");
         return Err(format!("FX-W001: not booting in this executable: {reason}"));
     }
-    // Store/anti-cheat/online safety verdict goes here (Stage 0) and again in Stage 1.
+    // Safety gate (Store/GDK build, anti-cheat, online, kill switch) before anything is
+    // hooked or written. Checked again in Stage 1.
+    let safety = safety_gate::evaluate_current_process(&mods_dir, OnlineState::Unknown);
+    if !safety.is_armed() {
+        let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
+        for line in safety_log_lines(&safety, "stage0") {
+            emit_log(&mods_dir, None, &line);
+        }
+        warn!("{}", safety.user_message());
+        if safety.mode == SafetyMode::PassiveRecon {
+            run_passive_recon(&mods_dir);
+        }
+        let codes: Vec<&str> = safety.reasons.iter().map(|r| r.code.as_str()).collect();
+        return Err(format!(
+            "{}: FableExt did not arm ({:?})",
+            codes.join(","),
+            safety.mode
+        ));
+    }
 
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("cache"));
@@ -287,6 +318,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     let bridge_cfg = BridgeConfig {
         build_info: identity.info.clone(),
         overlay_enabled: flags.overlay_enabled,
+        overlay_safe_mode: flags.overlay_safe_mode,
         recon_enabled: flags.recon_enabled,
         vfs_hooks_enabled: true,
         dx12_hooks_enabled: true,
@@ -315,7 +347,9 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         .to_string(),
     );
     emit_log(&mods_dir, cw, &build_identity_log_line(&identity));
-    if !flags.overlay_enabled {
+    // FX-E310 only when the overlay was turned off on purpose (safe mode or explicit
+    // `overlay_enabled = false`); off-by-default alone does not log it.
+    if flags.overlay_safe_mode {
         emit_log(
             &mods_dir,
             cw,
@@ -468,7 +502,12 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         current_save: None,
         unread_cosave: None,
         crashwatch,
+        safety,
+        disarmed: false,
     };
+    for line in safety_log_lines(&rt.safety, "stage0") {
+        rt.log(&line); // Warnings only (for example FX-W503); blocking verdicts returned above.
+    }
     update_crashwatch_snapshots(&rt);
     let fallback_secs = rt.boot_cfg.stage1_fallback_seconds;
     *slot = Some(rt);
@@ -489,6 +528,44 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
 /// Stage 1: co-saves, native plugins, Lua, hot reload, `on_init` and `on_world_pre_init`.
 ///
 /// Idempotent. Errors only if Stage 0 has not run.
+/// One JSONL line per safety-gate reason.
+fn safety_log_lines(verdict: &SafetyVerdict, stage: &str) -> Vec<String> {
+    verdict
+        .reasons
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "code": r.code,
+                "level": if r.forces == SafetyMode::Armed { "warn" } else { "error" },
+                "component": "fablex-stage",
+                "stage": stage,
+                "mode": format!("{:?}", verdict.mode),
+                "message": r.what,
+                "detected": r.why,
+                "fix": r.fix,
+            })
+            .to_string()
+        })
+        .collect()
+}
+
+/// Passive recon for a refused launch (`FX-E502` with `fablex.recon = true`): a bridge
+/// with every hook off only scans the loaded modules and writes the recon log.
+fn run_passive_recon(mods_dir: &Path) {
+    let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
+    let identity = probe_current_process(None);
+    let bridge = ForzaTechBridge::new(BridgeConfig {
+        build_info: identity.info,
+        overlay_enabled: false,
+        overlay_safe_mode: false,
+        recon_enabled: true,
+        vfs_hooks_enabled: false,
+        dx12_hooks_enabled: false,
+        mods_dir: Some(mods_dir.to_path_buf()),
+    });
+    drop(bridge);
+}
+
 pub fn boot_stage1() -> Result<(), String> {
     let mut slot = lock_runtime();
     let Some(rt) = slot.as_mut() else {
@@ -499,7 +576,19 @@ pub fn boot_stage1() -> Result<(), String> {
 }
 
 fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
-    if rt.live.is_some() {
+    if rt.live.is_some() || rt.disarmed {
+        return;
+    }
+    // Anti-cheat modules and online sessions can appear after Stage 0: check again before
+    // any native plugin or Lua VM goes live.
+    let recheck = safety_gate::evaluate_current_process(&rt.mods_dir, OnlineState::Unknown);
+    if recheck.requires_disarm_from(&rt.safety) {
+        for line in safety_log_lines(&recheck, "stage1") {
+            rt.log(&line);
+        }
+        warn!("{}", recheck.user_message());
+        rt.disarmed = true;
+        rt.safety = recheck;
         return;
     }
     rt.log(

@@ -8,7 +8,10 @@ typedef int32_t (*fablex_fn_ptr1_t)(void* ctx);
 typedef int32_t (*fablex_fn_ptr2_t)(void* arg0, void* arg1);
 typedef int32_t (*fablex_fn_tick_t)(void* ctx, float dt_seconds);
 
-/* Defined in Rust (`crates/fablex-stage/src/crash_protocol.rs`). */
+/* Defined in Rust (`crates/fablex-stage/src/crash_protocol.rs`). Both are
+ * allocation-free and lock-free. */
+extern void fablex_clear_seh_fault(void);
+
 extern void fablex_record_seh_fault(
     const char* mod_id,
     const char* site,
@@ -41,10 +44,19 @@ int32_t fablex_seh_call_ptr1(
 {
     int32_t status = -1;
     __try {
-        if (fn != NULL) {
-            status = fn(ctx);
+        __try {
+            if (fn != NULL) {
+                status = fn(ctx);
+            }
+        } __except (fablex_seh_filter(GetExceptionInformation(), mod_id, site)) {
         }
-    } __except (fablex_seh_filter(GetExceptionInformation(), mod_id, site)) {
+    } __finally {
+        /* Runs on normal return and when an outer handler (e.g. the game's own SEH)
+         * unwinds through this frame after catching the fault. Either way the mod's
+         * fault did not crash the process, so drop its attribution. A truly
+         * unhandled crash reaches the top-level filter before any unwind, so the
+         * attribution is still live there. */
+        fablex_clear_seh_fault();
     }
     return status;
 }
@@ -58,10 +70,19 @@ int32_t fablex_seh_call_ptr2(
 {
     int32_t status = -1;
     __try {
-        if (fn != NULL) {
-            status = fn(arg0, arg1);
+        __try {
+            if (fn != NULL) {
+                status = fn(arg0, arg1);
+            }
+        } __except (fablex_seh_filter(GetExceptionInformation(), mod_id, site)) {
         }
-    } __except (fablex_seh_filter(GetExceptionInformation(), mod_id, site)) {
+    } __finally {
+        /* Runs on normal return and when an outer handler (e.g. the game's own SEH)
+         * unwinds through this frame after catching the fault. Either way the mod's
+         * fault did not crash the process, so drop its attribution. A truly
+         * unhandled crash reaches the top-level filter before any unwind, so the
+         * attribution is still live there. */
+        fablex_clear_seh_fault();
     }
     return status;
 }
@@ -75,10 +96,19 @@ int32_t fablex_seh_call_tick(
 {
     int32_t status = -1;
     __try {
-        if (fn != NULL) {
-            status = fn(ctx, dt_seconds);
+        __try {
+            if (fn != NULL) {
+                status = fn(ctx, dt_seconds);
+            }
+        } __except (fablex_seh_filter(GetExceptionInformation(), mod_id, site)) {
         }
-    } __except (fablex_seh_filter(GetExceptionInformation(), mod_id, site)) {
+    } __finally {
+        /* Runs on normal return and when an outer handler (e.g. the game's own SEH)
+         * unwinds through this frame after catching the fault. Either way the mod's
+         * fault did not crash the process, so drop its attribution. A truly
+         * unhandled crash reaches the top-level filter before any unwind, so the
+         * attribution is still live there. */
+        fablex_clear_seh_fault();
     }
     return status;
 }

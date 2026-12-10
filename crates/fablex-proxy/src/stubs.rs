@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::chain::ProxyVariant;
+use crate::chain::{BootPath, ProxyVariant};
 use crate::iat::{ensure_core_bootstrapped, resolve_upstream_export};
 
 const MAX_PROXY_EXPORTS: usize = 70;
@@ -13,7 +13,7 @@ static PROXY_TARGETS: [AtomicUsize; MAX_PROXY_EXPORTS] =
     [const { AtomicUsize::new(0) }; MAX_PROXY_EXPORTS];
 
 extern "C" fn resolve_stub_target(index: usize) -> usize {
-    ensure_core_bootstrapped();
+    ensure_core_bootstrapped(BootPath::ExportStub);
     let names = ProxyVariant::active().export_names();
     let Some(&name) = names.get(index) else {
         return 0;

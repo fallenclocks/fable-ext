@@ -45,7 +45,7 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E302` | `warning` / `error` | Byte-pattern signature failed to resolve on the current Steam build; affected RPG domain is degraded. | Run with `fablex.recon = true` and update the ID table's signatures for the new Steam build (see the address library docs). |
 | `FX-E303` | `warning` | A byte-pattern signature matched more than once, so FableExt refused to guess an address. The report lists the first matching RVAs. | Lengthen the pattern, add a `string_ref` or `vtable_slot` signature for the ID, or wait for an updated ID table. |
 | `FX-E304` | `warning` | A mod was disabled because an address-library ID listed in its `requires_ids` did not resolve on this game build. Other mods keep loading. | Update FableExt's ID table (`fablex-ids.json`), or wait for the mod author to support this game build. |
-| `FX-E310` | `warning` / `info` | DX12 ImGui overlay disabled via safe-mode fallback (`ui.overlay_enabled = false`). | Expected when running in safe mode; remove `ui.overlay_enabled = false` in `_config/fablex.toml` to re-enable the overlay. |
+| `FX-E310` | `warning` / `info` | DX12 ImGui overlay turned off on purpose (safe mode, or explicit `ui.overlay_enabled = false`). The overlay is also off by default without logging this code. | Expected in safe mode; set `ui.overlay_enabled = true` in `_config/fablex.toml` to turn the overlay on. |
 | `FX-E312` | `error` | DX12 device removed or reset (`DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET`). | Check GPU driver stability, disable conflicting third-party overlays, or enable safe mode (`FX-E310`). |
 
 ## `FX-E4xx` — Runtime Sandbox, SEH & Rollback
@@ -58,6 +58,11 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E405` | `error` | Tier 3 native plugin triggered an SEH hardware fault (e.g. `STATUS_ACCESS_VIOLATION`), attributed at the FFI boundary before fail-fast + crash zip capture. | Inspect `attribution.json` and `crash.dmp` inside `FableExtMods/_runtime/crash_reports/crash_report_*.zip` and disable or fix the attributed DLL. |
 | `FX-E406` | `error` / `warning` | Tier 3 native plugin returned a logical `FablexStatus::Err*` error code. | Check structured logs for the `FablexStatus` code and plugin `mod_id`. |
 | `FX-E407` | `warning` / `error` | Either a transactional boot rollback (preflight or `on_world_pre_init` failure), or a single mod disabled at boot. Disabled-mod entries carry `"disabled": true` and `cause_codes` (for example `FX-E102`, `FX-E209`). Only the culprit and the mods that depend on it are disabled; the rest boot normally. | Fix the cause code listed for the disabled mod. For `FX-E209` the mod latest in load order is the one disabled; reorder or remove one side of the conflict. |
+| `FX-E501` | `error` | Kill switch engaged (`FABLEX_DISABLE=1`, `FableExtMods/_config/DISABLE_FABLEX`, or `[safety] kill_switch = true`). fable-ext stays disabled for this launch. | Remove the kill switch. |
+| `FX-E502` | `error` | Microsoft Store / Game Pass (GDK) build detected (package identity, `WindowsApps`/`XboxGames` install path, or `MicrosoftGame.Config` next to the EXE). Refuses to arm; passive recon only if `[fablex] recon = true`. | Use the Steam build. |
+| `FX-E503` | `error` | Anti-cheat module loaded in the game process (EasyAntiCheat, BattlEye, ...). fable-ext disables itself completely, recon included. | Launch the game offline without anti-cheat; fable-ext is single-player only. |
+| `FX-W503` | `warning` | Anti-cheat files ship next to the game EXE but no anti-cheat module is loaded. fable-ext arms and re-checks on the first frame. | Nothing to do. |
+| `FX-E504` | `error` | Online session detected. fable-ext refuses to arm (or disarms) until the game restarts offline. | Play offline; fable-ext is single-player only. |
 
 ## Runtime status codes (`FX-I*` / `FX-W*`)
 

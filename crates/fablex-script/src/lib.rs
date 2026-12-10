@@ -13,8 +13,10 @@ mod bindings;
 pub mod codegen;
 pub mod events;
 pub mod host;
+mod lua_pattern;
 mod runtime;
 mod sandbox;
+mod string_guard;
 pub mod syntax;
 
 /// Canonical workspace crate name for `fablex-script`.

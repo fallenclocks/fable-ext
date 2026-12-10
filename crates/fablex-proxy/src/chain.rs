@@ -163,6 +163,116 @@ impl ProxyVariant {
     }
 }
 
+/// Executables that must never get the runtime even though they may load the proxy
+/// (helpers that ship next to game executables and load `version.dll` / `winhttp.dll`
+/// from the same folder). Compared case-insensitively against the host EXE file name.
+///
+/// This is the proxy's coarse first gate. The configurable allowlist that decides
+/// whether a candidate host really is the game is `boot.allowed_exes` in `fablex-stage`
+/// (Stage 0, `FX-W001`).
+pub const DENIED_HOST_EXES: &[&str] = &[
+    // Our own watcher: a copy next to the game EXE would otherwise load the proxy,
+    // bootstrap the runtime and spawn another watcher.
+    "fablex-crashwatch.exe",
+    // Crash reporters.
+    "crashreportclient.exe",
+    "crashpad_handler.exe",
+    "unitycrashhandler64.exe",
+    "werfault.exe",
+    "steamerrorreporter.exe",
+    "steamerrorreporter64.exe",
+    // Anti-cheat bootstrappers and launchers.
+    "start_protected_game.exe",
+    "easyanticheat_setup.exe",
+    "easyanticheat_eos_setup.exe",
+    "beservice.exe",
+    "beservice_x64.exe",
+    // Generic Windows hosts that can be pointed at a game folder.
+    "rundll32.exe",
+    "regsvr32.exe",
+    "dllhost.exe",
+];
+
+/// Environment variable the proxy sets (before loading `fablex_core.dll`) to say which
+/// path triggered the bootstrap: `iat`, `export-stub` or `fallback-thread`.
+pub const BOOT_PATH_ENV: &str = "FABLEX_PROXY_BOOT";
+
+/// Test-only switch: when set to `1`, the proxy skips its IAT hooks and boots from the
+/// fallback thread, as it would for an EXE whose imports are hidden or packed.
+pub const FORCE_FALLBACK_ENV: &str = "FABLEX_PROXY_FORCE_FALLBACK";
+
+/// What the proxy does in a given host process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostVerdict {
+    /// Pure pass-through proxy: no IAT hooks, no runtime. Carries the matched entry.
+    Passthrough(&'static str),
+    /// Possible game host; the stage's allowlist makes the final call.
+    Candidate,
+}
+
+/// Classifies the host by its EXE path or file name (case-insensitive, `\` or `/`).
+#[must_use]
+pub fn classify_host_exe(exe_path: &str) -> HostVerdict {
+    let name = exe_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(exe_path)
+        .trim();
+    if name.is_empty() {
+        return HostVerdict::Passthrough("<unknown host>");
+    }
+    for denied in DENIED_HOST_EXES {
+        if name.eq_ignore_ascii_case(denied) {
+            return HostVerdict::Passthrough(denied);
+        }
+    }
+    HostVerdict::Candidate
+}
+
+/// How the runtime gets bootstrapped once the loader lock is released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootstrapPlan {
+    /// At least one host IAT slot was patched; the first hooked call boots the runtime.
+    IatHooks,
+    /// No IAT slot could be patched (imports hidden, packed or resolved at runtime), or the
+    /// fallback was forced: a thread started from `DllMain` boots the runtime as soon as
+    /// the loader lock is released.
+    FallbackThread,
+}
+
+/// Chooses the bootstrap path from the number of patched IAT slots.
+#[must_use]
+pub const fn plan_bootstrap(patched_slots: usize, force_fallback: bool) -> BootstrapPlan {
+    if force_fallback || patched_slots == 0 {
+        BootstrapPlan::FallbackThread
+    } else {
+        BootstrapPlan::IatHooks
+    }
+}
+
+/// Which trigger performed the bootstrap (value of [`BOOT_PATH_ENV`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootPath {
+    /// A hooked host IAT import (`GetSystemTimeAsFileTime`, `GetCommandLineW`, ...).
+    Iat,
+    /// One of the proxy's own forwarded exports.
+    ExportStub,
+    /// The fallback thread.
+    FallbackThread,
+}
+
+impl BootPath {
+    /// Value written to [`BOOT_PATH_ENV`].
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Iat => "iat",
+            Self::ExportStub => "export-stub",
+            Self::FallbackThread => "fallback-thread",
+        }
+    }
+}
+
 /// Returns the candidate path for `fablex_core.dll` given an executable or proxy directory.
 #[must_use]
 pub fn core_dll_path(base_dir: &Path) -> PathBuf {
@@ -315,6 +425,37 @@ mod tests {
                 PathBuf::from("/windows/system32/winhttp.dll"),
             ]
         );
+    }
+
+    #[test]
+    fn helper_processes_get_a_passthrough_proxy() {
+        for exe in [
+            r"C:\Games\Fable\fablex-crashwatch.exe",
+            r"C:\Games\Fable\CrashReportClient.exe",
+            "D:/steam/steamapps/common/x/START_PROTECTED_GAME.EXE",
+            "werfault.exe",
+            "",
+        ] {
+            assert!(
+                matches!(classify_host_exe(exe), HostVerdict::Passthrough(_)),
+                "{exe} should be passthrough"
+            );
+        }
+        for exe in [
+            r"C:\Games\Fable\Fable.exe",
+            r"C:\Games\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe",
+            "dummy-dx12-host.exe",
+        ] {
+            assert_eq!(classify_host_exe(exe), HostVerdict::Candidate, "{exe}");
+        }
+    }
+
+    #[test]
+    fn hidden_iat_falls_back_to_the_bootstrap_thread() {
+        assert_eq!(plan_bootstrap(0, false), BootstrapPlan::FallbackThread);
+        assert_eq!(plan_bootstrap(3, false), BootstrapPlan::IatHooks);
+        assert_eq!(plan_bootstrap(3, true), BootstrapPlan::FallbackThread);
+        assert_eq!(BootPath::FallbackThread.id(), "fallback-thread");
     }
 
     #[test]

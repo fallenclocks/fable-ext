@@ -493,17 +493,53 @@ mod win_host {
             SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
         }
 
-        // Exercise static `version.dll` import early to verify forwarding and proxy loading.
-        let mut ver_handle = 0u32;
-        let k32_wide: Vec<u16> = OsStr::new("kernel32.dll\0").encode_wide().collect();
-        let ver_size = unsafe { GetFileVersionInfoSizeW(k32_wide.as_ptr(), &mut ver_handle) };
-        println!("dummy-dx12-host: GetFileVersionInfoSizeW(kernel32.dll)={ver_size}");
+        // `FABLEX_PROXY_FORCE_FALLBACK=1` makes the proxy skip its IAT hooks, as for a game
+        // whose imports are hidden; the runtime must then arrive via the fallback thread.
+        let forced_fallback = std::env::var("FABLEX_PROXY_FORCE_FALLBACK").as_deref() == Ok("1");
 
-        let core = resolve_core_api()?;
-        let bootstrapped = unsafe { (core.is_bootstrapped)() };
-        if bootstrapped != 1 {
+        let core = if forced_fallback {
+            // Do not touch the proxy's exports first: that would boot via the export stub.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            loop {
+                if let Ok(core) = resolve_core_api() {
+                    if unsafe { (core.is_bootstrapped)() } == 1 {
+                        break core;
+                    }
+                }
+                if std::time::Instant::now() > deadline {
+                    return Err(
+                        "fallback bootstrap thread did not load fablex_core.dll within 15s".into(),
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        } else {
+            // Exercise static `version.dll` import early to verify forwarding and proxy loading.
+            let mut ver_handle = 0u32;
+            let k32_wide: Vec<u16> = OsStr::new("kernel32.dll\0").encode_wide().collect();
+            let ver_size = unsafe { GetFileVersionInfoSizeW(k32_wide.as_ptr(), &mut ver_handle) };
+            println!("dummy-dx12-host: GetFileVersionInfoSizeW(kernel32.dll)={ver_size}");
+
+            let core = resolve_core_api()?;
+            let bootstrapped = unsafe { (core.is_bootstrapped)() };
+            if bootstrapped != 1 {
+                return Err(format!(
+                    "expected fablex_is_bootstrapped() == 1 after proxy bootstrap, got {bootstrapped}"
+                ));
+            }
+            core
+        };
+
+        let boot_path = std::env::var("FABLEX_PROXY_BOOT").unwrap_or_default();
+        println!("dummy-dx12-host: proxy boot path = '{boot_path}'");
+        let expected_ok = if forced_fallback {
+            boot_path == "fallback-thread"
+        } else {
+            boot_path == "iat" || boot_path == "export-stub"
+        };
+        if !expected_ok {
             return Err(format!(
-                "expected fablex_is_bootstrapped() == 1 after proxy bootstrap, got {bootstrapped}"
+                "unexpected FABLEX_PROXY_BOOT='{boot_path}' (forced_fallback={forced_fallback})"
             ));
         }
 

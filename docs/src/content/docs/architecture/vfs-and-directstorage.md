@@ -7,10 +7,13 @@ Running inside **Mod Organizer 2's USVFS** alongside Windows 11 **DirectStorage*
 
 ## 1. Zero-Deadlock Deferred Proxy Bootstrap
 
-`fablex-proxy` (`version.dll` or `winhttp.dll`) never calls `LoadLibraryW` or spawns complex worker threads inside `DllMain(DLL_PROCESS_ATTACH)`. Instead:
+`fablex-proxy` (`version.dll` or `winhttp.dll`) never calls `LoadLibraryW` inside `DllMain(DLL_PROCESS_ATTACH)`. Instead:
 
-1. `DllMain` calls `DisableThreadLibraryCalls`, pins the proxy module, and installs a lightweight PE64 IAT hook on the host executable (`GetStartupInfoW`, with a safe fallback).
-2. Once Windows releases the OS Loader Lock—and synchronously before ForzaTech initializes its asset archives—the IAT hook loads `FableExtMods\_bin\fablex_core.dll` and invokes `fablex_bootstrap()`.
+1. `DllMain` calls `DisableThreadLibraryCalls` and checks the host EXE name. Helper processes that can load the proxy from the game folder (crash reporters, anti-cheat bootstrappers, `rundll32.exe`, and `fablex-crashwatch.exe` itself) get a pure pass-through proxy: exports are forwarded, nothing is hooked and the runtime is never loaded. Every other host is a candidate; Stage 0 then checks `boot.allowed_exes` in `_config/fablex.toml` (`FX-W001`) before anything is hooked.
+2. For candidate hosts, `DllMain` installs lightweight PE64 IAT hooks on the host executable (`GetSystemTimeAsFileTime`, `GetStartupInfoW/A`, `GetCommandLineW/A`, `GetFileVersionInfoSizeW/A`).
+3. Once Windows releases the OS Loader Lock, the first hooked call restores the IAT, loads `FableExtMods\_bin\fablex_core.dll` and invokes `fablex_bootstrap()`, which only does Stage 0 work. If a hooked import or a forwarded export is reached while the calling thread still owns the loader lock (another DLL's `DllMain`, a TLS callback), the bootstrap is deferred to the next trigger.
+4. If no IAT slot could be patched (packed EXE, imports resolved at runtime), `DllMain` starts a fallback thread that boots the runtime as soon as the loader lock is released. When hooks were installed, the same thread still starts as a safety net: it waits 5 seconds and boots only if no hooked import was reached outside the loader lock by then. CI covers this path with `FABLEX_PROXY_FORCE_FALLBACK=1`.
+5. The proxy sets `FABLEX_PROXY_BOOT` (`iat`, `export-stub` or `fallback-thread`) before loading the core, so recon logs show which path fired.
 
 ## 2. Hook Layering Above MO2 USVFS & DirectStorage
 

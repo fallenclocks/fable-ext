@@ -206,6 +206,10 @@ jobs:
             Copy-Item "$stageRoot/dummy-dx12-host.exe" "$runDir/dummy-dx12-host.exe" -Force
             Copy-Item "$stageRoot/version.dll" "$runDir/version.dll" -Force
             Copy-Item "$stageRoot/FableExtMods/_bin/*" "$modsDir/_bin/" -Force
+            if ($mode -eq "hdr-resize") {
+              # The overlay ships off by default; turn it on (with recon) to exercise it.
+              Set-Content -Encoding UTF8 "$modsDir/_config/fablex.toml" "[ui]`noverlay_enabled = true`n[fablex]`nrecon = true`n"
+            }
 
             Push-Location $runDir
             try {
@@ -216,6 +220,37 @@ jobs:
             } finally {
               Pop-Location
             }
+            if ($mode -eq "hdr-resize") {
+              # Overlay must bind to the swapchain's creation queue and hook Present from the
+              # game's own swapchain vtable (no probe device).
+              $reconText = (Get-ChildItem "$modsDir/_runtime/logs" -File | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n"
+              foreach ($needle in @("overlay queue bound", "swapchain vtable hooked from game swapchain")) {
+                if ($reconText -notmatch [regex]::Escape($needle)) {
+                  throw "hdr-resize recon logs missing '$needle'"
+                }
+              }
+            }
+          }
+
+          # Proxy fallback path: no IAT hooks (as for a game with hidden imports), so the
+          # runtime must arrive through the DllMain-spawned fallback thread.
+          $fbRun = Join-Path $stageRoot "run_iat-fallback"
+          $fbMods = Join-Path $fbRun "FableExtMods"
+          New-Item -ItemType Directory -Force -Path "$fbMods/_bin", "$fbMods/_config", "$fbMods/_runtime/crash_reports", "$fbMods/_runtime/logs" | Out-Null
+          Copy-Item "$stageRoot/dummy-dx12-host.exe" "$fbRun/dummy-dx12-host.exe" -Force
+          Copy-Item "$stageRoot/version.dll" "$fbRun/version.dll" -Force
+          Copy-Item "$stageRoot/FableExtMods/_bin/*" "$fbMods/_bin/" -Force
+          Set-Content -Encoding UTF8 "$fbMods/_config/fablex.toml" "[ui]`noverlay_enabled = true`n"
+          Push-Location $fbRun
+          try {
+            $env:FABLEX_PROXY_FORCE_FALLBACK = "1"
+            & "$fbRun/dummy-dx12-host.exe" --mode hdr-resize --mods-dir $fbMods
+            if ($LASTEXITCODE -ne 0) {
+              throw "dummy-dx12-host with FABLEX_PROXY_FORCE_FALLBACK=1 failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Remove-Item Env:FABLEX_PROXY_FORCE_FALLBACK -ErrorAction SilentlyContinue
+            Pop-Location
           }
 
           # Address library + host-owned hooks: a Lua mod and a native plugin hook two

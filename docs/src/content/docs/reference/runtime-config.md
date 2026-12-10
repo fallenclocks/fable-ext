@@ -9,15 +9,15 @@ All runtime settings live in `FableExtMods/_config/fablex.toml`. FableExt does n
 
 The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starting, under the loader lock. Only safe work happens there.
 
-1. **Stage 0** (inside the proxy's bootstrap): checks the executable against the allowlist, reads config, identifies the game build, resolves mods, disables only the mods that fail checks, materializes the VFS and installs hooks. Logs `FX-I001`.
-2. **Stage 1** (on the first DX12 Present, on the render thread): opens the co-save store, loads native plugins, then Lua mods, then runs `on_init` and `on_world_pre_init`. Logs `FX-I003`.
+1. **Stage 0** (inside the proxy's bootstrap): checks the executable against the allowlist, runs the safety gate (kill switch, Store/GDK build, anti-cheat, online: `FX-E501` to `FX-E504`) and stops before any hook if it refuses, reads config, identifies the game build, resolves mods, disables only the mods that fail checks, materializes the VFS and installs hooks. Logs `FX-I001`.
+2. **Stage 1** (on the first DX12 Present, on the render thread): re-runs the safety gate (an anti-cheat module may have loaded since Stage 0; a stricter verdict means no mods load this session), opens the co-save store, loads native plugins, then Lua mods, then runs `on_init` and `on_world_pre_init`. Logs `FX-I003`.
 3. **Every frame**: each Present ticks the runtime with the real frame time (clamped to 0.25 s). Scripts never tick from a timer.
 4. **World ready**: fires once when the game reports the world is loaded (`FX-I004`).
 5. **Exit**: an `ExitProcess` hook runs `on_shutdown` and unloads mods (bounded to 2 seconds). It does not write a co-save: co-saves are written only when the game saves, so a co-save always matches its save file.
 
 If a native plugin fails to load in Stage 1, that mod and its dependents are disabled and the data patches and VFS files mounted in Stage 0 are rebuilt without them (`FX-I005`).
 
-In safe mode (`ui.overlay_enabled = false` with recon off) only the Present hooks are installed, which is all the runtime needs to tick. The resize, color-space, command-queue and XInput hooks are only installed for the overlay or recon.
+With the overlay off (the default) and recon off, only the Present hooks are installed, which is all the runtime needs to tick. Present is taken from the game's own swapchain when it is created. The resize, color-space and XInput hooks and the overlay's queue binding are only installed for the overlay or recon.
 
 If no Present arrives within `boot.stage1_fallback_seconds`, Stage 1 runs anyway so the logs show what happened (`FX-W003`).
 
@@ -32,7 +32,12 @@ allowed_exes = ["Fable.exe"]
 stage1_fallback_seconds = 30
 
 [ui]
-overlay_enabled = false   # FX-E310 when off
+overlay_enabled = false   # off by default; FX-E310 only when turned off on purpose
+
+[safety]
+kill_switch = false       # true = FX-E501, fable-ext stays off (also: FABLEX_DISABLE=1
+                          # or an empty _config/DISABLE_FABLEX file)
+allow_store_build = false # Store/Game Pass builds are refused (FX-E502)
 
 [dev]
 # Watch mods' scripts/ folders and hot-reload Lua on change. Off for players.
