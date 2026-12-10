@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::capabilities::CapabilitySet;
 use crate::domains::{
     FableCharacterBridge, FableCombatBridge, FableEconomyBridge, FableNpcSocialBridge,
     FableUiBridge, FableWorldBridge,
@@ -11,6 +12,7 @@ use crate::gameplay::GameplayBridge;
 use crate::pattern::BytePattern;
 use crate::types::{
     CallbackFn, CallbackHandle, DomainId, GameBuildInfo, HookPoint, OverrideHandle, OverrideSource,
+    PersistentActorId,
 };
 use crate::vpath::VPath;
 
@@ -99,6 +101,24 @@ pub trait EngineBridge: Send + Sync {
     /// Defaults to `None`: the surface stays unavailable until an implementation
     /// backed by mapped engine functions exists for the active build.
     fn query_gameplay(&self) -> Option<&dyn GameplayBridge> {
+        None
+    }
+
+    /// Engine-side capabilities live on this build (`fablex.has`). The core's own
+    /// capabilities ([`CapabilitySet::core`]) are added by the runtime and need not be listed.
+    ///
+    /// Defaults to none: a capability is switched on only once its engine side exists.
+    fn capabilities(&self) -> CapabilitySet {
+        CapabilitySet::new()
+    }
+
+    /// Persistent IDs of every actor currently live in the world, or `None` when the bridge
+    /// cannot enumerate actors.
+    ///
+    /// Co-saves drop per-actor data of actors absent from this list at save time. `None`
+    /// (the default, and the real game until recon) means nothing is ever dropped: data is
+    /// deleted only on positive knowledge that its actor is gone.
+    fn live_actor_ids(&self) -> Option<Vec<PersistentActorId>> {
         None
     }
 }

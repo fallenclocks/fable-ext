@@ -106,3 +106,30 @@ test('zip writer emits a valid archive signature', () => {
   assert.strictEqual(z.readUInt32LE(0), 0x04034b50);
   assert.strictEqual(z.readUInt32LE(z.length - 22), 0x06054b50);
 });
+
+test('content ratings are carried and listed, never filtered', () => {
+  const r = c.parseReport(JSON.stringify({ ...REPORT, content_ratings: { a: 'mature', b: 'general', core: 'odd' } }), 1, '').report;
+  assert.deepStrictEqual(r.contentRatings, { a: 'mature', b: 'general', core: 'general' });
+  assert.deepStrictEqual(c.matureMods(r.contentRatings), ['a']);
+  assert.strictEqual(r.diagnostics.length, 4);
+  assert.match(c.formatReportText(r.diagnostics, r.contentRatings), /Content rating mature: a/);
+  assert.match(c.formatReportText([], r.contentRatings), /no problems\.\nContent rating mature: a/);
+  assert.deepStrictEqual(c.parseReport(JSON.stringify(REPORT), 0, '').report.contentRatings, {});
+});
+
+test('staging content rating reads mod manifests', () => {
+  const files = {
+    [path.join('/s', 'body_mod', 'manifest.json')]: '{"mod_id":"body_mod","content_rating":"mature"}',
+    [path.join('/t', 'FableExtMods', 'plain', 'manifest.json')]: '{"mod_id":"plain"}',
+  };
+  const dirs = { '/s': ['body_mod'], '/t': ['FableExtMods'], [path.join('/t', 'FableExtMods')]: ['plain'] };
+  const fsLike = {
+    readdirSync: (d) => { if (!dirs[d]) throw new Error('ENOENT'); return dirs[d]; },
+    existsSync: (p) => p in files,
+    readFileSync: (p) => files[p],
+  };
+  assert.strictEqual(c.stagingContentRating('/s', fsLike), 'mature');
+  assert.strictEqual(c.stagingContentRating('/t', fsLike), 'general');
+  assert.strictEqual(c.stagingContentRating('/missing', fsLike), 'general');
+  assert.strictEqual(c.ratingFromManifestText('not json'), 'general');
+});

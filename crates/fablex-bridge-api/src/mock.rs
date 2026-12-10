@@ -9,6 +9,7 @@ use std::sync::RwLock;
 use fablex_sdk::validate_namespaced_key;
 
 use crate::bridge::{EngineBridge, FableRpgBridge};
+use crate::capabilities::CapabilitySet;
 use crate::domains::{
     CharacterSlot, CombatDamageCallback, CombatDamageEvent, CombatFinisherCallback,
     CombatFinisherEvent, DemonDoorCallback, DemonDoorEvent, EncounterSpawnCallback,
@@ -24,7 +25,7 @@ use crate::gameplay::{GameplayBridge, InMemoryGameplayBridge};
 use crate::pattern::BytePattern;
 use crate::types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
-    HookPoint, OverrideHandle, OverrideSource,
+    HookPoint, OverrideHandle, OverrideSource, PersistentActorId,
 };
 use crate::vpath::VPath;
 
@@ -972,6 +973,8 @@ pub struct MockEngineBridge {
     combat: MockCombatBridge,
     world: MockWorldBridge,
     gameplay: Option<InMemoryGameplayBridge>,
+    capabilities: RwLock<CapabilitySet>,
+    live_actors: RwLock<Option<Vec<PersistentActorId>>>,
 }
 
 impl Default for MockEngineBridge {
@@ -1037,7 +1040,30 @@ impl MockEngineBridge {
             combat: MockCombatBridge::default(),
             world: MockWorldBridge::default(),
             gameplay: None,
+            capabilities: RwLock::new(CapabilitySet::new()),
+            live_actors: RwLock::new(None),
         }
+    }
+
+    /// Reports `names` as live engine-side capabilities (see [`EngineBridge::capabilities`]).
+    #[must_use]
+    pub fn with_capabilities<I, S>(self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.set_capabilities(names.into_iter().collect());
+        self
+    }
+
+    /// Replaces the reported capability set at runtime.
+    pub fn set_capabilities(&self, caps: CapabilitySet) {
+        *write_lock(&self.capabilities) = caps;
+    }
+
+    /// Sets what [`EngineBridge::live_actor_ids`] returns (`None`: cannot enumerate).
+    pub fn set_live_actor_ids(&self, ids: Option<Vec<PersistentActorId>>) {
+        *write_lock(&self.live_actors) = ids;
     }
 
     /// Attaches an [`InMemoryGameplayBridge`] backed by the placeholder ID tables, so
@@ -1329,6 +1355,14 @@ impl EngineBridge for MockEngineBridge {
 
     fn query_gameplay(&self) -> Option<&dyn GameplayBridge> {
         self.gameplay.as_ref().map(|g| g as &dyn GameplayBridge)
+    }
+
+    fn capabilities(&self) -> CapabilitySet {
+        read_lock(&self.capabilities).clone()
+    }
+
+    fn live_actor_ids(&self) -> Option<Vec<PersistentActorId>> {
+        read_lock(&self.live_actors).clone()
     }
 }
 

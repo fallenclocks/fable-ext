@@ -11,7 +11,7 @@ pub const FABLEX_ABI_MAJOR: u32 = 0;
 /// While the major version is `0`, a minor bump is a breaking change and plugins must match it
 /// exactly. Purely additive fields need no bump: they are detected through `struct_size`.
 /// From `1.x` on, minor bumps are additive and older plugins keep working.
-pub const FABLEX_ABI_MINOR: u32 = 1;
+pub const FABLEX_ABI_MINOR: u32 = 2;
 
 /// Packed `0.1` version (`(0 << 16) | 1`) for `0.x-experimental` RPG domain vtables.
 ///

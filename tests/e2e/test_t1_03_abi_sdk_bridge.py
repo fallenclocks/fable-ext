@@ -15,7 +15,7 @@ C11_ABI_PROBE = r"""
 #include <stdint.h>
 
 _Static_assert(FABLEX_ABI_MAJOR == 0, "FABLEX_ABI_MAJOR must be 0");
-_Static_assert(FABLEX_ABI_MINOR == 1, "FABLEX_ABI_MINOR must be 1");
+_Static_assert(FABLEX_ABI_MINOR == 2, "FABLEX_ABI_MINOR must be 2");
 _Static_assert(sizeof(FablexStr) == 2 * sizeof(void *), "FablexStr layout");
 _Static_assert(sizeof(FablexBytes) > 0, "FablexBytes defined");
 _Static_assert(sizeof(FablexVec3) == 3 * sizeof(float), "FablexVec3 layout");
@@ -67,7 +67,7 @@ CPP17_ABI_PROBE = r"""
 #include <cstdint>
 
 static_assert(FABLEX_ABI_MAJOR == 0, "FABLEX_ABI_MAJOR must be 0");
-static_assert(FABLEX_ABI_MINOR == 1, "FABLEX_ABI_MINOR must be 1");
+static_assert(FABLEX_ABI_MINOR == 2, "FABLEX_ABI_MINOR must be 2");
 static_assert(sizeof(FablexStr) == 2 * sizeof(void *), "FablexStr layout");
 static_assert(sizeof(FablexBytes) > 0, "FablexBytes defined");
 static_assert(sizeof(FablexVec3) == 3 * sizeof(float), "FablexVec3 layout");

@@ -16,6 +16,7 @@ pub mod error;
 mod ffi;
 mod fs_util;
 pub mod host;
+pub mod interop;
 pub mod keybind;
 pub mod plugin;
 
@@ -37,9 +38,11 @@ pub use config_ui::{
     CONFIG_UI_FILE_NAME, CONFIG_UI_SCHEMA_VERSION,
 };
 pub use cosave::{
-    cosave_path_for_save, crc32_ieee, validate_cosave_slug, validate_namespaced_key, CoSaveError,
-    CoSaveStore, ScopedCoSave, ScopedCoSaveRef, COSAVE_EXTENSION, COSAVE_FORMAT_VERSION,
-    COSAVE_HEADER_LEN, COSAVE_MAGIC, MAX_COSAVE_ENTRIES, MAX_COSAVE_FILE_BYTES,
+    cosave_path_for_save, crc32_ieee, validate_cosave_slug, validate_namespaced_key, ActorCoSave,
+    ActorCoSaveRef, ActorLimits, CoSaveError, CoSaveStore, SaveSweepReport, ScopedCoSave,
+    ScopedCoSaveRef, COSAVE_EXTENSION, COSAVE_FORMAT_VERSION, COSAVE_FORMAT_VERSION_V1,
+    COSAVE_HEADER_LEN, COSAVE_MAGIC, DEFAULT_ACTOR_BYTES_PER_ACTOR, DEFAULT_ACTOR_BYTES_PER_MOD,
+    DEFAULT_ORPHAN_KEEP_SAVES, MAX_COSAVE_ACTOR_ENTRIES, MAX_COSAVE_ENTRIES, MAX_COSAVE_FILE_BYTES,
     MAX_COSAVE_KEY_BYTES, MAX_COSAVE_SLUG_BYTES, MAX_COSAVE_VALUE_BYTES,
 };
 #[cfg(feature = "experimental-domains")]
@@ -55,7 +58,8 @@ pub use fablex_abi::{
     FablexVec3,
 };
 pub use ffi::MAX_HOST_BUFFER_BYTES;
-pub use host::{HostApi, HostCoSave};
+pub use host::{HostActorCoSave, HostApi, HostCoSave};
+pub use interop::InterfaceHandler;
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
 pub use plugin::FablexPlugin;
 

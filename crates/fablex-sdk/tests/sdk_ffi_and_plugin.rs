@@ -74,6 +74,10 @@ struct FakeHostState {
     npc_vtable: FablexNpcSocialV0,
     combat_vtable: FablexCombatV0,
     world_vtable: FablexWorldV0,
+    // ABI 0.2 interop: name -> (invoke fn, ctx, raw vtable)
+    interfaces: BTreeMap<String, (fablex_abi::FablexInterfaceInvokeFn, usize, usize)>,
+    invoke_calls: usize,
+    actor_cosave: BTreeMap<(u64, String), Vec<u8>>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -176,6 +180,13 @@ impl FakeHostState {
             get_build_info: None,
             hook_install: None,
             hook_remove: None,
+            provide_interface: Some(fake_provide_interface),
+            query_interface: Some(fake_query_interface),
+            call_interface: Some(fake_call_interface),
+            has_capability: Some(fake_has_capability),
+            cosave_actor_get: Some(fake_cosave_actor_get),
+            cosave_actor_set: Some(fake_cosave_actor_set),
+            cosave_actor_delete: None,
         }
     }
 
@@ -184,6 +195,103 @@ impl FakeHostState {
         self.next_handle += 1;
         FablexCallbackHandle(h)
     }
+}
+
+unsafe extern "C" fn fake_provide_interface(
+    ctx: *mut c_void,
+    mod_id: FablexStr,
+    name: FablexStr,
+    _version: FablexStr,
+    invoke_fn: fablex_abi::FablexInterfaceInvokeFn,
+    invoke_ctx: *mut c_void,
+    raw_vtable: *const c_void,
+) -> FablexStatus {
+    let s = unsafe { state_mut(ctx) };
+    let full = format!(
+        "{}/{}",
+        unsafe { mod_id.as_str() }.unwrap(),
+        unsafe { name.as_str() }.unwrap()
+    );
+    if s.interfaces.contains_key(&full) {
+        return FablexStatus::ErrConflict;
+    }
+    s.interfaces
+        .insert(full, (invoke_fn, invoke_ctx as usize, raw_vtable as usize));
+    FablexStatus::Ok
+}
+
+unsafe extern "C" fn fake_query_interface(
+    ctx: *mut c_void,
+    name: FablexStr,
+    _req: FablexStr,
+) -> *const c_void {
+    let s = unsafe { state_mut(ctx) };
+    let key = unsafe { name.as_str() }.unwrap();
+    s.interfaces
+        .get(key)
+        .map_or(core::ptr::null(), |(_, _, vt)| *vt as *const c_void)
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn fake_call_interface(
+    ctx: *mut c_void,
+    _mod_id: FablexStr,
+    name: FablexStr,
+    _req: FablexStr,
+    method: FablexStr,
+    args: FablexStr,
+    out_buf: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> FablexStatus {
+    let s = unsafe { state_mut(ctx) };
+    let key = unsafe { name.as_str() }.unwrap();
+    let Some(&(f, ictx, _)) = s.interfaces.get(key) else {
+        return FablexStatus::ErrNotFound;
+    };
+    s.invoke_calls += 1;
+    // Pass-through: the provider sees the caller's buffer, so its result cache is exercised.
+    unsafe { f.unwrap()(ictx as *mut c_void, method, args, out_buf, cap, out_len) }
+}
+
+unsafe extern "C" fn fake_has_capability(_ctx: *mut c_void, name: FablexStr) -> bool {
+    (unsafe { name.as_str() }) == Ok("core.interop")
+}
+
+unsafe extern "C" fn fake_cosave_actor_get(
+    ctx: *mut c_void,
+    _mod_id: FablexStr,
+    actor: u64,
+    key: FablexStr,
+    out_buf: *mut u8,
+    cap: usize,
+    out_len: *mut usize,
+) -> FablexStatus {
+    let s = unsafe { state_mut(ctx) };
+    let k = (actor, unsafe { key.as_str() }.unwrap().to_owned());
+    let Some(v) = s.actor_cosave.get(&k) else {
+        return FablexStatus::ErrNotFound;
+    };
+    unsafe { *out_len = v.len() };
+    if out_buf.is_null() || cap < v.len() {
+        return FablexStatus::ErrBufferTooSmall;
+    }
+    unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), out_buf, v.len()) };
+    FablexStatus::Ok
+}
+
+unsafe extern "C" fn fake_cosave_actor_set(
+    ctx: *mut c_void,
+    _mod_id: FablexStr,
+    actor: u64,
+    key: FablexStr,
+    value: FablexBytes,
+) -> FablexStatus {
+    let s = unsafe { state_mut(ctx) };
+    let k = (actor, unsafe { key.as_str() }.unwrap().to_owned());
+    s.actor_cosave
+        .insert(k, unsafe { value.as_slice() }.unwrap().to_vec());
+    FablexStatus::Ok
 }
 
 unsafe extern "C" fn fake_resolve_id(
@@ -2020,4 +2128,79 @@ fn host_api_resolve_id_and_missing_optional_pointers() {
         })
     ));
     assert!(api.hook_remove(1).is_err());
+}
+
+#[test]
+fn interop_provide_call_and_actor_cosave_through_the_sdk() {
+    let mut state = FakeHostState::new_all_domains();
+    let api = state.host_api();
+    let host = unsafe { HostApi::from_raw_for_mod(&api, "native_fw") }.expect("host");
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let runs_in = Arc::clone(&runs);
+    host.provide_interface("math", "1.0.0", move |method, args| {
+        runs_in.fetch_add(1, Ordering::SeqCst);
+        match method {
+            "double" => Ok(serde_json::json!(args.as_i64().unwrap_or(0) * 2)),
+            "big" => Ok(serde_json::json!("x".repeat(5000))),
+            "boom" => panic!("handler panic"),
+            _ => Err(FablexStatus::ErrNotFound),
+        }
+    })
+    .expect("provide");
+    assert!(matches!(
+        host.provide_interface("math", "1.0.0", |_, _| Ok(serde_json::Value::Null)),
+        Err(SdkError::HostStatus {
+            status: FablexStatus::ErrConflict,
+            ..
+        })
+    ));
+
+    // The SDK's two-call reader first passes no buffer; the provider must still run once.
+    let out = host
+        .call_interface("native_fw/math", "", "double", &serde_json::json!(21))
+        .expect("call");
+    assert_eq!(out, serde_json::json!(42));
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert_eq!(state.invoke_calls, 2);
+    let big = host
+        .call_interface("native_fw/math", "", "big", &serde_json::Value::Null)
+        .expect("big");
+    assert_eq!(big.as_str().map(str::len), Some(5000));
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    assert!(matches!(
+        host.call_interface("native_fw/math", "", "nope", &serde_json::Value::Null),
+        Err(SdkError::HostStatus {
+            status: FablexStatus::ErrNotFound,
+            ..
+        })
+    ));
+    // A panic in the handler is caught at the trampoline.
+    assert!(matches!(
+        host.call_interface("native_fw/math", "", "boom", &serde_json::Value::Null),
+        Err(SdkError::HostStatus {
+            status: FablexStatus::ErrInternal,
+            ..
+        })
+    ));
+    assert!(host
+        .query_interface("native_fw/math", "")
+        .expect("query")
+        .is_null());
+    assert!(host.has_capability("core.interop"));
+    assert!(!host.has_capability("bodies.assign"));
+
+    let cosave = host.cosave().expect("cosave");
+    assert!(cosave.actor(0).is_err());
+    let actor = cosave.actor(77).expect("actor");
+    actor.set("body", b"athletic").expect("set");
+    assert_eq!(actor.get("body").expect("get"), Some(b"athletic".to_vec()));
+    assert_eq!(actor.get("none").expect("get"), None);
+    assert!(matches!(
+        actor.delete("body"),
+        Err(SdkError::MissingFunctionPointer {
+            field: "cosave_actor_delete",
+            ..
+        })
+    ));
 }

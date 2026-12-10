@@ -11,6 +11,25 @@ use crate::types::{FablexBytes, FablexCallbackHandle, FablexLogLevel, FablexStat
 pub type FablexEventCallbackFn =
     Option<unsafe extern "C" fn(user_data: *mut c_void, topic: FablexStr, json_payload: FablexStr)>;
 
+/// Native interface handler registered with `provide_interface`.
+///
+/// Runs `method` with UTF-8 JSON `args_json` and writes the UTF-8 JSON result into `out_buf`
+/// using the two-call buffer convention of `cosave_get`: if `buf_cap` is too small, write the
+/// required length to `*out_len` and return `FablexStatus::ErrBufferTooSmall`; the host then
+/// calls again with a larger buffer. The handler may therefore run twice for one call, so keep
+/// results deterministic or cache the serialized result between the two calls. Return
+/// `FablexStatus::ErrNotFound` for an unknown method.
+pub type FablexInterfaceInvokeFn = Option<
+    unsafe extern "C" fn(
+        invoke_ctx: *mut c_void,
+        method: FablexStr,
+        args_json: FablexStr,
+        out_buf: *mut u8,
+        buf_cap: usize,
+        out_len: *mut usize,
+    ) -> FablexStatus,
+>;
+
 /// Stable `1.0` host API vtable supplied by `fablex-stage` to Tier 3 native plugins.
 ///
 /// Consumers MUST validate `struct_size >= sizeof(FablexHostApi)` at offset 0 and
@@ -154,6 +173,92 @@ pub struct FablexHostApi {
     pub hook_remove: Option<
         unsafe extern "C" fn(host_ctx: *mut c_void, mod_id: FablexStr, handle: u64) -> FablexStatus,
     >,
+    /// Publishes interface `<mod_id>/<name>` at SemVer `version` (ABI 0.2).
+    ///
+    /// Lua and native callers reach it through `invoke_fn` with JSON arguments and results.
+    /// `raw_vtable` (may be `NULL`) is returned as-is to native callers of `query_interface`,
+    /// for native-to-native calls without JSON. Allowed only while the plugin loads
+    /// (`fablex_plugin_entry` or `on_register`); `FablexStatus::ErrConflict` if the name is
+    /// taken, `FablexStatus::ErrPermissionDenied` after loading.
+    pub provide_interface: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            name: FablexStr,
+            version: FablexStr,
+            invoke_fn: FablexInterfaceInvokeFn,
+            invoke_ctx: *mut c_void,
+            raw_vtable: *const c_void,
+        ) -> FablexStatus,
+    >,
+    /// Returns the raw vtable a native provider registered for `name` (`<mod_id>/<name>`)
+    /// when its version satisfies `version_req` (a SemVer requirement such as `">=1.2"`;
+    /// empty means any), or `NULL` (ABI 0.2).
+    pub query_interface: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            name: FablexStr,
+            version_req: FablexStr,
+        ) -> *const c_void,
+    >,
+    /// Calls `method` on interface `name` with UTF-8 JSON `args_json` on behalf of `mod_id`
+    /// and writes the JSON result into `out_buf` (two-call buffer sizing; the provider runs
+    /// once and a retry with a larger buffer returns the kept result) (ABI 0.2).
+    ///
+    /// `FablexStatus::ErrNotFound`: interface or method missing or provider quarantined.
+    /// `FablexStatus::ErrAbiMismatch`: version does not satisfy `version_req`.
+    /// `FablexStatus::ErrConflict`: the call would re-enter a mod already handling a call.
+    /// `FablexStatus::ErrInternal`: the provider's handler failed.
+    pub call_interface: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            name: FablexStr,
+            version_req: FablexStr,
+            method: FablexStr,
+            args_json: FablexStr,
+            out_buf: *mut u8,
+            buf_cap: usize,
+            out_len: *mut usize,
+        ) -> FablexStatus,
+    >,
+    /// Returns `true` when capability flag `name` (for example `bodies.assign`) is live on
+    /// this game build (ABI 0.2).
+    pub has_capability:
+        Option<unsafe extern "C" fn(host_ctx: *mut c_void, name: FablexStr) -> bool>,
+    /// Reads per-actor co-save data for `mod_id`, actor `actor_id` (a persistent actor ID)
+    /// and `key`. Two-call buffer sizing as `cosave_get` (ABI 0.2).
+    pub cosave_actor_get: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            actor_id: u64,
+            key: FablexStr,
+            out_buf: *mut u8,
+            buf_cap: usize,
+            out_len: *mut usize,
+        ) -> FablexStatus,
+    >,
+    /// Writes per-actor co-save data. `FablexStatus::ErrQuotaExceeded` when the per-actor or
+    /// per-mod size limit would be exceeded (ABI 0.2).
+    pub cosave_actor_set: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            actor_id: u64,
+            key: FablexStr,
+            value: FablexBytes,
+        ) -> FablexStatus,
+    >,
+    /// Deletes one per-actor co-save entry; `FablexStatus::ErrNotFound` if absent (ABI 0.2).
+    pub cosave_actor_delete: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            actor_id: u64,
+            key: FablexStr,
+        ) -> FablexStatus,
+    >,
 }
 
 impl FablexHostApi {
@@ -178,6 +283,13 @@ impl FablexHostApi {
             get_build_info: None,
             hook_install: None,
             hook_remove: None,
+            provide_interface: None,
+            query_interface: None,
+            call_interface: None,
+            has_capability: None,
+            cosave_actor_get: None,
+            cosave_actor_set: None,
+            cosave_actor_delete: None,
         }
     }
 }

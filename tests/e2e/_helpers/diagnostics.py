@@ -14,6 +14,8 @@ LOCKED_FX_ERROR_CODES: tuple[str, ...] = (
     "FX-E104",
     "FX-E108",
     "FX-E109",
+    "FX-E110",
+    "FX-E111",
     "FX-E112",
     "FX-E113",
     "FX-E114",

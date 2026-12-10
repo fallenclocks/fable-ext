@@ -297,6 +297,18 @@ pub const CATALOGUE: &[CaseDef] = &[
         Source::Lua,
     ),
     case(
+        "lua.interop",
+        "Lua publishes an interface, sees it and its capability flag, and a self-call is refused",
+        Gate::Live,
+        Source::Lua,
+    ),
+    case(
+        "lua.cosave_actor",
+        "Lua per-actor co-save set/get in memory",
+        Gate::Live,
+        Source::Lua,
+    ),
+    case(
         "lua.tick",
         "Lua on_tick fires repeatedly",
         Gate::Live,

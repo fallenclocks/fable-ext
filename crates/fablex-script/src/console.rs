@@ -589,6 +589,7 @@ impl Console {
                 "off"
             }
         ));
+        self.print_cosave_sizes(&host);
         if stats.is_empty() {
             self.out("no Lua mod has run per-frame work yet");
             return;
@@ -610,6 +611,43 @@ impl Console {
             ));
         }
         self.out("late = runs postponed by the shared budget; over = per-frame instruction overruns; every = runs every N frames");
+    }
+
+    /// Per-mod co-save size, so a mod near its per-actor limit is easy to spot.
+    fn print_cosave_sizes(&mut self, host: &ScriptHost) {
+        let rows: Vec<(String, usize, usize, usize)> = {
+            let store = host.cosave().lock().unwrap_or_else(|e| e.into_inner());
+            store
+                .mods_with_data()
+                .into_iter()
+                .map(|m| {
+                    let actors = store.scoped(&m).map_or(0, |v| v.actor_ids().len());
+                    let global = store.mod_global_bytes(&m);
+                    let actor = store.mod_actor_bytes(&m);
+                    (m, global, actor, actors)
+                })
+                .collect()
+        };
+        if rows.is_empty() {
+            return;
+        }
+        let limit = host
+            .cosave()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .actor_limits()
+            .bytes_per_mod;
+        self.out("co-save                   global KiB  actor KiB  actors  of limit");
+        for (m, global, actor, actors) in rows {
+            self.out(&format!(
+                "{:<24} {:>11.1} {:>10.1} {:>7} {:>8.0}%",
+                m,
+                global as f64 / 1024.0,
+                actor as f64 / 1024.0,
+                actors,
+                actor as f64 * 100.0 / limit.max(1) as f64
+            ));
+        }
     }
 
     fn cmd_ids(&mut self, filter: &str) {

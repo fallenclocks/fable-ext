@@ -506,7 +506,7 @@ fn write_mod(mods: &Path, id: &str, asset: &str, bytes: &[u8]) {
             "mod_id": id,
             "name": id,
             "version": "1.0.0",
-            "abi_version": "0.1",
+            "abi_version": "0.2",
             "tiers": { "assets": true }
         }))
         .unwrap(),

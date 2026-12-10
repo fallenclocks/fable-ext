@@ -85,10 +85,11 @@ thread_local! {
     static DISPATCH_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 
-struct DispatchDepthGuard;
+/// Counts one level of nested event or interop dispatch on this thread.
+pub(crate) struct DispatchDepthGuard;
 
 impl DispatchDepthGuard {
-    fn enter(topic: &str) -> Result<Self, EventEmitError> {
+    pub(crate) fn enter(topic: &str) -> Result<Self, EventEmitError> {
         DISPATCH_DEPTH.with(|cell| {
             let current = cell.get();
             if current >= MAX_EVENT_DISPATCH_DEPTH {
