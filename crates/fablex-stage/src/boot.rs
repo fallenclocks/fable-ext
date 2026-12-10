@@ -58,6 +58,10 @@ pub struct BootConfig {
     pub lua_slow_mod_us: u64,
     /// `lua.throttle_slow_mods`: throttle slow mods (`true`) or only warn (`false`).
     pub lua_throttle_slow_mods: bool,
+    /// `cosave.orphan_keep_saves`: saves an uninstalled mod's co-save data is kept for.
+    pub cosave_orphan_keep_saves: u64,
+    /// `cosave.actor_limit_kib` and `cosave.mod_actor_limit_mib`: per-actor data limits.
+    pub cosave_actor_limits: fablex_sdk::ActorLimits,
 }
 
 /// Default for [`BootConfig::lua_frame_budget_us`] (2 ms).
@@ -89,6 +93,8 @@ impl Default for BootConfig {
             lua_frame_budget_us: DEFAULT_LUA_FRAME_BUDGET_US,
             lua_slow_mod_us: DEFAULT_LUA_SLOW_MOD_US,
             lua_throttle_slow_mods: true,
+            cosave_orphan_keep_saves: fablex_sdk::DEFAULT_ORPHAN_KEEP_SAVES,
+            cosave_actor_limits: fablex_sdk::ActorLimits::default(),
         }
     }
 }
@@ -145,6 +151,23 @@ impl BootConfig {
             }
             if let Some(on) = lua.get("throttle_slow_mods").and_then(toml::Value::as_bool) {
                 cfg.lua_throttle_slow_mods = on;
+            }
+        }
+        if let Some(cosave) = val.get("cosave") {
+            let positive = |key: &str| {
+                cosave
+                    .get(key)
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|n| u64::try_from(n).ok())
+            };
+            if let Some(n) = positive("orphan_keep_saves") {
+                cfg.cosave_orphan_keep_saves = n.min(10_000);
+            }
+            if let Some(kib) = positive("actor_limit_kib").filter(|n| *n > 0) {
+                cfg.cosave_actor_limits.bytes_per_actor = (kib.min(16 * 1024) * 1024) as usize;
+            }
+            if let Some(mib) = positive("mod_actor_limit_mib").filter(|n| *n > 0) {
+                cfg.cosave_actor_limits.bytes_per_mod = (mib.min(64) * 1024 * 1024) as usize;
             }
         }
         cfg

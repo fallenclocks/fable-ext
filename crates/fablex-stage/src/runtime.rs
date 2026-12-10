@@ -439,6 +439,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     let mut tx = TransactionLog::new();
     let check_opts = SceneCheckOptions {
         available_domains: Some(domain_availability_map(&*bridge)),
+        available_capabilities: Some(live_capabilities(&*bridge)),
         game_build: flags
             .game_build_override
             .clone()
@@ -703,7 +704,9 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     // The co-save store stays in memory and is written next to the game save when the game
     // saves (`notify_game_saved`), and replaced when it loads one (`notify_game_loaded`).
     let cfg_override_dir = mods_dir.join("_config");
-    let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
+    let mut empty_store = CoSaveStore::new();
+    empty_store.set_actor_limits(rt.boot_cfg.cosave_actor_limits);
+    let cosave = Arc::new(Mutex::new(empty_store));
     let script_host = Arc::new(ScriptHost::new(ScriptHostOptions {
         engine_bridge: rt.bridge.clone(),
         multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
@@ -743,7 +746,11 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         cosave: Arc::clone(script_host.cosave()),
         merged_configs: Mutex::new(merged_configs),
         domain_available: domain_availability_array(&*rt.bridge),
+        interop: Arc::clone(script_host.interop()),
+        interop_state: crate::native_interop::NativeInteropState::default(),
     });
+    // Declared `provides` of every mod, so undeclared interfaces get FX-W110 for native too.
+    script_host.declare_interfaces(&rt.resolved_mods);
     let resolved_mods = rt.resolved_mods.clone();
     let disabled_before_plugins = rt.disabled_mods.len();
     for resolved in &resolved_mods {
@@ -1346,11 +1353,54 @@ pub fn notify_game_saved(save_path: &Path) -> Result<PathBuf, String> {
             rt.unread_cosave = None;
         }
     }
-    let result = live
-        .cosave
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .save_to_file(&sidecar);
+    // Save-time cleanup: drop per-actor data of actors known to be gone (only when the
+    // bridge can list live actors) and data of mods uninstalled for too many saves.
+    let installed: BTreeSet<String> = rt
+        .resolved_mods
+        .iter()
+        .map(|m| m.mod_id.clone())
+        .chain(rt.disabled_mods.iter().cloned())
+        .collect();
+    let live_actors: Option<BTreeSet<u64>> = rt
+        .bridge
+        .live_actor_ids()
+        .map(|ids| ids.into_iter().map(|id| id.raw()).collect());
+    let (sweep, result) = {
+        let mut store = live.cosave.lock().unwrap_or_else(|e| e.into_inner());
+        let sweep = store.prepare_for_save(
+            &installed,
+            live_actors.as_ref(),
+            rt.boot_cfg.cosave_orphan_keep_saves,
+        );
+        (sweep, store.save_to_file(&sidecar))
+    };
+    let mut sweep_lines = Vec::new();
+    if sweep.dropped_actor_entries > 0 {
+        sweep_lines.push(serde_json::json!({
+            "code": "FX-I032",
+            "level": "info",
+            "component": "fablex-cosave",
+            "message": format!(
+                "Dropped per-actor co-save data of {} actor(s) no longer in the world ({} entries)",
+                sweep.dropped_actors, sweep.dropped_actor_entries
+            ),
+        }));
+    }
+    for (mod_id, entries) in &sweep.dropped_orphan_mods {
+        sweep_lines.push(serde_json::json!({
+            "code": "FX-I033",
+            "level": "info",
+            "component": "fablex-cosave",
+            "mod_id": mod_id,
+            "message": format!(
+                "Dropped co-save data of uninstalled mod '{mod_id}' ({entries} entries) after {} saves without it",
+                rt.boot_cfg.cosave_orphan_keep_saves
+            ),
+        }));
+    }
+    for line in sweep_lines {
+        rt.log(&line.to_string());
+    }
     let line = match &result {
         Ok(()) => serde_json::json!({
             "code": "FX-I030",
@@ -1439,6 +1489,8 @@ pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
     rt.log(&line.to_string());
     rt.current_save = Some(save_path.to_path_buf());
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    let mut store = store;
+    store.set_actor_limits(rt.boot_cfg.cosave_actor_limits);
     *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;
     let payload = serde_json::json!({
         "save_path": save_path.to_string_lossy(),
@@ -1858,6 +1910,13 @@ fn load_order_if_present(mods_dir: &Path) -> Option<LoadOrderFile> {
     } else {
         None
     }
+}
+
+/// The core's own capabilities plus whatever the engine bridge reports live.
+fn live_capabilities(bridge: &dyn EngineBridge) -> BTreeSet<String> {
+    let mut caps = fablex_bridge_api::CapabilitySet::core();
+    caps.extend_from(&bridge.capabilities());
+    caps.to_set()
 }
 
 fn domain_availability_map(bridge: &dyn EngineBridge) -> BTreeMap<DomainId, bool> {

@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fablex_sdk::{
-    cosave_path_for_save, crc32_ieee, CoSaveError, CoSaveStore, COSAVE_FORMAT_VERSION,
-    COSAVE_MAGIC, MAX_COSAVE_FILE_BYTES,
+    cosave_path_for_save, crc32_ieee, ActorLimits, CoSaveError, CoSaveStore, COSAVE_FORMAT_VERSION,
+    COSAVE_FORMAT_VERSION_V1, COSAVE_MAGIC, MAX_COSAVE_FILE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
@@ -238,26 +238,26 @@ fn adversarial_and_oom_safe_parser_rejections() {
     ));
 
     // 2. Bad magic
-    let mut bad_magic = build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, 0, &[]);
+    let mut bad_magic = build_raw_fxcs(COSAVE_FORMAT_VERSION_V1, 0, 0, &[]);
     bad_magic[0..4].copy_from_slice(b"NOPE");
     assert!(matches!(
         CoSaveStore::from_bytes(&bad_magic),
         Err(CoSaveError::InvalidMagic { .. })
     ));
 
-    // 3. Unsupported versions (0 and 2)
+    // 3. Unsupported versions (0 and 3)
     assert!(matches!(
         CoSaveStore::from_bytes(&build_raw_fxcs(0, 0, 0, &[])),
         Err(CoSaveError::UnsupportedVersion { version: 0, .. })
     ));
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(2, 0, 0, &[])),
-        Err(CoSaveError::UnsupportedVersion { version: 2, .. })
+        CoSaveStore::from_bytes(&build_raw_fxcs(3, 0, 0, &[])),
+        Err(CoSaveError::UnsupportedVersion { version: 3, .. })
     ));
 
     // 4. Non-zero flags
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION, 1, 0, &[])),
+        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION_V1, 1, 0, &[])),
         Err(CoSaveError::UnsupportedFlags { flags: 1 })
     ));
 
@@ -286,14 +286,14 @@ fn adversarial_and_oom_safe_parser_rejections() {
     ));
 
     // 6. Bogus entry_count = u32::MAX with valid CRC -> rejected OOM-safely before allocating
-    let oom_entries = build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, u32::MAX, &[]);
+    let oom_entries = build_raw_fxcs(COSAVE_FORMAT_VERSION_V1, 0, u32::MAX, &[]);
     assert!(matches!(
         CoSaveStore::from_bytes(&oom_entries),
         Err(CoSaveError::EntryLimitExceeded { .. })
     ));
 
     // 7. Declared entry_count within MAX_COSAVE_ENTRIES but exceeding payload bounds
-    let underflow_entries = build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, 10, &[]);
+    let underflow_entries = build_raw_fxcs(COSAVE_FORMAT_VERSION_V1, 0, 10, &[]);
     assert!(matches!(
         CoSaveStore::from_bytes(&underflow_entries),
         Err(CoSaveError::Truncated { .. })
@@ -304,7 +304,12 @@ fn adversarial_and_oom_safe_parser_rejections() {
     bad_key_len.extend_from_slice(&200u32.to_le_bytes());
     bad_key_len.extend_from_slice(b"mod_a:x12345");
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, 1, &bad_key_len)),
+        CoSaveStore::from_bytes(&build_raw_fxcs(
+            COSAVE_FORMAT_VERSION_V1,
+            0,
+            1,
+            &bad_key_len
+        )),
         Err(CoSaveError::Truncated { .. })
     ));
 
@@ -314,26 +319,46 @@ fn adversarial_and_oom_safe_parser_rejections() {
     bad_val_len.extend_from_slice(b"mod_a:k");
     bad_val_len.extend_from_slice(&1_000_000u32.to_le_bytes());
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, 1, &bad_val_len)),
+        CoSaveStore::from_bytes(&build_raw_fxcs(
+            COSAVE_FORMAT_VERSION_V1,
+            0,
+            1,
+            &bad_val_len
+        )),
         Err(CoSaveError::Truncated { .. })
     ));
 
     // 10. Invalid UTF-8 key
     let bad_utf8_rec = encode_raw_record(&[0xFF, 0xFE, b':', b'a'], b"v");
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, 1, &bad_utf8_rec)),
+        CoSaveStore::from_bytes(&build_raw_fxcs(
+            COSAVE_FORMAT_VERSION_V1,
+            0,
+            1,
+            &bad_utf8_rec
+        )),
         Err(CoSaveError::InvalidUtf8 { .. })
     ));
 
     // 11. Unnamespaced key and invalid mod_id in key
     let unnamespaced = encode_raw_record(b"no_colon_key", b"v");
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, 1, &unnamespaced)),
+        CoSaveStore::from_bytes(&build_raw_fxcs(
+            COSAVE_FORMAT_VERSION_V1,
+            0,
+            1,
+            &unnamespaced
+        )),
         Err(CoSaveError::InvalidNamespacedKey { .. })
     ));
     let bad_mod_key = encode_raw_record(b"_runtime:hack", b"v");
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, 1, &bad_mod_key)),
+        CoSaveStore::from_bytes(&build_raw_fxcs(
+            COSAVE_FORMAT_VERSION_V1,
+            0,
+            1,
+            &bad_mod_key
+        )),
         Err(CoSaveError::InvalidNamespacedKey { .. })
     ));
 
@@ -341,7 +366,12 @@ fn adversarial_and_oom_safe_parser_rejections() {
     let mut dup_payload = encode_raw_record(b"mod_a:dup", b"1");
     dup_payload.extend_from_slice(&encode_raw_record(b"mod_a:dup", b"2"));
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, 2, &dup_payload)),
+        CoSaveStore::from_bytes(&build_raw_fxcs(
+            COSAVE_FORMAT_VERSION_V1,
+            0,
+            2,
+            &dup_payload
+        )),
         Err(CoSaveError::DuplicateKey { .. })
     ));
 
@@ -350,7 +380,7 @@ fn adversarial_and_oom_safe_parser_rejections() {
     unsorted_payload.extend_from_slice(&encode_raw_record(b"mod_a:z", b"2"));
     assert!(matches!(
         CoSaveStore::from_bytes(&build_raw_fxcs(
-            COSAVE_FORMAT_VERSION,
+            COSAVE_FORMAT_VERSION_V1,
             0,
             2,
             &unsorted_payload
@@ -362,7 +392,7 @@ fn adversarial_and_oom_safe_parser_rejections() {
     let mut trailing = encode_raw_record(b"mod_a:ok", b"1");
     trailing.push(0x99);
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION, 0, 1, &trailing)),
+        CoSaveStore::from_bytes(&build_raw_fxcs(COSAVE_FORMAT_VERSION_V1, 0, 1, &trailing)),
         Err(CoSaveError::TrailingBytes { remaining: 1 })
     ));
 
@@ -434,4 +464,214 @@ fn atomic_write_rejects_degenerate_paths_without_touching_cwd() {
         before_tmps,
         "degenerate paths must never create temp files in CWD"
     );
+}
+
+fn installed(ids: &[&str]) -> std::collections::BTreeSet<String> {
+    ids.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn version_1_files_load_save_as_version_2_and_reload_identically() {
+    let rec = encode_raw_record(b"mod_a:gold", b"42");
+    let v1 = build_raw_fxcs(COSAVE_FORMAT_VERSION_V1, 0, 1, &rec);
+    let store = CoSaveStore::from_bytes(&v1).expect("v1 loads");
+    assert_eq!(
+        store.scoped("mod_a").unwrap().get("gold").unwrap(),
+        Some(&b"42"[..])
+    );
+    assert_eq!(store.actor_entry_count(), 0);
+    let v2 = store.to_bytes().unwrap();
+    assert_eq!(u16::from_le_bytes([v2[4], v2[5]]), COSAVE_FORMAT_VERSION);
+    let again = CoSaveStore::from_bytes(&v2).unwrap();
+    assert_eq!(again, store);
+    assert_eq!(again.to_bytes().unwrap(), v2);
+}
+
+#[test]
+fn actor_data_is_scoped_byte_deterministic_and_round_trips() {
+    let fill = |order: &[(u64, &str, &str)]| {
+        let mut s = CoSaveStore::new();
+        for (actor, m, slug) in order {
+            s.scoped_mut(m)
+                .unwrap()
+                .actor(*actor)
+                .unwrap()
+                .set(slug, format!("{actor}{m}{slug}"))
+                .unwrap();
+        }
+        s.scoped_mut("mod_a").unwrap().set("global", b"g").unwrap();
+        s
+    };
+    let entries = [
+        (7u64, "mod_a", "body"),
+        (7, "mod_b", "body"),
+        (3, "mod_a", "shape"),
+        ((1 << 63) | 5, "mod_a", "body"),
+    ];
+    let mut reversed = entries;
+    reversed.reverse();
+    let a = fill(&entries);
+    let b = fill(&reversed);
+    assert_eq!(a.to_bytes().unwrap(), b.to_bytes().unwrap());
+
+    let loaded = CoSaveStore::from_bytes(&a.to_bytes().unwrap()).unwrap();
+    assert_eq!(loaded, a);
+    let view = loaded.scoped("mod_a").unwrap();
+    assert_eq!(view.actor_ids(), vec![3, 7, (1 << 63) | 5]);
+    assert_eq!(
+        view.actor(7).unwrap().get("body").unwrap(),
+        Some(&b"7mod_abody"[..])
+    );
+    assert_eq!(view.actor(7).unwrap().keys(), vec!["body"]);
+    // mod_b cannot see mod_a's data for the same actor and vice versa.
+    assert_eq!(
+        loaded
+            .scoped("mod_b")
+            .unwrap()
+            .actor(3)
+            .unwrap()
+            .get("shape")
+            .unwrap(),
+        None
+    );
+    assert!(matches!(view.actor(0), Err(CoSaveError::InvalidActor)));
+
+    let mut m = loaded.clone();
+    let mut scoped = m.scoped_mut("mod_a").unwrap();
+    let mut actor = scoped.actor(7).unwrap();
+    assert!(actor.delete("body").unwrap());
+    assert!(!actor.delete("body").unwrap());
+    assert_eq!(scoped.actor(3).unwrap().clear(), 1);
+    assert_eq!(scoped.actor_ids(), vec![(1 << 63) | 5]);
+}
+
+#[test]
+fn sweep_drops_only_actors_known_to_be_gone() {
+    let mut s = CoSaveStore::new();
+    for actor in [1u64, 2, 3] {
+        s.scoped_mut("mod_a")
+            .unwrap()
+            .actor(actor)
+            .unwrap()
+            .set("k", b"v")
+            .unwrap();
+    }
+    // Enumeration unavailable: nothing is ever deleted.
+    let r = s.prepare_for_save(&installed(&["mod_a"]), None, 20);
+    assert_eq!(r.dropped_actor_entries, 0);
+    assert_eq!(s.actor_entry_count(), 3);
+    // Positive knowledge: actor 2 is gone.
+    let live = [1u64, 3].into_iter().collect();
+    let r = s.prepare_for_save(&installed(&["mod_a"]), Some(&live), 20);
+    assert_eq!((r.dropped_actor_entries, r.dropped_actors), (1, 1));
+    assert_eq!(s.scoped("mod_a").unwrap().actor_ids(), vec![1, 3]);
+    assert_eq!(s.save_counter(), 2);
+}
+
+#[test]
+fn orphaned_mods_are_kept_for_the_window_then_dropped_and_restore_if_reinstalled() {
+    let mut s = CoSaveStore::new();
+    s.scoped_mut("gone_mod").unwrap().set("g", b"1").unwrap();
+    s.scoped_mut("gone_mod")
+        .unwrap()
+        .actor(9)
+        .unwrap()
+        .set("k", b"v")
+        .unwrap();
+    s.scoped_mut("kept_mod").unwrap().set("g", b"1").unwrap();
+    let both = installed(&["gone_mod", "kept_mod"]);
+    let only_kept = installed(&["kept_mod"]);
+    s.prepare_for_save(&both, None, 3);
+
+    // Missing for 3 saves: still kept, and survives a round trip through the file.
+    for left in [3u64, 2, 1] {
+        let r = s.prepare_for_save(&only_kept, None, 3);
+        assert_eq!(r.kept_orphan_mods.get("gone_mod"), Some(&left));
+        s = CoSaveStore::from_bytes(&s.to_bytes().unwrap()).unwrap();
+    }
+    // Reinstalled inside the window: everything is back, and the window resets.
+    s.prepare_for_save(&both, None, 3);
+    assert_eq!(
+        s.scoped("gone_mod").unwrap().get("g").unwrap(),
+        Some(&b"1"[..])
+    );
+    for _ in 0..3 {
+        s.prepare_for_save(&only_kept, None, 3);
+    }
+    let r = s.prepare_for_save(&only_kept, None, 3);
+    assert_eq!(r.dropped_orphan_mods.get("gone_mod"), Some(&2));
+    assert!(s.mods_with_data().iter().all(|m| m == "kept_mod"));
+}
+
+#[test]
+fn actor_limits_are_enforced() {
+    let mut s = CoSaveStore::new();
+    s.set_actor_limits(ActorLimits {
+        bytes_per_actor: 16,
+        bytes_per_mod: 24,
+    });
+    let mut m = s.scoped_mut("mod_a").unwrap();
+    m.actor(1).unwrap().set("a", vec![0u8; 10]).unwrap();
+    assert!(matches!(
+        m.actor(1).unwrap().set("b", vec![0u8; 10]),
+        Err(CoSaveError::ActorQuotaExceeded {
+            scope: "per actor",
+            ..
+        })
+    ));
+    // Overwriting counts the new size, not old + new.
+    m.actor(1).unwrap().set("a", vec![0u8; 12]).unwrap();
+    m.actor(2).unwrap().set("a", vec![0u8; 10]).unwrap();
+    assert!(matches!(
+        m.actor(3).unwrap().set("a", vec![0u8; 10]),
+        Err(CoSaveError::ActorQuotaExceeded {
+            scope: "per mod",
+            ..
+        })
+    ));
+    assert_eq!(s.mod_actor_bytes("mod_a"), 13 + 11);
+}
+
+#[test]
+fn corrupt_version_2_sections_are_rejected() {
+    let mut s = CoSaveStore::new();
+    s.scoped_mut("mod_a")
+        .unwrap()
+        .actor(5)
+        .unwrap()
+        .set("k", b"v")
+        .unwrap();
+    let good = s.to_bytes().unwrap();
+    // Truncate the payload and fix the CRC so only the structure is wrong.
+    let mut cut = good[..good.len() - 4].to_vec();
+    let crc = crc32_ieee(&cut[16..]);
+    cut[12..16].copy_from_slice(&crc.to_le_bytes());
+    assert!(matches!(
+        CoSaveStore::from_bytes(&cut),
+        Err(CoSaveError::Truncated { .. })
+    ));
+    // Actor ID 0 is refused.
+    let mut zero = good.clone();
+    let pos = 16 + 4; // header + global count (0 entries) + actor count
+    zero[pos..pos + 8].copy_from_slice(&0u64.to_le_bytes());
+    let crc = crc32_ieee(&zero[16..]);
+    zero[12..16].copy_from_slice(&crc.to_le_bytes());
+    assert!(matches!(
+        CoSaveStore::from_bytes(&zero),
+        Err(CoSaveError::InvalidActor)
+    ));
+}
+
+#[test]
+fn issued_actor_ids_are_stable_and_marked() {
+    let mut s = CoSaveStore::new();
+    let a = s.issue_actor_id(b"spawn:bandit:1").unwrap();
+    let b = s.issue_actor_id(b"spawn:bandit:2").unwrap();
+    assert_ne!(a, b);
+    assert_eq!(a >> 63, 1);
+    assert_eq!(s.issue_actor_id(b"spawn:bandit:1"), Some(a));
+    assert_eq!(s.issue_actor_id(b""), None);
+    let back = CoSaveStore::from_bytes(&s.to_bytes().unwrap()).unwrap();
+    let mut back = back;
+    assert_eq!(back.issue_actor_id(b"spawn:bandit:2"), Some(b));
 }

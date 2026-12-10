@@ -6,7 +6,7 @@ use std::path::Path;
 use std::str::FromStr;
 
 use fablex_abi::{is_abi_compatible, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
-use fablex_bridge_api::{DomainId, VPath};
+use fablex_bridge_api::{is_valid_capability_name, DomainId, VPath};
 use fablex_sdk::{validate_mod_id, KeybindDescriptor};
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +39,79 @@ pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
 /// Maximum number of `requires_ids` entries per manifest (matches the JSON schema).
 pub const MAX_REQUIRED_IDS: usize = 512;
+
+/// Maximum number of `provides`, `requires_interfaces` or `required_capabilities` entries.
+pub const MAX_INTERFACE_ENTRIES: usize = 64;
+
+/// Content rating a mod declares in `manifest.json` (`content_rating`).
+///
+/// Information only: mod managers show it so a collection or profile can see which mods are
+/// mature-rated, and `fablex check` reports it. The core makes no decision from it, and the
+/// host's own adult tag stays the authority for how a mod page must be tagged.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentRating {
+    /// Suitable for a general audience (the default when the field is absent).
+    #[default]
+    General,
+    /// Mature content.
+    Mature,
+}
+
+impl ContentRating {
+    /// Returns the manifest spelling (`"general"` or `"mature"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Mature => "mature",
+        }
+    }
+
+    /// Returns `true` for the default rating ([`ContentRating::General`]).
+    #[must_use]
+    pub const fn is_general(&self) -> bool {
+        matches!(self, Self::General)
+    }
+}
+
+impl fmt::Display for ContentRating {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Returns `true` when `name` is a valid short interface name (`^[a-z0-9][a-z0-9_.-]{0,63}$`).
+///
+/// The full name other mods use is `<provider mod_id>/<name>`.
+#[must_use]
+pub fn is_valid_interface_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes.iter().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+        })
+}
+
+/// Splits a full interface name `<mod_id>/<name>` into `(mod_id, name)`, validating both.
+pub fn split_interface_name(full: &str) -> Result<(&str, &str), String> {
+    let Some((mod_id, name)) = full.split_once('/') else {
+        return Err(format!(
+            "interface name '{full}' must be '<mod_id>/<name>', for example 'body_framework/bodies'"
+        ));
+    };
+    validate_mod_id(mod_id).map_err(|e| format!("interface '{full}': {e}"))?;
+    if !is_valid_interface_name(name) {
+        return Err(format!(
+            "interface '{full}': name '{name}' must match ^[a-z0-9][a-z0-9_.-]{{0,63}}$"
+        ));
+    }
+    Ok((mod_id, name))
+}
 
 /// Parsed ABI version (`major.minor` or `major.minor.patch`) declared by a mod manifest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -219,6 +292,21 @@ pub struct ModManifest {
     /// Declarative keybind descriptors.
     #[serde(default)]
     pub keybinds: Vec<KeybindDescriptor>,
+    /// Content rating (`general` by default, or `mature`). Information only.
+    #[serde(default, skip_serializing_if = "ContentRating::is_general")]
+    pub content_rating: ContentRating,
+    /// Interfaces this mod publishes with `fablex.interop.provide`, short name to SemVer
+    /// version. Other mods address them as `<this mod_id>/<name>`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provides: BTreeMap<String, String>,
+    /// Interfaces this mod needs, full name `<mod_id>/<name>` to SemVer requirement. A missing
+    /// or too-old interface disables this mod with `FX-E110`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub requires_interfaces: BTreeMap<String, String>,
+    /// Capability flags this mod needs (`fablex.has`). An absent one disables the mod with
+    /// `FX-E111`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_capabilities: Vec<String>,
 }
 
 impl ModManifest {
@@ -457,6 +545,48 @@ impl ModManifest {
                     "lua_limits.max_instructions_per_tick ({}) must be >= {MIN_LUA_MAX_INSTRUCTIONS_PER_TICK}",
                     limits.max_instructions_per_tick
                 ));
+            }
+        }
+
+        if self.provides.len() > MAX_INTERFACE_ENTRIES {
+            return Err(format!(
+                "provides lists {} interfaces (maximum {MAX_INTERFACE_ENTRIES})",
+                self.provides.len()
+            ));
+        }
+        for (name, version) in &self.provides {
+            if !is_valid_interface_name(name) {
+                return Err(format!(
+                    "invalid provides entry '{name}' (expected a short name matching ^[a-z0-9][a-z0-9_.-]{{0,63}}$, without the mod_id)"
+                ));
+            }
+            parse_strict_semver(version).map_err(|e| format!("provides.{name}: {e}"))?;
+        }
+        if self.requires_interfaces.len() > MAX_INTERFACE_ENTRIES {
+            return Err(format!(
+                "requires_interfaces lists {} interfaces (maximum {MAX_INTERFACE_ENTRIES})",
+                self.requires_interfaces.len()
+            ));
+        }
+        for (full, req) in &self.requires_interfaces {
+            split_interface_name(full).map_err(|e| format!("requires_interfaces: {e}"))?;
+            parse_semver_req(&format!("requires_interfaces.{full}"), req)?;
+        }
+        if self.required_capabilities.len() > MAX_INTERFACE_ENTRIES {
+            return Err(format!(
+                "required_capabilities lists {} names (maximum {MAX_INTERFACE_ENTRIES})",
+                self.required_capabilities.len()
+            ));
+        }
+        let mut seen_caps = HashSet::with_capacity(self.required_capabilities.len());
+        for cap in &self.required_capabilities {
+            if !is_valid_capability_name(cap) {
+                return Err(format!(
+                    "invalid required_capabilities entry '{cap}' (expected lowercase dotted words like 'bodies.assign')"
+                ));
+            }
+            if !seen_caps.insert(cap.as_str()) {
+                return Err(format!("duplicate entry '{cap}' in required_capabilities"));
             }
         }
 

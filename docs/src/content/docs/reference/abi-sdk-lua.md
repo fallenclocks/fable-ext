@@ -8,12 +8,12 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
 ## C ABI Header (`fablex_sdk.h`)
 
 - **Artifact:** `sdk-types/fablex_sdk.h` (generated from `crates/fablex-abi` via `cbindgen = "0.29"` with LF line endings and verified against C11 `-std=c11` and C++17 `-std=c++17` in CI).
-- **ABI Constants:** `FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 1` (pre-1.0: every minor bump is breaking, so plugins must match the host minor exactly), `FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 = 1`, domain IDs `1..=6`, and required DLL export `fablex_plugin_entry`.
+- **ABI Constants:** `FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 2` (pre-1.0: every minor bump is breaking, so plugins must match the host minor exactly), `FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 = 1`, domain IDs `1..=6`, and required DLL export `fablex_plugin_entry`.
 - **Core Structs:**
   - `FablexStr { ptr: *const u8, len: usize }` and `FablexBytes { ptr: *const u8, len: usize }`
   - `FablexVec3 { x: f32, y: f32, z: f32 }`
   - `FablexStatus` (`FablexStatus_Ok = 0`, negative error codes)
-  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, and `query_domain(host_ctx, domain_id, min_version)`
+  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`
   - `FablexPluginVTable`: `struct_size`, `abi_major`, `abi_minor`, `plugin_ctx`, `mod_id`, `on_register`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_unload`
 
 ## Safe Rust SDK (`fablex-sdk`)
@@ -22,7 +22,7 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
 - **`HostApi::keep()` → `KeptHost`:** only `on_register` receives the host; keep a `KeptHost` there to log, send events, or use the co-save and config from `on_world_ready`, `on_tick` and the other callbacks. The host keeps its API table valid until `on_unload` returns (the same rule holds for C and C++ plugins that store the `FablexHostApi` pointer).
 - **Layered TOML Config:** Reads immutable `<mod_id>/config.defaults.toml` merged with mutable `FableExtMods/_config/<mod_id>.toml` (atomic temp-file write + rename for MO2 Overwrite safety).
 - **Keybinds:** `KeybindDescriptor` matching `manifest.schema.json` keybind definitions.
-- **Co-Save Persistence (`CoSaveStore`):** Sidecar `<save_slot>.fablex` format (`FXCS` magic, format v1, CRC32 integrity, atomic temp+rename) storing namespaced `<mod_id>:<slug>` binary entries without touching vanilla save files.
+- **Co-Save Persistence (`CoSaveStore`):** Sidecar `<save_slot>.fablex` format (`FXCS` magic, format v2 with per-actor entries; v1 still loads; CRC32 integrity, atomic temp+rename) storing namespaced `<mod_id>:<slug>` binary entries without touching vanilla save files.
 
 ## LuaLS Stubs (`fablex_api.lua`)
 
@@ -30,8 +30,9 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
 - Exposes typed LuaCATS annotations for:
   - `fablex.log.{trace,debug,info,warn,error}`
   - `fablex.config.{get,get_all,set,reload,on_change}` (dotted keys; see [Mod settings menu](/reference/settings-menu/#for-mod-authors))
-  - `fablex.cosave.{get,set,delete,list_keys}`
+  - `fablex.cosave.{get,set,delete,list_keys}` and `fablex.cosave.actor(id)`
   - `fablex.hooks.{on,off}` and `fablex.mod.{active_mods,is_mod_loaded,has_domain}`
+  - `fablex.interop.{provide,call,get,version}` and `fablex.has(capability)`
   - `fablex.events.{on,off,emit}`
   - `fablex.domains.{character,ui,economy,npc_social,combat,world}()` (parked `0.x-experimental`)
   - `fablex.player`, `fablex.inventory`, `fablex.stats` (gameplay API; see [Write a cheat mod](/cookbook/write-a-cheat-mod/). Item and stat IDs are placeholders until the game build is mapped.)
@@ -55,6 +56,46 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
 ```
 
 3. Open the mod folder, open `scripts/init.lua` and type `fablex.` to get completion, signatures, descriptions and type checking. After updating FableExt, refresh the stubs with `fablex codegen --out-dir .fablex/types`.
+
+## Framework interop
+
+Mods publish versioned interfaces named `<mod id>/<name>` and call each other's with JSON arguments and results. Declare them in the manifest (`provides`, `requires_interfaces`); a missing or too-old provider is `FX-E110`. See [Expose a framework API](/cookbook/expose-a-framework-api/) for Lua, Rust and C examples.
+
+| Lua | Rust (`HostApi`) | C (`FablexHostApi`) |
+| :--- | :--- | :--- |
+| `fablex.interop.provide(name, version, handlers)` | `provide_interface(name, version, handler)` | `provide_interface` |
+| `fablex.interop.get(full_name, req)` / `call(full_name, method, args)` | `call_interface(full_name, req, method, args)` | `call_interface` |
+| (none) | `query_interface(full_name, req)` | `query_interface` (raw vtable pointer, native only) |
+
+## Capability flags
+
+Capabilities say what the engine bridge can do in the running game. Require one with `required_capabilities` in the manifest (`FX-E111` if absent), or test it with `fablex.has(name)` / `host.has_capability(name)`.
+
+| Capability | Meaning |
+| :--- | :--- |
+| `core.interop` | Framework-to-framework interfaces. Always on. |
+| `cosave.actor` | Per-actor co-save data. Always on. |
+| `actors.identity` | The bridge gives actors persistent IDs that survive save and load. |
+| `actors.enumerate` | The bridge can list live actors (used to clean up per-actor data). |
+| `actors.events` | Actor spawn and despawn events are delivered. |
+| `bodies.assign` | The bridge can assign body meshes to actors. |
+
+Only `core.interop` and `cosave.actor` are on today; the others turn on as the game is mapped. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
+
+## Per-actor co-saves
+
+Each mod can keep small values per actor, keyed by the actor's persistent ID (an unsigned 64-bit number; in Lua pass it as an integer, a decimal string, or a table with `persistent_id`). Values are JSON in Lua and bytes in C and Rust. Limits default to 64 KiB per actor and 8 MiB per mod (`[cosave]` in [runtime config](/reference/runtime-config/#co-saves)).
+
+```lua
+local data = fablex.cosave.actor(npc.persistent_id)
+data:set("mood", "grateful")
+print(data:get("mood"), data.id)
+```
+
+```rust
+let actor = host.cosave()?.actor(actor_id)?;
+actor.set("mood", b"grateful")?;
+```
 
 ## Keeping generated files in sync
 

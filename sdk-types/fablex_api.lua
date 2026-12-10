@@ -154,6 +154,33 @@ function FablexCoSave.delete(key) end
 ---@return string[]
 function FablexCoSave.list_keys() end
 
+---Data this mod keeps for one actor, saved with the game and dropped when the actor is gone.
+---@class FablexActorCoSave
+---@field id string the actor's persistent ID, as a decimal string
+local FablexActorCoSave = {}
+
+---@param key string
+---@return FablexJsonValue
+function FablexActorCoSave:get(key) end
+
+---Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.
+---@param key string
+---@param value FablexJsonValue
+function FablexActorCoSave:set(key, value) end
+
+---@param key string
+---@return boolean removed
+function FablexActorCoSave:delete(key) end
+
+---@return string[]
+function FablexActorCoSave:keys() end
+
+---Opens this mod's per-actor co-save for `actor`: a persistent actor ID (integer or decimal
+---string) or a table with a `persistent_id` field. Needs the `cosave.actor` capability.
+---@param actor integer|string|{persistent_id: integer|string}
+---@return FablexActorCoSave
+function FablexCoSave.actor(actor) end
+
 ---@class FablexEvents
 local FablexEvents = {}
 
@@ -425,6 +452,39 @@ function FablexAddr.hook(id, callback) end
 ---@return boolean removed
 function FablexAddr.unhook(handle) end
 
+---@class FablexInterop
+local FablexInterop = {}
+
+---Publishes interface `<this mod id>/<name>`. Only valid while this mod's scripts load.
+---Declare it in the manifest's `provides` table so other mods can require it.
+---Each handler receives one JSON-like argument and returns one JSON-like result.
+---@param name string short interface name, e.g. "bodies"
+---@param version string semver, e.g. "1.2.0"
+---@param handlers table<string, fun(args: FablexJsonValue): FablexJsonValue>
+---@return string full_name "<mod id>/<name>"
+function FablexInterop.provide(name, version, handlers) end
+
+---Calls `method` on interface `full_name` ("<mod id>/<name>").
+---@param full_name string
+---@param method string
+---@param args? FablexJsonValue
+---@return FablexJsonValue? result
+---@return string? error
+function FablexInterop.call(full_name, method, args) end
+
+---The version a provider published for `full_name`, or nil when nobody provides it.
+---@param full_name string
+---@return string?
+function FablexInterop.version(full_name) end
+
+---Returns a proxy whose fields are the interface's methods: `api.method(args)` or
+---`api:method(args)`. Each call returns `result` or `nil, error`.
+---@param full_name string
+---@param requirement? string semver requirement, e.g. "^1.2"
+---@return table<string, fun(...): FablexJsonValue?, string?>? proxy
+---@return string? error
+function FablexInterop.get(full_name, requirement) end
+
 ---@class FablexDomains
 ---@field character FablexCharacterDomain?
 ---@field ui FablexUiDomain?
@@ -443,6 +503,7 @@ local FablexDomains = {}
 ---@field hooks FablexHooks
 ---@field domains FablexDomains
 ---@field addr FablexAddr
+---@field interop FablexInterop
 fablex = {}
 fablex.log = FablexLog
 fablex.mod = FablexModInfo
@@ -452,6 +513,13 @@ fablex.events = FablexEvents
 fablex.hooks = FablexHooks
 fablex.domains = FablexDomains
 fablex.addr = FablexAddr
+fablex.interop = FablexInterop
+
+---True when the running engine bridge offers capability `name`
+---(for example "core.interop", "cosave.actor", "actors.identity").
+---@param name string
+---@return boolean
+function fablex.has(name) end
 
 ---Runs `callback` once, `seconds` of game time from now (at the earliest next frame).
 ---Counts toward this mod's per-frame budget when it runs.

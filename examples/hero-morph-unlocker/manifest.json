@@ -3,7 +3,7 @@
   "mod_id": "hero-morph-unlocker",
   "name": "Hero Morph Unlocker",
   "version": "0.1.0",
-  "abi_version": "0.1",
+  "abi_version": "0.2",
   "author": "FableExt Contributors",
   "description": "Tier 3 native Rust C-ABI plugin demonstrating FablexPlugin, export_fablex_plugin!, capability-gated Character domain queries, and MockEngineBridge unit tests.",
   "license": "MIT",

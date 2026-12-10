@@ -448,7 +448,11 @@ pub fn run(options: &MockOptions) -> MockReport {
         cosave: Arc::clone(&cosave),
         merged_configs: Mutex::new(merged_configs),
         domain_available: [true; 6],
+        interop: Arc::clone(host.interop()),
+        interop_state: crate::native_interop::NativeInteropState::default(),
     });
+    // Declared `provides` of every mod, so undeclared interfaces get FX-W110 as in the game.
+    host.declare_interfaces(&mods);
     for m in &mods {
         let (Some(dir), Some(tiers)) = (&m.mod_dir, &m.manifest.tiers) else {
             continue;

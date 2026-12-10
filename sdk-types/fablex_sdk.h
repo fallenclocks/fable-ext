@@ -30,7 +30,7 @@ extern "C" {
  * exactly. Purely additive fields need no bump: they are detected through `struct_size`.
  * From `1.x` on, minor bumps are additive and older plugins keep working.
  */
-#define FABLEX_ABI_MINOR 1
+#define FABLEX_ABI_MINOR 2
 
 /**
  * Packed `0.1` version (`(0 << 16) | 1`) for `0.x-experimental` RPG domain vtables.
@@ -425,6 +425,23 @@ typedef void (*FablexEventCallbackFn)(void *user_data,
                                       struct FablexStr json_payload);
 
 /**
+ * Native interface handler registered with `provide_interface`.
+ *
+ * Runs `method` with UTF-8 JSON `args_json` and writes the UTF-8 JSON result into `out_buf`
+ * using the two-call buffer convention of `cosave_get`: if `buf_cap` is too small, write the
+ * required length to `*out_len` and return `FablexStatus::ErrBufferTooSmall`; the host then
+ * calls again with a larger buffer. The handler may therefore run twice for one call, so keep
+ * results deterministic or cache the serialized result between the two calls. Return
+ * `FablexStatus::ErrNotFound` for an unknown method.
+ */
+typedef FablexStatus (*FablexInterfaceInvokeFn)(void *invoke_ctx,
+                                                struct FablexStr method,
+                                                struct FablexStr args_json,
+                                                uint8_t *out_buf,
+                                                size_t buf_cap,
+                                                size_t *out_len);
+
+/**
  * Stable `1.0` host API vtable supplied by `fablex-stage` to Tier 3 native plugins.
  *
  * Consumers MUST validate `struct_size >= sizeof(FablexHostApi)` at offset 0 and
@@ -550,6 +567,79 @@ typedef struct FablexHostApi {
    * Removes a detour installed by the same mod with `hook_install`.
    */
   FablexStatus (*hook_remove)(void *host_ctx, struct FablexStr mod_id, uint64_t handle);
+  /**
+   * Publishes interface `<mod_id>/<name>` at SemVer `version` (ABI 0.2).
+   *
+   * Lua and native callers reach it through `invoke_fn` with JSON arguments and results.
+   * `raw_vtable` (may be `NULL`) is returned as-is to native callers of `query_interface`,
+   * for native-to-native calls without JSON. Allowed only while the plugin loads
+   * (`fablex_plugin_entry` or `on_register`); `FablexStatus::ErrConflict` if the name is
+   * taken, `FablexStatus::ErrPermissionDenied` after loading.
+   */
+  FablexStatus (*provide_interface)(void *host_ctx,
+                                    struct FablexStr mod_id,
+                                    struct FablexStr name,
+                                    struct FablexStr version,
+                                    FablexInterfaceInvokeFn invoke_fn,
+                                    void *invoke_ctx,
+                                    const void *raw_vtable);
+  /**
+   * Returns the raw vtable a native provider registered for `name` (`<mod_id>/<name>`)
+   * when its version satisfies `version_req` (a SemVer requirement such as `">=1.2"`;
+   * empty means any), or `NULL` (ABI 0.2).
+   */
+  const void *(*query_interface)(void *host_ctx, struct FablexStr name, struct FablexStr version_req);
+  /**
+   * Calls `method` on interface `name` with UTF-8 JSON `args_json` on behalf of `mod_id`
+   * and writes the JSON result into `out_buf` (two-call buffer sizing; the provider runs
+   * once and a retry with a larger buffer returns the kept result) (ABI 0.2).
+   *
+   * `FablexStatus::ErrNotFound`: interface or method missing or provider quarantined.
+   * `FablexStatus::ErrAbiMismatch`: version does not satisfy `version_req`.
+   * `FablexStatus::ErrConflict`: the call would re-enter a mod already handling a call.
+   * `FablexStatus::ErrInternal`: the provider's handler failed.
+   */
+  FablexStatus (*call_interface)(void *host_ctx,
+                                 struct FablexStr mod_id,
+                                 struct FablexStr name,
+                                 struct FablexStr version_req,
+                                 struct FablexStr method,
+                                 struct FablexStr args_json,
+                                 uint8_t *out_buf,
+                                 size_t buf_cap,
+                                 size_t *out_len);
+  /**
+   * Returns `true` when capability flag `name` (for example `bodies.assign`) is live on
+   * this game build (ABI 0.2).
+   */
+  bool (*has_capability)(void *host_ctx, struct FablexStr name);
+  /**
+   * Reads per-actor co-save data for `mod_id`, actor `actor_id` (a persistent actor ID)
+   * and `key`. Two-call buffer sizing as `cosave_get` (ABI 0.2).
+   */
+  FablexStatus (*cosave_actor_get)(void *host_ctx,
+                                   struct FablexStr mod_id,
+                                   uint64_t actor_id,
+                                   struct FablexStr key,
+                                   uint8_t *out_buf,
+                                   size_t buf_cap,
+                                   size_t *out_len);
+  /**
+   * Writes per-actor co-save data. `FablexStatus::ErrQuotaExceeded` when the per-actor or
+   * per-mod size limit would be exceeded (ABI 0.2).
+   */
+  FablexStatus (*cosave_actor_set)(void *host_ctx,
+                                   struct FablexStr mod_id,
+                                   uint64_t actor_id,
+                                   struct FablexStr key,
+                                   struct FablexBytes value);
+  /**
+   * Deletes one per-actor co-save entry; `FablexStatus::ErrNotFound` if absent (ABI 0.2).
+   */
+  FablexStatus (*cosave_actor_delete)(void *host_ctx,
+                                      struct FablexStr mod_id,
+                                      uint64_t actor_id,
+                                      struct FablexStr key);
 } FablexHostApi;
 
 /**

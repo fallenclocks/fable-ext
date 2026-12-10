@@ -3,7 +3,7 @@
   "mod_id": "first-rust-mod",
   "name": "Playtime Tracker (Rust)",
   "version": "0.1.0",
-  "abi_version": "0.1",
+  "abi_version": "0.2",
   "author": "FableExt Contributors",
   "description": "The finished mod from the first Rust mod tutorial: counts play time, saves it in the co-save and announces milestones to other mods.",
   "license": "MIT",

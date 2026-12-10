@@ -763,7 +763,7 @@ fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String>
         name: "CI Hot Reload Lua",
         version: "1.0.0",
         author: "CI",
-        abi_version: "0.1",
+        abi_version: "0.2",
         tiers: CiTiers {
             scripts: vec!["scripts/main.lua"],
         },
@@ -774,7 +774,7 @@ fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String>
         name: "CI Faulty Lua",
         version: "1.0.0",
         author: "CI",
-        abi_version: "0.1",
+        abi_version: "0.2",
         tiers: CiTiers {
             scripts: vec!["scripts/faulty.lua"],
         },

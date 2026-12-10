@@ -182,6 +182,101 @@ impl From<EntityHandle> for FablexEntityHandle {
     }
 }
 
+/// Save-persistent identity of an actor, opaque to mods.
+///
+/// An [`EntityHandle`] is only valid for one session; a `PersistentActorId` names the same
+/// actor across save and load, so per-actor co-save data can be keyed by it. Mods must treat
+/// the value as opaque: it is stored and compared, never decoded.
+///
+/// The top bit ([`PersistentActorId::CORE_ISSUED_BIT`]) is reserved for IDs the core issues
+/// itself to actors the game gives no stable ID. The game's own IDs never set it. `0` is
+/// [`PersistentActorId::INVALID`].
+///
+/// Serializes as a JSON number when it fits in `2^53` and as a decimal string otherwise, so it
+/// survives the JSON boundary between mods without losing precision; both forms deserialize.
+#[repr(transparent)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PersistentActorId(pub u64);
+
+impl PersistentActorId {
+    /// Sentinel for "no actor" (`0`).
+    pub const INVALID: Self = Self(0);
+
+    /// Bit set on IDs issued by the core rather than taken from the game.
+    pub const CORE_ISSUED_BIT: u64 = 1 << 63;
+
+    /// Largest integer a JSON number carries exactly in every mod language (`2^53`).
+    const JSON_SAFE_MAX: u64 = 1 << 53;
+
+    /// Returns `true` when this ID is non-zero.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        self.0 != 0
+    }
+
+    /// Returns `true` when the core issued this ID (top bit set).
+    #[must_use]
+    pub const fn is_core_issued(self) -> bool {
+        self.0 & Self::CORE_ISSUED_BIT != 0
+    }
+
+    /// Builds a core-issued ID from a sequence number. Returns `None` for `0` or a number
+    /// that already uses the reserved top bit.
+    #[must_use]
+    pub const fn core_issued(seq: u64) -> Option<Self> {
+        if seq == 0 || seq & Self::CORE_ISSUED_BIT != 0 {
+            None
+        } else {
+            Some(Self(seq | Self::CORE_ISSUED_BIT))
+        }
+    }
+
+    /// Returns the underlying raw `u64`.
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for PersistentActorId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl FromStr for PersistentActorId {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.trim().parse::<u64>().map(Self)
+    }
+}
+
+impl Serialize for PersistentActorId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0 <= Self::JSON_SAFE_MAX {
+            serializer.serialize_u64(self.0)
+        } else {
+            serializer.collect_str(&self.0)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PersistentActorId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Num(u64),
+            Text(String),
+        }
+        match Repr::deserialize(deserializer)? {
+            Repr::Num(n) => Ok(Self(n)),
+            Repr::Text(s) => s.parse().map_err(serde::de::Error::custom),
+        }
+    }
+}
+
 /// Opaque handle representing a registered DX12 overlay UI panel.
 ///
 /// The sentinel value `0` ([`UiPanelHandle::INVALID`]) represents an invalid handle.

@@ -47,6 +47,7 @@ export default defineConfig({
             { label: 'Tier 2: Lua 5.4 Scripting', slug: 'cookbook/tier2-lua-scripting' },
             { label: 'Tier 3: Native C/Rust Plugins', slug: 'cookbook/tier3-native-plugins' },
             { label: 'Write a cheat mod', slug: 'cookbook/write-a-cheat-mod' },
+            { label: 'Expose a framework API', slug: 'cookbook/expose-a-framework-api' },
             { label: 'Replace a body mesh (preview)', slug: 'cookbook/replace-a-body-mesh' },
             { label: 'UI, Shops, Meshes & Quests', slug: 'cookbook/rpg-recipes' },
           ],

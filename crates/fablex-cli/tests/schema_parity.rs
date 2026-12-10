@@ -51,7 +51,7 @@ fn manifest_schema_and_rust_model_parity() {
         "mod_id": "oakvale_overhaul",
         "name": "Oakvale Overhaul",
         "version": "1.2.3",
-        "abi_version": "0.1",
+        "abi_version": "0.2",
         "author": "Author",
         "description": "Balanced economy & NPC routines.",
         "license": "MIT OR Apache-2.0",
@@ -101,13 +101,13 @@ fn manifest_schema_and_rust_model_parity() {
     );
 
     let invalid_manifests = [
-        json!({"schema_version": 1, "mod_id": "../escape", "name": "Bad", "version": "1.0.0", "abi_version": "0.1"}),
-        json!({"schema_version": 1, "mod_id": "a", "name": "TooShort", "version": "1.0.0", "abi_version": "0.1"}),
-        json!({"schema_version": 1, "mod_id": "BadUpper", "name": "Bad", "version": "1.0.0", "abi_version": "0.1"}),
-        json!({"schema_version": 2, "mod_id": "ok_id", "name": "BadVer", "version": "1.0.0", "abi_version": "0.1"}),
-        json!({"schema_version": 1, "mod_id": "ok_id", "name": "NoVer", "abi_version": "0.1"}),
-        json!({"schema_version": 1, "mod_id": "ok_id", "name": "Extra", "version": "1.0.0", "abi_version": "0.1", "extra": 1}),
-        json!({"schema_version": 1, "mod_id": "ok_id", "name": "BadLim", "version": "1.0.0", "abi_version": "0.1", "lua_limits": {"max_memory_bytes": -1}}),
+        json!({"schema_version": 1, "mod_id": "../escape", "name": "Bad", "version": "1.0.0", "abi_version": "0.2"}),
+        json!({"schema_version": 1, "mod_id": "a", "name": "TooShort", "version": "1.0.0", "abi_version": "0.2"}),
+        json!({"schema_version": 1, "mod_id": "BadUpper", "name": "Bad", "version": "1.0.0", "abi_version": "0.2"}),
+        json!({"schema_version": 2, "mod_id": "ok_id", "name": "BadVer", "version": "1.0.0", "abi_version": "0.2"}),
+        json!({"schema_version": 1, "mod_id": "ok_id", "name": "NoVer", "abi_version": "0.2"}),
+        json!({"schema_version": 1, "mod_id": "ok_id", "name": "Extra", "version": "1.0.0", "abi_version": "0.2", "extra": 1}),
+        json!({"schema_version": 1, "mod_id": "ok_id", "name": "BadLim", "version": "1.0.0", "abi_version": "0.2", "lua_limits": {"max_memory_bytes": -1}}),
     ];
 
     for (idx, bad) in invalid_manifests.into_iter().enumerate() {

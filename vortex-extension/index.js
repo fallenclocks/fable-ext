@@ -46,7 +46,7 @@ function main(context) {
   };
 
   const showDetails = (api) => {
-    const text = [check.formatReportText(last.diagnostics), ...last.problems.map((p) => `${p.short}\n${p.long}`)].join('\n\n');
+    const text = [check.formatReportText(last.diagnostics, last.contentRatings), ...last.problems.map((p) => `${p.short}\n${p.long}`)].join('\n\n');
     return api.showDialog('info', 'FableExt conflict report', { text }, [{ label: 'Close' }]);
   };
 
@@ -102,9 +102,36 @@ function main(context) {
     showDetails(context.api);
   }, () => check.isFableGame(selectors.activeGameId(context.api.getState())));
 
+  // "Content rating" column on the Mods page. Information only: it reads each mod's
+  // manifest.json and never hides, sorts out or blocks anything.
+  const ratingCache = new Map();
+  context.registerTableAttribute('mods', {
+    id: 'fablex-content-rating',
+    name: 'Content rating',
+    description: 'content_rating declared in the FableExt manifest (general or mature)',
+    placement: 'table',
+    isToggleable: true,
+    isDefaultVisible: true,
+    isSortable: true,
+    edit: {},
+    condition: () => check.isFableGame(selectors.activeGameId(context.api.getState())),
+    calc: (mod) => {
+      if (!mod || !mod.installationPath) return '';
+      const state = context.api.getState();
+      const gameId = selectors.activeGameId(state);
+      if (!check.isFableGame(gameId)) return '';
+      const dir = path.join(selectors.installPathForGame(state, gameId), mod.installationPath);
+      if (!ratingCache.has(dir)) ratingCache.set(dir, check.stagingContentRating(dir, fs));
+      return ratingCache.get(dir);
+    },
+  });
+
   context.once(() => {
+    context.api.events.on('mod-enabled', () => ratingCache.clear());
+    context.api.events.on('did-install-mod', () => ratingCache.clear());
     // After every deploy: re-run and notify. did-deploy args: (profileId, newDeployment).
     context.api.onAsync('did-deploy', async () => {
+      ratingCache.clear();
       const res = await run(context.api);
       if (res) notify(context.api);
     });

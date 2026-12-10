@@ -111,7 +111,7 @@ fn sdk_header_is_in_sync_with_rust_abi() {
     // Verify symbol completeness across constants, enums, handles, core vtables, and 6 domain vtables
     let required_tokens = [
         "#define FABLEX_ABI_MAJOR 0",
-        "#define FABLEX_ABI_MINOR 1",
+        "#define FABLEX_ABI_MINOR 2",
         "#define FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 1",
         "#define FABLEX_DOMAIN_CHARACTER 1",
         "#define FABLEX_DOMAIN_UI 2",
@@ -143,6 +143,7 @@ fn sdk_header_is_in_sync_with_rust_abi() {
         "FablexBytes",
         "FablexVec3",
         "FablexEventCallbackFn",
+        "FablexInterfaceInvokeFn",
         "FablexPluginEntryFn",
         "FablexHostApi",
         "FablexPluginVTable",
@@ -446,6 +447,13 @@ int main(void) {
     OFF(FablexHostApi, get_build_info);
     OFF(FablexHostApi, hook_install);
     OFF(FablexHostApi, hook_remove);
+    OFF(FablexHostApi, provide_interface);
+    OFF(FablexHostApi, query_interface);
+    OFF(FablexHostApi, call_interface);
+    OFF(FablexHostApi, has_capability);
+    OFF(FablexHostApi, cosave_actor_get);
+    OFF(FablexHostApi, cosave_actor_set);
+    OFF(FablexHostApi, cosave_actor_delete);
 
     /* FablexPluginVTable */
     SIZE(FablexPluginVTable);
@@ -727,6 +735,34 @@ int main(void) {
             (
                 "off:FablexHostApi.hook_remove",
                 offset_of!(FablexHostApi, hook_remove) as i64,
+            ),
+            (
+                "off:FablexHostApi.provide_interface",
+                offset_of!(FablexHostApi, provide_interface) as i64,
+            ),
+            (
+                "off:FablexHostApi.query_interface",
+                offset_of!(FablexHostApi, query_interface) as i64,
+            ),
+            (
+                "off:FablexHostApi.call_interface",
+                offset_of!(FablexHostApi, call_interface) as i64,
+            ),
+            (
+                "off:FablexHostApi.has_capability",
+                offset_of!(FablexHostApi, has_capability) as i64,
+            ),
+            (
+                "off:FablexHostApi.cosave_actor_get",
+                offset_of!(FablexHostApi, cosave_actor_get) as i64,
+            ),
+            (
+                "off:FablexHostApi.cosave_actor_set",
+                offset_of!(FablexHostApi, cosave_actor_set) as i64,
+            ),
+            (
+                "off:FablexHostApi.cosave_actor_delete",
+                offset_of!(FablexHostApi, cosave_actor_delete) as i64,
             ),
             // FablexPluginVTable
             (

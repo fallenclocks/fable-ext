@@ -1153,3 +1153,72 @@ fn mock_engine_bridge_degraded_domains_safe_mode_ui_and_all_six_domains_round_tr
     }
     assert_eq!(bridge.mock_world().hook_count(), 0);
 }
+
+#[test]
+fn persistent_actor_id_is_opaque_and_json_safe() {
+    use fablex_bridge_api::PersistentActorId;
+
+    assert!(!PersistentActorId::INVALID.is_valid());
+    assert!(PersistentActorId(7).is_valid());
+    assert!(!PersistentActorId(7).is_core_issued());
+
+    let issued = PersistentActorId::core_issued(3).unwrap();
+    assert!(issued.is_core_issued());
+    assert_eq!(issued.raw(), (1 << 63) | 3);
+    assert_eq!(PersistentActorId::core_issued(0), None);
+    assert_eq!(PersistentActorId::core_issued(1 << 63), None);
+
+    // Small IDs are JSON numbers; large ones are strings so no language loses precision.
+    assert_eq!(serde_json::to_string(&PersistentActorId(42)).unwrap(), "42");
+    assert_eq!(
+        serde_json::to_string(&issued).unwrap(),
+        format!("\"{}\"", issued.raw())
+    );
+    for id in [PersistentActorId(42), issued, PersistentActorId(u64::MAX)] {
+        let json = serde_json::to_string(&id).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PersistentActorId>(&json).unwrap(),
+            id
+        );
+    }
+    assert_eq!(
+        serde_json::from_str::<PersistentActorId>("\"42\"").unwrap(),
+        PersistentActorId(42)
+    );
+    assert!(serde_json::from_str::<PersistentActorId>("\"abc\"").is_err());
+    assert!(serde_json::from_str::<PersistentActorId>("-1").is_err());
+
+    assert_eq!(
+        "12".parse::<PersistentActorId>().unwrap(),
+        PersistentActorId(12)
+    );
+    assert_eq!(PersistentActorId(12).to_string(), "12");
+    let mut ids = vec![PersistentActorId(3), PersistentActorId(1)];
+    ids.sort();
+    assert_eq!(ids, vec![PersistentActorId(1), PersistentActorId(3)]);
+}
+
+#[test]
+fn capability_reference_table_lists_every_known_capability() {
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/src/content/docs/reference/abi-sdk-lua.md");
+    let text = std::fs::read_to_string(&page).expect("reference page readable");
+    let section = text
+        .split("## Capability flags")
+        .nth(1)
+        .and_then(|s| s.split("\n## ").next())
+        .expect("capability section present");
+    let documented: std::collections::BTreeSet<&str> = section
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .filter_map(|l| l.split('`').next())
+        .collect();
+    let known: std::collections::BTreeSet<&str> = fablex_bridge_api::KNOWN_CAPABILITIES
+        .iter()
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(
+        documented, known,
+        "docs capability table out of sync with KNOWN_CAPABILITIES"
+    );
+}
