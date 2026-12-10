@@ -1,22 +1,60 @@
-//! Structured typed binary XML (`.bxml`) reader and deterministic writer.
+//! ForzaTech binary XML (`.bxml`) reader and deterministic writer.
 //!
-//! Both [`BxmlDocument::from_bytes`] and [`BxmlDocument::to_bytes`] are strictly iterative
-//! (zero recursion) and enforce [`MAX_BXML_DEPTH`] (`256`), guaranteeing immunity against
-//! call-stack overflow on deeply nested adversarial inputs.
+//! This codec follows the layout documented by the open-source
+//! [ForzaTools](https://github.com/Nenkai/ForzaTools) project (MIT, `ForzaTools.BinaryXML`).
+//! It is an independent Rust implementation, not a port of that code.
+//!
+//! # Layout (all integers little-endian)
+//!
+//! ```text
+//! magic          [u8; 4]   b"BXML"
+//! version        u8        <= 2 (FH5 writes 2)
+//! string_count   i32
+//! string_bytes   i32       byte size of the string table that follows
+//! strings        string_count × { len: i16, bytes: [u8; len] }
+//! root_flag      u8        observed as 1
+//! root           node
+//!
+//! node:
+//!   flags        u8        0x01 IsNode | 0x02 HasAttributes | 0x04 HasChildren
+//!   name         index
+//!   if HasAttributes: attr_count u8, attr_count × { name: index, value: index }
+//!   if HasChildren:   child_count i16, child_count × node
+//!
+//! index: u8 when string_count <= 0xFF, u16 when <= 0xFFFF, otherwise u32
+//! ```
+//!
+//! Every name and attribute value is an interned string. The format carries no numeric types and
+//! no text content: typed views (numbers, booleans) are an adapter concern, not part of the file.
+//!
+//! Parsing and writing are iterative (no recursion) and bounded by [`MAX_BXML_DEPTH`], so
+//! adversarial nesting cannot overflow the call stack.
+//!
+//! # Needs in-game verification
+//! - String lengths are treated as UTF-8 byte counts. ForzaTools' writer emits a character
+//!   count, which is identical for ASCII; non-ASCII strings are unconfirmed.
+//! - The meaning of `root_flag` is unknown; it is preserved on round trip.
+//! - Whether the game requires a particular string-table order is unknown. Strings keep the
+//!   order read from the source file; new strings are appended in sorted order.
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
 use crate::reader::{checked_capacity, ByteReader};
 
-/// Four-byte `.bxml` file magic (`b"BXML"`).
+/// Four-byte `.bxml` file magic (`b"BXML"`, `0x4C4D5842` as a little-endian `u32`).
 pub const BXML_MAGIC: [u8; 4] = *b"BXML";
 
-/// Supported canonical `.bxml` codec version (`1`).
-pub const BXML_VERSION: u16 = 1;
+/// Highest container version this codec reads (FH5 writes `2`).
+pub const BXML_MAX_VERSION: u8 = 2;
+
+/// Version written by [`BxmlDocument::new`].
+pub const BXML_DEFAULT_VERSION: u8 = 2;
+
+/// Root flag byte written by [`BxmlDocument::new`] (the value observed in shipped files).
+pub const BXML_DEFAULT_ROOT_FLAG: u8 = 1;
 
 /// Maximum permitted tree nesting depth (root is depth `1`; depth `257` is rejected).
 pub const MAX_BXML_DEPTH: usize = 256;
@@ -27,43 +65,61 @@ pub const MAX_BXML_STRINGS: usize = 1_000_000;
 /// Maximum total nodes permitted in a single `.bxml` document.
 pub const MAX_BXML_NODES: usize = 1_000_000;
 
-/// Maximum attributes permitted on a single `.bxml` node.
-pub const MAX_BXML_ATTRS_PER_NODE: usize = 65_535;
+/// Maximum attributes on one node (the count is stored as a `u8`).
+pub const MAX_BXML_ATTRS_PER_NODE: usize = u8::MAX as usize;
 
-const TAG_I32: u8 = 0x01;
-const TAG_F32: u8 = 0x02;
-const TAG_BOOL: u8 = 0x03;
-const TAG_VEC3: u8 = 0x04;
-const TAG_STRING: u8 = 0x05;
-const TAG_HASH: u8 = 0x06;
+/// Maximum children on one node (the count is stored as an `i16`).
+pub const MAX_BXML_CHILDREN_PER_NODE: usize = i16::MAX as usize;
 
-/// Typed attribute value stored inside a [`BxmlNode`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "value", rename_all = "snake_case")]
-pub enum BxmlValue {
-    /// 32-bit signed integer.
-    I32(i32),
-    /// 32-bit IEEE-754 floating-point scalar (non-NaN).
-    F32(f32),
-    /// Boolean flag.
-    Bool(bool),
-    /// 3-component IEEE-754 floating-point vector (all lanes non-NaN).
-    Vec3([f32; 3]),
-    /// Interned UTF-8 string.
-    String(String),
-    /// 64-bit unsigned identifier hash.
-    Hash(u64),
+/// Maximum byte length of one interned string (the length is stored as an `i16`).
+pub const MAX_BXML_STRING_BYTES: usize = i16::MAX as usize;
+
+/// Node flag: the record is an element node.
+pub const BXML_FLAG_IS_NODE: u8 = 0x01;
+/// Node flag: an attribute list follows the node name.
+pub const BXML_FLAG_HAS_ATTRIBUTES: u8 = 0x02;
+/// Node flag: a child list follows the attributes.
+pub const BXML_FLAG_HAS_CHILDREN: u8 = 0x04;
+
+const KNOWN_FLAGS: u8 = BXML_FLAG_IS_NODE | BXML_FLAG_HAS_ATTRIBUTES | BXML_FLAG_HAS_CHILDREN;
+
+/// One `name="value"` attribute. Both sides are interned strings in the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BxmlAttribute {
+    /// Attribute name.
+    pub name: String,
+    /// Attribute value, exactly as stored.
+    pub value: String,
 }
 
-/// Element node in a typed `.bxml` tree.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+impl BxmlAttribute {
+    /// Creates an attribute.
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: value.into(),
+        }
+    }
+}
+
+/// Element node in a `.bxml` tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BxmlNode {
     /// Element tag name.
     pub tag: String,
-    /// Ordered map of typed attributes (`BTreeMap` guarantees deterministic serialization).
-    pub attributes: BTreeMap<String, BxmlValue>,
-    /// Ordered child elements.
+    /// Attributes in file order. Names are unique within a node.
+    #[serde(default)]
+    pub attributes: Vec<BxmlAttribute>,
+    /// Child elements in file order.
+    #[serde(default)]
     pub children: Vec<BxmlNode>,
+    /// Flag bits other than the three documented ones, preserved on round trip.
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub extra_flags: u8,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
 }
 
 impl BxmlNode {
@@ -71,238 +127,339 @@ impl BxmlNode {
     pub fn new(tag: impl Into<String>) -> Self {
         Self {
             tag: tag.into(),
-            attributes: BTreeMap::new(),
+            attributes: Vec::new(),
             children: Vec::new(),
+            extra_flags: 0,
         }
+    }
+
+    /// Builder form of [`BxmlNode::set_attr`].
+    #[must_use]
+    pub fn with_attr(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.set_attr(name, value);
+        self
+    }
+
+    /// Builder form that appends a child.
+    #[must_use]
+    pub fn with_child(mut self, child: BxmlNode) -> Self {
+        self.children.push(child);
+        self
+    }
+
+    /// Returns the value of attribute `name`, if present.
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|a| a.name == name)
+            .map(|a| a.value.as_str())
+    }
+
+    /// Sets attribute `name`, replacing its value in place or appending it at the end.
+    pub fn set_attr(&mut self, name: impl Into<String>, value: impl Into<String>) {
+        let name = name.into();
+        let value = value.into();
+        if let Some(existing) = self.attributes.iter_mut().find(|a| a.name == name) {
+            existing.value = value;
+        } else {
+            self.attributes.push(BxmlAttribute { name, value });
+        }
+    }
+
+    /// Removes attribute `name`, returning its value if it was present.
+    pub fn remove_attr(&mut self, name: &str) -> Option<String> {
+        let idx = self.attributes.iter().position(|a| a.name == name)?;
+        Some(self.attributes.remove(idx).value)
+    }
+
+    fn flags(&self) -> u8 {
+        let mut flags = BXML_FLAG_IS_NODE | (self.extra_flags & !KNOWN_FLAGS);
+        if !self.attributes.is_empty() {
+            flags |= BXML_FLAG_HAS_ATTRIBUTES;
+        }
+        if !self.children.is_empty() {
+            flags |= BXML_FLAG_HAS_CHILDREN;
+        }
+        flags
     }
 }
 
-/// Complete typed `.bxml` document.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Complete `.bxml` document.
+///
+/// Equality compares `version`, `root_flag` and the tree; the remembered string-table order is
+/// a serialization hint and is ignored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BxmlDocument {
-    /// Format version (currently [`BXML_VERSION`]).
-    pub version: u16,
+    /// Container version byte (`<=` [`BXML_MAX_VERSION`]).
+    pub version: u8,
+    /// Byte between the string table and the root node (meaning unknown; preserved).
+    #[serde(default = "default_root_flag")]
+    pub root_flag: u8,
     /// Root element of the document tree.
     pub root: BxmlNode,
+    /// String-table order read from the source file, reused when writing so an unmodified
+    /// document re-serializes byte for byte.
+    #[serde(skip)]
+    pub string_order: Vec<String>,
+}
+
+fn default_root_flag() -> u8 {
+    BXML_DEFAULT_ROOT_FLAG
+}
+
+impl PartialEq for BxmlDocument {
+    fn eq(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.root_flag == other.root_flag
+            && self.root == other.root
+    }
 }
 
 /// Concise inspection summary for a `.bxml` document (used by `fablex inspect`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BxmlSummary {
-    /// Format version number.
-    pub version: u16,
+    /// Container version byte.
+    pub version: u8,
     /// Root element tag name.
     pub root_tag: String,
     /// Total number of element nodes in the tree.
     pub node_count: usize,
     /// Total number of attributes across all nodes.
     pub attribute_count: usize,
+    /// Number of distinct strings the document interns.
+    pub string_count: usize,
     /// Maximum nesting depth observed (`1` for a single root node).
     pub max_depth: usize,
     /// Total byte length of the inspected input buffer.
     pub total_bytes: usize,
 }
 
-impl BxmlDocument {
-    /// Creates a new version-1 `.bxml` document with the given root node.
-    pub fn new(root: BxmlNode) -> Self {
-        Self {
-            version: BXML_VERSION,
-            root,
+#[derive(Clone, Copy)]
+enum IndexWidth {
+    U8,
+    U16,
+    U32,
+}
+
+impl IndexWidth {
+    fn for_count(count: usize) -> Self {
+        if count > usize::from(u16::MAX) {
+            Self::U32
+        } else if count > usize::from(u8::MAX) {
+            Self::U16
+        } else {
+            Self::U8
         }
     }
 
-    /// Serializes this document deterministically into canonical binary `.bxml` bytes.
+    fn bytes(self) -> usize {
+        match self {
+            Self::U8 => 1,
+            Self::U16 => 2,
+            Self::U32 => 4,
+        }
+    }
+}
+
+fn write_index(out: &mut Vec<u8>, width: IndexWidth, index: usize) {
+    match width {
+        // Truncation is safe: the width was chosen from the table length.
+        IndexWidth::U8 => out.push(index as u8),
+        IndexWidth::U16 => out.extend_from_slice(&(index as u16).to_le_bytes()),
+        IndexWidth::U32 => out.extend_from_slice(&(index as u32).to_le_bytes()),
+    }
+}
+
+fn read_index(
+    reader: &mut ByteReader<'_>,
+    width: IndexWidth,
+    table_len: usize,
+    context: &'static str,
+) -> Result<usize, FormatError> {
+    let offset = reader.position();
+    let idx = match width {
+        IndexWidth::U8 => usize::from(reader.read_u8(context)?),
+        IndexWidth::U16 => usize::from(reader.read_u16_le(context)?),
+        IndexWidth::U32 => reader.read_u32_le(context)? as usize,
+    };
+    if idx >= table_len {
+        return Err(FormatError::BoundsOverflow {
+            context,
+            detail: format!(
+                "string index {idx} at offset {offset} out of bounds for table of length {table_len}"
+            ),
+        });
+    }
+    Ok(idx)
+}
+
+fn limit_err(context: &'static str, detail: String) -> FormatError {
+    FormatError::BoundsOverflow { context, detail }
+}
+
+impl BxmlDocument {
+    /// Creates a version-2 document with the default root flag.
+    pub fn new(root: BxmlNode) -> Self {
+        Self {
+            version: BXML_DEFAULT_VERSION,
+            root_flag: BXML_DEFAULT_ROOT_FLAG,
+            root,
+            string_order: Vec::new(),
+        }
+    }
+
+    /// Serializes this document into `.bxml` bytes.
     ///
-    /// Uses an explicit heap stack (zero recursion) and rejects `NaN` floats, unsupported
-    /// version numbers, and trees deeper than [`MAX_BXML_DEPTH`].
+    /// Output is deterministic: strings remembered in [`BxmlDocument::string_order`] keep their
+    /// position (unused ones are dropped) and any new strings follow in byte-wise sorted order.
     pub fn to_bytes(&self) -> Result<Vec<u8>, FormatError> {
-        if self.version != BXML_VERSION {
+        if self.version > BXML_MAX_VERSION {
             return Err(FormatError::UnsupportedVersion {
                 format: "bxml",
-                version: self.version.to_string(),
+                version: format!("v{}", self.version),
             });
         }
 
-        // Pass 1: iteratively validate tree constraints and collect all unique strings.
-        let mut unique_strings: BTreeSet<&str> = BTreeSet::new();
-        let mut total_nodes = 0usize;
+        // Pass 1: validate limits and collect every string the tree uses.
+        let mut used: BTreeSet<&str> = BTreeSet::new();
+        let mut node_count = 0usize;
         let mut stack: Vec<(&BxmlNode, usize)> = vec![(&self.root, 1)];
-
         while let Some((node, depth)) = stack.pop() {
             if depth > MAX_BXML_DEPTH {
                 return Err(FormatError::DepthLimitExceeded {
-                    context: "bxml.encode",
+                    context: "bxml.write.depth",
                     depth,
                     max_depth: MAX_BXML_DEPTH,
                 });
             }
-            total_nodes += 1;
-            if total_nodes > MAX_BXML_NODES {
-                return Err(FormatError::BoundsOverflow {
-                    context: "bxml.encode.nodes",
-                    detail: format!("node count exceeded safety cap {MAX_BXML_NODES}"),
-                });
+            node_count += 1;
+            if node_count > MAX_BXML_NODES {
+                return Err(limit_err(
+                    "bxml.write.nodes",
+                    format!("node count exceeds {MAX_BXML_NODES}"),
+                ));
             }
             if node.attributes.len() > MAX_BXML_ATTRS_PER_NODE {
-                return Err(FormatError::BoundsOverflow {
-                    context: "bxml.encode.attrs",
-                    detail: format!(
-                        "attribute count {} exceeds safety cap {MAX_BXML_ATTRS_PER_NODE}",
+                return Err(limit_err(
+                    "bxml.write.attributes",
+                    format!(
+                        "node '{}' has {} attributes; the format allows {MAX_BXML_ATTRS_PER_NODE}",
+                        node.tag,
                         node.attributes.len()
                     ),
-                });
+                ));
             }
-
-            unique_strings.insert(node.tag.as_str());
-            for (key, value) in &node.attributes {
-                unique_strings.insert(key.as_str());
-                match value {
-                    BxmlValue::F32(v) => {
-                        if v.is_nan() {
-                            return Err(FormatError::CorruptArchive {
-                                context: "bxml.encode.f32",
-                                detail: format!(
-                                    "NaN float in attribute '{key}' cannot be encoded in BXML"
-                                ),
-                            });
-                        }
-                    }
-                    BxmlValue::Vec3(vec) => {
-                        if vec.iter().any(|lane| lane.is_nan()) {
-                            return Err(FormatError::CorruptArchive {
-                                context: "bxml.encode.vec3",
-                                detail: format!(
-                                    "NaN component in vec3 attribute '{key}' cannot be encoded in BXML"
-                                ),
-                            });
-                        }
-                    }
-                    BxmlValue::String(s) => {
-                        unique_strings.insert(s.as_str());
-                    }
-                    BxmlValue::I32(_) | BxmlValue::Bool(_) | BxmlValue::Hash(_) => {}
+            if node.children.len() > MAX_BXML_CHILDREN_PER_NODE {
+                return Err(limit_err(
+                    "bxml.write.children",
+                    format!(
+                        "node '{}' has {} children; the format allows {MAX_BXML_CHILDREN_PER_NODE}",
+                        node.tag,
+                        node.children.len()
+                    ),
+                ));
+            }
+            used.insert(node.tag.as_str());
+            let mut seen_names: BTreeSet<&str> = BTreeSet::new();
+            for attr in &node.attributes {
+                if !seen_names.insert(attr.name.as_str()) {
+                    return Err(FormatError::CorruptArchive {
+                        context: "bxml.write.attributes",
+                        detail: format!(
+                            "node '{}' has duplicate attribute '{}'",
+                            node.tag, attr.name
+                        ),
+                    });
                 }
+                used.insert(attr.name.as_str());
+                used.insert(attr.value.as_str());
             }
-
-            for child in node.children.iter().rev() {
+            for child in &node.children {
                 stack.push((child, depth + 1));
             }
         }
 
-        if unique_strings.len() > MAX_BXML_STRINGS {
-            return Err(FormatError::BoundsOverflow {
-                context: "bxml.encode.strings",
-                detail: format!(
-                    "string count {} exceeds safety cap {MAX_BXML_STRINGS}",
-                    unique_strings.len()
-                ),
-            });
+        // String table: remembered order first, then new strings sorted.
+        let mut table: Vec<&str> = Vec::with_capacity(used.len());
+        let mut index_of: HashMap<&str, usize> = HashMap::with_capacity(used.len());
+        for s in &self.string_order {
+            let s = s.as_str();
+            if used.contains(s) && !index_of.contains_key(s) {
+                index_of.insert(s, table.len());
+                table.push(s);
+            }
         }
-
-        // Build deterministic sorted string table + index map.
-        let mut string_indices: BTreeMap<&str, u32> = BTreeMap::new();
-        let mut string_table = Vec::new();
-        for (idx, s) in unique_strings.into_iter().enumerate() {
-            let idx_u32 = u32::try_from(idx).map_err(|_| FormatError::BoundsOverflow {
-                context: "bxml.encode.string_index",
-                detail: "string index exceeds u32::MAX".to_string(),
-            })?;
-            let len_u32 = u32::try_from(s.len()).map_err(|_| FormatError::BoundsOverflow {
-                context: "bxml.encode.string_len",
-                detail: "string byte length exceeds u32::MAX".to_string(),
-            })?;
-            string_indices.insert(s, idx_u32);
-            string_table.extend_from_slice(&len_u32.to_le_bytes());
-            string_table.extend_from_slice(s.as_bytes());
+        for &s in &used {
+            if !index_of.contains_key(s) {
+                index_of.insert(s, table.len());
+                table.push(s);
+            }
         }
+        if table.len() > MAX_BXML_STRINGS {
+            return Err(limit_err(
+                "bxml.write.strings",
+                format!("string count {} exceeds {MAX_BXML_STRINGS}", table.len()),
+            ));
+        }
+        let width = IndexWidth::for_count(table.len());
 
-        let string_count_u32 =
-            u32::try_from(string_indices.len()).map_err(|_| FormatError::BoundsOverflow {
-                context: "bxml.encode.string_count",
-                detail: "string count exceeds u32::MAX".to_string(),
-            })?;
-        let string_table_bytes_u32 =
-            u32::try_from(string_table.len()).map_err(|_| FormatError::BoundsOverflow {
-                context: "bxml.encode.string_table_bytes",
-                detail: "string table byte length exceeds u32::MAX".to_string(),
-            })?;
-
-        let mut out = Vec::with_capacity(
-            16usize
-                .saturating_add(string_table.len())
-                .saturating_add(total_nodes.saturating_mul(16)),
-        );
+        let mut out = Vec::with_capacity(64 + node_count * 8);
         out.extend_from_slice(&BXML_MAGIC);
-        out.extend_from_slice(&self.version.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags = 0
-        out.extend_from_slice(&string_count_u32.to_le_bytes());
-        out.extend_from_slice(&string_table_bytes_u32.to_le_bytes());
-        out.extend_from_slice(&string_table);
+        out.push(self.version);
+        out.extend_from_slice(&(table.len() as i32).to_le_bytes());
+        let size_at = out.len();
+        out.extend_from_slice(&0i32.to_le_bytes());
+        let table_start = out.len();
+        for s in &table {
+            if s.len() > MAX_BXML_STRING_BYTES {
+                return Err(limit_err(
+                    "bxml.write.string",
+                    format!(
+                        "string of {} bytes exceeds the {MAX_BXML_STRING_BYTES}-byte limit",
+                        s.len()
+                    ),
+                ));
+            }
+            out.extend_from_slice(&(s.len() as i16).to_le_bytes());
+            out.extend_from_slice(s.as_bytes());
+        }
+        let table_bytes = out.len() - table_start;
+        let table_bytes_i32 = i32::try_from(table_bytes).map_err(|_| {
+            limit_err(
+                "bxml.write.string_table",
+                format!("string table of {table_bytes} bytes overflows i32"),
+            )
+        })?;
+        out[size_at..size_at + 4].copy_from_slice(&table_bytes_i32.to_le_bytes());
+        out.push(self.root_flag);
 
-        // Pass 2: iterative pre-order node stream encoding.
-        let mut encode_stack: Vec<&BxmlNode> = vec![&self.root];
-        while let Some(node) = encode_stack.pop() {
-            let tag_idx = string_indices[node.tag.as_str()];
-            let attr_count =
-                u32::try_from(node.attributes.len()).map_err(|_| FormatError::BoundsOverflow {
-                    context: "bxml.encode.attr_count",
-                    detail: "attribute count exceeds u32::MAX".to_string(),
-                })?;
-            let child_count =
-                u32::try_from(node.children.len()).map_err(|_| FormatError::BoundsOverflow {
-                    context: "bxml.encode.child_count",
-                    detail: "child count exceeds u32::MAX".to_string(),
-                })?;
-
-            out.extend_from_slice(&tag_idx.to_le_bytes());
-            out.extend_from_slice(&attr_count.to_le_bytes());
-            out.extend_from_slice(&child_count.to_le_bytes());
-
-            for (key, value) in &node.attributes {
-                let key_idx = string_indices[key.as_str()];
-                out.extend_from_slice(&key_idx.to_le_bytes());
-                match value {
-                    BxmlValue::I32(v) => {
-                        out.push(TAG_I32);
-                        out.extend_from_slice(&v.to_le_bytes());
-                    }
-                    BxmlValue::F32(v) => {
-                        out.push(TAG_F32);
-                        out.extend_from_slice(&v.to_le_bytes());
-                    }
-                    BxmlValue::Bool(v) => {
-                        out.push(TAG_BOOL);
-                        out.push(u8::from(*v));
-                    }
-                    BxmlValue::Vec3(vec) => {
-                        out.push(TAG_VEC3);
-                        for lane in vec {
-                            out.extend_from_slice(&lane.to_le_bytes());
-                        }
-                    }
-                    BxmlValue::String(s) => {
-                        out.push(TAG_STRING);
-                        let str_idx = string_indices[s.as_str()];
-                        out.extend_from_slice(&str_idx.to_le_bytes());
-                    }
-                    BxmlValue::Hash(h) => {
-                        out.push(TAG_HASH);
-                        out.extend_from_slice(&h.to_le_bytes());
-                    }
+        // Pass 2: pre-order write. Each node's child count precedes its children, so a plain
+        // depth-first stack yields the on-disk order.
+        let mut stack: Vec<&BxmlNode> = vec![&self.root];
+        while let Some(node) = stack.pop() {
+            out.push(node.flags());
+            write_index(&mut out, width, index_of[node.tag.as_str()]);
+            if !node.attributes.is_empty() {
+                out.push(node.attributes.len() as u8);
+                for attr in &node.attributes {
+                    write_index(&mut out, width, index_of[attr.name.as_str()]);
+                    write_index(&mut out, width, index_of[attr.value.as_str()]);
                 }
             }
-
-            // Push children in reverse so they are popped and encoded in original forward order.
-            for child in node.children.iter().rev() {
-                encode_stack.push(child);
+            if !node.children.is_empty() {
+                out.extend_from_slice(&(node.children.len() as i16).to_le_bytes());
+                for child in node.children.iter().rev() {
+                    stack.push(child);
+                }
             }
         }
 
         Ok(out)
     }
 
-    /// Parses a binary `.bxml` buffer into a [`BxmlDocument`] using a bounded iterative stack.
+    /// Parses a `.bxml` buffer using a bounded iterative stack.
+    ///
+    /// Trailing bytes after the root node are accepted only if they are all zero (padding).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, FormatError> {
         let mut reader = ByteReader::new(bytes);
         let magic = reader.read_array::<4>("bxml.magic")?;
@@ -313,295 +470,221 @@ impl BxmlDocument {
                 found: magic.to_vec(),
             });
         }
-        let version = reader.read_u16_le("bxml.version")?;
-        let flags = reader.read_u16_le("bxml.flags")?;
-        if version != BXML_VERSION || flags != 0 {
+        let version = reader.read_u8("bxml.version")?;
+        if version > BXML_MAX_VERSION {
             return Err(FormatError::UnsupportedVersion {
                 format: "bxml",
-                version: format!("v{version} (flags=0x{flags:04x})"),
+                version: format!("v{version}"),
             });
         }
 
-        let string_count = reader.read_u32_le("bxml.string_count")? as usize;
-        let string_table_bytes = reader.read_u32_le("bxml.string_table_bytes")? as usize;
-
-        let table_slice = reader.read_bytes(string_table_bytes, "bxml.string_table")?;
+        let string_count = reader.read_i32_le("bxml.string_count")?;
+        let string_count = usize::try_from(string_count).map_err(|_| {
+            limit_err(
+                "bxml.string_count",
+                format!("negative count {string_count}"),
+            )
+        })?;
+        let table_bytes = reader.read_i32_le("bxml.string_table_bytes")?;
+        let table_bytes = usize::try_from(table_bytes).map_err(|_| {
+            limit_err(
+                "bxml.string_table_bytes",
+                format!("negative size {table_bytes}"),
+            )
+        })?;
+        let table_offset = reader.position();
+        let table_slice = reader.read_bytes(table_bytes, "bxml.string_table")?;
         let cap = checked_capacity(
             string_count,
-            4,
+            2,
             table_slice.len(),
             MAX_BXML_STRINGS,
-            "bxml.strings",
+            "bxml.string_count",
         )?;
 
-        let mut strings: Vec<&str> = Vec::with_capacity(cap);
+        let mut strings: Vec<String> = Vec::with_capacity(cap);
         let mut table_reader = ByteReader::new(table_slice);
         for _ in 0..string_count {
-            let byte_len = table_reader.read_u32_le("bxml.string.len")? as usize;
-            let start = table_reader.position();
-            let raw = table_reader.read_bytes(byte_len, "bxml.string.bytes")?;
-            let text = std::str::from_utf8(raw).map_err(|err| FormatError::InvalidUtf8 {
-                context: "bxml.string_table",
-                offset: 16 + start,
-                detail: err.to_string(),
+            let at = table_offset + table_reader.position();
+            let len = table_reader.read_u16_le("bxml.string.len")?;
+            if len > i16::MAX as u16 {
+                return Err(limit_err(
+                    "bxml.string.len",
+                    format!("negative string length at offset {at}"),
+                ));
+            }
+            let raw = table_reader.read_bytes(usize::from(len), "bxml.string.bytes")?;
+            let s = std::str::from_utf8(raw).map_err(|e| FormatError::InvalidUtf8 {
+                context: "bxml.string.bytes",
+                offset: at + 2,
+                detail: e.to_string(),
             })?;
-            strings.push(text);
+            strings.push(s.to_owned());
         }
         if table_reader.remaining() != 0 {
             return Err(FormatError::CorruptArchive {
                 context: "bxml.string_table",
                 detail: format!(
-                    "string table has {} trailing unconsumed slack bytes",
+                    "declared string table size {table_bytes} leaves {} unread bytes",
                     table_reader.remaining()
                 ),
             });
         }
 
-        // Iterative pre-order tree reconstruction.
-        struct DecodeFrame {
-            node: BxmlNode,
-            remaining_children: usize,
-        }
+        let root_flag = reader.read_u8("bxml.root_flag")?;
+        let width = IndexWidth::for_count(strings.len());
+        let table_len = strings.len();
 
-        let max_decoded_string_bytes = bytes
+        // Iterative pre-order read. Each open frame is a node still waiting for children.
+        struct Frame {
+            node: BxmlNode,
+            remaining: usize,
+        }
+        let mut frames: Vec<Frame> = Vec::new();
+        let mut node_count = 0usize;
+        // Children announced but not yet read, across all open frames. Checked against the
+        // remaining input so nested over-claims cannot force large allocations.
+        let mut pending_children = 0usize;
+        // Each node clones its strings, so cap the decoded total to stop a tiny file that
+        // references one long string thousands of times from expanding into gigabytes.
+        let max_decoded = bytes
             .len()
             .saturating_mul(8)
             .clamp(64 * 1024, 64 * 1024 * 1024);
-        let mut decoded_string_bytes = 0usize;
-        let mut total_nodes = 0usize;
-        let mut pending_children = 1usize;
-        let mut stack: Vec<DecodeFrame> = Vec::new();
-
-        let root = loop {
-            let depth = stack.len() + 1;
+        let mut decoded = 0usize;
+        let mut take = |idx: usize, context: &'static str| -> Result<String, FormatError> {
+            let s = &strings[idx];
+            decoded = decoded.saturating_add(s.len());
+            if decoded > max_decoded {
+                return Err(limit_err(
+                    context,
+                    format!("decoded string bytes exceed the {max_decoded}-byte budget"),
+                ));
+            }
+            Ok(s.clone())
+        };
+        let root: BxmlNode = loop {
+            node_count += 1;
+            if node_count > MAX_BXML_NODES {
+                return Err(limit_err(
+                    "bxml.nodes",
+                    format!("node count exceeds {MAX_BXML_NODES}"),
+                ));
+            }
+            let depth = frames.len() + 1;
             if depth > MAX_BXML_DEPTH {
                 return Err(FormatError::DepthLimitExceeded {
-                    context: "bxml.decode",
+                    context: "bxml.read.depth",
                     depth,
                     max_depth: MAX_BXML_DEPTH,
                 });
             }
-            total_nodes += 1;
-            if total_nodes > MAX_BXML_NODES {
-                return Err(FormatError::BoundsOverflow {
-                    context: "bxml.decode.nodes",
-                    detail: format!("node count exceeded safety cap {MAX_BXML_NODES}"),
-                });
-            }
+
+            let flags = reader.read_u8("bxml.node.flags")?;
+            let name = read_index(&mut reader, width, table_len, "bxml.node.name")?;
+            let mut node = BxmlNode::new(take(name, "bxml.node.name")?);
             pending_children = pending_children.saturating_sub(1);
+            node.extra_flags = flags & !KNOWN_FLAGS;
 
-            let tag_idx = reader.read_u32_le("bxml.node.tag_idx")? as usize;
-            let tag = lookup_string_budgeted(
-                &strings,
-                tag_idx,
-                &mut decoded_string_bytes,
-                max_decoded_string_bytes,
-                "bxml.node.tag_idx",
-            )?;
-            let attr_count = reader.read_u32_le("bxml.node.attr_count")? as usize;
-            let child_count = reader.read_u32_le("bxml.node.child_count")? as usize;
-
-            // Validate counts against remaining bytes and global pending subtree budget before allocating.
-            let _ = checked_capacity(
-                attr_count,
-                6,
-                reader.remaining(),
-                MAX_BXML_ATTRS_PER_NODE,
-                "bxml.node.attrs",
-            )?;
-            let child_cap = checked_capacity(
-                child_count,
-                12,
-                reader.remaining(),
-                MAX_BXML_NODES,
-                "bxml.node.children",
-            )?;
-
-            pending_children = pending_children.checked_add(child_count).ok_or_else(|| {
-                FormatError::BoundsOverflow {
-                    context: "bxml.node.pending_children",
-                    detail: format!("pending child count overflow adding {child_count}"),
-                }
-            })?;
-            if !total_nodes
-                .checked_add(pending_children)
-                .is_some_and(|n| n <= MAX_BXML_NODES)
-            {
-                return Err(FormatError::BoundsOverflow {
-                    context: "bxml.node.pending_children",
-                    detail: format!(
-                        "total + pending nodes ({total_nodes} + {pending_children}) exceeds safety cap {MAX_BXML_NODES}"
-                    ),
-                });
-            }
-            let min_attr_bytes =
-                attr_count
-                    .checked_mul(6)
-                    .ok_or_else(|| FormatError::BoundsOverflow {
-                        context: "bxml.node.attrs",
-                        detail: format!("attribute byte size overflow for {attr_count} attributes"),
-                    })?;
-            let min_pending_bytes =
-                pending_children
-                    .checked_mul(12)
-                    .ok_or_else(|| FormatError::BoundsOverflow {
-                        context: "bxml.node.pending_children",
-                        detail: format!(
-                            "pending child byte size overflow for {pending_children} nodes"
-                        ),
-                    })?;
-            let min_needed = min_attr_bytes
-                .checked_add(min_pending_bytes)
-                .ok_or_else(|| FormatError::BoundsOverflow {
-                    context: "bxml.node.pending_children",
-                    detail:
-                        "combined attribute and pending child byte requirement overflowed usize"
-                            .to_string(),
-                })?;
-            if min_needed > reader.remaining() {
-                return Err(FormatError::Truncated {
-                    context: "bxml.node.pending_children",
-                    offset: reader.position(),
-                    needed: min_needed,
-                    available: reader.remaining(),
-                });
-            }
-
-            let mut attributes = BTreeMap::new();
-            for _ in 0..attr_count {
-                let key_idx = reader.read_u32_le("bxml.attr.key_idx")? as usize;
-                let key = lookup_string_budgeted(
-                    &strings,
-                    key_idx,
-                    &mut decoded_string_bytes,
-                    max_decoded_string_bytes,
-                    "bxml.attr.key_idx",
+            if flags & BXML_FLAG_HAS_ATTRIBUTES != 0 {
+                let count = usize::from(reader.read_u8("bxml.node.attr_count")?);
+                checked_capacity(
+                    count,
+                    2 * width.bytes(),
+                    reader.remaining(),
+                    MAX_BXML_ATTRS_PER_NODE,
+                    "bxml.node.attr_count",
                 )?;
-                let tag_offset = reader.position();
-                let value_tag = reader.read_u8("bxml.attr.value_tag")?;
-
-                let value = match value_tag {
-                    TAG_I32 => BxmlValue::I32(reader.read_i32_le("bxml.attr.i32")?),
-                    TAG_F32 => {
-                        let v = reader.read_f32_le("bxml.attr.f32")?;
-                        if v.is_nan() {
-                            return Err(FormatError::CorruptArchive {
-                                context: "bxml.attr.f32",
-                                detail: format!("NaN f32 value encountered for attribute '{key}'"),
-                            });
-                        }
-                        BxmlValue::F32(v)
-                    }
-                    TAG_BOOL => {
-                        let b_offset = reader.position();
-                        let b = reader.read_u8("bxml.attr.bool")?;
-                        match b {
-                            0 => BxmlValue::Bool(false),
-                            1 => BxmlValue::Bool(true),
-                            other => {
-                                return Err(FormatError::InvalidValueTag {
-                                    context: "bxml.attr.bool",
-                                    tag: other,
-                                    offset: b_offset,
-                                });
-                            }
-                        }
-                    }
-                    TAG_VEC3 => {
-                        let x = reader.read_f32_le("bxml.attr.vec3.x")?;
-                        let y = reader.read_f32_le("bxml.attr.vec3.y")?;
-                        let z = reader.read_f32_le("bxml.attr.vec3.z")?;
-                        if x.is_nan() || y.is_nan() || z.is_nan() {
-                            return Err(FormatError::CorruptArchive {
-                                context: "bxml.attr.vec3",
-                                detail: format!("NaN component in vec3 attribute '{key}'"),
-                            });
-                        }
-                        BxmlValue::Vec3([x, y, z])
-                    }
-                    TAG_STRING => {
-                        let str_idx = reader.read_u32_le("bxml.attr.string_idx")? as usize;
-                        let s = lookup_string_budgeted(
-                            &strings,
-                            str_idx,
-                            &mut decoded_string_bytes,
-                            max_decoded_string_bytes,
-                            "bxml.attr.string_idx",
-                        )?;
-                        BxmlValue::String(s)
-                    }
-                    TAG_HASH => BxmlValue::Hash(reader.read_u64_le("bxml.attr.hash")?),
-                    other => {
-                        return Err(FormatError::InvalidValueTag {
-                            context: "bxml.attr.value_tag",
-                            tag: other,
-                            offset: tag_offset,
-                        });
-                    }
-                };
-
-                match attributes.entry(key) {
-                    Entry::Occupied(occ) => {
+                node.attributes.reserve_exact(count);
+                for _ in 0..count {
+                    let k = read_index(&mut reader, width, table_len, "bxml.attr.name")?;
+                    let v = read_index(&mut reader, width, table_len, "bxml.attr.value")?;
+                    if node.attributes.iter().any(|a| a.name == strings[k]) {
                         return Err(FormatError::CorruptArchive {
-                            context: "bxml.attr.duplicate",
+                            context: "bxml.attr.name",
                             detail: format!(
-                                "duplicate attribute key '{}' on element '{tag}'",
-                                occ.key()
+                                "node '{}' repeats attribute '{}'",
+                                node.tag, strings[k]
                             ),
                         });
                     }
-                    Entry::Vacant(vac) => {
-                        vac.insert(value);
-                    }
+                    let name = take(k, "bxml.attr.name")?;
+                    let value = take(v, "bxml.attr.value")?;
+                    node.attributes.push(BxmlAttribute { name, value });
                 }
             }
 
-            let node = BxmlNode {
-                tag,
-                attributes,
-                children: Vec::with_capacity(child_cap.min(64)),
+            let child_count = if flags & BXML_FLAG_HAS_CHILDREN != 0 {
+                let raw = reader.read_u16_le("bxml.node.child_count")?;
+                if raw > i16::MAX as u16 {
+                    return Err(limit_err(
+                        "bxml.node.child_count",
+                        format!("negative child count on node '{}'", node.tag),
+                    ));
+                }
+                let count = usize::from(raw);
+                pending_children += count;
+                let min_child = 1 + width.bytes();
+                if pending_children.saturating_mul(min_child) > reader.remaining() {
+                    return Err(FormatError::Truncated {
+                        context: "bxml.node.pending_children",
+                        offset: reader.position(),
+                        needed: pending_children.saturating_mul(min_child),
+                        available: reader.remaining(),
+                    });
+                }
+                node.children.reserve(count.min(4096));
+                count
+            } else {
+                0
             };
 
             if child_count > 0 {
-                stack.push(DecodeFrame {
+                frames.push(Frame {
                     node,
-                    remaining_children: child_count,
+                    remaining: child_count,
                 });
                 continue;
             }
 
-            // Leaf node finished: unwind any completed ancestor frames iteratively.
-            let mut finished = node;
-            let completed_root = loop {
-                let Some(mut parent) = stack.pop() else {
-                    break Some(finished);
-                };
-                parent.node.children.push(finished);
-                parent.remaining_children -= 1;
-                if parent.remaining_children == 0 {
-                    finished = parent.node;
-                } else {
-                    stack.push(parent);
-                    break None;
+            // Node is complete: attach it, closing every parent whose last child just arrived.
+            let mut done = node;
+            let finished = loop {
+                match frames.last_mut() {
+                    None => break Some(done),
+                    Some(parent) => {
+                        parent.node.children.push(done);
+                        parent.remaining -= 1;
+                        if parent.remaining > 0 {
+                            break None;
+                        }
+                        done = frames.pop().expect("frame present").node;
+                    }
                 }
             };
-
-            if let Some(root) = completed_root {
+            if let Some(root) = finished {
                 break root;
             }
         };
 
-        if reader.remaining() != 0 {
+        let trailing_at = reader.position();
+        let trailing = reader.read_bytes(reader.remaining(), "bxml.trailing")?;
+        if trailing.iter().any(|&b| b != 0) {
             return Err(FormatError::CorruptArchive {
-                context: "bxml.trailing_bytes",
+                context: "bxml.trailing",
                 detail: format!(
-                    "found {} trailing bytes after root node",
-                    reader.remaining()
+                    "{} unexpected non-zero bytes after the root node at offset {trailing_at}",
+                    trailing.len()
                 ),
             });
         }
 
-        Ok(Self { version, root })
+        Ok(Self {
+            version,
+            root_flag,
+            root,
+            string_order: strings,
+        })
     }
 
     /// Computes an inspection summary iteratively without recursion.
@@ -609,13 +692,17 @@ impl BxmlDocument {
         let mut node_count = 0usize;
         let mut attribute_count = 0usize;
         let mut max_depth = 0usize;
+        let mut strings: BTreeSet<&str> = BTreeSet::new();
         let mut stack: Vec<(&BxmlNode, usize)> = vec![(&self.root, 1)];
 
         while let Some((node, depth)) = stack.pop() {
             node_count += 1;
             attribute_count += node.attributes.len();
-            if depth > max_depth {
-                max_depth = depth;
+            max_depth = max_depth.max(depth);
+            strings.insert(&node.tag);
+            for a in &node.attributes {
+                strings.insert(&a.name);
+                strings.insert(&a.value);
             }
             for child in &node.children {
                 stack.push((child, depth + 1));
@@ -627,44 +714,11 @@ impl BxmlDocument {
             root_tag: self.root.tag.clone(),
             node_count,
             attribute_count,
+            string_count: strings.len(),
             max_depth,
             total_bytes,
         }
     }
-}
-
-fn lookup_string_budgeted(
-    strings: &[&str],
-    index: usize,
-    decoded_bytes: &mut usize,
-    max_decoded_bytes: usize,
-    context: &'static str,
-) -> Result<String, FormatError> {
-    let &s = strings
-        .get(index)
-        .ok_or_else(|| FormatError::BoundsOverflow {
-            context,
-            detail: format!(
-                "string index {index} out of bounds for table of length {}",
-                strings.len()
-            ),
-        })?;
-    let next = decoded_bytes
-        .checked_add(s.len())
-        .ok_or_else(|| FormatError::BoundsOverflow {
-            context,
-            detail: "cumulative decoded BXML string bytes overflowed usize".to_string(),
-        })?;
-    if next > max_decoded_bytes {
-        return Err(FormatError::BoundsOverflow {
-            context,
-            detail: format!(
-                "cumulative decoded BXML string bytes {next} exceeds safety budget {max_decoded_bytes}"
-            ),
-        });
-    }
-    *decoded_bytes = next;
-    Ok(s.to_owned())
 }
 
 /// Classification of a single semantic difference between two [`BxmlDocument`] trees.
@@ -695,10 +749,10 @@ pub struct BxmlDiffEntry {
     pub attribute: Option<String>,
     /// Value prior to the change (populated for `RemovedAttribute` and `ChangedAttribute`).
     #[serde(default)]
-    pub before: Option<BxmlValue>,
+    pub before: Option<String>,
     /// Value after the change (populated for `AddedAttribute` and `ChangedAttribute`).
     #[serde(default)]
-    pub after: Option<BxmlValue>,
+    pub after: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -868,10 +922,18 @@ pub fn diff_bxml_documents(before: &BxmlDocument, after: &BxmlDocument) -> Vec<B
 
 fn diff_attributes(
     node_path: &str,
-    before: &BTreeMap<String, BxmlValue>,
-    after: &BTreeMap<String, BxmlValue>,
+    before: &[BxmlAttribute],
+    after: &[BxmlAttribute],
     out: &mut Vec<BxmlDiffEntry>,
 ) {
+    let before: BTreeMap<&str, &str> = before
+        .iter()
+        .map(|a| (a.name.as_str(), a.value.as_str()))
+        .collect();
+    let after: BTreeMap<&str, &str> = after
+        .iter()
+        .map(|a| (a.name.as_str(), a.value.as_str()))
+        .collect();
     let mut b_iter = before.iter().peekable();
     let mut a_iter = after.iter().peekable();
 
@@ -882,8 +944,8 @@ fn diff_attributes(
                     out.push(BxmlDiffEntry {
                         path: node_path.to_owned(),
                         kind: BxmlDiffKind::RemovedAttribute,
-                        attribute: Some(bk.clone()),
-                        before: Some(bv.clone()),
+                        attribute: Some(bk.to_string()),
+                        before: Some(bv.to_string()),
                         after: None,
                     });
                     b_iter.next();
@@ -892,9 +954,9 @@ fn diff_attributes(
                     out.push(BxmlDiffEntry {
                         path: node_path.to_owned(),
                         kind: BxmlDiffKind::AddedAttribute,
-                        attribute: Some(ak.clone()),
+                        attribute: Some(ak.to_string()),
                         before: None,
-                        after: Some(av.clone()),
+                        after: Some(av.to_string()),
                     });
                     a_iter.next();
                 }
@@ -903,9 +965,9 @@ fn diff_attributes(
                         out.push(BxmlDiffEntry {
                             path: node_path.to_owned(),
                             kind: BxmlDiffKind::ChangedAttribute,
-                            attribute: Some(bk.clone()),
-                            before: Some(bv.clone()),
-                            after: Some(av.clone()),
+                            attribute: Some(bk.to_string()),
+                            before: Some(bv.to_string()),
+                            after: Some(av.to_string()),
                         });
                     }
                     b_iter.next();
@@ -916,8 +978,8 @@ fn diff_attributes(
                 out.push(BxmlDiffEntry {
                     path: node_path.to_owned(),
                     kind: BxmlDiffKind::RemovedAttribute,
-                    attribute: Some(bk.clone()),
-                    before: Some(bv.clone()),
+                    attribute: Some(bk.to_string()),
+                    before: Some(bv.to_string()),
                     after: None,
                 });
                 b_iter.next();
@@ -926,9 +988,9 @@ fn diff_attributes(
                 out.push(BxmlDiffEntry {
                     path: node_path.to_owned(),
                     kind: BxmlDiffKind::AddedAttribute,
-                    attribute: Some(ak.clone()),
+                    attribute: Some(ak.to_string()),
                     before: None,
-                    after: Some(av.clone()),
+                    after: Some(av.to_string()),
                 });
                 a_iter.next();
             }
@@ -983,21 +1045,9 @@ fn format_root_segment(node: &BxmlNode) -> String {
 }
 
 fn extract_node_key(node: &BxmlNode) -> Option<(&'static str, String)> {
-    for key_attr in ["id", "name"] {
-        if let Some(val) = node.attributes.get(key_attr) {
-            let formatted = match val {
-                BxmlValue::String(s) => Some(s.clone()),
-                BxmlValue::I32(v) => Some(v.to_string()),
-                BxmlValue::Bool(v) => Some(v.to_string()),
-                BxmlValue::Hash(h) => Some(format!("0x{h:016x}")),
-                BxmlValue::F32(_) | BxmlValue::Vec3(_) => None,
-            };
-            if let Some(s) = formatted {
-                return Some((key_attr, s));
-            }
-        }
-    }
-    None
+    ["id", "name"]
+        .into_iter()
+        .find_map(|key_attr| node.attr(key_attr).map(|v| (key_attr, v.to_owned())))
 }
 
 fn format_keyed_segment(tag: &str, attr: &str, val: &str, occ: usize) -> String {

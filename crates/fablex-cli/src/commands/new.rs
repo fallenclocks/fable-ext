@@ -1,12 +1,11 @@
 //! `fablex new` — scaffolds a schema-valid mod directory for Tier 1 (`asset`),
 //! Tier 2 (`script`), or Tier 3 (`native`).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use fablex_sdk::validate_mod_id;
-use forzatech_formats::{BxmlDocument, BxmlNode, BxmlValue};
+use forzatech_formats::{BxmlDocument, BxmlNode};
 
 use crate::cli::{ModTier, NewArgs};
 use crate::schemas::{SchemaKind, SchemaSuite};
@@ -157,20 +156,13 @@ fn scaffold_asset_tier(mod_dir: &Path, mod_id: &str, schemas: &SchemaSuite) -> R
     fs::create_dir_all(&assets_data_dir)
         .map_err(|e| format!("failed to create '{}': {e}", assets_data_dir.display()))?;
 
-    let mut weapon_attrs = BTreeMap::new();
-    weapon_attrs.insert("id".to_owned(), BxmlValue::String("sword_iron".to_owned()));
-    weapon_attrs.insert(
-        "name".to_owned(),
-        BxmlValue::String("Iron Sword".to_owned()),
-    );
-    weapon_attrs.insert("base_damage".to_owned(), BxmlValue::I32(25));
-    weapon_attrs.insert("crit_chance".to_owned(), BxmlValue::F32(0.1));
-
-    let weapon_node = BxmlNode {
-        tag: "Weapon".to_owned(),
-        attributes: weapon_attrs,
-        children: Vec::new(),
-    };
+    // Shipped .bxml stores every attribute as text; numeric patches still work because the
+    // patch engine infers a typed view (see `bxml_adapter`).
+    let weapon_node = BxmlNode::new("Weapon")
+        .with_attr("id", "sword_iron")
+        .with_attr("name", "Iron Sword")
+        .with_attr("base_damage", "25")
+        .with_attr("crit_chance", "0.1");
     let mut root = BxmlNode::new("Items");
     root.children.push(weapon_node);
     let bxml_doc = BxmlDocument::new(root);

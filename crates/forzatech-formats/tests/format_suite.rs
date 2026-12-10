@@ -4,7 +4,7 @@
 //! - `.modelbin` (`Grub` LE/BE, v1.0/v1.1/bumped 1.4 & 2.0, known + unknown 4CC tags)
 //! - `.swatchbin` / `.pb` (PC `TXCB`+`TXCH`, Durango `TXCB` v2, Direct `TXCB`, cyclic param loop guard)
 //! - `.materialbin` / `.shaderbin` (`Grub`, `MATL`, `DXBC` with `DXIL`/`SHDR`, direct `SHDR`/`DXIL`)
-//! - `.bxml` (full round-trip of all 6 `BxmlValue` types, iterative depth cap 256, NaN/dup/trailing rejection)
+//! - `.bxml` (shipped ForzaTech layout: round-trip, index widths, depth cap 256, malformed input rejection)
 //! - `.str` (`FSTR` UTF-8 & UTF-16LE round-trips + ForzaTech `LSBL`/`LSB2` LE/BE)
 //! - `.zip` / `.minizip` (`zip 9.9` real Store/Deflate interop + ForzaTech LZX 21/22 + ZIP64 + `PGZP` v100/v101)
 //! - `.slt` / SQLite 3 (real schema/PK/index/row-count inspection, SQL-injection table names, clean TFIT detection)
@@ -19,7 +19,7 @@ use forzatech_formats::archive::{
     SyntheticMiniZipEntry, SyntheticZipEntry, ZipCompressionMethod, ZIP64_EOCD_LOCATOR_SIG,
     ZIP64_EOCD_RECORD_SIG, ZIP_CD_HEADER_SIG, ZIP_EOCD_SIG,
 };
-use forzatech_formats::bxml::{BxmlDocument, BxmlNode, BxmlValue, MAX_BXML_DEPTH};
+use forzatech_formats::bxml::{BxmlDocument, BxmlNode, MAX_BXML_DEPTH};
 use forzatech_formats::detect::{
     detect_format, inspect_bytes, inspect_file, AssetFormat, AssetInspection,
 };
@@ -304,56 +304,45 @@ fn materialbin_and_shaderbin_formats() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. .bxml full typed round-trip + iterative stack depth + adversarial tests
+// 4. .bxml (ForzaTech binary XML) round-trip, layout, depth and adversarial tests
 // ---------------------------------------------------------------------------
 
+/// Hand-assembles a raw BXML header + string table in the shipped layout.
+fn raw_bxml_header(version: u8, strings: &[&str]) -> Vec<u8> {
+    let mut table = Vec::new();
+    for s in strings {
+        table.extend_from_slice(&(s.len() as i16).to_le_bytes());
+        table.extend_from_slice(s.as_bytes());
+    }
+    let mut out = Vec::new();
+    out.extend_from_slice(b"BXML");
+    out.push(version);
+    out.extend_from_slice(&(strings.len() as i32).to_le_bytes());
+    out.extend_from_slice(&(table.len() as i32).to_le_bytes());
+    out.extend_from_slice(&table);
+    out.push(1); // root flag
+    out
+}
+
 #[test]
-fn bxml_full_round_trip_all_value_types_and_edge_floats() {
-    let mut root = BxmlNode::new("Items");
-    root.attributes.insert(
-        "schema".into(),
-        BxmlValue::String("albion_⚔️_日本語".into()),
-    );
-    root.attributes
-        .insert("neg_zero".into(), BxmlValue::F32(-0.0_f32));
-    root.attributes
-        .insert("subnormal".into(), BxmlValue::F32(f32::from_bits(1)));
-    root.attributes
-        .insert("f32_min".into(), BxmlValue::F32(f32::MIN));
-    root.attributes
-        .insert("f32_max".into(), BxmlValue::F32(f32::MAX));
-
-    let mut weapon = BxmlNode::new("Weapon");
-    weapon
-        .attributes
-        .insert("id".into(), BxmlValue::String("sword_iron".into()));
-    weapon
-        .attributes
-        .insert("base_damage".into(), BxmlValue::I32(-42));
-    weapon
-        .attributes
-        .insert("crit_mult".into(), BxmlValue::F32(1.75));
-    weapon
-        .attributes
-        .insert("two_handed".into(), BxmlValue::Bool(true));
-    weapon
-        .attributes
-        .insert("cursed".into(), BxmlValue::Bool(false));
-    weapon
-        .attributes
-        .insert("pivot".into(), BxmlValue::Vec3([0.0, -0.0, 3.25]));
-    weapon
-        .attributes
-        .insert("asset_hash".into(), BxmlValue::Hash(0xCAFE_BABE_DEAD_BEEF));
-
-    let empty_child = BxmlNode::new("EmptyTag");
-    weapon.children.push(empty_child);
-    root.children.push(weapon);
+fn bxml_round_trip_is_deterministic_and_lossless() {
+    let root = BxmlNode::new("Items")
+        .with_attr("schema", "albion_⚔️_日本語")
+        .with_attr("neg_zero", "-0.0")
+        .with_child(
+            BxmlNode::new("Weapon")
+                .with_attr("id", "sword_iron")
+                .with_attr("base_damage", "-42")
+                .with_attr("two_handed", "true")
+                .with_child(BxmlNode::new("EmptyTag")),
+        );
 
     let doc = BxmlDocument::new(root);
     let bytes_a = doc.to_bytes().expect("bxml encode A");
     let bytes_b = doc.to_bytes().expect("bxml encode B");
-    assert_eq!(bytes_a, bytes_b, "BXML encoding must be 100% deterministic");
+    assert_eq!(bytes_a, bytes_b, "BXML encoding must be deterministic");
+    assert_eq!(&bytes_a[..4], b"BXML");
+    assert_eq!(bytes_a[4], 2, "default version byte is 2");
 
     assert_eq!(
         detect_format(&bytes_a, Some("Items.bxml")),
@@ -361,47 +350,142 @@ fn bxml_full_round_trip_all_value_types_and_edge_floats() {
     );
     let decoded = BxmlDocument::from_bytes(&bytes_a).expect("bxml decode");
     assert_eq!(decoded, doc);
-
-    // Verify exact IEEE-754 bit patterns for -0.0 and subnormal f32 (Matrix #14)
-    match decoded.root.attributes.get("neg_zero") {
-        Some(BxmlValue::F32(v)) => assert_eq!(v.to_bits(), (-0.0_f32).to_bits()),
-        other => panic!("expected -0.0 f32, got {other:?}"),
-    }
-    match decoded.root.attributes.get("subnormal") {
-        Some(BxmlValue::F32(v)) => assert_eq!(v.to_bits(), 1),
-        other => panic!("expected subnormal f32, got {other:?}"),
-    }
+    assert_eq!(decoded.root.attr("neg_zero"), Some("-0.0"));
+    // Attribute order is file order, not sorted.
+    let names: Vec<&str> = decoded
+        .root
+        .attributes
+        .iter()
+        .map(|a| a.name.as_str())
+        .collect();
+    assert_eq!(names, ["schema", "neg_zero"]);
+    // Re-encoding a decoded document reuses its string order: byte-identical.
+    assert_eq!(decoded.to_bytes().unwrap(), bytes_a);
 
     let summary = decoded.summary(bytes_a.len());
     assert_eq!(summary.root_tag, "Items");
     assert_eq!(summary.node_count, 3);
     assert_eq!(summary.max_depth, 3);
+    assert_eq!(summary.version, 2);
+}
+
+#[test]
+fn bxml_decodes_hand_assembled_shipped_layout_byte_for_byte() {
+    // <Root a="1"><Child/></Root> with strings [Root, a, 1, Child] (u8 indices).
+    let mut raw = raw_bxml_header(2, &["Root", "a", "1", "Child"]);
+    raw.extend_from_slice(&[0x07, 0, 1, 1, 2]); // IsNode|HasAttrs|HasChildren, name, 1 attr a=1
+    raw.extend_from_slice(&1i16.to_le_bytes()); // 1 child
+    raw.extend_from_slice(&[0x01, 3]); // Child: IsNode only
+
+    let doc = BxmlDocument::from_bytes(&raw).expect("decode shipped layout");
+    assert_eq!(doc.version, 2);
+    assert_eq!(doc.root_flag, 1);
+    assert_eq!(doc.root.tag, "Root");
+    assert_eq!(doc.root.attr("a"), Some("1"));
+    assert_eq!(doc.root.children.len(), 1);
+    assert_eq!(doc.root.children[0].tag, "Child");
+    assert_eq!(
+        doc.to_bytes().unwrap(),
+        raw,
+        "re-encode must match source bytes"
+    );
+
+    // Version 1 is accepted; version 3 is not.
+    let mut v1 = raw.clone();
+    v1[4] = 1;
+    assert_eq!(BxmlDocument::from_bytes(&v1).unwrap().version, 1);
+    let mut v3 = raw.clone();
+    v3[4] = 3;
+    assert!(matches!(
+        BxmlDocument::from_bytes(&v3),
+        Err(FormatError::UnsupportedVersion { .. })
+    ));
+
+    // Zero padding after the root is tolerated; anything else is not.
+    let mut padded = raw.clone();
+    padded.extend_from_slice(&[0, 0, 0, 0]);
+    assert!(BxmlDocument::from_bytes(&padded).is_ok());
+    let mut trailing = raw;
+    trailing.push(0x99);
+    assert!(matches!(
+        BxmlDocument::from_bytes(&trailing),
+        Err(FormatError::CorruptArchive { .. })
+    ));
+}
+
+#[test]
+fn bxml_index_width_grows_with_string_count() {
+    // 300 distinct values forces u16 string indices.
+    let mut root = BxmlNode::new("Root");
+    for i in 0..300 {
+        root.children
+            .push(BxmlNode::new("E").with_attr("v", format!("value_{i}")));
+    }
+    let doc = BxmlDocument::new(root);
+    let bytes = doc.to_bytes().unwrap();
+    let decoded = BxmlDocument::from_bytes(&bytes).unwrap();
+    assert_eq!(decoded, doc);
+    assert!(decoded.summary(bytes.len()).string_count > 255);
+
+    // 70,000 distinct strings forces u32 indices.
+    let mut wide = BxmlNode::new("Root");
+    for chunk in 0..((70_000 / 255) + 1) {
+        let mut child = BxmlNode::new("E");
+        for i in 0..255 {
+            child.set_attr(format!("k{i}"), format!("{chunk}_{i}"));
+        }
+        wide.children.push(child);
+    }
+    let doc = BxmlDocument::new(wide);
+    let bytes = doc.to_bytes().unwrap();
+    assert_eq!(BxmlDocument::from_bytes(&bytes).unwrap(), doc);
+}
+
+#[test]
+fn bxml_writer_enforces_format_limits() {
+    let mut too_many_attrs = BxmlNode::new("Root");
+    for i in 0..256 {
+        too_many_attrs.set_attr(format!("a{i}"), "x");
+    }
+    assert!(matches!(
+        BxmlDocument::new(too_many_attrs).to_bytes(),
+        Err(FormatError::BoundsOverflow { .. })
+    ));
+
+    let mut dup = BxmlNode::new("Root");
+    dup.attributes
+        .push(forzatech_formats::BxmlAttribute::new("k", "1"));
+    dup.attributes
+        .push(forzatech_formats::BxmlAttribute::new("k", "2"));
+    assert!(matches!(
+        BxmlDocument::new(dup).to_bytes(),
+        Err(FormatError::CorruptArchive { .. })
+    ));
+
+    let long = "x".repeat(40_000);
+    assert!(matches!(
+        BxmlDocument::new(BxmlNode::new(long)).to_bytes(),
+        Err(FormatError::BoundsOverflow { .. })
+    ));
 }
 
 #[test]
 fn bxml_depth_limit_256_allowed_and_300_rejected_without_stack_overflow() {
-    // Build exact depth 256 iteratively: must encode and decode cleanly!
     let mut node256 = BxmlNode::new("Leaf");
     for _ in 1..MAX_BXML_DEPTH {
-        let mut parent = BxmlNode::new("N");
-        parent.children.push(node256);
-        node256 = parent;
+        node256 = BxmlNode::new("N").with_child(node256);
     }
     let doc256 = BxmlDocument::new(node256);
     let bytes256 = doc256.to_bytes().expect("depth 256 must encode");
     let decoded256 = BxmlDocument::from_bytes(&bytes256).expect("depth 256 must decode");
     assert_eq!(decoded256.summary(bytes256.len()).max_depth, MAX_BXML_DEPTH);
 
-    // Depth 257 on encode must fail with DepthLimitExceeded
     let mut node257 = BxmlNode::new("TooDeep");
     for _ in 0..MAX_BXML_DEPTH {
-        let mut parent = BxmlNode::new("N");
-        parent.children.push(node257);
-        node257 = parent;
+        node257 = BxmlNode::new("N").with_child(node257);
     }
-    let doc257 = BxmlDocument::new(node257);
     assert!(matches!(
-        doc257.to_bytes(),
+        BxmlDocument::new(node257).to_bytes(),
         Err(FormatError::DepthLimitExceeded {
             depth: 257,
             max_depth: 256,
@@ -409,20 +493,14 @@ fn bxml_depth_limit_256_allowed_and_300_rejected_without_stack_overflow() {
         })
     ));
 
-    // Synthesize raw 300-level nested binary .bxml stream (Matrix #9)
-    let mut raw = Vec::new();
-    raw.extend_from_slice(b"BXML");
-    raw.extend_from_slice(&1u16.to_le_bytes());
-    raw.extend_from_slice(&0u16.to_le_bytes());
-    raw.extend_from_slice(&1u32.to_le_bytes()); // 1 string ("N")
-    raw.extend_from_slice(&5u32.to_le_bytes()); // 4-byte len + 1-byte "N"
-    raw.extend_from_slice(&1u32.to_le_bytes());
-    raw.push(b'N');
+    let mut raw = raw_bxml_header(2, &["N"]);
     for level in 0..300usize {
-        raw.extend_from_slice(&0u32.to_le_bytes()); // tag_idx = 0
-        raw.extend_from_slice(&0u32.to_le_bytes()); // attr_count = 0
-        let children = if level + 1 < 300 { 1u32 } else { 0u32 };
-        raw.extend_from_slice(&children.to_le_bytes());
+        if level + 1 < 300 {
+            raw.extend_from_slice(&[0x05, 0]);
+            raw.extend_from_slice(&1i16.to_le_bytes());
+        } else {
+            raw.extend_from_slice(&[0x01, 0]);
+        }
     }
     let err = BxmlDocument::from_bytes(&raw).expect_err("depth 300 must fail");
     assert!(matches!(
@@ -436,111 +514,83 @@ fn bxml_depth_limit_256_allowed_and_300_rejected_without_stack_overflow() {
 }
 
 #[test]
-fn bxml_rejects_nan_duplicates_slack_trailing_and_bad_tags() {
-    // NaN on encode (Matrix #13)
-    let mut nan_node = BxmlNode::new("Root");
-    nan_node
-        .attributes
-        .insert("x".into(), BxmlValue::F32(f32::NAN));
-    assert!(matches!(
-        BxmlDocument::new(nan_node).to_bytes(),
-        Err(FormatError::CorruptArchive { .. })
-    ));
-
-    let mut nan_vec = BxmlNode::new("Root");
-    nan_vec
-        .attributes
-        .insert("v".into(), BxmlValue::Vec3([1.0, f32::NAN, 0.0]));
-    assert!(matches!(
-        BxmlDocument::new(nan_vec).to_bytes(),
-        Err(FormatError::CorruptArchive { .. })
-    ));
-
-    // NaN on decode
-    let mut valid_f32 = BxmlNode::new("Root");
-    valid_f32.attributes.insert("x".into(), BxmlValue::F32(1.0));
-    let mut bytes = BxmlDocument::new(valid_f32).to_bytes().unwrap();
-    let len = bytes.len();
-    bytes[len - 4..len].copy_from_slice(&f32::NAN.to_le_bytes());
-    assert!(matches!(
-        BxmlDocument::from_bytes(&bytes),
-        Err(FormatError::CorruptArchive { .. })
-    ));
-
-    // Trailing garbage bytes after root
-    let mut trailing = BxmlDocument::new(BxmlNode::new("Root")).to_bytes().unwrap();
-    trailing.push(0x99);
-    assert!(matches!(
-        BxmlDocument::from_bytes(&trailing),
-        Err(FormatError::CorruptArchive { .. })
-    ));
-
-    // Slack byte inside string table
+fn bxml_rejects_malformed_inputs() {
+    // Declared string table larger than its strings (slack byte).
     let mut slack = Vec::new();
     slack.extend_from_slice(b"BXML");
-    slack.extend_from_slice(&1u16.to_le_bytes());
-    slack.extend_from_slice(&0u16.to_le_bytes());
-    slack.extend_from_slice(&1u32.to_le_bytes()); // string_count = 1
-    slack.extend_from_slice(&6u32.to_le_bytes()); // 5 bytes string + 1 slack byte!
-    slack.extend_from_slice(&1u32.to_le_bytes());
+    slack.push(2);
+    slack.extend_from_slice(&1i32.to_le_bytes());
+    slack.extend_from_slice(&4i32.to_le_bytes()); // 3 bytes of string + 1 slack
+    slack.extend_from_slice(&1i16.to_le_bytes());
     slack.push(b'R');
-    slack.push(0x00); // slack
-    slack.extend_from_slice(&[0u8; 12]);
+    slack.push(0);
+    slack.extend_from_slice(&[1, 0x01, 0]);
     assert!(matches!(
         BxmlDocument::from_bytes(&slack),
         Err(FormatError::CorruptArchive { .. })
     ));
 
-    // Duplicate attribute keys on one node
-    let mut dup = Vec::new();
-    dup.extend_from_slice(b"BXML");
-    dup.extend_from_slice(&1u16.to_le_bytes());
-    dup.extend_from_slice(&0u16.to_le_bytes());
-    dup.extend_from_slice(&1u32.to_le_bytes());
-    dup.extend_from_slice(&5u32.to_le_bytes());
-    dup.extend_from_slice(&1u32.to_le_bytes());
-    dup.push(b'K');
-    dup.extend_from_slice(&0u32.to_le_bytes()); // tag_idx
-    dup.extend_from_slice(&2u32.to_le_bytes()); // attr_count = 2
-    dup.extend_from_slice(&0u32.to_le_bytes()); // child_count = 0
-    for _ in 0..2 {
-        dup.extend_from_slice(&0u32.to_le_bytes()); // same key_idx = 0
-        dup.push(0x03); // Bool
-        dup.push(0x01);
-    }
+    // Negative counts.
+    let mut neg = Vec::new();
+    neg.extend_from_slice(b"BXML");
+    neg.push(2);
+    neg.extend_from_slice(&(-1i32).to_le_bytes());
+    neg.extend_from_slice(&0i32.to_le_bytes());
+    assert!(matches!(
+        BxmlDocument::from_bytes(&neg),
+        Err(FormatError::BoundsOverflow { .. })
+    ));
+
+    // Duplicate attribute names on one node.
+    let mut dup = raw_bxml_header(2, &["K", "v"]);
+    dup.extend_from_slice(&[0x03, 0, 2, 0, 1, 0, 1]);
     assert!(matches!(
         BxmlDocument::from_bytes(&dup),
         Err(FormatError::CorruptArchive { .. })
     ));
 
-    // Unknown value tag 0x99 & invalid Bool byte 0x02 (Matrix #12)
-    let mut bad_tag = dup.clone();
-    // Rewrite attr_count to 1 and truncate second attr
-    bad_tag[25..29].copy_from_slice(&1u32.to_le_bytes());
-    bad_tag.truncate(39);
-    bad_tag[37] = 0x99;
+    // Out-of-range string index for the name, an attribute name and an attribute value.
+    for bad in [
+        vec![0x01u8, 9],
+        vec![0x03, 0, 1, 9, 0],
+        vec![0x03, 0, 1, 0, 9],
+    ] {
+        let mut raw = raw_bxml_header(2, &["R", "k"]);
+        raw.extend_from_slice(&bad);
+        assert!(matches!(
+            BxmlDocument::from_bytes(&raw),
+            Err(FormatError::BoundsOverflow { .. })
+        ));
+    }
+
+    // Invalid UTF-8 in the string table.
+    let mut bad_utf8 = Vec::new();
+    bad_utf8.extend_from_slice(b"BXML");
+    bad_utf8.push(2);
+    bad_utf8.extend_from_slice(&1i32.to_le_bytes());
+    bad_utf8.extend_from_slice(&3i32.to_le_bytes());
+    bad_utf8.extend_from_slice(&1i16.to_le_bytes());
+    bad_utf8.push(0xFF);
+    bad_utf8.extend_from_slice(&[1, 0x01, 0]);
     assert!(matches!(
-        BxmlDocument::from_bytes(&bad_tag),
-        Err(FormatError::InvalidValueTag { tag: 0x99, .. })
+        BxmlDocument::from_bytes(&bad_utf8),
+        Err(FormatError::InvalidUtf8 { .. })
     ));
 
-    let mut bad_bool = bad_tag.clone();
-    bad_bool[37] = 0x03; // Bool tag
-    bad_bool[38] = 0x02; // Invalid bool byte
+    // Wrong magic.
     assert!(matches!(
-        BxmlDocument::from_bytes(&bad_bool),
-        Err(FormatError::InvalidValueTag { tag: 0x02, .. })
+        BxmlDocument::from_bytes(b"XMLB\x02"),
+        Err(FormatError::InvalidMagic { .. })
     ));
+}
 
-    // Out-of-range string index (Matrix #11)
-    let mut bad_idx = BxmlDocument::new(BxmlNode::new("Root")).to_bytes().unwrap();
-    // Overwrite tag_idx right after string table
-    let tag_idx_pos = bad_idx.len() - 12;
-    bad_idx[tag_idx_pos..tag_idx_pos + 4].copy_from_slice(&99u32.to_le_bytes());
-    assert!(matches!(
-        BxmlDocument::from_bytes(&bad_idx),
-        Err(FormatError::BoundsOverflow { .. })
-    ));
+#[test]
+fn bxml_preserves_unknown_flag_bits() {
+    let mut raw = raw_bxml_header(2, &["R"]);
+    raw.extend_from_slice(&[0x81, 0]); // IsNode + unknown high bit
+    let doc = BxmlDocument::from_bytes(&raw).unwrap();
+    assert_eq!(doc.root.extra_flags, 0x80);
+    assert_eq!(doc.to_bytes().unwrap(), raw);
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,51 +1062,28 @@ fn adversarial_malformed_matrix_never_panics() {
     // Matrix #10: BXML string_count = 0x7FFF_FFFF in small buffer
     let mut oom_bxml = Vec::new();
     oom_bxml.extend_from_slice(b"BXML");
-    oom_bxml.extend_from_slice(&1u16.to_le_bytes());
-    oom_bxml.extend_from_slice(&0u16.to_le_bytes());
-    oom_bxml.extend_from_slice(&0x7FFF_FFFFu32.to_le_bytes());
-    oom_bxml.extend_from_slice(&8u32.to_le_bytes());
+    oom_bxml.push(2);
+    oom_bxml.extend_from_slice(&0x7FFF_FFFFi32.to_le_bytes());
+    oom_bxml.extend_from_slice(&8i32.to_le_bytes());
     oom_bxml.extend_from_slice(&[0u8; 8]);
     assert!(matches!(
         BxmlDocument::from_bytes(&oom_bxml),
         Err(FormatError::BoundsOverflow { .. })
     ));
 
-    // Matrix #10b: BXML attr_count = 0xFFFF_FFFF and child_count = 0xFFFF_FFFF in small buffer
-    let mut oom_bxml_attr = BxmlDocument::new(BxmlNode::new("R")).to_bytes().unwrap();
-    let node_hdr = oom_bxml_attr.len() - 12;
-    oom_bxml_attr[node_hdr + 4..node_hdr + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+    // Matrix #10b: BXML attr_count = 255 and child_count = 0x7FFF in a tiny buffer
+    let mut oom_bxml_attr = raw_bxml_header(2, &["R"]);
+    oom_bxml_attr.extend_from_slice(&[0x03, 0, 0xFF]);
     assert!(matches!(
         BxmlDocument::from_bytes(&oom_bxml_attr),
-        Err(FormatError::BoundsOverflow { .. })
+        Err(FormatError::Truncated { .. })
     ));
-
-    let mut oom_bxml_child = BxmlDocument::new(BxmlNode::new("R")).to_bytes().unwrap();
-    let node_hdr = oom_bxml_child.len() - 12;
-    oom_bxml_child[node_hdr + 8..node_hdr + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut oom_bxml_child = raw_bxml_header(2, &["R"]);
+    oom_bxml_child.extend_from_slice(&[0x05, 0]);
+    oom_bxml_child.extend_from_slice(&0x7FFFi16.to_le_bytes());
     assert!(matches!(
         BxmlDocument::from_bytes(&oom_bxml_child),
-        Err(FormatError::BoundsOverflow { .. })
-    ));
-
-    // Matrix #11b: BXML out-of-range key_idx and BxmlValue::String(idx >= string_count)
-    let mut one_str_node = BxmlNode::new("R");
-    one_str_node
-        .attributes
-        .insert("k".into(), BxmlValue::String("v".into()));
-    let valid_attr_bytes = BxmlDocument::new(one_str_node).to_bytes().unwrap();
-    let attr_start = valid_attr_bytes.len() - 9; // 4 key_idx + 1 tag + 4 str_idx
-    let mut bad_key_idx = valid_attr_bytes.clone();
-    bad_key_idx[attr_start..attr_start + 4].copy_from_slice(&999u32.to_le_bytes());
-    assert!(matches!(
-        BxmlDocument::from_bytes(&bad_key_idx),
-        Err(FormatError::BoundsOverflow { .. })
-    ));
-    let mut bad_val_str_idx = valid_attr_bytes;
-    bad_val_str_idx[attr_start + 5..attr_start + 9].copy_from_slice(&999u32.to_le_bytes());
-    assert!(matches!(
-        BxmlDocument::from_bytes(&bad_val_str_idx),
-        Err(FormatError::BoundsOverflow { .. })
+        Err(FormatError::Truncated { .. })
     ));
 
     // Matrix #15: .str odd UTF-16LE byte length, unpaired surrogate 0xD800, invalid UTF-8
@@ -1344,28 +1371,17 @@ fn inspect_bytes_serializes_cleanly_to_json_for_all_formats() {
 
 #[test]
 fn regression_c2_b1_bxml_interned_string_clone_oom_bomb_rejected() {
-    // 62.8 KiB BXML with 1x 32 KiB string referenced by 2,500 leaf child tags (~82 MiB without budget).
-    let mut buf = Vec::new();
-    buf.extend_from_slice(b"BXML");
-    buf.extend_from_slice(&1u16.to_le_bytes()); // version
-    buf.extend_from_slice(&0u16.to_le_bytes()); // flags
-    buf.extend_from_slice(&1u32.to_le_bytes()); // string_count = 1
-    buf.extend_from_slice(&(4u32 + 32_768).to_le_bytes()); // string_table_bytes
-    buf.extend_from_slice(&32_768u32.to_le_bytes());
-    buf.extend(std::iter::repeat_n(b'A', 32_768));
-
-    // Root node: tag_idx=0, attr_count=0, child_count=2500
-    buf.extend_from_slice(&0u32.to_le_bytes());
-    buf.extend_from_slice(&0u32.to_le_bytes());
-    buf.extend_from_slice(&2_500u32.to_le_bytes());
-    for _ in 0..2_500 {
-        buf.extend_from_slice(&0u32.to_le_bytes()); // tag_idx = 0
-        buf.extend_from_slice(&0u32.to_le_bytes()); // attr_count = 0
-        buf.extend_from_slice(&0u32.to_le_bytes()); // child_count = 0
+    // ~62 KiB BXML: one 32 KiB string referenced by 15,000 leaf tags (~480 MiB without a budget).
+    let long = "A".repeat(32_000);
+    let mut buf = raw_bxml_header(2, &[long.as_str()]);
+    buf.extend_from_slice(&[0x05, 0]);
+    buf.extend_from_slice(&15_000i16.to_le_bytes());
+    for _ in 0..15_000 {
+        buf.extend_from_slice(&[0x01, 0]);
     }
 
     let err = BxmlDocument::from_bytes(&buf)
-        .expect_err("quadratic interned-string clone bomb must fail with BoundsOverflow");
+        .expect_err("interned-string clone bomb must fail with BoundsOverflow");
     assert!(
         matches!(err, FormatError::BoundsOverflow { .. }),
         "expected BoundsOverflow, got {err:?}"
@@ -1374,22 +1390,13 @@ fn regression_c2_b1_bxml_interned_string_clone_oom_bomb_rejected() {
 
 #[test]
 fn regression_c2_b2_bxml_nested_vec_with_capacity_oom_bomb_rejected_immediately() {
-    // 52.2 KiB BXML: 256 nested nodes each claiming child_count=4096 + 4096*12 padding bytes.
-    let mut buf = Vec::new();
-    buf.extend_from_slice(b"BXML");
-    buf.extend_from_slice(&1u16.to_le_bytes());
-    buf.extend_from_slice(&0u16.to_le_bytes());
-    buf.extend_from_slice(&1u32.to_le_bytes()); // 1 string ("N")
-    buf.extend_from_slice(&5u32.to_le_bytes());
-    buf.extend_from_slice(&1u32.to_le_bytes());
-    buf.push(b'N');
-
+    // 256 nested nodes each claiming 4096 children, padded so each claim alone looks plausible.
+    let mut buf = raw_bxml_header(2, &["N"]);
     for _ in 0..256 {
-        buf.extend_from_slice(&0u32.to_le_bytes()); // tag_idx = 0
-        buf.extend_from_slice(&0u32.to_le_bytes()); // attr_count = 0
-        buf.extend_from_slice(&4_096u32.to_le_bytes()); // child_count = 4096
+        buf.extend_from_slice(&[0x05, 0]);
+        buf.extend_from_slice(&4_096i16.to_le_bytes());
     }
-    buf.extend(std::iter::repeat_n(0u8, 4_096 * 12));
+    buf.extend(std::iter::repeat_n(0u8, 4_096 * 2));
 
     let err = BxmlDocument::from_bytes(&buf)
         .expect_err("nested pending-child pre-allocation bomb must be rejected early");
@@ -1399,7 +1406,7 @@ fn regression_c2_b2_bxml_nested_vec_with_capacity_oom_bomb_rejected_immediately(
             FormatError::Truncated {
                 context: "bxml.node.pending_children",
                 ..
-            } | FormatError::BoundsOverflow { .. }
+            }
         ),
         "expected early pending_children rejection (not DepthLimitExceeded), got {err:?}"
     );

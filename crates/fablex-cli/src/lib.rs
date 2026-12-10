@@ -31,6 +31,7 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_addrlib::CRATE_NAME,
     fablex_scene::CRATE_NAME,
     fablex_script::CRATE_NAME,
+    "fablex-bxml",
 ];
 
 /// Verifies `forzatech-formats` link in `fablex-cli`.
