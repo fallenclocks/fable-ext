@@ -1011,7 +1011,17 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
             cb,
         );
     }
-    for work in crate::selftest::tick(&facts) {
+    let deferred = crate::selftest::tick(&facts);
+    if crate::selftest::wants_contract() {
+        // The real bridge: domains it has not implemented against the game report SKIP.
+        let results = fablex_bridge_api::contract::run(
+            &*rt.bridge,
+            fablex_bridge_api::contract::Backing::Native,
+            fablex_bridge_api::contract::Context::InGame,
+        );
+        crate::selftest::contract_result(&results, rt.frames_ticked);
+    }
+    for work in deferred {
         match work {
             Deferred::CosaveRoundtrip { save_path } => {
                 let frame = rt.frames_ticked;

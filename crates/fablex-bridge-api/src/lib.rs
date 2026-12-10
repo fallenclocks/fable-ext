@@ -11,6 +11,7 @@
 #![deny(missing_docs)]
 
 pub mod bridge;
+pub mod contract;
 pub mod domains;
 pub mod error;
 pub mod gameplay;

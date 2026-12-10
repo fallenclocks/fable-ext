@@ -1008,16 +1008,6 @@ impl Runner {
                 let detail = format!("after {since_live} frames");
                 self.settle("world.ready", Status::Pass, &detail, frame);
             }
-            if self.wants("domains.contract") {
-                // The engine bridge is still mock-backed, so the contract suite cannot
-                // pass in-game yet; it reports why instead of passing against mock state.
-                self.settle(
-                    "domains.contract",
-                    Status::Skip,
-                    "all gameplay domains are mock-backed on this build (not implemented natively)",
-                    frame,
-                );
-            }
         }
         if let Some(world_at) = self.world_since_frame {
             if self.wants("cosave.disk_roundtrip") && !self.cosave_requested {
@@ -1118,6 +1108,52 @@ impl Runner {
                 }
             }
         }
+    }
+
+    /// `true` while `domains.contract` waits for the runtime to run the suite.
+    #[must_use]
+    pub fn wants_contract(&self) -> bool {
+        self.world_since_frame.is_some() && self.wants("domains.contract")
+    }
+
+    /// Results of the engine contract suite (run by the runtime against its bridge).
+    pub fn on_contract(&mut self, results: &[fablex_bridge_api::contract::CaseResult], frame: u64) {
+        use fablex_bridge_api::contract::{tally, Verdict};
+        let (pass, fail, skip) = tally(results);
+        let failed: Vec<String> = results
+            .iter()
+            .filter(|r| r.verdict == Verdict::Fail)
+            .map(|r| format!("{}: {}", r.id, r.detail))
+            .collect();
+        let skip_reasons: BTreeSet<&str> = results
+            .iter()
+            .filter(|r| r.verdict == Verdict::Skip)
+            .map(|r| r.detail.as_str())
+            .collect();
+        let detail = format!(
+            "{pass} pass, {fail} fail, {skip} skip{}{}",
+            if failed.is_empty() {
+                String::new()
+            } else {
+                format!("; failed: {}", failed.join("; "))
+            },
+            if skip_reasons.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; skipped: {}",
+                    skip_reasons.into_iter().collect::<Vec<_>>().join("; ")
+                )
+            }
+        );
+        let status = if fail > 0 {
+            Status::Fail
+        } else if pass == 0 {
+            Status::Skip
+        } else {
+            Status::Pass
+        };
+        self.settle("domains.contract", status, &detail, frame);
     }
 
     /// Result of the deferred co-save round trip.
@@ -1260,6 +1296,19 @@ pub fn tick(facts: &TickFacts) -> Vec<Deferred> {
             .on_report(&id, &status, &detail, facts.frames_ticked);
     }
     g.runner.on_tick(facts)
+}
+
+/// `true` when the runner wants the engine contract suite run now.
+#[must_use]
+pub fn wants_contract() -> bool {
+    global().as_ref().is_some_and(|g| g.runner.wants_contract())
+}
+
+/// Records the engine contract suite results.
+pub fn contract_result(results: &[fablex_bridge_api::contract::CaseResult], frame: u64) {
+    if let Some(g) = global().as_mut() {
+        g.runner.on_contract(results, frame);
+    }
 }
 
 /// Records the co-save round trip result.
@@ -1427,6 +1476,14 @@ mod tests {
         }
         assert_eq!(deferred.len(), 1);
         assert_eq!(r.status("world.ready"), Some(Status::Pass));
+        assert!(r.wants_contract());
+        let skipped = vec![fablex_bridge_api::contract::CaseResult {
+            id: "gameplay.health_roundtrip".into(),
+            verdict: fablex_bridge_api::contract::Verdict::Skip,
+            backing: fablex_bridge_api::contract::Backing::Native,
+            detail: "gameplay functions are not mapped on this build".into(),
+        }];
+        r.on_contract(&skipped, 3);
         assert_eq!(r.status("domains.contract"), Some(Status::Skip));
         r.on_cosave_result(Ok("ok".into()), 4);
         assert_eq!(r.status("cosave.disk_roundtrip"), Some(Status::Pass));
