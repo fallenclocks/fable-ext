@@ -102,6 +102,12 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
                 False,
             ),
             mobase.PluginSetting(
+                "show_content_rating",
+                "List mods whose manifest declares content_rating 'mature' as an info entry "
+                "(information only; nothing is filtered)",
+                False,
+            ),
+            mobase.PluginSetting(
                 "run_install_doctor",
                 "Run 'fablex doctor' to check the FableExt install itself (proxy DLL, runtime files, game version)",
                 True,
@@ -425,6 +431,21 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
                     continue
                 problems.append(self._format_cli_diagnostic(diag))
 
+        mature = self.mature_mods(payload)
+        if mature and self._get_bool_setting("show_content_rating", False):
+            problems.append(
+                _DiagnoseProblem(
+                    short_desc=f"Content rating mature: {', '.join(mature)}",
+                    full_desc=(
+                        "These mods declare content_rating 'mature' in manifest.json.\n"
+                        f"Mods: {', '.join(mature)}\n"
+                        "This is information only. FableExt does not block, hide or reorder them. "
+                        "Turn off 'show_content_rating' in the FableExt Diagnostics settings "
+                        "to hide this entry."
+                    ),
+                )
+            )
+
         if proc.returncode != 0 and not problems:
             problems.append(
                 _DiagnoseProblem(
@@ -493,6 +514,14 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
                 _DiagnoseProblem(short_desc=f"FableExt install: {title}", full_desc="\n".join(lines))
             )
         return problems
+
+    @staticmethod
+    def mature_mods(payload: dict[str, Any]) -> list[str]:
+        """Mods rated ``mature`` in a ``fablex check --json`` report, sorted."""
+        raw = payload.get("content_ratings")
+        if not isinstance(raw, dict):
+            return []
+        return sorted(str(mod) for mod, rating in raw.items() if rating == "mature")
 
     @staticmethod
     def _format_cli_diagnostic(diag: dict[str, Any]) -> _DiagnoseProblem:

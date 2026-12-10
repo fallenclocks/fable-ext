@@ -152,7 +152,28 @@ pub fn generate_luals_stubs() -> String {
          ---@return boolean\n\
          function FablexCoSave.delete(key) end\n\n\
          ---@return string[]\n\
-         function FablexCoSave.list_keys() end\n"
+         function FablexCoSave.list_keys() end\n\n\
+         ---Data this mod keeps for one actor, saved with the game and dropped when the actor is gone.\n\
+         ---@class FablexActorCoSave\n\
+         ---@field id string the actor's persistent ID, as a decimal string\n\
+         local FablexActorCoSave = {{}}\n\n\
+         ---@param key string\n\
+         ---@return FablexJsonValue\n\
+         function FablexActorCoSave:get(key) end\n\n\
+         ---Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.\n\
+         ---@param key string\n\
+         ---@param value FablexJsonValue\n\
+         function FablexActorCoSave:set(key, value) end\n\n\
+         ---@param key string\n\
+         ---@return boolean removed\n\
+         function FablexActorCoSave:delete(key) end\n\n\
+         ---@return string[]\n\
+         function FablexActorCoSave:keys() end\n\n\
+         ---Opens this mod's per-actor co-save for `actor`: a persistent actor ID (integer or decimal\n\
+         ---string) or a table with a `persistent_id` field. Needs the `cosave.actor` capability.\n\
+         ---@param actor integer|string|{{persistent_id: integer|string}}\n\
+         ---@return FablexActorCoSave\n\
+         function FablexCoSave.actor(actor) end\n"
     )
     .expect("in-memory write");
 
@@ -411,6 +432,40 @@ pub fn generate_luals_stubs() -> String {
     )
     .expect("in-memory write");
 
+    // Framework-to-framework interop
+    writeln!(
+        out,
+        "---@class FablexInterop\n\
+         local FablexInterop = {{}}\n\n\
+         ---Publishes interface `<this mod id>/<name>`. Only valid while this mod's scripts load.\n\
+         ---Declare it in the manifest's `provides` table so other mods can require it.\n\
+         ---Each handler receives one JSON-like argument and returns one JSON-like result.\n\
+         ---@param name string short interface name, e.g. \"bodies\"\n\
+         ---@param version string semver, e.g. \"1.2.0\"\n\
+         ---@param handlers table<string, fun(args: FablexJsonValue): FablexJsonValue>\n\
+         ---@return string full_name \"<mod id>/<name>\"\n\
+         function FablexInterop.provide(name, version, handlers) end\n\n\
+         ---Calls `method` on interface `full_name` (\"<mod id>/<name>\").\n\
+         ---@param full_name string\n\
+         ---@param method string\n\
+         ---@param args? FablexJsonValue\n\
+         ---@return FablexJsonValue? result\n\
+         ---@return string? error\n\
+         function FablexInterop.call(full_name, method, args) end\n\n\
+         ---The version a provider published for `full_name`, or nil when nobody provides it.\n\
+         ---@param full_name string\n\
+         ---@return string?\n\
+         function FablexInterop.version(full_name) end\n\n\
+         ---Returns a proxy whose fields are the interface's methods: `api.method(args)` or\n\
+         ---`api:method(args)`. Each call returns `result` or `nil, error`.\n\
+         ---@param full_name string\n\
+         ---@param requirement? string semver requirement, e.g. \"^1.2\"\n\
+         ---@return table<string, fun(...): FablexJsonValue?, string?>? proxy\n\
+         ---@return string? error\n\
+         function FablexInterop.get(full_name, requirement) end\n"
+    )
+    .expect("in-memory write");
+
     // Domain Container & Root FablexApi Global
     writeln!(
         out,
@@ -431,6 +486,7 @@ pub fn generate_luals_stubs() -> String {
          ---@field hooks FablexHooks\n\
          ---@field domains FablexDomains\n\
          ---@field addr FablexAddr\n\
+         ---@field interop FablexInterop\n\
          fablex = {{}}\n\
          fablex.log = FablexLog\n\
          fablex.mod = FablexModInfo\n\
@@ -439,7 +495,13 @@ pub fn generate_luals_stubs() -> String {
          fablex.events = FablexEvents\n\
          fablex.hooks = FablexHooks\n\
          fablex.domains = FablexDomains\n\
-         fablex.addr = FablexAddr\n\n\
+         fablex.addr = FablexAddr\n\
+         fablex.interop = FablexInterop\n\n\
+         ---True when the running engine bridge offers capability `name`\n\
+         ---(for example \"core.interop\", \"cosave.actor\", \"actors.identity\").\n\
+         ---@param name string\n\
+         ---@return boolean\n\
+         function fablex.has(name) end\n\n\
          ---Runs `callback` once, `seconds` of game time from now (at the earliest next frame).\n\
          ---Counts toward this mod's per-frame budget when it runs.\n\
          ---@param seconds number 0 to 31536000\n\

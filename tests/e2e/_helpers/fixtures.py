@@ -19,13 +19,13 @@ from _helpers.schema_validator import resolve_schema_property
 def _default_abi_version(schema: dict[str, Any] | None) -> str:
     """Inspect ``manifest.schema.json`` for 2-part vs 3-part ``abi_version`` pattern (BR-05)."""
     if schema is None:
-        return "0.1"
+        return "0.2"
     abi_prop = resolve_schema_property(schema, "abi_version")
     if isinstance(abi_prop, dict):
         pat = abi_prop.get("pattern")
         if isinstance(pat, str) and pat.count(r"\.") >= 2:
-            return "0.1.0"
-    return "0.1"
+            return "0.2.0"
+    return "0.2"
 
 
 def make_unsupported_abi_version(
@@ -510,7 +510,7 @@ def make_mock_crash_report_zip(
     environment = {
         "os": "Windows 11 x64",
         "dx12_adapter": "Microsoft Basic Render Driver (WARP)",
-        "fablex_abi": "0.1",
+        "fablex_abi": "0.2",
     }
     log_lines = [
         json.dumps(

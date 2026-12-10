@@ -3,7 +3,7 @@
   "mod_id": "lua-npc-inspector",
   "name": "Lua NPC Inspector",
   "version": "0.1.0",
-  "abi_version": "0.1",
+  "abi_version": "0.2",
   "author": "FableExt Contributors",
   "description": "Tier 2 sandboxed Lua 5.4 starter mod inspecting NPC social state and UI menu transitions with safe domain capability gating.",
   "license": "MIT",
