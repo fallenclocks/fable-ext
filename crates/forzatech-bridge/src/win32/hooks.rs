@@ -10,19 +10,36 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use minhook::MinHook;
-use windows::core::{s, w, Interface, GUID, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{E_FAIL, HANDLE, HWND};
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT};
+use windows::core::{s, w, IUnknown, Interface, BOOL, GUID, HRESULT, PCWSTR};
+use windows::Win32::Foundation::{
+    E_FAIL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+use windows::Win32::Graphics::Direct3D12::{
+    D3D12CreateDevice, ID3D12CommandQueue, ID3D12Device, D3D12_COMMAND_LIST_TYPE_DIRECT,
+    D3D12_COMMAND_QUEUE_DESC, D3D12_COMMAND_QUEUE_FLAG_NONE,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_IGNORE, DXGI_COLOR_SPACE_TYPE, DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIFactory2, IDXGIFactory2_Vtbl, IDXGISwapChain, IDXGISwapChain3,
-    IDXGISwapChain3_Vtbl, IDXGISwapChain_Vtbl, DXGI_PRESENT, DXGI_PRESENT_PARAMETERS,
-    DXGI_SWAP_CHAIN_DESC1,
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory2, IDXGIFactory2_Vtbl, IDXGIFactory4,
+    IDXGIOutput, IDXGISwapChain, IDXGISwapChain3, IDXGISwapChain3_Vtbl, IDXGISwapChain_Vtbl,
+    DXGI_PRESENT, DXGI_PRESENT_PARAMETERS, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
     FILE_CREATION_DISPOSITION, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, EnumWindows, GetWindowThreadProcessId,
+    IsWindowVisible, RegisterClassExW, UnregisterClassW, WINDOW_EX_STYLE, WNDCLASSEXW,
+    WS_OVERLAPPEDWINDOW,
+};
 
 use crate::recon::ReconLogger;
 use crate::vfs::{InHookGuard, VfsOverrideTable};
@@ -45,6 +62,9 @@ static ORIG_CREATE_SWAPCHAIN: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static IN_DXGI_PRESENT: Cell<bool> = const { Cell::new(false) };
+    /// Set while the late-boot probe creates its own swapchain, so the creation detours
+    /// don't treat it as the game's.
+    static IN_LATE_PROBE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `{6924ea0c-c3cd-4826-b10a-f64f4ed927c1}` (`IID_IDStorageFactory`).
@@ -136,6 +156,7 @@ pub(crate) fn install_hooks_once(
         if install_dx12 {
             install_dx12_vtable_hooks(&mut seen_targets);
             input::install_dynamic_xinput_hook();
+            spawn_late_swapchain_watch();
         }
 
         // SAFETY: Enable all queued MinHook detours atomically.
@@ -275,13 +296,210 @@ fn install_dx12_vtable_hooks(seen: &mut HashSet<usize>) {
         .extend(seen.iter().copied());
 }
 
+/// Late boot: how long one of our process's windows must be visible, with no swapchain
+/// creation observed, before we assume the game created its swapchain before our hooks.
+const LATE_SWAPCHAIN_GRACE_MS: u32 = 5_000;
+const LATE_SWAPCHAIN_POLL_MS: u32 = 250;
+/// Stop watching after this long (a process that never shows a window never presents).
+const LATE_SWAPCHAIN_GIVE_UP_MS: u32 = 180_000;
+
+/// Starts a watcher for the late-boot case (fallback thread, 5 s IAT safety net, forced
+/// fallback): if the game already created its swapchain before our creation detours were
+/// installed, Present is never hooked from it. When a window of ours stays visible for
+/// [`LATE_SWAPCHAIN_GRACE_MS`] without a creation call, Present/ResizeBuffers are hooked
+/// from a throwaway probe swapchain instead, and a recon warning is written. The overlay
+/// stays off for such pre-existing swapchains, because their creation queue is unknown.
+fn spawn_late_swapchain_watch() {
+    let _ = std::thread::Builder::new()
+        .name("fablex-late-swapchain".into())
+        .spawn(|| {
+            let mut visible_ms = 0u32;
+            let mut total_ms = 0u32;
+            while total_ms < LATE_SWAPCHAIN_GIVE_UP_MS {
+                std::thread::sleep(std::time::Duration::from_millis(u64::from(
+                    LATE_SWAPCHAIN_POLL_MS,
+                )));
+                total_ms += LATE_SWAPCHAIN_POLL_MS;
+                if ORIG_PRESENT.load(Ordering::Acquire) != 0 {
+                    return; // A game swapchain creation was observed and hooked.
+                }
+                if process_has_visible_window() {
+                    visible_ms += LATE_SWAPCHAIN_POLL_MS;
+                } else {
+                    visible_ms = 0;
+                }
+                if visible_ms >= LATE_SWAPCHAIN_GRACE_MS {
+                    hook_present_from_probe_swapchain();
+                    return;
+                }
+            }
+        });
+}
+
+unsafe extern "system" fn find_visible_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let mut pid = 0u32;
+    // SAFETY: `hwnd` comes from EnumWindows; `pid` is writable.
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    // SAFETY: `lparam` carries a pointer to the caller's `(u32, bool)` for this call only.
+    let state = unsafe { &mut *(lparam.0 as *mut (u32, bool)) };
+    // SAFETY: Plain query on a window handle.
+    if pid == state.0 && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        state.1 = true;
+        return BOOL(0); // Stop enumerating.
+    }
+    BOOL(1)
+}
+
+fn process_has_visible_window() -> bool {
+    // SAFETY: No preconditions.
+    let mut state = (unsafe { GetCurrentProcessId() }, false);
+    // SAFETY: The callback only touches `state` during this call.
+    let _ = unsafe {
+        EnumWindows(
+            Some(find_visible_window),
+            LPARAM(&mut state as *mut (u32, bool) as isize),
+        )
+    };
+    state.1
+}
+
+unsafe extern "system" fn probe_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // SAFETY: Default handling for the hidden probe window.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+/// Creates a hidden window, a device, a queue and a tiny swapchain only to read the DXGI
+/// swapchain vtable, hooks it, then destroys everything. Used only in the late-boot case.
+fn hook_present_from_probe_swapchain() {
+    let class_name = w!("FableExtLateSwapchainProbe");
+    // SAFETY: NULL module = host EXE handle.
+    let hinstance = unsafe { GetModuleHandleW(PCWSTR::null()) }
+        .map(|h| HINSTANCE(h.0))
+        .unwrap_or_default();
+    let wc = WNDCLASSEXW {
+        cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(probe_wnd_proc),
+        hInstance: hinstance,
+        lpszClassName: class_name,
+        ..Default::default()
+    };
+    // SAFETY: Registering a private window class with a valid descriptor.
+    let atom = unsafe { RegisterClassExW(&wc) };
+    // SAFETY: Creating a hidden (never shown) 64x64 window.
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class_name,
+            w!("FableExtProbe"),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            64,
+            64,
+            None,
+            None,
+            Some(hinstance),
+            None,
+        )
+    };
+    let hooked = match hwnd {
+        Ok(hwnd) => {
+            let hooked = probe_swapchain_on(hwnd);
+            // SAFETY: Destroying the window we created above.
+            let _ = unsafe { DestroyWindow(hwnd) };
+            hooked
+        }
+        Err(_) => false,
+    };
+    if atom != 0 {
+        // SAFETY: Unregistering the class we registered above.
+        let _ = unsafe { UnregisterClassW(class_name, Some(hinstance)) };
+    }
+    if let Some(recon) = RECON_HOOK_CONTEXT.get() {
+        recon.record_dxgi(if hooked {
+            "late boot: no swapchain creation observed; Present hooked from a probe swapchain \
+             (overlay stays off for the pre-existing swapchain)"
+                .to_string()
+        } else {
+            "late boot: no swapchain creation observed and the probe swapchain failed; \
+             Present is not hooked"
+                .to_string()
+        });
+    }
+}
+
+fn probe_swapchain_on(hwnd: HWND) -> bool {
+    // SAFETY: Creating a DXGI factory has no side effects beyond the object itself.
+    let Ok(factory4) = (unsafe { CreateDXGIFactory1::<IDXGIFactory4>() }) else {
+        return false;
+    };
+    let mut device_opt: Option<ID3D12Device> = None;
+    // SAFETY: Creating a device on the default adapter; WARP if that fails.
+    if unsafe { D3D12CreateDevice(None::<&IUnknown>, D3D_FEATURE_LEVEL_11_0, &mut device_opt) }
+        .is_err()
+    {
+        if let Ok(warp) = unsafe { factory4.EnumWarpAdapter::<IDXGIAdapter>() } {
+            let _ = unsafe { D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device_opt) };
+        }
+    }
+    let Some(device) = device_opt else {
+        return false;
+    };
+    let q_desc = D3D12_COMMAND_QUEUE_DESC {
+        Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+        Priority: 0,
+        Flags: D3D12_COMMAND_QUEUE_FLAG_NONE,
+        NodeMask: 0,
+    };
+    // SAFETY: Valid queue descriptor.
+    let Ok(queue) = (unsafe { device.CreateCommandQueue::<ID3D12CommandQueue>(&q_desc) }) else {
+        return false;
+    };
+    let Ok(factory2) = factory4.cast::<IDXGIFactory2>() else {
+        return false;
+    };
+    let sc_desc = DXGI_SWAP_CHAIN_DESC1 {
+        Width: 64,
+        Height: 64,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        Stereo: false.into(),
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        Scaling: DXGI_SCALING_STRETCH,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+        Flags: 0,
+    };
+    IN_LATE_PROBE.with(|f| f.set(true));
+    // SAFETY: Valid queue, window and descriptor; goes through our creation detour, which
+    // skips it because `IN_LATE_PROBE` is set.
+    let sc = unsafe {
+        factory2.CreateSwapChainForHwnd(&queue, hwnd, &sc_desc, None, None::<&IDXGIOutput>)
+    };
+    IN_LATE_PROBE.with(|f| f.set(false));
+    let Ok(sc1) = sc else {
+        return false;
+    };
+    hook_game_swapchain_vtable(sc1.as_raw(), "late-boot probe swapchain");
+    ORIG_PRESENT.load(Ordering::Acquire) != 0
+}
+
 /// Hook targets already installed (shared by the one-time install and the lazy
 /// swapchain-vtable install).
 static SWAPCHAIN_HOOK_TARGETS: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
 
 /// Hooks Present/Present1/ResizeBuffers/ResizeBuffers1/SetColorSpace1 using the vtable of
 /// a swapchain the game just created. Idempotent per target address.
-fn hook_game_swapchain_vtable(raw_swapchain: *mut c_void) {
+fn hook_game_swapchain_vtable(raw_swapchain: *mut c_void, source: &str) {
     if raw_swapchain.is_null() {
         return;
     }
@@ -351,7 +569,7 @@ fn hook_game_swapchain_vtable(raw_swapchain: *mut c_void) {
     }
     if let Some(recon) = RECON_HOOK_CONTEXT.get() {
         recon.record_dxgi(format!(
-            "swapchain vtable hooked from game swapchain sc=0x{:X} vtbl=0x{:X}",
+            "swapchain vtable hooked from {source} sc=0x{:X} vtbl=0x{:X}",
             raw_swapchain as usize, vt0 as *const IDXGISwapChain_Vtbl as usize
         ));
     }
@@ -499,8 +717,10 @@ unsafe extern "system" fn create_swap_chain_for_hwnd_detour(
     };
     if hr.is_ok() && !pp_swapchain.is_null() {
         let sc_raw = unsafe { *pp_swapchain };
-        dx12_overlay::observe_swapchain_created(p_device, sc_raw);
-        hook_game_swapchain_vtable(sc_raw);
+        if !IN_LATE_PROBE.with(Cell::get) {
+            dx12_overlay::observe_swapchain_created(p_device, sc_raw);
+            hook_game_swapchain_vtable(sc_raw, "game swapchain");
+        }
     }
     hr
 }
@@ -516,8 +736,10 @@ unsafe extern "system" fn create_swap_chain_detour(
     let hr = unsafe { func(this, p_device, p_desc, pp_swapchain) };
     if hr.is_ok() && !pp_swapchain.is_null() {
         let sc_raw = unsafe { *pp_swapchain };
-        dx12_overlay::observe_swapchain_created(p_device, sc_raw);
-        hook_game_swapchain_vtable(sc_raw);
+        if !IN_LATE_PROBE.with(Cell::get) {
+            dx12_overlay::observe_swapchain_created(p_device, sc_raw);
+            hook_game_swapchain_vtable(sc_raw, "game swapchain");
+        }
     }
     hr
 }
