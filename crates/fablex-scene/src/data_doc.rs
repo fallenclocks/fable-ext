@@ -98,6 +98,58 @@ impl TypedValue {
         }
     }
 
+    /// Infers a typed view of a text attribute value without losing information.
+    ///
+    /// Engine data files store every attribute as text. A value becomes `Bool`, `I32` or `F32`
+    /// only when [`TypedValue::to_attr_string`] would print it back exactly as written, so
+    /// `"25"` is `I32(25)` but `"25.0"`, `"0x10"` and `"+5"` stay `String`. Writing an
+    /// unchanged value therefore reproduces the original text byte for byte.
+    #[must_use]
+    pub fn infer_from_attr_string(raw: &str) -> Self {
+        match raw {
+            "true" => return Self::Bool(true),
+            "false" => return Self::Bool(false),
+            _ => {}
+        }
+        if let Ok(v) = raw.parse::<i32>() {
+            if v.to_string() == raw {
+                return Self::I32(v);
+            }
+        }
+        if let Ok(v) = raw.parse::<f32>() {
+            if v.is_finite() && v.to_string() == raw {
+                return Self::F32(v);
+            }
+        }
+        Self::String(raw.to_owned())
+    }
+
+    /// Formats this value as attribute text for an engine data file.
+    ///
+    /// Returns `None` for NaN floats. `Vec3` is written as `x,y,z` and `Hash` as `0x` plus 16
+    /// hex digits; neither form has been confirmed against shipped game data yet.
+    #[must_use]
+    pub fn to_attr_string(&self) -> Option<String> {
+        Some(match self {
+            Self::I32(v) => v.to_string(),
+            Self::F32(v) => {
+                if v.is_nan() {
+                    return None;
+                }
+                v.to_string()
+            }
+            Self::Bool(v) => v.to_string(),
+            Self::Vec3(lanes) => {
+                if lanes.iter().any(|l| l.is_nan()) {
+                    return None;
+                }
+                format!("{},{},{}", lanes[0], lanes[1], lanes[2])
+            }
+            Self::String(s) => s.clone(),
+            Self::Hash(h) => format!("0x{h:016x}"),
+        })
+    }
+
     /// Formats a concise human-readable representation for provenance traces.
     #[must_use]
     pub fn display_compact(&self) -> String {

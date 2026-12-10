@@ -3,13 +3,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 
-use forzatech_formats::{BxmlDocument, BxmlNode, BxmlValue};
+use forzatech_formats::{BxmlDocument, BxmlNode};
 use tempfile::TempDir;
 use zip::ZipArchive;
 
@@ -18,15 +17,11 @@ fn fablex_exe() -> PathBuf {
 }
 
 fn make_sample_bxml_bytes() -> Vec<u8> {
-    let mut weapon_attrs = BTreeMap::new();
-    weapon_attrs.insert("id".to_owned(), BxmlValue::String("sword_iron".to_owned()));
-    weapon_attrs.insert("base_damage".to_owned(), BxmlValue::I32(25));
-    let mut root = BxmlNode::new("Items");
-    root.children.push(BxmlNode {
-        tag: "Weapon".to_owned(),
-        attributes: weapon_attrs,
-        children: Vec::new(),
-    });
+    let root = BxmlNode::new("Items").with_child(
+        BxmlNode::new("Weapon")
+            .with_attr("id", "sword_iron")
+            .with_attr("base_damage", "25"),
+    );
     BxmlDocument::new(root)
         .to_bytes()
         .expect("serialize sample bxml")

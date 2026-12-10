@@ -550,9 +550,13 @@ fn materialize_cache_and_vfs(
         if let Some(parent) = out_file.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create cache parent: {e}"))?;
         }
-        let serialized = serde_json::to_string_pretty(doc)
-            .map_err(|e| format!("serialize patched doc '{vpath}': {e}"))?;
-        fs::write(&out_file, serialized.as_bytes())
+        // The cache must hold the real container the game reads, not our JSON model.
+        // TODO(#22): pass the decrypted base document once the runtime read hook exists, so
+        // the output keeps the shipped file's string and attribute order.
+        let serialized = fablex_bxml::data_to_bxml_document(doc)
+            .and_then(|bxml| bxml.to_bytes())
+            .map_err(|e| format!("serialize patched doc '{vpath}' as .bxml: {e}"))?;
+        fs::write(&out_file, &serialized)
             .map_err(|e| format!("write cache file {}: {e}", out_file.display()))?;
         tx.record_cache_file(out_file.clone());
 

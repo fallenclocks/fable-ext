@@ -17,7 +17,7 @@ use forzatech_formats::material::{encode_direct_shader, encode_materialbin_grub,
 use forzatech_formats::modelbin::GrubBundleBuilder;
 use forzatech_formats::str_table::{StrEncoding, StrEntry, StrFormatKind, StrTable};
 use forzatech_formats::swatchbin::{encode_swatchbin_grub_pc, DxgiFormat, SwatchBinSpec};
-use forzatech_formats::{BxmlDocument, BxmlNode, BxmlValue, Endianness};
+use forzatech_formats::{BxmlDocument, BxmlNode, Endianness};
 use tempfile::TempDir;
 
 fn make_minimal_sqlite3_slt_bytes() -> Vec<u8> {
@@ -38,20 +38,16 @@ fn fablex_exe() -> PathBuf {
 
 fn make_economy_bxml() -> BxmlDocument {
     let mut sword = BxmlNode::new("Item");
-    sword
-        .attributes
-        .insert("id".into(), BxmlValue::String("iron_sword".into()));
-    sword.attributes.insert("price".into(), BxmlValue::I32(100));
-    sword.attributes.insert("damage".into(), BxmlValue::I32(25));
+    sword.set_attr("id", "iron_sword");
+    sword.set_attr("price", "100");
+    sword.set_attr("damage", "25");
 
     let mut bow = BxmlNode::new("Item");
-    bow.attributes
-        .insert("id".into(), BxmlValue::String("oak_bow".into()));
-    bow.attributes.insert("price".into(), BxmlValue::I32(180));
+    bow.set_attr("id", "oak_bow");
+    bow.set_attr("price", "180");
 
     let mut shop = BxmlNode::new("Shop");
-    shop.attributes
-        .insert("id".into(), BxmlValue::String("bowerstone".into()));
+    shop.set_attr("id", "bowerstone");
     shop.children.push(sword);
     shop.children.push(bow);
 
@@ -344,22 +340,18 @@ fn inspect_zip_entry_trace_diff_and_write_preview_round_trip() {
     assert!(out_bxml.is_file(), "preview file must be written");
     let preview_bytes = fs::read(&out_bxml).expect("read preview bxml");
     let preview_doc = BxmlDocument::from_bytes(&preview_bytes).expect("parse preview bxml");
-    let json_doc: BxmlDocument =
+    let json_doc: fablex_scene::DataDocument =
         serde_json::from_value(payload["document"].clone()).expect("deserialize JSON doc");
-    assert_eq!(preview_doc, json_doc);
+    let preview_typed =
+        fablex_cli::bxml_adapter::bxml_to_data_document(&preview_doc).expect("typed view");
+    assert_eq!(preview_typed.root, json_doc.root);
 
     let shop = &preview_doc.root.children[0];
     let sword = &shop.children[0];
-    assert_eq!(sword.attributes.get("price"), Some(&BxmlValue::I32(150)));
-    assert_eq!(
-        sword.attributes.get("enchant"),
-        Some(&BxmlValue::String("lightning".into()))
-    );
+    assert_eq!(sword.attr("price"), Some("150"));
+    assert_eq!(sword.attr("enchant"), Some("lightning"));
     assert_eq!(shop.children.len(), 3);
-    assert_eq!(
-        shop.children[2].attributes.get("id"),
-        Some(&BxmlValue::String("silver_sword".into()))
-    );
+    assert_eq!(shop.children[2].attr("id"), Some("silver_sword"));
 
     // Also verify human-readable --diff output (- old / + new)
     let human = Command::new(fablex_exe())

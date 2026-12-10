@@ -30,6 +30,7 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     "fablex-scene",
     "fablex-script",
     "forzatech-bridge",
+    "fablex-bxml",
 ];
 
 #[cfg(test)]

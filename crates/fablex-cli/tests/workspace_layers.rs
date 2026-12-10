@@ -140,7 +140,12 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-bridge-api",
                 "fablex-scene",
                 "fablex-script",
+                "fablex-bxml",
             ]),
+        ),
+        (
+            "fablex-bxml",
+            BTreeSet::from(["fablex-scene", "forzatech-formats"]),
         ),
         (
             "forzatech-bridge",
@@ -156,6 +161,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-scene",
                 "fablex-script",
                 "forzatech-bridge",
+                "fablex-bxml",
             ]),
         ),
     ]);
@@ -217,6 +223,7 @@ fn cli_runtime_constants_and_forzatech_link_ready() {
         "fablex-bridge-api",
         "fablex-scene",
         "fablex-script",
+        "fablex-bxml",
     ]);
     let actual: BTreeSet<&str> = fablex_cli::WORKSPACE_DEPS.iter().copied().collect();
     assert_eq!(actual, expected);

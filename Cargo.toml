@@ -10,6 +10,7 @@ members = [
     "crates/forzatech-bridge",
     "crates/fablex-proxy",
     "crates/fablex-stage",
+    "crates/fablex-bxml",
     "crates/fablex-cli",
     "tests/dummy-dx12-host",
     "tests/dummy-dx12-host/faulty-plugin",
@@ -32,6 +33,7 @@ fablex-script = { path = "crates/fablex-script" }
 forzatech-bridge = { path = "crates/forzatech-bridge" }
 fablex-proxy = { path = "crates/fablex-proxy" }
 fablex-stage = { path = "crates/fablex-stage" }
+fablex-bxml = { path = "crates/fablex-bxml" }
 fablex-cli = { path = "crates/fablex-cli" }
 
 # Cross-platform external dependencies

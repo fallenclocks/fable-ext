@@ -349,6 +349,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fablex-bxml"
+version = "0.1.0"
+dependencies = [
+ "fablex-scene",
+ "forzatech-formats",
+]
+
+[[package]]
 name = "fablex-cli"
 version = "0.1.0"
 dependencies = [
@@ -356,6 +364,7 @@ dependencies = [
  "clap",
  "fablex-abi",
  "fablex-bridge-api",
+ "fablex-bxml",
  "fablex-scene",
  "fablex-script",
  "fablex-sdk",
@@ -433,6 +442,7 @@ dependencies = [
  "cc",
  "fablex-abi",
  "fablex-bridge-api",
+ "fablex-bxml",
  "fablex-scene",
  "fablex-script",
  "fablex-sdk",

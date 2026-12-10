@@ -78,7 +78,7 @@ Supported `forzatech-formats` containers and tables:
 - `.modelbin` (`Grub` bundle & chunk walker: `Modl`, `Skel`, `Mrph`, `Skin`, `Mesh`, `VLay`, `VerB`, `IndB`, `MatI`)
 - `.swatchbin` / `.pb` (`TXCB` / `TXCH` DXGI texture metadata)
 - `.materialbin` / `.shaderbin` (`Grub`, `MATL`/`MATI`, `DXBC`, `SHDR`/`DXIL`)
-- `.bxml` (typed binary XML node tree + `--trace` / `--diff` / `--write-preview`)
+- `.bxml` (ForzaTech binary XML, shown as the typed patch view; see [Binary XML format](/reference/bxml-format/); `--trace` / `--diff` / `--write-preview`)
 - `.str` (`FSTR` / `LSBL` / `LSB2` localization tables)
 - `.zip` / `.minizip` (ZIP64 & ForzaTech LZX methods `21`/`22`, `PGZP` streams)
 - `.slt` / SQLite 3 (schema inspector with clean TFIT-encryption detection)

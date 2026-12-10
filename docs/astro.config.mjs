@@ -42,6 +42,7 @@ export default defineConfig({
             { label: 'FX-E* Error Code Catalog', slug: 'reference/error-codes' },
             { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
             { label: 'JSON Schemas', slug: 'reference/schemas' },
+            { label: 'Binary XML (.bxml) Format', slug: 'reference/bxml-format' },
             { label: 'ABI, Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
             { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
           ],
