@@ -23,6 +23,8 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E108` | `error` | Unsupported `abi_version` (major mismatch or host minor version older than mod requirement). | Recompile or update the mod for `abi_version: "0.1"` (`FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 1`), or update FableExt. While the ABI is `0.x` the minor must match exactly. |
 | `FX-E109` | `error` | One or more `required_domains` (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`) are unavailable or degraded. | Wait for an updated `forzatech-bridge` adapter or make the domain optional at runtime via `query_domain`. |
 | `FX-E112` | `error` | Invalid `fablex_load_order.json` against [`load_order.schema.json`](/schemas/load_order.schema.json). | Regenerate `fablex_load_order.json` via MO2 (`fablex_mo2_sync.py`) or `fablex check`, or remove it to use standalone fallback. |
+| `FX-E113` | `error` | Invalid `config.ui.toml` settings description: TOML syntax error, violation of [`config_ui.schema.json`](/schemas/config_ui.schema.json), or internal inconsistency (duplicate ids or keys, `min` above `max`). | Fix `config.ui.toml` to match the schema; see [Settings description schema](/reference/settings-schema/). |
+| `FX-E114` | `error` | A `config.ui.toml` setting disagrees with `config.defaults.toml` (key missing, wrong type, default outside bounds or not a declared option), or `config.defaults.toml` cannot be read. One diagnostic per offending setting. | Align the setting's key, type, bounds or options with `config.defaults.toml`, or add the missing default. |
 
 ## `FX-E2xx` — VFS & Patch Conflicts
 
@@ -52,7 +54,7 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
-| `FX-E401` | `error` | Tier 2 Lua 5.4 syntax or runtime error; offending callback quarantined with file/line traceback while host and healthy mods stay alive. | Fix the Lua error shown in the traceback inside `scripts/*.lua`; hot-reload clears quarantine once fixed. |
+| `FX-E401` | `error` | Tier 2 Lua 5.4 syntax or runtime error; offending mod is quarantined (all its callbacks detached) with file/line traceback while host and healthy mods stay alive. | Fix the Lua error shown in the traceback inside `scripts/*.lua`; hot-reload clears quarantine once fixed. |
 | `FX-E402` | `error` | Tier 2 Lua mod exceeded `max_memory_bytes` or `max_instructions_per_call` budget and was quarantined. | Optimize allocations/loops in the callback or raise `lua_limits` in `manifest.json` if justified. |
 | `FX-E403` | `error` | Co-save could not be written next to the game save, or the existing `<save>.fablex` file was unreadable. A corrupt file is renamed to `<save>.fablex.corrupt`; a file that exists but can't be read is left in place and moved to `<save>.fablex.unread` before the next save. Either way the session starts with an empty co-save. | Check disk space and write access to the save folder. Send the `.fablex.corrupt` file with your bug report. |
 | `FX-E405` | `error` | Tier 3 native plugin triggered an SEH hardware fault (e.g. `STATUS_ACCESS_VIOLATION`), attributed at the FFI boundary before fail-fast + crash zip capture. | Inspect `attribution.json` and `crash.dmp` inside `FableExtMods/_runtime/crash_reports/crash_report_*.zip` and disable or fix the attributed DLL. |

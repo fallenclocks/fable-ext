@@ -1,0 +1,38 @@
+# Settings description for the future in-game mod menu (schemas/config_ui.schema.json).
+schema_version = 1
+
+[[pages]]
+id = "morphs"
+label = "Morphs"
+
+[[pages.sections]]
+id = "weights"
+label = "Morph weights"
+
+[[pages.sections.settings]]
+type = "float"
+key = "morphs.strength_weight"
+label = "Strength weight"
+min = 0.0
+max = 1.0
+step = 0.05
+
+[[pages.sections.settings]]
+type = "float"
+key = "morphs.will_lines_weight"
+label = "Will lines weight"
+min = 0.0
+max = 1.0
+step = 0.05
+
+[[pages.sections]]
+id = "assets"
+label = "Assets"
+
+[[pages.sections.settings]]
+type = "string"
+key = "morphs.hero_cloak_vpath"
+label = "Cloak model path"
+tooltip = "Virtual path of the cloak model."
+max_length = 1024
+requires_restart = true

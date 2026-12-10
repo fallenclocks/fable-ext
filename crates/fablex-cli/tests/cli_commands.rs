@@ -337,3 +337,86 @@ fn cli_codegen_check_and_drift_detection() {
         .expect("run codegen --check");
     assert!(!chk_fail.status.success());
 }
+
+#[test]
+fn cli_check_reports_config_ui_errors_fx_e113_and_fx_e114() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mods_dir = tmp.path().join("mods");
+    let write_mod = |id: &str, defaults: &str, ui: &str| {
+        let dir = mods_dir.join(id);
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1, "mod_id": id, "name": id,
+                "version": "1.0.0", "abi_version": "1.0"
+            }))
+            .expect("json"),
+        )
+        .expect("write");
+        fs::write(dir.join("config.defaults.toml"), defaults).expect("write");
+        fs::write(dir.join("config.ui.toml"), ui).expect("write");
+    };
+    let header = "schema_version = 1\n[[pages]]\nid = \"p\"\nlabel = \"P\"\n[[pages.sections]]\nid = \"s\"\nlabel = \"S\"\n[[pages.sections.settings]]\n";
+
+    // Good mod.
+    write_mod(
+        "good_ui",
+        "level = 5\n",
+        &format!("{header}type = \"int\"\nkey = \"level\"\nlabel = \"L\"\nmin = 0\nmax = 10\n"),
+    );
+    // Schema violation (unknown type).
+    write_mod(
+        "bad_schema",
+        "level = 5\n",
+        &format!("{header}type = \"slider\"\nkey = \"level\"\nlabel = \"L\"\n"),
+    );
+    // Default out of bounds + missing key.
+    write_mod(
+        "bad_defaults",
+        "level = 50\n",
+        &format!(
+            "{header}type = \"int\"\nkey = \"level\"\nlabel = \"L\"\nmin = 0\nmax = 10\n\
+             [[pages.sections.settings]]\ntype = \"bool\"\nkey = \"ghost\"\nlabel = \"G\"\n"
+        ),
+    );
+
+    let out = Command::new(fablex_exe())
+        .args(["check"])
+        .arg(&mods_dir)
+        .arg("--json")
+        .output()
+        .expect("run fablex check --json");
+    assert!(!out.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("pure JSON");
+    let diags = report["diagnostics"].as_array().expect("array");
+    let for_mod = |code: &str, id: &str| {
+        diags
+            .iter()
+            .filter(|d| d["code"] == code && d["mods"][0] == id)
+            .count()
+    };
+    assert_eq!(for_mod("FX-E113", "bad_schema"), 1, "{diags:?}");
+    assert_eq!(for_mod("FX-E114", "bad_defaults"), 2, "{diags:?}");
+    assert_eq!(
+        for_mod("FX-E113", "good_ui") + for_mod("FX-E114", "good_ui"),
+        0
+    );
+}
+
+#[test]
+fn shipped_example_settings_files_pass_check() {
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let schemas = fablex_cli::schemas::SchemaSuite::compile().expect("schemas");
+    for name in ["bxml-economy-rebalance", "hero-morph-unlocker"] {
+        let mut diags = Vec::new();
+        fablex_cli::commands::check::validate_config_ui(
+            &schemas,
+            name,
+            &examples.join(name),
+            &mut diags,
+        );
+        assert!(diags.is_empty(), "{name}: {diags:?}");
+        assert!(examples.join(name).join("config.ui.toml").is_file());
+    }
+}

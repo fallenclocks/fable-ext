@@ -13,6 +13,7 @@
 pub mod bridge;
 pub mod domains;
 pub mod error;
+pub mod gameplay;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 pub mod overlay_ui;
@@ -41,6 +42,10 @@ pub use error::{
     ERROR_CODE_SIGNATURE_AMBIGUOUS, ERROR_CODE_SIGNATURE_UNRESOLVED,
 };
 pub use fablex_abi::FablexDomainId;
+pub use gameplay::{
+    GameplayBridge, GameplayIdEntry, GameplayIdKind, InMemoryGameplayBridge, PLACEHOLDER_ITEM_IDS,
+    PLACEHOLDER_STAT_IDS,
+};
 #[cfg(any(test, feature = "mock"))]
 pub use mock::{
     MockCharacterBridge, MockCombatBridge, MockEconomyBridge, MockEngineBridge,

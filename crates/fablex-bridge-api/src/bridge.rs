@@ -7,6 +7,7 @@ use crate::domains::{
     FableUiBridge, FableWorldBridge,
 };
 use crate::error::BridgeResult;
+use crate::gameplay::GameplayBridge;
 use crate::pattern::BytePattern;
 use crate::types::{
     CallbackFn, CallbackHandle, DomainId, GameBuildInfo, HookPoint, OverrideHandle, OverrideSource,
@@ -53,6 +54,14 @@ pub trait EngineBridge: Send + Sync {
 
     /// Queries the optional capability-gated [`FableRpgBridge`] facade.
     fn query_rpg_domain(&self) -> Option<&dyn FableRpgBridge>;
+
+    /// Queries the launch-scoped [`GameplayBridge`] (player, inventory, stats).
+    ///
+    /// Defaults to `None`: the surface stays unavailable until an implementation
+    /// backed by mapped engine functions exists for the active build.
+    fn query_gameplay(&self) -> Option<&dyn GameplayBridge> {
+        None
+    }
 }
 
 /// Capability-gated facade exposing the six `0.x-experimental` Fable RPG domains.
