@@ -661,3 +661,57 @@ fn atomic_hot_reload_and_transaction_rollback_leave_zero_leaks() {
     assert_eq!(host2.multiplexer().count_for(&HookPoint::Tick), 0);
     assert_eq!(host2.event_bus().total_subscriptions(), 0);
 }
+
+#[test]
+fn pathological_string_patterns_hit_the_quota_instead_of_freezing() {
+    let host = ScriptHost::with_mock_bridge();
+    let limits = LuaLimits {
+        max_memory_bytes: 4 * 1024 * 1024,
+        max_instructions_per_call: 1_000_000,
+    };
+
+    // Stock string.find would backtrack for minutes here; pcall must not swallow FX-E402.
+    let started = std::time::Instant::now();
+    let err = host
+        .load_inline_mod(
+            "regex_bomb_mod",
+            "scripts/main.lua",
+            r#"
+                local s = string.rep("a", 100000)
+                for _, f in ipairs({ string.find, string.match, string.gsub }) do
+                    pcall(f, s, ".-.-.-.-b", f == string.gsub and "" or nil)
+                end
+                for _ in pcall(string.gmatch, s, ".-.-.-.-b") do end
+            "#,
+            Some(limits),
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::FxE402);
+    assert!(host.is_quarantined("regex_bomb_mod"));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "quota took {:?} to fire",
+        started.elapsed()
+    );
+
+    // Ordinary string work stays well inside the default budget.
+    host.load_inline_mod(
+        "normal_strings_mod",
+        "scripts/main.lua",
+        r#"
+            assert(package.searchpath == nil, "package.searchpath must be stripped")
+            local csv = string.rep("name,value,42\n", 500)
+            local n = 0
+            for a, b, c in csv:gmatch("(%w+),(%w+),(%d+)") do n = n + tonumber(c) end
+            assert(n == 42 * 500)
+            local trimmed = ("   hi   "):match("^%s*(.-)%s*$")
+            assert(trimmed == "hi")
+            local out, k = csv:gsub("%d+", function(d) return tostring(d + 1) end)
+            assert(k == 500 and out:find("43", 1, true))
+        "#,
+        Some(limits),
+        None,
+    )
+    .expect("normal string usage must not trip the quota");
+}

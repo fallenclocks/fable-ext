@@ -9,6 +9,8 @@ FableExt separates recoverable scripting faults from non-recoverable native hard
 
 - Each Tier 2 mod executes inside its own `mlua::Lua` 5.4 VM with `io`, `os`, `debug`, `package.loadlib`, `dofile`, and `loadfile` stripped.
 - `Lua::set_memory_limit` and `HookTriggers::every_nth_instruction` enforce deterministic RAM and CPU step budgets.
+- The instruction hook cannot interrupt C functions, so `string.find`, `string.match`, `string.gmatch` and `string.gsub` run on a budgeted port of the Lua 5.4 pattern matcher that charges every matcher step to the same per-call instruction quota. A pathological pattern ends in `FX-E402` instead of freezing the game thread. Results are identical to stock Lua 5.4 (checked by a differential test over several thousand cases).
+- `package.searchpath`, `package.loadlib`, `io`, `os`, `debug`, `dofile` and `loadfile` are removed; `require` only resolves modules inside the mod's own `scripts/` folder.
 - Any runtime error (`FX-E401`) or quota violation (`FX-E402`) quarantines **only the offending mod's callback** while other mods and Fable continue uninterrupted.
 
 ## 2. Static `ArcSwap` Hook Multiplexers & Rollback (`FX-E407`)
