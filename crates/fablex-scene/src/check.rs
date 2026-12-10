@@ -23,6 +23,8 @@ pub struct SceneCheckOptions {
     pub game_build: Option<String>,
     /// Optional domain availability matrix (`FX-E109`).
     pub available_domains: Option<BTreeMap<DomainId, bool>>,
+    /// Optional live capability flags (`FX-E111`); `None` skips the check.
+    pub available_capabilities: Option<BTreeSet<String>>,
     /// Optional pre-decoded base [`DataDocument`]s keyed by normalized `VPath`.
     pub base_documents: BTreeMap<VPath, DataDocument>,
     /// When `true`, warnings fail [`CheckReport::ok`].
@@ -73,6 +75,7 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
         load_order: lo_input,
         game_build: options.game_build.clone(),
         available_domains: options.available_domains.clone(),
+        available_capabilities: options.available_capabilities.clone(),
         excluded_mods: options.excluded_mods.clone(),
     };
 
@@ -193,7 +196,13 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
         traces.insert(target_vpath.clone(), result.provenance);
     }
 
-    let report = CheckReport::from_parts(solved.load_order_ids, diagnostics, options.strict);
+    let report = CheckReport::from_parts(solved.load_order_ids, diagnostics, options.strict)
+        .with_content_ratings(
+            solved
+                .ordered_mods
+                .iter()
+                .map(|m| (m.mod_id.as_str(), m.manifest.content_rating)),
+        );
     SceneCheckOutcome {
         report,
         resolved_mods: solved.ordered_mods,

@@ -54,6 +54,10 @@ pub struct NativeHostContext {
     pub merged_configs: Mutex<BTreeMap<String, String>>,
     /// Domain availability flags matching `[Character, Ui, Economy, NpcSocial, Combat, World]`.
     pub domain_available: [bool; 6],
+    /// Interop registry and capability flags shared with the Lua script host.
+    pub interop: Arc<fablex_script::InteropRegistry>,
+    /// Native interop bookkeeping (which plugin is loading, pending call results).
+    pub interop_state: crate::native_interop::NativeInteropState,
 }
 
 /// Single loaded Tier 3 native plugin instance + its C SEH attribution strings.
@@ -109,6 +113,13 @@ impl NativePluginManager {
             get_build_info: Some(crate::addressing::ffi::host_get_build_info),
             hook_install: Some(crate::addressing::ffi::host_hook_install),
             hook_remove: Some(crate::addressing::ffi::host_hook_remove),
+            provide_interface: Some(crate::native_interop::host_provide_interface),
+            query_interface: Some(crate::native_interop::host_query_interface),
+            call_interface: Some(crate::native_interop::host_call_interface),
+            has_capability: Some(crate::native_interop::host_has_capability),
+            cosave_actor_get: Some(crate::native_interop::host_cosave_actor_get),
+            cosave_actor_set: Some(crate::native_interop::host_cosave_actor_set),
+            cosave_actor_delete: Some(crate::native_interop::host_cosave_actor_delete),
         });
         Self {
             plugins: Vec::new(),
@@ -126,7 +137,10 @@ impl NativePluginManager {
         // SAFETY: `dll_path` points to a plugin DLL validated in the mod load order.
         let lib = unsafe { Library::new(dll_path) }
             .map_err(|e| format!("failed loading plugin '{}': {e}", dll_path.display()))?;
-        match self.init_plugin(mod_id, dll_path, &lib) {
+        self.set_loading(Some(mod_id));
+        let init = self.init_plugin(mod_id, dll_path, &lib);
+        self.set_loading(None);
+        match init {
             Ok((mod_id_c, vtable)) => {
                 self.plugins.push(LoadedNativePlugin {
                     mod_id: mod_id.to_string(),
@@ -150,6 +164,25 @@ impl NativePluginManager {
     fn detach_mod_subscriptions(&self, mod_id: &str) {
         if let Some(ref ctx) = self.host_ctx {
             let _ = ctx.event_bus.detach_mod(mod_id);
+            self.detach_mod_interfaces(mod_id);
+        }
+    }
+
+    /// Removes the mod's native interfaces so no caller reaches its code any more.
+    fn detach_mod_interfaces(&self, mod_id: &str) {
+        if let Some(ref ctx) = self.host_ctx {
+            let _ = ctx
+                .interop
+                .detach(mod_id, Some(fablex_script::ProviderKind::Native));
+        }
+    }
+
+    fn set_loading(&self, mod_id: Option<&str>) {
+        if let Some(ref ctx) = self.host_ctx {
+            *ctx.interop_state
+                .loading_mod
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = mod_id.map(str::to_owned);
         }
     }
 
@@ -321,6 +354,8 @@ impl NativePluginManager {
     }
 
     fn unload_one(&self, plugin: LoadedNativePlugin) {
+        // Interfaces go first: `on_unload` may free the handler state they point to.
+        self.detach_mod_interfaces(&plugin.mod_id);
         if let Some(on_unload) = plugin.vtable.on_unload {
             let unload_fn = unsafe {
                 core::mem::transmute::<
@@ -660,4 +695,303 @@ pub(crate) unsafe fn copy_bytes_two_call(
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, bytes.len()) };
     }
     FablexStatus::Ok
+}
+
+#[cfg(test)]
+mod interop_tests {
+    //! Native ↔ Lua-side interop through the real host API table (ABI 0.2 fields).
+
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use fablex_abi::{FablexBytes, FablexStatus, FablexStr};
+    use fablex_bridge_api::CapabilitySet;
+    use fablex_script::{EventBus, InteropRegistry, ProviderKind};
+    use fablex_sdk::CoSaveStore;
+    use serde_json::json;
+
+    use super::{NativeHostContext, NativePluginManager};
+
+    static NATIVE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Native provider: echoes `{"method": m, "args": args}`.
+    unsafe extern "C" fn echo_invoke(
+        _ctx: *mut c_void,
+        method: FablexStr,
+        args_json: FablexStr,
+        out_buf: *mut u8,
+        buf_cap: usize,
+        out_len: *mut usize,
+    ) -> FablexStatus {
+        NATIVE_CALLS.fetch_add(1, Ordering::SeqCst);
+        let method = unsafe { method.as_str() }.unwrap_or("");
+        let args: serde_json::Value =
+            serde_json::from_str(unsafe { args_json.as_str() }.unwrap_or("null"))
+                .unwrap_or_default();
+        let out = json!({ "method": method, "args": args }).to_string();
+        unsafe { super::copy_bytes_two_call(out.as_bytes(), out_buf, buf_cap, out_len) }
+    }
+
+    fn manager() -> (NativePluginManager, Arc<InteropRegistry>) {
+        let interop = Arc::new(InteropRegistry::new());
+        interop.set_capabilities(&CapabilitySet::new());
+        let mgr = NativePluginManager::new(NativeHostContext {
+            event_bus: Arc::new(EventBus::new()),
+            cosave: Arc::new(Mutex::new(CoSaveStore::new())),
+            merged_configs: Mutex::new(Default::default()),
+            domain_available: [false; 6],
+            interop: Arc::clone(&interop),
+            interop_state: crate::native_interop::NativeInteropState::default(),
+        });
+        (mgr, interop)
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn native_and_lua_side_providers_call_each_other_through_the_host_table() {
+        let (mgr, interop) = manager();
+        let api = mgr.host_api.as_deref().expect("host api");
+        let provide = api.provide_interface.expect("provide_interface");
+        let call = api.call_interface.expect("call_interface");
+        let s = FablexStr::from_str;
+
+        // Outside on_register, provide is refused.
+        let st = unsafe {
+            provide(
+                api.host_ctx,
+                s("nat_mod"),
+                s("bodies"),
+                s("1.2.0"),
+                Some(echo_invoke),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+            )
+        };
+        assert_eq!(st, FablexStatus::ErrPermissionDenied);
+
+        mgr.set_loading(Some("nat_mod"));
+        let st = unsafe {
+            provide(
+                api.host_ctx,
+                s("nat_mod"),
+                s("bodies"),
+                s("1.2.0"),
+                Some(echo_invoke),
+                core::ptr::null_mut(),
+                core::ptr::null(),
+            )
+        };
+        mgr.set_loading(None);
+        assert_eq!(st, FablexStatus::Ok);
+
+        // A Lua mod calls the native provider (the path fablex.interop.call takes).
+        let got = interop
+            .call(
+                "lua_mod",
+                "nat_mod/bodies",
+                Some("^1.1"),
+                "list",
+                &json!({ "n": 1 }),
+            )
+            .expect("lua -> native call");
+        assert_eq!(got, json!({ "method": "list", "args": { "n": 1 } }));
+        assert!(interop
+            .call(
+                "lua_mod",
+                "nat_mod/bodies",
+                Some("^2"),
+                "list",
+                &json!(null)
+            )
+            .is_err());
+
+        // A Lua-side provider, called from native with a too-small first buffer.
+        let lua_calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&lua_calls);
+        interop
+            .provide(
+                "lua_mod",
+                "stats",
+                "1.0.0",
+                ProviderKind::Lua,
+                vec!["get".to_owned()],
+                Arc::new(move |_m: &str, args: &serde_json::Value| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!({ "echo": args, "pad": "x".repeat(64) }))
+                }),
+                0,
+            )
+            .expect("lua provide");
+        let mut small = [0u8; 8];
+        let mut len = 0usize;
+        let st = unsafe {
+            call(
+                api.host_ctx,
+                s("nat_mod"),
+                s("lua_mod/stats"),
+                s("^1"),
+                s("get"),
+                s("{\"k\":2}"),
+                small.as_mut_ptr(),
+                small.len(),
+                &mut len,
+            )
+        };
+        assert_eq!(st, FablexStatus::ErrBufferTooSmall);
+        let mut buf = vec![0u8; len];
+        let st = unsafe {
+            call(
+                api.host_ctx,
+                s("nat_mod"),
+                s("lua_mod/stats"),
+                s("^1"),
+                s("get"),
+                s("{\"k\":2}"),
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut len,
+            )
+        };
+        assert_eq!(st, FablexStatus::Ok);
+        let v: serde_json::Value = serde_json::from_slice(&buf[..len]).expect("json");
+        assert_eq!(v["echo"], json!({ "k": 2 }));
+        assert_eq!(
+            lua_calls.load(Ordering::SeqCst),
+            1,
+            "provider runs once per two-call"
+        );
+
+        // Unknown method on a declared method list.
+        let st = unsafe {
+            call(
+                api.host_ctx,
+                s("nat_mod"),
+                s("lua_mod/stats"),
+                s("^1"),
+                s("nope"),
+                s("null"),
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut len,
+            )
+        };
+        assert_eq!(st, FablexStatus::ErrNotFound);
+
+        // Capabilities.
+        let has = api.has_capability.expect("has_capability");
+        assert!(unsafe { has(api.host_ctx, s("core.interop")) });
+        assert!(!unsafe { has(api.host_ctx, s("bodies.assign")) });
+
+        // Unload removes the native interface.
+        mgr.detach_mod_interfaces("nat_mod");
+        assert!(interop
+            .call("lua_mod", "nat_mod/bodies", None, "list", &json!(null))
+            .is_err());
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn native_per_actor_cosave_round_trip() {
+        let (mgr, _interop) = manager();
+        let api = mgr.host_api.as_deref().expect("host api");
+        let s = FablexStr::from_str;
+        let set = api.cosave_actor_set.expect("set");
+        let get = api.cosave_actor_get.expect("get");
+        let del = api.cosave_actor_delete.expect("delete");
+        let value = b"calm";
+        let st = unsafe {
+            set(
+                api.host_ctx,
+                s("nat_mod"),
+                77,
+                s("mood"),
+                FablexBytes {
+                    ptr: value.as_ptr(),
+                    len: value.len(),
+                },
+            )
+        };
+        assert_eq!(st, FablexStatus::Ok);
+        let mut buf = [0u8; 16];
+        let mut len = 0usize;
+        assert_eq!(
+            unsafe {
+                get(
+                    api.host_ctx,
+                    s("nat_mod"),
+                    77,
+                    s("mood"),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut len,
+                )
+            },
+            FablexStatus::Ok
+        );
+        assert_eq!(&buf[..len], value);
+        // Other mods and other actors see nothing.
+        assert_eq!(
+            unsafe {
+                get(
+                    api.host_ctx,
+                    s("other_mod"),
+                    77,
+                    s("mood"),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut len,
+                )
+            },
+            FablexStatus::ErrNotFound
+        );
+        assert_eq!(
+            unsafe {
+                get(
+                    api.host_ctx,
+                    s("nat_mod"),
+                    78,
+                    s("mood"),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut len,
+                )
+            },
+            FablexStatus::ErrNotFound
+        );
+        // Actor 0 is invalid.
+        assert_ne!(
+            unsafe {
+                set(
+                    api.host_ctx,
+                    s("nat_mod"),
+                    0,
+                    s("mood"),
+                    FablexBytes {
+                        ptr: value.as_ptr(),
+                        len: value.len(),
+                    },
+                )
+            },
+            FablexStatus::Ok
+        );
+        assert_eq!(
+            unsafe { del(api.host_ctx, s("nat_mod"), 77, s("mood")) },
+            FablexStatus::Ok
+        );
+        assert_eq!(
+            unsafe {
+                get(
+                    api.host_ctx,
+                    s("nat_mod"),
+                    77,
+                    s("mood"),
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    &mut len,
+                )
+            },
+            FablexStatus::ErrNotFound
+        );
+    }
 }

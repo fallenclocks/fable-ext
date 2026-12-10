@@ -8,6 +8,7 @@ pub mod crash_protocol;
 pub mod hot_reload;
 pub mod isolation;
 pub mod lifecycle;
+pub mod native_interop;
 pub mod native_loader;
 pub mod runtime;
 pub mod safety_gate;
@@ -193,7 +194,7 @@ mod tests {
                         "name": "Alpha",
                         "version": "1.0.0",
                         "author": "Test",
-                        "abi_version": "0.1",
+                        "abi_version": "0.2",
                         "tiers": { "scripts": ["scripts/main.lua"] }
                     })
                     .to_string(),
@@ -213,7 +214,7 @@ mod tests {
                         "name": "Broken",
                         "version": "1.0.0",
                         "author": "Test",
-                        "abi_version": "0.1",
+                        "abi_version": "0.2",
                         "tiers": { "scripts": ["scripts/bad.lua"] }
                     })
                     .to_string(),

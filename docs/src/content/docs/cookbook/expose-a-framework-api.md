@@ -1,0 +1,158 @@
+---
+title: Expose a framework API to other mods
+description: Publish a versioned interface from a Lua or native framework mod, call it from other mods, and check engine capabilities.
+---
+
+A framework mod (a body framework, a quest library, a settings hub) usually wants other mods to call it directly instead of copying its code. FableExt gives every mod a small, versioned interop layer for that. It works the same from Lua, C/C++ and Rust, and a Lua mod can call a native provider or the other way round.
+
+Only JSON crosses between mods. Each mod keeps its own Lua VM and its own memory, so a crash or a slow handler in one framework never corrupts another.
+
+## Names and versions
+
+An interface is named `<provider mod id>/<name>`, for example `body_core/bodies`. The provider declares each name and its version in the manifest, and every consumer declares what it needs:
+
+```json
+{
+  "mod_id": "body_core",
+  "version": "1.4.0",
+  "provides": { "bodies": "1.2.0" }
+}
+```
+
+```json
+{
+  "mod_id": "outfit_swap",
+  "dependencies": { "body_core": "^1.4" },
+  "requires_interfaces": { "body_core/bodies": "^1.1" }
+}
+```
+
+`fablex check` and the boot check report `FX-E110` when no active mod provides `body_core/bodies` at a version matching `^1.1`, and the consumer is disabled instead of failing later. The provider always loads before its consumers.
+
+Bump the interface version the way you would a library: a new method is a minor bump, removing or changing a method is a major bump. Keep the interface version separate from the mod version so a bug-fix release of the mod does not look like an API change.
+
+## Provide an interface from Lua
+
+Call `fablex.interop.provide` while your scripts load (at the top level of `init.lua`, not inside `on_world_ready` or a timer). Each handler takes one argument and returns one value, and both must be JSON-like: `nil`, booleans, numbers, strings and tables.
+
+```lua
+-- body_core/scripts/init.lua
+local presets = { default = { height = 1.0 } }
+
+fablex.interop.provide("bodies", "1.2.0", {
+  list = function()
+    local names = {}
+    for name in pairs(presets) do names[#names + 1] = name end
+    return names
+  end,
+  get = function(args)
+    return presets[args.name]
+  end,
+  register = function(args)
+    if type(args.name) ~= "string" then error("name must be a string") end
+    presets[args.name] = args.preset
+    return true
+  end,
+})
+```
+
+A handler that raises an error returns that error to the caller (logged as `FX-W111` against the provider); the provider keeps running. A handler that runs too long is stopped by the usual Lua limits and quarantines the provider, not the caller.
+
+## Call it from Lua
+
+```lua
+-- outfit_swap/scripts/init.lua
+local bodies, err = fablex.interop.get("body_core/bodies", "^1.1")
+if not bodies then
+  fablex.log.warn("body framework not available: " .. err)
+  return
+end
+
+local names = bodies.list()           -- or bodies:list()
+local preset, why = bodies.get({ name = "default" })
+if preset == nil and why then fablex.log.warn(why) end
+```
+
+Every call returns the result, or `nil` and an error string. `fablex.interop.call(name, method, args)` does the same without a proxy, and `fablex.interop.version(name)` tells you which version is installed, for optional features.
+
+A provider cannot call back into a mod that is calling it (A calls B, B calls A): that call fails with a re-entry error instead of deadlocking. Chains of different mods are limited to 16 levels, shared with event dispatch.
+
+## Provide and call from Rust
+
+```rust
+use fablex_sdk::{FablexPlugin, FablexStatus, HostApi, SdkError};
+use serde_json::{json, Value};
+
+struct BodyCore;
+
+impl FablexPlugin for BodyCore {
+    fn mod_id(&self) -> &str {
+        "body_core"
+    }
+
+    fn on_register(&mut self, host: &HostApi<'_>) -> Result<(), SdkError> {
+        host.provide_interface("bodies", "1.2.0", |method, args: &Value| match method {
+            "list" => Ok(json!(["default"])),
+            "get" => Ok(json!({ "height": 1.0, "name": args["name"] })),
+            _ => Err(FablexStatus::ErrNotFound),
+        })
+    }
+}
+
+// In a consumer, with its own `HostApi`:
+let names = host.call_interface("body_core/bodies", "^1.1", "list", &Value::Null)?;
+```
+
+Native mods may only provide interfaces during `on_register`. Interfaces are removed when the mod unloads.
+
+If you need raw speed between two native frameworks, `provide_interface_with_vtable` also publishes a pointer to your own C vtable, and consumers fetch it with `query_interface(name, requirement)`. You own that struct's layout and its compatibility; the JSON path stays available for Lua callers.
+
+## Provide and call from C or C++
+
+```c
+#include "fablex_sdk.h"
+#include <string.h>
+
+#define FX_STR(lit) ((struct FablexStr){ (const uint8_t*)(lit), sizeof(lit) - 1 })
+
+static enum FablexStatus bodies_invoke(void* ctx, struct FablexStr method,
+                                       struct FablexStr args_json, uint8_t* out,
+                                       size_t cap, size_t* out_len) {
+    (void)ctx; (void)method; (void)args_json;
+    static const char result[] = "[\"default\"]";
+    *out_len = sizeof(result) - 1;          /* always report the full size */
+    if (cap < *out_len) return FablexStatus_ErrBufferTooSmall;
+    memcpy(out, result, *out_len);
+    return FablexStatus_Ok;
+}
+
+/* inside on_register, after checking host->struct_size: */
+if (host->provide_interface) {
+    host->provide_interface(host->host_ctx, FX_STR("body_core"), FX_STR("bodies"),
+                            FX_STR("1.2.0"), bodies_invoke, NULL, NULL);
+}
+```
+
+Callers use `host->call_interface(...)` with the same two-call buffer convention as `cosave_get`: pass a buffer, and if the status is `FablexStatus_ErrBufferTooSmall`, `out_len` holds the size to retry with. The host caches the result between the two calls, so the provider runs once.
+
+## Capability flags
+
+Some features depend on what the engine bridge can do in the running game, which changes as the game gets mapped. Mods ask for them by name instead of guessing from version numbers:
+
+```json
+{ "required_capabilities": ["actors.identity"] }
+```
+
+A hard requirement that is missing disables the mod with `FX-E111`. For a soft requirement, check at runtime:
+
+```lua
+if fablex.has("actors.events") then
+  fablex.events.on("actor_spawned", on_spawn)
+end
+```
+
+From Rust use `host.has_capability("actors.events")`. The full list is in the [capability flags reference](/reference/abi-sdk-lua/#capability-flags).
+
+## Content rating
+
+If your mod contains mature content, say so in the manifest with `"content_rating": "mature"`. FableExt does not filter on it: `fablex check` lists mature mods, and MO2 and Vortex show the label so players know what they installed. Leave it out for everything else (the default is `general`).

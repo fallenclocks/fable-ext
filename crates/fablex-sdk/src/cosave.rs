@@ -1,7 +1,11 @@
 //! `<save_slot>.fablex` co-save sidecar container, IEEE 802.3 CRC32 integrity checks,
 //! OOM-safe bounded parsing, and strict `<mod_id>:<slug>` namespace isolation.
+//!
+//! Format version 2 adds per-actor data (`(actor, mod_id, slug)` keys), a ledger of when each
+//! mod was last installed (orphan cleanup), and a table for actor IDs the core issues itself.
+//! Version 1 files load with those sections empty; writes are always version 2.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -17,11 +21,37 @@ pub const COSAVE_EXTENSION: &str = "fablex";
 /// 4-byte file header magic (`"FXCS"`).
 pub const COSAVE_MAGIC: [u8; 4] = *b"FXCS";
 
-/// Container revision written into the header (`1`).
+/// Container revision written into the header (`2`).
 ///
-/// The co-save format as a whole is `0.x` (unstable) until about a month after launch: a
-/// breaking change bumps this number and older sidecars are rejected, not migrated.
-pub const COSAVE_FORMAT_VERSION: u16 = 1;
+/// The co-save format as a whole is `0.x` (unstable) until about a month after launch.
+/// Version 1 files still load (as version 2 with empty actor, ledger and issued-ID
+/// sections); a file newer than this reader is rejected, never overwritten silently.
+pub const COSAVE_FORMAT_VERSION: u16 = 2;
+
+/// The first container revision (global `<mod_id>:<slug>` entries only). Still readable.
+pub const COSAVE_FORMAT_VERSION_V1: u16 = 1;
+
+/// Hard maximum number of per-actor entries in one co-save.
+pub const MAX_COSAVE_ACTOR_ENTRIES: usize = 1 << 20;
+
+/// Default cap on one mod's data for one actor (64 KiB).
+pub const DEFAULT_ACTOR_BYTES_PER_ACTOR: usize = 64 * 1024;
+
+/// Default cap on one mod's per-actor data across all actors (8 MiB).
+pub const DEFAULT_ACTOR_BYTES_PER_MOD: usize = 8 * 1024 * 1024;
+
+/// Default number of saves an uninstalled mod's data is kept for (`[cosave] orphan_keep_saves`).
+pub const DEFAULT_ORPHAN_KEEP_SAVES: u64 = 20;
+
+/// Maximum length of a key in the issued-ID table.
+const MAX_ISSUED_KEY_BYTES: usize = 256;
+
+/// Minimum bytes of a v2 actor record: `actor(8) + mod_len(1) + mod(2) + slug_len(1) + slug(1) + val_len(4)`.
+const MIN_ACTOR_RECORD_BYTES: usize = 17;
+/// Minimum bytes of a ledger record: `mod_len(1) + mod(2) + last_seen(8)`.
+const MIN_LEDGER_RECORD_BYTES: usize = 11;
+/// Minimum bytes of an issued-ID record: `key_len(2) + key(1) + id(8)`.
+const MIN_ISSUED_RECORD_BYTES: usize = 11;
 
 /// Fixed 16-byte header length (`magic[4] + version[2] + flags[2] + entry_count[4] + crc32[4]`).
 pub const COSAVE_HEADER_LEN: usize = 16;
@@ -217,6 +247,23 @@ pub enum CoSaveError {
         source: serde_json::Error,
     },
 
+    /// Actor ID `0` is reserved for "no actor".
+    #[error("invalid actor ID 0 in co-save")]
+    InvalidActor,
+
+    /// A per-actor size limit would be exceeded.
+    #[error("co-save per-actor data for mod '{mod_id}' would be {actual} bytes, over the {scope} limit of {max} bytes")]
+    ActorQuotaExceeded {
+        /// The mod writing.
+        mod_id: String,
+        /// `"per actor"` or `"per mod"`.
+        scope: &'static str,
+        /// Size after the write.
+        actual: usize,
+        /// The limit.
+        max: usize,
+    },
+
     /// Filesystem I/O failure reading or saving a co-save sidecar.
     #[error("co-save I/O error at '{path}': {source}")]
     Io {
@@ -310,6 +357,117 @@ fn validate_mod_id_for_cosave(mod_id: &str) -> Result<(), CoSaveError> {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CoSaveStore {
     entries: BTreeMap<String, Vec<u8>>,
+    /// Per-actor data keyed `(actor, mod_id, slug)`, so a sweep by actor is a range scan.
+    actor_entries: BTreeMap<(u64, String, String), Vec<u8>>,
+    /// Running count of saves written through [`CoSaveStore::prepare_for_save`].
+    save_counter: u64,
+    /// Per mod: the save counter when the mod was last seen installed.
+    mod_ledger: BTreeMap<String, u64>,
+    /// Next sequence number for a core-issued actor ID.
+    next_issued_id: u64,
+    /// Engine-side identity bytes to core-issued actor ID (empty until the engine side exists).
+    issued_ids: BTreeMap<Vec<u8>, u64>,
+    limits: ActorLimits,
+}
+
+/// Size limits on per-actor data. Not stored in the file; set by the runtime from
+/// `[cosave]` in `fablex.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActorLimits {
+    /// Cap on one mod's data for one actor.
+    pub bytes_per_actor: usize,
+    /// Cap on one mod's per-actor data across all actors.
+    pub bytes_per_mod: usize,
+}
+
+impl Default for ActorLimits {
+    fn default() -> Self {
+        Self {
+            bytes_per_actor: DEFAULT_ACTOR_BYTES_PER_ACTOR,
+            bytes_per_mod: DEFAULT_ACTOR_BYTES_PER_MOD,
+        }
+    }
+}
+
+/// What [`CoSaveStore::prepare_for_save`] removed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveSweepReport {
+    /// Per-actor entries dropped because their actor is no longer live.
+    pub dropped_actor_entries: usize,
+    /// Distinct actors whose data was dropped.
+    pub dropped_actors: usize,
+    /// Uninstalled mods whose data was dropped after the keep window, with entry counts.
+    pub dropped_orphan_mods: BTreeMap<String, usize>,
+    /// Uninstalled mods whose data is still kept, with saves left before it is dropped.
+    pub kept_orphan_mods: BTreeMap<String, u64>,
+}
+
+fn record_bytes(slug: &str, val: &[u8]) -> usize {
+    slug.len() + val.len()
+}
+
+/// Little-endian bounded reader over a co-save payload.
+struct Reader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn remaining(&self) -> usize {
+        self.buf.len().saturating_sub(self.pos)
+    }
+
+    fn take(&mut self, n: usize, detail: &'static str) -> Result<&'a [u8], CoSaveError> {
+        if n > self.remaining() {
+            return Err(CoSaveError::Truncated { detail });
+        }
+        let out = &self.buf[self.pos..self.pos + n];
+        self.pos += n;
+        Ok(out)
+    }
+
+    fn u8(&mut self, detail: &'static str) -> Result<u8, CoSaveError> {
+        Ok(self.take(1, detail)?[0])
+    }
+
+    fn u16(&mut self, detail: &'static str) -> Result<u16, CoSaveError> {
+        let b = self.take(2, detail)?;
+        Ok(u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn u32(&mut self, detail: &'static str) -> Result<u32, CoSaveError> {
+        let b = self.take(4, detail)?;
+        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn u64(&mut self, detail: &'static str) -> Result<u64, CoSaveError> {
+        let b = self.take(8, detail)?;
+        let mut a = [0u8; 8];
+        a.copy_from_slice(b);
+        Ok(u64::from_le_bytes(a))
+    }
+
+    fn str_u8(&mut self, detail: &'static str) -> Result<&'a str, CoSaveError> {
+        let len = self.u8(detail)? as usize;
+        let bytes = self.take(len, detail)?;
+        std::str::from_utf8(bytes).map_err(|source| CoSaveError::InvalidUtf8 { source })
+    }
+
+    /// Checks that `count` records of at least `min` bytes can fit before allocating.
+    fn check_count(
+        &self,
+        count: usize,
+        min: usize,
+        detail: &'static str,
+    ) -> Result<(), CoSaveError> {
+        if count
+            .checked_mul(min)
+            .is_none_or(|need| need > self.remaining())
+        {
+            return Err(CoSaveError::Truncated { detail });
+        }
+        Ok(())
+    }
 }
 
 impl CoSaveStore {
@@ -351,7 +509,7 @@ impl CoSaveStore {
         })
     }
 
-    /// Parses a binary `FXCS` v1 co-save container using OOM-safe bounded validation.
+    /// Parses a binary `FXCS` v1 or v2 co-save container using OOM-safe bounded validation.
     ///
     /// Validates total size, header magic, version, flags, IEEE CRC32 checksum, and
     /// entry-count lower bounds BEFORE allocating any entry storage.
@@ -374,7 +532,7 @@ impl CoSaveStore {
         }
 
         let version = u16::from_le_bytes([bytes[4], bytes[5]]);
-        if version != COSAVE_FORMAT_VERSION {
+        if version != COSAVE_FORMAT_VERSION && version != COSAVE_FORMAT_VERSION_V1 {
             return Err(CoSaveError::UnsupportedVersion {
                 version,
                 expected: COSAVE_FORMAT_VERSION,
@@ -406,6 +564,7 @@ impl CoSaveStore {
         }
 
         let min_required_bytes = entry_count.checked_mul(MIN_RECORD_BYTES);
+        // Version 1 ends after the global records; version 2 has at least 24 more bytes.
         if min_required_bytes.is_none_or(|min| min > payload.len()) {
             return Err(CoSaveError::Truncated {
                 detail: "declared entry_count exceeds remaining payload capacity",
@@ -498,16 +657,309 @@ impl CoSaveStore {
             entries.insert(key_owned, val_bytes);
         }
 
+        let mut store = Self {
+            entries,
+            ..Self::default()
+        };
+        if version == COSAVE_FORMAT_VERSION {
+            let mut rd = Reader { buf: payload, pos };
+            store.read_v2_sections(&mut rd)?;
+            pos = rd.pos;
+        }
+
         if pos != payload.len() {
             return Err(CoSaveError::TrailingBytes {
                 remaining: payload.len() - pos,
             });
         }
 
-        Ok(Self { entries })
+        Ok(store)
     }
 
-    /// Serializes this store into canonical `FXCS` v1 binary format with IEEE CRC32.
+    fn read_v2_sections(&mut self, rd: &mut Reader<'_>) -> Result<(), CoSaveError> {
+        // Actor entries, strictly ascending by (actor, mod_id, slug).
+        let count = rd.u32("unexpected EOF reading actor entry count")? as usize;
+        if count > MAX_COSAVE_ACTOR_ENTRIES {
+            return Err(CoSaveError::EntryLimitExceeded {
+                actual: count,
+                max: MAX_COSAVE_ACTOR_ENTRIES,
+            });
+        }
+        rd.check_count(
+            count,
+            MIN_ACTOR_RECORD_BYTES,
+            "declared actor entry count exceeds remaining payload",
+        )?;
+        let mut prev: Option<(u64, String, String)> = None;
+        for _ in 0..count {
+            let actor = rd.u64("unexpected EOF reading actor ID")?;
+            if actor == 0 {
+                return Err(CoSaveError::InvalidActor);
+            }
+            let mod_id = rd.str_u8("unexpected EOF reading actor entry mod_id")?;
+            validate_mod_id_for_cosave(mod_id)?;
+            let slug = rd.str_u8("unexpected EOF reading actor entry slug")?;
+            validate_cosave_slug(slug)?;
+            let val_len = rd.u32("unexpected EOF reading actor entry value length")? as usize;
+            if val_len > MAX_COSAVE_VALUE_BYTES {
+                return Err(CoSaveError::ValueTooLarge {
+                    actual: val_len,
+                    max: MAX_COSAVE_VALUE_BYTES,
+                });
+            }
+            let val = rd.take(
+                val_len,
+                "declared actor value length exceeds remaining payload",
+            )?;
+            let key = (actor, mod_id.to_owned(), slug.to_owned());
+            if let Some(ref p) = prev {
+                if &key <= p {
+                    let shown = format!("{actor}/{mod_id}:{slug}");
+                    return Err(if &key == p {
+                        CoSaveError::DuplicateKey { key: shown }
+                    } else {
+                        CoSaveError::UnsortedKeys {
+                            previous: format!("{}/{}:{}", p.0, p.1, p.2),
+                            key: shown,
+                        }
+                    });
+                }
+            }
+            prev = Some(key.clone());
+            self.actor_entries.insert(key, val.to_vec());
+        }
+
+        // Mod ledger.
+        self.save_counter = rd.u64("unexpected EOF reading save counter")?;
+        let count = rd.u32("unexpected EOF reading ledger count")? as usize;
+        rd.check_count(
+            count,
+            MIN_LEDGER_RECORD_BYTES,
+            "declared ledger count exceeds remaining payload",
+        )?;
+        let mut prev_mod: Option<String> = None;
+        for _ in 0..count {
+            let mod_id = rd.str_u8("unexpected EOF reading ledger mod_id")?;
+            validate_mod_id_for_cosave(mod_id)?;
+            let seen = rd.u64("unexpected EOF reading ledger save number")?;
+            if prev_mod.as_deref().is_some_and(|p| mod_id <= p) {
+                return Err(CoSaveError::UnsortedKeys {
+                    previous: prev_mod.unwrap_or_default(),
+                    key: mod_id.to_owned(),
+                });
+            }
+            prev_mod = Some(mod_id.to_owned());
+            self.mod_ledger.insert(mod_id.to_owned(), seen);
+        }
+
+        // Core-issued actor IDs.
+        self.next_issued_id = rd.u64("unexpected EOF reading next issued ID")?;
+        let count = rd.u32("unexpected EOF reading issued ID count")? as usize;
+        rd.check_count(
+            count,
+            MIN_ISSUED_RECORD_BYTES,
+            "declared issued ID count exceeds remaining payload",
+        )?;
+        let mut prev_key: Option<Vec<u8>> = None;
+        for _ in 0..count {
+            let len = rd.u16("unexpected EOF reading issued ID key length")? as usize;
+            if len == 0 || len > MAX_ISSUED_KEY_BYTES {
+                return Err(CoSaveError::Truncated {
+                    detail: "issued ID key length out of range",
+                });
+            }
+            let key = rd.take(
+                len,
+                "declared issued ID key length exceeds remaining payload",
+            )?;
+            let id = rd.u64("unexpected EOF reading issued ID")?;
+            if prev_key.as_deref().is_some_and(|p| key <= p) {
+                return Err(CoSaveError::UnsortedKeys {
+                    previous: "<issued id key>".to_owned(),
+                    key: "<issued id key>".to_owned(),
+                });
+            }
+            prev_key = Some(key.to_vec());
+            self.issued_ids.insert(key.to_vec(), id);
+        }
+        Ok(())
+    }
+
+    fn write_v2_sections(&self, out: &mut Vec<u8>) -> Result<(), CoSaveError> {
+        out.extend_from_slice(&(self.actor_entries.len() as u32).to_le_bytes());
+        for ((actor, mod_id, slug), val) in &self.actor_entries {
+            out.extend_from_slice(&actor.to_le_bytes());
+            out.push(mod_id.len() as u8);
+            out.extend_from_slice(mod_id.as_bytes());
+            out.push(slug.len() as u8);
+            out.extend_from_slice(slug.as_bytes());
+            out.extend_from_slice(&(val.len() as u32).to_le_bytes());
+            out.extend_from_slice(val);
+        }
+        out.extend_from_slice(&self.save_counter.to_le_bytes());
+        out.extend_from_slice(&(self.mod_ledger.len() as u32).to_le_bytes());
+        for (mod_id, seen) in &self.mod_ledger {
+            out.push(mod_id.len() as u8);
+            out.extend_from_slice(mod_id.as_bytes());
+            out.extend_from_slice(&seen.to_le_bytes());
+        }
+        out.extend_from_slice(&self.next_issued_id.to_le_bytes());
+        out.extend_from_slice(&(self.issued_ids.len() as u32).to_le_bytes());
+        for (key, id) in &self.issued_ids {
+            out.extend_from_slice(&(key.len() as u16).to_le_bytes());
+            out.extend_from_slice(key);
+            out.extend_from_slice(&id.to_le_bytes());
+        }
+        if out.len() > MAX_COSAVE_FILE_BYTES {
+            return Err(CoSaveError::FileTooLarge {
+                actual: out.len() as u64,
+                max: MAX_COSAVE_FILE_BYTES,
+            });
+        }
+        Ok(())
+    }
+
+    /// Sets the per-actor size limits (not stored in the file).
+    pub fn set_actor_limits(&mut self, limits: ActorLimits) {
+        self.limits = limits;
+    }
+
+    /// Returns the per-actor size limits in force.
+    #[must_use]
+    pub fn actor_limits(&self) -> ActorLimits {
+        self.limits
+    }
+
+    /// Total number of per-actor entries across all mods.
+    #[must_use]
+    pub fn actor_entry_count(&self) -> usize {
+        self.actor_entries.len()
+    }
+
+    /// Bytes of per-actor data `mod_id` holds (slugs plus values), for the console `perf`
+    /// command and the per-mod limit.
+    #[must_use]
+    pub fn mod_actor_bytes(&self, mod_id: &str) -> usize {
+        self.actor_entries
+            .iter()
+            .filter(|((_, m, _), _)| m == mod_id)
+            .map(|((_, _, slug), v)| record_bytes(slug, v))
+            .sum()
+    }
+
+    /// Bytes of global data `mod_id` holds (keys plus values).
+    #[must_use]
+    pub fn mod_global_bytes(&self, mod_id: &str) -> usize {
+        let prefix = format!("{mod_id}:");
+        self.entries
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, v)| k.len() + v.len())
+            .sum()
+    }
+
+    /// Every mod that has any data in this co-save (global or per-actor), sorted.
+    #[must_use]
+    pub fn mods_with_data(&self) -> BTreeSet<String> {
+        let mut out: BTreeSet<String> = self
+            .entries
+            .keys()
+            .filter_map(|k| k.split_once(':').map(|(m, _)| m.to_owned()))
+            .collect();
+        out.extend(self.actor_entries.keys().map(|(_, m, _)| m.clone()));
+        out
+    }
+
+    /// Number of saves written through [`Self::prepare_for_save`].
+    #[must_use]
+    pub fn save_counter(&self) -> u64 {
+        self.save_counter
+    }
+
+    /// Runs the save-time cleanup, then counts this save. Call right before writing.
+    ///
+    /// - `installed`: every mod installed now (enabled or disabled for this session). A mod
+    ///   with data that is not installed is an orphan: its data is kept, unreadable by other
+    ///   mods, for `orphan_keep_saves` saves, then dropped. Reinstalling within the window
+    ///   restores everything.
+    /// - `live_actors`: every actor live in the world, or `None` when the bridge cannot
+    ///   enumerate. Per-actor entries for actors not in the list are dropped. With `None`
+    ///   nothing is dropped: data is deleted only on positive knowledge.
+    pub fn prepare_for_save(
+        &mut self,
+        installed: &BTreeSet<String>,
+        live_actors: Option<&BTreeSet<u64>>,
+        orphan_keep_saves: u64,
+    ) -> SaveSweepReport {
+        let mut report = SaveSweepReport::default();
+        self.save_counter = self.save_counter.saturating_add(1);
+        let now = self.save_counter;
+
+        if let Some(live) = live_actors {
+            let mut dropped_actors = BTreeSet::new();
+            self.actor_entries.retain(|(actor, _, _), _| {
+                let keep = live.contains(actor);
+                if !keep {
+                    dropped_actors.insert(*actor);
+                    report.dropped_actor_entries += 1;
+                }
+                keep
+            });
+            report.dropped_actors = dropped_actors.len();
+        }
+
+        for m in installed {
+            if self.mod_ledger.contains_key(m) || self.mods_with_data().contains(m) {
+                self.mod_ledger.insert(m.clone(), now);
+            }
+        }
+        for m in self.mods_with_data() {
+            if installed.contains(&m) {
+                continue;
+            }
+            // First time seen missing (or a version 1 file): the window starts now.
+            let last_seen = *self.mod_ledger.entry(m.clone()).or_insert(now - 1);
+            let missing_for = now.saturating_sub(last_seen);
+            if missing_for > orphan_keep_saves {
+                let prefix = format!("{m}:");
+                let before = self.entries.len() + self.actor_entries.len();
+                self.entries.retain(|k, _| !k.starts_with(&prefix));
+                self.actor_entries.retain(|(_, mod_id, _), _| mod_id != &m);
+                let removed = before - (self.entries.len() + self.actor_entries.len());
+                self.mod_ledger.remove(&m);
+                report.dropped_orphan_mods.insert(m, removed);
+            } else {
+                report
+                    .kept_orphan_mods
+                    .insert(m, orphan_keep_saves + 1 - missing_for);
+            }
+        }
+        // Ledger rows for mods that are neither installed nor holding data are dead weight.
+        let with_data = self.mods_with_data();
+        self.mod_ledger
+            .retain(|m, _| installed.contains(m) || with_data.contains(m));
+        report
+    }
+
+    /// Issues (or returns the already issued) core actor ID for engine identity `key`.
+    ///
+    /// For actors the game gives no stable ID. The returned value has the top bit set
+    /// (`PersistentActorId::CORE_ISSUED_BIT`). Empty keys or keys over 256 bytes are refused.
+    pub fn issue_actor_id(&mut self, key: &[u8]) -> Option<u64> {
+        if key.is_empty() || key.len() > MAX_ISSUED_KEY_BYTES {
+            return None;
+        }
+        if let Some(&id) = self.issued_ids.get(key) {
+            return Some(id);
+        }
+        self.next_issued_id = self.next_issued_id.max(1);
+        let id = self.next_issued_id | (1 << 63);
+        self.next_issued_id += 1;
+        self.issued_ids.insert(key.to_vec(), id);
+        Some(id)
+    }
+
+    /// Serializes this store into canonical `FXCS` v2 binary format with IEEE CRC32.
     pub fn to_bytes(&self) -> Result<Vec<u8>, CoSaveError> {
         if self.entries.len() > MAX_COSAVE_ENTRIES {
             return Err(CoSaveError::EntryLimitExceeded {
@@ -571,6 +1023,8 @@ impl CoSaveStore {
             out.extend_from_slice(&val_len.to_le_bytes());
             out.extend_from_slice(val);
         }
+
+        self.write_v2_sections(&mut out)?;
 
         let crc = crc32_ieee(&out[COSAVE_HEADER_LEN..]);
         out[12..16].copy_from_slice(&crc.to_le_bytes());
@@ -674,6 +1128,214 @@ impl<'a> ScopedCoSaveRef<'a> {
             .filter_map(|k| k.strip_prefix(&self.prefix))
             .collect()
     }
+
+    /// Read-only view of this mod's data for one actor (a persistent actor ID, not `0`).
+    pub fn actor(&self, actor: u64) -> Result<ActorCoSaveRef<'a>, CoSaveError> {
+        if actor == 0 {
+            return Err(CoSaveError::InvalidActor);
+        }
+        Ok(ActorCoSaveRef {
+            store: self.store,
+            mod_id: self.mod_id,
+            actor,
+        })
+    }
+
+    /// Sorted actor IDs this mod holds data for.
+    #[must_use]
+    pub fn actor_ids(&self) -> Vec<u64> {
+        actor_ids_of(self.store, self.mod_id)
+    }
+}
+
+fn actor_ids_of(store: &CoSaveStore, mod_id: &str) -> Vec<u64> {
+    let mut out: Vec<u64> = store
+        .actor_entries
+        .keys()
+        .filter(|(_, m, _)| m == mod_id)
+        .map(|(a, _, _)| *a)
+        .collect();
+    out.dedup();
+    out
+}
+
+fn actor_range<'s>(
+    store: &'s CoSaveStore,
+    actor: u64,
+    mod_id: &'s str,
+) -> impl Iterator<Item = (&'s (u64, String, String), &'s Vec<u8>)> + 's {
+    store
+        .actor_entries
+        .range((actor, mod_id.to_owned(), String::new())..)
+        .take_while(move |((a, m, _), _)| *a == actor && m == mod_id)
+}
+
+/// Read-only view of one mod's data for one actor.
+#[derive(Debug)]
+pub struct ActorCoSaveRef<'a> {
+    store: &'a CoSaveStore,
+    mod_id: &'a str,
+    actor: u64,
+}
+
+impl<'a> ActorCoSaveRef<'a> {
+    /// The actor this view is for.
+    #[must_use]
+    pub fn actor(&self) -> u64 {
+        self.actor
+    }
+
+    /// Reads the bytes stored at `slug` for this actor.
+    pub fn get(&self, slug: &str) -> Result<Option<&'a [u8]>, CoSaveError> {
+        validate_cosave_slug(slug)?;
+        Ok(self
+            .store
+            .actor_entries
+            .get(&(self.actor, self.mod_id.to_owned(), slug.to_owned()))
+            .map(Vec::as_slice))
+    }
+
+    /// Deserializes a JSON payload stored at `slug` for this actor.
+    pub fn get_json<T: DeserializeOwned>(&self, slug: &str) -> Result<Option<T>, CoSaveError> {
+        match self.get(slug)? {
+            Some(bytes) => serde_json::from_slice(bytes)
+                .map(Some)
+                .map_err(|source| CoSaveError::Json { source }),
+            None => Ok(None),
+        }
+    }
+
+    /// Sorted slugs this mod stores for this actor.
+    #[must_use]
+    pub fn keys(&self) -> Vec<&'a str> {
+        actor_range(self.store, self.actor, self.mod_id)
+            .map(|((_, _, slug), _)| slug.as_str())
+            .collect()
+    }
+}
+
+/// Mutable view of one mod's data for one actor.
+#[derive(Debug)]
+pub struct ActorCoSave<'s> {
+    store: &'s mut CoSaveStore,
+    mod_id: String,
+    actor: u64,
+}
+
+impl ActorCoSave<'_> {
+    /// The actor this view is for.
+    #[must_use]
+    pub fn actor(&self) -> u64 {
+        self.actor
+    }
+
+    /// Reads the bytes stored at `slug` for this actor.
+    pub fn get(&self, slug: &str) -> Result<Option<&[u8]>, CoSaveError> {
+        validate_cosave_slug(slug)?;
+        Ok(self
+            .store
+            .actor_entries
+            .get(&(self.actor, self.mod_id.clone(), slug.to_owned()))
+            .map(Vec::as_slice))
+    }
+
+    /// Deserializes a JSON payload stored at `slug` for this actor.
+    pub fn get_json<T: DeserializeOwned>(&self, slug: &str) -> Result<Option<T>, CoSaveError> {
+        match self.get(slug)? {
+            Some(bytes) => serde_json::from_slice(bytes)
+                .map(Some)
+                .map_err(|source| CoSaveError::Json { source }),
+            None => Ok(None),
+        }
+    }
+
+    /// Writes `value` at `slug` for this actor, enforcing the per-actor and per-mod limits
+    /// ([`ActorLimits`]) and [`MAX_COSAVE_ACTOR_ENTRIES`].
+    pub fn set(&mut self, slug: &str, value: impl Into<Vec<u8>>) -> Result<(), CoSaveError> {
+        validate_cosave_slug(slug)?;
+        let bytes = value.into();
+        if bytes.len() > MAX_COSAVE_VALUE_BYTES {
+            return Err(CoSaveError::ValueTooLarge {
+                actual: bytes.len(),
+                max: MAX_COSAVE_VALUE_BYTES,
+            });
+        }
+        let key = (self.actor, self.mod_id.clone(), slug.to_owned());
+        let old = self
+            .store
+            .actor_entries
+            .get(&key)
+            .map_or(0, |v| record_bytes(slug, v));
+        let new = record_bytes(slug, &bytes);
+        let limits = self.store.limits;
+        let actor_total: usize = actor_range(self.store, self.actor, &self.mod_id)
+            .map(|((_, _, s), v)| record_bytes(s, v))
+            .sum::<usize>()
+            - old
+            + new;
+        if actor_total > limits.bytes_per_actor {
+            return Err(CoSaveError::ActorQuotaExceeded {
+                mod_id: self.mod_id.clone(),
+                scope: "per actor",
+                actual: actor_total,
+                max: limits.bytes_per_actor,
+            });
+        }
+        let mod_total = self.store.mod_actor_bytes(&self.mod_id) - old + new;
+        if mod_total > limits.bytes_per_mod {
+            return Err(CoSaveError::ActorQuotaExceeded {
+                mod_id: self.mod_id.clone(),
+                scope: "per mod",
+                actual: mod_total,
+                max: limits.bytes_per_mod,
+            });
+        }
+        if old == 0
+            && !self.store.actor_entries.contains_key(&key)
+            && self.store.actor_entries.len() >= MAX_COSAVE_ACTOR_ENTRIES
+        {
+            return Err(CoSaveError::EntryLimitExceeded {
+                actual: self.store.actor_entries.len() + 1,
+                max: MAX_COSAVE_ACTOR_ENTRIES,
+            });
+        }
+        self.store.actor_entries.insert(key, bytes);
+        Ok(())
+    }
+
+    /// Serializes `value` as JSON and writes it at `slug` for this actor.
+    pub fn set_json<T: Serialize>(&mut self, slug: &str, value: &T) -> Result<(), CoSaveError> {
+        let bytes = serde_json::to_vec(value).map_err(|source| CoSaveError::Json { source })?;
+        self.set(slug, bytes)
+    }
+
+    /// Deletes `slug` for this actor, returning `true` if a value was removed.
+    pub fn delete(&mut self, slug: &str) -> Result<bool, CoSaveError> {
+        validate_cosave_slug(slug)?;
+        Ok(self
+            .store
+            .actor_entries
+            .remove(&(self.actor, self.mod_id.clone(), slug.to_owned()))
+            .is_some())
+    }
+
+    /// Removes everything this mod stores for this actor; returns the entry count.
+    pub fn clear(&mut self) -> usize {
+        let before = self.store.actor_entries.len();
+        let (actor, mod_id) = (self.actor, self.mod_id.clone());
+        self.store
+            .actor_entries
+            .retain(|(a, m, _), _| !(*a == actor && *m == mod_id));
+        before - self.store.actor_entries.len()
+    }
+
+    /// Sorted slugs this mod stores for this actor.
+    #[must_use]
+    pub fn keys(&self) -> Vec<&str> {
+        actor_range(self.store, self.actor, &self.mod_id)
+            .map(|((_, _, slug), _)| slug.as_str())
+            .collect()
+    }
 }
 
 /// Mutable namespace-isolated view into a [`CoSaveStore`] for a single `mod_id`.
@@ -765,5 +1427,23 @@ impl<'a> ScopedCoSave<'a> {
             .keys()
             .filter_map(|k| k.strip_prefix(&self.prefix))
             .collect()
+    }
+
+    /// Mutable view of this mod's data for one actor (a persistent actor ID, not `0`).
+    pub fn actor(&mut self, actor: u64) -> Result<ActorCoSave<'_>, CoSaveError> {
+        if actor == 0 {
+            return Err(CoSaveError::InvalidActor);
+        }
+        Ok(ActorCoSave {
+            store: self.store,
+            mod_id: self.mod_id.to_owned(),
+            actor,
+        })
+    }
+
+    /// Sorted actor IDs this mod holds data for.
+    #[must_use]
+    pub fn actor_ids(&self) -> Vec<u64> {
+        actor_ids_of(self.store, self.mod_id)
     }
 }

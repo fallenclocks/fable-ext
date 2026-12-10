@@ -11,6 +11,7 @@
 #![deny(missing_docs)]
 
 pub mod bridge;
+pub mod capabilities;
 pub mod contract;
 pub mod domains;
 pub mod error;
@@ -27,6 +28,9 @@ pub mod widgets;
 pub const CRATE_NAME: &str = "fablex-bridge-api";
 
 pub use bridge::{EngineBridge, FableRpgBridge};
+pub use capabilities::{
+    is_valid_capability_name, CapabilityInfo, CapabilitySet, CORE_CAPABILITIES, KNOWN_CAPABILITIES,
+};
 pub use domains::{
     CharacterSlot, CombatDamageCallback, CombatDamageEvent, CombatFinisherCallback,
     CombatFinisherEvent, DamageKind, DemonDoorCallback, DemonDoorEvent, EncounterSpawnCallback,
@@ -57,7 +61,7 @@ pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;
 pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
-    HookPoint, HookValue, OverrideHandle, OverrideSource, UiPanelHandle,
+    HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, UiPanelHandle,
 };
 pub use vpath::VPath;
 pub use widgets::{

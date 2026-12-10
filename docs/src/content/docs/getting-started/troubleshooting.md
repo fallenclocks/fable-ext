@@ -100,6 +100,26 @@ The mod needs game features (such as characters or the UI) that FableExt has not
 
 *For the mod's author:* Mark domains you can live without as optional and check them at runtime with `query_domain`.
 
+### `FX-E110`: A mod needs another mod's API, and it is missing or too old
+
+The mod uses an API published by another mod (a framework), and no enabled mod provides that API at a version it can use. The mod is not loaded.
+
+1. Install or enable the framework mod named in the message.
+2. If it is installed, update it from its Nexus page; the message says which version is needed.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* List the interface in `requires_interfaces` only when the mod cannot work without it; otherwise check `fablex.interop.version` at runtime.
+
+### `FX-E111`: A mod needs a game feature FableExt does not offer yet
+
+The mod needs a FableExt feature (a capability) that is not available on this game version or this FableExt release. The mod is not loaded.
+
+1. Update FableExt; new features arrive through updates.
+2. Until then, disable the mod named in the message.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Move optional capabilities out of `required_capabilities` and test them with `fablex.has` at runtime.
+
 ### `FX-E112`: The load order file is damaged
 
 FableExtMods/fablex_load_order.json could not be read. FableExt falls back to its own order.
@@ -382,6 +402,14 @@ Normal; it happens each time the game saves.
 
 Normal; it happens each time a save is loaded.
 
+### `FX-I032`: Saved data for characters that are gone was cleaned up
+
+Normal. Mods' notes about characters that no longer exist in your world were removed when the game saved.
+
+### `FX-I033`: Saved data of an uninstalled mod was removed
+
+Normal. A mod you removed some time ago left data in your saves; after enough saves without it, that data was cleaned up.
+
 ### `FX-I040`: The in-game self-test is on
 
 A test setting is on. Players should not see this.
@@ -425,6 +453,23 @@ FableExt could not hook a save or load function, or did not know which file the 
 
 1. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
+### `FX-W110`: A mod published an API it did not declare
+
+The API works, but other mods cannot list it as a requirement. Nothing changes for your game.
+
+1. Nothing to do as a player.
+
+*For the mod's author:* Add the interface name and version to `provides` in manifest.json.
+
+### `FX-W111`: A mod's API call failed
+
+One mod asked another for something and the answering mod hit an error. Both keep running; the feature that asked may not work.
+
+1. If a feature stops working, update both mods named in the message.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Check the error in the log; validate arguments in your handlers and return clear errors.
+
 ### `FX-W410`: A Lua mod took too long in one frame
 
 That frame's work for the mod was cut short. The mod keeps running; three of these close together pause it (FX-E402).
@@ -451,4 +496,11 @@ Some script mods ran a frame late. Normal with many script mods; only a problem 
 
 1. If the game stutters, try disabling script mods one at a time.
 
+### `FX-W420`: A mod tried to save too much data for one character
+
+The mod's save data per character, or in total, hit FableExt's limit, so that write was refused. Your saves are fine.
+
+1. If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib` and `mod_actor_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml.
+
+*For the mod's author:* Store less per actor; keep large shared data in the mod's global co-save.
 <!-- END GENERATED -->
