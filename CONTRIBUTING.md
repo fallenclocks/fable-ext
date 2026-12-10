@@ -41,7 +41,7 @@ Unit tests and the WARP CI host can't show that hooks, boot, crash handling, the
 
 ### Which pull requests need one
 
-Those that change a path listed in [`.github/ingame-test/required-paths.txt`](.github/ingame-test/required-paths.txt): the proxy, the runtime core (`fablex-stage`), the engine bridge (hooks, overlay, VFS), address library resolution and the ID table, and the asset loading VFS. Docs, the Lua API, the CLI, file formats, tests and tooling don't need one, and their status passes on its own.
+Those that change a path listed in [`.github/ingame-test/required-paths.txt`](.github/ingame-test/required-paths.txt): the proxy, the runtime core (`fablex-stage`), the engine bridge (hooks, overlay, VFS), address library resolution and the ID table, and the asset loading VFS. Docs, the Lua API, the CLI, the `fablex run` mock game, file formats, tests and tooling don't need one, and their status passes on its own.
 
 ### How to make a report
 

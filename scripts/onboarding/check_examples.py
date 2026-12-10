@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""Build and run every example mod and every `fablex new` template in the mock game.
+
+This is what keeps the tutorials honest: the code the docs show is the code CI runs.
+
+    python3 scripts/onboarding/check_examples.py              # examples + scaffolds
+    python3 scripts/onboarding/check_examples.py --examples   # only examples/gallery.toml
+    python3 scripts/onboarding/check_examples.py --scaffolds  # only fablex new lua/rust/cpp
+    python3 scripts/onboarding/check_examples.py --write-docs # regenerate the gallery page
+    python3 scripts/onboarding/check_examples.py --check-docs # fail if the page is stale
+
+It needs `fablex` and `fablex-mock` built first (the script prints the cargo commands if
+they are missing), plus cargo for Rust examples and CMake with a C++ compiler for C++ ones.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import tomllib
+
+REPO = Path(__file__).resolve().parents[2]
+EXAMPLES = REPO / "examples"
+GALLERY = EXAMPLES / "gallery.toml"
+GALLERY_PAGE = REPO / "docs" / "src" / "content" / "docs" / "examples" / "gallery.md"
+EXE = ".exe" if os.name == "nt" else ""
+GITHUB_TREE = "https://github.com/fallenclocks/fable-ext/tree/main/examples"
+
+LANGUAGES = ("Lua", "Rust", "C++", "Data")
+BUILDS = ("cargo", "cmake")
+
+
+def fail(msg: str) -> None:
+    print(f"FAIL  {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def run(cmd: list[str | Path], cwd: Path | None = None) -> None:
+    shown = " ".join(str(c) for c in cmd)
+    print(f"$ {shown}", flush=True)
+    res = subprocess.run([str(c) for c in cmd], cwd=cwd, check=False)
+    if res.returncode != 0:
+        fail(f"command failed ({res.returncode}): {shown}")
+
+
+def tools(target_dir: Path) -> tuple[Path, Path]:
+    fablex = target_dir / f"fablex{EXE}"
+    mock = target_dir / f"fablex-mock{EXE}"
+    if not fablex.is_file() or not mock.is_file():
+        fail(
+            f"missing {fablex.name} or {mock.name} in {target_dir}. Build them with:\n"
+            "  cargo build -p fablex-cli\n"
+            "  cargo build -p fablex-stage --features mockgame --bin fablex-mock"
+        )
+    return fablex, mock
+
+
+def load_gallery() -> list[dict]:
+    data = tomllib.loads(GALLERY.read_text(encoding="utf-8"))
+    entries = data.get("example", [])
+    seen: set[str] = set()
+    for e in entries:
+        d = e.get("dir", "")
+        for key in ("dir", "title", "language", "level", "summary"):
+            if not e.get(key):
+                fail(f"gallery.toml: entry {d or '?'} has no '{key}'")
+        if e["language"] not in LANGUAGES:
+            fail(f"gallery.toml: {d}: language must be one of {LANGUAGES}")
+        if e.get("build") and e["build"] not in BUILDS:
+            fail(f"gallery.toml: {d}: build must be one of {BUILDS}")
+        if d in seen:
+            fail(f"gallery.toml: {d} is listed twice")
+        seen.add(d)
+        if not (EXAMPLES / d / "manifest.json").is_file():
+            fail(f"gallery.toml: examples/{d}/manifest.json does not exist")
+    on_disk = {p.parent.name for p in EXAMPLES.glob("*/manifest.json")}
+    unlisted = sorted(on_disk - seen)
+    if unlisted:
+        fail(f"examples not listed in examples/gallery.toml: {', '.join(unlisted)}")
+    return entries
+
+
+def build(mod_dir: Path, kind: str | None) -> None:
+    if kind == "cargo":
+        run(["cargo", "build", "--manifest-path", mod_dir / "Cargo.toml"])
+    elif kind == "cmake":
+        build_dir = mod_dir / "build"
+        run(["cmake", "-S", mod_dir, "-B", build_dir])
+        run(["cmake", "--build", build_dir])
+
+
+def mock_run(fablex: Path, mod_dir: Path, expect: list[str], frames: int) -> None:
+    cmd: list[str | Path] = [fablex, "run", mod_dir, "--frames", str(frames)]
+    for e in expect:
+        cmd += ["--expect", e]
+    run(cmd)
+
+
+def check_examples(fablex: Path, only: str | None) -> None:
+    for e in load_gallery():
+        if only and e["dir"] != only:
+            continue
+        print(f"\n== {e['dir']} ({e['language']})", flush=True)
+        mod_dir = EXAMPLES / e["dir"]
+        build(mod_dir, e.get("build"))
+        mock_run(fablex, mod_dir, e.get("expect", []), int(e.get("frames", 120)))
+
+
+def check_scaffolds(fablex: Path) -> None:
+    with tempfile.TemporaryDirectory(prefix="fablex-scaffolds-") as tmp:
+        root = Path(tmp)
+        for lang, mod_id, kind in (
+            ("lua", "hello_lua", None),
+            ("rust", "hello-rust", "cargo"),
+            ("cpp", "hello_cpp", "cmake"),
+        ):
+            print(f"\n== fablex new --lang {lang}", flush=True)
+            cmd: list[str | Path] = [fablex, "new", mod_id, "--lang", lang, "--dir", root]
+            if lang == "rust":
+                cmd += ["--sdk-path", REPO]
+            run(cmd)
+            mod_dir = root / mod_id
+            build(mod_dir, kind)
+            mock_run(fablex, mod_dir, [f"Hello from {mod_id}!", "The world is ready."], 10)
+        print("\n== fablex check over all scaffolds", flush=True)
+        run([fablex, "check", root])
+        check_assistant_loop(fablex, root / "hello_lua")
+
+
+def run_json(cmd: list[str | Path]) -> tuple[int, object]:
+    shown = " ".join(str(c) for c in cmd)
+    print(f"$ {shown}", flush=True)
+    res = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, check=False)
+    try:
+        return res.returncode, json.loads(res.stdout)
+    except json.JSONDecodeError:
+        fail(f"{shown} did not print JSON on stdout:\n{res.stdout}\n{res.stderr}")
+        raise
+
+
+def check_assistant_loop(fablex: Path, lua_mod: Path) -> None:
+    """The loop AGENTS.md tells coding assistants to follow: look up, run, explain."""
+    print("\n== coding-assistant loop (AGENTS.md)", flush=True)
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        if not (lua_mod / name).is_file():
+            fail(f"fablex new did not write {name}")
+
+    code, api = run_json([fablex, "api", "fablex.log.info", "--json"])
+    if code != 0 or api[0]["path"] != "fablex.log.info":
+        fail(f"fablex api lookup failed: {api}")
+
+    code, report = run_json([fablex, "run", lua_mod, "--json", "--expect", "Hello from hello_lua!"])
+    if code != 0 or report.get("passed") is not True:
+        fail(f"fablex run --json should pass: {report}")
+
+    init = lua_mod / "scripts" / "init.lua"
+    good = init.read_text(encoding="utf-8")
+    init.write_text(good + "\nlocal broken = = 1\n", encoding="utf-8")
+    try:
+        code, report = run_json([fablex, "run", lua_mod, "--json"])
+    finally:
+        init.write_text(good, encoding="utf-8")
+    errors = report.get("errors") or []
+    if code == 0 or report.get("passed") is not False or not errors:
+        fail(f"a syntax error should fail fablex run --json: {report}")
+    fx = errors[0].split()[0]
+    code, help_ = run_json([fablex, "explain", fx, "--json"])
+    if code != 0 or help_.get("code") != fx:
+        fail(f"fablex explain {fx} --json failed: {help_}")
+    print(f"  ok: lookup, run --json, and explain {fx}", flush=True)
+
+
+def gallery_markdown(entries: list[dict]) -> str:
+    out = [
+        "---",
+        "title: Example gallery",
+        "description: Small, complete FableExt mods in Lua, Rust and C++ that CI builds and runs on every change.",
+        "---",
+        "",
+        "<!-- Generated from examples/gallery.toml by scripts/onboarding/check_examples.py --write-docs. Do not edit. -->",
+        "",
+        "Every mod here is complete and MIT licensed: copy any of them as a starting point.",
+        "CI builds each one and runs it in the [mock game](/reference/cli/#fablex-run) on every",
+        "change, so the code always works with the current FableExt.",
+        "",
+        "Run one yourself from a FableExt checkout:",
+        "",
+        "```bash",
+        "fablex run examples/first-lua-mod",
+        "```",
+        "",
+    ]
+    for lang in LANGUAGES:
+        group = [e for e in entries if e["language"] == lang]
+        if not group:
+            continue
+        heading = {"Data": "Patches and assets (no code)"}.get(lang, lang)
+        out += [f"## {heading}", ""]
+        for e in group:
+            url = f"{GITHUB_TREE}/{e['dir']}"
+            out += [f"### {e['title']}", ""]
+            meta = f"**{e['level']}** · [`examples/{e['dir']}`]({url})"
+            if e.get("tutorial"):
+                meta += f" · [Tutorial]({e['tutorial']})"
+            out += [meta, "", e["summary"], ""]
+            if e.get("teaches"):
+                out += ["Shows: " + ", ".join(f"`{t}`" for t in e["teaches"]) + ".", ""]
+            if e.get("build") == "cargo":
+                out += ["```bash", f"cargo build --manifest-path examples/{e['dir']}/Cargo.toml",
+                        f"fablex run examples/{e['dir']}", "```", ""]
+            elif e.get("build") == "cmake":
+                out += ["```bash", f"cmake -S examples/{e['dir']} -B examples/{e['dir']}/build",
+                        f"cmake --build examples/{e['dir']}/build", f"fablex run examples/{e['dir']}",
+                        "```", ""]
+    out += [
+        "## Add your example",
+        "",
+        "Make a mod folder under `examples/`, add an `[[example]]` entry to",
+        "`examples/gallery.toml` with the log lines that prove it works (`expect`), then run",
+        "`python3 scripts/onboarding/check_examples.py --write-docs` to refresh this page.",
+        "",
+    ]
+    return "\n".join(out)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--examples", action="store_true", help="only build and run the gallery examples")
+    ap.add_argument("--scaffolds", action="store_true", help="only scaffold, build and run fablex new")
+    ap.add_argument("--only", help="run a single example by folder name")
+    ap.add_argument("--write-docs", action="store_true", help="regenerate the docs gallery page")
+    ap.add_argument("--check-docs", action="store_true", help="fail if the docs gallery page is stale")
+    ap.add_argument("--target-dir", type=Path, default=REPO / "target" / "debug",
+                    help="where fablex and fablex-mock were built (default: target/debug)")
+    args = ap.parse_args()
+
+    if args.write_docs or args.check_docs:
+        page = gallery_markdown(load_gallery())
+        if args.write_docs:
+            GALLERY_PAGE.parent.mkdir(parents=True, exist_ok=True)
+            GALLERY_PAGE.write_text(page, encoding="utf-8", newline="\n")
+            print(f"wrote {GALLERY_PAGE.relative_to(REPO)}")
+        elif GALLERY_PAGE.read_text(encoding="utf-8") != page:
+            fail(f"{GALLERY_PAGE.relative_to(REPO)} is stale: run check_examples.py --write-docs")
+        else:
+            print("gallery page is up to date")
+        return
+
+    fablex, mock = tools(args.target_dir.resolve())
+    os.environ["FABLEX_MOCK"] = str(mock)
+    if shutil.which("cargo") is None:
+        fail("cargo is not on PATH")
+    both = not args.examples and not args.scaffolds
+    if args.examples or both or args.only:
+        check_examples(fablex, args.only)
+    if (args.scaffolds or both) and not args.only:
+        check_scaffolds(fablex)
+    print("\nPASS  every example and scaffold built and ran in the mock game")
+
+
+if __name__ == "__main__":
+    main()

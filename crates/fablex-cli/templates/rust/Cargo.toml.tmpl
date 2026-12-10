@@ -1,0 +1,15 @@
+[package]
+name = "__MOD_ID__"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "__CRATE__"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+__SDK_DEPS__
+
+# This mod is its own Cargo workspace, even when it sits inside another one.
+[workspace]

@@ -741,3 +741,113 @@ fn event_bus_emit_shares_the_subscriber_list() {
     assert_eq!(bus.subscriber_count("frame"), 999);
     assert_eq!(bus.emit("nobody", &json!(1)).unwrap(), 0);
 }
+
+fn disk_mod(tmp: &TempDir, mod_id: &str, main_lua: &str) -> (ResolvedMod, std::path::PathBuf) {
+    let mod_dir = tmp.path().join(mod_id);
+    std::fs::create_dir_all(mod_dir.join("scripts")).unwrap();
+    let main = mod_dir.join("scripts/main.lua");
+    std::fs::write(&main, main_lua).unwrap();
+    let manifest = ModManifest::from_json_value(
+        json!({
+            "schema_version": 1,
+            "mod_id": mod_id,
+            "name": mod_id,
+            "version": "1.0.0",
+            "abi_version": format!("{FABLEX_ABI_MAJOR}.{FABLEX_ABI_MINOR}"),
+            "tiers": { "scripts": ["scripts/main.lua"] }
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+    (
+        ResolvedMod {
+            mod_id: mod_id.to_owned(),
+            priority: 0,
+            manifest,
+            mod_dir: Some(mod_dir),
+            real_path: None,
+            source_mod_name: None,
+        },
+        main,
+    )
+}
+
+#[test]
+fn hot_reload_with_a_syntax_error_keeps_the_previous_version_running() {
+    let tmp = TempDir::new().unwrap();
+    let (resolved, main) = disk_mod(&tmp, "typo_mod", "VERSION = 1\n");
+    let host = ScriptHost::with_mock_bridge();
+    host.load_resolved_mods(&[resolved], None);
+
+    std::fs::write(&main, "VERSION = 2\nlocal x = = 3\n").unwrap();
+    let diag = host
+        .reload_mod("typo_mod")
+        .expect_err("syntax error is reported");
+    assert_eq!(diag.code, ErrorCode::FxE401);
+    assert!(
+        diag.why.contains("main.lua") && diag.why.contains(":2:"),
+        "diagnostic names the file and line: {}",
+        diag.why
+    );
+    assert!(diag.why.contains("still running"), "{}", diag.why);
+    assert!(!host.is_quarantined("typo_mod"));
+    assert_eq!(
+        host.eval_json_in_mod("typo_mod", "probe", "return VERSION")
+            .unwrap(),
+        json!(1),
+        "the old VM keeps running"
+    );
+
+    std::fs::write(&main, "VERSION = 3\n").unwrap();
+    host.reload_mod("typo_mod").expect("fixed script reloads");
+    assert_eq!(
+        host.eval_json_in_mod("typo_mod", "probe", "return VERSION")
+            .unwrap(),
+        json!(3)
+    );
+}
+
+#[test]
+fn hot_reload_replays_lifecycle_reached_so_far_then_on_reload() {
+    let tmp = TempDir::new().unwrap();
+    let script = r#"
+        CALLS = {}
+        function on_init() CALLS[#CALLS + 1] = "init" end
+        function on_world_pre_init() CALLS[#CALLS + 1] = "pre_init" end
+        function on_world_ready() CALLS[#CALLS + 1] = "world_ready" end
+        function on_reload() CALLS[#CALLS + 1] = "reload" end
+    "#;
+    let (resolved, _main) = disk_mod(&tmp, "lifecycle_mod", script);
+    let host = ScriptHost::with_mock_bridge();
+    host.load_resolved_mods(&[resolved], None);
+
+    // Before the world is ready, a reload only replays what has happened.
+    let _ = host.dispatch_lifecycle_global("on_init", None);
+    host.reload_mod("lifecycle_mod").unwrap();
+    assert_eq!(
+        host.eval_json_in_mod("lifecycle_mod", "probe", "return CALLS")
+            .unwrap(),
+        json!(["init", "reload"])
+    );
+
+    let _ = host.dispatch_lifecycle_global("on_world_pre_init", None);
+    let _ = host.dispatch_lifecycle_global("on_world_ready", None);
+    host.reload_mod("lifecycle_mod").unwrap();
+    assert_eq!(
+        host.eval_json_in_mod("lifecycle_mod", "probe", "return CALLS")
+            .unwrap(),
+        json!(["init", "pre_init", "world_ready", "reload"])
+    );
+}
+
+#[test]
+fn hot_reload_without_lifecycle_globals_is_fine() {
+    let tmp = TempDir::new().unwrap();
+    let (resolved, _main) = disk_mod(&tmp, "plain_mod", "X = 1\n");
+    let host = ScriptHost::with_mock_bridge();
+    host.load_resolved_mods(&[resolved], None);
+    let _ = host.dispatch_lifecycle_global("on_world_ready", None);
+    host.reload_mod("plain_mod").unwrap();
+    assert!(!host.is_quarantined("plain_mod"));
+}

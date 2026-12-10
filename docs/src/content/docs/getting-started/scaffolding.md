@@ -7,24 +7,33 @@ The `fablex` CLI (`fablex-cli`) provides an end-to-end local development workflo
 
 ## 1. Scaffold a New Mod
 
-Choose your authoring tier (`asset`, `script`, or `native`):
+Pick a language (or `--tier asset` for a patch-only mod):
 
 ```bash
-# Tier 1: Virtual assets & declarative .patch.json diffs
+# Lua script mod with editor autocomplete
+fablex new npc_inspector --lang lua
+
+# Native plugin in Rust (cargo) or C++ (CMake)
+fablex new hero_morph_unlocker --lang rust
+fablex new milestone_herald --lang cpp
+
+# Patches and asset overrides only
 fablex new economy_rebalance --tier asset
-
-# Tier 2: Hot-reloadable Lua 5.4 mod with LuaLS autocomplete
-fablex new npc_inspector --tier script
-
-# Tier 3: Native C ABI plugin (Rust or C/C++)
-fablex new hero_morph_unlocker --tier native
 ```
 
 Every scaffolded mod directory contains:
 
 - `manifest.json` — Validated against [`manifest.schema.json`](/schemas/manifest.schema.json) (`schema_version: 1`, `mod_id` matching `^[a-z0-9][a-z0-9_-]{1,63}$`, SemVer `version`, and `abi_version`).
-- `config.defaults.toml` — Immutable default configuration shipped inside the mod archive.
-- Tier entry points (`assets/` + `patches/example.patch.json`, `scripts/main.lua` + `.luarc.json`, or native plugin template) and a `MockEngineBridge` unit test harness.
+- `config.defaults.toml` — Default settings shipped inside the mod archive.
+- The language's entry point and a `README.md` with the commands for it. Lua mods get the API types in `.fablex/types/` for autocomplete; C++ mods get `include/fablex_sdk.h`.
+
+Each one runs as generated in the mock game:
+
+```bash
+fablex run npc_inspector --watch
+```
+
+The [tutorials](/tutorials/) walk through a first mod in each language in about ten minutes.
 
 ## 2. Validate Before Launching
 

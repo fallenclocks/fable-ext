@@ -420,3 +420,292 @@ fn shipped_example_settings_files_pass_check() {
         assert!(examples.join(name).join("config.ui.toml").is_file());
     }
 }
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .expect("repo root")
+        .to_path_buf()
+}
+
+#[test]
+fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
+    let tmp = TempDir::new().expect("tempdir");
+    let mods_dir = tmp.path().join("mods");
+    fs::create_dir_all(&mods_dir).expect("mkdir mods");
+
+    for (mod_id, lang) in [
+        ("lua_demo", "lua"),
+        ("rust-demo", "rust"),
+        ("cpp_demo", "cpp"),
+    ] {
+        let mut cmd = Command::new(fablex_exe());
+        cmd.args(["new", mod_id, "--lang", lang, "--dir"])
+            .arg(&mods_dir);
+        if lang == "rust" {
+            cmd.arg("--sdk-path").arg(repo_root());
+        }
+        let out = cmd.output().expect("run fablex new");
+        assert!(
+            out.status.success(),
+            "fablex new {mod_id} --lang {lang} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // Lua: correct API calls, editor types shipped with the mod and wired into LuaLS.
+    let lua = mods_dir.join("lua_demo");
+    let init = fs::read_to_string(lua.join("scripts/init.lua")).unwrap();
+    assert!(init.contains("fablex.log.info") && !init.contains("__MOD_ID__"));
+    assert_eq!(
+        fs::read_to_string(lua.join(".fablex/types/fablex_api.lua")).unwrap(),
+        fs::read_to_string(repo_root().join("sdk-types/fablex_api.lua")).unwrap(),
+        "scaffolded Lua types must match sdk-types/fablex_api.lua"
+    );
+    assert_eq!(
+        fs::read_to_string(lua.join(".fablex/types/fablex_api.json")).unwrap(),
+        fs::read_to_string(repo_root().join("sdk-types/fablex_api.json")).unwrap(),
+        "scaffolded API JSON must match sdk-types/fablex_api.json"
+    );
+    let luarc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(lua.join(".luarc.json")).unwrap()).unwrap();
+    assert_eq!(luarc["workspace.library"][0], ".fablex/types");
+
+    // Every scaffold carries notes for coding assistants, filled in for this mod.
+    for (dir, mod_id) in [
+        ("lua_demo", "lua_demo"),
+        ("rust-demo", "rust-demo"),
+        ("cpp_demo", "cpp_demo"),
+    ] {
+        let agents = fs::read_to_string(mods_dir.join(dir).join("AGENTS.md")).unwrap();
+        assert!(
+            agents.contains(&format!("`{mod_id}`")),
+            "{dir}/AGENTS.md names the mod"
+        );
+        assert!(
+            !agents.contains("__"),
+            "{dir}/AGENTS.md has an unfilled placeholder"
+        );
+        assert!(
+            agents.contains("fablex run . --expect"),
+            "{dir}/AGENTS.md gives the check loop"
+        );
+        let claude = fs::read_to_string(mods_dir.join(dir).join("CLAUDE.md")).unwrap();
+        assert!(
+            claude.contains("@AGENTS.md"),
+            "{dir}/CLAUDE.md imports AGENTS.md"
+        );
+    }
+
+    // Rust: path dependency on this checkout, cdylib named after the plugin in the manifest.
+    let rust = mods_dir.join("rust-demo");
+    let cargo = fs::read_to_string(rust.join("Cargo.toml")).unwrap();
+    assert!(cargo.contains("fablex-sdk = { path = '") && cargo.contains("name = \"rust_demo\""));
+    let mf: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(rust.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(mf["tiers"]["plugins"][0], "plugins/rust_demo.dll");
+
+    // C++: the C header ships with the mod.
+    let cpp = mods_dir.join("cpp_demo");
+    assert_eq!(
+        fs::read_to_string(cpp.join("include/fablex_sdk.h")).unwrap(),
+        fs::read_to_string(repo_root().join("sdk-types/fablex_sdk.h")).unwrap()
+    );
+    assert!(fs::read_to_string(cpp.join("src/plugin.cpp"))
+        .unwrap()
+        .contains("fablex_plugin_entry"));
+
+    let chk = Command::new(fablex_exe())
+        .arg("check")
+        .arg(&mods_dir)
+        .output()
+        .expect("run fablex check");
+    assert!(
+        chk.status.success(),
+        "fablex check failed: {}",
+        String::from_utf8_lossy(&chk.stdout)
+    );
+
+    // Pack leaves the editor-only files out.
+    let zip_path = tmp.path().join("lua_demo.zip");
+    let pack = Command::new(fablex_exe())
+        .arg("pack")
+        .arg(&lua)
+        .arg("--out")
+        .arg(&zip_path)
+        .output()
+        .expect("run fablex pack");
+    assert!(
+        pack.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pack.stderr)
+    );
+    let mut zf = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
+    let names: Vec<String> = (0..zf.len())
+        .map(|i| zf.by_index(i).unwrap().name().unwrap().into_owned())
+        .collect();
+    assert!(names.iter().any(|n| n.ends_with("scripts/init.lua")));
+    assert!(
+        !names.iter().any(|n| n.contains(".fablex/")
+            || n.contains(".vscode/")
+            || n.ends_with(".luarc.json")
+            || n.ends_with("AGENTS.md")
+            || n.ends_with("CLAUDE.md")),
+        "editor files must not be packed: {names:?}"
+    );
+}
+
+#[test]
+fn cli_new_requires_a_language_or_tier_and_rejects_mismatches() {
+    let tmp = TempDir::new().expect("tempdir");
+    for args in [
+        vec!["new", "no_lang"],
+        vec!["new", "mismatch", "--lang", "lua", "--tier", "native"],
+        vec!["new", "sdk_on_lua", "--lang", "lua", "--sdk-path", "."],
+    ] {
+        let out = Command::new(fablex_exe())
+            .args(&args)
+            .arg("--dir")
+            .arg(tmp.path())
+            .output()
+            .expect("run fablex new");
+        assert!(!out.status.success(), "{args:?} should fail");
+    }
+}
+
+#[test]
+fn cli_run_explains_how_to_get_the_mock_game_when_missing() {
+    let out = Command::new(fablex_exe())
+        .args(["run", "."])
+        .env("FABLEX_MOCK", "/definitely/not/here")
+        .output()
+        .expect("run fablex run");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("fablex-mock"));
+}
+
+fn fablex_ok(args: &[&str]) -> String {
+    let out = Command::new(fablex_exe())
+        .args(args)
+        .output()
+        .expect("run fablex");
+    assert!(
+        out.status.success(),
+        "fablex {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).expect("utf-8 output")
+}
+
+#[test]
+fn cli_api_looks_up_functions_callbacks_and_types() {
+    let one = fablex_ok(&["api", "set_health"]);
+    assert!(one.starts_with("fablex.player.set_health(health)"), "{one}");
+    assert!(one.contains("Parameters:") && one.contains("Returns:"));
+
+    let qualified = fablex_ok(&["api", "config.get"]);
+    assert!(
+        qualified.starts_with("fablex.config.get(key, default)"),
+        "{qualified}"
+    );
+
+    let many = fablex_ok(&["api", "fablex.hooks."]);
+    assert!(
+        many.contains("matches") && many.contains("fablex.hooks.on("),
+        "{many}"
+    );
+
+    assert!(fablex_ok(&["api", "on_tick"]).contains("dt_seconds"));
+    assert!(fablex_ok(&["api", "FablexHookPoint"]).contains("world_ready"));
+
+    let all: serde_json::Value = serde_json::from_str(&fablex_ok(&["api", "--json"])).unwrap();
+    assert_eq!(all["schema"], "fablex-lua-api/1");
+    assert!(all["functions"].as_array().unwrap().len() > 40);
+
+    let hit: serde_json::Value =
+        serde_json::from_str(&fablex_ok(&["api", "fablex.after", "--json"])).unwrap();
+    assert_eq!(hit[0]["kind"], "function");
+    assert_eq!(hit[0]["path"], "fablex.after");
+
+    let missing = Command::new(fablex_exe())
+        .args(["api", "definitely_not_a_function"])
+        .output()
+        .expect("run fablex api");
+    assert!(!missing.status.success());
+}
+
+/// The assistant notes must only name commands and Lua functions that exist, or an assistant
+/// following them gets stuck.
+#[test]
+fn agents_md_templates_name_only_real_commands_and_functions() {
+    let api: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("sdk-types/fablex_api.json")).unwrap(),
+    )
+    .unwrap();
+    let paths: Vec<String> = api["functions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap().to_owned())
+        .collect();
+    let help = fablex_ok(&["--help"]);
+
+    for lang in ["lua", "rust", "cpp"] {
+        let path = repo_root().join(format!("crates/fablex-cli/templates/{lang}/AGENTS.md"));
+        let text = fs::read_to_string(&path).unwrap();
+
+        // `fablex <subcommand>` in backticks must be a real subcommand.
+        for chunk in text.split('`').skip(1).step_by(2) {
+            let Some(rest) = chunk.strip_prefix("fablex ") else {
+                continue;
+            };
+            let sub = rest.split_whitespace().next().unwrap_or_default();
+            assert!(
+                help.contains(&format!("  {sub} ")),
+                "{lang}/AGENTS.md mentions `fablex {sub}`, which is not a subcommand"
+            );
+            // `fablex api <name>` examples must resolve.
+            if sub == "api" {
+                let args: Vec<&str> = rest
+                    .split_whitespace()
+                    .filter(|a| !a.starts_with('<'))
+                    .collect();
+                fablex_ok(&args);
+            }
+        }
+
+        // `fablex.x.y` names must be a function, or a table holding functions.
+        let mut i = 0;
+        while let Some(pos) = text[i..].find("fablex.") {
+            let start = i + pos;
+            let name: String = text[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')
+                .collect();
+            let name = name.trim_end_matches('.');
+            i = start + name.len().max(1);
+            if start > 0
+                && text[..start]
+                    .ends_with(|c: char| c.is_ascii_alphanumeric() || c == '/' || c == '-')
+            {
+                continue; // a URL or file name, not a Lua name
+            }
+            assert!(
+                paths
+                    .iter()
+                    .any(|p| p == name || p.starts_with(&format!("{name}."))),
+                "{lang}/AGENTS.md mentions `{name}`, which is not in the Lua API"
+            );
+        }
+    }
+}
+
+#[test]
+fn cli_run_accepts_json_flag() {
+    let out = Command::new(fablex_exe())
+        .args(["run", ".", "--json", "--watch"])
+        .output()
+        .expect("run fablex run");
+    assert!(!out.status.success(), "--json conflicts with --watch");
+}

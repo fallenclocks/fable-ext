@@ -1,5 +1,6 @@
-//! `fablex new` — scaffolds a schema-valid mod directory for Tier 1 (`asset`),
-//! Tier 2 (`script`), or Tier 3 (`native`).
+//! `fablex new` — scaffolds a schema-valid mod: Tier 1 assets/patches, a Lua mod with editor
+//! autocomplete, or a native plugin in Rust (cargo) or C++ (CMake). Every scaffold runs in
+//! `fablex run` as generated; CI builds and runs all three.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,10 +8,94 @@ use std::path::{Path, PathBuf};
 use fablex_sdk::validate_mod_id;
 use forzatech_formats::{BxmlDocument, BxmlNode};
 
-use crate::cli::{ModTier, NewArgs};
+use crate::cli::{ModLang, ModTier, NewArgs};
 use crate::schemas::{SchemaKind, SchemaSuite};
 
-/// Executes `fablex new <mod_id> --tier <asset|script|native> [--dir <path>]`.
+/// What `fablex new` scaffolds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Asset,
+    Lua,
+    Rust,
+    Cpp,
+}
+
+impl Kind {
+    fn resolve(lang: Option<ModLang>, tier: Option<ModTier>) -> Result<Self, String> {
+        match (lang, tier) {
+            (Some(ModLang::Lua), None | Some(ModTier::Script)) | (None, Some(ModTier::Script)) => {
+                Ok(Self::Lua)
+            }
+            (Some(ModLang::Rust), None | Some(ModTier::Native)) | (None, Some(ModTier::Native)) => {
+                Ok(Self::Rust)
+            }
+            (Some(ModLang::Cpp), None | Some(ModTier::Native)) => Ok(Self::Cpp),
+            (None, Some(ModTier::Asset)) => Ok(Self::Asset),
+            (Some(lang), Some(tier)) => Err(format!(
+                "--lang {} does not go with --tier {} (Lua is the script tier; Rust and C++ are native)",
+                format!("{lang:?}").to_ascii_lowercase(),
+                tier.as_str()
+            )),
+            (None, None) => Err(
+                "choose a language: --lang lua, --lang rust or --lang cpp (or --tier asset for a \
+                 patch/asset-only mod)"
+                    .to_owned(),
+            ),
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Asset => "asset",
+            Self::Lua => "Lua",
+            Self::Rust => "Rust native",
+            Self::Cpp => "C++ native",
+        }
+    }
+}
+
+const LUA_INIT: &str = include_str!("../../templates/lua/init.lua");
+const LUA_CONFIG: &str = include_str!("../../templates/lua/config.defaults.toml");
+const LUA_README: &str = include_str!("../../templates/lua/README.md");
+const LUA_AGENTS: &str = include_str!("../../templates/lua/AGENTS.md");
+const RUST_CARGO: &str = include_str!("../../templates/rust/Cargo.toml.tmpl");
+const RUST_LIB: &str = include_str!("../../templates/rust/lib.rs");
+const RUST_README: &str = include_str!("../../templates/rust/README.md");
+const RUST_AGENTS: &str = include_str!("../../templates/rust/AGENTS.md");
+const CPP_CMAKE: &str = include_str!("../../templates/cpp/CMakeLists.txt");
+const CPP_PLUGIN: &str = include_str!("../../templates/cpp/plugin.cpp");
+const CPP_README: &str = include_str!("../../templates/cpp/README.md");
+const CPP_AGENTS: &str = include_str!("../../templates/cpp/AGENTS.md");
+/// Points Claude Code at `AGENTS.md` (other assistants read `AGENTS.md` directly).
+const CLAUDE_MD: &str = include_str!("../../templates/common/CLAUDE.md");
+const GITIGNORE: &str = include_str!("../../templates/common/gitignore");
+const VSCODE_EXTENSIONS: &str = include_str!("../../templates/common/vscode-extensions.json");
+/// The C header and Lua stubs this CLI was built with, copied into new mods.
+const SDK_HEADER: &str = include_str!("../../../../sdk-types/fablex_sdk.h");
+const LUA_STUBS: &str = include_str!("../../../../sdk-types/fablex_api.lua");
+const LUA_API_JSON: &str = include_str!("../../../../sdk-types/fablex_api.json");
+/// Where Rust mods get the SDK crates from unless `--sdk-path` is given.
+const SDK_GIT: &str = "https://github.com/fallenclocks/fable-ext";
+
+/// Names a template can use.
+struct Names<'a> {
+    mod_id: &'a str,
+    display: String,
+    crate_name: String,
+    struct_name: String,
+}
+
+impl Names<'_> {
+    fn fill(&self, template: &str) -> String {
+        template
+            .replace("__MOD_ID__", self.mod_id)
+            .replace("__NAME__", &self.display)
+            .replace("__CRATE__", &self.crate_name)
+            .replace("__STRUCT__", &self.struct_name)
+    }
+}
+
+/// Executes `fablex new <mod_id> --lang <lua|rust|cpp> | --tier <asset|script|native>`.
 pub fn execute(args: &NewArgs) -> Result<(), String> {
     if args.mod_id.contains('/') || args.mod_id.contains('\\') || args.mod_id.contains("..") {
         return Err(format!(
@@ -19,6 +104,11 @@ pub fn execute(args: &NewArgs) -> Result<(), String> {
         ));
     }
     validate_mod_id(&args.mod_id).map_err(|e| format!("invalid mod_id '{}': {e}", args.mod_id))?;
+    let kind = Kind::resolve(args.lang, args.tier)?;
+    if args.sdk_path.is_some() && kind != Kind::Rust {
+        return Err("--sdk-path only applies to --lang rust".to_owned());
+    }
+    let sdk_deps = rust_sdk_deps(args.sdk_path.as_deref())?;
 
     let parent_dir = args.dir.clone().unwrap_or_else(|| PathBuf::from("."));
     let mod_dir = parent_dir.join(&args.mod_id);
@@ -45,8 +135,13 @@ pub fn execute(args: &NewArgs) -> Result<(), String> {
         }
     }
 
-    let display_name = title_case_mod_id(&args.mod_id);
-    let manifest_val = build_manifest_json(&args.mod_id, &display_name, args.tier);
+    let names = Names {
+        mod_id: &args.mod_id,
+        display: title_case_mod_id(&args.mod_id),
+        crate_name: args.mod_id.replace('-', "_"),
+        struct_name: pascal_case_ident(&args.mod_id),
+    };
+    let manifest_val = build_manifest_json(&names, kind);
 
     // Self-verify scaffolded manifest against the locked schema before writing to disk.
     let schemas = SchemaSuite::compile()?;
@@ -65,52 +160,87 @@ pub fn execute(args: &NewArgs) -> Result<(), String> {
         .map_err(|e| format!("failed to serialize manifest.json: {e}"))?;
     write_lf(&mod_dir.join("manifest.json"), &format!("{manifest_str}\n"))?;
 
-    let config_defaults = format!(
-        "# Default configuration for {display_name} ({id})\n\
-         # Users override these values in FableExtMods/_config/{id}.toml\n\n\
-         [general]\n\
-         enabled = true\n",
-        id = args.mod_id
-    );
-    write_lf(&mod_dir.join("config.defaults.toml"), &config_defaults)?;
+    if kind != Kind::Lua {
+        let config_defaults = format!(
+            "# Default configuration for {display} ({id})\n\
+             # Users override these values in FableExtMods/_config/{id}.toml\n\n\
+             [general]\n\
+             enabled = true\n",
+            display = names.display,
+            id = args.mod_id
+        );
+        write_lf(&mod_dir.join("config.defaults.toml"), &config_defaults)?;
+    }
 
-    match args.tier {
-        ModTier::Asset => scaffold_asset_tier(&mod_dir, &args.mod_id, &schemas)?,
-        ModTier::Script => scaffold_script_tier(&mod_dir, &args.mod_id)?,
-        ModTier::Native => scaffold_native_tier(&mod_dir, &args.mod_id, &display_name)?,
+    match kind {
+        Kind::Asset => scaffold_asset_tier(&mod_dir, &args.mod_id, &schemas)?,
+        Kind::Lua => scaffold_lua(&mod_dir, &names)?,
+        Kind::Rust => scaffold_rust(&mod_dir, &names, &sdk_deps)?,
+        Kind::Cpp => scaffold_cpp(&mod_dir, &names)?,
     }
 
     println!(
         "Scaffolded {} mod '{}' at {}",
-        args.tier.as_str(),
+        kind.label(),
         args.mod_id,
         mod_dir.display()
     );
+    let shown = mod_dir.display();
+    match kind {
+        Kind::Asset => println!("Next: fablex check {}", parent_dir.display()),
+        Kind::Lua => println!("Next: fablex run {shown} --watch   (then edit scripts/init.lua)"),
+        Kind::Rust => println!("Next: cd {shown} && cargo build && fablex run ."),
+        Kind::Cpp => println!(
+            "Next: cd {shown} && cmake -S . -B build && cmake --build build && fablex run ."
+        ),
+    }
     Ok(())
 }
 
-fn build_manifest_json(mod_id: &str, display_name: &str, tier: ModTier) -> serde_json::Value {
-    let tiers = match tier {
-        ModTier::Asset => serde_json::json!({
+/// The `[dependencies]` lines for a Rust mod: the git repository, or a local checkout.
+fn rust_sdk_deps(sdk_path: Option<&Path>) -> Result<String, String> {
+    let Some(path) = sdk_path else {
+        return Ok(format!(
+            "# Pin a release tag here once you depend on a specific FableExt version.\n\
+             fablex-sdk = {{ git = \"{SDK_GIT}\", branch = \"main\" }}"
+        ));
+    };
+    let crate_dir = path.join("crates").join("fablex-sdk");
+    if !crate_dir.join("Cargo.toml").is_file() {
+        return Err(format!(
+            "--sdk-path '{}' is not a FableExt checkout (no crates/fablex-sdk/Cargo.toml)",
+            path.display()
+        ));
+    }
+    let abs = fs::canonicalize(&crate_dir).map_err(|e| e.to_string())?;
+    // A TOML literal string, with forward slashes so Windows paths need no escaping.
+    let shown = abs.to_string_lossy().replace('\\', "/");
+    let shown = shown.strip_prefix("//?/").unwrap_or(&shown).to_owned();
+    Ok(format!("fablex-sdk = {{ path = '{shown}' }}"))
+}
+
+fn build_manifest_json(names: &Names<'_>, kind: Kind) -> serde_json::Value {
+    let tiers = match kind {
+        Kind::Asset => serde_json::json!({
             "assets": true,
             "patches": ["patches/sample.patch.json"]
         }),
-        ModTier::Script => serde_json::json!({
+        Kind::Lua => serde_json::json!({
             "scripts": ["scripts/init.lua"]
         }),
-        ModTier::Native => serde_json::json!({
-            "plugins": []
+        Kind::Rust | Kind::Cpp => serde_json::json!({
+            "plugins": [format!("plugins/{}.dll", names.crate_name)]
         }),
     };
 
     serde_json::json!({
         "schema_version": 1,
-        "mod_id": mod_id,
-        "name": display_name,
+        "mod_id": names.mod_id,
+        "name": names.display,
         "version": "0.1.0",
         "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
         "author": "FableExt Mod Author",
-        "description": format!("FableExt {} tier mod scaffold for {display_name}.", tier.as_str()),
+        "description": format!("{} ({} mod made with fablex new).", names.display, kind.label()),
         "license": "MIT OR Apache-2.0",
         "tiers": tiers
     })
@@ -175,112 +305,95 @@ fn scaffold_asset_tier(mod_dir: &Path, mod_id: &str, schemas: &SchemaSuite) -> R
     Ok(())
 }
 
-fn scaffold_script_tier(mod_dir: &Path, mod_id: &str) -> Result<(), String> {
-    let scripts_dir = mod_dir.join("scripts");
-    fs::create_dir_all(&scripts_dir)
-        .map_err(|e| format!("failed to create '{}': {e}", scripts_dir.display()))?;
+fn mkdir(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|e| format!("failed to create '{}': {e}", path.display()))
+}
 
-    let init_lua = format!(
-        "-- Tier 2 sandboxed Lua 5.4 entrypoint for '{mod_id}'\n\
-         local VERSION <const> = \"0.1.0\"\n\n\
-         if fablex and fablex.log then\n\
-           fablex.log.info(\"[{mod_id}] initialized v\" .. VERSION)\n\
-         end\n\n\
-         if fablex and fablex.hooks then\n\
-           fablex.hooks.register(\"world_ready\", function(_ctx)\n\
-             if fablex.log then\n\
-               fablex.log.debug(\"[{mod_id}] world_ready hook fired\")\n\
-             end\n\
-             return \"continue\"\n\
-           end)\n\
-         end\n"
-    );
-    write_lf(&scripts_dir.join("init.lua"), &init_lua)?;
+fn write_vscode_extension(mod_dir: &Path, extension: &str) -> Result<(), String> {
+    mkdir(&mod_dir.join(".vscode"))?;
+    write_lf(
+        &mod_dir.join(".vscode").join("extensions.json"),
+        &VSCODE_EXTENSIONS.replace("__EXTENSION__", extension),
+    )
+}
 
+fn scaffold_lua(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
+    mkdir(&mod_dir.join("scripts"))?;
+    write_lf(
+        &mod_dir.join("scripts").join("init.lua"),
+        &names.fill(LUA_INIT),
+    )?;
+    write_lf(
+        &mod_dir.join("config.defaults.toml"),
+        &names.fill(LUA_CONFIG),
+    )?;
+    write_lf(&mod_dir.join("README.md"), &names.fill(LUA_README))?;
+    write_agent_notes(mod_dir, names, LUA_AGENTS)?;
+    write_lf(&mod_dir.join(".gitignore"), GITIGNORE)?;
+
+    // Editor autocomplete: the API stubs this CLI was built with, wired up for LuaLS.
+    let types_dir = mod_dir.join(".fablex").join("types");
+    mkdir(&types_dir)?;
+    write_lf(&types_dir.join("fablex_api.lua"), LUA_STUBS)?;
+    write_lf(&types_dir.join("fablex_api.json"), LUA_API_JSON)?;
     let luarc = serde_json::json!({
         "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
         "runtime.version": "Lua 5.4",
-        "workspace.library": [
-            "sdk-types"
-        ],
+        "workspace.library": [".fablex/types"],
         "workspace.checkThirdParty": false,
         "diagnostics.globals": [
-            "fablex"
+            "fablex", "on_init", "on_world_pre_init", "on_world_ready", "on_tick",
+            "on_reload", "on_save", "on_load", "on_shutdown"
         ]
     });
     let luarc_str = serde_json::to_string_pretty(&luarc)
         .map_err(|e| format!("failed to serialize .luarc.json: {e}"))?;
     write_lf(&mod_dir.join(".luarc.json"), &format!("{luarc_str}\n"))?;
-
-    Ok(())
+    write_vscode_extension(mod_dir, "sumneko.lua")
 }
 
-fn scaffold_native_tier(mod_dir: &Path, mod_id: &str, display_name: &str) -> Result<(), String> {
-    let plugins_dir = mod_dir.join("plugins");
-    fs::create_dir_all(&plugins_dir)
-        .map_err(|e| format!("failed to create '{}': {e}", plugins_dir.display()))?;
+fn scaffold_rust(mod_dir: &Path, names: &Names<'_>, sdk_deps: &str) -> Result<(), String> {
+    mkdir(&mod_dir.join("src"))?;
+    mkdir(&mod_dir.join("plugins"))?;
     write_lf(
-        &plugins_dir.join(".gitkeep"),
-        "# Place compiled <mod_id>.dll plugin binaries here and declare them in manifest.json tiers.plugins\n",
+        &mod_dir.join("Cargo.toml"),
+        &names.fill(RUST_CARGO).replace("__SDK_DEPS__", sdk_deps),
     )?;
+    write_lf(&mod_dir.join("src").join("lib.rs"), &names.fill(RUST_LIB))?;
+    write_lf(&mod_dir.join("README.md"), &names.fill(RUST_README))?;
+    write_agent_notes(mod_dir, names, RUST_AGENTS)?;
+    write_lf(&mod_dir.join(".gitignore"), GITIGNORE)?;
+    write_lf(
+        &mod_dir.join("plugins").join(".gitkeep"),
+        "# Release builds of the plugin go here for `fablex pack`.\n",
+    )?;
+    write_vscode_extension(mod_dir, "rust-lang.rust-analyzer")
+}
 
-    let src_dir = mod_dir.join("src");
-    fs::create_dir_all(&src_dir)
-        .map_err(|e| format!("failed to create '{}': {e}", src_dir.display()))?;
+fn scaffold_cpp(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
+    mkdir(&mod_dir.join("src"))?;
+    mkdir(&mod_dir.join("include"))?;
+    mkdir(&mod_dir.join("plugins"))?;
+    write_lf(&mod_dir.join("CMakeLists.txt"), &names.fill(CPP_CMAKE))?;
+    write_lf(
+        &mod_dir.join("src").join("plugin.cpp"),
+        &names.fill(CPP_PLUGIN),
+    )?;
+    write_lf(&mod_dir.join("include").join("fablex_sdk.h"), SDK_HEADER)?;
+    write_lf(&mod_dir.join("README.md"), &names.fill(CPP_README))?;
+    write_agent_notes(mod_dir, names, CPP_AGENTS)?;
+    write_lf(&mod_dir.join(".gitignore"), GITIGNORE)?;
+    write_lf(
+        &mod_dir.join("plugins").join(".gitkeep"),
+        "# Release builds of the plugin go here for `fablex pack`.\n",
+    )?;
+    write_vscode_extension(mod_dir, "ms-vscode.cmake-tools")
+}
 
-    let crate_name = mod_id.replace('-', "_");
-    let struct_name = pascal_case_ident(mod_id);
-
-    let cargo_toml = format!(
-        "[package]\n\
-         name = \"{mod_id}\"\n\
-         version = \"0.1.0\"\n\
-         edition = \"2021\"\n\n\
-         [lib]\n\
-         name = \"{crate_name}\"\n\
-         crate-type = [\"cdylib\"]\n\n\
-         [dependencies]\n\
-         fablex-abi = \"0.1\"\n\
-         fablex-sdk = \"0.1\"\n\n\
-         [dev-dependencies]\n\
-         fablex-bridge-api = {{ version = \"0.1\", features = [\"mock\"] }}\n"
-    );
-    write_lf(&mod_dir.join("Cargo.toml"), &cargo_toml)?;
-
-    let lib_rs = format!(
-        "//! Tier 3 native FableExt plugin template for {display_name} (`{mod_id}`).\n\
-         //! See `sdk-types/fablex_sdk.h` for the stable C ABI contract (`fablex_plugin_entry`).\n\n\
-         use fablex_sdk::{{export_fablex_plugin, FablexLogLevel, FablexPlugin, FablexStatus, HostApi}};\n\n\
-         #[derive(Default)]\n\
-         pub struct {struct_name}Plugin;\n\n\
-         impl FablexPlugin for {struct_name}Plugin {{\n\
-             fn mod_id(&self) -> &'static str {{\n\
-                 \"{mod_id}\"\n\
-             }}\n\n\
-             fn on_register(&mut self, host: &HostApi) -> Result<(), FablexStatus> {{\n\
-                 host.log(FablexLogLevel::Info, \"[{mod_id}] native plugin registered\");\n\
-                 Ok(())\n\
-             }}\n\n\
-             fn on_world_ready(&mut self, host: &HostApi) -> Result<(), FablexStatus> {{\n\
-                 host.log(FablexLogLevel::Debug, \"[{mod_id}] world ready\");\n\
-                 Ok(())\n\
-             }}\n\
-         }}\n\n\
-         export_fablex_plugin!({struct_name}Plugin);\n\n\
-         #[cfg(test)]\n\
-         mod tests {{\n\
-             use fablex_bridge_api::{{EngineBridge, GameBuildInfo, MockEngineBridge}};\n\n\
-             #[test]\n\
-             fn mock_engine_bridge_smoke() {{\n\
-                 let info = GameBuildInfo {{ exe_version: \"1.0.0.0\".to_owned(), ..GameBuildInfo::default() }};\n\
-                 let bridge = MockEngineBridge::new().with_build_info(info);\n\
-                 assert_eq!(bridge.build_info().exe_version, \"1.0.0.0\");\n\
-             }}\n\
-         }}\n"
-    );
-    write_lf(&src_dir.join("lib.rs"), &lib_rs)?;
-
-    Ok(())
+/// `AGENTS.md` for coding assistants, plus the `CLAUDE.md` pointer to it.
+fn write_agent_notes(mod_dir: &Path, names: &Names<'_>, agents: &str) -> Result<(), String> {
+    write_lf(&mod_dir.join("AGENTS.md"), &names.fill(agents))?;
+    write_lf(&mod_dir.join("CLAUDE.md"), CLAUDE_MD)
 }
 
 fn write_lf(path: &Path, content: &str) -> Result<(), String> {

@@ -222,6 +222,17 @@ fn collect_package_files(
 }
 
 fn should_exclude_relative(rel: &Path) -> bool {
+    // Editor and build folders, and coding-assistant notes, that `fablex new` creates at the
+    // top of a mod.
+    if let Some(first) = rel.components().next() {
+        let first = first.as_os_str().to_string_lossy();
+        if matches!(
+            first.as_ref(),
+            ".fablex" | ".vscode" | ".luarc.json" | "build" | "AGENTS.md" | "CLAUDE.md"
+        ) {
+            return true;
+        }
+    }
     for comp in rel.components() {
         let name = comp.as_os_str().to_string_lossy();
         if matches!(

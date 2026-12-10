@@ -60,6 +60,35 @@ pub struct NativeHostContext {
     pub interop_state: crate::native_interop::NativeInteropState,
 }
 
+/// The config TOML a native plugin reads through `get_config_toml`: the mod's
+/// `config.defaults.toml` deep-merged with the player's `<override_dir>/<mod_id>.toml`, the
+/// same layering Lua's `fablex.config` uses. `None` when the mod has neither file.
+#[must_use]
+pub fn merged_config_toml(
+    mod_dir: Option<&Path>,
+    override_dir: &Path,
+    mod_id: &str,
+) -> Option<String> {
+    let user_raw = std::fs::read_to_string(override_dir.join(format!("{mod_id}.toml"))).ok();
+    let has_defaults = mod_dir.is_some_and(|d| d.join("config.defaults.toml").is_file());
+    let Some(dir) = mod_dir.filter(|_| has_defaults) else {
+        return user_raw;
+    };
+    match fablex_sdk::load_mod_config::<toml::Value>(dir, override_dir, mod_id)
+        .map_err(|e| e.to_string())
+        .and_then(|v| toml::to_string(&v).map_err(|e| e.to_string()))
+    {
+        Ok(merged) => Some(merged),
+        Err(err) => {
+            warn!(
+                mod_id,
+                "config for native plugin could not be merged: {err}"
+            );
+            user_raw
+        }
+    }
+}
+
 /// Single loaded Tier 3 native plugin instance + its C SEH attribution strings.
 pub struct LoadedNativePlugin {
     /// Owning mod identifier.
@@ -992,6 +1021,42 @@ mod interop_tests {
                 )
             },
             FablexStatus::ErrNotFound
+        );
+    }
+}
+
+#[cfg(test)]
+mod config_merge_tests {
+    use super::merged_config_toml;
+
+    #[test]
+    fn defaults_and_player_overrides_merge_for_native_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mod_dir = tmp.path().join("m");
+        let cfg = tmp.path().join("_config");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(
+            mod_dir.join("config.defaults.toml"),
+            "a = 1\n[s]\nb = 2\nc = 3\n",
+        )
+        .unwrap();
+
+        let only_defaults = merged_config_toml(Some(&mod_dir), &cfg, "my_mod").unwrap();
+        let v: toml::Value = toml::from_str(&only_defaults).unwrap();
+        assert_eq!(v["a"].as_integer(), Some(1));
+
+        std::fs::write(cfg.join("my_mod.toml"), "[s]\nc = 30\n").unwrap();
+        let merged: toml::Value =
+            toml::from_str(&merged_config_toml(Some(&mod_dir), &cfg, "my_mod").unwrap()).unwrap();
+        assert_eq!(merged["s"]["b"].as_integer(), Some(2));
+        assert_eq!(merged["s"]["c"].as_integer(), Some(30));
+
+        assert_eq!(merged_config_toml(None, &cfg, "nothing"), None);
+        assert_eq!(
+            merged_config_toml(None, &cfg, "my_mod").as_deref(),
+            Some("[s]\nc = 30\n"),
+            "without a defaults file the override is passed through unchanged"
         );
     }
 }

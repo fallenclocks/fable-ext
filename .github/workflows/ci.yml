@@ -152,6 +152,56 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -Werror -I. -fsyntax-only "$tmp_cpp"
           rm -f "$tmp_c" "$tmp_cpp"
 
+  author-onboarding:
+    name: Mod Author Onboarding (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: onboarding
+          workspaces: |
+            . -> target
+            examples/first-rust-mod -> target
+            examples/hero-morph-unlocker -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build fablex and the mock game (fablex-mock)
+        run: |
+          cargo build -p fablex-cli
+          cargo build -p fablex-stage --features mockgame --bin fablex-mock
+
+      - name: Mock game tests and Clippy (mockgame feature)
+        run: |
+          cargo test -p fablex-stage --features mockgame --lib mockgame
+          cargo clippy -p fablex-stage --features mockgame --all-targets -- -D warnings
+
+      - name: Docs gallery page matches examples/gallery.toml
+        if: runner.os == 'Linux'
+        run: python scripts/onboarding/check_examples.py --check-docs
+
+      - name: Build and run every example and every fablex new template in the mock game
+        run: python scripts/onboarding/check_examples.py
+
   python-mo2-and-e2e:
     name: Python MO2 Plugin & E2E Tests
     runs-on: ubuntu-latest

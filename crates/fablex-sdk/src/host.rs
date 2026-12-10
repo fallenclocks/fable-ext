@@ -63,6 +63,52 @@ unsafe extern "C" fn event_trampoline(
     });
 }
 
+/// A host handle a plugin may keep for as long as it is loaded (see [`HostApi::keep`]).
+pub struct KeptHost {
+    raw: *const FablexHostApi,
+    mod_id: std::sync::Arc<str>,
+}
+
+// SAFETY: The host API is a table of thread-safe host functions and an opaque context the
+// host keeps alive, unchanged, until the plugin's `on_unload` returns.
+#[allow(unsafe_code)]
+unsafe impl Send for KeptHost {}
+// SAFETY: As above; the table is never written after the plugin receives it.
+#[allow(unsafe_code)]
+unsafe impl Sync for KeptHost {}
+
+impl fmt::Debug for KeptHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeptHost")
+            .field("mod_id", &self.mod_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl KeptHost {
+    /// A [`HostApi`] bound to this plugin's `mod_id`, for logging, events, co-saves and config.
+    ///
+    /// # Errors
+    ///
+    /// Fails only if the host table no longer validates, which a conforming host never causes.
+    pub fn api(&self) -> Result<HostApi<'_>, SdkError> {
+        // SAFETY: `raw` was validated when `keep` was called and the host keeps it valid and
+        // unchanged until `on_unload` returns; the returned borrow cannot outlive `self`.
+        #[allow(unsafe_code)]
+        unsafe {
+            HostApi::from_raw_for_mod(self.raw, &self.mod_id)
+        }
+    }
+
+    /// Writes a log line attributed to this plugin. Errors are ignored: logging never fails a
+    /// callback.
+    pub fn log(&self, level: FablexLogLevel, msg: &str) {
+        if let Ok(api) = self.api() {
+            let _ = api.log(level, msg);
+        }
+    }
+}
+
 /// Safe Rust wrapper around a validated [`FablexHostApi`] vtable.
 pub struct HostApi<'a> {
     raw: &'a FablexHostApi,
@@ -191,6 +237,28 @@ impl<'a> HostApi<'a> {
     pub(crate) fn with_cleanup_sink(mut self, sink: &'a Mutex<Vec<OwnedCallback>>) -> Self {
         self.cleanup_sink = Some(sink);
         self
+    }
+
+    /// Returns a `'static` handle to this host that a plugin can store and use from
+    /// `on_world_ready`, `on_tick` and the other callbacks, which get no `HostApi` argument.
+    ///
+    /// The host keeps its API table valid until the plugin's `on_unload` returns, so the
+    /// handle stays usable for the whole time the plugin is loaded. Event subscriptions are
+    /// best made in `on_register`, where they are removed automatically on unload.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SdkError::InvalidArgument`] when this handle has no `mod_id` bound (the one
+    /// passed to `on_register` always has).
+    pub fn keep(&self) -> Result<KeptHost, SdkError> {
+        let mod_id = self.mod_id.ok_or_else(|| SdkError::InvalidArgument {
+            context: "HostApi::keep",
+            detail: "no mod_id is bound to this host handle".to_owned(),
+        })?;
+        Ok(KeptHost {
+            raw: core::ptr::from_ref(self.raw),
+            mod_id: mod_id.into(),
+        })
     }
 
     /// Returns the host's reported `(abi_major, abi_minor)` version pair.

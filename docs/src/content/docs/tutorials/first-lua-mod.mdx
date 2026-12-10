@@ -1,0 +1,129 @@
+---
+title: Your first Lua mod
+description: Make, run, live-edit and package a Lua mod in about ten minutes, without the game installed.
+---
+
+import { Code, Steps, Aside } from '@astrojs/starlight/components';
+import initLua from '../../../../../examples/first-lua-mod/scripts/init.lua?raw';
+import configToml from '../../../../../examples/first-lua-mod/config.defaults.toml?raw';
+
+You will make **Hero Boost**: a mod that turns on god mode, doubles the hero's damage and
+hands over a few health potions when the world loads, with every value set in a config file
+that players can change. It takes about ten minutes, and you don't need the game installed.
+
+**You need:** the [FableExt tools](/tutorials/#the-tools) and a text editor. VS Code with
+the **Lua** extension (by sumneko) gives you autocomplete for the whole API.
+
+## 1. Create the mod
+
+```bash
+fablex new first-lua-mod --lang lua
+```
+
+That makes a folder you can run straight away:
+
+```text
+first-lua-mod/
+├── manifest.json            what the mod is: ID, version, which scripts to load
+├── config.defaults.toml     settings players can override
+├── scripts/init.lua         your code
+├── .fablex/types/           API types for editor autocomplete
+├── .luarc.json              tells the Lua extension where those types are
+└── README.md                the commands you'll use, in one table
+```
+
+## 2. Run it without the game
+
+```bash
+fablex run first-lua-mod
+```
+
+```text
+fablex mock game: 1 mod(s), mock bridge with every domain and gameplay enabled
+  load   first-lua-mod 0.1.0
+  [frame    0] first-lua-mod  info   Hello from first-lua-mod!
+  [frame    1] first-lua-mod  info   The world is ready.
+fablex mock game: 120 frame(s), 2 log line(s), 0 error(s)
+  PASS
+```
+
+`fablex run` is a mock game: it loads your mod against a stand-in engine, plays two seconds
+of frames, fires `on_world_ready` on the first one, and prints everything your mod logs.
+The player, inventory and stats functions work there too, backed by in-memory values.
+
+## 3. Turn on autocomplete
+
+Open the `first-lua-mod` folder in VS Code and install the recommended **Lua** extension
+when it asks. Type `fablex.` in `scripts/init.lua`: every function is listed with its
+parameters and a short description. A typo such as `fablex.player.set_godmode` is
+underlined before you ever run it.
+
+## 4. Edit it live
+
+Start the mock game in watch mode and leave it running:
+
+```bash
+fablex run first-lua-mod --watch
+```
+
+Now replace `config.defaults.toml` with the mod's settings:
+
+<Code code={configToml} lang="toml" title="config.defaults.toml" />
+
+and `scripts/init.lua` with:
+
+<Code code={initLua} lang="lua" title="scripts/init.lua" />
+
+Each time you save, the watch window reloads the mod and runs it again from the top,
+including `on_world_ready`:
+
+```text
+  reload first-lua-mod: ok
+  [frame  412] first-lua-mod  info   Hero Boost loaded
+  [frame  412] first-lua-mod  info   Gave 3 health potions (now 3)
+  [frame  412] first-lua-mod  info   God mode on, damage x2.0
+```
+
+<Aside type="tip" title="Typos don't break anything">
+  If you save a file with a syntax error, the watch window prints the file and line, and
+  the previous version of your mod keeps running. Fix it, save again, and it reloads.
+  The same hot reload works in the game with `[dev] hot_reload = true` in
+  `FableExtMods/_config/fablex.toml`.
+</Aside>
+
+A few things worth noticing in the code:
+
+- **`fablex.config.get(key, default)`** reads `config.defaults.toml`, overridden by the
+  player's `FableExtMods/_config/first-lua-mod.toml`. Change `potions = 3` to `5` and save.
+- **`on_world_ready`** runs once the game has loaded a world. Code at the top of the file
+  runs earlier, while the game is still starting, so do game changes in `on_world_ready`.
+- **`fablex.player.is_available()`** is false until FableExt has mapped the gameplay
+  functions for the game build that is running. Checking it means a game update makes your
+  mod log a warning instead of failing.
+- **`fablex.every(5, fn)`** runs `fn` every five seconds of game time. There are also
+  `fablex.after` and `fablex.task`; see the [timers example](/examples/gallery/#timers-and-saves).
+
+## 5. Try it in the game
+
+Copy the `first-lua-mod` folder into `FableExtMods/` next to the game (or install it as a
+mod in Mod Organizer 2), start the game, and load a save. The in-game console (the key
+left of <kbd>1</kbd> by default) shows your mod's log lines.
+
+## 6. Check and package it
+
+```bash
+fablex check FableExtMods               # or any folder that holds your mods
+fablex pack first-lua-mod --fomod       # first-lua-mod.zip, ready for Nexus or MO2
+```
+
+`fablex pack` leaves out the editor files (`.fablex/`, `.vscode/`, `.luarc.json`).
+
+## Next steps
+
+- Make it a real cheat mod with a settings menu and console commands:
+  [Write a cheat mod](/cookbook/write-a-cheat-mod/).
+- React to other mods: `fablex.events.on("first-rust-mod.milestone", fn)` receives the
+  events the [Rust tutorial](/tutorials/first-rust-mod/) mod sends. Run both together with
+  `fablex run first-lua-mod first-rust-mod`.
+- Browse the [example gallery](/examples/gallery/) and the
+  [Lua scripting cookbook](/cookbook/tier2-lua-scripting/).

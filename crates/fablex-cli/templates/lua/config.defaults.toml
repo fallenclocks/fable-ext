@@ -1,0 +1,3 @@
+# Default settings for __NAME__ (__MOD_ID__).
+# Players override these in FableExtMods/_config/__MOD_ID__.toml.
+greeting = "Hello"

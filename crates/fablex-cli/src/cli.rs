@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[command(
     name = "fablex",
     version,
-    about = "Unified FableExt CLI (new, check, inspect, pack, codegen, recon, mesh, doctor, explain)",
+    about = "Unified FableExt CLI (new, run, check, inspect, pack, codegen, recon, mesh, doctor, explain, api)",
     propagate_version = true
 )]
 pub struct Cli {
@@ -21,15 +21,17 @@ pub struct Cli {
 /// Top-level `fablex` subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Commands {
-    /// Scaffold a new FableExt mod directory for the requested tier.
+    /// Scaffold a new FableExt mod: `--lang lua`, `--lang rust`, `--lang cpp`, or `--tier asset`.
     New(NewArgs),
+    /// Run mods in a headless mock game (no game install needed), optionally hot-reloading.
+    Run(RunArgs),
     /// Validate mod manifests, load order, patches, Lua 5.4 scripts, and ForzaTech assets.
     Check(CheckArgs),
     /// Inspect ForzaTech binary assets, archives, SQLite `.slt` tables, or `.bxml` patch traces.
     Inspect(InspectArgs),
     /// Run preflight validation and package a mod into a Nexus/MO2-ready `.zip` archive.
     Pack(PackArgs),
-    /// Generate or drift-check `sdk-types/fablex_sdk.h` and `sdk-types/fablex_api.lua`.
+    /// Generate or drift-check `sdk-types/fablex_sdk.h`, `fablex_api.lua` and `fablex_api.json`.
     Codegen(CodegenArgs),
     /// Validate, scan and regenerate the address library ID table (`fablex-ids.json`).
     Addrlib(AddrlibArgs),
@@ -41,6 +43,8 @@ pub enum Commands {
     Doctor(DoctorArgs),
     /// Explain an `FX-*` code in plain words and say what to do about it.
     Explain(ExplainArgs),
+    /// Look up the Lua API: a function's signature, parameters and description.
+    Api(ApiArgs),
 }
 
 /// Which mod manager deploys mods (changes what `fablex doctor` can see on disk).
@@ -97,6 +101,17 @@ pub struct ExplainArgs {
     pub markdown: bool,
 }
 
+/// Arguments for `fablex api`.
+#[derive(Debug, Clone, Args)]
+pub struct ApiArgs {
+    /// A function, callback, class or type name, or part of one (`set_health`,
+    /// `fablex.config.get`, `on_tick`, `FablexHookPoint`). Leave out to list everything.
+    pub query: Option<String>,
+    /// Print JSON instead of text (the whole API when no query is given).
+    #[arg(long)]
+    pub json: bool,
+}
+
 /// Authoring tier for `fablex new`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ModTier {
@@ -120,17 +135,63 @@ impl ModTier {
     }
 }
 
+/// Language for `fablex new --lang`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ModLang {
+    /// Lua 5.4 script mod (Tier 2) with editor autocomplete.
+    Lua,
+    /// Native Rust plugin (Tier 3) built with `cargo build`.
+    Rust,
+    /// Native C++ plugin (Tier 3) built with CMake.
+    Cpp,
+}
+
 /// Arguments for `fablex new`.
 #[derive(Debug, Clone, Args)]
 pub struct NewArgs {
     /// Lowercase mod identifier (`^[a-z0-9][a-z0-9_-]{1,63}$`).
     pub mod_id: String,
-    /// Target FableExt authoring tier (`asset`, `script`, or `native`).
+    /// Language of the mod: `lua`, `rust` or `cpp`. Picks the tier for you.
     #[arg(long, value_enum)]
-    pub tier: ModTier,
+    pub lang: Option<ModLang>,
+    /// Authoring tier (`asset`, `script` = Lua, `native` = Rust unless `--lang cpp`).
+    #[arg(long, value_enum)]
+    pub tier: Option<ModTier>,
     /// Parent directory under which `<mod_id>/` will be created (defaults to current directory).
     #[arg(long, value_name = "PATH")]
     pub dir: Option<PathBuf>,
+    /// Rust only: use a local FableExt checkout for the SDK crates instead of the git repository.
+    #[arg(long, value_name = "FABLE_EXT_CHECKOUT")]
+    pub sdk_path: Option<PathBuf>,
+}
+
+/// Arguments for `fablex run`.
+#[derive(Debug, Clone, Args)]
+pub struct RunArgs {
+    /// Mod folders (with manifest.json) or mods folders. Default: the current folder.
+    #[arg(value_name = "MOD_OR_MODS_DIR")]
+    pub inputs: Vec<PathBuf>,
+    /// Frames to run before shutting down.
+    #[arg(long, default_value_t = 120)]
+    pub frames: u32,
+    /// Frame on which `on_world_ready` fires (0 = before the first frame).
+    #[arg(long, default_value_t = 1)]
+    pub world_ready_frame: u32,
+    /// Keep running and hot-reload Lua and config files when you save them.
+    #[arg(long)]
+    pub watch: bool,
+    /// Fail unless some log line contains this text (repeatable).
+    #[arg(long, value_name = "TEXT")]
+    pub expect: Vec<String>,
+    /// Folder with players' `<mod_id>.toml` overrides (default: `_config` next to the mods).
+    #[arg(long, value_name = "DIR")]
+    pub config_dir: Option<PathBuf>,
+    /// Also print framework log lines.
+    #[arg(long, short)]
+    pub verbose: bool,
+    /// Print a JSON report on stdout at the end (progress lines go to stderr). Not with --watch.
+    #[arg(long, conflicts_with = "watch")]
+    pub json: bool,
 }
 
 /// Arguments for `fablex check`.
