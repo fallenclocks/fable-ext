@@ -16,12 +16,8 @@ Declare your entry script and optional sandbox limits in `manifest.json`:
   "name": "Guild Bounty Tracker",
   "version": "1.0.0",
   "abi_version": "0.2",
-  "required_domains": {
-    "economy": ">=0.1, <0.2",
-    "world": ">=0.1, <0.2"
-  },
   "tiers": {
-    "scripts": ["scripts/main.lua"]
+    "scripts": ["scripts/init.lua"]
   },
   "lua_limits": {
     "max_memory_bytes": 16777216,
@@ -31,27 +27,28 @@ Declare your entry script and optional sandbox limits in `manifest.json`:
 }
 ```
 
-Then write `scripts/main.lua`:
+Then write `scripts/init.lua`. `fablex` is a global in every script, so there is nothing to `require`:
 
 ```lua
----@type FablexApi
-local fablex = require("fablex")
+local bonus_gold = fablex.config.get("bounty_bonus", 50)
 
-local cfg = fablex.config.load()
-local bonus_gold = cfg.bounty_bonus or 50
+function on_world_ready()
+  local count = fablex.cosave.get("bounties_completed") or 0
+  fablex.log.info("Loaded bounty counter: " .. tostring(count))
 
-fablex.on_world_ready(function()
-  local world = fablex.domains.world()
+  -- RPG domains are parked for launch, so this is nil on today's builds.
+  -- Check before use instead of listing the domain in required_domains.
+  local world = fablex.domains.world
   if not world then
     fablex.log.warn("World domain unavailable on this game build; skipping quest hooks.")
     return
   end
+  world.on_quest_stage(function(ev)
+    fablex.log.info(ev.quest_id .. " reached stage " .. tostring(ev.new_stage))
+  end)
+end
 
-  local count = fablex.cosave.get("bounties_completed") or 0
-  fablex.log.info("Loaded bounty counter: " .. tostring(count))
-end)
-
--- Inter-mod typed event bus (serialization depth cap: 16)
+-- Inter-mod event bus (emits nested inside handlers are capped at 16 levels)
 fablex.events.on("bounty:claimed", function(payload)
   local total = (fablex.cosave.get("bounties_completed") or 0) + 1
   fablex.cosave.set("bounties_completed", total)
@@ -61,6 +58,8 @@ fablex.events.on("bounty:claimed", function(payload)
   })
 end)
 ```
+
+Add `bounty_bonus = 50` to `config.defaults.toml` so players can change it in the settings menu.
 
 ## Sandbox Guarantees & Hot-Reload
 

@@ -45,7 +45,7 @@ fablex check ./FableExtMods
 
 ## 4. Materials and morphs
 
-Your replacement may need matching material and texture files, shipped the same way under `assets/`. Morph weights and wardrobe slots exist in the character domain, but that RPG domain API is parked (issue #12) and is not the launch path. Per-actor bodies, morphs and attachments are planned in [Character Extension Points](/architecture/character-extension-points/). Do not build a body replacer on `fablex.domains.character()`; the existing [RPG recipes](/cookbook/rpg-recipes/) page documents it as `0.x-experimental` only.
+Your replacement may need matching material and texture files, shipped the same way under `assets/`. Morph weights and wardrobe slots exist in the character domain, but that RPG domain API is parked (issue #12) and is not the launch path. Per-actor bodies, morphs and attachments are planned in [Character Extension Points](/architecture/character-extension-points/). Do not build a body replacer on `fablex.domains.character`; the existing [RPG recipes](/cookbook/rpg-recipes/) page documents it as `0.x-experimental` only.
 
 ## 5. Packaging and content rules
 

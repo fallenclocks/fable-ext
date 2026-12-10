@@ -33,7 +33,7 @@ cargo test --workspace
 cargo deny check licenses bans sources
 ```
 
-For docs changes, run `npm ci && npm run build` in `docs/`.
+For docs changes, run `npm ci && npm run build` in `docs/`. Every `lua`, `json` and `toml` code block in the docs is checked against the Lua stubs and the schemas by `cargo test -p fablex-cli --test docs_code_blocks`. Mark a block that is deliberately partial with `nocheck` after the language (```` ```json nocheck ````).
 
 ## In-game test reports
 

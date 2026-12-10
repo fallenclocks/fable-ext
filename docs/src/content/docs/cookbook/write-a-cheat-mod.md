@@ -156,7 +156,7 @@ Items and stats are named by `<namespace>:<name>` strings (lowercase letters, di
 
 ## 5. Test in the console
 
-The console core runs your Lua in a sandboxed VM and has `mods`, `run` and `lua` commands; see [Console commands](/reference/console/). The in-game console window is coming; the console core is built and tested, but the overlay that shows it is not wired up yet. Until then you can drive the same commands from tests that embed the script host.
+Turn the overlay on and press the console key in game (the key left of 1 by default; see [Console commands](/reference/console/#opening-the-console)). The console runs Lua in a sandboxed VM and has `mods`, `run` and `lua` commands. Outside the game, `fablex run` drives the same script host against the mock game.
 
 ```text
 > mods
