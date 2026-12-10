@@ -44,7 +44,9 @@ export default defineConfig({
             { label: 'JSON Schemas', slug: 'reference/schemas' },
             { label: 'Binary XML (.bxml) Format', slug: 'reference/bxml-format' },
             { label: 'ABI, Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
+            { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },
             { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
+            { label: 'Address Library & Hooks', slug: 'reference/address-library' },
           ],
         },
         {

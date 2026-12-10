@@ -16,18 +16,21 @@ extern "C" {
 
 
 /**
- * Major version of the stable FableExt Tier 3 C ABI.
+ * Major version of the FableExt Tier 3 C ABI.
  *
- * Incompatible layout or contract changes increment this value.
+ * `0` means unstable: the ABI stays `0.x` until about a month after the game launches, and
+ * may still change incompatibly. It becomes `1` once frozen.
  */
-#define FABLEX_ABI_MAJOR 1
+#define FABLEX_ABI_MAJOR 0
 
 /**
- * Minor version of the stable FableExt Tier 3 C ABI.
+ * Minor version of the FableExt Tier 3 C ABI.
  *
- * Additive, backward-compatible field extensions increment this value.
+ * While the major version is `0`, a minor bump is a breaking change and plugins must match it
+ * exactly. Purely additive fields need no bump: they are detected through `struct_size`.
+ * From `1.x` on, minor bumps are additive and older plugins keep working.
  */
-#define FABLEX_ABI_MINOR 0
+#define FABLEX_ABI_MINOR 1
 
 /**
  * Packed `0.1` version (`(0 << 16) | 1`) for `0.x-experimental` RPG domain vtables.
@@ -507,6 +510,42 @@ typedef struct FablexHostApi {
    * `min_version`.
    */
   const void *(*query_domain)(void *host_ctx, uint32_t domain_id, uint32_t min_version);
+  /**
+   * Resolves a stable address-library ID (for example `player.apply_damage`) to an
+   * absolute address in the running game.
+   *
+   * Returns `FablexStatus::ErrNotFound` if the ID is unknown or did not resolve on
+   * this game build. Appended after `query_domain`: check `struct_size` before use.
+   */
+  FablexStatus (*resolve_id)(void *host_ctx,
+                             struct FablexStr mod_id,
+                             struct FablexStr id,
+                             uint64_t *out_address);
+  /**
+   * Writes the running game build as UTF-8 JSON (`steam_app_id`, `steam_build_id`,
+   * `exe_version`, `exe_sha256`, `table_version`, `known_build`).
+   *
+   * Uses two-call buffer sizing with `FablexStatus::ErrBufferTooSmall` and `*out_len`.
+   */
+  FablexStatus (*get_build_info)(void *host_ctx, uint8_t *out_buf, size_t buf_cap, size_t *out_len);
+  /**
+   * Installs a host-owned detour on `target` (an address from `resolve_id`).
+   *
+   * On success `*out_original` receives the trampoline to call the original
+   * function and `*out_handle` a handle for `hook_remove`. One mod may own a given
+   * target at a time; a second hook returns `FablexStatus::ErrConflict` and the
+   * conflict is logged with both mod IDs.
+   */
+  FablexStatus (*hook_install)(void *host_ctx,
+                               struct FablexStr mod_id,
+                               uint64_t target,
+                               const void *detour,
+                               const void **out_original,
+                               uint64_t *out_handle);
+  /**
+   * Removes a detour installed by the same mod with `hook_install`.
+   */
+  FablexStatus (*hook_remove)(void *host_ctx, struct FablexStr mod_id, uint64_t handle);
 } FablexHostApi;
 
 /**

@@ -3,7 +3,7 @@ title: Workspace Crate DAG
 description: Strict acyclic dependency graph separating cross-platform core crates from Windows x64 / DirectX 12 runtime crates.
 ---
 
-FableExt enforces a strict directed acyclic graph (DAG) across its 11 workspace crates plus `tests/dummy-dx12-host`, verified in CI via `cargo tree` and `workspace_layers` checks.
+FableExt enforces a strict directed acyclic graph (DAG) across its 12 workspace crates plus `tests/dummy-dx12-host`, verified in CI via `cargo tree` and `workspace_layers` checks.
 
 ## Architectural Separation Rules
 

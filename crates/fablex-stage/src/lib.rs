@@ -1,22 +1,30 @@
 //! FableExt runtime orchestrator (`fablex_core.dll`), MSVC C SEH attribution shim,
 //! USVFS-safe `PollWatcher` hot-reloader, and out-of-process crashwatch bundle packer.
 
+pub mod addressing;
+pub mod boot;
 pub mod crash_protocol;
 pub mod hot_reload;
+pub mod isolation;
 pub mod native_loader;
 pub mod runtime;
 
+pub use boot::{exe_allowed, BootConfig};
 pub use crash_protocol::{
     pack_crash_report_zip, CrashAttribution, CrashBundleData, CrashSharedMemory, CRASH_SHM_MAGIC,
     RING_BUFFER_CAPACITY,
 };
 pub use hot_reload::{HotReloader, WatchedModRoot};
+pub use isolation::{check_with_isolation, dependents_closure, DisabledMod, IsolatedScene};
 pub use native_loader::{NativeHostContext, NativePluginManager};
 pub use runtime::{
-    active_script_host, bootstrap_runtime_with_dir, fablex_bootstrap,
-    fablex_bootstrap_with_mods_dir, fablex_is_bootstrapped, fablex_shutdown, fablex_tick,
-    poll_hot_reloads_now, resolve_mods_dir, shutdown_runtime, tick_runtime, FablexUserFlags,
-    StageRuntime,
+    active_script_host, boot_stage, boot_stage0, boot_stage1, bootstrap_runtime_with_dir,
+    disabled_mods, fablex_boot_stage, fablex_bootstrap, fablex_bootstrap_with_mods_dir,
+    fablex_frames_ticked, fablex_is_bootstrapped, fablex_notify_game_loaded,
+    fablex_notify_game_saved, fablex_notify_world_ready, fablex_shutdown, fablex_tick,
+    frames_ticked, notify_game_loaded, notify_game_saved, notify_world_ready, poll_hot_reloads_now,
+    resolve_mods_dir, shutdown_runtime, tick_runtime, BootStage, FablexUserFlags, StageRuntime,
+    TOPIC_GAME_LOADED, TOPIC_GAME_SAVING,
 };
 
 /// Crate identifier constant.
@@ -180,7 +188,7 @@ mod tests {
                         "name": "Alpha",
                         "version": "1.0.0",
                         "author": "Test",
-                        "abi_version": "1.0",
+                        "abi_version": "0.1",
                         "tiers": { "scripts": ["scripts/main.lua"] }
                     })
                     .to_string(),
@@ -200,7 +208,7 @@ mod tests {
                         "name": "Broken",
                         "version": "1.0.0",
                         "author": "Test",
-                        "abi_version": "1.0",
+                        "abi_version": "0.1",
                         "tiers": { "scripts": ["scripts/bad.lua"] }
                     })
                     .to_string(),
@@ -215,7 +223,7 @@ mod tests {
                 // Trigger safe-mode via `_config/fablex.toml` (`overlay_enabled = false`)
                 fs::write(
                     mods_dir.join("_config/fablex.toml"),
-                    "[ui]\noverlay_enabled = false\n[fablex]\nrecon = true\n",
+                    "[ui]\noverlay_enabled = false\n[fablex]\nrecon = true\n[dev]\nhot_reload = true\n",
                 )
                 .unwrap();
 
@@ -301,5 +309,359 @@ mod tests {
             })
             .expect("spawn recon report test thread");
         handle.join().expect("stage recon test thread panicked");
+    }
+
+    fn write_manifest(dir: &std::path::Path, id: &str, extra: serde_json::Value) {
+        fs::create_dir_all(dir).unwrap();
+        let mut m = serde_json::json!({
+            "schema_version": 1,
+            "mod_id": id,
+            "name": id,
+            "version": "1.0.0",
+            "author": "Test",
+            "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+    }
+
+    #[test]
+    fn one_failing_mod_does_not_abort_boot() {
+        let _runtime_guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let handle = std::thread::Builder::new()
+            .name("stage_isolation".to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(|| {
+                let tmp = tempdir().unwrap();
+                let mods_dir = tmp.path().join("FableExtMods");
+                fs::create_dir_all(mods_dir.join("_config")).unwrap();
+                fs::write(
+                    mods_dir.join("_config/fablex.toml"),
+                    "[dev]\ngame_build_override = \"1.0.0\"\n",
+                )
+                .unwrap();
+
+                let healthy = mods_dir.join("healthy");
+                write_manifest(
+                    &healthy,
+                    "healthy",
+                    serde_json::json!({ "tiers": { "scripts": ["scripts/main.lua"] } }),
+                );
+                fs::create_dir_all(healthy.join("scripts")).unwrap();
+                fs::write(healthy.join("scripts/main.lua"), "OK = true\n").unwrap();
+
+                write_manifest(
+                    &mods_dir.join("future_only"),
+                    "future_only",
+                    serde_json::json!({ "game_build_range": ">=9.0.0" }),
+                );
+
+                let native = mods_dir.join("bad_native");
+                write_manifest(
+                    &native,
+                    "bad_native",
+                    serde_json::json!({
+                        "tiers": { "assets": true, "plugins": ["plugins/bad_native.dll"] }
+                    }),
+                );
+                fs::create_dir_all(native.join("plugins")).unwrap();
+                fs::write(native.join("plugins/bad_native.dll"), b"not a library").unwrap();
+                fs::create_dir_all(native.join("assets/ui")).unwrap();
+                fs::write(native.join("assets/ui/bad_native.dds"), b"DDS ").unwrap();
+
+                let needs_native = mods_dir.join("needs_native");
+                write_manifest(
+                    &needs_native,
+                    "needs_native",
+                    serde_json::json!({
+                        "dependencies": { "bad_native": ">=1.0.0" },
+                        "tiers": { "scripts": ["scripts/main.lua"] }
+                    }),
+                );
+                fs::create_dir_all(needs_native.join("scripts")).unwrap();
+                fs::write(needs_native.join("scripts/main.lua"), "DEP = true\n").unwrap();
+
+                let _ = shutdown_runtime();
+                bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+                assert_eq!(fablex_is_bootstrapped(), 1);
+
+                let host = active_script_host().unwrap();
+                assert_eq!(
+                    host.eval_json_in_mod("healthy", "ok", "return OK").unwrap(),
+                    serde_json::json!(true)
+                );
+                assert!(
+                    host.mod_status("needs_native").is_none(),
+                    "dependent of a failed native plugin must be unloaded"
+                );
+
+                let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+                let disabled: Vec<serde_json::Value> = log
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                    .filter(|v| v["disabled"] == serde_json::json!(true))
+                    .collect();
+                let ids: Vec<&str> = disabled
+                    .iter()
+                    .map(|v| v["mod_id"].as_str().unwrap())
+                    .collect();
+                assert!(ids.contains(&"future_only"), "{log}");
+                assert!(ids.contains(&"bad_native"), "{log}");
+                assert!(ids.contains(&"needs_native"), "{log}");
+                assert!(!ids.contains(&"healthy"));
+
+                // Stage 0 mounted bad_native's asset; Stage 1 must remount without it.
+                assert!(log.contains("FX-I005"), "{log}");
+                let index: serde_json::Value = serde_json::from_str(
+                    &fs::read_to_string(mods_dir.join("_runtime/cache/cache_index.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(index["vfs_layers"], serde_json::json!(0), "{index}");
+
+                shutdown_runtime();
+            })
+            .expect("spawn isolation test thread");
+        handle.join().expect("isolation test thread panicked");
+    }
+
+    #[test]
+    fn mod_disabled_for_missing_ids_mounts_no_files() {
+        run_isolated("stage_required_ids", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            let write_mod = |id: &str, requires_ids: &[&str]| {
+                let dir = mods_dir.join(id);
+                write_manifest(
+                    &dir,
+                    id,
+                    serde_json::json!({ "requires_ids": requires_ids }),
+                );
+                fs::create_dir_all(dir.join("assets/data")).unwrap();
+                fs::write(dir.join(format!("assets/data/{id}.txt")), id).unwrap();
+            };
+            write_mod("mod_keep", &[]);
+            // No game image off Windows, so every ID is unresolved.
+            write_mod("mod_needs_ids", &["player.apply_damage"]);
+
+            let _ = shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+
+            let log_raw = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log_raw.contains("FX-E304") && log_raw.contains("mod_needs_ids"));
+            let index: serde_json::Value = serde_json::from_str(
+                &fs::read_to_string(mods_dir.join("_runtime/cache/cache_index.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                index["vfs_layers"], 1,
+                "only mod_keep's override may be mounted: {index}"
+            );
+            shutdown_runtime();
+        });
+    }
+
+    fn lua_mod(mods_dir: &std::path::Path, id: &str, script: &str) {
+        let dir = mods_dir.join(id);
+        write_manifest(
+            &dir,
+            id,
+            serde_json::json!({ "tiers": { "scripts": ["scripts/main.lua"] } }),
+        );
+        fs::create_dir_all(dir.join("scripts")).unwrap();
+        fs::write(dir.join("scripts/main.lua"), script).unwrap();
+    }
+
+    fn run_isolated(name: &str, f: impl FnOnce() + Send + 'static) {
+        let _runtime_guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::thread::Builder::new()
+            .name(name.to_string())
+            .stack_size(8 * 1024 * 1024)
+            .spawn(f)
+            .expect("spawn test thread")
+            .join()
+            .expect("test thread panicked");
+    }
+
+    #[test]
+    fn stage1_and_ticks_are_driven_by_present() {
+        run_isolated("stage_present", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\n[dev]\nworld_ready_after_frames = 3\n",
+            )
+            .unwrap();
+            lua_mod(
+                &mods_dir,
+                "ticker",
+                "TICKS = 0\nREADY = 0\nPRE = 0\n\
+                 function on_tick(dt) TICKS = TICKS + 1 end\n\
+                 function on_world_pre_init() PRE = PRE + 1 end\n\
+                 function on_world_ready() READY = READY + 1 end\n",
+            );
+
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            assert_eq!(boot_stage(), BootStage::Stage0);
+            assert_eq!(fablex_is_bootstrapped(), 1);
+            assert!(active_script_host().is_none(), "Lua must wait for Present");
+
+            forzatech_bridge::frame::on_present();
+            assert_eq!(boot_stage(), BootStage::Running);
+            let host = active_script_host().expect("Stage 1 ran at first Present");
+            for _ in 0..4 {
+                forzatech_bridge::frame::on_present();
+            }
+            assert_eq!(frames_ticked(), 5);
+            let eval = |expr: &str| host.eval_json_in_mod("ticker", "probe", expr).unwrap();
+            assert_eq!(eval("return TICKS"), serde_json::json!(5));
+            assert_eq!(eval("return PRE"), serde_json::json!(1));
+            assert_eq!(
+                eval("return READY"),
+                serde_json::json!(1),
+                "dev fallback fires once"
+            );
+
+            assert_eq!(notify_world_ready(), fablex_abi::FablexStatus::Ok);
+            assert_eq!(eval("return READY"), serde_json::json!(2));
+
+            // The exit hook shuts the runtime down; Present after that is a no-op.
+            forzatech_bridge::frame::on_process_exit();
+            assert_eq!(boot_stage(), BootStage::NotBooted);
+            forzatech_bridge::frame::on_present();
+            assert!(active_script_host().is_none());
+        });
+    }
+
+    #[test]
+    fn stage1_fallback_runs_without_present() {
+        run_isolated("stage_fallback", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 1\n",
+            )
+            .unwrap();
+            lua_mod(&mods_dir, "quiet", "LOADED = true\n");
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while boot_stage() != BootStage::Running && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert_eq!(boot_stage(), BootStage::Running);
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-W003"), "{log}");
+            shutdown_runtime();
+        });
+    }
+
+    #[test]
+    fn allowlist_keeps_other_executables_passive() {
+        run_isolated("stage_allowlist", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nallowed_exes = [\"SomeOtherGame.exe\"]\n",
+            )
+            .unwrap();
+            let _ = shutdown_runtime();
+            let err = boot_stage0(Some(&mods_dir)).unwrap_err();
+            assert!(err.contains("FX-W001"), "{err}");
+            assert_eq!(boot_stage(), BootStage::NotBooted);
+            assert!(!mods_dir.join("_runtime").exists());
+        });
+    }
+
+    #[test]
+    fn hot_reload_is_off_without_the_dev_flag() {
+        run_isolated("stage_no_hot_reload", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            lua_mod(&mods_dir, "quiet", "REV = 1\n");
+            let _ = shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            fs::write(mods_dir.join("quiet/scripts/main.lua"), "REV = 2\n").unwrap();
+            assert!(poll_hot_reloads_now().is_empty());
+            let host = active_script_host().unwrap();
+            assert_eq!(
+                host.eval_json_in_mod("quiet", "rev", "return REV").unwrap(),
+                serde_json::json!(1)
+            );
+            shutdown_runtime();
+        });
+    }
+
+    #[test]
+    fn cosave_is_written_next_to_the_save_and_restored_on_load() {
+        run_isolated("stage_cosave", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            let saves = tmp.path().join("saves");
+            fs::create_dir_all(&saves).unwrap();
+            lua_mod(
+                &mods_dir,
+                "keeper",
+                "GOLD = 0\nSAVES = 0\nLOADS = 0\n\
+                 function on_save() SAVES = SAVES + 1; fablex.cosave.set('gold', GOLD) end\n\
+                 function on_load() LOADS = LOADS + 1; GOLD = fablex.cosave.get('gold') or -1 end\n",
+            );
+            let save = saves.join("slot1.sav");
+            fs::write(&save, b"game save bytes").unwrap();
+
+            let _ = shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let host = active_script_host().unwrap();
+            host.exec_in_mod("keeper", "set_gold", "GOLD = 1234")
+                .unwrap();
+            let sidecar = notify_game_saved(&save).unwrap();
+            assert_eq!(sidecar, saves.join("slot1.fablex"));
+            assert!(sidecar.is_file());
+
+            // A fresh session starts empty until the game loads that save.
+            shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let host = active_script_host().unwrap();
+            let eval = |e: &str| host.eval_json_in_mod("keeper", "probe", e).unwrap();
+            assert_eq!(eval("return GOLD"), serde_json::json!(0));
+            notify_game_loaded(&save).unwrap();
+            assert_eq!(eval("return GOLD"), serde_json::json!(1234));
+            assert_eq!(eval("return LOADS"), serde_json::json!(1));
+
+            // A save without a sidecar loads with an empty co-save.
+            let other = saves.join("slot2.sav");
+            fs::write(&other, b"x").unwrap();
+            notify_game_loaded(&other).unwrap();
+            assert_eq!(eval("return GOLD"), serde_json::json!(-1));
+
+            // A corrupt sidecar is moved aside and never blocks the load.
+            fs::write(saves.join("slot1.fablex"), b"garbage").unwrap();
+            notify_game_loaded(&save).unwrap();
+            assert!(saves.join("slot1.fablex.corrupt").is_file());
+            assert_eq!(eval("return GOLD"), serde_json::json!(-1));
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-E403"));
+
+            // An I/O error (here: the sidecar is a directory) leaves the file in place, and
+            // the next save moves it aside instead of overwriting it.
+            let locked = saves.join("slot3.sav");
+            fs::write(&locked, b"x").unwrap();
+            fs::create_dir_all(saves.join("slot3.fablex")).unwrap();
+            notify_game_loaded(&locked).unwrap();
+            assert!(saves.join("slot3.fablex").is_dir());
+            assert!(!saves.join("slot3.fablex.corrupt").exists());
+            notify_game_saved(&locked).unwrap();
+            assert!(saves.join("slot3.fablex").is_file());
+            assert!(saves.join("slot3.fablex.unread").is_dir());
+            shutdown_runtime();
+        });
     }
 }

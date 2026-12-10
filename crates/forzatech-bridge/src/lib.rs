@@ -1,8 +1,10 @@
 //! Windows x64 ForzaTech runtime bridge, DX12 ImGui overlay, USVFS-safe VFS, and recon mode.
 
 pub mod bridge;
+pub mod build_id;
 pub mod config;
 pub mod dxgi_classify;
+pub mod frame;
 pub mod multiplexer;
 pub mod pe_imports;
 pub mod recon;
@@ -12,6 +14,9 @@ pub mod vfs;
 pub(crate) mod win32;
 
 pub use bridge::ForzaTechBridge;
+pub use build_id::{
+    gating_build_string, probe_build_identity, probe_current_process, BuildIdentity,
+};
 pub use config::{
     detect_safe_mode_from_env_and_args, emit_safe_mode_fx_e310, BridgeConfig, FX_E310_CODE,
 };
@@ -38,6 +43,20 @@ pub const CRATE_NAME: &str = "forzatech-bridge";
 
 /// Workspace dependencies exposed by `forzatech-bridge`.
 pub const WORKSPACE_DEPS: &[&str] = &["fablex-abi", "fablex-bridge-api", "forzatech-formats"];
+
+/// Copies the running game's main executable image and returns it with its load
+/// base, for the address library resolver. `None` off Windows.
+#[must_use]
+pub fn copy_main_module_image() -> Option<(Vec<u8>, u64)> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        win32::signatures::copy_main_module_image()
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        None
+    }
+}
 
 /// Returns whether the ForzaTech binary format bridge is initialized and ready.
 #[must_use]

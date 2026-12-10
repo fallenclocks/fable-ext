@@ -9,6 +9,7 @@
 use std::fs;
 use std::path::Path;
 
+use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::VPath;
 use fablex_scene::{check_mods_dir, SceneCheckOptions};
 use forzatech_bridge::VfsOverrideTable;
@@ -25,7 +26,7 @@ fn write_mod(mods: &Path, id: &str, files: &[(&str, &[u8])]) {
         "mod_id": id,
         "name": id,
         "version": "1.0.0",
-        "abi_version": "1.0",
+        "abi_version": format!("{FABLEX_ABI_MAJOR}.{FABLEX_ABI_MINOR}"),
         "tiers": { "assets": true }
     });
     fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();

@@ -25,6 +25,7 @@ EXPECTED_CRATES: frozenset[str] = frozenset(
         "fablex-stage",
         "fablex-cli",
         "fablex-bxml",
+        "fablex-addrlib",
     }
 )
 
@@ -33,8 +34,11 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
     "forzatech-formats": frozenset(),
     "fablex-sdk": frozenset({"fablex-abi"}),
     "fablex-bridge-api": frozenset({"fablex-abi", "fablex-sdk"}),
-    "fablex-scene": frozenset({"fablex-abi", "fablex-sdk", "fablex-bridge-api"}),
-    "fablex-script": frozenset({"fablex-abi", "fablex-sdk", "fablex-bridge-api", "fablex-scene"}),
+    "fablex-addrlib": frozenset({"fablex-bridge-api"}),
+    "fablex-scene": frozenset({"fablex-abi", "fablex-sdk", "fablex-bridge-api", "fablex-addrlib"}),
+    "fablex-script": frozenset(
+        {"fablex-abi", "fablex-sdk", "fablex-bridge-api", "fablex-scene", "fablex-addrlib"}
+    ),
     "fablex-cli": frozenset(
         {
             "fablex-abi",
@@ -44,10 +48,13 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
             "fablex-scene",
             "fablex-script",
             "fablex-bxml",
+            "fablex-addrlib",
         }
     ),
     "fablex-bxml": frozenset({"fablex-scene", "forzatech-formats"}),
-    "forzatech-bridge": frozenset({"fablex-abi", "fablex-bridge-api", "forzatech-formats"}),
+    "forzatech-bridge": frozenset(
+        {"fablex-abi", "fablex-bridge-api", "forzatech-formats", "fablex-addrlib"}
+    ),
     "fablex-proxy": frozenset(),
     "fablex-stage": frozenset(
         {
@@ -58,6 +65,7 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
             "fablex-script",
             "forzatech-bridge",
             "fablex-bxml",
+            "fablex-addrlib",
         }
     ),
 }

@@ -34,6 +34,11 @@ mod tests {
         assert!(!is_abi_compatible(1, 4, 1, 3));
         assert!(!is_abi_compatible(2, 0, 1, 9));
         assert!(!is_abi_compatible(0, 1, 1, 0));
+        // 0.x: every minor is its own breaking epoch.
+        assert!(is_abi_compatible(0, 1, 0, 1));
+        assert!(!is_abi_compatible(0, 1, 0, 2));
+        assert!(!is_abi_compatible(0, 2, 0, 1));
+        assert!(!is_abi_compatible(1, 0, 0, 1));
     }
 
     #[test]

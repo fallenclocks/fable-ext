@@ -110,8 +110,8 @@ fn sdk_header_is_in_sync_with_rust_abi() {
 
     // Verify symbol completeness across constants, enums, handles, core vtables, and 6 domain vtables
     let required_tokens = [
-        "#define FABLEX_ABI_MAJOR 1",
-        "#define FABLEX_ABI_MINOR 0",
+        "#define FABLEX_ABI_MAJOR 0",
+        "#define FABLEX_ABI_MINOR 1",
         "#define FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 1",
         "#define FABLEX_DOMAIN_CHARACTER 1",
         "#define FABLEX_DOMAIN_UI 2",
@@ -442,6 +442,10 @@ int main(void) {
     OFF(FablexHostApi, cosave_delete);
     OFF(FablexHostApi, get_config_toml);
     OFF(FablexHostApi, query_domain);
+    OFF(FablexHostApi, resolve_id);
+    OFF(FablexHostApi, get_build_info);
+    OFF(FablexHostApi, hook_install);
+    OFF(FablexHostApi, hook_remove);
 
     /* FablexPluginVTable */
     SIZE(FablexPluginVTable);
@@ -707,6 +711,22 @@ int main(void) {
             (
                 "off:FablexHostApi.query_domain",
                 offset_of!(FablexHostApi, query_domain) as i64,
+            ),
+            (
+                "off:FablexHostApi.resolve_id",
+                offset_of!(FablexHostApi, resolve_id) as i64,
+            ),
+            (
+                "off:FablexHostApi.get_build_info",
+                offset_of!(FablexHostApi, get_build_info) as i64,
+            ),
+            (
+                "off:FablexHostApi.hook_install",
+                offset_of!(FablexHostApi, hook_install) as i64,
+            ),
+            (
+                "off:FablexHostApi.hook_remove",
+                offset_of!(FablexHostApi, hook_remove) as i64,
             ),
             // FablexPluginVTable
             (

@@ -243,7 +243,7 @@ fn scaffold_native_tier(mod_dir: &Path, mod_id: &str, display_name: &str) -> Res
          fablex-abi = \"0.1\"\n\
          fablex-sdk = \"0.1\"\n\n\
          [dev-dependencies]\n\
-         fablex-bridge-api = \"0.1\"\n"
+         fablex-bridge-api = {{ version = \"0.1\", features = [\"mock\"] }}\n"
     );
     write_lf(&mod_dir.join("Cargo.toml"), &cargo_toml)?;
 
@@ -262,10 +262,7 @@ fn scaffold_native_tier(mod_dir: &Path, mod_id: &str, display_name: &str) -> Res
                  Ok(())\n\
              }}\n\n\
              fn on_world_ready(&mut self, host: &HostApi) -> Result<(), FablexStatus> {{\n\
-                 if let Some(economy) = host.economy() {{\n\
-                     let _ = economy;\n\
-                     host.log(FablexLogLevel::Debug, \"[{mod_id}] economy domain available\");\n\
-                 }}\n\
+                 host.log(FablexLogLevel::Debug, \"[{mod_id}] world ready\");\n\
                  Ok(())\n\
              }}\n\
          }}\n\n\
@@ -275,9 +272,9 @@ fn scaffold_native_tier(mod_dir: &Path, mod_id: &str, display_name: &str) -> Res
              use fablex_bridge_api::{{EngineBridge, GameBuildInfo, MockEngineBridge}};\n\n\
              #[test]\n\
              fn mock_engine_bridge_smoke() {{\n\
-                 let bridge = MockEngineBridge::new(GameBuildInfo::new(\"1.0.0\", 1));\n\
-                 assert_eq!(bridge.build_info().version, \"1.0.0\");\n\
-                 assert!(bridge.query_rpg_domain().economy().is_some());\n\
+                 let info = GameBuildInfo {{ exe_version: \"1.0.0.0\".to_owned(), ..GameBuildInfo::default() }};\n\
+                 let bridge = MockEngineBridge::new().with_build_info(info);\n\
+                 assert_eq!(bridge.build_info().exe_version, \"1.0.0.0\");\n\
              }}\n\
          }}\n"
     );

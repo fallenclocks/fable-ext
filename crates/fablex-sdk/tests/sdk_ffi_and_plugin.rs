@@ -172,6 +172,10 @@ impl FakeHostState {
             cosave_delete: Some(fake_cosave_delete),
             get_config_toml: Some(fake_get_config_toml),
             query_domain: Some(fake_query_domain),
+            resolve_id: Some(fake_resolve_id),
+            get_build_info: None,
+            hook_install: None,
+            hook_remove: None,
         }
     }
 
@@ -179,6 +183,21 @@ impl FakeHostState {
         let h = self.next_handle;
         self.next_handle += 1;
         FablexCallbackHandle(h)
+    }
+}
+
+unsafe extern "C" fn fake_resolve_id(
+    _ctx: *mut c_void,
+    _mod_id: FablexStr,
+    id: FablexStr,
+    out: *mut u64,
+) -> FablexStatus {
+    match unsafe { id.as_str() } {
+        Ok("player.apply_damage") => {
+            unsafe { *out = 0x1_4000_1234 };
+            FablexStatus::Ok
+        }
+        _ => FablexStatus::ErrNotFound,
     }
 }
 
@@ -784,18 +803,25 @@ fn host_api_from_raw_rejects_invalid_vtable_and_negotiates_abi() {
     let mut state = FakeHostState::new_all_domains();
     let mut api = state.host_api();
 
-    // Major mismatch (host 2.0 on plugin 1.0)
-    api.abi_major = 2;
+    // Major mismatch (host 1.x on a 0.x plugin)
+    api.abi_major = 1;
     assert!(matches!(
         unsafe { HostApi::from_raw(&api) },
         Err(SdkError::AbiMismatch { .. })
     ));
 
-    // Newer minor on host (host 1.3 on plugin 1.0) -> accepted!
-    api.abi_major = 1;
-    api.abi_minor = 3;
-    let safe_newer = unsafe { HostApi::from_raw(&api) }.expect("host 1.3 must be compatible");
-    assert_eq!(safe_newer.abi_version(), (1, 3));
+    // While the ABI is 0.x every minor bump is breaking: host 0.(n+1) rejects a 0.n plugin.
+    api.abi_major = 0;
+    api.abi_minor = fablex_abi::FABLEX_ABI_MINOR + 1;
+    assert!(matches!(
+        unsafe { HostApi::from_raw(&api) },
+        Err(SdkError::AbiMismatch { .. })
+    ));
+
+    // Exact match is accepted.
+    api.abi_minor = fablex_abi::FABLEX_ABI_MINOR;
+    let exact = unsafe { HostApi::from_raw(&api) }.expect("exact 0.x match must be compatible");
+    assert_eq!(exact.abi_version(), (0, fablex_abi::FABLEX_ABI_MINOR));
 
     // Missing required fn pointer
     api.query_domain = None;
@@ -1973,4 +1999,25 @@ fn domain_callback_trampolines_trap_panics_and_config_file_too_large_status() {
         max: 4_194_304,
     });
     assert_eq!(cfg_err.to_status(), FablexStatus::ErrQuotaExceeded);
+}
+
+#[test]
+fn host_api_resolve_id_and_missing_optional_pointers() {
+    let mut state = FakeHostState::default();
+    let raw = state.host_api();
+    // SAFETY: `raw` is a fully populated host table that outlives `api`.
+    let api = unsafe { HostApi::from_raw_for_mod(&raw, "addr_test") }.expect("host api");
+    assert_eq!(
+        api.resolve_id("player.apply_damage").unwrap(),
+        0x1_4000_1234
+    );
+    assert!(api.resolve_id("nope.missing").is_err());
+    assert!(matches!(
+        api.build_info_json(),
+        Err(fablex_sdk::SdkError::MissingFunctionPointer {
+            field: "get_build_info",
+            ..
+        })
+    ));
+    assert!(api.hook_remove(1).is_err());
 }

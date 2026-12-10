@@ -109,6 +109,51 @@ pub struct FablexHostApi {
             min_version: u32,
         ) -> *const c_void,
     >,
+    /// Resolves a stable address-library ID (for example `player.apply_damage`) to an
+    /// absolute address in the running game.
+    ///
+    /// Returns `FablexStatus::ErrNotFound` if the ID is unknown or did not resolve on
+    /// this game build. Appended after `query_domain`: check `struct_size` before use.
+    pub resolve_id: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            id: FablexStr,
+            out_address: *mut u64,
+        ) -> FablexStatus,
+    >,
+    /// Writes the running game build as UTF-8 JSON (`steam_app_id`, `steam_build_id`,
+    /// `exe_version`, `exe_sha256`, `table_version`, `known_build`).
+    ///
+    /// Uses two-call buffer sizing with `FablexStatus::ErrBufferTooSmall` and `*out_len`.
+    pub get_build_info: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            out_buf: *mut u8,
+            buf_cap: usize,
+            out_len: *mut usize,
+        ) -> FablexStatus,
+    >,
+    /// Installs a host-owned detour on `target` (an address from `resolve_id`).
+    ///
+    /// On success `*out_original` receives the trampoline to call the original
+    /// function and `*out_handle` a handle for `hook_remove`. One mod may own a given
+    /// target at a time; a second hook returns `FablexStatus::ErrConflict` and the
+    /// conflict is logged with both mod IDs.
+    pub hook_install: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            target: u64,
+            detour: *const c_void,
+            out_original: *mut *const c_void,
+            out_handle: *mut u64,
+        ) -> FablexStatus,
+    >,
+    /// Removes a detour installed by the same mod with `hook_install`.
+    pub hook_remove: Option<
+        unsafe extern "C" fn(host_ctx: *mut c_void, mod_id: FablexStr, handle: u64) -> FablexStatus,
+    >,
 }
 
 impl FablexHostApi {
@@ -129,6 +174,10 @@ impl FablexHostApi {
             cosave_delete: None,
             get_config_toml: None,
             query_domain: None,
+            resolve_id: None,
+            get_build_info: None,
+            hook_install: None,
+            hook_remove: None,
         }
     }
 }

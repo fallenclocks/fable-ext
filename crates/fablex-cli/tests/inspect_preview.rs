@@ -70,7 +70,7 @@ fn write_mod(
         "mod_id": mod_id,
         "name": mod_id,
         "version": "1.0.0",
-        "abi_version": "1.0"
+        "abi_version": "0.1"
     });
     if let (Some(dst), Some(src)) = (manifest.as_object_mut(), manifest_extra.as_object()) {
         for (k, v) in src {

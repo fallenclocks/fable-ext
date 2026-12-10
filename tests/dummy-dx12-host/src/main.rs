@@ -6,6 +6,7 @@ enum HostMode {
     HotReload,
     SafeMode,
     SehCrash,
+    AddrlibHook,
 }
 
 impl HostMode {
@@ -15,8 +16,9 @@ impl HostMode {
             "hot-reload" => Ok(Self::HotReload),
             "safe-mode" => Ok(Self::SafeMode),
             "seh-crash" => Ok(Self::SehCrash),
+            "addrlib-hook" => Ok(Self::AddrlibHook),
             other => Err(format!(
-                "unknown --mode '{other}' (expected hdr-resize, hot-reload, safe-mode, or seh-crash)"
+                "unknown --mode '{other}' (expected hdr-resize, hot-reload, safe-mode, seh-crash, or addrlib-hook)"
             )),
         }
     }
@@ -57,7 +59,9 @@ fn parse_cli_args() -> Result<CliArgs, String> {
     });
 
     Ok(CliArgs {
-        mode: mode.ok_or("missing required --mode <hdr-resize|hot-reload|safe-mode|seh-crash>")?,
+        mode: mode.ok_or(
+            "missing required --mode <hdr-resize|hot-reload|safe-mode|seh-crash|addrlib-hook>",
+        )?,
         mods_dir: resolved_mods,
     })
 }
@@ -104,6 +108,47 @@ mod win_host {
 
     use super::{CliArgs, HostMode};
 
+    /// Hook targets for `--mode addrlib-hook`. Each starts with a unique 7-byte NOP
+    /// marker (`0F 1F 80 58 4C 42 xx`) so the test ID table can find it with a byte
+    /// pattern, then jumps to the real body. Both use the x64 calling convention with
+    /// four integer arguments.
+    mod addr_targets {
+        #[unsafe(naked)]
+        pub extern "C" fn get_health(_a: u64, _b: u64, _c: u64, _d: u64) -> u64 {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x01",
+                "jmp {body}",
+                body = sym get_health_body,
+            )
+        }
+
+        extern "C" fn get_health_body(_a: u64, _b: u64, _c: u64, _d: u64) -> u64 {
+            100
+        }
+
+        #[unsafe(naked)]
+        pub extern "C" fn apply_damage(_a: u64, _b: u64, _c: u64, _d: u64) -> u64 {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x02",
+                "jmp {body}",
+                body = sym apply_damage_body,
+            )
+        }
+
+        /// Returns the damage actually applied (the second argument).
+        extern "C" fn apply_damage_body(_target: u64, amount: u64, _c: u64, _d: u64) -> u64 {
+            amount
+        }
+    }
+
+    fn call_targets() -> (u64, u64) {
+        let health: extern "C" fn(u64, u64, u64, u64) -> u64 =
+            std::hint::black_box(addr_targets::get_health);
+        let damage: extern "C" fn(u64, u64, u64, u64) -> u64 =
+            std::hint::black_box(addr_targets::apply_damage);
+        (health(1, 0, 0, 0), damage(1, 50, 0, 0))
+    }
+
     // Static import from `version.dll` so Windows loads `fablex-proxy` automatically at startup.
     #[link(name = "version")]
     extern "system" {
@@ -115,6 +160,28 @@ mod win_host {
         bootstrap: unsafe extern "C" fn() -> i32,
         tick: unsafe extern "C" fn(f32) -> i32,
         shutdown: unsafe extern "C" fn() -> i32,
+        boot_stage: unsafe extern "C" fn() -> i32,
+        frames_ticked: unsafe extern "C" fn() -> u64,
+    }
+
+    impl CoreApi {
+        /// Asserts the runtime reached Stage 1 and ticked from the Present hook alone.
+        fn expect_present_driven(&self, min_frames: u64, context: &str) -> Result<(), String> {
+            let stage = unsafe { (self.boot_stage)() };
+            let frames = unsafe { (self.frames_ticked)() };
+            println!("dummy-dx12-host: {context}: boot_stage={stage} frames_ticked={frames}");
+            if stage != 2 {
+                return Err(format!(
+                    "{context}: expected Stage 1 to run at the first Present, boot_stage={stage}"
+                ));
+            }
+            if frames < min_frames {
+                return Err(format!(
+                    "{context}: expected >= {min_frames} Present-driven ticks, got {frames}"
+                ));
+            }
+            Ok(())
+        }
     }
 
     fn resolve_core_api() -> Result<CoreApi, String> {
@@ -128,6 +195,10 @@ mod win_host {
             unsafe { GetProcAddress(hmod, s!("fablex_tick")) }.ok_or("missing fablex_tick")?;
         let sym_shutdown = unsafe { GetProcAddress(hmod, s!("fablex_shutdown")) }
             .ok_or("missing fablex_shutdown")?;
+        let sym_stage = unsafe { GetProcAddress(hmod, s!("fablex_boot_stage")) }
+            .ok_or("missing fablex_boot_stage")?;
+        let sym_frames = unsafe { GetProcAddress(hmod, s!("fablex_frames_ticked")) }
+            .ok_or("missing fablex_frames_ticked")?;
 
         Ok(CoreApi {
             is_bootstrapped: unsafe {
@@ -143,6 +214,12 @@ mod win_host {
             },
             shutdown: unsafe {
                 core::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(sym_shutdown as usize)
+            },
+            boot_stage: unsafe {
+                core::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(sym_stage as usize)
+            },
+            frames_ticked: unsafe {
+                core::mem::transmute::<usize, unsafe extern "C" fn() -> u64>(sym_frames as usize)
             },
         })
     }
@@ -433,10 +510,19 @@ mod win_host {
         let mut dx12 = WarpDx12Harness::create()?;
         let _keep_iunknown: Option<&IUnknown> = None;
 
+        // The proxy runs Stage 0 only; scripts and plugins wait for the first Present.
+        let stage_before_present = unsafe { (core.boot_stage)() };
+        if stage_before_present != 1 {
+            return Err(format!(
+                "expected boot_stage 1 (Stage 0 only) before any Present, got {stage_before_present}"
+            ));
+        }
+
+        // No mode calls fablex_tick to drive frames: the Present hook must do it.
         match args.mode {
             HostMode::HdrResize => {
                 dx12.submit_both_queues_and_present(2)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                core.expect_present_driven(2, "after first presents")?;
 
                 // SDR -> HDR10 (R10G10B10A2_UNORM)
                 dx12.resize_format(
@@ -446,7 +532,6 @@ mod win_host {
                     DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
                 )?;
                 dx12.submit_both_queues_and_present(2)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
 
                 // HDR10 -> scRGB (R16G16B16A16_FLOAT)
                 dx12.resize_format(
@@ -456,7 +541,6 @@ mod win_host {
                     DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709,
                 )?;
                 dx12.submit_both_queues_and_present(2)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
 
                 // scRGB -> SDR (R8G8B8A8_UNORM)
                 dx12.resize_format(
@@ -466,6 +550,13 @@ mod win_host {
                     DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
                 )?;
                 dx12.submit_both_queues_and_present(2)?;
+                core.expect_present_driven(8, "after HDR resize cycle")?;
+
+                // Hosts without a Present hook can still tick by hand.
+                let rc = unsafe { (core.tick)(1.0 / 60.0) };
+                if rc != 0 {
+                    return Err(format!("manual fablex_tick returned {rc}"));
+                }
                 let _ = unsafe { (core.shutdown)() };
             }
             HostMode::HotReload => {
@@ -477,9 +568,9 @@ mod win_host {
                 }
 
                 dx12.submit_both_queues_and_present(1)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                core.expect_present_driven(1, "after reboot")?;
 
-                // Mutate healthy Lua mod on disk and poll via PollWatcher.
+                // Mutate healthy Lua mod on disk; the PollWatcher is serviced from Present.
                 let main_lua = args.mods_dir.join("ci_lua_hot/scripts/main.lua");
                 fs::write(
                     &main_lua,
@@ -488,10 +579,9 @@ mod win_host {
                 .map_err(|e| format!("failed updating main.lua: {e}"))?;
 
                 std::thread::sleep(Duration::from_millis(450));
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
                 dx12.submit_both_queues_and_present(1)?;
                 std::thread::sleep(Duration::from_millis(300));
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                dx12.submit_both_queues_and_present(1)?;
 
                 let log_path = args.mods_dir.join("_runtime/logs/fablex.jsonl");
                 let log_raw = fs::read_to_string(&log_path)
@@ -507,7 +597,7 @@ mod win_host {
             }
             HostMode::SafeMode => {
                 dx12.submit_both_queues_and_present(3)?;
-                let _ = unsafe { (core.tick)(1.0 / 60.0) };
+                core.expect_present_driven(3, "safe mode (overlay off, Present still hooked)")?;
                 let log_path = args.mods_dir.join("_runtime/logs/fablex.jsonl");
                 let log_raw = fs::read_to_string(&log_path).unwrap_or_default();
                 if !log_raw.contains("FX-E310") {
@@ -515,9 +605,53 @@ mod win_host {
                 }
                 let _ = unsafe { (core.shutdown)() };
             }
-            HostMode::SehCrash => {
+            HostMode::AddrlibHook => {
+                let before = call_targets();
+                if before != (100, 50) {
+                    return Err(format!(
+                        "unhooked targets returned {before:?}, expected (100, 50)"
+                    ));
+                }
+                let staged_dll = args
+                    .mods_dir
+                    .parent()
+                    .map(|p| p.join("ci_addr_native.dll"))
+                    .filter(|p| p.is_file())
+                    .ok_or("addrlib-hook expects ci_addr_native.dll next to the mods folder")?;
+                super::prepare_addrlib_mods(&args.mods_dir, Some(&staged_dll))?;
+                let _ = unsafe { (core.shutdown)() };
+                let rc = unsafe { (core.bootstrap)() };
+                if rc != 0 {
+                    return Err(format!("reboot for addrlib-hook failed with status {rc}"));
+                }
                 dx12.submit_both_queues_and_present(1)?;
                 let _ = unsafe { (core.tick)(1.0 / 60.0) };
+
+                let log_path = args.mods_dir.join("_runtime/logs/fablex.jsonl");
+                let log_raw = fs::read_to_string(&log_path).unwrap_or_default();
+                let hooked = call_targets();
+                println!("dummy-dx12-host: addrlib-hook before={before:?} hooked={hooked:?}");
+                if hooked != (1000, 25) {
+                    return Err(format!(
+                        "expected Lua hook (get_health -> 1000) and native hook (apply_damage -> 25), got {hooked:?}. Log:\n{log_raw}"
+                    ));
+                }
+                if !(log_raw.contains("FX-E304") && log_raw.contains("ci_addr_missing")) {
+                    return Err(format!(
+                        "expected FX-E304 disabling ci_addr_missing in {}:\n{log_raw}",
+                        log_path.display()
+                    ));
+                }
+
+                let _ = unsafe { (core.shutdown)() };
+                let after = call_targets();
+                if after != (100, 50) {
+                    return Err(format!("hooks not removed on shutdown: {after:?}"));
+                }
+            }
+            HostMode::SehCrash => {
+                // The faulty plugin's on_tick runs from the Present hook and must fault there.
+                dx12.submit_both_queues_and_present(2)?;
                 return Err(
                     "seh-crash expected hardware exception inside ci_faulty_native".to_string(),
                 );
@@ -546,6 +680,14 @@ struct CiManifest {
 }
 
 fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String> {
+    // Hot reload is a developer feature, enabled from the config file.
+    std::fs::create_dir_all(mods_dir.join("_config")).map_err(|e| e.to_string())?;
+    std::fs::write(
+        mods_dir.join("_config/fablex.toml"),
+        "[dev]\nhot_reload = true\n",
+    )
+    .map_err(|e| e.to_string())?;
+
     let hot_dir = mods_dir.join("ci_lua_hot");
     let bad_dir = mods_dir.join("ci_lua_faulty");
     std::fs::create_dir_all(hot_dir.join("scripts")).map_err(|e| e.to_string())?;
@@ -557,7 +699,7 @@ fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String>
         name: "CI Hot Reload Lua",
         version: "1.0.0",
         author: "CI",
-        abi_version: "1.0",
+        abi_version: "0.1",
         tiers: CiTiers {
             scripts: vec!["scripts/main.lua"],
         },
@@ -568,7 +710,7 @@ fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String>
         name: "CI Faulty Lua",
         version: "1.0.0",
         author: "CI",
-        abi_version: "1.0",
+        abi_version: "0.1",
         tiers: CiTiers {
             scripts: vec!["scripts/faulty.lua"],
         },
@@ -599,6 +741,96 @@ fn prepare_hot_reload_lua_mods(mods_dir: &std::path::Path) -> Result<(), String>
     Ok(())
 }
 
+/// Writes the ID table and three mods for `--mode addrlib-hook`:
+/// - `ci_addr_lua` hooks `dummy.get_health` from Lua (+900),
+/// - `ci_addr_native` hooks `dummy.apply_damage` (halves damage); CI stages its DLL next to
+///   the mods folder and it is copied in here, so the first proxy boot never sees a
+///   half-written mod folder,
+/// - `ci_addr_missing` requires an ID that is not in the table and must be disabled
+///   alone (`FX-E304`).
+fn prepare_addrlib_mods(
+    mods_dir: &std::path::Path,
+    native_dll: Option<&std::path::Path>,
+) -> Result<(), String> {
+    let abi = format!(
+        "{}.{}",
+        fablex_abi::FABLEX_ABI_MAJOR,
+        fablex_abi::FABLEX_ABI_MINOR
+    );
+    let write = |rel: &str, text: &str| -> Result<(), String> {
+        let path = mods_dir.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let table = serde_json::json!({
+        "format": 1,
+        "game": "dummy-dx12-host",
+        "table_version": 1,
+        "ids": {
+            "dummy.get_health": {
+                "kind": "function",
+                "signatures": [{ "kind": "pattern", "pattern": "0F 1F 80 58 4C 42 01 E9" }]
+            },
+            "dummy.apply_damage": {
+                "kind": "function",
+                "signatures": [{ "kind": "pattern", "pattern": "0F 1F 80 58 4C 42 02 E9" }]
+            }
+        },
+        "builds": {}
+    });
+    write(
+        "_bin/fablex-ids.json",
+        &serde_json::to_string_pretty(&table).map_err(|e| e.to_string())?,
+    )?;
+
+    let manifest = |mod_id: &str, ids: &[&str], plugin: bool| {
+        let mut m = serde_json::json!({
+            "schema_version": 1,
+            "mod_id": mod_id,
+            "name": mod_id,
+            "version": "1.0.0",
+            "author": "CI",
+            "abi_version": abi,
+            "requires_ids": ids,
+        });
+        if plugin {
+            m["tiers"] = serde_json::json!({ "plugins": [format!("plugins/{mod_id}.dll")] });
+        }
+        serde_json::to_string_pretty(&m).unwrap_or_default()
+    };
+    write(
+        "ci_addr_lua/manifest.json",
+        &manifest("ci_addr_lua", &["dummy.get_health"], false),
+    )?;
+    write(
+        "ci_addr_lua/scripts/main.lua",
+        "fablex.addr.hook('dummy.get_health', function(args, original)\n  return original() + 900\nend)\nfablex.log.info('ci_addr_lua hooked dummy.get_health')\n",
+    )?;
+    write(
+        "ci_addr_native/manifest.json",
+        &manifest("ci_addr_native", &["dummy.apply_damage"], true),
+    )?;
+    if let Some(dll) = native_dll {
+        let dest = mods_dir.join("ci_addr_native/plugins/ci_addr_native.dll");
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::copy(dll, &dest)
+            .map_err(|e| format!("copy {} -> {}: {e}", dll.display(), dest.display()))?;
+    }
+    write(
+        "ci_addr_missing/manifest.json",
+        &manifest("ci_addr_missing", &["dummy.not_in_table"], false),
+    )?;
+    write(
+        "ci_addr_missing/scripts/main.lua",
+        "error('ci_addr_missing must never load')\n",
+    )?;
+    Ok(())
+}
+
 fn main() {
     let args = match parse_cli_args() {
         Ok(a) => a,
@@ -619,6 +851,7 @@ fn main() {
     #[cfg(not(windows))]
     {
         let _ = &prepare_hot_reload_lua_mods;
+        let _ = &prepare_addrlib_mods;
         println!(
             "dummy-dx12-host ({:?}, mods_dir={}) requires Windows x64 + DX12 WARP",
             args.mode,
@@ -638,7 +871,28 @@ mod tests {
         assert_eq!(HostMode::parse("hot-reload").unwrap(), HostMode::HotReload);
         assert_eq!(HostMode::parse("safe-mode").unwrap(), HostMode::SafeMode);
         assert_eq!(HostMode::parse("seh-crash").unwrap(), HostMode::SehCrash);
+        assert_eq!(
+            HostMode::parse("addrlib-hook").unwrap(),
+            HostMode::AddrlibHook
+        );
         assert!(HostMode::parse("invalid").is_err());
+    }
+
+    #[test]
+    fn prepares_addrlib_table_and_mods() {
+        let tmp = tempfile::tempdir().unwrap();
+        prepare_addrlib_mods(tmp.path(), None).unwrap();
+        let table: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(tmp.path().join("_bin/fablex-ids.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(table["ids"].as_object().unwrap().len(), 2);
+        let native: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(tmp.path().join("ci_addr_native/manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(native["tiers"]["plugins"][0], "plugins/ci_addr_native.dll");
+        assert_eq!(native["requires_ids"][0], "dummy.apply_damage");
     }
 
     #[test]

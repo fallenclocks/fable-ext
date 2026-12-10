@@ -67,8 +67,8 @@ def test_t3_codegen_check_validates_c_header_and_luals_stubs_together(
     assert res.returncode == 0, res.stderr
 
     sdk_dir = repo_root / "sdk-types"
-    c_probe = '#include "fablex_sdk.h"\n_Static_assert(FABLEX_ABI_MAJOR == 1, "abi");\n'
-    cpp_probe = '#include "fablex_sdk.h"\nstatic_assert(FABLEX_ABI_MAJOR == 1, "abi");\n'
+    c_probe = '#include "fablex_sdk.h"\n_Static_assert(FABLEX_ABI_MAJOR == 0, "abi");\n'
+    cpp_probe = '#include "fablex_sdk.h"\nstatic_assert(FABLEX_ABI_MAJOR == 0, "abi");\n'
     assert compile_c_probe(c_probe, include_dirs=[sdk_dir], tmp_path=tmp_path, cpp=False).returncode == 0
     assert compile_c_probe(cpp_probe, include_dirs=[sdk_dir], tmp_path=tmp_path, cpp=True).returncode == 0
 

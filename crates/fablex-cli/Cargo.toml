@@ -19,6 +19,7 @@ fablex-abi.workspace = true
 fablex-sdk.workspace = true
 forzatech-formats.workspace = true
 fablex-bridge-api.workspace = true
+fablex-addrlib.workspace = true
 fablex-scene.workspace = true
 fablex-script.workspace = true
 fablex-bxml.workspace = true
@@ -33,6 +34,7 @@ tracing-subscriber.workspace = true
 zip.workspace = true
 jsonschema.workspace = true
 cbindgen.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 lzxc.workspace = true
