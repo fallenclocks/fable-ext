@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use fablex_addrlib::{
-    resolve, Addressing, HookError, IdTable, PeImage, Resolution, ResolveOptions, ScriptedHookFn,
+    resolve, Addressing, HookError, IdTable, PathArg, PeImage, Resolution, ResolveOptions,
+    ScriptedHookFn,
 };
 use fablex_bridge_api::GameBuildInfo;
 use fablex_scene::required_ids::{apply_required_ids, RequiredIdsOutcome};
@@ -252,6 +253,8 @@ pub struct AddressingHost {
     table_path: PathBuf,
     backend: Box<dyn HookBackend>,
     hooks: Mutex<HookState>,
+    /// IDs the table defines, with their `path_arg`.
+    id_meta: BTreeMap<String, Option<PathArg>>,
 }
 
 impl std::fmt::Debug for AddressingHost {
@@ -346,6 +349,10 @@ impl AddressingHost {
             }
         }
 
+        let id_meta = table
+            .as_ref()
+            .map(|t| t.ids.iter().map(|(k, v)| (k.clone(), v.path_arg)).collect())
+            .unwrap_or_default();
         (
             Self {
                 resolution,
@@ -358,6 +365,7 @@ impl AddressingHost {
                     next_handle: 1,
                     ..HookState::default()
                 }),
+                id_meta,
             },
             log,
         )
@@ -382,7 +390,27 @@ impl AddressingHost {
                 next_handle: 1,
                 ..HookState::default()
             }),
+            id_meta: BTreeMap::new(),
         }
+    }
+
+    /// Records ID definitions for hosts built with [`Self::from_parts`] (tests).
+    #[must_use]
+    pub fn with_id_meta(mut self, meta: BTreeMap<String, Option<PathArg>>) -> Self {
+        self.id_meta = meta;
+        self
+    }
+
+    /// `true` when the ID table defines `id` (resolved or not).
+    #[must_use]
+    pub fn id_defined(&self, id: &str) -> bool {
+        self.id_meta.contains_key(id)
+    }
+
+    /// The `path_arg` of `id`, if the table gives one.
+    #[must_use]
+    pub fn path_arg(&self, id: &str) -> Option<PathArg> {
+        self.id_meta.get(id).copied().flatten()
     }
 
     /// The resolution, if a table and image were available.

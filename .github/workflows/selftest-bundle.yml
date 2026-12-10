@@ -101,7 +101,8 @@ jobs:
           if ($code -ne 0) { throw "dummy-dx12-host --mode selftest exited with $code" }
 
           # Cases that cannot pass on a WARP host with no game world, and why.
-          $allowedSkip = @("domains.contract")
+          # world.hook: the WARP host has no game.world_loaded ID, so world-ready comes from the frame-count stand-in.
+          $allowedSkip = @("domains.contract", "world.hook")
           $bad = @()
           foreach ($r in $final.Values) {
             $canary = ($r.PSObject.Properties["canary"] -and $r.canary)
@@ -143,6 +144,30 @@ jobs:
           python scripts/ingame-report/verify_report.py --parse-only "$dir/pr-comment.md"
           if ($LASTEXITCODE -ne 0) { throw "pr-comment.md does not parse as an in-game report" }
 
+      - name: Release-day recon script runs end to end (our own fablex.exe stands in for the game EXE)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($ps in @("powershell", "pwsh")) {
+            & $ps -NoProfile -Command "`$e = `$null; [void][System.Management.Automation.Language.Parser]::ParseFile('scripts/selftest/recon.ps1', [ref]`$null, [ref]`$e); if (`$e) { `$e | ForEach-Object { `$_.ToString() }; exit 1 }"
+            if ($LASTEXITCODE -ne 0) { throw "recon.ps1 does not parse in $ps" }
+          }
+          # A fake Steam library: no game files, only binaries built from this repository.
+          $lib = Join-Path $env:RUNNER_TEMP "recon_smoke/steamapps"
+          $game = Join-Path $lib "common/Game"
+          New-Item -ItemType Directory -Force -Path "$game/bin/x64" | Out-Null
+          Copy-Item target/release/fablex.exe "$game/bin/x64/Cyberpunk2077.exe" -Force
+          Set-Content "$lib/appmanifest_1091500.acf" "`"AppState`"`n{`n`t`"buildid`"`t`t`"123`"`n}`n"
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/selftest/recon.ps1 -Game cyberpunk -Drill -SkipSelfTest -NoOpen `
+            -GameDir $game -ExeRel "bin\x64\Cyberpunk2077.exe" -Fablex target/release/fablex.exe
+          if ($LASTEXITCODE -ne 0) { throw "recon.ps1 reported a failed step (exit $LASTEXITCODE)" }
+          $summary = Get-ChildItem scripts/selftest/local/recon -Recurse -Filter recon-summary.md | Select-Object -First 1
+          $text = Get-Content $summary.FullName -Raw
+          Write-Output $text
+          if ($text -notmatch "Recon drill" -or $text -notmatch "string_ref 20/20") { throw "recon summary is missing results" }
+          if ($text.Contains($env:RUNNER_TEMP)) { throw "recon summary leaks an absolute path" }
+          Remove-Item scripts/selftest/local -Recurse -Force
+
       - name: Assemble the bundle
         shell: pwsh
         env:
@@ -156,7 +181,7 @@ jobs:
           Copy-Item tests/selftest/mods/* "$b/mods" -Recurse -Force
           New-Item -ItemType Directory -Force -Path "$b/mods/fablex_selftest_native/plugins" | Out-Null
           Copy-Item target/release/fablex_selftest_native.dll "$b/mods/fablex_selftest_native/plugins" -Force
-          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/ingame-report.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/Run-SelfTest-Fable.cmd, scripts/selftest/Run-OverlayCheck-Fable.cmd, scripts/selftest/README.txt $b -Force
+          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/recon.ps1, scripts/selftest/Run-Recon-Fable.cmd, scripts/selftest/Run-ReconDrill.cmd, scripts/selftest/ingame-report.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/Run-SelfTest-Fable.cmd, scripts/selftest/Run-OverlayCheck-Fable.cmd, scripts/selftest/README.txt $b -Force
           New-Item -ItemType Directory -Force -Path "$b/games" | Out-Null
           Copy-Item scripts/selftest/games/*.psd1 "$b/games" -Force
           # sha256sum-format hashes of every binary, relative to the bundle root.

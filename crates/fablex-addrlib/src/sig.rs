@@ -310,6 +310,14 @@ fn find_unique_lea_ref(image: &PeImage<'_>, text: &str, target: Rva) -> Result<R
 /// preceded by an absolute pointer to its locator.
 fn resolve_vtable_slot(image: &PeImage<'_>, type_name: &str, slot: u32) -> Result<Rva, SigError> {
     let what = format!("vtable {type_name}[{slot}]");
+    let vtable = find_vtable(image, type_name)?.0;
+    vtable_slot_target(image, &what, vtable, slot)
+}
+
+/// Finds the primary vtable of MSVC RTTI type `type_name` (for example
+/// `.?AVPlayer@@`): the unique type descriptor, its unique complete object locator
+/// with offset 0, and the unique vtable that follows a pointer to that locator.
+pub fn find_vtable(image: &PeImage<'_>, type_name: &str) -> Result<Rva, SigError> {
     let name = find_unique_string(image, type_name).map_err(|e| match e {
         SigError::NotFound { .. } => SigError::NotFound {
             what: format!("RTTI type descriptor {type_name}"),
@@ -378,7 +386,17 @@ fn resolve_vtable_slot(image: &PeImage<'_>, type_name: &str, slot: u32) -> Resul
         [only] => *only,
         _ => return Err(ambiguous(format!("vtable for {type_name}"), vtables)),
     };
+    Ok(Rva(vtable))
+}
 
+/// Reads slot `slot` of the vtable at `vtable` and checks it points into code.
+pub fn vtable_slot_target(
+    image: &PeImage<'_>,
+    what: &str,
+    vtable: u32,
+    slot: u32,
+) -> Result<Rva, SigError> {
+    let what = what.to_owned();
     let slot_rva = slot
         .checked_mul(8)
         .and_then(|bytes| vtable.checked_add(bytes))

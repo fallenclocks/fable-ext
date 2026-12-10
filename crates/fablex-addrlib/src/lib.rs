@@ -24,6 +24,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod discover;
 pub mod error;
 pub mod host;
 pub mod pe;
@@ -39,11 +40,14 @@ pub const CRATE_NAME: &str = "fablex-addrlib";
 
 pub use error::{AddrlibError, SigError};
 pub use host::{Addressing, HookError, ScriptedHookFn};
-pub use pe::{PeImage, PeLayout, PeSection};
+pub use pe::{PeImage, PeLayout, PeSection, RuntimeFunction};
 pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{
     resolve, CacheFile, Resolution, ResolveFailure, ResolveOptions, Resolved, ResolvedSource,
 };
 pub use rva::Rva;
 pub use sig::{RipOperand, Signature};
-pub use table::{BuildEntry, IdEntry, IdKind, IdTable, ID_TABLE_FORMAT};
+pub use table::{
+    BuildEntry, IdEntry, IdKind, IdTable, PathArg, PathEncoding, ID_TABLE_FORMAT,
+    MAX_PATH_ARG_INDEX,
+};

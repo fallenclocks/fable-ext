@@ -151,6 +151,41 @@ fablex recon ./FableExtMods/_runtime/logs/recon_report.json
 fablex recon ./FableExtMods/_runtime/logs/recon.log --json
 ```
 
+### Install survey (`--assets`)
+
+```bash
+fablex recon <install folder> --assets [--json] [--modelbin-samples 50] [--report-md survey.md]
+```
+
+Read-only survey of a game install for release day: file types with their four-byte magics, `.zip` and `.minizip` archives with entry counts, compression methods (0 store, 8 deflate, 21 Forza LZX, 22 encrypted) and encrypted entries, a parsed sample of `.modelbin` meshes, `.slt` databases, middleware DLLs (DirectStorage, Streamline, upscalers, Steam) and anything that looks like anti-cheat. Archives are read through their central directory only. The report holds paths relative to the install folder and counts, never file contents or absolute paths, so the Markdown summary can go into an issue.
+
+## `fablex addrlib`
+
+```bash
+fablex addrlib validate <table>
+fablex addrlib scan  --table <table> --exe <game.exe> [--json]
+fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--exe-version <v>] [--write] [--report-md <file>] [--report-json <file>]
+fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> | --rtti <class> | --self-check [N]) [--json]
+fablex addrlib standin-table --exe <game.exe> --out <table>
+fablex addrlib sample --out <dir> [--variant 0|1|2]
+```
+
+`validate`, `scan` and `regen` are described in [Address Library & Hooks](/reference/address-library/#regenerating-after-a-game-patch).
+
+`find` is for writing new IDs. It reads the EXE on disk and never runs it:
+
+| Query | Shows |
+| :-- | :-- |
+| `--grep <text>` | Strings in the EXE's data sections that contain `text` (case-insensitive), each `lea` that references them and the function it is in (from the exception directory). `--limit` caps the list. |
+| `--string <text>` | The same for one exact string. When exactly one function uses it, proposes signatures for that function. |
+| `--rva <hex>` | Proposes signatures for the function containing that address. Add `--anchor <string>` (repeatable) for strings used inside it. |
+| `--rtti <class>` | The primary vtable of an MSVC RTTI class (`Player`, `ns::Player` or `.?AVPlayer@@`) and its slots (`--slots`). |
+| `--self-check [N]` | Proves the pipeline on this EXE: each of N sample functions must get at least one signature that resolves back to it, and at least 80% must get a byte pattern (a few functions have bytes that repeat elsewhere, such as identical template copies). Exit 2 if not. |
+
+Proposals are a `string_ref` for each anchor string that is unique and used once, then the shortest unique byte pattern (12 to 128 bytes, with call, jump and RIP-relative operands wildcarded), at the function start or, when the start is a duplicate, inside the body with an offset back. Each proposal is resolved against the EXE before it is printed. `--emit-id <id> --into <table>` writes them into a local ID table (created if missing; `--description` sets the text), ready for `regen`.
+
+The output holds RVAs, the game's own strings and short byte patterns: keep it on your PC, and put only reviewed signatures into the ID table pull request.
+
 ## `fablex doctor`
 
 For players: checks a FableExt install and explains, in plain words, why it is not working. It only reads files.

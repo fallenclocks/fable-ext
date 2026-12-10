@@ -72,6 +72,7 @@ export default defineConfig({
             { label: 'Day-1 Recon Triage Playbook', slug: 'architecture/day1-recon-playbook' },
             { label: 'In-Game Self-Test', slug: 'architecture/in-game-self-test' },
             { label: 'Fable Day-One Checklist', slug: 'architecture/fable-day-one' },
+            { label: 'Release-Day Runbook', slug: 'architecture/release-day-runbook' },
             { label: 'Pause Menu Integration (plan)', slug: 'architecture/pause-menu-integration' },
           ],
         },

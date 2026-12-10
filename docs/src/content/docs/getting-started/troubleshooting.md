@@ -546,6 +546,10 @@ A test setting is on. Players should not see this.
 
 The message names the key that opens it.
 
+### `FX-I060`: FableExt hooked a game save, load or world-loaded function
+
+Normal. Mod save data and world-ready events now come straight from the game.
+
 ### `FX-W001`: FableExt is staying off inside this program
 
 The program that loaded FableExt is not the game (for example a launcher or crash reporter), or it is not in `boot.allowed_exes`. That is normal for helper programs.
@@ -568,6 +572,12 @@ Scripts will not run. This usually means another overlay or graphics wrapper got
 The key in `ui.console_hotkey` is not valid or is already used, so the default key (Grave / `~`) is used.
 
 1. Fix `console_hotkey` under `[ui]` in FableExtMods/_config/fablex.toml, for example "F1".
+
+### `FX-W060`: Mod save data was skipped for one save
+
+FableExt could not hook a save or load function, or did not know which file the game saved. Your game save is fine; mods that store data in it may start fresh for that save.
+
+1. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
 ### `FX-W110`: A mod published an API it did not declare
 
