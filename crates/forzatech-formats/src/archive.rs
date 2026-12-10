@@ -1,0 +1,916 @@
+//! Pure-Rust ZIP (including ZIP64 & ForzaTech LZX method 21/22) and `.minizip` (`PGZP`) inspectors.
+//!
+//! This module inspects archive metadata directly from byte slices without attempting
+//! decompression and without bundling any proprietary decryption keys.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::FormatError;
+use crate::reader::{checked_capacity, ByteReader};
+
+/// ZIP Local File Header signature (`PK\x03\x04`).
+pub const ZIP_LOCAL_HEADER_SIG: [u8; 4] = *b"PK\x03\x04";
+
+/// ZIP Central Directory File Header signature (`PK\x01\x02`).
+pub const ZIP_CD_HEADER_SIG: [u8; 4] = *b"PK\x01\x02";
+
+/// ZIP End-of-Central-Directory signature (`PK\x05\x06`).
+pub const ZIP_EOCD_SIG: [u8; 4] = *b"PK\x05\x06";
+
+/// ZIP64 End-of-Central-Directory Locator signature (`PK\x06\x07`).
+pub const ZIP64_EOCD_LOCATOR_SIG: [u8; 4] = *b"PK\x06\x07";
+
+/// ZIP64 End-of-Central-Directory Record signature (`PK\x06\x06`).
+pub const ZIP64_EOCD_RECORD_SIG: [u8; 4] = *b"PK\x06\x06";
+
+/// ForzaTech `.minizip` magic (`b"PGZP"`).
+pub const MINIZIP_MAGIC: [u8; 4] = *b"PGZP";
+
+/// Maximum entries accepted in a single ZIP archive (OOM guard).
+pub const MAX_ZIP_ENTRIES: usize = 1_000_000;
+
+/// Maximum directory entries / folders / sub-chunks accepted in a `.minizip` container.
+pub const MAX_MINIZIP_ENTRIES: usize = 1_000_000;
+
+/// Compression method recorded in a ZIP Central Directory entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZipCompressionMethod {
+    /// Uncompressed stored entry (`0`).
+    Store,
+    /// Standard DEFLATE (`8`).
+    Deflate,
+    /// ForzaTech proprietary LZX stream (`21`).
+    ForzaLzx,
+    /// ForzaTech proprietary encrypted LZX stream (`22`).
+    ForzaLzxEncrypted,
+    /// Any other ZIP compression method number preserved verbatim.
+    Other(u16),
+}
+
+impl ZipCompressionMethod {
+    /// Converts a raw 16-bit ZIP compression method identifier into [`ZipCompressionMethod`].
+    pub fn from_u16(method: u16) -> Self {
+        match method {
+            0 => Self::Store,
+            8 => Self::Deflate,
+            21 => Self::ForzaLzx,
+            22 => Self::ForzaLzxEncrypted,
+            other => Self::Other(other),
+        }
+    }
+
+    /// Returns the raw 16-bit ZIP compression method identifier.
+    pub fn to_u16(self) -> u16 {
+        match self {
+            Self::Store => 0,
+            Self::Deflate => 8,
+            Self::ForzaLzx => 21,
+            Self::ForzaLzxEncrypted => 22,
+            Self::Other(raw) => raw,
+        }
+    }
+}
+
+/// Metadata for a single entry read from a ZIP Central Directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZipEntryInfo {
+    /// Entry filename / path inside the archive.
+    pub name: String,
+    /// Compression method (recognizing Store, Deflate, Forza LZX 21, Forza LZX Encrypted 22).
+    pub compression_method: ZipCompressionMethod,
+    /// Raw general-purpose bit flags field.
+    pub general_purpose_flags: u16,
+    /// `true` when bit `0x0001` (general-purpose encrypted flag) is set.
+    pub is_flag_encrypted: bool,
+    /// `true` when either bit `0x0001` is set OR `compression_method == ForzaLzxEncrypted`.
+    pub is_encrypted: bool,
+    /// CRC-32 checksum recorded in the Central Directory.
+    pub crc32: u32,
+    /// Compressed payload size in bytes (ZIP64-aware).
+    pub compressed_size: u64,
+    /// Uncompressed payload size in bytes (ZIP64-aware).
+    pub uncompressed_size: u64,
+    /// Byte offset of the corresponding Local File Header (ZIP64-aware).
+    pub local_header_offset: u64,
+    /// `true` when the entry name contains path traversal (`..`), absolute prefix, backslashes, or drive letters.
+    pub has_suspicious_path: bool,
+}
+
+/// Summary of an inspected `.zip` archive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZipArchiveSummary {
+    /// Total number of Central Directory entries parsed.
+    pub total_entries: usize,
+    /// `true` if ZIP64 EOCD structures were present.
+    pub is_zip64: bool,
+    /// Archive-level EOCD comment (UTF-8 lossy if non-UTF-8).
+    pub comment: String,
+    /// `true` if any entry uses ForzaTech LZX method `21`.
+    pub has_forza_lzx: bool,
+    /// `true` if any entry uses ForzaTech encrypted LZX method `22`.
+    pub has_forza_lzx_encrypted: bool,
+    /// Count of entries flagged as encrypted (flag bit `0x0001` or method `22`).
+    pub encrypted_entry_count: usize,
+    /// Count of entries flagged with [`ZipEntryInfo::has_suspicious_path`].
+    pub suspicious_path_count: usize,
+    /// Ordered list of Central Directory entries.
+    pub entries: Vec<ZipEntryInfo>,
+    /// Total inspected input length in bytes.
+    pub total_bytes: usize,
+}
+
+/// Single entry inside a ForzaTech `.minizip` (`PGZP`) streaming archive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MiniZipEntryInfo {
+    /// Relative byte offset inside its sub-chunk.
+    pub rel_offset: u32,
+    /// Uncompressed size in bytes.
+    pub uncompressed_size: u32,
+    /// Decoded compression method (12-bit for v101+, 14-bit for v100).
+    pub compression_method: ZipCompressionMethod,
+    /// Padding / extra flag bits extracted from the entry `flags` field.
+    pub flag_padding: u16,
+    /// Index of parent directory entry.
+    pub parent_dir_index: u16,
+}
+
+/// Summary of an inspected ForzaTech `.minizip` (`PGZP`) container.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MiniZipSummary {
+    /// Container version (typically `100` or `101`).
+    pub version: u32,
+    /// Byte offset to the folder index array.
+    pub folder_indices_offset: u32,
+    /// Number of directory file entries declared in the header.
+    pub num_dir_entries: u32,
+    /// Number of folders declared in the header.
+    pub num_folders: u32,
+    /// Number of files grouped per streaming sub-chunk.
+    pub files_per_chunk: u32,
+    /// Number of streaming sub-chunks declared in the header.
+    pub num_sub_chunks: u32,
+    /// Raw header flags.
+    pub flags: u32,
+    /// Parsed file entries from the directory table.
+    pub entries: Vec<MiniZipEntryInfo>,
+    /// Total inspected input length in bytes.
+    pub total_bytes: usize,
+}
+
+/// Searches backwards from the tail of `bytes` for a valid ZIP EOCD signature (`PK\x05\x06`).
+pub(crate) fn find_eocd_offset(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 22 {
+        return None;
+    }
+    let min_pos = bytes.len().saturating_sub(22 + usize::from(u16::MAX));
+    let max_pos = bytes.len() - 22;
+    for pos in (min_pos..=max_pos).rev() {
+        if bytes[pos..pos + 4] == ZIP_EOCD_SIG {
+            let comment_len = usize::from(u16::from_le_bytes([bytes[pos + 20], bytes[pos + 21]]));
+            if pos + 22 + comment_len == bytes.len() {
+                return Some(pos);
+            }
+        }
+    }
+    None
+}
+
+/// Maximum candidate EOCD offsets inspected while backtracking past bogus comment signatures.
+pub const MAX_EOCD_CANDIDATES: usize = 16;
+
+/// Parses a ZIP archive (standard or ZIP64) strictly from its EOCD and Central Directory.
+///
+/// Backtracks across up to [`MAX_EOCD_CANDIDATES`] candidate EOCD signatures if a trailing
+/// archive comment contains a bogus `PK\x05\x06` sequence whose Central Directory fails validation.
+pub fn parse_zip_archive(bytes: &[u8]) -> Result<ZipArchiveSummary, FormatError> {
+    if bytes.len() < 22 {
+        return Err(FormatError::Truncated {
+            context: "zip.eocd",
+            offset: 0,
+            needed: 22,
+            available: bytes.len(),
+        });
+    }
+
+    let min_pos = bytes.len().saturating_sub(22 + usize::from(u16::MAX));
+    let max_pos = bytes.len() - 22;
+    let max_scanned_cd_entries = (bytes.len() / 46)
+        .saturating_mul(2)
+        .clamp(4_096, MAX_ZIP_ENTRIES.saturating_mul(2));
+    let max_scanned_cd_bytes = bytes
+        .len()
+        .saturating_mul(2)
+        .clamp(64 * 1024, 64 * 1024 * 1024);
+    let mut scanned_cd_entries = 0usize;
+    let mut scanned_cd_bytes = 0usize;
+    let mut seen_cd_descriptors: HashSet<(u64, u64, u64)> = HashSet::new();
+    let mut first_err: Option<FormatError> = None;
+    let mut tried = 0usize;
+
+    for pos in (min_pos..=max_pos).rev() {
+        if bytes[pos..pos + 4] == ZIP_EOCD_SIG {
+            let comment_len = usize::from(u16::from_le_bytes([bytes[pos + 20], bytes[pos + 21]]));
+            if pos + 22 + comment_len == bytes.len() {
+                match parse_zip_at_eocd(
+                    bytes,
+                    pos,
+                    &mut scanned_cd_entries,
+                    max_scanned_cd_entries,
+                    &mut scanned_cd_bytes,
+                    max_scanned_cd_bytes,
+                    &mut seen_cd_descriptors,
+                ) {
+                    Ok(summary) => return Ok(summary),
+                    Err(
+                        err @ FormatError::BoundsOverflow {
+                            context: "zip.scanned_cd_entries" | "zip.scanned_cd_bytes",
+                            ..
+                        },
+                    ) => return Err(err),
+                    Err(err) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                        tried += 1;
+                        if tried >= MAX_EOCD_CANDIDATES {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Err(first_err.unwrap_or_else(|| FormatError::CorruptArchive {
+        context: "zip.eocd",
+        detail: "End-of-Central-Directory (PK\\x05\\x06) record not found".to_string(),
+    }))
+}
+
+fn parse_zip_at_eocd(
+    bytes: &[u8],
+    eocd_pos: usize,
+    scanned_cd_entries: &mut usize,
+    max_scanned_cd_entries: usize,
+    scanned_cd_bytes: &mut usize,
+    max_scanned_cd_bytes: usize,
+    seen_cd_descriptors: &mut HashSet<(u64, u64, u64)>,
+) -> Result<ZipArchiveSummary, FormatError> {
+    let mut eocd = ByteReader::new(bytes);
+    eocd.set_position(eocd_pos, "zip.eocd")?;
+    let _sig = eocd.read_array::<4>("zip.eocd.sig")?;
+    let _disk_no = eocd.read_u16_le("zip.eocd.disk_no")?;
+    let _cd_start_disk = eocd.read_u16_le("zip.eocd.cd_start_disk")?;
+    let _entries_on_disk = eocd.read_u16_le("zip.eocd.entries_on_disk")?;
+    let mut total_entries_u64 = u64::from(eocd.read_u16_le("zip.eocd.total_entries")?);
+    let mut cd_size_u64 = u64::from(eocd.read_u32_le("zip.eocd.cd_size")?);
+    let mut cd_offset_u64 = u64::from(eocd.read_u32_le("zip.eocd.cd_offset")?);
+    let comment_len = usize::from(eocd.read_u16_le("zip.eocd.comment_len")?);
+    let comment_bytes = eocd.read_bytes(comment_len, "zip.eocd.comment")?;
+
+    let mut is_zip64 = false;
+    let mut cd_upper_bound = eocd_pos;
+
+    // Check for optional ZIP64 EOCD Locator immediately preceding EOCD.
+    if eocd_pos >= 20 {
+        let loc_pos = eocd_pos - 20;
+        if bytes[loc_pos..loc_pos + 4] == ZIP64_EOCD_LOCATOR_SIG {
+            is_zip64 = true;
+            let mut loc = ByteReader::new(bytes);
+            loc.set_position(loc_pos, "zip.zip64_locator")?;
+            loc.skip(4, "zip.zip64_locator.sig")?;
+            let _z64_disk = loc.read_u32_le("zip.zip64_locator.disk")?;
+            let z64_eocd_offset_u64 = loc.read_u64_le("zip.zip64_locator.offset")?;
+            let _total_disks = loc.read_u32_le("zip.zip64_locator.total_disks")?;
+
+            let z64_pos =
+                usize::try_from(z64_eocd_offset_u64).map_err(|_| FormatError::BoundsOverflow {
+                    context: "zip.zip64_eocd.offset",
+                    detail: format!("ZIP64 EOCD offset {z64_eocd_offset_u64} exceeds usize"),
+                })?;
+            if !z64_pos.checked_add(56).is_some_and(|end| end <= loc_pos) {
+                return Err(FormatError::CorruptArchive {
+                    context: "zip.zip64_eocd",
+                    detail: format!(
+                        "ZIP64 EOCD record at {z64_pos} (minimum 56 bytes) overlaps ZIP64 locator at {loc_pos}"
+                    ),
+                });
+            }
+            let mut z64 = ByteReader::new(bytes);
+            z64.set_position(z64_pos, "zip.zip64_eocd")?;
+            let z64_sig = z64.read_array::<4>("zip.zip64_eocd.sig")?;
+            if z64_sig != ZIP64_EOCD_RECORD_SIG {
+                return Err(FormatError::CorruptArchive {
+                    context: "zip.zip64_eocd",
+                    detail: format!("invalid ZIP64 EOCD signature {z64_sig:02x?}"),
+                });
+            }
+            let record_size = z64.read_u64_le("zip.zip64_eocd.size")?;
+            if record_size < 44 {
+                return Err(FormatError::CorruptArchive {
+                    context: "zip.zip64_eocd.size",
+                    detail: format!("ZIP64 EOCD record size {record_size} is less than 44"),
+                });
+            }
+            let record_size_usize =
+                usize::try_from(record_size).map_err(|_| FormatError::BoundsOverflow {
+                    context: "zip.zip64_eocd.size",
+                    detail: format!("ZIP64 EOCD record size {record_size} exceeds usize"),
+                })?;
+            let record_end = z64_pos
+                .checked_add(12)
+                .and_then(|v| v.checked_add(record_size_usize));
+            if !record_end.is_some_and(|end| end <= loc_pos) {
+                return Err(FormatError::CorruptArchive {
+                    context: "zip.zip64_eocd.size",
+                    detail: format!(
+                        "ZIP64 EOCD record (12 + {record_size} bytes at {z64_pos}) overlaps ZIP64 locator at {loc_pos}"
+                    ),
+                });
+            }
+            let _ver_made = z64.read_u16_le("zip.zip64_eocd.ver_made")?;
+            let _ver_need = z64.read_u16_le("zip.zip64_eocd.ver_need")?;
+            let _disk = z64.read_u32_le("zip.zip64_eocd.disk")?;
+            let _cd_disk = z64.read_u32_le("zip.zip64_eocd.cd_disk")?;
+            let _disk_entries = z64.read_u64_le("zip.zip64_eocd.disk_entries")?;
+            let z64_total_entries = z64.read_u64_le("zip.zip64_eocd.total_entries")?;
+            let z64_cd_size = z64.read_u64_le("zip.zip64_eocd.cd_size")?;
+            let z64_cd_offset = z64.read_u64_le("zip.zip64_eocd.cd_offset")?;
+
+            if total_entries_u64 == u64::from(u16::MAX) {
+                total_entries_u64 = z64_total_entries;
+            }
+            if cd_size_u64 == u64::from(u32::MAX) {
+                cd_size_u64 = z64_cd_size;
+            }
+            if cd_offset_u64 == u64::from(u32::MAX) {
+                cd_offset_u64 = z64_cd_offset;
+            }
+            cd_upper_bound = z64_pos;
+        }
+    }
+
+    let total_entries =
+        usize::try_from(total_entries_u64).map_err(|_| FormatError::BoundsOverflow {
+            context: "zip.total_entries",
+            detail: format!("entry count {total_entries_u64} exceeds usize"),
+        })?;
+    let cd_size = usize::try_from(cd_size_u64).map_err(|_| FormatError::BoundsOverflow {
+        context: "zip.cd_size",
+        detail: format!("Central Directory size {cd_size_u64} exceeds usize"),
+    })?;
+    let cd_offset = usize::try_from(cd_offset_u64).map_err(|_| FormatError::BoundsOverflow {
+        context: "zip.cd_offset",
+        detail: format!("Central Directory offset {cd_offset_u64} exceeds usize"),
+    })?;
+
+    let cd_end = cd_offset
+        .checked_add(cd_size)
+        .ok_or_else(|| FormatError::BoundsOverflow {
+            context: "zip.cd_bounds",
+            detail: format!("cd_offset {cd_offset} + cd_size {cd_size} overflowed"),
+        })?;
+    if cd_end > cd_upper_bound {
+        return Err(FormatError::CorruptArchive {
+            context: "zip.cd_bounds",
+            detail: format!(
+                "Central Directory range {cd_offset}..{cd_end} overlaps EOCD at {cd_upper_bound}"
+            ),
+        });
+    }
+
+    if !seen_cd_descriptors.insert((cd_offset_u64, cd_size_u64, total_entries_u64)) {
+        return Err(FormatError::CorruptArchive {
+            context: "zip.cd_duplicate_descriptor",
+            detail: format!(
+                "duplicate failing Central Directory descriptor (offset={cd_offset_u64}, size={cd_size_u64}, entries={total_entries_u64})"
+            ),
+        });
+    }
+
+    let cd_slice = &bytes[cd_offset..cd_end];
+    let cap = checked_capacity(total_entries, 46, cd_slice.len(), MAX_ZIP_ENTRIES, "zip.cd")?;
+    if total_entries > 0 && !cd_slice.starts_with(&ZIP_CD_HEADER_SIG) {
+        let found = cd_slice.get(..4).unwrap_or(cd_slice);
+        return Err(FormatError::CorruptArchive {
+            context: "zip.cd.entry.sig",
+            detail: format!(
+                "expected Central Directory signature PK\\x01\\x02, found {found:02x?}"
+            ),
+        });
+    }
+
+    let mut cd = ByteReader::new(cd_slice);
+    // Cap upfront pre-allocation at 64 entries (<= 4.6 KiB) to avoid eager allocation churn
+    // across up to `MAX_EOCD_CANDIDATES` bogus EOCDs while scaling smoothly for valid archives.
+    let mut entries = Vec::with_capacity(cap.min(64));
+    let mut has_forza_lzx = false;
+    let mut has_forza_lzx_encrypted = false;
+    let mut encrypted_entry_count = 0usize;
+    let mut suspicious_path_count = 0usize;
+
+    for _ in 0..total_entries {
+        *scanned_cd_entries = scanned_cd_entries.saturating_add(1);
+        if *scanned_cd_entries > max_scanned_cd_entries {
+            return Err(FormatError::BoundsOverflow {
+                context: "zip.scanned_cd_entries",
+                detail: format!(
+                    "cumulative Central Directory entries scanned ({}) exceeds safety cap {max_scanned_cd_entries}",
+                    *scanned_cd_entries
+                ),
+            });
+        }
+        let sig = cd.read_array::<4>("zip.cd.entry.sig")?;
+        if sig != ZIP_CD_HEADER_SIG {
+            return Err(FormatError::CorruptArchive {
+                context: "zip.cd.entry.sig",
+                detail: format!("expected Central Directory signature PK\\x01\\x02, found {sig:02x?}"),
+            });
+        }
+        let _ver_made = cd.read_u16_le("zip.cd.entry.ver_made")?;
+        let _ver_need = cd.read_u16_le("zip.cd.entry.ver_need")?;
+        let gp_flags = cd.read_u16_le("zip.cd.entry.gp_flags")?;
+        let method_raw = cd.read_u16_le("zip.cd.entry.method")?;
+        let _mod_time = cd.read_u16_le("zip.cd.entry.mod_time")?;
+        let _mod_date = cd.read_u16_le("zip.cd.entry.mod_date")?;
+        let crc32 = cd.read_u32_le("zip.cd.entry.crc32")?;
+        let mut compressed_size = u64::from(cd.read_u32_le("zip.cd.entry.compressed_size")?);
+        let mut uncompressed_size = u64::from(cd.read_u32_le("zip.cd.entry.uncompressed_size")?);
+        let name_len = usize::from(cd.read_u16_le("zip.cd.entry.name_len")?);
+        let extra_len = usize::from(cd.read_u16_le("zip.cd.entry.extra_len")?);
+        let entry_comment_len = usize::from(cd.read_u16_le("zip.cd.entry.comment_len")?);
+        let _disk_start = cd.read_u16_le("zip.cd.entry.disk_start")?;
+        let _int_attrs = cd.read_u16_le("zip.cd.entry.int_attrs")?;
+        let _ext_attrs = cd.read_u32_le("zip.cd.entry.ext_attrs")?;
+        let mut local_header_offset =
+            u64::from(cd.read_u32_le("zip.cd.entry.local_header_offset")?);
+
+        let entry_wire_bytes = 46usize
+            .saturating_add(name_len)
+            .saturating_add(extra_len)
+            .saturating_add(entry_comment_len);
+        *scanned_cd_bytes = scanned_cd_bytes
+            .checked_add(entry_wire_bytes)
+            .ok_or_else(|| FormatError::BoundsOverflow {
+                context: "zip.scanned_cd_bytes",
+                detail: "cumulative Central Directory bytes scanned overflowed usize".to_string(),
+            })?;
+        if *scanned_cd_bytes > max_scanned_cd_bytes {
+            return Err(FormatError::BoundsOverflow {
+                context: "zip.scanned_cd_bytes",
+                detail: format!(
+                    "cumulative Central Directory bytes scanned ({}) exceeds safety cap {max_scanned_cd_bytes}",
+                    *scanned_cd_bytes
+                ),
+            });
+        }
+
+        let name_offset = cd_offset + cd.position();
+        let name_raw = cd.read_bytes(name_len, "zip.cd.entry.name")?;
+        let name = if (gp_flags & 0x0800) != 0 {
+            std::str::from_utf8(name_raw)
+                .map_err(|err| FormatError::InvalidUtf8 {
+                    context: "zip.cd.entry.name",
+                    offset: name_offset,
+                    detail: err.to_string(),
+                })?
+                .to_owned()
+        } else {
+            String::from_utf8_lossy(name_raw).into_owned()
+        };
+
+        let extra_raw = cd.read_bytes(extra_len, "zip.cd.entry.extra")?;
+        let _comment_raw = cd.read_bytes(entry_comment_len, "zip.cd.entry.comment")?;
+
+        // Upgrade ZIP64 0xFFFF_FFFF sentinels from extra field header ID 0x0001 if present.
+        if compressed_size == u64::from(u32::MAX)
+            || uncompressed_size == u64::from(u32::MAX)
+            || local_header_offset == u64::from(u32::MAX)
+        {
+            is_zip64 = true;
+            apply_zip64_extra(
+                extra_raw,
+                &mut uncompressed_size,
+                &mut compressed_size,
+                &mut local_header_offset,
+            )?;
+        }
+
+        let compression_method = ZipCompressionMethod::from_u16(method_raw);
+        let is_flag_encrypted = (gp_flags & 0x0001) != 0;
+        let is_encrypted =
+            is_flag_encrypted || compression_method == ZipCompressionMethod::ForzaLzxEncrypted;
+
+        if compression_method == ZipCompressionMethod::ForzaLzx {
+            has_forza_lzx = true;
+        }
+        if compression_method == ZipCompressionMethod::ForzaLzxEncrypted {
+            has_forza_lzx_encrypted = true;
+        }
+        if is_encrypted {
+            encrypted_entry_count += 1;
+        }
+
+        let has_suspicious_path = is_suspicious_zip_path(&name);
+        if has_suspicious_path {
+            suspicious_path_count += 1;
+        }
+
+        entries.push(ZipEntryInfo {
+            name,
+            compression_method,
+            general_purpose_flags: gp_flags,
+            is_flag_encrypted,
+            is_encrypted,
+            crc32,
+            compressed_size,
+            uncompressed_size,
+            local_header_offset,
+            has_suspicious_path,
+        });
+    }
+
+    let comment = String::from_utf8_lossy(comment_bytes).into_owned();
+    Ok(ZipArchiveSummary {
+        total_entries: entries.len(),
+        is_zip64,
+        comment,
+        has_forza_lzx,
+        has_forza_lzx_encrypted,
+        encrypted_entry_count,
+        suspicious_path_count,
+        entries,
+        total_bytes: bytes.len(),
+    })
+}
+
+fn apply_zip64_extra(
+    extra: &[u8],
+    uncompressed_size: &mut u64,
+    compressed_size: &mut u64,
+    local_header_offset: &mut u64,
+) -> Result<(), FormatError> {
+    let mut reader = ByteReader::new(extra);
+    while reader.remaining() >= 4 {
+        let header_id = reader.read_u16_le("zip.extra.header_id")?;
+        let data_size = usize::from(reader.read_u16_le("zip.extra.data_size")?);
+        let field_data = reader.read_bytes(data_size, "zip.extra.data")?;
+        if header_id == 0x0001 {
+            let mut z = ByteReader::new(field_data);
+            if *uncompressed_size == u64::from(u32::MAX) {
+                *uncompressed_size = z.read_u64_le("zip.extra.zip64.uncompressed_size")?;
+            }
+            if *compressed_size == u64::from(u32::MAX) {
+                *compressed_size = z.read_u64_le("zip.extra.zip64.compressed_size")?;
+            }
+            if *local_header_offset == u64::from(u32::MAX) {
+                *local_header_offset = z.read_u64_le("zip.extra.zip64.local_header_offset")?;
+            }
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+fn is_suspicious_zip_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.starts_with('\\')
+        || path.contains('\\')
+        || path.contains('\0')
+    {
+        return true;
+    }
+    // Check Windows drive prefix like `C:`
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    path.split('/').any(|seg| seg == "..")
+}
+
+/// Parses a ForzaTech `.minizip` (`PGZP`) streaming archive header and entry table.
+pub fn parse_minizip(bytes: &[u8]) -> Result<MiniZipSummary, FormatError> {
+    let mut reader = ByteReader::new(bytes);
+    let magic = reader.read_array::<4>("minizip.magic")?;
+    if magic != MINIZIP_MAGIC {
+        return Err(FormatError::InvalidMagic {
+            format: "minizip",
+            expected: "b\"PGZP\"",
+            found: magic.to_vec(),
+        });
+    }
+    let version = reader.read_u32_le("minizip.version")?;
+    if version < 100 {
+        return Err(FormatError::UnsupportedVersion {
+            format: "minizip",
+            version: version.to_string(),
+        });
+    }
+    let folder_indices_offset = reader.read_u32_le("minizip.folder_indices_offset")?;
+    let num_dir_entries = reader.read_u32_le("minizip.num_dir_entries")?;
+    let num_folders = reader.read_u32_le("minizip.num_folders")?;
+    let files_per_chunk = reader.read_u32_le("minizip.files_per_chunk")?;
+    let num_sub_chunks = reader.read_u32_le("minizip.num_sub_chunks")?;
+    let flags = reader.read_u32_le("minizip.flags")?;
+
+    if num_dir_entries > 0 && files_per_chunk == 0 {
+        return Err(FormatError::BoundsOverflow {
+            context: "minizip.files_per_chunk",
+            detail: "files_per_chunk cannot be zero when num_dir_entries > 0".to_string(),
+        });
+    }
+    if (num_sub_chunks as usize) > MAX_MINIZIP_ENTRIES {
+        return Err(FormatError::BoundsOverflow {
+            context: "minizip.num_sub_chunks",
+            detail: format!("num_sub_chunks {num_sub_chunks} exceeds safety cap {MAX_MINIZIP_ENTRIES}"),
+        });
+    }
+
+    // Validate folder index array bounds.
+    let folder_offset_usize = folder_indices_offset as usize;
+    if folder_offset_usize > bytes.len() {
+        return Err(FormatError::Truncated {
+            context: "minizip.folder_indices_offset",
+            offset: folder_offset_usize,
+            needed: 0,
+            available: bytes.len(),
+        });
+    }
+    let _ = checked_capacity(
+        num_folders as usize,
+        4,
+        bytes.len().saturating_sub(folder_offset_usize),
+        MAX_MINIZIP_ENTRIES,
+        "minizip.folders",
+    )?;
+    if num_folders > 0 {
+        let folder_bytes = (num_folders as usize)
+            .checked_mul(4)
+            .ok_or_else(|| FormatError::BoundsOverflow {
+                context: "minizip.folders",
+                detail: "folder index table byte length overflow".to_string(),
+            })?;
+        let _ = reader.slice_at(folder_offset_usize, folder_bytes, "minizip.folders")?;
+    }
+
+    let entry_cap = checked_capacity(
+        num_dir_entries as usize,
+        12,
+        reader.remaining(),
+        MAX_MINIZIP_ENTRIES,
+        "minizip.entries",
+    )?;
+    let mut entries = Vec::with_capacity(entry_cap);
+    for _ in 0..num_dir_entries {
+        let rel_offset = reader.read_u32_le("minizip.entry.rel_offset")?;
+        let uncompressed_size = reader.read_u32_le("minizip.entry.uncompressed_size")?;
+        let entry_flags = reader.read_u16_le("minizip.entry.flags")?;
+        let parent_dir_index = reader.read_u16_le("minizip.entry.parent_dir_index")?;
+
+        let (method_raw, flag_padding) = if version >= 101 {
+            (entry_flags & 0x0FFF, entry_flags >> 12)
+        } else {
+            (entry_flags & 0x3FFF, entry_flags >> 14)
+        };
+        entries.push(MiniZipEntryInfo {
+            rel_offset,
+            uncompressed_size,
+            compression_method: ZipCompressionMethod::from_u16(method_raw),
+            flag_padding,
+            parent_dir_index,
+        });
+    }
+
+    Ok(MiniZipSummary {
+        version,
+        folder_indices_offset,
+        num_dir_entries,
+        num_folders,
+        files_per_chunk,
+        num_sub_chunks,
+        flags,
+        entries,
+        total_bytes: bytes.len(),
+    })
+}
+
+/// Entry specification for [`build_synthetic_zip`] test fixtures.
+#[derive(Debug, Clone)]
+pub struct SyntheticZipEntry<'a> {
+    /// Archive entry name.
+    pub name: &'a str,
+    /// Compression method (e.g. `0`, `8`, `21`, `22`).
+    pub method: u16,
+    /// General-purpose bit flags (e.g. `0x0001` encrypted, `0x0800` UTF-8).
+    pub general_purpose_flags: u16,
+    /// Raw stored/compressed payload bytes.
+    pub payload: &'a [u8],
+    /// Declared uncompressed size in bytes.
+    pub uncompressed_size: u64,
+    /// Optional CRC-32 value.
+    pub crc32: u32,
+}
+
+/// Builds a structurally valid ZIP archive (including ForzaTech methods 21/22 and optional ZIP64).
+pub fn build_synthetic_zip(
+    entries: &[SyntheticZipEntry<'_>],
+    comment: &str,
+    force_zip64: bool,
+) -> Result<Vec<u8>, FormatError> {
+    let mut out = Vec::new();
+    let mut local_offsets = Vec::with_capacity(entries.len());
+
+    // Write Local File Headers + payloads.
+    for entry in entries {
+        let local_offset = out.len() as u64;
+        local_offsets.push(local_offset);
+        let name_bytes = entry.name.as_bytes();
+        let name_len = u16::try_from(name_bytes.len()).map_err(|_| FormatError::BoundsOverflow {
+            context: "zip.builder.name_len",
+            detail: "entry name exceeds u16::MAX".to_string(),
+        })?;
+        let comp_u32 = u32::try_from(entry.payload.len()).unwrap_or(u32::MAX);
+        let uncomp_u32 = u32::try_from(entry.uncompressed_size).unwrap_or(u32::MAX);
+
+        out.extend_from_slice(&ZIP_LOCAL_HEADER_SIG);
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&entry.general_purpose_flags.to_le_bytes());
+        out.extend_from_slice(&entry.method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&entry.crc32.to_le_bytes());
+        out.extend_from_slice(&comp_u32.to_le_bytes());
+        out.extend_from_slice(&uncomp_u32.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(entry.payload);
+    }
+
+    let cd_offset = out.len() as u64;
+    for (entry, &local_offset) in entries.iter().zip(local_offsets.iter()) {
+        let name_bytes = entry.name.as_bytes();
+        let name_len = name_bytes.len() as u16;
+        let comp_u64 = entry.payload.len() as u64;
+        let need_z64_uncomp = force_zip64 || entry.uncompressed_size >= u64::from(u32::MAX);
+        let need_z64_comp = force_zip64 || comp_u64 >= u64::from(u32::MAX);
+        let need_z64_off = force_zip64 || local_offset >= u64::from(u32::MAX);
+
+        let mut extra = Vec::new();
+        if need_z64_uncomp || need_z64_comp || need_z64_off {
+            let mut z64_fields = Vec::new();
+            if need_z64_uncomp {
+                z64_fields.extend_from_slice(&entry.uncompressed_size.to_le_bytes());
+            }
+            if need_z64_comp {
+                z64_fields.extend_from_slice(&comp_u64.to_le_bytes());
+            }
+            if need_z64_off {
+                z64_fields.extend_from_slice(&local_offset.to_le_bytes());
+            }
+            extra.extend_from_slice(&0x0001u16.to_le_bytes());
+            extra.extend_from_slice(&(z64_fields.len() as u16).to_le_bytes());
+            extra.extend_from_slice(&z64_fields);
+        }
+
+        out.extend_from_slice(&ZIP_CD_HEADER_SIG);
+        out.extend_from_slice(&45u16.to_le_bytes()); // version made by
+        out.extend_from_slice(&45u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&entry.general_purpose_flags.to_le_bytes());
+        out.extend_from_slice(&entry.method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+        out.extend_from_slice(&entry.crc32.to_le_bytes());
+        out.extend_from_slice(
+            &(if need_z64_comp { u32::MAX } else { comp_u64 as u32 }).to_le_bytes(),
+        );
+        out.extend_from_slice(
+            &(if need_z64_uncomp {
+                u32::MAX
+            } else {
+                entry.uncompressed_size as u32
+            })
+            .to_le_bytes(),
+        );
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        out.extend_from_slice(&0u16.to_le_bytes()); // disk start
+        out.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        out.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        out.extend_from_slice(
+            &(if need_z64_off {
+                u32::MAX
+            } else {
+                local_offset as u32
+            })
+            .to_le_bytes(),
+        );
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(&extra);
+    }
+
+    let cd_size = (out.len() as u64) - cd_offset;
+    let use_zip64 = force_zip64
+        || entries.len() >= usize::from(u16::MAX)
+        || cd_size >= u64::from(u32::MAX)
+        || cd_offset >= u64::from(u32::MAX);
+
+    if use_zip64 {
+        let z64_eocd_offset = out.len() as u64;
+        // ZIP64 EOCD Record (56 bytes)
+        out.extend_from_slice(&ZIP64_EOCD_RECORD_SIG);
+        out.extend_from_slice(&44u64.to_le_bytes());
+        out.extend_from_slice(&45u16.to_le_bytes());
+        out.extend_from_slice(&45u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+
+        // ZIP64 EOCD Locator (20 bytes)
+        out.extend_from_slice(&ZIP64_EOCD_LOCATOR_SIG);
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&z64_eocd_offset.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+    }
+
+    let comment_bytes = comment.as_bytes();
+    let comment_len =
+        u16::try_from(comment_bytes.len()).map_err(|_| FormatError::BoundsOverflow {
+            context: "zip.builder.comment",
+            detail: "ZIP comment exceeds u16::MAX".to_string(),
+        })?;
+
+    out.extend_from_slice(&ZIP_EOCD_SIG);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    let entries_16 = if use_zip64 {
+        u16::MAX
+    } else {
+        entries.len() as u16
+    };
+    out.extend_from_slice(&entries_16.to_le_bytes());
+    out.extend_from_slice(&entries_16.to_le_bytes());
+    out.extend_from_slice(&(if use_zip64 { u32::MAX } else { cd_size as u32 }).to_le_bytes());
+    out.extend_from_slice(&(if use_zip64 { u32::MAX } else { cd_offset as u32 }).to_le_bytes());
+    out.extend_from_slice(&comment_len.to_le_bytes());
+    out.extend_from_slice(comment_bytes);
+    Ok(out)
+}
+
+/// Entry descriptor for [`build_synthetic_minizip`] test fixtures.
+#[derive(Debug, Clone, Copy)]
+pub struct SyntheticMiniZipEntry {
+    /// Relative byte offset inside its sub-chunk.
+    pub rel_offset: u32,
+    /// Uncompressed size in bytes.
+    pub uncompressed_size: u32,
+    /// Compression method (`0`, `8`, `21`, `22`, etc.).
+    pub method: u16,
+    /// Parent directory index.
+    pub parent_dir_index: u16,
+}
+
+/// Builds a structurally valid ForzaTech `.minizip` (`PGZP`) fixture (v100 or v101).
+pub fn build_synthetic_minizip(
+    version: u32,
+    files_per_chunk: u32,
+    num_sub_chunks: u32,
+    folders: &[u32],
+    entries: &[SyntheticMiniZipEntry],
+) -> Vec<u8> {
+    let entries_bytes = entries.len() * 12;
+    let folder_indices_offset = (32 + entries_bytes) as u32;
+    let mut out = Vec::with_capacity(32 + entries_bytes + folders.len() * 4);
+    out.extend_from_slice(&MINIZIP_MAGIC);
+    out.extend_from_slice(&version.to_le_bytes());
+    out.extend_from_slice(&folder_indices_offset.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(folders.len() as u32).to_le_bytes());
+    out.extend_from_slice(&files_per_chunk.to_le_bytes());
+    out.extend_from_slice(&num_sub_chunks.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // flags
+
+    for entry in entries {
+        let entry_flags = if version >= 101 {
+            entry.method & 0x0FFF
+        } else {
+            entry.method & 0x3FFF
+        };
+        out.extend_from_slice(&entry.rel_offset.to_le_bytes());
+        out.extend_from_slice(&entry.uncompressed_size.to_le_bytes());
+        out.extend_from_slice(&entry_flags.to_le_bytes());
+        out.extend_from_slice(&entry.parent_dir_index.to_le_bytes());
+    }
+    for &folder_idx in folders {
+        out.extend_from_slice(&folder_idx.to_le_bytes());
+    }
+    out
+}

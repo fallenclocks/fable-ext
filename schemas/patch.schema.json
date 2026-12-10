@@ -1,0 +1,479 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/patch.schema.json",
+  "title": "FableExt Declarative Data Patch",
+  "description": "Canonical Draft 2020-12 contract for composable .bxml and data-table diffs (patches/*.patch.json). Enforces attribute-keyed selectors and strictly rejects positional [N] indexing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "target",
+    "operations"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Patch schema version (locked to 1 in Phase 0)."
+    },
+    "target": {
+      "$ref": "#/$defs/vpath",
+      "description": "Normalized relative virtual path of the target data file (e.g. \"Media/Data/Items.bxml\")."
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/patchOperation"
+      },
+      "description": "Ordered non-empty list of composable patch operations applied to target."
+    },
+    "exclusive": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, claims exclusive patch ownership of the target file (collisions emit FX-E209)."
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 2048,
+      "description": "Optional human-readable summary of this patch file."
+    }
+  },
+  "$defs": {
+    "modId": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+    },
+    "vpath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.\\.[^/\\\\:\\x00-\\x1f\\x7f]+)(?:/(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.\\.[^/\\\\:\\x00-\\x1f\\x7f]+))*$"
+    },
+    "ident": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*$",
+      "description": "Element tag or attribute identifier."
+    },
+    "keyedPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.-]*(?:\\[ *@[A-Za-z_][A-Za-z0-9_.-]* *= *(?:'[^'\\x00-\\x1f\\x7f]*'|\"[^\"\\x00-\\x1f\\x7f]*\")(?: +and +@[A-Za-z_][A-Za-z0-9_.-]* *= *(?:'[^'\\x00-\\x1f\\x7f]*'|\"[^\"\\x00-\\x1f\\x7f]*\"))* *\\])?(?:/[A-Za-z_][A-Za-z0-9_.-]*(?:\\[ *@[A-Za-z_][A-Za-z0-9_.-]* *= *(?:'[^'\\x00-\\x1f\\x7f]*'|\"[^\"\\x00-\\x1f\\x7f]*\")(?: +and +@[A-Za-z_][A-Za-z0-9_.-]* *= *(?:'[^'\\x00-\\x1f\\x7f]*'|\"[^\"\\x00-\\x1f\\x7f]*\"))* *\\])?)*(?:/@[A-Za-z_][A-Za-z0-9_.-]*)?$",
+      "description": "Attribute-keyed selector path (e.g. Items/Weapon[@id='sword_iron']/@base_damage). Strictly rejects positional [N], functions like [last()], empty [], leading/trailing slashes, and unquoted predicate values."
+    },
+    "buildVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*)){0,3}(?:-(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?$",
+      "description": "Game build version or Steam build ID (e.g. \"1.0.0\", \"1.2.3.4\", \"15849201\")."
+    },
+    "vec3": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 3,
+      "maxItems": 3,
+      "description": "Three-component numeric vector [x, y, z]."
+    },
+    "numericOrVec3": {
+      "oneOf": [
+        {
+          "type": "number"
+        },
+        {
+          "$ref": "#/$defs/vec3"
+        }
+      ],
+      "description": "Scalar number or 3-component numeric vec3."
+    },
+    "scalarOrVec3": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/vec3"
+        }
+      ],
+      "description": "Typed scalar (string, number, boolean, or 64-bit hash as hex string/integer) or 3-component vec3."
+    },
+    "attrMap": {
+      "type": "object",
+      "patternProperties": {
+        "^[A-Za-z_][A-Za-z0-9_.-]*$": {
+          "$ref": "#/$defs/scalarOrVec3"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Map of attribute identifiers to typed scalar or vec3 values."
+    },
+    "dataNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tag"
+      ],
+      "properties": {
+        "tag": {
+          "$ref": "#/$defs/ident",
+          "description": "Element tag name."
+        },
+        "attrs": {
+          "$ref": "#/$defs/attrMap",
+          "default": {},
+          "description": "Typed attributes on the element."
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dataNode"
+          },
+          "default": [],
+          "description": "Nested child elements."
+        }
+      }
+    },
+    "modIdOrList": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/modId"
+        },
+        {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/modId"
+          }
+        }
+      ]
+    },
+    "whenGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Recursive conditional guard controlling whether an operation executes. Multiple keys in one object are implicitly ANDed.",
+      "properties": {
+        "mod_loaded": {
+          "$ref": "#/$defs/modIdOrList",
+          "description": "True when the specified mod_id (or all mod_ids in the list) is active in the resolved load order."
+        },
+        "mod_not_loaded": {
+          "$ref": "#/$defs/modIdOrList",
+          "description": "True when the specified mod_id (or all mod_ids in the list) is absent/disabled."
+        },
+        "build_gte": {
+          "$ref": "#/$defs/buildVersion",
+          "description": "True when the active game build version or Steam build ID is >= this value."
+        },
+        "attr_equals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "value"
+          ],
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/keyedPath"
+            },
+            "value": {
+              "$ref": "#/$defs/scalarOrVec3"
+            }
+          },
+          "description": "True when the attribute matched by keyedPath currently equals value."
+        },
+        "all": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/whenGuard"
+          },
+          "description": "Logical conjunction of child guards."
+        },
+        "any": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/whenGuard"
+          },
+          "description": "Logical disjunction of child guards."
+        },
+        "not": {
+          "$ref": "#/$defs/whenGuard",
+          "description": "Logical negation of a child guard."
+        }
+      }
+    },
+    "patchOperation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "op",
+        "path"
+      ],
+      "properties": {
+        "op": {
+          "type": "string",
+          "enum": [
+            "set",
+            "add",
+            "multiply",
+            "clamp",
+            "append",
+            "prepend",
+            "insert_before",
+            "insert_after",
+            "upsert",
+            "merge_attrs",
+            "remove"
+          ],
+          "description": "Composable patch algebra operation."
+        },
+        "path": {
+          "$ref": "#/$defs/keyedPath",
+          "description": "Attribute-keyed selector path identifying target node(s) or attribute(s)."
+        },
+        "value": {
+          "description": "Operation payload; shape is enforced per op (scalarOrVec3 for set, numericOrVec3 for add/multiply, dataNode for append/prepend/insert_*/upsert, non-empty attrMap for merge_attrs, disallowed for clamp/remove)."
+        },
+        "min": {
+          "type": "number",
+          "description": "Inclusive lower bound (valid only for clamp)."
+        },
+        "max": {
+          "type": "number",
+          "description": "Inclusive upper bound (valid only for clamp)."
+        },
+        "value_type": {
+          "type": "string",
+          "enum": [
+            "i32",
+            "f32",
+            "bool",
+            "vec3",
+            "string",
+            "hash"
+          ],
+          "description": "Optional explicit ForzaTech binary field type hint for runtime coercion validation (FX-E202)."
+        },
+        "expect_matches": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 1,
+          "description": "Expected selector match count (0 disables zero-match error; default 1 triggers FX-E214 on zero matches)."
+        },
+        "allow_multi_match": {
+          "type": "boolean",
+          "default": false,
+          "description": "Must be true to permit >1 matched target without emitting FX-E215."
+        },
+        "on_missing": {
+          "type": "string",
+          "enum": [
+            "error",
+            "warn",
+            "skip"
+          ],
+          "default": "error",
+          "description": "Behavior when selector matches zero targets (default \"error\" emits FX-E214)."
+        },
+        "exclusive": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, claims exclusive ownership over the matched target field/node (collisions emit FX-E209)."
+        },
+        "when": {
+          "$ref": "#/$defs/whenGuard",
+          "description": "Optional conditional execution guard."
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Optional author note surfaced in fablex inspect --trace provenance chains."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "const": "set"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/scalarOrVec3"
+              },
+              "min": false,
+              "max": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "enum": [
+                  "add",
+                  "multiply"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/numericOrVec3"
+              },
+              "min": false,
+              "max": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "const": "clamp"
+              }
+            }
+          },
+          "then": {
+            "anyOf": [
+              {
+                "required": [
+                  "min"
+                ]
+              },
+              {
+                "required": [
+                  "max"
+                ]
+              }
+            ],
+            "properties": {
+              "value": false,
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "enum": [
+                  "append",
+                  "prepend",
+                  "insert_before",
+                  "insert_after",
+                  "upsert"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "value": {
+                "$ref": "#/$defs/dataNode"
+              },
+              "min": false,
+              "max": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "const": "merge_attrs"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "value"
+            ],
+            "properties": {
+              "value": {
+                "allOf": [
+                  {
+                    "$ref": "#/$defs/attrMap"
+                  },
+                  {
+                    "minProperties": 1
+                  }
+                ]
+              },
+              "min": false,
+              "max": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "const": "remove"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": false,
+              "min": false,
+              "max": false
+            }
+          }
+        }
+      ]
+    }
+  }
+}

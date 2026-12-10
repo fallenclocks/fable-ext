@@ -1,0 +1,51 @@
+# FableExt
+
+**FableExt** is a modular, clean-room modding framework, SDK, CLI toolchain, and Mod Organizer 2 integration suite built for *Fable* (Playground Games / ForzaTech) on PC.
+
+## Architecture & Strict Crate DAG
+
+FableExt strictly separates cross-platform core logic from Windows x64 / DirectX 12 runtime components and keeps engine binary formats isolated from core scene orchestration:
+
+| Tier | Crate / Member | Purpose | Platform Scope |
+| :--- | :--- | :--- | :--- |
+| **T0** | `crates/fablex-abi` | Pure `#[repr(C)]` C ABI, `query_domain`, 6 `0.x-experimental` domain vtables, `cbindgen` header (`#![deny(missing_docs)]`) | Cross-platform |
+| **T0** | `crates/forzatech-formats` | Zero-`unsafe` ForzaTech binary parsers/inspectors (`.modelbin`, `.swatchbin`/`.pb`, `.materialbin`, `.shaderbin`, `.bxml` read/write, `.str`, `.zip`/`.minizip`, `.slt`/SQLite) | Cross-platform |
+| **T0** | `crates/fablex-proxy` | `version.dll` / `winhttp.dll` fallback proxy with deferred post-loader-lock IAT bootstrap | Windows x64 (`cfg(windows)`) |
+| **T0** | `tests/dummy-dx12-host` | Headless WARP DX12 + proxy + HDR resize + Lua hot-reload + SEH crash CI harness | Windows x64 (`cfg(windows)`) |
+| **T1** | `crates/fablex-sdk` | Safe Rust wrappers, `export_fablex_plugin!`, layered TOML config, `<save_slot>.fablex` co-save API (`#![deny(missing_docs)]`) | Cross-platform |
+| **T1** | `tests/dummy-dx12-host/faulty-plugin` | Deliberate Tier 3 SEH fault fixture for crash-attribution CI verification | Cross-platform / Windows SEH |
+| **T2** | `crates/fablex-bridge-api` | Engine-agnostic `EngineBridge` + `FableRpgBridge` domain traits & `MockEngineBridge` (`#![deny(missing_docs)]`) | Cross-platform |
+| **T3** | `crates/fablex-scene` | Load-order solver, keyed-path composable `.bxml` patch engine + provenance tracer, `ArcSwap` multiplexer, VFS registry, rollback log | Cross-platform (zero `forzatech-formats` dep) |
+| **T3** | `crates/forzatech-bridge` | DX12 ImGui overlay (SDR/HDR10/scRGB, `DIRECT` queue filter, input gating), USVFS-safe VFS & recon mode | Windows x64 (`cfg(windows)`) |
+| **T4** | `crates/fablex-script` | Per-mod sandboxed Lua 5.4 (`mlua`) VMs, RAM/instruction quotas, `fablex.events` bus, atomic hot-reload, LuaLS stub generator | Cross-platform (zero `forzatech-formats` dep) |
+| **T5** | `crates/fablex-cli` | Unified `fablex` CLI (`new`, `check --json`, `inspect --trace`, `pack --fomod`, `codegen`) | Cross-platform |
+| **T5** | `crates/fablex-stage` | `fablex_core.dll` runtime orchestrator, MSVC C SEH attribution shim, `fablex-crashwatch.exe`, USVFS-safe `PollWatcher` | Windows x64 (`cfg(windows)`) |
+
+## Three-Tier Mod Authoring Model
+
+1. **Tier 1 (Declarative Assets & Patches):** Virtual asset overrides under `assets/` and composable keyed-selector patches (`patches/*.patch.json`) validated against `schemas/patch.schema.json`.
+2. **Tier 2 (Sandboxed Lua 5.4 Scripts):** Isolated per-mod Lua 5.4 VMs (`scripts/*.lua`) with deterministic memory/instruction quotas, inter-mod typed events, hot-reload, and LuaLS autocomplete via `sdk-types/fablex_api.lua`.
+3. **Tier 3 (Native C ABI Plugins):** Versioned `#[repr(C)]` DLL plugins (`plugins/*.dll`) compiled against `sdk-types/fablex_sdk.h` or `fablex-sdk`, isolated behind fail-fast SEH attribution and out-of-process crash bundling.
+
+## Locked Contracts & Tooling
+
+- **JSON Schemas (Draft 2020-12):** `schemas/manifest.schema.json`, `schemas/patch.schema.json`, and `schemas/load_order.schema.json`.
+- **Mod Organizer 2 & Nexus Integration:** `mo2-plugin/` (`game_fable.py`, `fablex_mo2_sync.py`, `fablex_diagnose.py`) integrates directly with MO2 USVFS, `nxm://`, and `fablex check --json`.
+- **Documentation:** Static Astro + Starlight documentation site in `docs/` configured for Cloudflare Pages.
+
+## Building & Testing
+
+```bash
+# Run all cross-platform workspace tests
+cargo test --workspace
+
+# Run Clippy with warnings denied across all targets
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Verify Rustdoc builds cleanly across all workspace crates
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+```
+
+## License
+
+Dual-licensed under either `MIT` or `Apache-2.0` (`MIT OR Apache-2.0`) at your option.

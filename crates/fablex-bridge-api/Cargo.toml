@@ -1,0 +1,19 @@
+[package]
+name = "fablex-bridge-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Engine-agnostic bridge traits and deterministic MockEngineBridge for FableExt"
+
+[dependencies]
+fablex-abi.workspace = true
+fablex-sdk.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,56 @@
+//! Safe Rust SDK wrappers, layered TOML configuration, declarative keybinds, and
+//! `<save_slot>.fablex` co-save sidecar helpers for FableExt mods.
+//!
+//! This crate depends only on `fablex-abi` and cross-platform Rust dependencies, with
+//! zero Win32, DirectX 12, or `forzatech-formats` imports.
+
+#![deny(missing_docs)]
+
+pub mod config;
+pub mod cosave;
+pub mod domains;
+pub mod error;
+mod ffi;
+mod fs_util;
+pub mod host;
+pub mod keybind;
+pub mod plugin;
+
+/// Re-export of the underlying C ABI crate (`fablex-abi`).
+pub use fablex_abi as abi;
+
+/// Canonical workspace crate name for `fablex-sdk`.
+pub const CRATE_NAME: &str = "fablex-sdk";
+
+pub use config::{
+    deep_merge_toml, load_mod_config, save_user_config_override, validate_mod_id, ConfigError,
+    MAX_CONFIG_FILE_BYTES, MAX_TOML_MERGE_DEPTH,
+};
+pub use cosave::{
+    cosave_path_for_save, crc32_ieee, validate_cosave_slug, validate_namespaced_key, CoSaveError,
+    CoSaveStore, ScopedCoSave, ScopedCoSaveRef, COSAVE_EXTENSION, COSAVE_FORMAT_VERSION,
+    COSAVE_HEADER_LEN, COSAVE_MAGIC, MAX_COSAVE_ENTRIES, MAX_COSAVE_FILE_BYTES,
+    MAX_COSAVE_KEY_BYTES, MAX_COSAVE_SLUG_BYTES, MAX_COSAVE_VALUE_BYTES,
+};
+pub use domains::{
+    CharacterDomain, CharacterDomainClient, CombatDomain, CombatDomainClient, DomainQueries,
+    EconomyDomain, EconomyDomainClient, NpcSocialDomain, NpcSocialDomainClient, UiDomain,
+    UiDomainClient, WorldDomain, WorldDomainClient,
+};
+pub use error::SdkError;
+pub use fablex_abi::{
+    FablexCallbackHandle, FablexCharacterSlot, FablexDamageKind, FablexDomainId,
+    FablexEntityHandle, FablexLogLevel, FablexMenuEventKind, FablexStatus, FablexUiPanelHandle,
+    FablexVec3,
+};
+pub use ffi::MAX_HOST_BUFFER_BYTES;
+pub use host::{HostApi, HostCoSave};
+pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
+pub use plugin::FablexPlugin;
+
+/// Internal macro support items — NOT part of the public API contract.
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::plugin::plugin_entry_impl;
+    pub use fablex_abi::{FablexHostApi, FablexPluginVTable, FablexStatus};
+}

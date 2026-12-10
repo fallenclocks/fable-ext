@@ -1,0 +1,694 @@
+//! Safe Rust wrapper around [`FablexHostApi`] and host-backed co-save access.
+
+use core::ffi::c_void;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use fablex_abi::{
+    is_abi_compatible, FablexBytes, FablexCallbackHandle, FablexEventCallbackFn, FablexHostApi,
+    FablexLogLevel, FablexStatus, FablexStr, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR,
+    FABLEX_DOMAIN_CHARACTER, FABLEX_DOMAIN_COMBAT, FABLEX_DOMAIN_ECONOMY, FABLEX_DOMAIN_NPC_SOCIAL,
+    FABLEX_DOMAIN_UI, FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1, FABLEX_DOMAIN_WORLD,
+};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+use crate::config::{validate_mod_id, ConfigError};
+use crate::cosave::{validate_cosave_slug, CoSaveError, MAX_COSAVE_VALUE_BYTES};
+use crate::domains::{
+    CharacterDomainClient, CombatDomainClient, DomainQueries, EconomyDomainClient,
+    NpcSocialDomainClient, UiDomainClient, WorldDomainClient,
+};
+use crate::error::SdkError;
+use crate::ffi::{
+    catch_void_ffi_panic, check_host_status, read_host_bytes, retain_callback,
+    validate_v0_min_version, validate_vtable_ptr, OwnedCallback,
+};
+
+type EventHandlerFn = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+struct EventCallbackBox {
+    handler: EventHandlerFn,
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn event_trampoline(
+    user_data: *mut c_void,
+    topic: FablexStr,
+    json_payload: FablexStr,
+) {
+    if user_data.is_null() {
+        return;
+    }
+    if !(user_data as usize).is_multiple_of(core::mem::align_of::<EventCallbackBox>()) {
+        return;
+    }
+    catch_void_ffi_panic(|| {
+        // SAFETY: `user_data` was boxed from `EventCallbackBox` and remains alive while subscribed.
+        let cb = unsafe { &*user_data.cast::<EventCallbackBox>() };
+        // SAFETY: Host guarantees `topic` and `json_payload` point to valid readable bytes for this call.
+        let (Ok(topic_str), Ok(payload_str)) = (unsafe { topic.as_str() }, unsafe {
+            json_payload.as_str()
+        }) else {
+            return;
+        };
+        (cb.handler)(topic_str, payload_str);
+    });
+}
+
+/// Safe Rust wrapper around a validated [`FablexHostApi`] vtable.
+pub struct HostApi<'a> {
+    raw: &'a FablexHostApi,
+    mod_id: Option<&'a str>,
+    cleanup_sink: Option<&'a Mutex<Vec<OwnedCallback>>>,
+}
+
+impl fmt::Debug for HostApi<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostApi")
+            .field("struct_size", &self.raw.struct_size)
+            .field("abi_major", &self.raw.abi_major)
+            .field("abi_minor", &self.raw.abi_minor)
+            .field("mod_id", &self.mod_id)
+            .finish()
+    }
+}
+
+impl<'a> HostApi<'a> {
+    /// Validates a raw [`FablexHostApi`] pointer and constructs a safe [`HostApi`].
+    ///
+    /// Checks null, alignment, offset-0 `struct_size` (before forming `&FablexHostApi`),
+    /// C ABI compatibility, and presence of all required host function pointers.
+    ///
+    /// # Safety
+    ///
+    /// If `raw` is non-null and properly aligned, at least its 4-byte `struct_size` header
+    /// must be readable, and if `struct_size >= size_of::<FablexHostApi>()`, the full
+    /// `FablexHostApi` and any vtables it returns must remain valid and immutable for `'a`.
+    #[allow(unsafe_code)]
+    pub unsafe fn from_raw(raw: *const FablexHostApi) -> Result<Self, SdkError> {
+        // SAFETY: Caller upholds the `validate_vtable_ptr` preconditions for `'a`.
+        let raw_ref = unsafe { validate_vtable_ptr(raw, "FablexHostApi")? };
+
+        if !is_abi_compatible(
+            FABLEX_ABI_MAJOR,
+            FABLEX_ABI_MINOR,
+            raw_ref.abi_major,
+            raw_ref.abi_minor,
+        ) {
+            return Err(SdkError::AbiMismatch {
+                plugin_major: FABLEX_ABI_MAJOR,
+                plugin_minor: FABLEX_ABI_MINOR,
+                host_major: raw_ref.abi_major,
+                host_minor: raw_ref.abi_minor,
+            });
+        }
+
+        if raw_ref.log.is_none() {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "log",
+            });
+        }
+        if raw_ref.emit_event.is_none() {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "emit_event",
+            });
+        }
+        if raw_ref.subscribe_event.is_none() {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "subscribe_event",
+            });
+        }
+        if raw_ref.cosave_get.is_none() {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "cosave_get",
+            });
+        }
+        if raw_ref.cosave_set.is_none() {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "cosave_set",
+            });
+        }
+        if raw_ref.cosave_delete.is_none() {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "cosave_delete",
+            });
+        }
+        if raw_ref.get_config_toml.is_none() {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "get_config_toml",
+            });
+        }
+        if raw_ref.query_domain.is_none() {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "query_domain",
+            });
+        }
+
+        Ok(Self {
+            raw: raw_ref,
+            mod_id: None,
+            cleanup_sink: None,
+        })
+    }
+
+    /// Binds a validated `mod_id` to this [`HostApi`] handle for namespaced calls.
+    pub fn with_mod_id(mut self, mod_id: &'a str) -> Result<Self, SdkError> {
+        validate_mod_id(mod_id)?;
+        self.mod_id = Some(mod_id);
+        Ok(self)
+    }
+
+    /// Validates `raw` and binds `mod_id` in a single step.
+    ///
+    /// # Safety
+    ///
+    /// Caller must uphold the exact preconditions of [`Self::from_raw`].
+    #[allow(unsafe_code)]
+    pub unsafe fn from_raw_for_mod(
+        raw: *const FablexHostApi,
+        mod_id: &'a str,
+    ) -> Result<Self, SdkError> {
+        // SAFETY: Caller upholds the preconditions of `Self::from_raw`.
+        unsafe { Self::from_raw(raw)? }.with_mod_id(mod_id)
+    }
+
+    pub(crate) fn with_cleanup_sink(mut self, sink: &'a Mutex<Vec<OwnedCallback>>) -> Self {
+        self.cleanup_sink = Some(sink);
+        self
+    }
+
+    /// Returns the host's reported `(abi_major, abi_minor)` version pair.
+    #[must_use]
+    pub fn abi_version(&self) -> (u32, u32) {
+        (self.raw.abi_major, self.raw.abi_minor)
+    }
+
+    /// Returns the bound `mod_id`, if any.
+    #[must_use]
+    pub fn mod_id(&self) -> Option<&'a str> {
+        self.mod_id
+    }
+
+    /// Emits a structured log line using the bound `mod_id` (or `""` if unbound).
+    pub fn log(&self, level: FablexLogLevel, msg: &str) -> Result<(), SdkError> {
+        self.log_raw(self.mod_id.unwrap_or(""), level, msg)
+    }
+
+    /// Emits a structured log line attributed to an explicit validated `mod_id`.
+    pub fn log_for(&self, mod_id: &str, level: FablexLogLevel, msg: &str) -> Result<(), SdkError> {
+        validate_mod_id(mod_id)?;
+        self.log_raw(mod_id, level, msg)
+    }
+
+    #[allow(unsafe_code)]
+    fn log_raw(&self, mod_id: &str, level: FablexLogLevel, msg: &str) -> Result<(), SdkError> {
+        let Some(f) = self.raw.log else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "log",
+            });
+        };
+        // SAFETY: VTable was validated on construction; borrowed `FablexStr` slices live for this call.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(mod_id),
+                level,
+                FablexStr::from_str(msg),
+            )
+        };
+        check_host_status("log", status)
+    }
+
+    /// Publishes a JSON-serialized event onto the inter-mod event bus.
+    pub fn emit_event<T: Serialize>(&self, topic: &str, payload: &T) -> Result<(), SdkError> {
+        self.emit_event_raw(self.mod_id.unwrap_or(""), topic, payload)
+    }
+
+    /// Publishes a JSON-serialized event attributed to an explicit validated `mod_id`.
+    pub fn emit_event_for<T: Serialize>(
+        &self,
+        mod_id: &str,
+        topic: &str,
+        payload: &T,
+    ) -> Result<(), SdkError> {
+        validate_mod_id(mod_id)?;
+        self.emit_event_raw(mod_id, topic, payload)
+    }
+
+    #[allow(unsafe_code)]
+    fn emit_event_raw<T: Serialize>(
+        &self,
+        mod_id: &str,
+        topic: &str,
+        payload: &T,
+    ) -> Result<(), SdkError> {
+        if topic.is_empty() {
+            return Err(SdkError::InvalidArgument {
+                context: "HostApi::emit_event",
+                detail: "topic must not be empty".to_owned(),
+            });
+        }
+        let json = serde_json::to_string(payload).map_err(|source| SdkError::Json {
+            operation: "emit_event",
+            source,
+        })?;
+        let Some(f) = self.raw.emit_event else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "emit_event",
+            });
+        };
+        // SAFETY: VTable was validated; `mod_id`, `topic`, and `json` remain live for this call.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(mod_id),
+                FablexStr::from_str(topic),
+                FablexStr::from_str(&json),
+            )
+        };
+        check_host_status("emit_event", status)
+    }
+
+    /// Subscribes a Rust closure to an inter-mod event bus topic.
+    ///
+    /// Panics inside `handler` are caught at the C ABI trampoline boundary. When called
+    /// inside a [`crate::FablexPlugin::on_register`] lifecycle hook, closure storage is
+    /// reclaimed automatically during `on_unload`.
+    pub fn subscribe_event<F>(
+        &self,
+        topic: &str,
+        handler: F,
+    ) -> Result<FablexCallbackHandle, SdkError>
+    where
+        F: Fn(&str, &str) + Send + Sync + 'static,
+    {
+        self.subscribe_event_raw_box(self.mod_id.unwrap_or(""), topic, Box::new(handler))
+    }
+
+    /// Subscribes a Rust closure attributed to an explicit validated `mod_id`.
+    pub fn subscribe_event_for<F>(
+        &self,
+        mod_id: &str,
+        topic: &str,
+        handler: F,
+    ) -> Result<FablexCallbackHandle, SdkError>
+    where
+        F: Fn(&str, &str) + Send + Sync + 'static,
+    {
+        validate_mod_id(mod_id)?;
+        self.subscribe_event_raw_box(mod_id, topic, Box::new(handler))
+    }
+
+    #[allow(unsafe_code)]
+    fn subscribe_event_raw_box(
+        &self,
+        mod_id: &str,
+        topic: &str,
+        handler: EventHandlerFn,
+    ) -> Result<FablexCallbackHandle, SdkError> {
+        if topic.is_empty() {
+            return Err(SdkError::InvalidArgument {
+                context: "HostApi::subscribe_event",
+                detail: "topic must not be empty".to_owned(),
+            });
+        }
+        let Some(f) = self.raw.subscribe_event else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "subscribe_event",
+            });
+        };
+
+        let raw_box = Box::into_raw(Box::new(EventCallbackBox { handler }));
+        let mut handle = FablexCallbackHandle::INVALID;
+        // SAFETY: VTable was validated; `raw_box` is valid while subscribed and `handle` is stack-allocated.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(mod_id),
+                FablexStr::from_str(topic),
+                Some(event_trampoline),
+                raw_box.cast::<c_void>(),
+                &mut handle,
+            )
+        };
+        if status.is_ok() {
+            // SAFETY: `raw_box` originated from `Box::into_raw` and is retained until plugin unload.
+            let owned = unsafe { OwnedCallback::from_raw_box(raw_box) };
+            retain_callback(self.cleanup_sink, owned);
+            Ok(handle)
+        } else {
+            // SAFETY: Subscription failed; reclaim `raw_box` immediately to avoid leaking.
+            let _ = unsafe { Box::from_raw(raw_box) };
+            Err(SdkError::HostStatus {
+                operation: "subscribe_event",
+                status,
+                code: status.as_i32(),
+            })
+        }
+    }
+
+    /// Low-level C callback passthrough for `subscribe_event`.
+    ///
+    /// # Safety
+    ///
+    /// `callback` and `user_data` must remain valid for as long as the host retains the
+    /// subscription.
+    #[allow(unsafe_code)]
+    pub unsafe fn subscribe_event_raw(
+        &self,
+        topic: &str,
+        callback: FablexEventCallbackFn,
+        user_data: *mut c_void,
+    ) -> Result<FablexCallbackHandle, SdkError> {
+        if topic.is_empty() {
+            return Err(SdkError::InvalidArgument {
+                context: "HostApi::subscribe_event_raw",
+                detail: "topic must not be empty".to_owned(),
+            });
+        }
+        let Some(f) = self.raw.subscribe_event else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "subscribe_event",
+            });
+        };
+        let mut handle = FablexCallbackHandle::INVALID;
+        // SAFETY: Caller guarantees `callback`/`user_data` validity; `handle` is stack storage.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id.unwrap_or("")),
+                FablexStr::from_str(topic),
+                callback,
+                user_data,
+                &mut handle,
+            )
+        };
+        check_host_status("subscribe_event", status)?;
+        Ok(handle)
+    }
+
+    /// Returns a host-backed co-save handle scoped to the bound `mod_id`.
+    ///
+    /// Returns [`SdkError::InvalidArgument`] if no `mod_id` is bound to this [`HostApi`].
+    pub fn cosave(&self) -> Result<HostCoSave<'a>, SdkError> {
+        let Some(mod_id) = self.mod_id else {
+            return Err(SdkError::InvalidArgument {
+                context: "HostApi::cosave",
+                detail: "HostApi has no bound mod_id; use with_mod_id() or cosave_for()".to_owned(),
+            });
+        };
+        Ok(HostCoSave {
+            raw: self.raw,
+            mod_id,
+        })
+    }
+
+    /// Returns a host-backed co-save handle scoped to an explicit validated `mod_id`.
+    pub fn cosave_for(&self, mod_id: &'a str) -> Result<HostCoSave<'a>, SdkError> {
+        validate_mod_id(mod_id)?;
+        Ok(HostCoSave {
+            raw: self.raw,
+            mod_id,
+        })
+    }
+
+    /// Reads the merged effective TOML configuration text for the bound `mod_id`.
+    pub fn config_toml(&self) -> Result<String, SdkError> {
+        let Some(mod_id) = self.mod_id else {
+            return Err(SdkError::InvalidArgument {
+                context: "HostApi::config_toml",
+                detail: "HostApi has no bound mod_id; use with_mod_id() or config_toml_for()"
+                    .to_owned(),
+            });
+        };
+        self.config_toml_for(mod_id)
+    }
+
+    /// Reads the merged effective TOML configuration text for an explicit validated `mod_id`.
+    #[allow(unsafe_code)]
+    pub fn config_toml_for(&self, mod_id: &str) -> Result<String, SdkError> {
+        validate_mod_id(mod_id)?;
+        let Some(f) = self.raw.get_config_toml else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "get_config_toml",
+            });
+        };
+        let bytes = read_host_bytes("get_config_toml", false, |ptr, cap, out_len| {
+            // SAFETY: Validated host vtable function pointer; `ptr`/`cap`/`out_len` are valid.
+            unsafe {
+                f(
+                    self.raw.host_ctx,
+                    FablexStr::from_str(mod_id),
+                    ptr,
+                    cap,
+                    out_len,
+                )
+            }
+        })?
+        .unwrap_or_default();
+
+        String::from_utf8(bytes).map_err(|source| SdkError::InvalidUtf8 {
+            operation: "get_config_toml",
+            source,
+        })
+    }
+
+    /// Reads and deserializes the merged effective TOML configuration for the bound `mod_id`.
+    pub fn config<T: DeserializeOwned>(&self) -> Result<T, SdkError> {
+        let raw_toml = self.config_toml()?;
+        toml::from_str(&raw_toml).map_err(|source| {
+            SdkError::Config(ConfigError::Parse {
+                path: PathBuf::from("<host_config_toml>"),
+                source,
+            })
+        })
+    }
+
+    #[allow(unsafe_code)]
+    fn raw_query_domain(&self, domain_id: u32, min_version: u32) -> Result<*const c_void, SdkError> {
+        let Some(f) = self.raw.query_domain else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "query_domain",
+            });
+        };
+        // SAFETY: Validated host vtable function pointer and opaque context.
+        Ok(unsafe { f(self.raw.host_ctx, domain_id, min_version) })
+    }
+
+    /// Queries and validates all six `0.x-experimental` RPG domains (`version 0.1`),
+    /// failing closed to `None` when a domain is unavailable or returns an invalid vtable.
+    #[must_use]
+    pub fn domains(&self) -> DomainQueries<'a> {
+        let v0 = FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1;
+        DomainQueries {
+            character: self.try_query_character(v0).ok().flatten(),
+            ui: self.try_query_ui(v0).ok().flatten(),
+            economy: self.try_query_economy(v0).ok().flatten(),
+            npc_social: self.try_query_npc_social(v0).ok().flatten(),
+            combat: self.try_query_combat(v0).ok().flatten(),
+            world: self.try_query_world(v0).ok().flatten(),
+        }
+    }
+
+    /// Fallibly queries and strictly validates the `0.x-experimental` Character domain.
+    ///
+    /// Rejects `min_version` with major `!= 0` before querying the host and clamps `0.0` to `0.1`.
+    #[allow(unsafe_code)]
+    pub fn try_query_character(
+        &self,
+        min_version: u32,
+    ) -> Result<Option<CharacterDomainClient<'a>>, SdkError> {
+        let effective_min = validate_v0_min_version("character", min_version)?;
+        let ptr = self.raw_query_domain(FABLEX_DOMAIN_CHARACTER, effective_min)?;
+        // SAFETY: Host guarantees returned non-null vtables remain valid for `'a`.
+        unsafe { CharacterDomainClient::from_raw(ptr, effective_min) }
+    }
+
+    /// Fallibly queries and strictly validates the `0.x-experimental` UI domain.
+    ///
+    /// Rejects `min_version` with major `!= 0` before querying the host and clamps `0.0` to `0.1`.
+    #[allow(unsafe_code)]
+    pub fn try_query_ui(&self, min_version: u32) -> Result<Option<UiDomainClient<'a>>, SdkError> {
+        let effective_min = validate_v0_min_version("ui", min_version)?;
+        let ptr = self.raw_query_domain(FABLEX_DOMAIN_UI, effective_min)?;
+        // SAFETY: Host guarantees returned non-null vtables remain valid for `'a`.
+        unsafe { UiDomainClient::from_raw(ptr, effective_min, self.cleanup_sink) }
+    }
+
+    /// Fallibly queries and strictly validates the `0.x-experimental` Economy domain.
+    ///
+    /// Rejects `min_version` with major `!= 0` before querying the host and clamps `0.0` to `0.1`.
+    #[allow(unsafe_code)]
+    pub fn try_query_economy(
+        &self,
+        min_version: u32,
+    ) -> Result<Option<EconomyDomainClient<'a>>, SdkError> {
+        let effective_min = validate_v0_min_version("economy", min_version)?;
+        let ptr = self.raw_query_domain(FABLEX_DOMAIN_ECONOMY, effective_min)?;
+        // SAFETY: Host guarantees returned non-null vtables remain valid for `'a`.
+        unsafe { EconomyDomainClient::from_raw(ptr, effective_min, self.cleanup_sink) }
+    }
+
+    /// Fallibly queries and strictly validates the `0.x-experimental` NPC Social domain.
+    ///
+    /// Rejects `min_version` with major `!= 0` before querying the host and clamps `0.0` to `0.1`.
+    #[allow(unsafe_code)]
+    pub fn try_query_npc_social(
+        &self,
+        min_version: u32,
+    ) -> Result<Option<NpcSocialDomainClient<'a>>, SdkError> {
+        let effective_min = validate_v0_min_version("npc_social", min_version)?;
+        let ptr = self.raw_query_domain(FABLEX_DOMAIN_NPC_SOCIAL, effective_min)?;
+        // SAFETY: Host guarantees returned non-null vtables remain valid for `'a`.
+        unsafe { NpcSocialDomainClient::from_raw(ptr, effective_min, self.cleanup_sink) }
+    }
+
+    /// Fallibly queries and strictly validates the `0.x-experimental` Combat domain.
+    ///
+    /// Rejects `min_version` with major `!= 0` before querying the host and clamps `0.0` to `0.1`.
+    #[allow(unsafe_code)]
+    pub fn try_query_combat(
+        &self,
+        min_version: u32,
+    ) -> Result<Option<CombatDomainClient<'a>>, SdkError> {
+        let effective_min = validate_v0_min_version("combat", min_version)?;
+        let ptr = self.raw_query_domain(FABLEX_DOMAIN_COMBAT, effective_min)?;
+        // SAFETY: Host guarantees returned non-null vtables remain valid for `'a`.
+        unsafe { CombatDomainClient::from_raw(ptr, effective_min, self.cleanup_sink) }
+    }
+
+    /// Fallibly queries and strictly validates the `0.x-experimental` World domain.
+    ///
+    /// Rejects `min_version` with major `!= 0` before querying the host and clamps `0.0` to `0.1`.
+    #[allow(unsafe_code)]
+    pub fn try_query_world(
+        &self,
+        min_version: u32,
+    ) -> Result<Option<WorldDomainClient<'a>>, SdkError> {
+        let effective_min = validate_v0_min_version("world", min_version)?;
+        let ptr = self.raw_query_domain(FABLEX_DOMAIN_WORLD, effective_min)?;
+        // SAFETY: Host guarantees returned non-null vtables remain valid for `'a`.
+        unsafe { WorldDomainClient::from_raw(ptr, effective_min, self.cleanup_sink) }
+    }
+}
+
+/// Safe host-backed co-save handle scoped strictly to a single validated `mod_id`.
+pub struct HostCoSave<'a> {
+    raw: &'a FablexHostApi,
+    mod_id: &'a str,
+}
+
+impl fmt::Debug for HostCoSave<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostCoSave")
+            .field("mod_id", &self.mod_id)
+            .finish()
+    }
+}
+
+impl<'a> HostCoSave<'a> {
+    /// Returns the `mod_id` namespace bound to this co-save handle.
+    #[must_use]
+    pub fn mod_id(&self) -> &'a str {
+        self.mod_id
+    }
+
+    /// Reads a mod-local co-save entry (`slug` must not contain `:` or invalid chars).
+    #[allow(unsafe_code)]
+    pub fn get(&self, slug: &str) -> Result<Option<Vec<u8>>, SdkError> {
+        validate_cosave_slug(slug)?;
+        let Some(f) = self.raw.cosave_get else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "cosave_get",
+            });
+        };
+        read_host_bytes("cosave_get", true, |ptr, cap, out_len| {
+            // SAFETY: Validated host vtable function pointer; slices and out pointer are valid.
+            unsafe {
+                f(
+                    self.raw.host_ctx,
+                    FablexStr::from_str(self.mod_id),
+                    FablexStr::from_str(slug),
+                    ptr,
+                    cap,
+                    out_len,
+                )
+            }
+        })
+    }
+
+    /// Writes a mod-local co-save entry, validating slug syntax and value size caps.
+    #[allow(unsafe_code)]
+    pub fn set(&self, slug: &str, value: &[u8]) -> Result<(), SdkError> {
+        validate_cosave_slug(slug)?;
+        if value.len() > MAX_COSAVE_VALUE_BYTES {
+            return Err(SdkError::CoSave(CoSaveError::ValueTooLarge {
+                actual: value.len(),
+                max: MAX_COSAVE_VALUE_BYTES,
+            }));
+        }
+        let Some(f) = self.raw.cosave_set else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "cosave_set",
+            });
+        };
+        // SAFETY: Validated host vtable function pointer; slices live for this call.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id),
+                FablexStr::from_str(slug),
+                FablexBytes::from_slice(value),
+            )
+        };
+        check_host_status("cosave_set", status)
+    }
+
+    /// Deletes a mod-local co-save entry, returning `Ok(true)` if removed and `Ok(false)`
+    /// if the host reported [`FablexStatus::ErrNotFound`].
+    #[allow(unsafe_code)]
+    pub fn delete(&self, slug: &str) -> Result<bool, SdkError> {
+        validate_cosave_slug(slug)?;
+        let Some(f) = self.raw.cosave_delete else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "cosave_delete",
+            });
+        };
+        // SAFETY: Validated host vtable function pointer; slices live for this call.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id),
+                FablexStr::from_str(slug),
+            )
+        };
+        match status {
+            FablexStatus::Ok => Ok(true),
+            FablexStatus::ErrNotFound => Ok(false),
+            other => Err(SdkError::HostStatus {
+                operation: "cosave_delete",
+                status: other,
+                code: other.as_i32(),
+            }),
+        }
+    }
+}

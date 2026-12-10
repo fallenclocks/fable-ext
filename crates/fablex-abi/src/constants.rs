@@ -1,0 +1,89 @@
+//! Core ABI version constants, domain identifiers, and compatibility helpers.
+
+/// Major version of the stable FableExt Tier 3 C ABI.
+///
+/// Incompatible layout or contract changes increment this value.
+pub const FABLEX_ABI_MAJOR: u32 = 1;
+
+/// Minor version of the stable FableExt Tier 3 C ABI.
+///
+/// Additive, backward-compatible field extensions increment this value.
+pub const FABLEX_ABI_MINOR: u32 = 0;
+
+/// Packed `0.1` version (`(0 << 16) | 1`) for `0.x-experimental` RPG domain vtables.
+///
+/// Written as an explicit integer literal so `cbindgen` emits `#define` reliably.
+pub const FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1: u32 = 0x0000_0001;
+
+/// Domain identifier for the `0.x-experimental` Character domain (`FablexCharacterV0`).
+pub const FABLEX_DOMAIN_CHARACTER: u32 = 1;
+
+/// Domain identifier for the `0.x-experimental` UI domain (`FablexUiV0`).
+pub const FABLEX_DOMAIN_UI: u32 = 2;
+
+/// Domain identifier for the `0.x-experimental` Economy domain (`FablexEconomyV0`).
+pub const FABLEX_DOMAIN_ECONOMY: u32 = 3;
+
+/// Domain identifier for the `0.x-experimental` NPC Social domain (`FablexNpcSocialV0`).
+pub const FABLEX_DOMAIN_NPC_SOCIAL: u32 = 4;
+
+/// Domain identifier for the `0.x-experimental` Combat domain (`FablexCombatV0`).
+pub const FABLEX_DOMAIN_COMBAT: u32 = 5;
+
+/// Domain identifier for the `0.x-experimental` World domain (`FablexWorldV0`).
+pub const FABLEX_DOMAIN_WORLD: u32 = 6;
+
+/// Exported C symbol name required on Tier 3 native plugin dynamic libraries.
+pub const FABLEX_PLUGIN_ENTRY_SYMBOL: &str = "fablex_plugin_entry";
+
+/// Packs a `(major, minor)` domain vtable version into a single `u32`.
+///
+/// The upper 16 bits hold `major` and the lower 16 bits hold `minor`.
+#[must_use]
+pub const fn pack_domain_version(major: u16, minor: u16) -> u32 {
+    ((major as u32) << 16) | (minor as u32)
+}
+
+/// Unpacks a packed `u32` domain vtable version into `(major, minor)`.
+#[must_use]
+pub const fn unpack_domain_version(packed: u32) -> (u16, u16) {
+    ((packed >> 16) as u16, (packed & 0xFFFF) as u16)
+}
+
+/// Returns `true` if a plugin targeting `(plugin_major, plugin_minor)` is compatible
+/// with a host exposing `(host_major, host_minor)`.
+///
+/// Compatibility requires matching major versions and a host minor version greater
+/// than or equal to the plugin's minimum required minor version.
+#[must_use]
+pub const fn is_abi_compatible(
+    plugin_major: u32,
+    plugin_minor: u32,
+    host_major: u32,
+    host_minor: u32,
+) -> bool {
+    plugin_major == host_major && plugin_minor <= host_minor
+}
+
+/// Returns `true` if a `struct_size` header field covers at least `min_required` bytes.
+///
+/// Safely returns `false` if `min_required` exceeds `u32::MAX`.
+#[must_use]
+pub const fn has_valid_struct_size(actual_size: u32, min_required: usize) -> bool {
+    min_required <= u32::MAX as usize && actual_size >= min_required as u32
+}
+
+/// Returns `true` if a returned domain vtable `actual_version` is compatible with
+/// the caller's requested `min_version`.
+///
+/// Both packed versions must share the exact same major version (preventing a
+/// `0.x-experimental` consumer from interpreting a breaking `1.x` vtable layout)
+/// and `actual_minor >= min_minor`.
+#[must_use]
+pub const fn is_domain_version_compatible(actual_version: u32, min_version: u32) -> bool {
+    let (actual_major, actual_minor) = unpack_domain_version(actual_version);
+    let (min_major, min_minor) = unpack_domain_version(min_version);
+    actual_major == min_major && actual_minor >= min_minor
+}
+
+const _: () = assert!(FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 == pack_domain_version(0, 1));

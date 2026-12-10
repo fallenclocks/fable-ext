@@ -1,0 +1,26 @@
+[package]
+name = "fablex-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Unified FableExt CLI (new, check, inspect, pack, codegen)"
+
+[lib]
+name = "fablex_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fablex"
+path = "src/main.rs"
+
+[dependencies]
+fablex-abi.workspace = true
+fablex-sdk.workspace = true
+forzatech-formats.workspace = true
+fablex-bridge-api.workspace = true
+fablex-scene.workspace = true
+fablex-script.workspace = true
+
+[lints]
+workspace = true

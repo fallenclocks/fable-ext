@@ -1,0 +1,16 @@
+[package]
+name = "fablex-script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Per-mod sandboxed Lua 5.4 runtime, quotas, event bus, hot-reload, and LuaLS codegen"
+
+[dependencies]
+fablex-abi.workspace = true
+fablex-sdk.workspace = true
+fablex-bridge-api.workspace = true
+fablex-scene.workspace = true
+
+[lints]
+workspace = true

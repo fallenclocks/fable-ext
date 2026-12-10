@@ -1,0 +1,38 @@
+# Rust build output (keep root Cargo.lock committed for reproducible binary/DLL builds)
+/target
+**/*.rs.bk
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python / MO2 test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+
+# Compiled native binaries & debug symbols
+*.dll
+*.so
+*.dylib
+*.pdb
+*.exp
+*.lib
+*.ilk
+*.dmp
+
+# Local cache & runtime scratch
+/.cache
+FableExtMods/_runtime/
+
+# Astro / Starlight docs build & generated artifacts
+docs/node_modules/
+docs/dist/
+docs/.astro/
+docs/.wrangler/
+docs/public/schemas/

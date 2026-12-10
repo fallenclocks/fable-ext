@@ -1,0 +1,18 @@
+[package]
+name = "faulty-test-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Deliberate Tier 3 SEH fault plugin fixture for crash attribution CI verification"
+
+[lib]
+name = "faulty_test_plugin"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fablex-abi.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,114 @@
+//! Engine-agnostic [`EngineBridge`] and capability-gated [`FableRpgBridge`] core traits.
+
+use std::collections::BTreeMap;
+
+use crate::domains::{
+    FableCharacterBridge, FableCombatBridge, FableEconomyBridge, FableNpcSocialBridge,
+    FableUiBridge, FableWorldBridge,
+};
+use crate::error::BridgeResult;
+use crate::pattern::BytePattern;
+use crate::types::{
+    CallbackFn, CallbackHandle, DomainId, GameBuildInfo, HookPoint, OverrideHandle, OverrideSource,
+};
+use crate::vpath::VPath;
+
+/// OS- and engine-agnostic core bridge contract implemented by `forzatech-bridge` (live
+/// Windows x64 runtime) and [`crate::MockEngineBridge`] (deterministic headless testing).
+///
+/// # Callback Priority Ordering Contract
+///
+/// Callbacks registered via [`Self::register_callback`] execute in **ascending
+/// `(priority, registration_sequence)` order** — lower `priority` runs earlier, higher
+/// `priority` runs later (aligning with MO2's ascending load-order priority where later
+/// mods win Last-Writer-Wins), with strict FIFO tie-breaking for equal priorities.
+pub trait EngineBridge: Send + Sync {
+    /// Returns build metadata for the active game executable or synthetic mock build.
+    fn build_info(&self) -> GameBuildInfo;
+
+    /// Mounts a virtual asset override at `vpath` backed by `source`.
+    fn mount_virtual_override(
+        &self,
+        vpath: &VPath,
+        source: OverrideSource,
+    ) -> BridgeResult<OverrideHandle>;
+
+    /// Unmounts a previously mounted virtual asset override handle.
+    fn unmount_virtual_override(&self, handle: OverrideHandle) -> BridgeResult<()>;
+
+    /// Resolves a byte-pattern signature in the target executable, returning
+    /// [`crate::BridgeError::SignatureUnresolved`] (`FX-E302`) if not found.
+    fn resolve_signature(&self, pattern: &BytePattern) -> BridgeResult<usize>;
+
+    /// Registers a priority-ordered hook callback on `hook_point`.
+    fn register_callback(
+        &self,
+        hook_point: HookPoint,
+        priority: i32,
+        cb: CallbackFn,
+    ) -> BridgeResult<CallbackHandle>;
+
+    /// Unregisters a previously registered callback handle.
+    fn unregister_callback(&self, handle: CallbackHandle) -> BridgeResult<()>;
+
+    /// Queries the optional capability-gated [`FableRpgBridge`] facade.
+    fn query_rpg_domain(&self) -> Option<&dyn FableRpgBridge>;
+}
+
+/// Capability-gated facade exposing the six `0.x-experimental` Fable RPG domains.
+///
+/// Every domain accessor defaults to `None`, enabling graceful per-domain degradation
+/// whenever a game update shifts signatures (`FX-E302`) or safe mode disables the overlay (`FX-E310`).
+pub trait FableRpgBridge: Send + Sync {
+    /// Returns the `0.x-experimental` Character domain, if available.
+    fn character(&self) -> Option<&dyn FableCharacterBridge> {
+        None
+    }
+
+    /// Returns the `0.x-experimental` UI domain, if available.
+    fn ui(&self) -> Option<&dyn FableUiBridge> {
+        None
+    }
+
+    /// Returns the `0.x-experimental` Economy domain, if available.
+    fn economy(&self) -> Option<&dyn FableEconomyBridge> {
+        None
+    }
+
+    /// Returns the `0.x-experimental` NPC Social domain, if available.
+    fn npc_social(&self) -> Option<&dyn FableNpcSocialBridge> {
+        None
+    }
+
+    /// Returns the `0.x-experimental` Combat domain, if available.
+    fn combat(&self) -> Option<&dyn FableCombatBridge> {
+        None
+    }
+
+    /// Returns the `0.x-experimental` World domain, if available.
+    fn world(&self) -> Option<&dyn FableWorldBridge> {
+        None
+    }
+
+    /// Returns `true` if `domain` is currently available on this bridge.
+    fn is_domain_available(&self, domain: DomainId) -> bool {
+        match domain {
+            DomainId::Character => self.character().is_some(),
+            DomainId::Ui => self.ui().is_some(),
+            DomainId::Economy => self.economy().is_some(),
+            DomainId::NpcSocial => self.npc_social().is_some(),
+            DomainId::Combat => self.combat().is_some(),
+            DomainId::World => self.world().is_some(),
+        }
+    }
+
+    /// Returns a deterministic availability matrix across all six RPG domains
+    /// (for `fablex check`, diagnostics, and crashwatch `domains.json`).
+    fn availability_matrix(&self) -> BTreeMap<DomainId, bool> {
+        let mut matrix = BTreeMap::new();
+        for domain in DomainId::ALL {
+            matrix.insert(domain, self.is_domain_available(domain));
+        }
+        matrix
+    }
+}

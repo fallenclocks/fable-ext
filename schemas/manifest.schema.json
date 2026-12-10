@@ -1,0 +1,295 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/manifest.schema.json",
+  "title": "FableExt Mod Manifest",
+  "description": "Canonical Draft 2020-12 contract for FableExt mod manifests (<mod_id>/manifest.json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mod_id",
+    "name",
+    "version",
+    "abi_version"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Manifest schema version (locked to 1 in Phase 0)."
+    },
+    "mod_id": {
+      "$ref": "#/$defs/modId",
+      "description": "Unique lowercase mod identifier matching its staging directory (<mod_id>/). Leading alphanumeric prevents collisions with _bin, _config, and _runtime."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Human-readable display name shown in MO2 and diagnostics."
+    },
+    "version": {
+      "$ref": "#/$defs/semver",
+      "description": "Strict SemVer 2.0.0 mod version."
+    },
+    "abi_version": {
+      "$ref": "#/$defs/abiVersion",
+      "description": "Target FableExt C ABI version (major.minor or major.minor.patch, e.g. \"1.0\" or \"1.0.0\"). Syntax-validated here; runtime compatibility is negotiated by fablex-scene (FX-E108)."
+    },
+    "author": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Mod author or team name."
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 4096,
+      "description": "Short summary of what the mod changes."
+    },
+    "license": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "SPDX license expression or identifier (e.g. \"MIT OR Apache-2.0\")."
+    },
+    "homepage": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://(?:[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*(?:\\.[A-Za-z0-9]+(?:-+[A-Za-z0-9]+)*)*|\\[[0-9A-Fa-f:.]+\\])(?::[0-9]{1,5})?(?:[/?#][A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]*)?$",
+      "maxLength": 2048,
+      "description": "Project repository or Nexus Mods homepage URL (http or https with non-empty host authority and RFC 3986 URI characters)."
+    },
+    "nexus_mod_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Optional positive Nexus Mods numeric ID for nxm:// and metadata linking."
+    },
+    "game_build_range": {
+      "$ref": "#/$defs/semverReq",
+      "description": "SemVer version requirement matched against Fable game build version (e.g. \">=1.0.0, <2.0.0\")."
+    },
+    "dependencies": {
+      "$ref": "#/$defs/modVersionMap",
+      "default": {},
+      "description": "Required mod dependencies mapped from mod_id to SemVer requirement (FX-E102 / FX-E104)."
+    },
+    "optional_dependencies": {
+      "$ref": "#/$defs/modVersionMap",
+      "default": {},
+      "description": "Optional mod dependencies ordered before this mod and SemVer-checked when installed."
+    },
+    "load_after": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/modId"
+      },
+      "uniqueItems": true,
+      "default": [],
+      "description": "Soft ordering hints naming mod_ids that should load earlier when installed."
+    },
+    "required_domains": {
+      "$ref": "#/$defs/requiredDomains",
+      "default": {},
+      "description": "Capability-gated FableRpgBridge domains required by this mod (0.x-experimental in Phase 0; unavailable domains trigger FX-E109)."
+    },
+    "exclusive_paths": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/vpath"
+      },
+      "uniqueItems": true,
+      "default": [],
+      "description": "Normalized relative VPaths over which this mod claims exclusive ownership (collisions emit FX-E209)."
+    },
+    "tiers": {
+      "$ref": "#/$defs/tiers",
+      "description": "Declarative tier entrypoints shipped by this mod."
+    },
+    "lua_limits": {
+      "$ref": "#/$defs/luaLimits",
+      "description": "Optional Tier 2 Lua 5.4 VM memory and instruction quota configuration."
+    },
+    "keybinds": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/keybind"
+      },
+      "uniqueItems": true,
+      "default": [],
+      "description": "Declarative keybind descriptors registered with FableUiBridge and user overrides."
+    }
+  },
+  "$defs": {
+    "modId": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$",
+      "description": "Lowercase ASCII mod identifier (2-64 chars, leading alphanumeric)."
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?$",
+      "description": "Strict SemVer 2.0.0 version string."
+    },
+    "abiVersion": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))?$",
+      "description": "ABI version string in major.minor or major.minor.patch form."
+    },
+    "semverReq": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?:\\*|(?:(?:>=|<=|>|<|=|\\^|~) *)?(?:0|[1-9][0-9]*)(?:\\.(?:[*xX]|(?:0|[1-9][0-9]*)(?:\\.(?:[*xX]|(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?))?))?(?: *, *(?:(?:>=|<=|>|<|=|\\^|~) *)?(?:0|[1-9][0-9]*)(?:\\.(?:[*xX]|(?:0|[1-9][0-9]*)(?:\\.(?:[*xX]|(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(?:\\+[0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*)?))?))?)*)$",
+      "description": "Rust semver::VersionReq-compatible version constraint (e.g. \"^1.0\", \">=0.1, <0.2\", \"*\")."
+    },
+    "vpath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.\\.[^/\\\\:\\x00-\\x1f\\x7f]+)(?:/(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.\\.[^/\\\\:\\x00-\\x1f\\x7f]+))*$",
+      "description": "Normalized relative forward-slash virtual path disallowing empty segments, leading/trailing '/', '.', '..', '\\', ':', and control chars."
+    },
+    "modVersionMap": {
+      "type": "object",
+      "patternProperties": {
+        "^[a-z0-9][a-z0-9_-]{1,63}$": {
+          "$ref": "#/$defs/semverReq"
+        }
+      },
+      "additionalProperties": false
+    },
+    "requiredDomains": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "character": {
+          "$ref": "#/$defs/semverReq"
+        },
+        "ui": {
+          "$ref": "#/$defs/semverReq"
+        },
+        "economy": {
+          "$ref": "#/$defs/semverReq"
+        },
+        "npc_social": {
+          "$ref": "#/$defs/semverReq"
+        },
+        "combat": {
+          "$ref": "#/$defs/semverReq"
+        },
+        "world": {
+          "$ref": "#/$defs/semverReq"
+        }
+      }
+    },
+    "tiers": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assets": {
+          "type": "boolean",
+          "default": false,
+          "description": "True when this mod ships Tier 1 virtual overrides under assets/."
+        },
+        "patches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/vpath"
+          },
+          "uniqueItems": true,
+          "default": [],
+          "description": "Relative paths to Tier 1 declarative patch files (e.g. patches/items.patch.json)."
+        },
+        "scripts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/vpath"
+          },
+          "uniqueItems": true,
+          "default": [],
+          "description": "Relative paths to Tier 2 Lua 5.4 entry scripts (e.g. scripts/main.lua)."
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/vpath"
+          },
+          "uniqueItems": true,
+          "default": [],
+          "description": "Relative paths to Tier 3 native C-ABI DLLs (e.g. plugins/my_mod.dll)."
+        }
+      }
+    },
+    "luaLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_memory_bytes": {
+          "type": "integer",
+          "minimum": 65536,
+          "default": 16777216,
+          "description": "Per-mod Lua 5.4 VM memory limit in bytes (minimum 64 KiB, default 16 MiB)."
+        },
+        "max_instructions_per_call": {
+          "type": "integer",
+          "minimum": 1000,
+          "default": 1000000,
+          "description": "Maximum Lua VM instructions per callback invocation before FX-E402 quarantine."
+        }
+      }
+    },
+    "keybind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "default_key"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9_.-]{0,63}$",
+          "description": "Stable mod-local keybind identifier."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Human-readable action label displayed in the overlay keybind menu."
+        },
+        "default_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Default key name (e.g. \"F8\", \"Insert\", \"K\")."
+        },
+        "modifiers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "ctrl",
+              "shift",
+              "alt",
+              "super"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [],
+          "description": "Optional modifier keys required with default_key."
+        },
+        "allow_gamepad_chord": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether this keybind may also be bound to a controller chord."
+        }
+      }
+    }
+  }
+}

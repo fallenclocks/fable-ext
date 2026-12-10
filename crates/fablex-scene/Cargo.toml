@@ -1,0 +1,15 @@
+[package]
+name = "fablex-scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Load-order solver, keyed-path patch engine, provenance tracer, and rollback orchestration"
+
+[dependencies]
+fablex-abi.workspace = true
+fablex-sdk.workspace = true
+fablex-bridge-api.workspace = true
+
+[lints]
+workspace = true

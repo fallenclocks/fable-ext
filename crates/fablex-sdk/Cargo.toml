@@ -1,0 +1,21 @@
+[package]
+name = "fablex-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Safe Rust SDK wrappers, config layering, keybinds, and co-save API for FableExt"
+
+[dependencies]
+fablex-abi.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+bitflags.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

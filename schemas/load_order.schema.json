@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/load_order.schema.json",
+  "title": "FableExt Load Order",
+  "description": "Canonical Draft 2020-12 IPC contract for fablex_load_order.json written by fablex_mo2_sync.py or fablex-cli and consumed by fablex-scene and fablex-stage (violations emit FX-E112).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_by",
+    "generated_at",
+    "mods"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Load-order schema version (locked to 1 in Phase 0)."
+    },
+    "generated_by": {
+      "type": "string",
+      "enum": [
+        "mo2",
+        "cli",
+        "standalone"
+      ],
+      "description": "Producer that generated this load-order snapshot."
+    },
+    "generated_at": {
+      "$ref": "#/$defs/rfc3339DateTime",
+      "description": "RFC 3339 UTC or offset timestamp when this load order was written."
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Optional MO2 profile name."
+    },
+    "game_root": {
+      "$ref": "#/$defs/osPath",
+      "description": "Optional real OS path to the Steam Fable installation root."
+    },
+    "mods": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/loadOrderEntry"
+      },
+      "description": "Ordered mod list; ascending priority loads later and wins Last-Writer-Wins overrides."
+    }
+  },
+  "$defs": {
+    "modId": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 64,
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+    },
+    "osPath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^[^\\x00\\r\\n]+$",
+      "description": "Non-empty OS filesystem path (allows Windows drive letters and backslashes, forbids NUL/CR/LF)."
+    },
+    "vpath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "pattern": "^(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.\\.[^/\\\\:\\x00-\\x1f\\x7f]+)(?:/(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.\\.[^/\\\\:\\x00-\\x1f\\x7f]+))*$",
+      "description": "Normalized relative forward-slash virtual path disallowing empty segments, leading/trailing '/', '.', '..', '\\', ':', and control chars."
+    },
+    "rfc3339DateTime": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8]))|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:[02468][048]|[13579][26])00)-02-29)[Tt](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$",
+      "description": "RFC 3339 timestamp with exact Gregorian calendar and leap-year validation enforced by both format assertion and linear-time ECMA-262 pattern."
+    },
+    "loadOrderEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mod_id",
+        "enabled",
+        "priority"
+      ],
+      "properties": {
+        "mod_id": {
+          "$ref": "#/$defs/modId",
+          "description": "Mod identifier matching <mod_id>/manifest.json."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether this mod is active in the current profile."
+        },
+        "priority": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Zero-based ascending priority (higher priority loads later and wins LWW)."
+        },
+        "staging_dir": {
+          "$ref": "#/$defs/vpath",
+          "description": "Optional normalized relative staging directory under FableExtMods/ (defaults to mod_id; forbids path traversal and absolute paths)."
+        },
+        "real_path": {
+          "$ref": "#/$defs/osPath",
+          "description": "Optional real MO2 mod directory on disk for USVFS-safe PollWatcher hot-reloading."
+        },
+        "source_mod_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional display name of the mod entry in MO2's left pane."
+        }
+      }
+    }
+  }
+}

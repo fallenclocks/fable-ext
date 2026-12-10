@@ -1,0 +1,44 @@
+[package]
+name = "fablex-stage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FableExt runtime orchestrator (fablex_core.dll), C SEH attribution shim, and crashwatch bundler"
+
+[lib]
+name = "fablex_core"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "fablex-crashwatch"
+path = "src/bin/crashwatch.rs"
+
+[dependencies]
+fablex-abi.workspace = true
+fablex-sdk.workspace = true
+fablex-bridge-api.workspace = true
+fablex-scene.workspace = true
+fablex-script.workspace = true
+forzatech-bridge.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+windows-core.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,34 @@
+{
+  "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.check.extraArgs": [
+    "--all-targets"
+  ],
+  "Lua.runtime.version": "Lua 5.4",
+  "Lua.workspace.library": [
+    "sdk-types"
+  ],
+  "Lua.workspace.checkThirdParty": false,
+  "Lua.diagnostics.globals": [
+    "fablex"
+  ],
+  "json.schemas": [
+    {
+      "fileMatch": [
+        "**/manifest.json"
+      ],
+      "url": "./schemas/manifest.schema.json"
+    },
+    {
+      "fileMatch": [
+        "**/*.patch.json"
+      ],
+      "url": "./schemas/patch.schema.json"
+    },
+    {
+      "fileMatch": [
+        "**/fablex_load_order.json"
+      ],
+      "url": "./schemas/load_order.schema.json"
+    }
+  ]
+}

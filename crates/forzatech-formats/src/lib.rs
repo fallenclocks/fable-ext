@@ -1,0 +1,55 @@
+//! Pure-Rust, zero-`unsafe` ForzaTech binary asset parsers, inspectors, and typed `.bxml` codec.
+//!
+//! This crate sits at Tier 0 of the FableExt workspace DAG with **zero internal workspace
+//! dependencies** and **zero OS / Win32 / DirectX dependencies**, enabling identical
+//! cross-platform validation on Linux and Windows.
+//!
+//! ## Supported Asset Families
+//! - `.modelbin` ([`modelbin`]): Version-tolerant ForzaTech `'Grub'` bundle walker & builder.
+//! - `.swatchbin` / `.pb` ([`swatchbin`]): PC/Durango `TXCB` + `TXCH` and direct `TXCB` texture metadata parser.
+//! - `.materialbin` / `.shaderbin` ([`material`]): `'Grub'`, `MATL`/`MATI`, `DXBC`, and `SHDR`/`DXIL` container inspectors.
+//! - `.bxml` ([`bxml`]): Full iterative typed binary XML reader & deterministic writer.
+//! - `.str` ([`str_table`]): Canonical `FSTR` (UTF-8 / UTF-16LE) and ForzaTech `LSBL`/`LSB2` localization reader.
+//! - `.zip` / `.minizip` ([`archive`]): Pure-Rust ZIP EOCD/ZIP64/Central Directory parser (recognizing ForzaTech LZX methods 21/22) and `PGZP` `.minizip` inspector.
+//! - `.slt` / SQLite 3 ([`slt`]): Zero-`unsafe` read-only SQLite 3 schema inspector with clean TFIT-encryption detection (no proprietary decryption keys bundled).
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod archive;
+pub mod bxml;
+pub mod detect;
+pub mod error;
+pub mod material;
+pub mod modelbin;
+mod reader;
+pub mod slt;
+pub mod str_table;
+pub mod swatchbin;
+
+pub use archive::{
+    parse_minizip, parse_zip_archive, MiniZipEntryInfo, MiniZipSummary, ZipArchiveSummary,
+    ZipCompressionMethod, ZipEntryInfo,
+};
+pub use bxml::{BxmlDocument, BxmlNode, BxmlSummary, BxmlValue, MAX_BXML_DEPTH};
+pub use detect::{detect_format, inspect_bytes, inspect_file, AssetFormat, AssetInspection};
+pub use error::FormatError;
+pub use material::{
+    parse_materialbin, parse_shaderbin, MaterialChunkInfo, MaterialContainerKind, MaterialSummary,
+    ShaderChunkInfo, ShaderContainerKind, ShaderSummary,
+};
+pub use modelbin::{
+    parse_modelbin, GrubBlob, GrubBundle, GrubBundleBuilder, GrubMetadata, ModelBinChunk,
+    ModelBinHeader, ModelBinSummary, ModelBinTag,
+};
+pub use reader::Endianness;
+pub use slt::{
+    inspect_slt_bytes, inspect_slt_file, open_slt_schema, SltInspection, SqliteColumnInfo,
+    SqliteIndexInfo, SqliteSchemaSummary, SqliteTableInfo,
+};
+pub use str_table::{
+    parse_str_table_summary, StrEncoding, StrEntry, StrFormatKind, StrTable, StrTableSummary,
+};
+pub use swatchbin::{
+    parse_swatchbin, DxgiFormat, SwatchBinSpec, SwatchBinSummary, SwatchContainerKind,
+};

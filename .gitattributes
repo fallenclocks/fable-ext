@@ -1,0 +1,36 @@
+* text=auto eol=lf
+
+# Explicit LF line endings for contracts, headers, source, and CI workflows
+schemas/** text eol=lf
+sdk-types/** text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.jsonc text eol=lf
+*.md text eol=lf
+*.mdx text eol=lf
+*.py text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.def text eol=lf
+*.lua text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.mjs text eol=lf
+*.js text eol=lf
+*.ts text eol=lf
+*.sh text eol=lf
+
+# Binary assets and fixtures
+*.bxml binary
+*.modelbin binary
+*.swatchbin binary
+*.pb binary
+*.materialbin binary
+*.shaderbin binary
+*.str binary
+*.minizip binary
+*.slt binary
+*.zip binary
+*.png binary
+*.ico binary

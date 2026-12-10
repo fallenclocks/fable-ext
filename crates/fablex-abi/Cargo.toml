@@ -1,0 +1,13 @@
+[package]
+name = "fablex-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Stable C ABI types, domain vtables, and host interface for FableExt"
+
+[dev-dependencies]
+cbindgen.workspace = true
+
+[lints]
+workspace = true
