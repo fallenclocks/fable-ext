@@ -7,9 +7,10 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Instant;
 
-use fablex_bridge_api::UiDrawContext;
+use fablex_bridge_api::{OverlayUiRegistry, UiDrawContext};
 use imgui::{DrawCmd, DrawIdx, DrawVert, TextureId};
 use windows::core::{s, Interface, PCSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
@@ -225,6 +226,12 @@ struct OverlayRenderer {
     consecutive_skips: u32,
     /// What the last `draw_frame` did, for diagnostics.
     last_draw: &'static str,
+    /// Interactive windows drawn by the last `draw_frame`.
+    windows_drawn: usize,
+    /// Windows closed by the last `draw_frame` because their callback panicked.
+    window_panics: Vec<(String, String)>,
+    /// When the previous overlay frame was built (ImGui delta time).
+    last_frame_at: Option<Instant>,
     /// How long `Drop` waits for in-flight work. Zero when giving up on a stuck GPU.
     teardown_wait_ms: u32,
 }
@@ -304,6 +311,22 @@ pub(crate) fn is_overlay_enabled() -> bool {
 pub(crate) fn set_recon_logger(recon: Arc<ReconLogger>) {
     let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
     guard.recon = Some(recon);
+}
+
+static UI_REGISTRY: OnceLock<Mutex<Weak<OverlayUiRegistry>>> = OnceLock::new();
+
+/// Registry whose interactive windows the overlay draws.
+pub(crate) fn set_ui_registry(registry: &Arc<OverlayUiRegistry>) {
+    let slot = UI_REGISTRY.get_or_init(|| Mutex::new(Weak::new()));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(registry);
+}
+
+fn ui_registry() -> Option<Arc<OverlayUiRegistry>> {
+    UI_REGISTRY
+        .get()?
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .upgrade()
 }
 
 pub(crate) fn set_ui_pump(pump: OverlayUiPump) {
@@ -486,7 +509,14 @@ fn overlay_recon() -> Option<Arc<ReconLogger>> {
 }
 
 pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
-    if !is_overlay_enabled() || raw_swapchain.is_null() {
+    if !is_overlay_enabled() {
+        // Never leave the game's input held by a window nobody can see.
+        if input::get_capture_state() != fablex_bridge_api::InputCaptureState::default() {
+            input::release_capture_now();
+        }
+        return;
+    }
+    if raw_swapchain.is_null() {
         return;
     }
 
@@ -580,6 +610,7 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         .map(|pump| pump(&mut ctx))
         .unwrap_or_default();
     input::set_capture_state(capture);
+    let registry = ui_registry();
 
     let mut give_up = false;
     let recon = guard.recon.clone();
@@ -594,6 +625,8 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
             desc1.Height,
             &panel_titles,
             &ctx.commands,
+            registry.as_deref(),
+            capture,
         );
         match (&bb, &drawn) {
             (Err(e), _) => note_overlay_outcome(recon.as_ref(), 6, || {
@@ -604,6 +637,9 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
             }
             (Ok(()), Ok(())) => {
                 let what = renderer.last_draw;
+                if what == "submitted" && renderer.windows_drawn > 0 {
+                    input::note_windows_drawn();
+                }
                 let id = match what {
                     "submitted" => 8,
                     "nothing to draw (no panel content)" => 9,
@@ -623,6 +659,14 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
                 });
             }
         }
+        for (id, msg) in std::mem::take(&mut renderer.window_panics) {
+            tracing::warn!(window = %id, "overlay window closed: its draw callback panicked: {msg}");
+            if let Some(ref recon) = recon {
+                recon.record_dxgi(format!(
+                    "overlay window '{id}' closed: its draw callback panicked: {msg}"
+                ));
+            }
+        }
         give_up = renderer.consecutive_skips >= MAX_CONSECUTIVE_SKIPS;
     }
     if give_up {
@@ -633,6 +677,7 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
             renderer.teardown_wait_ms = 0;
         }
         guard.renderer = None;
+        input::release_capture_now();
         if let Some(ref recon) = guard.recon {
             recon.record_dxgi(format!(
                 "overlay disabled: GPU did not release overlay frames {MAX_CONSECUTIVE_SKIPS} times in a row"
@@ -758,6 +803,9 @@ impl OverlayRenderer {
             swapchain_raw,
             consecutive_skips: 0,
             last_draw: "none",
+            windows_drawn: 0,
+            window_panics: Vec::new(),
+            last_frame_at: None,
             teardown_wait_ms: IDLE_WAIT_MS,
         })
     }
@@ -929,6 +977,8 @@ impl OverlayRenderer {
         height: u32,
         panel_titles: &[String],
         commands: &[String],
+        registry: Option<&OverlayUiRegistry>,
+        capture: fablex_bridge_api::InputCaptureState,
     ) -> windows_core::Result<()> {
         let mut rect = RECT::default();
         if !hwnd.0.is_null() {
@@ -938,9 +988,20 @@ impl OverlayRenderer {
         let disp_h = (rect.bottom - rect.top).max(height.max(1) as i32) as f32;
 
         {
+            let now = Instant::now();
+            let dt = self
+                .last_frame_at
+                .map_or(1.0 / 60.0, |t| now.duration_since(t).as_secs_f32())
+                .clamp(1.0 / 1000.0, 0.25);
+            self.last_frame_at = Some(now);
             let io = self.imgui_ctx.io_mut();
             io.display_size = [disp_w, disp_h];
-            io.delta_time = 1.0 / 60.0;
+            io.delta_time = dt;
+            crate::overlay_imgui::begin_frame_input(
+                io,
+                capture.keyboard || capture.mouse,
+                capture.mouse,
+            );
         }
 
         let ui = self.imgui_ctx.new_frame();
@@ -955,6 +1016,12 @@ impl OverlayRenderer {
                         ui.text(line);
                     }
                 });
+        }
+        self.windows_drawn = 0;
+        if let Some(reg) = registry {
+            let drawn = crate::overlay_imgui::draw_windows(ui, reg);
+            self.windows_drawn = drawn.drawn - drawn.panicked.len();
+            self.window_panics = drawn.panicked;
         }
         let pso = self.ensure_pso(format)?;
         let draw_data = self.imgui_ctx.render();

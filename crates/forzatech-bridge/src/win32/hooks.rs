@@ -183,6 +183,7 @@ pub(crate) fn install_hooks_once(
             install_dx12_vtable_hooks(&mut seen_targets);
             if dx12 == Dx12Hooks::Full {
                 input::install_dynamic_xinput_hook();
+                input::install_user32_input_hooks();
             }
             spawn_late_swapchain_watch();
         }

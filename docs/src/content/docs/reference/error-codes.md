@@ -84,9 +84,11 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-I030` | `info` | Co-save written next to the game save. |
 | `FX-I031` | `info` | Co-save loaded (or the save had none and an empty one was started). |
 | `FX-I040` | `info` | The in-game self-test is on (`[selftest] enabled = true`): case count and run nonce, or why its plan could not be read. |
+| `FX-I050` | `info` | The in-game console is registered; the message names the key that opens it. |
 | `FX-W001` | `warn` | This executable is not in `boot.allowed_exes` (or is a known crash reporter/launcher); FableExt stays passive. |
 | `FX-W002` | `warn` | No file version in the game executable; `game_build_range` checks are skipped (any hash or Steam build id is still logged). |
 | `FX-W003` | `warn` | No DX12 Present was seen within `boot.stage1_fallback_seconds`; Stage 1 ran without a frame hook and scripts will not tick. |
+| `FX-W050` | `warn` | The in-game console could not use its settings: `ui.console_hotkey` is not a valid key name (the default `Grave` is used), or the window could not be registered (for example the key is already taken by another overlay window). |
 | `FX-W410` | `warn` | A Lua mod's work in one frame (`on_tick`, timers, tasks, `tick` hooks) went over `lua_limits.max_instructions_per_tick` and was stopped for that frame. The mod keeps running; the third overrun within 600 frames quarantines it (`FX-E402`). Also shown in the console. |
 | `FX-W411` | `warn` | A Lua mod's work averages more than `lua.slow_mod_ms` per frame. With `lua.throttle_slow_mods` on, it now runs every 2nd, 4th or 8th frame (`interval`). Also shown in the console. |
 | `FX-I411` | `info` | A throttled Lua mod is fast again and runs more often (`interval` 1 = every frame). |

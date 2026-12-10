@@ -1,12 +1,32 @@
 ---
 title: Console commands
-description: Commands of the FableExt console core (help, mods, ids, clear, lua, run) and how plain input runs Lua in a sandboxed VM.
+description: The FableExt in-game console - opening it, its commands (help, mods, perf, ids, clear, lua, run), and how plain input runs Lua in a sandboxed VM.
 ---
 
-The console core (`crates/fablex-script/src/console.rs`) is the UI-agnostic engine behind the future in-game console. It keeps a bounded log buffer that merges `fablex.log.*` output with structured `FX-E*` diagnostics, filters by level and text, remembers command history, and runs commands and Lua.
+The in-game console is a window in the FableExt overlay. It shows `fablex.log.*` output merged with structured `FX-*` diagnostics, filters by level and text, remembers command history, and runs commands and Lua while you play.
 
-:::note[Status]
-The core is implemented and tested. The in-game console window (the DX12 overlay wiring) is not done yet; it is coming. Until then the console is available to host code and tests only.
+## Opening the console
+
+1. Turn the overlay on in `FableExtMods/_config/fablex.toml` (it is off by default):
+
+   ```toml
+   [ui]
+   overlay_enabled = true
+   console_hotkey = "Grave"   # the default: the key left of 1 (` or ~ on US keyboards)
+   ```
+
+2. In game, press the toggle key. The runtime log says which key it is (`FX-I050`).
+3. Type a command or Lua and press Enter. Up and Down recall earlier lines.
+4. Press the toggle key again, or Escape, to close it.
+
+While the console is open the game does not see your keyboard, mouse or controller: typing `w` does not move your character, and the camera stays still while you move the mouse. Keys you were holding when you opened it are released for the game, so nothing stays stuck. Closing the console gives the game its input back.
+
+`console_hotkey` takes a key name with optional modifiers: `"F1"`, `"Insert"`, `"Ctrl+Shift+K"`, `"~"`. `Grave` matches the key left of `1` on any keyboard layout. An invalid name logs `FX-W050` and the default is used. Escape cannot be the toggle key, because it closes windows. Set `console_enabled = false` under `[ui]` to remove the console while keeping the overlay.
+
+The console window appears as soon as the game draws its first frame, even before mods have loaded. Until scripts are running it says so and does not take input.
+
+:::note
+Lines you type run on the next frame, inside the same per-frame Lua budget as mods. A command that takes a long time delays that frame, the same as a slow mod would.
 :::
 
 ## Commands
@@ -45,5 +65,9 @@ quarantined: none
 - Minimum level (`trace`, `debug`, `info`, `warn`, `error`) hides lower-level log and diagnostic lines. Echoed input and command results are never level-filtered.
 - A text filter matches case-insensitively against the rendered line, including its `[source]` prefix (a mod ID or an error code).
 - History keeps the last 100 commands; the buffer keeps the last 2000 lines.
+
+## For host and tool authors
+
+The console core is `crates/fablex-script/src/console.rs` (UI-agnostic, unit-tested), and the window is `crates/fablex-stage/src/console_window.rs`. The window draws through the overlay's `WidgetUi` surface and registers with `OverlayUiRegistry::register_window`, the same way any interactive overlay window (such as a settings menu) does. See [Overlay windows](/reference/overlay-windows/).
 
 See also [Write a cheat mod](/cookbook/write-a-cheat-mod/) for a console test session.

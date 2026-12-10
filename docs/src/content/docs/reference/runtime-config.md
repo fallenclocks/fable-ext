@@ -33,6 +33,8 @@ stage1_fallback_seconds = 30
 
 [ui]
 overlay_enabled = false   # off by default; FX-E310 only when turned off on purpose
+console_enabled = true    # the in-game console window (needs the overlay)
+console_hotkey = "Grave"  # key that opens it: "F1", "Insert", "Ctrl+Shift+K", "~" ...
 
 [safety]
 kill_switch = false       # true = FX-E501, fable-ext stays off (also: FABLEX_DISABLE=1

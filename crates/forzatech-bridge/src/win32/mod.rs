@@ -35,13 +35,14 @@ impl WindowsRuntime {
             }
         }
         dx12_overlay::set_overlay_enabled(config.overlay_enabled);
+        input::set_ui_registry(ui);
+        dx12_overlay::set_ui_registry(ui);
         let weak_ui = Arc::downgrade(ui);
         dx12_overlay::set_ui_pump(Arc::new(move |ctx| {
             if let Some(ui) = weak_ui.upgrade() {
                 let titles = ui.panel_titles();
                 ui.render_frame(ctx);
-                let capture = fablex_bridge_api::FableUiBridge::input_capture(&*ui);
-                (titles, capture)
+                (titles, ui.effective_capture())
             } else {
                 Default::default()
             }

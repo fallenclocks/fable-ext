@@ -24,7 +24,10 @@
 //! lost). `run <mod_id>` has the host's normal semantics: an error or quota trip there
 //! quarantines that mod.
 //!
-//! # ImGui wiring sketch (to be done with the overlay work, #16)
+//! # Rendering
+//!
+//! The overlay window lives in `fablex-stage` (`console_window.rs`) and draws through
+//! `fablex_bridge_api::WidgetUi`; this sketch is what it does:
 //!
 //! ```text
 //! // once per frame, inside the console window:
@@ -363,15 +366,12 @@ impl Console {
     /// Diagnostics are read by sequence number, so new ones are never skipped even if
     /// another consumer drains the host's diagnostics in between.
     pub fn sync(&mut self) {
-        let logs = self.host.logs();
-        if logs.len() < self.log_cursor {
-            self.log_cursor = 0;
-        }
-        for entry in &logs[self.log_cursor..] {
+        let (logs, next) = self.host.logs_since(self.log_cursor);
+        for entry in &logs {
             let level = ConsoleLevel::parse(entry.level).unwrap_or(ConsoleLevel::Info);
             self.push_line(LineKind::Log(level), &entry.mod_id, &entry.message);
         }
-        self.log_cursor = logs.len();
+        self.log_cursor = next;
 
         let (diags, next) = self.host.diagnostics_since(self.diag_cursor);
         for d in &diags {
@@ -416,6 +416,12 @@ impl Console {
             dropped_count: self.dropped,
             scroll_to_bottom,
         }
+    }
+
+    /// `true` when lines or filters changed since the last [`Console::view`].
+    #[must_use]
+    pub const fn is_dirty(&self) -> bool {
+        self.dirty
     }
 
     /// Returns the number of stored (unfiltered) lines.
