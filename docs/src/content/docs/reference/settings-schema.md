@@ -7,8 +7,8 @@ A mod can ship an optional `config.ui.toml` next to `config.defaults.toml`. It d
 
 :::note[What exists today]
 - `fablex check` validates the file. Schema or consistency problems emit [`FX-E113`](/reference/error-codes/); disagreement with `config.defaults.toml` emits [`FX-E114`](/reference/error-codes/).
-- The **in-game menu that renders it is not built yet**. It may ship later as a follow-up mod.
-- `fablex.config.set` in Lua does **not** validate against this file yet. The SDK has a shared value validator and clamper intended for both the menu and `config.set`, but it is not wired into Lua.
+- The optional [in-game settings menu](/reference/settings-menu/) renders it as a page per mod (overlay window, F10).
+- `fablex.config.set` in Lua and the menu share one validator: declared keys are type-checked and clamped to this file's bounds.
 :::
 
 ## Shape

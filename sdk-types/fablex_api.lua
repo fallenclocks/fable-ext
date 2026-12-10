@@ -91,6 +91,7 @@ function FablexModInfo.has_domain(domain_name) end
 ---@class FablexConfig
 local FablexConfig = {}
 
+--- Reads a value. `key` may be dotted (`"cheats.damage_scale"`).
 ---@param key string
 ---@param default? FablexJsonValue
 ---@return FablexJsonValue
@@ -99,12 +100,26 @@ function FablexConfig.get(key, default) end
 ---@return table<string, FablexJsonValue>
 function FablexConfig.get_all() end
 
+--- Stores a value (dotted keys allowed) and saves it to the player's override file.
+--- Keys declared in config.ui.toml are checked and clamped; nil resets to the default.
+--- Raises an error for a value of the wrong type. Returns the value actually stored.
 ---@param key string
 ---@param value FablexJsonValue
+---@return FablexJsonValue stored
 function FablexConfig.set(key, value) end
 
+--- Re-reads config files from disk; fires on_change for every value that changed.
 ---@return boolean
 function FablexConfig.reload() end
+
+--- Calls `handler` when one of this mod's values changes (script, settings menu or reload).
+--- With `key_prefix`, only keys equal to it or under it (`"cheats"` matches `"cheats.scale"`).
+--- Returns a subscription id for fablex.events.off.
+---@param key_prefix string
+---@param handler fun(key: string, value: FablexJsonValue, old_value: FablexJsonValue, source: "script"|"menu"|"reload")
+---@return integer subscription_id
+---@overload fun(handler: fun(key: string, value: FablexJsonValue, old_value: FablexJsonValue, source: "script"|"menu"|"reload")): integer
+function FablexConfig.on_change(key_prefix, handler) end
 
 ---@class FablexCoSave
 local FablexCoSave = {}

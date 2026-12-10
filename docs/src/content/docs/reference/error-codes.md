@@ -3,6 +3,8 @@ title: FX-E* Error Code Catalog
 description: Complete structured diagnostic catalog for fablex-scene, fablex-script, fablex-cli, forzatech-bridge, fablex-stage, and MO2 Diagnose.
 ---
 
+Players: [Troubleshooting](/getting-started/troubleshooting/) explains every code below in plain words, and `fablex explain <code>` prints the same text. A test keeps that list and this page in step.
+
 Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs, and `mo2-plugin/fablex_diagnose.py`) adheres to a strict six-field structured schema:
 
 - `code`: Identifier matching `^FX-E[1-4][0-9]{2}$` (warnings use the same `FX-E` form with `severity: "warning"`)

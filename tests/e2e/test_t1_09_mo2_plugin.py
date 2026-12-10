@@ -240,6 +240,13 @@ def test_t1_09_05_live_sync_to_fablex_check_to_diagnose_pipeline(
     org.register_plugin_defaults(diag)
     assert diag.init(org) is True
 
+    # This tree stages mods but not the runtime (no version.dll / fablex_core.dll), so the
+    # real `fablex doctor` must report the install and nothing about the mods themselves.
+    install_only = [diag.shortDescription(k) for k in diag.activeProblems()]
+    assert install_only and all(s.startswith("FableExt install: ") for s in install_only), install_only
+    assert any("version.dll" in s for s in install_only), install_only
+
+    org.setPluginSetting(diag.name(), "run_install_doctor", False)
     problems = diag.activeProblems()
     assert problems == [], (
         f"Expected 0 active problems on clean staged mods, got: "

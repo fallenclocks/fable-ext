@@ -80,3 +80,10 @@ end
 function on_world_ready()
   report("lua.world_ready", true, "on_world_ready fired after " .. ticks .. " ticks")
 end
+
+-- Settings menu demo (config.ui.toml): log every change so the overlay check can confirm
+-- in the runtime log that the menu reached the mod. Not a self-test case.
+fablex.config.on_change("menu_demo", function(key, value, old, source)
+  fablex.log.info(string.format("settings menu: %s = %s (was %s, from %s)",
+    key, tostring(value), tostring(old), source))
+end)
