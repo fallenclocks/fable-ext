@@ -16,6 +16,7 @@ pub mod load_order;
 pub mod manifest;
 pub mod multiplexer;
 pub mod patch;
+pub mod required_ids;
 pub mod rollback;
 pub mod selector;
 pub mod solver;
@@ -29,6 +30,7 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_abi::CRATE_NAME,
     fablex_sdk::CRATE_NAME,
     fablex_bridge_api::CRATE_NAME,
+    fablex_addrlib::CRATE_NAME,
 ];
 
 pub use check::{check_mods_dir, SceneCheckOptions, SceneCheckOutcome};

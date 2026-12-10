@@ -129,6 +129,18 @@ impl ScriptHost {
         &self.shared.multiplexer
     }
 
+    /// Installs the address library and hook provider behind `fablex.addr`.
+    ///
+    /// Call before loading mods. Scripts may only resolve or hook IDs listed in their
+    /// manifest's `requires_ids`.
+    pub fn set_addressing(&self, addressing: Option<Arc<dyn fablex_addrlib::Addressing>>) {
+        *self
+            .shared
+            .addressing
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = addressing;
+    }
+
     /// Returns the cross-VM [`EventBus`].
     #[must_use]
     pub fn event_bus(&self) -> &Arc<EventBus> {

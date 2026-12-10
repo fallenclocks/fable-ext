@@ -105,6 +105,10 @@ impl NativePluginManager {
             cosave_delete: Some(host_cosave_delete),
             get_config_toml: Some(host_get_config_toml),
             query_domain: Some(host_query_domain),
+            resolve_id: Some(crate::addressing::ffi::host_resolve_id),
+            get_build_info: Some(crate::addressing::ffi::host_get_build_info),
+            hook_install: Some(crate::addressing::ffi::host_hook_install),
+            hook_remove: Some(crate::addressing::ffi::host_hook_remove),
         });
         Self {
             plugins: Vec::new(),
@@ -133,9 +137,10 @@ impl NativePluginManager {
                 Ok(())
             }
             Err(err) => {
-                // Detach while the DLL is still mapped, so no callback can be invoked into
-                // unloaded code; only then free the library.
+                // Detach subscriptions and remove hooks while the DLL is still mapped, so no
+                // callback or detour can run into unloaded code; only then free the library.
                 self.detach_mod_subscriptions(mod_id);
+                crate::addressing::unhook_mod(mod_id);
                 drop(lib);
                 Err(err)
             }
@@ -332,6 +337,7 @@ impl NativePluginManager {
         }
         // Drop subscriptions before the library goes away so nothing calls into unloaded code.
         self.detach_mod_subscriptions(&plugin.mod_id);
+        crate::addressing::unhook_mod(&plugin.mod_id);
         drop(plugin);
     }
 
@@ -638,7 +644,7 @@ unsafe extern "C" fn host_query_domain(
     core::ptr::null()
 }
 
-unsafe fn copy_bytes_two_call(
+pub(crate) unsafe fn copy_bytes_two_call(
     bytes: &[u8],
     out_buf: *mut u8,
     buf_cap: usize,

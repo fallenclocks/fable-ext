@@ -31,6 +31,8 @@ pub enum Commands {
     Pack(PackArgs),
     /// Generate or drift-check `sdk-types/fablex_sdk.h` and `sdk-types/fablex_api.lua`.
     Codegen(CodegenArgs),
+    /// Validate, scan and regenerate the address library ID table (`fablex-ids.json`).
+    Addrlib(AddrlibArgs),
     /// Analyze Day-1 Recon Mode reports (`recon_report.json` / `recon.log`) or offline PE32+ binaries.
     Recon(ReconArgs),
 }
@@ -151,4 +153,70 @@ pub struct ReconArgs {
     /// Emit structured `ReconReport` JSON (`schema_version: 1`) on stdout with zero log noise.
     #[arg(long)]
     pub json: bool,
+}
+
+/// Arguments for `fablex addrlib`.
+#[derive(Debug, Clone, Args)]
+pub struct AddrlibArgs {
+    /// Address library action.
+    #[command(subcommand)]
+    pub command: AddrlibCommand,
+}
+
+/// `fablex addrlib` actions.
+#[derive(Debug, Clone, Subcommand)]
+pub enum AddrlibCommand {
+    /// Validate an ID table file.
+    Validate {
+        /// Path to `fablex-ids.json`.
+        table: PathBuf,
+    },
+    /// Resolve every ID against a game EXE on disk and print where each came from.
+    Scan {
+        /// Path to `fablex-ids.json`.
+        #[arg(long)]
+        table: PathBuf,
+        /// Path to the game executable (read locally, never uploaded).
+        #[arg(long)]
+        exe: PathBuf,
+        /// Emit JSON instead of a text summary.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Rescan every ID on a new build, diff against the last known build, and
+    /// optionally write the updated table. Exits 2 when any ID is broken.
+    Regen {
+        /// Path to `fablex-ids.json`.
+        #[arg(long)]
+        table: PathBuf,
+        /// Path to the game executable (read locally, never uploaded).
+        #[arg(long)]
+        exe: PathBuf,
+        /// Steam depot build ID of the installed game.
+        #[arg(long)]
+        steam_build_id: Option<u64>,
+        /// Game EXE version string.
+        #[arg(long, default_value = "")]
+        exe_version: String,
+        /// Write the updated table back to `--table`.
+        #[arg(long)]
+        write: bool,
+        /// Write the Markdown report here.
+        #[arg(long, value_name = "PATH")]
+        report_md: Option<PathBuf>,
+        /// Write the JSON report here.
+        #[arg(long, value_name = "PATH")]
+        report_json: Option<PathBuf>,
+    },
+    /// Write the synthetic sample game EXE and ID table (for testing the pipeline
+    /// without any game files).
+    Sample {
+        /// Output directory.
+        #[arg(long)]
+        out: PathBuf,
+        /// Patch level of the sample: 0 (baseline), 1 (moved code), 2 (moved code
+        /// and one ambiguous signature).
+        #[arg(long, default_value_t = 0)]
+        variant: u8,
+    },
 }

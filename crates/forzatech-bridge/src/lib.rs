@@ -44,6 +44,20 @@ pub const CRATE_NAME: &str = "forzatech-bridge";
 /// Workspace dependencies exposed by `forzatech-bridge`.
 pub const WORKSPACE_DEPS: &[&str] = &["fablex-abi", "fablex-bridge-api", "forzatech-formats"];
 
+/// Copies the running game's main executable image and returns it with its load
+/// base, for the address library resolver. `None` off Windows.
+#[must_use]
+pub fn copy_main_module_image() -> Option<(Vec<u8>, u64)> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        win32::signatures::copy_main_module_image()
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        None
+    }
+}
+
 /// Returns whether the ForzaTech binary format bridge is initialized and ready.
 #[must_use]
 pub fn format_detection_ready() -> bool {

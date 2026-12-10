@@ -367,6 +367,73 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         );
     }
 
+    // Address library: resolve every ID for this build, then disable the mods whose
+    // `requires_ids` did not resolve (FX-E304), with their dependents. This runs before any
+    // file is mounted, so a disabled mod contributes no VFS override or data patch either:
+    // the preflight is re-run with those mods excluded.
+    let (addressing, addr_log) = crate::addressing::boot_for_runtime(&mods_dir, &*bridge);
+    for msg in &addr_log {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-I030",
+                "level": "info",
+                "component": "fablex-addrlib",
+                "message": msg,
+            })
+            .to_string(),
+        );
+    }
+    let required = addressing.filter_required_ids(outcome.resolved_mods.clone());
+    for diag in &required.diagnostics {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": diag.code.as_str(),
+                "level": diag.severity.to_string(),
+                "component": "fablex-addrlib",
+                "message": diag.what,
+                "why": diag.why,
+            })
+            .to_string(),
+        );
+    }
+    let (outcome, disabled_mods) = if required.disabled.is_empty() {
+        (outcome, disabled_mods)
+    } else {
+        let mut disabled_mods = disabled_mods;
+        for id in &required.disabled {
+            if disabled_mods.insert(id.clone()) {
+                emit_log(
+                    &mods_dir,
+                    cw,
+                    &mod_disabled_log_line(
+                        id,
+                        &["FX-E304".to_owned()],
+                        "required address-library IDs did not resolve for this game build",
+                    ),
+                );
+            }
+        }
+        let mut rerun_opts = check_opts.clone();
+        rerun_opts
+            .excluded_mods
+            .extend(disabled_mods.iter().cloned());
+        let rerun = check_with_isolation(&mods_dir, &rerun_opts);
+        for disabled in &rerun.disabled {
+            if disabled_mods.insert(disabled.mod_id.clone()) {
+                emit_log(
+                    &mods_dir,
+                    cw,
+                    &mod_disabled_log_line(&disabled.mod_id, &disabled.codes, &disabled.reason),
+                );
+            }
+        }
+        (rerun.outcome, disabled_mods)
+    };
+
     // Patched cache files and VFS overrides must be live before the game opens any file.
     if let Err(err) = materialize_cache_and_vfs(
         &mods_dir,
@@ -382,6 +449,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
             report.reverted_steps.len()
         ));
     }
+    crate::addressing::set_active(Some(Arc::clone(&addressing)));
 
     let rt = StageRuntime {
         mods_dir,
@@ -461,6 +529,9 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             .is_dir()
             .then_some(cfg_override_dir.clone()),
     }));
+    script_host.set_addressing(
+        crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
+    );
 
     // Native plugins load before Lua so a failing plugin disables its dependents before any
     // of their scripts run.
@@ -936,6 +1007,9 @@ pub fn shutdown_runtime() -> FablexStatus {
                 .dispatch_lifecycle_global("on_shutdown", None);
             live.native_plugins.unload_all();
         }
+        // Unpatch every hook, Lua ones included, so the next boot in this process sees
+        // the original prologues and the signatures still match.
+        crate::addressing::deactivate();
         if let Some(tx) = rt.transaction_log.take() {
             let _ = tx.rollback("runtime shutdown cleanup", std::iter::empty::<String>());
         }

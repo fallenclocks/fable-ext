@@ -26,6 +26,7 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_sdk::CRATE_NAME,
     fablex_bridge_api::CRATE_NAME,
     fablex_scene::CRATE_NAME,
+    fablex_addrlib::CRATE_NAME,
 ];
 
 pub use codegen::generate_luals_stubs;

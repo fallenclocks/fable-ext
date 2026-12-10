@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "addr-hook-test-plugin"
+version = "0.1.0"
+dependencies = [
+ "fablex-abi",
+ "fablex-sdk",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -312,6 +320,7 @@ dependencies = [
 name = "dummy-dx12-host"
 version = "0.1.0"
 dependencies = [
+ "fablex-abi",
  "serde",
  "serde_json",
  "tempfile",
@@ -376,6 +385,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fablex-addrlib"
+version = "0.1.0"
+dependencies = [
+ "fablex-bridge-api",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "fablex-bridge-api"
 version = "0.1.0"
 dependencies = [
@@ -394,6 +414,7 @@ dependencies = [
  "cbindgen",
  "clap",
  "fablex-abi",
+ "fablex-addrlib",
  "fablex-bridge-api",
  "fablex-scene",
  "fablex-script",
@@ -403,6 +424,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "toml 0.8.23",
@@ -424,6 +446,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "fablex-abi",
+ "fablex-addrlib",
  "fablex-bridge-api",
  "fablex-sdk",
  "jsonschema",
@@ -440,6 +463,7 @@ name = "fablex-script"
 version = "0.1.0"
 dependencies = [
  "fablex-abi",
+ "fablex-addrlib",
  "fablex-bridge-api",
  "fablex-scene",
  "fablex-script",
@@ -473,15 +497,18 @@ dependencies = [
  "arc-swap",
  "cc",
  "fablex-abi",
+ "fablex-addrlib",
  "fablex-bridge-api",
  "fablex-scene",
  "fablex-script",
  "fablex-sdk",
  "forzatech-bridge",
  "libloading",
+ "minhook",
  "notify",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "toml 0.8.23",
