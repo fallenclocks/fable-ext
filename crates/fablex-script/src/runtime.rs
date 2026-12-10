@@ -175,6 +175,8 @@ pub(crate) struct HostShared {
     pub soft_overruns: Mutex<Vec<String>>,
     /// Lua time spent per mod in the current frame (hooks, events, `on_tick`, timers).
     pub frame_costs: Mutex<HashMap<String, Duration>>,
+    /// Character data layer (actor events, tags, body packages).
+    pub character: crate::character::CharacterRuntime,
 }
 
 impl HostShared {
@@ -211,6 +213,7 @@ impl HostShared {
             clock_us: AtomicU64::new(0),
             soft_overruns: Mutex::new(Vec::new()),
             frame_costs: Mutex::new(HashMap::new()),
+            character: crate::character::CharacterRuntime::new(),
         }
     }
 

@@ -10,6 +10,8 @@
 #![deny(missing_docs)]
 
 mod bindings;
+mod character;
+mod character_lua;
 pub mod codegen;
 pub mod console;
 pub mod events;
@@ -35,12 +37,16 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_sdk::CRATE_NAME,
     fablex_bridge_api::CRATE_NAME,
     fablex_scene::CRATE_NAME,
+    fablex_character::CRATE_NAME,
     fablex_addrlib::CRATE_NAME,
 ];
 
 pub use codegen::generate_luals_stubs;
 pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
-pub use events::{EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH};
+pub use character::CharacterStats;
+pub use events::{
+    ActorFilter, ActorSubject, EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH,
+};
 pub use frame::{FrameEvent, FrameReport, FrameSettings, ModFrameStats};
 pub use host::{ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};

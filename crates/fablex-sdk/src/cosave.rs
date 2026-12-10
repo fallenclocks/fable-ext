@@ -18,6 +18,9 @@ use crate::fs_util::{atomic_write_file, read_file_bounded, ReadBoundedError};
 /// File extension used for FableExt co-save sidecar files.
 pub const COSAVE_EXTENSION: &str = "fablex";
 
+/// Reserved key of the per-save character seed in the core-issued ID table.
+const CHARACTER_SEED_KEY: &[u8] = b"\0fablex.character.seed";
+
 /// 4-byte file header magic (`"FXCS"`).
 pub const COSAVE_MAGIC: [u8; 4] = *b"FXCS";
 
@@ -939,6 +942,33 @@ impl CoSaveStore {
         self.mod_ledger
             .retain(|m, _| installed.contains(m) || with_data.contains(m));
         report
+    }
+
+    /// Per-save seed for stable character rule picks (`chance` conditions and weighted
+    /// choices). Created on first use from the clock and saved with the co-save, so the same
+    /// actor gets the same pick on every load of this save while a new game gets a fresh mix.
+    ///
+    /// Stored in the core section of the file under a reserved key that no engine identity can
+    /// use (it starts with a NUL byte), so the file format does not change.
+    pub fn character_seed(&mut self) -> u64 {
+        if let Some(&seed) = self.issued_ids.get(CHARACTER_SEED_KEY) {
+            return seed;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        let mut z = nanos ^ ((self as *const Self as usize as u64).rotate_left(32));
+        z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let seed = (z ^ (z >> 31)).max(1);
+        self.issued_ids.insert(CHARACTER_SEED_KEY.to_vec(), seed);
+        seed
+    }
+
+    /// Sets the character seed (tests and tools).
+    pub fn set_character_seed(&mut self, seed: u64) {
+        self.issued_ids.insert(CHARACTER_SEED_KEY.to_vec(), seed);
     }
 
     /// Issues (or returns the already issued) core actor ID for engine identity `key`.

@@ -416,6 +416,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fablex-character"
+version = "0.1.0"
+dependencies = [
+ "fablex-bridge-api",
+ "fablex-scene",
+ "fablex-sdk",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "fablex-cli"
 version = "0.1.0"
 dependencies = [
@@ -425,6 +437,7 @@ dependencies = [
  "fablex-addrlib",
  "fablex-bridge-api",
  "fablex-bxml",
+ "fablex-character",
  "fablex-scene",
  "fablex-script",
  "fablex-sdk",
@@ -475,6 +488,7 @@ dependencies = [
  "fablex-abi",
  "fablex-addrlib",
  "fablex-bridge-api",
+ "fablex-character",
  "fablex-scene",
  "fablex-script",
  "fablex-sdk",

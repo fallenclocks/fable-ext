@@ -181,6 +181,18 @@ pub(crate) fn install_fablex_bindings(
         "interop",
         crate::interop_lua::build_interop_table(vm, host)?,
     )?;
+    fablex_tbl.raw_set(
+        "actors",
+        crate::character_lua::build_actors_table(vm, host, lua)?,
+    )?;
+    fablex_tbl.raw_set(
+        "tags",
+        crate::character_lua::build_tags_table(vm, host, lua)?,
+    )?;
+    fablex_tbl.raw_set(
+        "bodies",
+        crate::character_lua::build_bodies_table(vm, host, lua)?,
+    )?;
     let host_has = Arc::clone(host);
     fablex_tbl.raw_set(
         "has",
@@ -762,10 +774,39 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     let host_on = Arc::clone(host);
     tbl.raw_set(
         "on",
-        lua.create_function(move |_, (topic, func): (String, Function)| {
+        lua.create_function(move |_, (topic, a, b): (String, Value, Option<Function>)| {
             let Some(vm_ref) = weak_vm.upgrade() else {
                 return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
             };
+            // fablex.events.on(topic, fn) or fablex.events.on(topic, filter, fn)
+            let (filter, func) = match (a, b) {
+                (Value::Function(f), None) => (None, f),
+                (Value::Table(t), Some(f)) => (Some(crate::character_lua::parse_filter(&t)?), f),
+                _ => {
+                    return Err(LuaError::RuntimeError(
+                        "fablex.events.on(topic, [filter,] handler): expected a function, or a filter table and a function".to_owned(),
+                    ))
+                }
+            };
+            let is_actor_topic = topic.starts_with(fablex_bridge_api::ACTOR_TOPIC_PREFIX);
+            if filter.is_some() && !is_actor_topic {
+                return Err(LuaError::RuntimeError(format!(
+                    "fablex.events.on: filters only apply to actor topics (actor.*), not '{topic}'"
+                )));
+            }
+            if is_actor_topic
+                && filter.as_ref().is_none_or(crate::events::ActorFilter::is_empty)
+                && host_on.character.first_unfiltered(&vm_ref.mod_id)
+            {
+                host_on.record_log(
+                    &vm_ref.mod_id,
+                    "warn",
+                    format!(
+                        "subscribed to '{topic}' without a filter, so this mod is called for every actor that streams in. Pass a filter, for example fablex.events.on(\"{topic}\", {{ tags = {{ \"{}:my_tag\" }} }}, fn).",
+                        vm_ref.mod_id
+                    ),
+                );
+            }
             let token = vm_ref.register_lua_callback(func)?;
             let weak_inner = Arc::downgrade(&vm_ref);
             let host_dispatch = Arc::clone(&host_on);
@@ -778,10 +819,13 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                     cb.call::<()>((lua_payload, ev_topic))
                 });
             });
-            let sub_id = host_on
-                .event_bus
-                .subscribe(&vm_ref.mod_id, topic, handler)
-                .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
+            let sub_id = match filter {
+                Some(f) => host_on
+                    .event_bus
+                    .subscribe_filtered(&vm_ref.mod_id, topic, f, handler),
+                None => host_on.event_bus.subscribe(&vm_ref.mod_id, topic, handler),
+            }
+            .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
             vm_ref.record_handle(DomainCallbackHandle::EventSub(sub_id));
             Ok(sub_id)
         })?,
@@ -809,6 +853,11 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     tbl.raw_set(
         "emit",
         lua.create_function(move |_, (topic, payload): (String, Option<Value>)| {
+            if topic.starts_with(fablex_bridge_api::ACTOR_TOPIC_PREFIX) {
+                return Err(LuaError::RuntimeError(format!(
+                    "fablex.events.emit: '{topic}' is reserved; actor events come from the game"
+                )));
+            }
             let json_payload = match payload {
                 Some(ref v) => lua_to_json(v)?,
                 None => JsonValue::Null,

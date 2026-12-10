@@ -7,7 +7,7 @@ Players: [Troubleshooting](/getting-started/troubleshooting/) explains every cod
 
 Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs, and `mo2-plugin/fablex_diagnose.py`) adheres to a strict six-field structured schema:
 
-- `code`: Identifier matching `^FX-E[1-4][0-9]{2}$`
+- `code`: Identifier matching `^FX-[EWI][1-6][0-9]{2}$` (the character registry codes `FX-?6xx` carry their default severity in the letter; all others use `E`)
 - `severity`: `"error"`, `"warning"`, or `"info"`
 - `what`: Concise summary of the failure or conflict
 - `mods`: Array of involved `mod_id` strings
@@ -69,6 +69,21 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E503` | `error` | Anti-cheat module loaded in the game process (EasyAntiCheat, BattlEye, ...). fable-ext disables itself completely, recon included. | Launch the game offline without anti-cheat; fable-ext is single-player only. |
 | `FX-W503` | `warning` | Anti-cheat files ship next to the game EXE but no anti-cheat module is loaded. fable-ext arms and re-checks on the first frame. | Nothing to do. |
 | `FX-E504` | `error` | Online session detected. fable-ext refuses to arm (or disarms) until the game restarts offline. | Play offline; fable-ext is single-player only. |
+
+## `FX-?6xx` — Character Registries
+
+Tags, the shared condition engine, body packages, explicit assignments and the user's exclusion list ([Character data](/reference/character-data/)). `fablex check` reports the static ones; the runtime reports the rest once per actor (or once per pair of rules) in the log and the console, and `actor explain` shows the code next to the decision it affected.
+
+| Code | Severity | Meaning | How to Fix |
+| :--- | :--- | :--- | :--- |
+| `FX-E601` | `error` | A `character/tags.json`, `character/bodies.json` or `_user/character_exclusions.json` does not parse or breaks a rule of its schema (unknown key, an ID outside the mod's own namespace, the reserved `core:` namespace, a duplicate ID, an empty `pick`). The whole file is ignored. | Validate against `schemas/character_tags.schema.json`, `schemas/character_bodies.schema.json` or `schemas/character_exclusions.schema.json`. Declare tags, families, packages and rules as `<your mod_id>:<name>`. |
+| `FX-E602` | `error` / `warning` | A reference does not resolve: a package's family, a file a package or `fits` entry lists, a picked package, a tagged package, or a custom condition whose mod is not installed. The thing that refers to it is left out. As a warning: a tag attached but never defined, or a rule that names a tag nothing carries, so it can never match. | Ship the files, fix the IDs, or depend on the mod that declares them. |
+| `FX-E603` | `error` | A body package's mesh is skinned to a bone its family does not declare. Switched on once the mesh format's skeleton data is mapped. | Skin only to the family's bones, or use a family that declares them. |
+| `FX-W604` | `warning` | An outfit declares the families it `fits`, and the body chosen for an actor wearing it is not one of them. At runtime the actor keeps the game's body; `fablex check` reports a rule that pairs such an outfit (by `wearing_tag`) with such a package. | Pick a package of a family the outfit fits, or add the family to the outfit's `fits` entry if it really fits. |
+| `FX-W610` | `warning` | Two mods' rule sets match the same actors. Static when both name the same template or tag (or one matches every actor); otherwise raised the first time it happens at runtime, once per pair of rules. Names the winner and why (priority, specificity, load order). Never disables a mod. | Nothing, if the winner is right. Otherwise reorder, narrow a rule, or raise its `priority`. |
+| `FX-E611` | `error` | Two exclusive claims collide: an `exclusive` rule overlaps another mod's rule, or `fablex.bodies.assign(..., { exclusive = true })` is held by one mod and another mod tries to assign the same actor (refused). | Use one of the mods, or exclude the shared actors from one of them. |
+| `FX-W612` | `warning` | A stored explicit assignment names a package that is not installed. The actor gets the game's body; the assignment stays in the co-save and works again when the package returns. | Reinstall the package's mod, or clear the assignment with `fablex.bodies.clear`. |
+| `FX-I613` | `info` | The actor is excluded by the user's exclusion list (actor, template or tag). Every registry leaves it alone; `fablex.bodies.assign` refuses it. | Nothing; edit `FableExtMods/_user/character_exclusions.json` to change it. |
 
 ## Runtime status codes (`FX-I*` / `FX-W*`)
 
