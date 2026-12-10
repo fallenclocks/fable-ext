@@ -55,6 +55,7 @@ export default defineConfig({
         {
           label: 'Reference',
           items: [
+            { label: 'Stability & Deprecation Policy', slug: 'reference/stability' },
             { label: 'FX-E* Error Code Catalog', slug: 'reference/error-codes' },
             { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
             { label: 'Mesh tools (fablex mesh)', slug: 'reference/mesh-tools' },

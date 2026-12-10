@@ -40,6 +40,7 @@ Run `fablex doctor --json > doctor.json` (or copy the text from the window) and 
 Every FableExt message carries a code such as `FX-E304`. Run `fablex explain FX-E304` for the same text as below. Mod authors: the technical details are in the [error code catalog](/reference/error-codes/).
 
 <!-- BEGIN GENERATED: fablex explain --all --markdown -->
+
 ### `FX-E101`: A mod's manifest.json is broken or missing
 
 FableExt could not read one mod's manifest.json, or the folder name does not match the mod's id. That mod is not loaded.
@@ -417,6 +418,15 @@ A script mod was slowing your game down too much, so FableExt stopped it to prot
 
 *For the mod's author:* Spread work across frames with `fablex.task`, or raise `lua_limits` if the cost is justified.
 
+### `FX-E404`: A Lua mod uses an old FableExt function
+
+The mod calls a function that has a newer replacement. It still works; this is a note for the mod's author.
+
+1. Nothing to do. The mod keeps working.
+2. If you want the note gone, check the mod's Nexus page for an update.
+
+*For the mod's author:* Switch to the replacement named in the message. Deprecated functions keep working for at least six months; see the stability policy.
+
 ### `FX-E403`: FableExt could not save or load its extra save data
 
 Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.
@@ -629,4 +639,5 @@ The mod's save data per character, or in total, hit FableExt's limit, so that wr
 1. If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib` and `mod_actor_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml.
 
 *For the mod's author:* Store less per actor; keep large shared data in the mod's global co-save.
+
 <!-- END GENERATED -->

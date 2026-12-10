@@ -12,6 +12,7 @@
 mod bindings;
 pub mod codegen;
 pub mod console;
+pub mod deprecation;
 pub mod events;
 pub mod frame;
 mod gameplay;
@@ -40,6 +41,7 @@ pub const WORKSPACE_DEPS: &[&str] = &[
 
 pub use codegen::generate_luals_stubs;
 pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
+pub use deprecation::{Deprecation, DEPRECATED_LUA_API};
 pub use events::{EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH};
 pub use frame::{FrameEvent, FrameReport, FrameSettings, ModFrameStats};
 pub use host::{ScriptHost, ScriptHostOptions};
