@@ -20,7 +20,7 @@ These rules apply to every extension point below. Most of them exist because ano
 3. **The core reapplies.** The game rebuilds an actor's model when it streams in or changes equipment. The core reapplies its own registries after every rebuild. A mod sets a value once and never needs a reapply loop.
 4. **Rules are data, evaluated natively.** Distribution, visibility and animation rules are data files read once at boot and evaluated in native code when an actor loads. Script callbacks are for exceptions, not for touching every actor. No Lua runs inside an asset, model or animation hook.
 5. **Control is leased.** Anything that takes an actor over (AI lock, hidden equipment, camera, input) is a lease owned by one mod. The core releases it when the mod asks, when the mod is quarantined or unloaded, and when a save is loaded.
-6. **Protected actors fail closed.** Child-class actors are excluded from every per-actor write API by the core, for every mod. See [Protected actors](#protected-actors).
+6. **Protected actors are guarded by the core.** On child-class actors, ordinary appearance changes from general-rated mods are allowed, a fixed set of sensitive capabilities is refused for every mod, and mature-rated mods are refused entirely. See [Protected actors](#protected-actors).
 7. **Capabilities, not versions.** Engine-side pieces will arrive one at a time after Early Access. Each one is a named capability (`fablex.has("bodies.assign")`), so a framework can ship early and switch features on as they land.
 8. **Every result is explainable.** For any actor, the core can list which mod and which rule chose its body, morphs, attachments, animations and locks.
 
@@ -61,7 +61,7 @@ Each row is a problem that established character mod ecosystems still live with,
 | Animation priority numbers that collide between packs | Priority was a bare number in a folder name | Namespaced IDs, explicit priority, reported ties (item 15) |
 | "Why does this NPC look like this?" has no answer | No record of which mod did what | Design rule 8: `actor explain` in the console and crash bundle (item 5) |
 | Every mod ships its own NPC exclusion list | No shared one | One shared exclusion list every registry honors (item 3) |
-| Child-safety checks done by each mod, by matching names | No core-level guard | Design rule 6: engine-derived class, enforced once, in the core |
+| Child-safety checks done by each mod, by matching names | No core-level guard | Design rule 6: engine-derived class, enforced once, in the core, by capability |
 
 ## Recommended extension points, in priority order
 
@@ -158,26 +158,35 @@ These depend on engine systems nobody outside the studio has seen. If the game p
 
 ## Protected actors
 
-Fable lets the player have children, so child actors exist in this game and this section is not hypothetical.
+Fable lets the player have children, so child actors exist in this game and this section is not hypothetical. An actor whose class is child is a **protected actor**.
 
-**The rule.** An actor whose class is child is a protected actor. For protected actors the core refuses, for every mod and whatever its rating: body assignment, morph and bone-offset writes, attachments, material and overlay changes, hiding equipment, control leases, animation play and replacement by mods, and inclusion in the pose callback. Rules and distribution never match them. Read-only facts and events still work. There is no opt-in at launch.
+The guard is deliberately not a blanket ban. Better faces, hair, eyes, skin textures and outfits for children are an ordinary and popular kind of mod, and the core supports them. The guard splits changes into three groups by what the capability does, because the core can see which API is called but cannot see what a mesh or texture depicts.
 
-Why it does not depend on a mod's declared rating:
+| On a protected actor | From a general-rated mod | From a mature-rated mod |
+| :--- | :--- | :--- |
+| **Ordinary appearance and behaviour:** head, face, hair and eye meshes and morphs; material, texture and overlay changes; outfits; body packages made for the child class; attachments and bone offsets in the head region; single-actor animation replacement; AI and behaviour tweaks; per-actor save data | Allowed | Refused |
+| **Always refused:** hiding or removing equipment; body-shape morphs, bone offsets and extra bones below the head; attachments outside the head region; body packages not made for the child class; control leases and multi-actor animation sets; the pose callback on any bone outside the head region | Refused | Refused |
+| **Read-only facts and events** | Allowed | Allowed |
 
-- A rating is self-declared. A guard that only applies to mods that label themselves is skipped by leaving the label off.
-- Calls can be relayed. A mature-rated mod can call a general-rated framework through the interop registry, and the framework makes the write.
-- Hosts judge the result, not the label.
+How it works:
 
-Details:
-
-- **The class comes from the engine,** never from a mod: an age or class field on the actor, or failing that the template or skeleton the actor uses. If recon finds no such field, the address-library data carries a list of child templates, and that list is a launch blocker for item 9.
-- **Unknown means protected.** If the class of an actor cannot be determined, per-actor writes to it are refused.
-- **Checked at apply time.** The check runs when a change is applied and again on every model rebuild and save load, not only when the assignment is made, so an actor whose class changes is covered and stored data is never applied to a protected actor.
+- **Explicit targeting.** A rule never matches a protected actor unless the rule names the child class. A body package is assignable to a protected actor only if the package declares it was made for that class. A rule written for "all villagers" therefore cannot put an adult body or outfit on a child by accident.
+- **Head region** means the head bone and its descendants, and the meshes skinned only to them. It covers faces, hair, eyes, hats and glasses, and hair physics.
+- **Mature-rated mods are refused entirely** on protected actors, apart from reading facts and receiving events.
+- **Ratings follow calls.** When a mod reaches the core through another mod's interop interface, the strictest rating in the call chain applies. A mature-rated mod cannot borrow a general-rated framework's standing.
+- **The always-refused group does not depend on rating.** A rating is self-declared, so a mislabelled mod gets at most the ordinary group. That is why the capabilities hosts are strictest about are refused for everyone.
+- **The class comes from the engine,** never from a mod: an age or class field on the actor, or failing that the template or skeleton the actor uses. If recon finds no such field, the address-library data carries a list of child templates.
+- **Unknown class.** If an actor's class cannot be determined, it is treated as protected for the always-refused group and for mature-rated mods. Ordinary changes from general-rated mods still apply. If the class cannot be determined for any actor, the always-refused capabilities stay switched off for the whole game until the template list exists; that list blocks them, and nothing else.
+- **Checked at apply time.** The check runs when a change is applied and again on every model rebuild and save load, not only when the assignment is made, so an actor whose class changes is covered and stored data is never applied wrongly.
 - **One place.** The check lives in the core's apply path, under both the Lua and the C ABI entry points. It has its own diagnostic code and appears in `actor explain`.
-- **What it cannot do.** A native plugin has full access to the process, and a whole-file override changes every actor that uses the file. The guard makes the supported APIs safe by default and keeps the core from being the mechanism; it cannot make a hostile mod impossible. Host rules also cover adult characters made to look like children, which no automatic check can see. Authors remain responsible.
-- A later, narrower opt-in for general-audience changes to protected actors (for example an outfit recolour) can be considered after launch. It would never cover hiding equipment, attachments, body assignment or leases.
 
-**Content rating.** `manifest.json` gains an optional `content_rating` (`"general"` by default, or `"mature"`). It is information only: it is passed to mod managers so a collection or profile can see which mods are mature-rated, and it is shown in `fablex check`. The host's own adult tag remains the authority. The core makes no safety decision from it.
+What it cannot do, stated plainly:
+
+- The core cannot judge content. A general-rated mod could ship an unsuitable texture or child body package through the ordinary group, exactly as it could with a whole-file override today. Host moderation covers that, and the mod author answers for it.
+- A native plugin has full access to the process. The guard makes the supported APIs safe by default and keeps the core from being the mechanism; it cannot make a hostile mod impossible.
+- Host rules also cover adult characters made to look like children, which no automatic check can see.
+
+**Content rating.** `manifest.json` gains an optional `content_rating` (`"general"` by default, or `"mature"`). It is passed to mod managers so a collection or profile can see which mods are mature-rated, it is shown in `fablex check`, and it decides the middle column of the table above. The host's own adult tag remains the authority for what a mod page must be tagged as.
 
 ## Baseline support for physics and collision
 
@@ -190,7 +199,7 @@ Soft-body and collision mods are among the most demanding native plugins in any 
 5. **Budget.** Native code cannot be interrupted, so the budget is measured, not enforced mid-call. A plugin that runs over is reported, then called on fewer actors (nearest first), then skipped for a number of frames. The core passes distance and on-screen state, and applies a configurable cap on simulated actors.
 6. **Queries.** Ground height and a simple ray or sphere test against the world, if recon finds the engine functions.
 
-Native only: Lua is too slow for this and may not run on the right thread. SEH isolation applies as for any native hook. Protected actors are never passed to the callback.
+Native only: Lua is too slow for this and may not run on the right thread. SEH isolation applies as for any native hook. For protected actors the callback receives head-region bones only (hair), and never the body.
 
 - *Recon:* the animation update and skinning functions, threading, whether the engine ships cloth or secondary physics (if it does, also expose its per-bone parameters as data), and world collision queries.
 
