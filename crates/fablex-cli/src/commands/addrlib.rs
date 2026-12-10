@@ -11,8 +11,8 @@ use fablex_addrlib::testing::{sample_game, sample_table_json};
 use std::collections::BTreeMap;
 
 use fablex_addrlib::{
-    regenerate, resolve, BuildEntry, IdEntry, IdKind, IdTable, NewBuild, PeImage, ResolveOptions,
-    ResolvedSource, Rva, Signature,
+    discover, regenerate, resolve, BuildEntry, IdEntry, IdKind, IdTable, NewBuild, PeImage,
+    ResolveOptions, ResolvedSource, Rva, Signature,
 };
 use sha2::{Digest, Sha256};
 
@@ -135,6 +135,7 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             println!("wrote {} ({summary})", out.display());
             Ok(ExitCode::SUCCESS)
         }
+        AddrlibCommand::Find { .. } => find(&args.command),
         AddrlibCommand::Sample { out, variant } => {
             let game = match variant {
                 0 => sample_game(0, false, false),
@@ -155,6 +156,240 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn parse_rva(text: &str) -> Result<Rva, String> {
+    let t = text.trim();
+    let hex = t
+        .strip_prefix("0x")
+        .or_else(|| t.strip_prefix("0X"))
+        .unwrap_or(t);
+    u32::from_str_radix(hex, 16)
+        .map(Rva)
+        .map_err(|_| format!("'{text}' is not a hex RVA"))
+}
+
+fn print_json(value: &impl serde::Serialize) -> Result<(), String> {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(value).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+fn print_hits(hits: &[discover::StringHit]) {
+    for h in hits {
+        let uniq = if h.unique { "" } else { " (not unique)" };
+        println!("{}  \"{}\"{uniq}", h.rva, h.text.escape_debug());
+        if h.refs.is_empty() {
+            println!("    no lea references");
+        }
+        for r in &h.refs {
+            match r.function {
+                Some(f) => println!("    lea at {}  in function {f}", r.insn),
+                None => println!(
+                    "    lea at {}  (no unwind data: leaf or unknown function)",
+                    r.insn
+                ),
+            }
+        }
+    }
+}
+
+/// Writes `proposals` into `table_path` as `id` (creating the table if needed).
+fn emit_into(
+    table_path: &Path,
+    id: &str,
+    description: &str,
+    proposals: &[discover::Proposal],
+) -> Result<(), String> {
+    if !fablex_addrlib::table::is_valid_id_name(id) {
+        return Err(format!(
+            "'{id}' is not a valid ID name (lowercase dotted, like game.world_ready)"
+        ));
+    }
+    if proposals.is_empty() {
+        return Err("no working signature to write".to_owned());
+    }
+    let mut table = if table_path.exists() {
+        load_table(table_path)?
+    } else {
+        IdTable::new("fable")
+    };
+    // Keep a path_arg someone already worked out for this ID.
+    let previous_path_arg = table.ids.get(id).and_then(|e| e.path_arg);
+    let previous = table.ids.insert(
+        id.to_owned(),
+        IdEntry {
+            kind: IdKind::Function,
+            description: description.to_owned(),
+            signatures: proposals.iter().map(|p| p.signature.clone()).collect(),
+            path_arg: previous_path_arg,
+        },
+    );
+    table.validate().map_err(|e| e.to_string())?;
+    write_text(table_path, &table.to_json().map_err(|e| e.to_string())?)?;
+    println!(
+        "{} {id} in {} ({} signatures). Run `fablex addrlib regen` on it to record this build's offset.",
+        if previous.is_some() { "replaced" } else { "added" },
+        table_path.display(),
+        proposals.len()
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
+    let AddrlibCommand::Find {
+        exe,
+        grep,
+        string,
+        rva,
+        rtti,
+        self_check,
+        anchors,
+        limit,
+        slots,
+        emit_id,
+        description,
+        into,
+        json,
+    } = cmd
+    else {
+        unreachable!("find() is only called for AddrlibCommand::Find");
+    };
+    let bytes = read(exe)?;
+    let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
+    if image.runtime_function_count() == 0 && !*json {
+        eprintln!("warning: the EXE has no exception directory, so function starts are unknown");
+    }
+
+    if let Some(samples) = self_check {
+        let report = discover::self_check(&image, *samples);
+        if *json {
+            print_json(&report)?;
+        } else {
+            println!(
+                "functions with unwind data: {}\nstrings: {}\ncandidate anchors: {}",
+                report.runtime_functions, report.strings, report.candidates
+            );
+            println!(
+                "sampled {}: string_ref ok {}, pattern ok {}",
+                report.sampled, report.string_ref_ok, report.pattern_ok
+            );
+            if !report.pattern_lengths.is_empty() {
+                let l = &report.pattern_lengths;
+                println!(
+                    "pattern length: shortest {}, median {}, longest {} bytes",
+                    l[0],
+                    l[l.len() / 2],
+                    l[l.len() - 1]
+                );
+            }
+            for (why, n) in &report.failures {
+                println!("  {n} x {why}");
+            }
+            println!("{}", if report.passed() { "PASS" } else { "FAIL" });
+        }
+        return Ok(if report.passed() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(EXIT_BROKEN_IDS)
+        });
+    }
+
+    if let Some(text) = grep {
+        let hits = discover::grep_strings(&image, text, *limit);
+        if *json {
+            print_json(&hits)?;
+        } else {
+            print_hits(&hits);
+            println!("{} strings contain \"{text}\"", hits.len());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if let Some(name) = rtti {
+        let listing = discover::list_vtable(&image, name, *slots)?;
+        if *json {
+            print_json(&listing)?;
+        } else {
+            println!("{} vtable at {}", listing.type_name, listing.vtable);
+            for (i, f) in listing.slots.iter().enumerate() {
+                println!("  [{i}] {f}");
+            }
+            println!(
+                "Use {{ \"kind\": \"vtable_slot\", \"type_name\": \"{}\", \"slot\": N }} in the ID table.",
+                listing.type_name
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // --string or --rva: pick one function, then propose signatures for it.
+    let mut anchor_hits = Vec::new();
+    let function = if let Some(text) = string {
+        let hit = discover::find_string(&image, text)
+            .ok_or_else(|| format!("\"{text}\" is not in the EXE's data sections"))?;
+        let functions: std::collections::BTreeSet<Rva> =
+            hit.refs.iter().filter_map(|r| r.function).collect();
+        if functions.len() != 1 {
+            if *json {
+                print_json(&hit)?;
+            } else {
+                print_hits(std::slice::from_ref(&hit));
+                println!(
+                    "{} functions reference it: pick one and run again with --rva",
+                    functions.len()
+                );
+            }
+            return Ok(ExitCode::from(EXIT_BROKEN_IDS));
+        }
+        anchor_hits.push(hit);
+        functions.into_iter().next().unwrap_or(Rva(0))
+    } else if let Some(text) = rva {
+        let at = parse_rva(text)?;
+        image.function_start(at.0).unwrap_or_else(|| {
+            eprintln!("warning: no unwind data covers {at}; treating it as the function start");
+            at
+        })
+    } else {
+        return Err("give one of --grep, --string, --rva, --rtti or --self-check".to_owned());
+    };
+    for a in anchors {
+        match discover::find_string(&image, a) {
+            Some(hit) => anchor_hits.push(hit),
+            None => eprintln!("warning: anchor \"{a}\" is not in the EXE"),
+        }
+    }
+    let (proposals, notes) = discover::propose_signatures(&image, function, &anchor_hits);
+    if *json {
+        print_json(&serde_json::json!({
+            "function": function,
+            "proposals": proposals,
+            "notes": notes,
+        }))?;
+    } else {
+        println!("function {function}");
+        for p in &proposals {
+            println!(
+                "  {}  ({})",
+                serde_json::to_string(&p.signature).map_err(|e| e.to_string())?,
+                p.note
+            );
+        }
+        for n in &notes {
+            println!("  note: {n}");
+        }
+    }
+    if let (Some(id), Some(path)) = (emit_id, into) {
+        emit_into(path, id, description, &proposals)?;
+    }
+    Ok(if proposals.is_empty() {
+        ExitCode::from(EXIT_BROKEN_IDS)
+    } else {
+        ExitCode::SUCCESS
+    })
 }
 
 /// Stand-in ID resolved from the table's stored offset.
@@ -223,6 +458,7 @@ pub fn standin_table(bytes: &[u8]) -> Result<(IdTable, String), String> {
             kind: IdKind::Function,
             description: description.to_owned(),
             signatures: vec![sig.clone()],
+            path_arg: None,
         };
         let mut table = IdTable::new("selftest-standin");
         table.ids.insert(

@@ -128,6 +128,10 @@ pub struct StageRuntime {
     live: Option<LiveRuntime>,
     frames_ticked: u64,
     world_ready_count: u64,
+    /// What fired the first world-ready (`hook:game.world_loaded`, `dev...`, `notify`).
+    world_ready_source: Option<String>,
+    /// Which lifecycle IDs are hooked on this build.
+    lifecycle: crate::lifecycle::BindReport,
     /// Preflight options from Stage 0, reused to remount without mods disabled in Stage 1.
     check_opts: SceneCheckOptions,
     /// Save file the current co-save belongs to (last save written or loaded).
@@ -563,6 +567,11 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         ));
     }
     crate::addressing::set_active(Some(Arc::clone(&addressing)));
+    // Lifecycle hooks (game.world_loaded / save_game / load_game) once their IDs exist.
+    let lifecycle = crate::lifecycle::bind(&addressing);
+    for line in lifecycle.log_lines() {
+        emit_log(&mods_dir, cw, &line);
+    }
 
     let rt = StageRuntime {
         mods_dir,
@@ -578,6 +587,8 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         live: None,
         frames_ticked: 0,
         world_ready_count: 0,
+        world_ready_source: None,
+        lifecycle,
         current_save: None,
         unread_cosave: None,
         crashwatch,
@@ -958,6 +969,10 @@ pub fn tick_runtime(dt_seconds: f32) -> FablexStatus {
 }
 
 fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
+    if rt.live.is_none() {
+        return;
+    }
+    apply_lifecycle_events_locked(rt);
     let Some(live) = rt.live.as_mut() else {
         return;
     };
@@ -1102,6 +1117,8 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
             .iter()
             .any(|m| m == NATIVE_MOD_ID),
         world_ready_count: rt.world_ready_count,
+        world_ready_source: rt.world_ready_source.clone(),
+        world_hook_bound: rt.lifecycle.world_bound(),
         hot_reload_enabled: rt.boot_cfg.dev_hot_reload,
         lua_mod_dir: rt
             .resolved_mods
@@ -1264,6 +1281,9 @@ fn fire_world_ready_locked(rt: &mut StageRuntime, source: &str) {
         return;
     };
     rt.world_ready_count += 1;
+    if rt.world_ready_source.is_none() {
+        rt.world_ready_source = Some(source.to_owned());
+    }
     rt.log(
         &serde_json::json!({
             "code": "FX-I004",
@@ -1305,6 +1325,10 @@ pub fn notify_game_saved(save_path: &Path) -> Result<PathBuf, String> {
     if rt.live.is_none() {
         boot_stage1_locked(rt, "game-saved");
     }
+    game_saved_locked(rt, save_path)
+}
+
+fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf, String> {
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
     let payload = serde_json::json!({ "save_path": save_path.to_string_lossy() });
     let _ = live.script_host.dispatch_lifecycle_global("on_save", None);
@@ -1361,6 +1385,10 @@ pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
     if rt.live.is_none() {
         boot_stage1_locked(rt, "game-loaded");
     }
+    game_loaded_locked(rt, save_path)
+}
+
+fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), String> {
     let sidecar = cosave_path_for_save(save_path);
     let file_present = sidecar.is_file();
     rt.unread_cosave = None;
@@ -1425,6 +1453,58 @@ pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
         .emit(TOPIC_GAME_LOADED, &payload);
     let _ = live.script_host.dispatch_lifecycle_global("on_load", None);
     Ok(())
+}
+
+/// Applies lifecycle events queued by the game hooks since the last frame
+/// (`game.world_loaded`, `game.save_game`, `game.load_game`), in order.
+fn apply_lifecycle_events_locked(rt: &mut StageRuntime) {
+    use crate::lifecycle::{LifecycleKind, ID_WORLD_LOADED};
+    for ev in crate::lifecycle::drain_events() {
+        match ev.kind {
+            LifecycleKind::WorldLoaded => {
+                fire_world_ready_locked(rt, &format!("hook:{ID_WORLD_LOADED}"));
+            }
+            LifecycleKind::Saved | LifecycleKind::Loaded => {
+                let path = ev.path.or_else(|| {
+                    rt.boot_cfg.lifecycle_save_dir.as_deref().and_then(|d| {
+                        crate::lifecycle::newest_save_in(Path::new(&crate::lifecycle::expand_env(
+                            d,
+                        )))
+                    })
+                });
+                let Some(path) = path else {
+                    rt.log(
+                        &serde_json::json!({
+                            "code": "FX-W060",
+                            "level": "warn",
+                            "component": "fablex-lifecycle",
+                            "message": "The game saved or loaded, but no save path is known: set path_arg on the ID or lifecycle.save_dir in fablex.toml. Co-save skipped.",
+                            "id": ev.kind.id(),
+                        })
+                        .to_string(),
+                    );
+                    continue;
+                };
+                let result = if ev.kind == LifecycleKind::Saved {
+                    game_saved_locked(rt, &path).map(|_| ())
+                } else {
+                    game_loaded_locked(rt, &path)
+                };
+                if let Err(e) = result {
+                    rt.log(
+                        &serde_json::json!({
+                            "code": "FX-W060",
+                            "level": "warn",
+                            "component": "fablex-lifecycle",
+                            "message": format!("Lifecycle event failed: {e}"),
+                            "id": ev.kind.id(),
+                        })
+                        .to_string(),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Reads a co-save, retrying briefly on I/O errors (scanners and sync tools hold files open).

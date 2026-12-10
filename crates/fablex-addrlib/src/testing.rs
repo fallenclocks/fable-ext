@@ -41,6 +41,7 @@ struct Section {
 pub struct PeBuilder {
     image_base: u64,
     sections: Vec<Section>,
+    data_dirs: [(u32, u32); 16],
 }
 
 impl Default for PeBuilder {
@@ -60,7 +61,15 @@ impl PeBuilder {
         Self {
             image_base: DEFAULT_IMAGE_BASE,
             sections: Vec::new(),
+            data_dirs: [(0, 0); 16],
         }
+    }
+
+    /// Sets data directory `index` (for example 3, the exception table) to `rva`/`size`.
+    #[must_use]
+    pub const fn data_directory(mut self, index: usize, rva: u32, size: u32) -> Self {
+        self.data_dirs[index] = (rva, size);
+        self
     }
 
     /// Overrides the preferred image base.
@@ -116,6 +125,10 @@ impl PeBuilder {
         put32(out, oh + 56, self.size_of_image());
         put32(out, oh + 60, HEADERS_SIZE as u32);
         put32(out, oh + 108, 16);
+        for (i, (rva, size)) in self.data_dirs.iter().enumerate() {
+            put32(out, oh + 112 + i * 8, *rva);
+            put32(out, oh + 116 + i * 8, *size);
+        }
         let table = oh + OPTIONAL_HEADER_SIZE;
         for (i, s) in self.sections.iter().enumerate() {
             let at = table + i * 40;

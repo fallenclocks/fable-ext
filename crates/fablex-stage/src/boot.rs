@@ -58,6 +58,9 @@ pub struct BootConfig {
     pub lua_slow_mod_us: u64,
     /// `lua.throttle_slow_mods`: throttle slow mods (`true`) or only warn (`false`).
     pub lua_throttle_slow_mods: bool,
+    /// `lifecycle.save_dir`: the game's save folder (`%VAR%` expanded), used to find
+    /// the save file when the save/load hooks have no `path_arg`.
+    pub lifecycle_save_dir: Option<String>,
 }
 
 /// Default for [`BootConfig::lua_frame_budget_us`] (2 ms).
@@ -89,6 +92,7 @@ impl Default for BootConfig {
             lua_frame_budget_us: DEFAULT_LUA_FRAME_BUDGET_US,
             lua_slow_mod_us: DEFAULT_LUA_SLOW_MOD_US,
             lua_throttle_slow_mods: true,
+            lifecycle_save_dir: None,
         }
     }
 }
@@ -125,6 +129,12 @@ impl BootConfig {
                 cfg.stage1_fallback_seconds = u64::try_from(secs).unwrap_or(0);
             }
         }
+        cfg.lifecycle_save_dir = val
+            .get("lifecycle")
+            .and_then(|l| l.get("save_dir"))
+            .and_then(toml::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned);
         if let Some(dev) = val.get("dev") {
             cfg.dev_world_ready_after_frames = dev
                 .get("world_ready_after_frames")
@@ -209,10 +219,14 @@ mod tests {
     #[test]
     fn parses_fallback_and_dev_settings() {
         let cfg = BootConfig::parse(
-            "[boot]\nstage1_fallback_seconds = 0\n[dev]\nworld_ready_after_frames = 5\n",
+            "[boot]\nstage1_fallback_seconds = 0\n[dev]\nworld_ready_after_frames = 5\n[lifecycle]\nsave_dir = '%LOCALAPPDATA%\\Fable\\Saves'\n",
         );
         assert_eq!(cfg.stage1_fallback_seconds, 0);
         assert_eq!(cfg.dev_world_ready_after_frames, Some(5));
+        assert_eq!(
+            cfg.lifecycle_save_dir.as_deref(),
+            Some("%LOCALAPPDATA%\\Fable\\Saves")
+        );
         assert!(!cfg.dev_hot_reload);
         assert!(BootConfig::parse("[dev]\nhot_reload = true\n").dev_hot_reload);
         assert_eq!(BootConfig::parse("not toml ["), BootConfig::default());

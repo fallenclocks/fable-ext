@@ -231,4 +231,57 @@ pub enum AddrlibCommand {
         #[arg(long, default_value_t = 0)]
         variant: u8,
     },
+    /// Find candidate functions in a game EXE and propose signatures for new IDs
+    /// (release-day discovery). Reads the EXE on disk; never runs it.
+    ///
+    /// Give exactly one of --grep, --string, --rva, --rtti or --self-check. Output holds
+    /// RVAs, the game's own strings and short byte patterns: keep it on this PC, except
+    /// for the signatures that go into the ID table pull request.
+    Find {
+        /// Game executable (read locally).
+        #[arg(long)]
+        exe: PathBuf,
+        /// List strings that contain this text (case-insensitive), with the functions
+        /// that reference them.
+        #[arg(long, group = "query")]
+        grep: Option<String>,
+        /// Exact string: show the functions that reference it and propose signatures
+        /// for the function when exactly one function references it.
+        #[arg(long, group = "query")]
+        string: Option<String>,
+        /// RVA inside a function (hex, `0x` optional): propose signatures for the
+        /// function that contains it.
+        #[arg(long, group = "query")]
+        rva: Option<String>,
+        /// RTTI class (`Player`, `ns::Player` or decorated `.?AVPlayer@@`): list its
+        /// vtable slots.
+        #[arg(long, group = "query")]
+        rtti: Option<String>,
+        /// Prove the discovery pipeline on this EXE with N sample strings.
+        #[arg(long, group = "query", value_name = "N", num_args = 0..=1, default_missing_value = "20")]
+        self_check: Option<usize>,
+        /// Extra anchor strings for --rva (each must be referenced once, from inside
+        /// the function).
+        #[arg(long = "anchor")]
+        anchors: Vec<String>,
+        /// Most strings listed by --grep.
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+        /// Most vtable slots listed by --rtti.
+        #[arg(long, default_value_t = 64)]
+        slots: u32,
+        /// Write the proposed signatures into a table as this ID (with --string or --rva).
+        #[arg(long, requires = "into")]
+        emit_id: Option<String>,
+        /// Description stored with --emit-id.
+        #[arg(long, default_value = "")]
+        description: String,
+        /// ID table that --emit-id writes to (created if missing). Use a local
+        /// candidates file, then copy reviewed entries into data/addrlib.
+        #[arg(long)]
+        into: Option<PathBuf>,
+        /// Emit JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
 }

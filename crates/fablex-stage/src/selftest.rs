@@ -377,6 +377,12 @@ pub const CATALOGUE: &[CaseDef] = &[
         Source::Runtime,
     ),
     case(
+        "world.hook",
+        "World ready came from the game's world-loaded hook (game.world_loaded)",
+        Gate::World,
+        Source::Runtime,
+    ),
+    case(
         "lua.world_ready",
         "Lua on_world_ready fired",
         Gate::World,
@@ -587,6 +593,10 @@ pub struct TickFacts {
     pub native_loaded: bool,
     /// Times `on_world_ready` fired.
     pub world_ready_count: u64,
+    /// What fired the first world-ready (`hook:game.world_loaded`, `dev.…`, `notify`).
+    pub world_ready_source: Option<String>,
+    /// `true` when the `game.world_loaded` lifecycle hook is installed.
+    pub world_hook_bound: bool,
     /// `true` when `dev.hot_reload` is on.
     pub hot_reload_enabled: bool,
     /// Lua test mod directory (for the hot-reload case).
@@ -1047,6 +1057,23 @@ impl Runner {
             if self.wants("world.ready") {
                 let detail = format!("after {since_live} frames");
                 self.settle("world.ready", Status::Pass, &detail, frame);
+            }
+            if self.wants("world.hook") {
+                let source = facts.world_ready_source.as_deref().unwrap_or("unknown");
+                let (st, detail) = if source.starts_with("hook:") {
+                    (Status::Pass, format!("source {source}"))
+                } else if facts.world_hook_bound {
+                    (
+                        Status::Fail,
+                        format!("hook bound but world ready came from {source} first"),
+                    )
+                } else {
+                    (
+                        Status::Skip,
+                        format!("no game.world_loaded ID for this build (source {source})"),
+                    )
+                };
+                self.settle("world.hook", st, &detail, frame);
             }
         }
         if let Some(world_at) = self.world_since_frame {
@@ -1547,6 +1574,31 @@ mod tests {
         assert_eq!(r.status("domains.contract"), Some(Status::Skip));
         r.on_cosave_result(Ok("ok".into()), 4);
         assert_eq!(r.status("cosave.disk_roundtrip"), Some(Status::Pass));
+    }
+
+    #[test]
+    fn world_hook_case_reflects_the_world_ready_source() {
+        let run = |source: &str, bound: bool| {
+            let mut r = Runner::in_memory(plan(&["world.ready", "world.hook"]));
+            let _ = r.on_tick(&TickFacts {
+                frames_ticked: 1,
+                world_ready_count: 1,
+                world_ready_source: Some(source.into()),
+                world_hook_bound: bound,
+                stage1_trigger: "present".into(),
+                ..TickFacts::default()
+            });
+            r.status("world.hook")
+        };
+        assert_eq!(run("hook:game.world_loaded", true), Some(Status::Pass));
+        assert_eq!(
+            run("dev.world_ready_after_frames", true),
+            Some(Status::Fail)
+        );
+        assert_eq!(
+            run("dev.world_ready_after_frames", false),
+            Some(Status::Skip)
+        );
     }
 
     #[test]
