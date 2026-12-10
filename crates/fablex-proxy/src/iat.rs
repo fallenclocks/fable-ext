@@ -126,16 +126,21 @@ pub(crate) unsafe extern "system" fn dll_main_impl(
             // SAFETY: Pure in-memory PE64 header + IAT scan of the already-mapped host EXE.
             unsafe { install_exe_iat_hooks() }
         };
-        if plan_bootstrap(patched, force_fallback) == BootstrapPlan::FallbackThread {
-            spawn_fallback_bootstrap_thread();
-        }
+        // Always start the fallback thread (the bootstrap is a `Once`). With IAT hooks in
+        // place it waits first so the hooked call normally wins on the game's own thread;
+        // it only boots if no hooked import was ever reached outside the loader lock.
+        let delay_ms = match plan_bootstrap(patched, force_fallback) {
+            BootstrapPlan::FallbackThread => 0,
+            BootstrapPlan::IatHooks => IAT_SAFETY_NET_DELAY_MS,
+        };
+        spawn_fallback_bootstrap_thread(delay_ms);
     }
     windows::core::BOOL::from(true)
 }
 
 /// Host EXE path (kernel32 only, safe under the loader lock).
 fn host_exe_path_lossy() -> String {
-    let mut buf = [0u16; 1024];
+    let mut buf = vec![0u16; 32_768];
     // SAFETY: `buf` is writable; NULL module = host EXE.
     let len = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
     String::from_utf16_lossy(&buf[..len.min(buf.len())])
@@ -158,12 +163,20 @@ fn set_env(name: &str, value: &str) {
     };
 }
 
-unsafe extern "system" fn fallback_bootstrap_thread(_param: *mut c_void) -> u32 {
+/// How long the safety-net thread waits when IAT hooks are installed.
+const IAT_SAFETY_NET_DELAY_MS: u32 = 5_000;
+
+unsafe extern "system" fn fallback_bootstrap_thread(param: *mut c_void) -> u32 {
+    let delay_ms = param as usize as u32;
+    if delay_ms > 0 {
+        // SAFETY: No preconditions.
+        unsafe { windows::Win32::System::Threading::Sleep(delay_ms) };
+    }
     ensure_core_bootstrapped(BootPath::FallbackThread);
     0
 }
 
-fn spawn_fallback_bootstrap_thread() {
+fn spawn_fallback_bootstrap_thread(delay_ms: u32) {
     // SAFETY: `CreateThread` is permitted under the loader lock; the new thread cannot run
     // its start routine until process initialization releases the lock.
     if let Ok(handle) = unsafe {
@@ -171,7 +184,7 @@ fn spawn_fallback_bootstrap_thread() {
             None,
             0,
             Some(fallback_bootstrap_thread),
-            None,
+            Some(delay_ms as usize as *const c_void),
             THREAD_CREATION_FLAGS(0),
             None,
         )

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use fablex_bridge_api::UiDrawContext;
 use imgui::{DrawCmd, DrawIdx, DrawVert, TextureId};
 use windows::core::{s, Interface, PCSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
     ID3DBlob, ID3DInclude, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -58,7 +58,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGISwapChain, IDXGISwapChain1, IDXGISwapChain3};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 use crate::dxgi_classify::{classify_dxgi_format, should_hook_command_queue_type, HdrColorMode};
@@ -223,7 +223,12 @@ unsafe impl Send for OverlayRenderer {}
 impl Drop for OverlayRenderer {
     fn drop(&mut self) {
         // Let in-flight overlay work finish before its allocators and buffers are freed.
-        let _ = self.wait_fence(self.fence_value, IDLE_WAIT_MS);
+        // If the GPU still holds them after the bounded wait, leak them instead of freeing
+        // memory the GPU may still read.
+        if !self.wait_fence(self.fence_value, IDLE_WAIT_MS) {
+            std::mem::forget(std::mem::take(&mut self.frames));
+            std::mem::forget(self.cmd_list.clone());
+        }
         if !self.fence_event.is_invalid() {
             let _ = unsafe { CloseHandle(self.fence_event) };
         }
@@ -300,6 +305,15 @@ pub(crate) fn observe_swapchain_created(
                 if should_hook_command_queue_type(desc.Type.0) {
                     let mut guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
                     let key = raw_swapchain as usize;
+                    // A new swapchain at a recycled address must not reuse the old one's
+                    // backbuffers and RTVs.
+                    if guard
+                        .renderer
+                        .as_ref()
+                        .is_some_and(|r| r.swapchain_raw == key)
+                    {
+                        guard.renderer = None;
+                    }
                     guard.swapchain_queues.retain(|(sc, _)| *sc != key);
                     if guard.swapchain_queues.len() >= MAX_SWAPCHAIN_QUEUES {
                         guard.swapchain_queues.remove(0);
@@ -986,10 +1000,15 @@ fn wait_fence(fence: &ID3D12Fence, event: HANDLE, value: u64, timeout_ms: u32) -
     if value == 0 || unsafe { fence.GetCompletedValue() } >= value {
         return true;
     }
+    // A completion registered by an earlier, timed-out wait may have signalled the event
+    // since; clear it so it cannot satisfy this wait.
+    let _ = unsafe { ResetEvent(event) };
     if unsafe { fence.SetEventOnCompletion(value, event) }.is_err() {
         return false;
     }
-    (unsafe { WaitForSingleObject(event, timeout_ms) }) == WAIT_OBJECT_0
+    let _ = unsafe { WaitForSingleObject(event, timeout_ms) };
+    // Trust the fence, not the event.
+    (unsafe { fence.GetCompletedValue() }) >= value
 }
 
 fn transition_barrier(

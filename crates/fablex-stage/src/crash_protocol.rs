@@ -885,12 +885,16 @@ pub(crate) mod win_host {
     impl Drop for CrashWatchSession {
         fn drop(&mut self) {
             // Restore the previous filter, unless someone replaced ours after we installed it.
-            let previous = PREVIOUS_FILTER.swap(0, Ordering::AcqRel);
+            let previous = PREVIOUS_FILTER.load(Ordering::Acquire);
             // SAFETY: Re-installing a filter pointer previously returned by the OS (or none).
             let current = unsafe { SetUnhandledExceptionFilter(filter_from_addr(previous)) };
             let ours = unhandled_exception_filter as *const () as usize;
-            if filter_addr(current) != ours {
-                // SAFETY: Putting back whatever another component installed over ours.
+            if filter_addr(current) == ours {
+                PREVIOUS_FILTER.store(0, Ordering::Release);
+            } else {
+                // Someone installed over us and may still chain to our filter: put theirs
+                // back and keep PREVIOUS_FILTER so our (now inert) filter still chains on.
+                // SAFETY: Re-installing the filter the OS just returned.
                 let _ = unsafe { SetUnhandledExceptionFilter(current) };
             }
 
@@ -995,7 +999,10 @@ pub(crate) mod win_host {
         if FILTER_ENTERED.swap(1, Ordering::AcqRel) != 0 {
             // A second thread crashed while the first is dumping: let that dump finish first.
             let done_raw = DONE_EVENT_HANDLE.load(Ordering::Acquire);
-            if done_raw != 0 {
+            let watcher_ready = active_shm().is_some_and(|shm| {
+                shm.watcher_state.load(Ordering::Acquire) == WATCHER_STATE_READY
+            });
+            if done_raw != 0 && watcher_ready {
                 // SAFETY: Bounded wait on our own event handle.
                 let _ =
                     unsafe { WaitForSingleObject(HANDLE(done_raw as *mut c_void), DUMP_WAIT_MS) };
@@ -1042,7 +1049,11 @@ pub(crate) mod win_host {
             }
         }
 
-        chain_previous(ep)
+        let result = chain_previous(ep);
+        // If the process survives (a chained filter returned CONTINUE_EXECUTION, or the
+        // game called UnhandledExceptionFilter from its own handler), re-arm for the next crash.
+        FILTER_ENTERED.store(0, Ordering::Release);
+        result
     }
 
     fn locate_crashwatch_exe() -> Option<PathBuf> {

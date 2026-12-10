@@ -298,6 +298,13 @@ fn hook_game_swapchain_vtable(raw_swapchain: *mut c_void) {
                    target: *mut c_void,
                    detour: *mut c_void,
                    slot: &AtomicUsize| {
+        // One trampoline slot per method: a second, different implementation (a wrapper
+        // swapchain created after the native one, or vice versa) would overwrite the slot
+        // and make the first implementation's detour call the wrong original. Keep the
+        // first hook only.
+        if slot.load(Ordering::Acquire) != 0 {
+            return;
+        }
         if install_unique_hook(seen, target, detour, slot) {
             new_targets.push(target);
         }
