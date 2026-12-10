@@ -69,7 +69,6 @@ mod win_host {
     use std::ffi::{c_void, OsStr};
     use std::fs;
     use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
     use std::time::Duration;
 
     use windows::core::{s, w, IUnknown, Interface, PCWSTR};
@@ -460,7 +459,7 @@ mod win_host {
                 let _ = unsafe { (core.shutdown)() };
             }
             HostMode::HotReload => {
-                prepare_hot_reload_lua_mods(&args.mods_dir)?;
+                super::prepare_hot_reload_lua_mods(&args.mods_dir)?;
                 let _ = unsafe { (core.shutdown)() };
                 let rc = unsafe { (core.bootstrap)() };
                 if rc != 0 {
@@ -609,11 +608,7 @@ fn main() {
 
     #[cfg(not(windows))]
     {
-        let _ = (
-            &prepare_hot_reload_lua_mods,
-            &zip::CompressionMethod::Stored,
-        );
-        let _ = tempfile::tempdir();
+        let _ = &prepare_hot_reload_lua_mods;
         println!(
             "dummy-dx12-host ({:?}, mods_dir={}) requires Windows x64 + DX12 WARP",
             args.mode,

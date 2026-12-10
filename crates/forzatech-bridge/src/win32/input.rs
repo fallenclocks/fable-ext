@@ -41,6 +41,7 @@ pub(crate) fn set_capture_state(capture: InputCaptureState) {
 
 /// Returns the active input capture state.
 #[must_use]
+#[allow(dead_code)]
 pub(crate) fn get_capture_state() -> InputCaptureState {
     InputCaptureState {
         keyboard: CAPTURE_KEYBOARD.load(Ordering::Acquire),
@@ -60,7 +61,9 @@ pub(crate) fn attach_hwnd(hwnd: HWND) {
         .is_ok()
     {
         // SAFETY: `hwnd` is a valid swapchain target window; store original WndProc before redirecting.
-        let prev = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, overlay_wnd_proc as isize) };
+        let prev = unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, overlay_wnd_proc as *const () as isize)
+        };
         if prev != 0 {
             ORIG_WNDPROC.store(prev, Ordering::Release);
         } else {
