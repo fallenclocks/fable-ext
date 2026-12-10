@@ -168,12 +168,14 @@ pub(crate) type OverlayUiPump = Arc<
 >;
 
 /// Longest a frame may wait for the GPU to release that frame's allocator before the
-/// overlay skips drawing for the frame instead of stalling the game.
-const FRAME_WAIT_MS: u32 = 1_000;
-/// Longest `ResizeBuffers` / teardown waits for the overlay's in-flight work.
+/// overlay skips drawing for the frame instead of stalling the game. Kept tiny: the
+/// game's Present is blocked (with the overlay lock held) for the whole wait.
+const FRAME_WAIT_MS: u32 = 2;
+/// Longest `ResizeBuffers` / normal teardown waits for the overlay's in-flight work.
 const IDLE_WAIT_MS: u32 = 2_000;
-/// Consecutive skipped frames after which the overlay switches itself off.
-const MAX_CONSECUTIVE_SKIPS: u32 = 3;
+/// Consecutive skipped frames (about two seconds at 60 fps) after which the overlay
+/// switches itself off. A GPU-bound game can skip a few frames without losing it.
+const MAX_CONSECUTIVE_SKIPS: u32 = 120;
 /// How many swapchain -> creation-queue bindings to remember.
 const MAX_SWAPCHAIN_QUEUES: usize = 4;
 
@@ -215,6 +217,8 @@ struct OverlayRenderer {
     imgui_ctx: imgui::Context,
     swapchain_raw: usize,
     consecutive_skips: u32,
+    /// How long `Drop` waits for in-flight work. Zero when giving up on a stuck GPU.
+    teardown_wait_ms: u32,
 }
 
 // SAFETY: `OverlayRenderer` is exclusively accessed under `OVERLAY_STATE` Mutex.
@@ -222,12 +226,22 @@ unsafe impl Send for OverlayRenderer {}
 
 impl Drop for OverlayRenderer {
     fn drop(&mut self) {
-        // Let in-flight overlay work finish before its allocators and buffers are freed.
-        // If the GPU still holds them after the bounded wait, leak them instead of freeing
-        // memory the GPU may still read.
-        if !self.wait_fence(self.fence_value, IDLE_WAIT_MS) {
+        // Let in-flight overlay work finish before anything it references is freed. If the
+        // GPU still holds it after the bounded wait, leak every object the recorded work
+        // can touch (allocators, command list, heaps, root signature, PSOs, font texture,
+        // upload buffers, fence) and the fence event, which a pending
+        // SetEventOnCompletion may still signal. Backbuffers are not leaked: they belong
+        // to the swapchain, and ResizeBuffers needs every reference released.
+        if !self.wait_fence(self.fence_value, self.teardown_wait_ms) {
             std::mem::forget(std::mem::take(&mut self.frames));
+            std::mem::forget(std::mem::take(&mut self.psos));
             std::mem::forget(self.cmd_list.clone());
+            std::mem::forget(self.rtv_heap.clone());
+            std::mem::forget(self.srv_heap.clone());
+            std::mem::forget(self.root_sig.clone());
+            std::mem::forget(self.font_tex.clone());
+            std::mem::forget(self.fence.clone());
+            return;
         }
         if !self.fence_event.is_invalid() {
             let _ = unsafe { CloseHandle(self.fence_event) };
@@ -497,6 +511,10 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
     if give_up {
         // The GPU keeps holding our previous frames: stop drawing rather than stall the game.
         set_overlay_enabled(false);
+        if let Some(ref mut renderer) = guard.renderer {
+            // The GPU is evidently stuck on our work: don't add a teardown stall on top.
+            renderer.teardown_wait_ms = 0;
+        }
         guard.renderer = None;
         if let Some(ref recon) = guard.recon {
             recon.record_dxgi(format!(
@@ -598,6 +616,7 @@ impl OverlayRenderer {
             imgui_ctx,
             swapchain_raw,
             consecutive_skips: 0,
+            teardown_wait_ms: IDLE_WAIT_MS,
         })
     }
 
