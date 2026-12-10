@@ -1,0 +1,25 @@
+# Paths that need an in-game test report before a pull request can merge.
+#
+# Read by scripts/ingame-report/verify_report.py from the default branch, so a pull request
+# cannot loosen this list for itself. `**` matches across folders, `*` within one folder.
+# Changes to docs, the Lua API surface, the CLI, formats and tooling do not need a report.
+
+# Proxy DLL (version.dll / winhttp.dll): the first code that runs in the game.
+crates/fablex-proxy/**
+
+# Runtime core: boot stages, safety gate, native loader, SEH guard, crash watcher.
+crates/fablex-stage/src/**
+crates/fablex-stage/build.rs
+crates/fablex-stage/Cargo.toml
+
+# Engine bridge: DX12 hooks, Present and swapchain detours, overlay, input, VFS (asset loading).
+crates/forzatech-bridge/src/**
+crates/forzatech-bridge/Cargo.toml
+
+# Address library resolution and the shipped ID table (what the hooks attach to).
+crates/fablex-addrlib/src/**
+data/addrlib/**
+
+# Asset loading: virtual file system and file multiplexer.
+crates/fablex-scene/src/vfs.rs
+crates/fablex-scene/src/multiplexer.rs

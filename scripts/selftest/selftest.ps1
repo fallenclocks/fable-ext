@@ -45,6 +45,10 @@
 
 .PARAMETER RenderReport
   Only rebuild report.html and summary.txt from an existing run folder.
+
+.PARAMETER SignKey
+  Optional SSH private key (trusted testers only) used to sign ingame-report.json with
+  ssh-keygen -Y sign. Defaults to the FABLEXT_SIGNING_KEY environment variable.
 #>
 [CmdletBinding()]
 param(
@@ -58,13 +62,15 @@ param(
     [switch]$AllowOtherMods,
     [switch]$KeepInstalled,
     [switch]$NoOpen,
-    [string]$RenderReport = ''
+    [string]$RenderReport = '',
+    [string]$SignKey = $env:FABLEXT_SIGNING_KEY
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'
 
 $BundleDir = $PSScriptRoot
+. (Join-Path $PSScriptRoot 'ingame-report.ps1')
 $MarkerName = '.fablex-selftest'
 $ResultsRel = '_runtime\selftest\results.jsonl'
 
@@ -808,6 +814,10 @@ if ($RenderReport) {
     $meta = Get-Content -LiteralPath (Join-Path $RenderReport 'meta.json') -Raw | ConvertFrom-Json
     $r = Write-Report $RenderReport @($rows) $meta
     Write-Host $r.Summary
+    # Also rebuild the in-game report from the saved rows (CI uses this as a smoke test).
+    $exe = [string](Get-Prop $meta 'ExeHash' ('0' * 64))
+    [void](Write-IngameReport -RunDir $RenderReport -BundleDir $BundleDir -Rows @($rows) -Meta $meta -Overall $r.Overall `
+        -Summary $r.Summary -ExeHash $exe -Stamp (Read-BundleStamp $BundleDir) -Digest (Get-BundleDigest $BundleDir).Digest -SignKey '')
     exit 0
 }
 
@@ -829,6 +839,9 @@ foreach ($f in @('bin\version.dll', 'bin\fablex_core.dll', 'bin\fablex-crashwatc
 }
 $bundleVersion = 'unknown'
 if (Test-Path -LiteralPath (Join-Path $BundleDir 'BUILD.txt')) { $bundleVersion = (Get-Content -LiteralPath (Join-Path $BundleDir 'BUILD.txt') -TotalCount 1).Trim() }
+# Hash the bundle before anything runs: the in-game report names exactly what was tested.
+$bundleStamp = Read-BundleStamp $BundleDir
+$bundleDigest = (Get-BundleDigest $BundleDir).Digest
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $runDir = Join-Path $BundleDir "local\selftest\$stamp"
@@ -939,15 +952,22 @@ $meta = [pscustomobject]@{
     When          = (Get-Date -Format 'yyyy-MM-dd HH:mm')
     BundleVersion = $bundleVersion
     ExeHashShort  = $exeHash.Substring(0, 12)
+    ExeHash       = $exeHash
     SteamBuild    = $steamBuild
     Scenarios     = $Scenario
 }
 $result = Write-Report $runDir $rows $meta
 
+$ingame = Write-IngameReport -RunDir $runDir -BundleDir $BundleDir -Rows $rows -Meta $meta -Overall $result.Overall `
+    -Summary $result.Summary -ExeHash $exeHash -Stamp $bundleStamp -Digest $bundleDigest -SignKey $SignKey
+
 Write-Step "Done: $($result.Overall)"
 Write-Host "    Report: $runDir\report.html"
-Write-Host "    Summary (copied to the clipboard, paste it back into the chat):"
+Write-Host "    Summary:"
 Write-Host ''
 Write-Host $result.Summary
-try { Set-Clipboard -Value $result.Summary } catch { }
+Write-Host "    In-game report for commit $($ingame.Commit) ($(if ($ingame.Signed) { 'signed' } else { 'unsigned' })): $runDir\ingame-report.json"
+Write-Host '    A pull request comment with the summary and the report is copied to the clipboard.'
+Write-Host '    Paste it as a comment on the pull request (or into the chat). It is also saved as pr-comment.md.'
+try { Set-Clipboard -Value $ingame.Comment } catch { }
 if (-not $NoOpen) { Start-Process (Join-Path $runDir 'report.html') }

@@ -129,9 +129,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "report rendering failed" }
           $html = Get-Content "$dir/report.html" -Raw
           if ($html -notmatch "PASSED" -or $html -notmatch "OK \(canary\)") { throw "report.html is missing the verdict" }
+          # The in-game report and PR comment must parse with the gate's own parser.
+          python scripts/ingame-report/verify_report.py --parse-only "$dir/pr-comment.md"
+          if ($LASTEXITCODE -ne 0) { throw "pr-comment.md does not parse as an in-game report" }
 
       - name: Assemble the bundle
         shell: pwsh
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           $ErrorActionPreference = "Stop"
           $b = "_bundle/fable-ext-selftest"
@@ -140,17 +145,31 @@ jobs:
           Copy-Item tests/selftest/mods/* "$b/mods" -Recurse -Force
           New-Item -ItemType Directory -Force -Path "$b/mods/fablex_selftest_native/plugins" | Out-Null
           Copy-Item target/release/fablex_selftest_native.dll "$b/mods/fablex_selftest_native/plugins" -Force
-          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/README.txt $b -Force
+          Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/ingame-report.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/README.txt $b -Force
           # sha256sum-format hashes of every binary, relative to the bundle root.
           $root = (Resolve-Path $b).Path
           $sums = Get-ChildItem $root -Recurse -File | Where-Object { @(".dll", ".exe") -contains $_.Extension.ToLower() } | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), ($_.FullName.Substring($root.Length + 1) -replace '\\', '/')
           } | Sort-Object { $_.Substring(66) }
           [System.IO.File]::WriteAllText((Join-Path $root "SHA256SUMS.txt"), (($sums -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
-          "$env:GITHUB_SHA".Substring(0, 12) + " " + (Get-Date -Format "yyyy-MM-dd") | Set-Content "$b/BUILD.txt" -Encoding ascii
+          # On a pull request GITHUB_SHA is the temporary merge commit; reports name the PR head.
+          $commit = "$env:HEAD_SHA"
+          $commit.Substring(0, 12) + " " + (Get-Date -Format "yyyy-MM-dd") | Set-Content "$b/BUILD.txt" -Encoding ascii
+
+          # Bind the bundle to its commit: BUNDLE-FILES.sha256 lists every file and BUILD.json
+          # holds the commit and the hash of that list. The runner re-hashes the bundle and puts
+          # both into the in-game report, which the "In-game test gate" checks against the
+          # manifest artifact uploaded below.
+          . scripts/selftest/ingame-report.ps1
+          $stamp = Write-BundleStamp (Resolve-Path $b).Path $commit "$env:GITHUB_SHA"
+          $check = Get-BundleDigest (Resolve-Path $b).Path
+          if ($check.Digest -ne $stamp.Digest) { throw "bundle digest is not stable" }
+          "bundle_sha256 $($stamp.Digest) over $($stamp.Files) files for commit $commit"
+          New-Item -ItemType Directory -Force -Path "_manifest" | Out-Null
+          Copy-Item "$b/BUILD.json", "$b/BUNDLE-FILES.sha256" "_manifest" -Force
 
           # Guard: the bundle may only hold files built or written in this repository.
-          $allowedExt = @(".dll", ".exe", ".ps1", ".cmd", ".txt", ".json", ".lua", ".toml")
+          $allowedExt = @(".dll", ".exe", ".ps1", ".cmd", ".txt", ".json", ".lua", ".toml", ".sha256")
           $ourBinaries = @("version.dll", "fablex_core.dll", "fablex-crashwatch.exe", "fablex.exe", "fablex_selftest_native.dll")
           foreach ($f in Get-ChildItem $b -Recurse -File) {
             if ($allowedExt -notcontains $f.Extension.ToLower()) { throw "unexpected file in bundle: $($f.FullName)" }
@@ -166,4 +185,14 @@ jobs:
           name: fable-ext-selftest-win64
           path: _bundle/
           retention-days: 30
+          if-no-files-found: error
+
+      # Small and kept longer than the bundle: the in-game test gate downloads it to check
+      # that a report's bundle hash belongs to a bundle built from the report's commit.
+      - name: Upload the bundle manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-bundle-manifest
+          path: _manifest/
+          retention-days: 90
           if-no-files-found: error

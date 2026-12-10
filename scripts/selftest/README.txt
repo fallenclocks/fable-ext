@@ -41,8 +41,12 @@ Run it
    itself up to four times (once more if a run crashes).
    During the crash run the game is crashed on purpose. If Cyberpunk's own crash
    reporter window pops up, close it without sending.
-3. The report opens in your browser. The summary is copied to your clipboard: paste
-   it back into the chat. If something failed, also attach the newest folder in
+3. The report opens in your browser. A pull request comment with the summary and a
+   small machine-readable report (ingame-report.json) is copied to your clipboard:
+   paste it as a comment on the pull request you tested, or into the chat. The report
+   names the commit and bundle you tested, so use the bundle built for that pull
+   request's latest commit. Trusted testers can sign it: see "In-game test reports" in
+   CONTRIBUTING.md. If something failed, also attach the newest folder in
    local\selftest (it has the logs; it contains no personal files, but it does show
    your folder names, so only share it with people you trust).
 

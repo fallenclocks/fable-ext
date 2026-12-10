@@ -1,0 +1,55 @@
+name: In-game test gate
+
+# Sets the "In-game test" commit status on a pull request's head commit:
+#   - success when the PR changes nothing on .github/ingame-test/required-paths.txt, or
+#     carries a matching passing in-game report (signed by a trusted tester, or posted by a
+#     maintainer), or has the "in-game test waived" label;
+#   - failure otherwise, with the reason.
+# A signed, matching, passing report also adds the "verified in game" label.
+#
+# Security: this workflow runs from the default branch (pull_request_target and
+# issue_comment both do), with a token that can write statuses and labels. It never checks
+# out or runs pull request code: the checkout below is the default branch, and the checker
+# reads the PR's file list and comments through the API as data. Comment text never reaches
+# a shell. Keep it that way. No repository secrets are used.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  actions: read
+  statuses: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: ingame-test-gate-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: In-game test gate
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request && contains(github.event.comment.body, 'fablex-ingame-report'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the default branch (never the pull request)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/ingame-test
+            scripts/ingame-report
+
+      - name: Check in-game test reports and set the status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: python3 scripts/ingame-report/verify_report.py --pr "$PR_NUMBER"
