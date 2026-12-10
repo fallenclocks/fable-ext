@@ -22,17 +22,16 @@ use windows::Win32::Graphics::Direct3D12::{
     ID3D12DescriptorHeap, ID3D12Device, ID3D12Fence, ID3D12GraphicsCommandList,
     ID3D12PipelineState, ID3D12Resource, ID3D12RootSignature, D3D12_BLEND_DESC,
     D3D12_BLEND_INV_SRC_ALPHA, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_BLEND_SRC_ALPHA,
-    D3D12_BOX, D3D12_COLOR_WRITE_ENABLE_ALL, D3D12_COMMAND_LIST_TYPE_DIRECT,
-    D3D12_COMPARISON_FUNC_ALWAYS, D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CULL_MODE_NONE,
-    D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, D3D12_DEPTH_STENCIL_DESC, D3D12_DESCRIPTOR_HEAP_DESC,
-    D3D12_DESCRIPTOR_HEAP_FLAG_NONE, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
-    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DESCRIPTOR_RANGE,
-    D3D12_DESCRIPTOR_RANGE_TYPE_SRV, D3D12_FENCE_FLAG_NONE, D3D12_FILL_MODE_SOLID,
-    D3D12_FILTER_MIN_MAG_MIP_LINEAR, D3D12_GPU_DESCRIPTOR_HANDLE,
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_HEAP_FLAG_NONE, D3D12_HEAP_PROPERTIES,
-    D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD, D3D12_INDEX_BUFFER_VIEW,
-    D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC, D3D12_INPUT_LAYOUT_DESC,
-    D3D12_PIPELINE_STATE_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    D3D12_COLOR_WRITE_ENABLE_ALL, D3D12_COMMAND_LIST_TYPE_DIRECT, D3D12_COMPARISON_FUNC_ALWAYS,
+    D3D12_CPU_DESCRIPTOR_HANDLE, D3D12_CULL_MODE_NONE, D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+    D3D12_DEPTH_STENCIL_DESC, D3D12_DESCRIPTOR_HEAP_DESC, D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
+    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+    D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D3D12_DESCRIPTOR_RANGE, D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+    D3D12_FENCE_FLAG_NONE, D3D12_FILL_MODE_SOLID, D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D12_GPU_DESCRIPTOR_HANDLE, D3D12_GRAPHICS_PIPELINE_STATE_DESC, D3D12_HEAP_FLAG_NONE,
+    D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_HEAP_TYPE_UPLOAD,
+    D3D12_INDEX_BUFFER_VIEW, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, D3D12_INPUT_ELEMENT_DESC,
+    D3D12_INPUT_LAYOUT_DESC, D3D12_PIPELINE_STATE_FLAG_NONE, D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE, D3D12_RANGE, D3D12_RASTERIZER_DESC,
     D3D12_RENDER_TARGET_BLEND_DESC, D3D12_RESOURCE_BARRIER, D3D12_RESOURCE_BARRIER_0,
     D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, D3D12_RESOURCE_BARRIER_FLAG_NONE,
@@ -208,6 +207,13 @@ struct OverlayRenderer {
     ps_scrgb: ID3DBlob,
     psos: HashMap<i32, ID3D12PipelineState>,
     font_tex: ID3D12Resource,
+    /// Font atlas pixels in an upload buffer, copied into `font_tex` by the first frame's
+    /// command list. Kept alive with the renderer (a few hundred KB) so the GPU copy can
+    /// never outlive its source.
+    font_upload: ID3D12Resource,
+    font_upload_pitch: u32,
+    font_size: (u32, u32),
+    font_uploaded: bool,
     font_srv_gpu: D3D12_GPU_DESCRIPTOR_HANDLE,
     fence: ID3D12Fence,
     fence_event: HANDLE,
@@ -217,6 +223,8 @@ struct OverlayRenderer {
     imgui_ctx: imgui::Context,
     swapchain_raw: usize,
     consecutive_skips: u32,
+    /// What the last `draw_frame` did, for diagnostics.
+    last_draw: &'static str,
     /// How long `Drop` waits for in-flight work. Zero when giving up on a stuck GPU.
     teardown_wait_ms: u32,
 }
@@ -425,6 +433,58 @@ pub(crate) fn after_resize_buffers(raw_swapchain: *mut c_void) {
     }
 }
 
+/// Last overlay outcome recorded to recon, so each change is logged once, not per frame.
+static LAST_OVERLAY_OUTCOME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Records why the overlay did (or did not) draw, once per change of outcome.
+fn note_overlay_outcome(recon: Option<&Arc<ReconLogger>>, id: u8, detail: impl FnOnce() -> String) {
+    if LAST_OVERLAY_OUTCOME.swap(id, Ordering::AcqRel) == id {
+        return;
+    }
+    if let Some(recon) = recon {
+        recon.record_dxgi(format!("overlay: {}", detail()));
+    }
+}
+
+/// File name of the module that owns the swapchain's vtable (the game's DXGI, a
+/// Streamline or frame-generation proxy, ...). Diagnostics only.
+fn present_vtable_module(raw_swapchain: *mut c_void) -> String {
+    use windows::Win32::System::LibraryLoader::{
+        GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    };
+    if raw_swapchain.is_null() {
+        return "unknown".to_owned();
+    }
+    // SAFETY: A COM object starts with its vtable pointer.
+    let vtbl = unsafe { *raw_swapchain.cast::<*const c_void>() };
+    let mut hmod = windows::Win32::Foundation::HMODULE::default();
+    // SAFETY: Looks up the module containing `vtbl` without touching its refcount.
+    let ok = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            windows::core::PCWSTR(vtbl.cast()),
+            &mut hmod,
+        )
+    };
+    if ok.is_err() {
+        return format!("unknown (vtbl {vtbl:p})");
+    }
+    let mut buf = [0u16; 260];
+    // SAFETY: `buf` is writable.
+    let len = unsafe { GetModuleFileNameW(Some(hmod), &mut buf) } as usize;
+    let path = String::from_utf16_lossy(&buf[..len.min(buf.len())]);
+    path.rsplit(['\\', '/']).next().unwrap_or(&path).to_owned()
+}
+
+fn overlay_recon() -> Option<Arc<ReconLogger>> {
+    state_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .recon
+        .clone()
+}
+
 pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
     if !is_overlay_enabled() || raw_swapchain.is_null() {
         return;
@@ -435,9 +495,15 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         return;
     };
     let Ok(sc3) = sc.cast::<IDXGISwapChain3>() else {
+        note_overlay_outcome(overlay_recon().as_ref(), 1, || {
+            "skipped: presented swapchain is not an IDXGISwapChain3".to_owned()
+        });
         return;
     };
     let Ok(desc1) = (unsafe { sc3.GetDesc1() }) else {
+        note_overlay_outcome(overlay_recon().as_ref(), 2, || {
+            "skipped: GetDesc1 failed on the presented swapchain".to_owned()
+        });
         return;
     };
     let hwnd = unsafe { sc3.GetHwnd() }.ok().unwrap_or_default();
@@ -454,9 +520,23 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         .map(|(_, q)| q.clone())
     else {
         // Swapchain created before our hooks (or via an unhooked path): never guess a queue.
+        let known: Vec<String> = guard
+            .swapchain_queues
+            .iter()
+            .map(|(sc, _)| format!("0x{sc:X}"))
+            .collect();
+        note_overlay_outcome(guard.recon.as_ref(), 3, || {
+            format!(
+                "skipped: no creation queue for presented swapchain 0x{swapchain_key:X}; swapchains seen at creation: [{}]",
+                known.join(", ")
+            )
+        });
         return;
     };
     let Ok(device) = (unsafe { sc3.GetDevice::<ID3D12Device>() }) else {
+        note_overlay_outcome(guard.recon.as_ref(), 4, || {
+            "skipped: presented swapchain has no ID3D12Device".to_owned()
+        });
         return;
     };
 
@@ -473,7 +553,15 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         .is_none_or(|r| r.device.as_raw() != device.as_raw() || r.swapchain_raw != swapchain_key);
 
     if needs_recreate {
-        guard.renderer = OverlayRenderer::create(device, swapchain_key).ok();
+        match OverlayRenderer::create(device, swapchain_key) {
+            Ok(r) => guard.renderer = Some(r),
+            Err(e) => {
+                guard.renderer = None;
+                note_overlay_outcome(guard.recon.as_ref(), 5, || {
+                    format!("renderer creation failed: {e}")
+                });
+            }
+        }
     }
 
     static FRAME_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -494,9 +582,10 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
     input::set_capture_state(capture);
 
     let mut give_up = false;
+    let recon = guard.recon.clone();
     if let Some(ref mut renderer) = guard.renderer {
-        let _ = renderer.ensure_backbuffers(&sc3, desc1.BufferCount);
-        let _ = renderer.draw_frame(
+        let bb = renderer.ensure_backbuffers(&sc3, desc1.BufferCount);
+        let drawn = renderer.draw_frame(
             &sc3,
             &queue,
             format,
@@ -506,6 +595,34 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
             &panel_titles,
             &ctx.commands,
         );
+        match (&bb, &drawn) {
+            (Err(e), _) => note_overlay_outcome(recon.as_ref(), 6, || {
+                format!("backbuffer setup failed: {e}")
+            }),
+            (Ok(()), Err(e)) => {
+                note_overlay_outcome(recon.as_ref(), 7, || format!("draw failed: {e}"))
+            }
+            (Ok(()), Ok(())) => {
+                let what = renderer.last_draw;
+                let id = match what {
+                    "submitted" => 8,
+                    "nothing to draw (no panel content)" => 9,
+                    "backbuffer index out of range" => 10,
+                    _ => 11,
+                };
+                let vtbl = present_vtable_module(raw_swapchain);
+                note_overlay_outcome(recon.as_ref(), id, || {
+                    format!(
+                        "{what} on swapchain 0x{swapchain_key:X} format={} {}x{} buffers={} backbuffers={} present_vtable_module={vtbl}",
+                        format.0,
+                        desc1.Width,
+                        desc1.Height,
+                        desc1.BufferCount,
+                        renderer.backbuffers.len()
+                    )
+                });
+            }
+        }
         give_up = renderer.consecutive_skips >= MAX_CONSECUTIVE_SKIPS;
     }
     if give_up {
@@ -570,19 +687,39 @@ impl OverlayRenderer {
 
         let mut imgui_ctx = imgui::Context::create();
         imgui_ctx.set_ini_filename(None);
-        let (font_w, font_h, font_len) = {
+        // The font atlas also holds the white texel ImGui samples for solid fills, so
+        // without it every window and every glyph is fully transparent.
+        let (font_w, font_h, font_upload, font_upload_pitch) = {
             let font_tex_data = imgui_ctx.fonts().build_rgba32_texture();
-            (
-                font_tex_data.width.max(1),
-                font_tex_data.height.max(1),
-                font_tex_data.data.len(),
-            )
+            let w = font_tex_data.width.max(1);
+            let h = font_tex_data.height.max(1);
+            let row_bytes = w as usize * 4;
+            let pitch = row_bytes.div_ceil(256) * 256;
+            let upload = create_upload_buffer(&device, (pitch * h as usize) as u64)?;
+            let mut dst: *mut c_void = core::ptr::null_mut();
+            let none_read = D3D12_RANGE { Begin: 0, End: 0 };
+            unsafe { upload.Map(0, Some(&none_read), Some(&mut dst)) }?;
+            let src = font_tex_data.data;
+            for row in 0..h as usize {
+                let from = row * row_bytes;
+                let len = row_bytes.min(src.len().saturating_sub(from));
+                // SAFETY: `dst` maps `pitch * h` bytes; each row writes at most `row_bytes`
+                // (<= pitch) bytes at `row * pitch`.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        src.as_ptr().add(from),
+                        dst.cast::<u8>().add(row * pitch),
+                        len,
+                    );
+                }
+            }
+            unsafe { upload.Unmap(0, None) };
+            (w, h, upload, pitch as u32)
         };
         let font_srv_cpu = unsafe { srv_heap.GetCPUDescriptorHandleForHeapStart() };
         let font_srv_gpu = unsafe { srv_heap.GetGPUDescriptorHandleForHeapStart() };
         let font_tex = create_default_texture2d(&device, font_w, font_h, font_srv_cpu)?;
         imgui_ctx.fonts().tex_id = TextureId::from(font_srv_gpu.ptr as usize);
-        let _ = (font_len, &cmd_list);
 
         Ok(Self {
             device,
@@ -607,6 +744,10 @@ impl OverlayRenderer {
             ps_scrgb,
             psos: HashMap::new(),
             font_tex,
+            font_upload,
+            font_upload_pitch,
+            font_size: (font_w, font_h),
+            font_uploaded: false,
             font_srv_gpu,
             fence,
             fence_event,
@@ -616,6 +757,7 @@ impl OverlayRenderer {
             imgui_ctx,
             swapchain_raw,
             consecutive_skips: 0,
+            last_draw: "none",
             teardown_wait_ms: IDLE_WAIT_MS,
         })
     }
@@ -820,11 +962,13 @@ impl OverlayRenderer {
         let total_vtx = draw_data.total_vtx_count.max(0) as usize;
         let total_idx = draw_data.total_idx_count.max(0) as usize;
         if total_vtx == 0 || total_idx == 0 {
+            self.last_draw = "nothing to draw (no panel content)";
             return Ok(());
         }
 
         let bb_idx = (unsafe { sc3.GetCurrentBackBufferIndex() }) as usize;
         if bb_idx >= self.backbuffers.len() || bb_idx >= self.frames.len() {
+            self.last_draw = "backbuffer index out of range";
             return Ok(());
         }
         // Reuse this backbuffer's allocator and upload buffers only once the GPU has
@@ -838,6 +982,7 @@ impl OverlayRenderer {
             FRAME_WAIT_MS,
         ) {
             self.consecutive_skips += 1;
+            self.last_draw = "skipped: GPU still busy with the previous overlay frame";
             return Ok(());
         }
         self.consecutive_skips = 0;
@@ -895,6 +1040,16 @@ impl OverlayRenderer {
             self.frames[bb_idx].alloc.Reset()?;
             self.cmd_list
                 .Reset(&self.frames[bb_idx].alloc, Some(&pso))?;
+        }
+        if !self.font_uploaded {
+            record_font_upload(
+                &self.cmd_list,
+                &self.font_tex,
+                &self.font_upload,
+                self.font_upload_pitch,
+                self.font_size,
+            );
+            self.font_uploaded = true;
         }
 
         // Transition backbuffer PRESENT -> RENDER_TARGET (non-owning ManuallyDrop ref).
@@ -1010,6 +1165,7 @@ impl OverlayRenderer {
         unsafe { queue.Signal(&self.fence, self.fence_value) }?;
         self.frames[bb_idx].fence_value = self.fence_value;
         let _ = &self.font_tex;
+        self.last_draw = "submitted";
         Ok(())
     }
 }
@@ -1028,6 +1184,58 @@ fn wait_fence(fence: &ID3D12Fence, event: HANDLE, value: u64, timeout_ms: u32) -
     let _ = unsafe { WaitForSingleObject(event, timeout_ms) };
     // Trust the fence, not the event.
     (unsafe { fence.GetCompletedValue() }) >= value
+}
+
+/// Records the font atlas copy (upload buffer -> texture) on the open command list.
+fn record_font_upload(
+    cmd_list: &ID3D12GraphicsCommandList,
+    font_tex: &ID3D12Resource,
+    font_upload: &ID3D12Resource,
+    pitch: u32,
+    (w, h): (u32, u32),
+) {
+    let to_copy = transition_barrier(
+        font_tex,
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+    );
+    let dst = D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: Non-owning borrow; the renderer keeps `font_tex` alive past the recorded copy.
+        pResource: ManuallyDrop::new(Some(unsafe { ID3D12Resource::from_raw(font_tex.as_raw()) })),
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            SubresourceIndex: 0,
+        },
+    };
+    let src = D3D12_TEXTURE_COPY_LOCATION {
+        // SAFETY: Non-owning borrow; the renderer keeps `font_upload` alive.
+        pResource: ManuallyDrop::new(Some(unsafe {
+            ID3D12Resource::from_raw(font_upload.as_raw())
+        })),
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Width: w,
+                    Height: h,
+                    Depth: 1,
+                    RowPitch: pitch,
+                },
+            },
+        },
+    };
+    let to_srv = transition_barrier(
+        font_tex,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+    );
+    unsafe {
+        cmd_list.ResourceBarrier(&[to_copy]);
+        cmd_list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+        cmd_list.ResourceBarrier(&[to_srv]);
+    }
 }
 
 fn transition_barrier(
@@ -1226,15 +1434,5 @@ fn create_default_texture2d(
         },
     };
     unsafe { device.CreateShaderResourceView(&tex, Some(&srv_desc), srv_cpu) };
-    let _ = (
-        D3D12_RESOURCE_STATE_COPY_DEST,
-        D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-        D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-        core::mem::size_of::<D3D12_PLACED_SUBRESOURCE_FOOTPRINT>(),
-        core::mem::size_of::<D3D12_SUBRESOURCE_FOOTPRINT>(),
-        core::mem::size_of::<D3D12_TEXTURE_COPY_LOCATION>(),
-        core::mem::size_of::<D3D12_TEXTURE_COPY_LOCATION_0>(),
-        core::mem::size_of::<D3D12_BOX>(),
-    );
     Ok(tex)
 }
