@@ -211,12 +211,14 @@ Invoke-Step 'tools' 'Prove the ID tools on this EXE' {
     # One sample ID through emit + regen, so the full ID pipeline has run on this build.
     # 'e' matches most strings; an empty argument is dropped by Windows PowerShell 5.1.
     $g = Invoke-Fablex @('addrlib', 'find', '--exe', $exePath, '--grep', 'e', '--limit', '3000', '--json')
-    $pick = (ConvertFrom-JsonArray $g.Text) | Where-Object { $_.unique -and @($_.refs).Count -eq 1 -and (Get-Prop $_.refs[0] 'function') -and $_.text.Length -ge 12 } | Select-Object -First 1
+    $pick = (ConvertFrom-JsonArray $g.Text) | Where-Object { $_.unique -and @($_.refs).Count -eq 1 -and (Get-Prop $_.refs[0] 'function') -and $_.text.Length -ge 12 -and $_.text -notmatch '["\\]' } | Select-Object -First 1
     if (-not $pick) { return @{ Status = 'failed'; Note = "$note; no sample string for the pipeline run" } }
     $e = Invoke-Fablex @('addrlib', 'find', '--exe', $exePath, '--string', $pick.text, '--emit-id', 'recon.sample_function', '--description', 'Recon pipeline check (not a real ID)', '--into', $candidateTable) -AllowNonZero
     if ($e.Code -ne 0) { return @{ Status = 'failed'; Note = "$note; emitting the sample ID failed" } }
     $buildArg = if ($facts.SteamBuild) { $facts.SteamBuild } else { '0' }
-    $g2 = Invoke-Fablex @('addrlib', 'regen', '--table', $candidateTable, '--exe', $exePath, '--steam-build-id', $buildArg, '--exe-version', $facts.ExeVersion, '--write', '--report-md', (Join-Path $runDir 'regen.md')) -AllowNonZero
+    # Windows PowerShell 5.1 drops an empty argument, so never pass ''.
+    $verArg = if ($facts.ExeVersion) { $facts.ExeVersion } else { 'unknown' }
+    $g2 = Invoke-Fablex @('addrlib', 'regen', '--table', $candidateTable, '--exe', $exePath, '--steam-build-id', $buildArg, '--exe-version', $verArg, '--write', '--report-md', (Join-Path $runDir 'regen.md')) -AllowNonZero
     $ok = ($j.sampled -gt 0) -and ($j.string_ref_ok -eq $j.sampled) -and ($j.pattern_ok -eq $j.sampled) -and ($g2.Code -eq 0)
     @{ Status = $(if ($ok) { 'ok' } else { 'failed' }); Note = "$note; sample ID emitted and regenerated (exit $($g2.Code))" }
 }
