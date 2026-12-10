@@ -494,6 +494,7 @@ impl Console {
         match cmd {
             "help" => self.cmd_help(),
             "mods" => self.cmd_mods(),
+            "perf" => self.cmd_perf(),
             "ids" => self.cmd_ids(rest),
             "clear" => {
                 self.lines.clear();
@@ -529,6 +530,7 @@ impl Console {
         self.out("help                  show this help");
         self.out("mods                  list loaded mods and quarantine state");
         self.out("ids [filter]          list resolved IDs");
+        self.out("perf                  show each Lua mod's time per frame, slowest first");
         self.out("clear                 clear the console");
         self.out("lua <code>            run Lua in the console VM (plain input does too)");
         self.out("run <mod_id> <code>   run Lua inside a mod's VM (errors quarantine that mod)");
@@ -561,6 +563,47 @@ impl Console {
         } else {
             self.out(&format!("quarantined: {}", q.join(", ")));
         }
+    }
+
+    fn cmd_perf(&mut self) {
+        let host = Arc::clone(&self.host);
+        let settings = host.frame_settings();
+        let stats: Vec<_> = host
+            .frame_stats()
+            .into_iter()
+            .filter(|s| s.mod_id != CONSOLE_MOD_ID)
+            .collect();
+        self.out(&format!(
+            "frame budget {:.2} ms shared, slow above {:.2} ms, throttling {}",
+            settings.budget.as_secs_f64() * 1000.0,
+            settings.slow_mod.as_secs_f64() * 1000.0,
+            if settings.throttle_slow_mods {
+                "on"
+            } else {
+                "off"
+            }
+        ));
+        if stats.is_empty() {
+            self.out("no Lua mod has run per-frame work yet");
+            return;
+        }
+        self.out("mod                       avg ms   last ms   peak ms   runs  late  over  every  timers  tasks");
+        for st in stats {
+            self.out(&format!(
+                "{:<24} {:>7.3} {:>9.3} {:>9.3} {:>6} {:>5} {:>5} {:>6} {:>7} {:>6}",
+                st.mod_id,
+                st.avg_ms,
+                st.last.as_secs_f64() * 1000.0,
+                st.peak.as_secs_f64() * 1000.0,
+                st.runs,
+                st.deferred,
+                st.overruns,
+                st.interval,
+                st.timers,
+                st.tasks
+            ));
+        }
+        self.out("late = runs postponed by the shared budget; over = per-frame instruction overruns; every = runs every N frames");
     }
 
     fn cmd_ids(&mut self, filter: &str) {

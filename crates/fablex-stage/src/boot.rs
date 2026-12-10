@@ -52,6 +52,31 @@ pub struct BootConfig {
     pub dev_world_ready_after_frames: Option<u64>,
     /// `dev.hot_reload`: watch `scripts/` and `_config/` and reload Lua on change.
     pub dev_hot_reload: bool,
+    /// `lua.frame_budget_ms`, in microseconds: shared Lua time per frame (`0` = no deferral).
+    pub lua_frame_budget_us: u64,
+    /// `lua.slow_mod_ms`, in microseconds: average per-frame cost that marks a mod slow.
+    pub lua_slow_mod_us: u64,
+    /// `lua.throttle_slow_mods`: throttle slow mods (`true`) or only warn (`false`).
+    pub lua_throttle_slow_mods: bool,
+}
+
+/// Default for [`BootConfig::lua_frame_budget_us`] (2 ms).
+pub const DEFAULT_LUA_FRAME_BUDGET_US: u64 = 2_000;
+
+/// Default for [`BootConfig::lua_slow_mod_us`] (1 ms).
+pub const DEFAULT_LUA_SLOW_MOD_US: u64 = 1_000;
+
+/// Largest accepted `lua.frame_budget_ms` / `lua.slow_mod_ms` (100 ms).
+const MAX_LUA_TIMING_US: u64 = 100_000;
+
+fn ms_to_us(value: &toml::Value) -> Option<u64> {
+    let ms = value
+        .as_float()
+        .or_else(|| value.as_integer().map(|i| i as f64))?;
+    if !ms.is_finite() || ms < 0.0 {
+        return None;
+    }
+    Some(((ms * 1000.0).round() as u64).min(MAX_LUA_TIMING_US))
 }
 
 impl Default for BootConfig {
@@ -61,6 +86,9 @@ impl Default for BootConfig {
             stage1_fallback_seconds: DEFAULT_STAGE1_FALLBACK_SECONDS,
             dev_world_ready_after_frames: None,
             dev_hot_reload: false,
+            lua_frame_budget_us: DEFAULT_LUA_FRAME_BUDGET_US,
+            lua_slow_mod_us: DEFAULT_LUA_SLOW_MOD_US,
+            lua_throttle_slow_mods: true,
         }
     }
 }
@@ -107,6 +135,17 @@ impl BootConfig {
                 .get("hot_reload")
                 .and_then(toml::Value::as_bool)
                 .unwrap_or(false);
+        }
+        if let Some(lua) = val.get("lua") {
+            if let Some(us) = lua.get("frame_budget_ms").and_then(ms_to_us) {
+                cfg.lua_frame_budget_us = us;
+            }
+            if let Some(us) = lua.get("slow_mod_ms").and_then(ms_to_us) {
+                cfg.lua_slow_mod_us = us;
+            }
+            if let Some(on) = lua.get("throttle_slow_mods").and_then(toml::Value::as_bool) {
+                cfg.lua_throttle_slow_mods = on;
+            }
         }
         cfg
     }
@@ -177,6 +216,15 @@ mod tests {
         assert!(!cfg.dev_hot_reload);
         assert!(BootConfig::parse("[dev]\nhot_reload = true\n").dev_hot_reload);
         assert_eq!(BootConfig::parse("not toml ["), BootConfig::default());
+        let lua = BootConfig::parse(
+            "[lua]\nframe_budget_ms = 3.5\nslow_mod_ms = 2\nthrottle_slow_mods = false\n",
+        );
+        assert_eq!(lua.lua_frame_budget_us, 3_500);
+        assert_eq!(lua.lua_slow_mod_us, 2_000);
+        assert!(!lua.lua_throttle_slow_mods);
+        let bad = BootConfig::parse("[lua]\nframe_budget_ms = -1\nslow_mod_ms = 9999\n");
+        assert_eq!(bad.lua_frame_budget_us, DEFAULT_LUA_FRAME_BUDGET_US);
+        assert_eq!(bad.lua_slow_mod_us, 100_000);
         let neg = BootConfig::parse("[boot]\nstage1_fallback_seconds = -3\n");
         assert_eq!(neg.stage1_fallback_seconds, 0);
     }

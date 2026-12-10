@@ -248,6 +248,12 @@
           "minimum": 1000,
           "default": 1000000,
           "description": "Maximum Lua VM instructions per callback invocation before FX-E402 quarantine."
+        },
+        "max_instructions_per_tick": {
+          "type": "integer",
+          "minimum": 1000,
+          "default": 100000,
+          "description": "Maximum Lua VM instructions for one mod's work in a single frame (on_tick, timers, tasks, tick hooks), clamped to max_instructions_per_call. Going over stops that frame's work with FX-W410; three overruns close together quarantine the mod (FX-E402)."
         }
       }
     },

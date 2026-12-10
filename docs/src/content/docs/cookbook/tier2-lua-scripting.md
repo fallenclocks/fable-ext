@@ -25,7 +25,8 @@ Declare your entry script and optional sandbox limits in `manifest.json`:
   },
   "lua_limits": {
     "max_memory_bytes": 16777216,
-    "max_instructions_per_call": 1000000
+    "max_instructions_per_call": 1000000,
+    "max_instructions_per_tick": 100000
   }
 }
 ```
@@ -66,5 +67,49 @@ end)
 - **Stripped Unsafe Globals:** `io`, `os`, `debug`, `package.loadlib`, `dofile`, and `loadfile` are stripped; `require` is confined strictly to the mod's own `scripts/` directory.
 - **Deterministic Quotas (`FX-E401` / `FX-E402`):** Runtime/syntax errors emit `FX-E401` with file/line tracebacks; exceeding `max_memory_bytes` or `max_instructions_per_call` aborts cleanly with `FX-E402`. Pattern matching in `string.find`/`match`/`gmatch`/`gsub` counts toward the instruction budget too, so a catastrophic backtracking pattern is stopped like any runaway loop. In both cases, **only the offending mod is quarantined** (its callbacks are detached)—healthy mods and Fable continue running.
 - **Atomic Hot-Reload:** `fablex-stage` runs a USVFS-safe `PollWatcher` (250–500ms) over `real_path` directories. Saving `scripts/*.lua` detaches the mod's callbacks from `ArcSwap` multiplexers, drops the old Lua VM cleanly, and boots a fresh VM with zero leaked closures.
+
+## Keep frames smooth
+
+Lua runs on the game's render thread. Every millisecond your mod spends in a frame is a millisecond the game cannot spend drawing it, so FableExt keeps per-frame Lua cheap:
+
+| Limit | Default | What happens when it is hit |
+| :--- | :--- | :--- |
+| `lua_limits.max_instructions_per_tick` | 100,000 instructions (roughly 0.3 to 1 ms) | Your work for that frame (`on_tick`, timers, tasks, `tick` hooks) is stopped and `FX-W410` is logged. `pcall` cannot catch it. Three overruns within about 10 seconds quarantine the mod (`FX-E402`). |
+| `lua.frame_budget_ms` (player setting) | 2 ms shared by all Lua mods | Mods that have not run yet this frame run next frame instead. Their `on_tick` then gets the combined `dt`, so timers and game time stay correct. |
+| `lua.slow_mod_ms` (player setting) | 1 ms average | `FX-W411`, then the mod runs every 2nd, 4th, then 8th frame until it is fast again. |
+
+Boot-time code (top-level script, `on_init`, console commands) still gets the larger `max_instructions_per_call` limit.
+
+**Spread heavy work across frames.** Instead of a big loop in `on_tick`, run it as a task and yield every so often:
+
+```lua
+fablex.task(function()
+  local npcs = build_npc_list()           -- thousands of entries
+  for i, npc in ipairs(npcs) do
+    refresh_outfit(npc)
+    if i % 50 == 0 then fablex.yield() end -- continue next frame
+  end
+end)
+```
+
+**Run things less often.** Most mods do not need to run every frame:
+
+```lua
+fablex.every(0.5, function() update_hud_counters() end)  -- twice a second
+local id = fablex.after(10, function() fablex.log.info("10 s of game time later") end)
+fablex.cancel(id)                                           -- changed our mind
+fablex.task(function()
+  fablex.wait(3)                                            -- pause this task for 3 s
+  fablex.log.info("done waiting")
+end)
+```
+
+- Nothing you schedule runs in the frame you scheduled it in; the earliest is the next frame.
+- A repeating timer that falls behind (a long frame, or your mod was throttled) fires once, not in a burst.
+- `fablex.wait` and `fablex.yield` only work inside `fablex.task`.
+- Each mod can have up to 10,000 pending timers and tasks.
+- An error inside a timer or task quarantines the mod, like any other callback (`FX-E401`).
+
+**Measure.** Type `perf` in the console to see each mod's average, last and peak milliseconds per frame, how often it ran late, and whether it is throttled.
 
 For a worked example using the gameplay API, see [Write a cheat mod](/cookbook/write-a-cheat-mod/).

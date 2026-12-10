@@ -33,6 +33,7 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
   - `fablex.events.{on,off,emit}`
   - `fablex.domains.{character,ui,economy,npc_social,combat,world}()` (parked `0.x-experimental`)
   - `fablex.player`, `fablex.inventory`, `fablex.stats` (gameplay API; see [Write a cheat mod](/cookbook/write-a-cheat-mod/). Item and stat IDs are placeholders until the game build is mapped.)
+  - Frame scheduling: `fablex.after`, `fablex.every`, `fablex.task`, `fablex.wait`, `fablex.yield`, `fablex.cancel`, `fablex.now` (see [Keep frames smooth](/cookbook/tier2-lua-scripting/#keep-frames-smooth))
   - Lifecycle hooks: `fablex.on_register`, `fablex.on_world_pre_init`, `fablex.on_world_ready`, `fablex.on_tick`
 
 ### Using the stubs in VS Code (LuaLS)

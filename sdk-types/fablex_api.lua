@@ -415,6 +415,42 @@ fablex.hooks = FablexHooks
 fablex.domains = FablexDomains
 fablex.addr = FablexAddr
 
+---Runs `callback` once, `seconds` of game time from now (at the earliest next frame).
+---Counts toward this mod's per-frame budget when it runs.
+---@param seconds number 0 to 31536000
+---@param callback fun()
+---@return integer id pass to `fablex.cancel`
+function fablex.after(seconds, callback) end
+
+---Runs `callback` every `seconds` of game time (0 = every frame), at most once per frame.
+---@param seconds number 0 to 31536000
+---@param callback fun()
+---@return integer id pass to `fablex.cancel`
+function fablex.every(seconds, callback) end
+
+---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.
+---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,
+---so heavy work can be spread across frames instead of stalling one.
+---@param fn fun()
+---@return integer id pass to `fablex.cancel`
+function fablex.task(fn) end
+
+---Cancels a timer or task.
+---@param id integer
+---@return boolean cancelled false if it already finished or never existed
+function fablex.cancel(id) end
+
+---Inside `fablex.task`: pauses until the next frame.
+function fablex.yield() end
+
+---Inside `fablex.task`: pauses for `seconds` of game time.
+---@param seconds number 0 to 31536000
+function fablex.wait(seconds) end
+
+---Game time in seconds since the scripts started (stops while the game shows no frames).
+---@return number
+function fablex.now() end
+
 ---Optional lifecycle callback invoked before world state finishes loading.
 ---@type fun()?
 on_world_pre_init = nil
@@ -423,7 +459,8 @@ on_world_pre_init = nil
 ---@type fun()?
 on_world_ready = nil
 
----Optional per-frame simulation callback.
+---Optional per-frame callback. Counts toward `lua_limits.max_instructions_per_tick` and the
+---shared frame budget; `dt_seconds` covers every frame since the last call.
 ---@type fun(dt_seconds: number)?
 on_tick = nil
 

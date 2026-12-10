@@ -1,0 +1,290 @@
+//! Frame runner: shared Lua budget, per-tick instruction limit, throttling, and the
+//! `fablex.after` / `every` / `task` / `wait` scheduler.
+
+use std::time::Duration;
+
+use fablex_scene::{ErrorCode, LuaLimits};
+use fablex_script::{FrameEvent, FrameSettings, ModVmStatus, ScriptHost};
+use serde_json::json;
+
+const DT: f32 = 1.0 / 60.0;
+
+fn host() -> ScriptHost {
+    ScriptHost::with_mock_bridge()
+}
+
+fn load(host: &ScriptHost, id: &str, src: &str) {
+    host.load_inline_mod(id, &format!("{id}.lua"), src, None, None)
+        .unwrap();
+}
+
+fn eval(host: &ScriptHost, id: &str, expr: &str) -> serde_json::Value {
+    host.eval_json_in_mod(id, "probe", &format!("return {expr}"))
+        .unwrap()
+}
+
+#[test]
+fn on_tick_gets_dt_and_timers_fire_on_schedule() {
+    let host = host();
+    load(
+        &host,
+        "timers",
+        r#"
+        ticks, total, once, every_n = 0, 0, 0, 0
+        function on_tick(dt) ticks = ticks + 1; total = total + dt end
+        fablex.after(0.05, function() once = once + 1 end)
+        local id = fablex.every(0, function() every_n = every_n + 1 end)
+        fablex.after(0.1, function() fablex.cancel(id) end)
+        "#,
+    );
+    for _ in 0..12 {
+        host.run_frame(DT);
+    }
+    assert_eq!(eval(&host, "timers", "ticks"), json!(12));
+    assert_eq!(eval(&host, "timers", "once"), json!(1));
+    // `every(0)` fires once per frame from the frame after it was made until cancelled
+    // at 0.1 s (frame 6), never twice in one frame.
+    let every = eval(&host, "timers", "every_n").as_i64().unwrap();
+    assert!((5..=6).contains(&every), "every_n = {every}");
+    let total = eval(&host, "timers", "total").as_f64().unwrap();
+    assert!((total - 12.0 / 60.0).abs() < 1e-6);
+    assert!(eval(&host, "timers", "fablex.now()").as_f64().unwrap() > 0.19);
+}
+
+#[test]
+fn tasks_spread_work_across_frames() {
+    let host = host();
+    load(
+        &host,
+        "tasks",
+        r#"
+        coroutine = nil -- a mod replacing coroutine must not break or escape tasks
+        steps, done = {}, false
+        fablex.task(function()
+            for i = 1, 3 do
+                steps[#steps + 1] = i
+                fablex.yield()
+            end
+            fablex.wait(0.05)
+            done = true
+        end)
+        "#,
+    );
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "tasks", "#steps"), json!(1));
+    host.run_frame(DT);
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "tasks", "#steps"), json!(3));
+    assert_eq!(eval(&host, "tasks", "done"), json!(false));
+    for _ in 0..5 {
+        host.run_frame(DT);
+    }
+    assert_eq!(eval(&host, "tasks", "done"), json!(true));
+    let stats = host.frame_stats();
+    let st = stats.iter().find(|s| s.mod_id == "tasks").unwrap();
+    assert_eq!(st.tasks, 0, "finished task is cleaned up");
+}
+
+#[test]
+fn wait_outside_a_task_is_an_error() {
+    let host = host();
+    load(&host, "nowait", "ok = pcall(fablex.wait, 1)");
+    assert_eq!(eval(&host, "nowait", "ok"), json!(false));
+    let err = host
+        .exec_in_mod("nowait", "bad", "fablex.after(-1, function() end)")
+        .unwrap_err();
+    assert!(err.what.contains("seconds must be"), "{}", err.what);
+}
+
+#[test]
+fn going_over_the_per_tick_limit_stops_the_frame_then_quarantines() {
+    let host = host();
+    let limits = LuaLimits {
+        max_instructions_per_tick: 5_000,
+        ..LuaLimits::default()
+    };
+    host.load_inline_mod(
+        "heavy",
+        "heavy.lua",
+        r#"
+        frames = 0
+        function on_tick()
+            frames = frames + 1
+            local ok = pcall(function() local x = 0; for i = 1, 1e9 do x = x + i end end)
+        end
+        "#,
+        Some(limits),
+        None,
+    )
+    .unwrap();
+
+    let first = host.run_frame(DT);
+    assert!(
+        first.events.iter().any(|e| matches!(
+            e,
+            FrameEvent::TickOverBudget { mod_id, limit: 5_000, strikes: 1, quarantined: false }
+                if mod_id == "heavy"
+        )),
+        "{:?}",
+        first.events
+    );
+    // A soft trip cannot be swallowed by pcall, and the mod keeps running.
+    assert_eq!(host.mod_status("heavy"), Some(ModVmStatus::Active));
+    assert_eq!(eval(&host, "heavy", "frames"), json!(1));
+
+    host.run_frame(DT);
+    let third = host.run_frame(DT);
+    assert!(third.events.iter().any(|e| matches!(
+        e,
+        FrameEvent::TickOverBudget {
+            strikes: 3,
+            quarantined: true,
+            ..
+        }
+    )));
+    assert_eq!(host.mod_status("heavy"), Some(ModVmStatus::Quarantined));
+    let diag = host
+        .diagnostics()
+        .into_iter()
+        .find(|d| d.code == ErrorCode::FxE402)
+        .expect("FX-E402 for repeated overruns");
+    assert!(
+        diag.what.contains("per-frame instruction budget"),
+        "{}",
+        diag.what
+    );
+}
+
+#[test]
+fn per_tick_limit_does_not_apply_outside_frames() {
+    let host = host();
+    let limits = LuaLimits {
+        max_instructions_per_tick: 1_000,
+        ..LuaLimits::default()
+    };
+    // Boot-time work (and console calls) keep the larger per-call limit.
+    host.load_inline_mod(
+        "boot_heavy",
+        "boot_heavy.lua",
+        "local x = 0; for i = 1, 50000 do x = x + i end; total = x",
+        Some(limits),
+        None,
+    )
+    .unwrap();
+    assert_eq!(host.mod_status("boot_heavy"), Some(ModVmStatus::Active));
+}
+
+#[test]
+fn a_runaway_task_is_stopped_not_frozen() {
+    let host = host();
+    let limits = LuaLimits {
+        max_instructions_per_tick: 5_000,
+        ..LuaLimits::default()
+    };
+    host.load_inline_mod(
+        "spin",
+        "spin.lua",
+        "fablex.task(function() while true do end end)",
+        Some(limits),
+        None,
+    )
+    .unwrap();
+    let report = host.run_frame(DT);
+    assert!(report
+        .events
+        .iter()
+        .any(|e| matches!(e, FrameEvent::TickOverBudget { .. })));
+    // The stopped coroutine is dead and gets cleaned up on the next frame.
+    host.run_frame(DT);
+    let stats = host.frame_stats();
+    assert_eq!(stats.iter().find(|s| s.mod_id == "spin").unwrap().tasks, 0);
+}
+
+#[test]
+fn shared_budget_defers_mods_and_keeps_game_time() {
+    let host = host();
+    host.set_frame_settings(FrameSettings {
+        budget: Duration::from_nanos(1),
+        ..FrameSettings::default()
+    });
+    for id in ["mod_a", "mod_b", "mod_c"] {
+        load(
+            &host,
+            id,
+            "runs, game_time = 0, 0\nfunction on_tick(dt) runs = runs + 1; game_time = game_time + dt end",
+        );
+    }
+    // With a ~zero budget exactly one mod runs per frame, rotating through the load order.
+    let mut deferred = 0;
+    for _ in 0..6 {
+        let r = host.run_frame(DT);
+        assert_eq!(r.mods_run, 1);
+        deferred += r.mods_deferred;
+    }
+    assert_eq!(deferred, 12);
+    for id in ["mod_a", "mod_b", "mod_c"] {
+        assert_eq!(eval(&host, id, "runs"), json!(2), "{id}");
+    }
+    // Deferred frames are handed over as a bigger dt, so no game time is lost.
+    let a = eval(&host, "mod_a", "game_time").as_f64().unwrap();
+    assert!((a - 4.0 / 60.0).abs() < 1e-6, "mod_a saw {a}");
+    let c = eval(&host, "mod_c", "game_time").as_f64().unwrap();
+    assert!((c - 6.0 / 60.0).abs() < 1e-6, "mod_c saw {c}");
+}
+
+#[test]
+fn slow_mods_are_throttled_and_profiled() {
+    let host = host();
+    host.set_frame_settings(FrameSettings {
+        slow_mod: Duration::from_nanos(1),
+        ..FrameSettings::default()
+    });
+    load(
+        &host,
+        "slowpoke",
+        "runs = 0\nfunction on_tick() runs = runs + 1 end",
+    );
+    load(&host, "idle", "-- no per-frame work");
+    let mut events = Vec::new();
+    for _ in 0..200 {
+        events.extend(host.run_frame(DT).events);
+    }
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            FrameEvent::SlowMod { mod_id, interval: 2, .. } if mod_id == "slowpoke"
+        )),
+        "{events:?}"
+    );
+    let runs = eval(&host, "slowpoke", "runs").as_i64().unwrap();
+    assert!(runs < 200, "throttled mod ran {runs} of 200 frames");
+
+    let stats = host.frame_stats();
+    let st = stats.iter().find(|s| s.mod_id == "slowpoke").unwrap();
+    assert_eq!(st.interval, 2);
+    assert!(st.avg_ms > 0.0 && st.runs as i64 == runs);
+    // Mods with nothing to do each frame are never called or charged.
+    assert!(stats.iter().all(|s| s.mod_id != "idle"));
+    assert!(host
+        .logs()
+        .iter()
+        .any(|l| l.mod_id == "slowpoke" && l.message.starts_with("FX-W411")));
+}
+
+#[test]
+fn pending_timer_cap_is_enforced() {
+    let host = host();
+    load(&host, "flood", "");
+    let res = host.eval_json_in_mod(
+        "flood",
+        "flood",
+        r#"
+        local ok, err = pcall(function()
+            for i = 1, 20000 do fablex.after(60, function() end) end
+        end)
+        return tostring(err)
+        "#,
+    );
+    let msg = res.unwrap().as_str().unwrap_or_default().to_owned();
+    assert!(msg.contains("too many pending"), "{msg}");
+}

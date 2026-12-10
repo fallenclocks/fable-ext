@@ -24,6 +24,16 @@ pub const DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL: u64 = 1_000_000;
 /// Minimum allowed per-call Lua 5.4 instruction budget (`1,000`).
 pub const MIN_LUA_MAX_INSTRUCTIONS_PER_CALL: u64 = 1_000;
 
+/// Default instruction budget for one mod's per-frame Lua work (`100,000`): `on_tick`,
+/// `fablex.after` / `fablex.every` timers, `fablex.task` resumes and `tick` hooks.
+///
+/// Roughly 0.3 to 1 ms of Lua on a current desktop CPU, so a 60 fps frame (16.7 ms) can
+/// absorb a few busy mods. Matches `schemas/manifest.schema.json`.
+pub const DEFAULT_LUA_MAX_INSTRUCTIONS_PER_TICK: u64 = 100_000;
+
+/// Minimum allowed per-frame Lua 5.4 instruction budget (`1,000`).
+pub const MIN_LUA_MAX_INSTRUCTIONS_PER_TICK: u64 = 1_000;
+
 /// Locked manifest schema version (`1`).
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 
@@ -119,6 +129,16 @@ pub struct LuaLimits {
     /// Maximum Lua VM instructions executed per callback call (minimum `1000`, default `1,000,000`).
     #[serde(default = "default_lua_max_instructions")]
     pub max_instructions_per_call: u64,
+    /// Maximum Lua VM instructions for one mod's work in a single frame (minimum `1000`,
+    /// default `100,000`). Clamped to `max_instructions_per_call`. Going over stops that
+    /// frame's work with an `FX-W410` warning instead of quarantining the mod; three
+    /// overruns close together quarantine it (`FX-E402`).
+    #[serde(default = "default_lua_max_instructions_per_tick")]
+    pub max_instructions_per_tick: u64,
+}
+
+const fn default_lua_max_instructions_per_tick() -> u64 {
+    DEFAULT_LUA_MAX_INSTRUCTIONS_PER_TICK
 }
 
 const fn default_lua_max_memory() -> usize {
@@ -134,6 +154,7 @@ impl Default for LuaLimits {
         Self {
             max_memory_bytes: DEFAULT_LUA_MAX_MEMORY_BYTES,
             max_instructions_per_call: DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL,
+            max_instructions_per_tick: DEFAULT_LUA_MAX_INSTRUCTIONS_PER_TICK,
         }
     }
 }
@@ -429,6 +450,12 @@ impl ModManifest {
                 return Err(format!(
                     "lua_limits.max_instructions_per_call ({}) must be >= {MIN_LUA_MAX_INSTRUCTIONS_PER_CALL}",
                     limits.max_instructions_per_call
+                ));
+            }
+            if limits.max_instructions_per_tick < MIN_LUA_MAX_INSTRUCTIONS_PER_TICK {
+                return Err(format!(
+                    "lua_limits.max_instructions_per_tick ({}) must be >= {MIN_LUA_MAX_INSTRUCTIONS_PER_TICK}",
+                    limits.max_instructions_per_tick
                 ));
             }
         }

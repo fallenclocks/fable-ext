@@ -426,13 +426,43 @@ pub fn generate_luals_stubs() -> String {
          fablex.hooks = FablexHooks\n\
          fablex.domains = FablexDomains\n\
          fablex.addr = FablexAddr\n\n\
+         ---Runs `callback` once, `seconds` of game time from now (at the earliest next frame).\n\
+         ---Counts toward this mod's per-frame budget when it runs.\n\
+         ---@param seconds number 0 to 31536000\n\
+         ---@param callback fun()\n\
+         ---@return integer id pass to `fablex.cancel`\n\
+         function fablex.after(seconds, callback) end\n\n\
+         ---Runs `callback` every `seconds` of game time (0 = every frame), at most once per frame.\n\
+         ---@param seconds number 0 to 31536000\n\
+         ---@param callback fun()\n\
+         ---@return integer id pass to `fablex.cancel`\n\
+         function fablex.every(seconds, callback) end\n\n\
+         ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.\n\
+         ---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,\n\
+         ---so heavy work can be spread across frames instead of stalling one.\n\
+         ---@param fn fun()\n\
+         ---@return integer id pass to `fablex.cancel`\n\
+         function fablex.task(fn) end\n\n\
+         ---Cancels a timer or task.\n\
+         ---@param id integer\n\
+         ---@return boolean cancelled false if it already finished or never existed\n\
+         function fablex.cancel(id) end\n\n\
+         ---Inside `fablex.task`: pauses until the next frame.\n\
+         function fablex.yield() end\n\n\
+         ---Inside `fablex.task`: pauses for `seconds` of game time.\n\
+         ---@param seconds number 0 to 31536000\n\
+         function fablex.wait(seconds) end\n\n\
+         ---Game time in seconds since the scripts started (stops while the game shows no frames).\n\
+         ---@return number\n\
+         function fablex.now() end\n\n\
          ---Optional lifecycle callback invoked before world state finishes loading.\n\
          ---@type fun()?\n\
          on_world_pre_init = nil\n\n\
          ---Optional lifecycle callback invoked once the world is ready.\n\
          ---@type fun()?\n\
          on_world_ready = nil\n\n\
-         ---Optional per-frame simulation callback.\n\
+         ---Optional per-frame callback. Counts toward `lua_limits.max_instructions_per_tick` and the\n\
+         ---shared frame budget; `dt_seconds` covers every frame since the last call.\n\
          ---@type fun(dt_seconds: number)?\n\
          on_tick = nil\n"
     )

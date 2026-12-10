@@ -15,13 +15,23 @@ use fablex_bridge_api::{CallbackFn, CallbackHandle, HookContext, HookControl, Ho
 #[derive(Clone)]
 struct MultiplexerEntry {
     handle: CallbackHandle,
-    mod_id: String,
+    mod_id: Arc<str>,
     priority: i32,
     seq: u64,
     callback: CallbackFn,
 }
 
-type DispatchTable = BTreeMap<HookPoint, Vec<MultiplexerEntry>>;
+/// Each hook point's callbacks sit behind their own `Arc`, so a change copies only the
+/// small outer map and the one list it touches, not every callback of every hook point.
+type HookList = Arc<Vec<MultiplexerEntry>>;
+type DispatchTable = BTreeMap<HookPoint, HookList>;
+
+/// Inserts `entry` into a list kept sorted by `(priority, seq)`.
+fn insert_sorted(list: &mut Vec<MultiplexerEntry>, entry: MultiplexerEntry) {
+    let key = (entry.priority, entry.seq);
+    let at = list.partition_point(|e| (e.priority, e.seq) <= key);
+    list.insert(at, entry);
+}
 
 /// Lock-free priority-ordered hook dispatcher backed by [`arc_swap::ArcSwap`].
 ///
@@ -71,12 +81,11 @@ impl CallbackMultiplexer {
         priority: i32,
         callback: CallbackFn,
     ) -> CallbackHandle {
-        let mod_id = mod_id.into();
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
         let handle = CallbackHandle(seq);
         let entry = MultiplexerEntry {
             handle,
-            mod_id,
+            mod_id: Arc::from(mod_id.into()),
             priority,
             seq,
             callback,
@@ -84,9 +93,12 @@ impl CallbackMultiplexer {
 
         self.table.rcu(|current| {
             let mut next = (**current).clone();
-            let list = next.entry(hook_point.clone()).or_default();
-            list.push(entry.clone());
-            list.sort_by_key(|e| (e.priority, e.seq));
+            let mut list: Vec<MultiplexerEntry> = next
+                .get(&hook_point)
+                .map(|l| l.as_ref().clone())
+                .unwrap_or_default();
+            insert_sorted(&mut list, entry.clone());
+            next.insert(hook_point.clone(), Arc::new(list));
             next
         });
 
@@ -99,7 +111,7 @@ impl CallbackMultiplexer {
         let Some(entries) = snapshot.get(hook_point) else {
             return HookControl::Continue;
         };
-        for entry in entries {
+        for entry in entries.iter() {
             match (entry.callback)(ctx) {
                 HookControl::Continue => {}
                 HookControl::StopPropagation => return HookControl::StopPropagation,
@@ -112,20 +124,36 @@ impl CallbackMultiplexer {
         HookControl::Continue
     }
 
+    /// Returns a copy of `table` without the entries matching `remove`, rebuilding only the
+    /// lists that change, plus the number of entries removed.
+    fn without(
+        table: &DispatchTable,
+        remove: impl Fn(&MultiplexerEntry) -> bool,
+    ) -> (DispatchTable, usize) {
+        let mut next = DispatchTable::new();
+        let mut removed = 0usize;
+        for (hp, list) in table {
+            let hits = list.iter().filter(|e| remove(e)).count();
+            if hits == 0 {
+                next.insert(hp.clone(), Arc::clone(list));
+                continue;
+            }
+            removed += hits;
+            if hits < list.len() {
+                let kept: Vec<MultiplexerEntry> =
+                    list.iter().filter(|e| !remove(e)).cloned().collect();
+                next.insert(hp.clone(), Arc::new(kept));
+            }
+        }
+        (next, removed)
+    }
+
     /// Atomically removes a single callback handle, returning `true` if found.
     pub fn detach_handle(&self, handle: CallbackHandle) -> bool {
         let mut removed = false;
         self.table.rcu(|current| {
-            let mut next = (**current).clone();
-            removed = false;
-            next.retain(|_, list| {
-                let before = list.len();
-                list.retain(|e| e.handle != handle);
-                if list.len() != before {
-                    removed = true;
-                }
-                !list.is_empty()
-            });
+            let (next, n) = Self::without(current, |e| e.handle == handle);
+            removed = n > 0;
             next
         });
         removed
@@ -137,14 +165,8 @@ impl CallbackMultiplexer {
     pub fn detach_mod(&self, mod_id: &str) -> usize {
         let mut removed_count = 0usize;
         self.table.rcu(|current| {
-            let mut next = (**current).clone();
-            removed_count = 0;
-            next.retain(|_, list| {
-                let before = list.len();
-                list.retain(|e| e.mod_id != mod_id);
-                removed_count += before - list.len();
-                !list.is_empty()
-            });
+            let (next, n) = Self::without(current, |e| &*e.mod_id == mod_id);
+            removed_count = n;
             next
         });
         removed_count
@@ -157,7 +179,7 @@ impl CallbackMultiplexer {
         mod_id: &str,
         new_callbacks: Vec<(HookPoint, i32, CallbackFn)>,
     ) -> Vec<CallbackHandle> {
-        let mod_owned = mod_id.to_owned();
+        let mod_owned: Arc<str> = Arc::from(mod_id);
         let assigned: Vec<(HookPoint, MultiplexerEntry)> = new_callbacks
             .into_iter()
             .map(|(hp, prio, cb)| {
@@ -166,7 +188,7 @@ impl CallbackMultiplexer {
                     hp,
                     MultiplexerEntry {
                         handle: CallbackHandle(seq),
-                        mod_id: mod_owned.clone(),
+                        mod_id: Arc::clone(&mod_owned),
                         priority: prio,
                         seq,
                         callback: cb,
@@ -177,15 +199,20 @@ impl CallbackMultiplexer {
 
         let handles: Vec<CallbackHandle> = assigned.iter().map(|(_, e)| e.handle).collect();
         self.table.rcu(|current| {
-            let mut next = (**current).clone();
-            next.retain(|_, list| {
-                list.retain(|e| e.mod_id != mod_owned);
-                !list.is_empty()
-            });
+            let (mut next, _) = Self::without(current, |e| e.mod_id == mod_owned);
+            let mut grouped: BTreeMap<HookPoint, Vec<MultiplexerEntry>> = BTreeMap::new();
             for (hp, entry) in &assigned {
-                let list = next.entry(hp.clone()).or_default();
-                list.push(entry.clone());
-                list.sort_by_key(|e| (e.priority, e.seq));
+                grouped.entry(hp.clone()).or_default().push(entry.clone());
+            }
+            for (hp, entries) in grouped {
+                let mut list: Vec<MultiplexerEntry> = next
+                    .get(&hp)
+                    .map(|l| l.as_ref().clone())
+                    .unwrap_or_default();
+                for entry in entries {
+                    insert_sorted(&mut list, entry);
+                }
+                next.insert(hp, Arc::new(list));
             }
             next
         });
@@ -196,13 +223,13 @@ impl CallbackMultiplexer {
     /// Returns the number of registered callbacks currently bound to `hook_point`.
     #[must_use]
     pub fn count_for(&self, hook_point: &HookPoint) -> usize {
-        self.table.load().get(hook_point).map_or(0, Vec::len)
+        self.table.load().get(hook_point).map_or(0, |l| l.len())
     }
 
     /// Returns the total number of registered callbacks across all hook points.
     #[must_use]
     pub fn total_count(&self) -> usize {
-        self.table.load().values().map(Vec::len).sum()
+        self.table.load().values().map(|l| l.len()).sum()
     }
 
     /// Returns a snapshot of registered `(mod_id, handle, priority)` tuples for `hook_point`.
@@ -213,7 +240,7 @@ impl CallbackMultiplexer {
             .get(hook_point)
             .map(|list| {
                 list.iter()
-                    .map(|e| (e.mod_id.clone(), e.handle, e.priority))
+                    .map(|e| (e.mod_id.to_string(), e.handle, e.priority))
                     .collect()
             })
             .unwrap_or_default()

@@ -41,8 +41,8 @@ impl StepBudget for QuotaBudget<'_> {
             self.local = self.local.saturating_add(steps);
             self.local
         };
-        if total > q.max_instructions {
-            q.trip_instructions();
+        if total > q.current_limit() {
+            q.trip_instruction_limit();
             return false;
         }
         true
@@ -51,10 +51,9 @@ impl StepBudget for QuotaBudget<'_> {
 
 fn map_err(quota: &QuotaState, fname: &str, err: PatternError) -> LuaError {
     match err {
-        PatternError::Budget => LuaError::RuntimeError(format!(
-            "{QUOTA_SENTINEL}: instruction budget ({}) exceeded inside string.{fname} (pattern too expensive)",
-            quota.max_instructions
-        )),
+        PatternError::Budget => {
+            quota.instruction_error(&format!(" inside string.{fname} (pattern too expensive)"))
+        }
         PatternError::Pattern(msg) => LuaError::RuntimeError(msg),
     }
 }
@@ -533,6 +532,7 @@ mod tests {
         let quota = Arc::new(QuotaState::new(&LuaLimits {
             max_memory_bytes: 64 * 1024 * 1024,
             max_instructions_per_call: u64::MAX / 2,
+            ..LuaLimits::default()
         }));
         install_budgeted_string_functions(&ours, &quota).unwrap();
 
@@ -562,6 +562,7 @@ mod tests {
         let quota = Arc::new(QuotaState::new(&LuaLimits {
             max_memory_bytes: 64 * 1024 * 1024,
             max_instructions_per_call: 10_000,
+            ..LuaLimits::default()
         }));
         install_budgeted_string_functions(&lua, &quota).unwrap();
         let err = lua

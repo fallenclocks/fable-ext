@@ -15,6 +15,7 @@ The core is implemented and tested. The in-game console window (the DX12 overlay
 | :--- | :--- |
 | `help` | List commands. |
 | `mods` | List loaded mods with `active` or `quarantined` status, then a `quarantined:` summary line. |
+| `perf` | Each Lua mod's per-frame cost, slowest first: average, last and peak milliseconds, runs, runs postponed by the shared budget (`late`), per-tick overruns (`over`), throttle interval (`every`), and pending timers and tasks. The first line shows `[lua]` settings. |
 | `ids [filter]` | List IDs from the address-library layer: name, `resolved` or `unresolved`, and address. The filter is a case-insensitive substring. Prints `no ID source available` when none is configured. |
 | `clear` | Clear the visible buffer. |
 | `lua <code>` | Run Lua in the console VM. |

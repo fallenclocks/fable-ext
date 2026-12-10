@@ -121,6 +121,7 @@ fn quotas_quarantine_infinite_loops_oom_and_pcall_or_coroutine_escapes() {
     let limits = LuaLimits {
         max_memory_bytes: 512 * 1024,
         max_instructions_per_call: 2_000,
+        ..LuaLimits::default()
     };
 
     host.load_inline_mod(
@@ -174,6 +175,7 @@ fn quotas_quarantine_infinite_loops_oom_and_pcall_or_coroutine_escapes() {
     let mem_limits = LuaLimits {
         max_memory_bytes: 128 * 1024,
         max_instructions_per_call: 500_000,
+        ..LuaLimits::default()
     };
     let err_oom = host
         .load_inline_mod(
@@ -668,6 +670,7 @@ fn pathological_string_patterns_hit_the_quota_instead_of_freezing() {
     let limits = LuaLimits {
         max_memory_bytes: 4 * 1024 * 1024,
         max_instructions_per_call: 1_000_000,
+        ..LuaLimits::default()
     };
 
     // Stock string.find would backtrack for minutes here; pcall must not swallow FX-E402.
@@ -714,4 +717,27 @@ fn pathological_string_patterns_hit_the_quota_instead_of_freezing() {
         None,
     )
     .expect("normal string usage must not trip the quota");
+}
+
+#[test]
+fn event_bus_emit_shares_the_subscriber_list() {
+    use fablex_script::EventBus;
+    let bus = EventBus::new();
+    let hits = Arc::new(Mutex::new(0usize));
+    for i in 0..1_000 {
+        let hits = Arc::clone(&hits);
+        bus.subscribe(
+            format!("mod_{i}"),
+            "frame",
+            Arc::new(move |_topic, _payload| *hits.lock().unwrap() += 1),
+        )
+        .unwrap();
+    }
+    for _ in 0..100 {
+        assert_eq!(bus.emit("frame", &json!(null)).unwrap(), 1_000);
+    }
+    assert_eq!(*hits.lock().unwrap(), 100_000);
+    assert_eq!(bus.detach_mod("mod_7"), 1);
+    assert_eq!(bus.subscriber_count("frame"), 999);
+    assert_eq!(bus.emit("nobody", &json!(1)).unwrap(), 0);
 }

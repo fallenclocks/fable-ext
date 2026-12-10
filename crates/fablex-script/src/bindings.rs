@@ -17,7 +17,146 @@ use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::events::MAX_EVENT_DISPATCH_DEPTH;
 use crate::runtime::{DomainCallbackHandle, HostShared, ModVmHandle};
-use crate::sandbox::{json_to_lua, lua_to_json};
+use crate::sandbox::{install_thread_quota_hook_on_thread, json_to_lua, lua_to_json};
+
+/// Longest delay `fablex.after` / `fablex.every` / `fablex.wait` accept (one year).
+const MAX_SCHEDULE_SECONDS: f64 = 31_536_000.0;
+
+fn seconds_to_us(fname: &str, seconds: f64) -> LuaResult<u64> {
+    if !seconds.is_finite() || !(0.0..=MAX_SCHEDULE_SECONDS).contains(&seconds) {
+        return Err(LuaError::RuntimeError(format!(
+            "{fname}: seconds must be a number from 0 to {MAX_SCHEDULE_SECONDS}, got {seconds}"
+        )));
+    }
+    Ok((seconds * 1_000_000.0).round() as u64)
+}
+
+fn vm_gone() -> LuaError {
+    LuaError::RuntimeError("mod VM unloaded".to_owned())
+}
+
+/// Installs `fablex.after`, `fablex.every`, `fablex.cancel`, `fablex.task`,
+/// `fablex.wait`, `fablex.yield` and `fablex.now` (see [`crate::scheduler`]).
+///
+/// Nothing scheduled runs in the frame it was scheduled in: the earliest is the next frame.
+fn install_scheduler_bindings(
+    vm: &Arc<ModVmHandle>,
+    host: &Arc<HostShared>,
+    tbl: &Table,
+) -> LuaResult<()> {
+    let lua = &vm.lua;
+
+    for (name, repeating) in [("after", false), ("every", true)] {
+        let weak_vm = Arc::downgrade(vm);
+        let host = Arc::clone(host);
+        let fname = format!("fablex.{name}");
+        tbl.raw_set(
+            name,
+            lua.create_function(move |_, (seconds, func): (f64, Function)| {
+                let vm = weak_vm.upgrade().ok_or_else(vm_gone)?;
+                let delay = seconds_to_us(&fname, seconds)?;
+                vm.scheduler
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .check_room()
+                    .map_err(|e| LuaError::RuntimeError(format!("{fname}: {e}")))?;
+                let token = vm.register_lua_callback(func)?;
+                let now = host.clock_us.load(std::sync::atomic::Ordering::Acquire);
+                let due = now.saturating_add(delay.max(1));
+                let id = vm
+                    .scheduler
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .add_timer(token, due, repeating.then_some(delay));
+                Ok(id)
+            })?,
+        )?;
+    }
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_task = Arc::clone(host);
+    tbl.raw_set(
+        "task",
+        lua.create_function(move |lua, func: Function| {
+            let vm = weak_vm.upgrade().ok_or_else(vm_gone)?;
+            vm.scheduler
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .check_room()
+                .map_err(|e| LuaError::RuntimeError(format!("fablex.task: {e}")))?;
+            // Created here rather than through the mod's `coroutine.create`, which the mod
+            // can replace: the quota hook must be on every thread the host resumes.
+            let thread = lua.create_thread(func)?;
+            install_thread_quota_hook_on_thread(&thread, &vm.quota);
+            let token = vm.register_lua_value(Value::Thread(thread))?;
+            let now = host_task
+                .clock_us
+                .load(std::sync::atomic::Ordering::Acquire);
+            let id = vm
+                .scheduler
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .add_task(token, now.saturating_add(1));
+            Ok(id)
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    tbl.raw_set(
+        "cancel",
+        lua.create_function(move |_, id: u64| {
+            let vm = weak_vm.upgrade().ok_or_else(vm_gone)?;
+            let token = vm
+                .scheduler
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .cancel(id);
+            if let Some(token) = token {
+                vm.release_lua_value(token);
+            }
+            Ok(token.is_some())
+        })?,
+    )?;
+
+    let host_now = Arc::clone(host);
+    tbl.raw_set(
+        "now",
+        lua.create_function(move |_, ()| {
+            let us = host_now.clock_us.load(std::sync::atomic::Ordering::Acquire);
+            Ok(us as f64 / 1_000_000.0)
+        })?,
+    )?;
+
+    // `wait` and `yield` capture the original `coroutine.yield` now, before any mod code
+    // runs, so a mod that replaces `coroutine` cannot break them.
+    let (wait, yield_fn): (Function, Function) = lua
+        .load(
+            r#"
+local yield, isyieldable = coroutine.yield, coroutine.isyieldable
+local function wait(seconds)
+  if type(seconds) ~= "number" or seconds ~= seconds or seconds < 0 or seconds > 31536000 then
+    error("fablex.wait: seconds must be a number from 0 to 31536000", 2)
+  end
+  if not isyieldable() then
+    error("fablex.wait can only be called inside fablex.task", 2)
+  end
+  return yield(seconds)
+end
+local function next_frame()
+  if not isyieldable() then
+    error("fablex.yield can only be called inside fablex.task", 2)
+  end
+  return yield()
+end
+return wait, next_frame
+"#,
+        )
+        .set_name("=fablex.scheduler")
+        .eval()?;
+    tbl.raw_set("wait", wait)?;
+    tbl.raw_set("yield", yield_fn)?;
+    Ok(())
+}
 
 /// Installs the full `fablex` global API table into `vm.lua`.
 pub(crate) fn install_fablex_bindings(
@@ -36,6 +175,7 @@ pub(crate) fn install_fablex_bindings(
     fablex_tbl.raw_set("domains", build_domains_table(vm, host)?)?;
     fablex_tbl.raw_set("addr", build_addr_table(vm, host)?)?;
     crate::gameplay::install_gameplay_bindings(lua, &fablex_tbl, host)?;
+    install_scheduler_bindings(vm, host, &fablex_tbl)?;
 
     lua.globals().raw_set("fablex", fablex_tbl)?;
     Ok(())
