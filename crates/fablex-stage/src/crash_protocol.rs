@@ -27,6 +27,9 @@ pub const RING_BUFFER_CAPACITY: usize = 250;
 /// Maximum UTF-8 byte length stored in a single ring buffer slot.
 pub const RING_SLOT_BYTES: usize = 512;
 
+/// Ring-slot `seq` value while a writer owns the slot.
+const SLOT_BUSY: u32 = u32::MAX;
+
 /// Magic header identifying initialized [`CrashSharedMemory`].
 pub const CRASH_SHM_MAGIC: u64 = 0x4641_424C_4558_4357;
 
@@ -74,8 +77,9 @@ pub struct CrashBundleData {
 
 /// Single fixed-size entry inside the lock-free shared-memory 250-log ring buffer.
 ///
-/// Seqlock protocol: a writer stores `seq = 0` (in progress), writes `data` and `len`,
-/// then publishes the final non-zero `seq`. A reader accepts a slot only when it sees the
+/// Seqlock protocol: a writer claims the slot by swapping `seq` to a busy marker with a
+/// CAS (so two writers that wrap onto the same slot are serialized), writes `data` and
+/// `len`, then publishes the final `seq`. A reader accepts a slot only when it sees the
 /// same non-zero `seq` before and after copying the bytes.
 #[repr(C)]
 #[derive(Debug)]
@@ -244,8 +248,8 @@ impl CrashSharedMemory {
             .ring_write_seq
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1);
-        if seq == 0 {
-            // `0` marks an empty slot; skip it on u32 wrap-around.
+        while seq == 0 || seq == SLOT_BUSY {
+            // `0` (empty) and `SLOT_BUSY` are reserved; skip them on u32 wrap-around.
             seq = self
                 .ring_write_seq
                 .fetch_add(1, Ordering::AcqRel)
@@ -255,7 +259,26 @@ impl CrashSharedMemory {
         let slot = &self.logs[idx];
         let bytes = truncate_utf8(line.trim(), RING_SLOT_BYTES).as_bytes();
 
-        slot.seq.store(0, Ordering::Release);
+        // Claim the slot: two writers can land on the same slot after a wrap-around, so a
+        // plain "mark busy" is not enough. Spin briefly, then drop the line rather than
+        // block (this runs on crash paths).
+        let mut claimed = false;
+        for _ in 0..64 {
+            let cur = slot.seq.load(Ordering::Acquire);
+            if cur != SLOT_BUSY
+                && slot
+                    .seq
+                    .compare_exchange(cur, SLOT_BUSY, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                claimed = true;
+                break;
+            }
+            std::hint::spin_loop();
+        }
+        if !claimed {
+            return;
+        }
         fence(Ordering::Release);
         for (dst, &b) in slot.data.iter().zip(bytes) {
             dst.store(b, Ordering::Relaxed);
@@ -273,7 +296,7 @@ impl CrashSharedMemory {
         let mut buf = [0u8; RING_SLOT_BYTES];
         for slot in &self.logs {
             let before = slot.seq.load(Ordering::Acquire);
-            if before == 0 {
+            if before == 0 || before == SLOT_BUSY {
                 continue;
             }
             let len = (slot.len.load(Ordering::Relaxed) as usize).min(RING_SLOT_BYTES);
