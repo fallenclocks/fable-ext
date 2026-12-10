@@ -423,35 +423,55 @@ def parse_only(path: Path) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--pr", type=int, help="pull request number")
-    ap.add_argument("--dry-run", action="store_true", help="print the decision, change nothing")
-    ap.add_argument("--parse-only", type=Path, help="check a pasted comment or ingame-report.json offline")
-    args = ap.parse_args(argv)
-    if args.parse_only:
-        return parse_only(args.parse_only)
-    if not args.pr:
-        ap.error("--pr is required")
-    gh = GitHub(
-        os.environ["GITHUB_REPOSITORY"],
-        os.environ["GH_TOKEN"],
-        os.environ.get("GITHUB_API_URL", "https://api.github.com"),
-    )
-    pr, d = evaluate(gh, args.pr, load_patterns())
+def prs_for_head(gh: GitHub, head_sha: str) -> list[int]:
+    """Open pull requests whose head is `head_sha` (fork PRs included).
+
+    workflow_run events list their pull requests only for same-repository branches, so the
+    gate looks them up itself. The head SHA comes from GitHub's event payload, not from
+    anything a pull request author wrote.
+    """
+    if not _HEX40.match(head_sha):
+        raise SystemExit(f"--head-sha: not a full commit SHA: {head_sha!r}")
+    return sorted(p["number"] for p in gh.pages("pulls?state=open") if p["head"]["sha"] == head_sha)
+
+
+def run_one(gh: GitHub, number: int, dry_run: bool) -> None:
+    pr, d = evaluate(gh, number, load_patterns())
     if pr.get("state") != "open":
-        print("pull request is closed; nothing to do")
-        return 0
-    lines = [f"## {STATUS_CONTEXT}: {d.state}", "", d.description, "", *d.log]
+        print(f"pull request #{number} is closed; nothing to do")
+        return
+    lines = [f"## {STATUS_CONTEXT} (#{number}): {d.state}", "", d.description, "", *d.log]
     print("\n".join(lines))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
-    if not args.dry_run:
+    if not dry_run:
         apply(gh, pr, d, os.environ.get("GITHUB_SERVER_URL", "https://github.com"))
-    return 0
 
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--pr", type=int, help="pull request number")
+    ap.add_argument("--head-sha", help="check every open pull request whose head is this commit")
+    ap.add_argument("--dry-run", action="store_true", help="print the decision, change nothing")
+    ap.add_argument("--parse-only", type=Path, help="check a pasted comment or ingame-report.json offline")
+    args = ap.parse_args(argv)
+    if args.parse_only:
+        return parse_only(args.parse_only)
+    if not args.pr and not args.head_sha:
+        ap.error("--pr or --head-sha is required")
+    gh = GitHub(
+        os.environ["GITHUB_REPOSITORY"],
+        os.environ["GH_TOKEN"],
+        os.environ.get("GITHUB_API_URL", "https://api.github.com"),
+    )
+    numbers = [args.pr] if args.pr else prs_for_head(gh, args.head_sha)
+    if not numbers:
+        print(f"no open pull request has head {args.head_sha}; nothing to do")
+    for number in numbers:
+        run_one(gh, number, args.dry_run)
+    return 0
 
 if __name__ == "__main__":
     sys.exit(main())
