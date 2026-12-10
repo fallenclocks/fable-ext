@@ -21,8 +21,9 @@ use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{CreateThread, GetCurrentThreadId, THREAD_CREATION_FLAGS};
 
 use crate::chain::{
-    classify_host_exe, core_dll_path, plan_bootstrap, proxy_chain_candidates, BootPath,
-    BootstrapPlan, HostVerdict, ProxyVariant, BOOT_PATH_ENV, FORCE_FALLBACK_ENV,
+    classify_host_exe, core_dll_path, force_fallback_marker_path, plan_bootstrap,
+    proxy_chain_candidates, BootPath, BootstrapPlan, HostVerdict, ProxyVariant, BOOT_PATH_ENV,
+    FORCE_FALLBACK_ENV,
 };
 
 const IMAGE_DOS_SIGNATURE: u16 = 0x5A4D;
@@ -119,7 +120,9 @@ pub(crate) unsafe extern "system" fn dll_main_impl(
             return windows::core::BOOL::from(true);
         }
 
-        let force_fallback = env_flag_set(FORCE_FALLBACK_ENV);
+        // The marker check is one file-attribute lookup (kernel32), safe under the loader lock.
+        let force_fallback = env_flag_set(FORCE_FALLBACK_ENV)
+            || exe_module_dir().is_some_and(|d| force_fallback_marker_path(&d).is_file());
         let patched = if force_fallback {
             0
         } else {

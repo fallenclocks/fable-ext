@@ -713,6 +713,8 @@ pub(crate) mod win_host {
     static PREVIOUS_FILTER: AtomicUsize = AtomicUsize::new(0);
     /// Set by the first thread that enters the filter; later crashing threads only chain.
     static FILTER_ENTERED: AtomicU32 = AtomicU32::new(0);
+    /// Set once a dump was requested for the current crash (from a guard or the filter).
+    static DUMP_TAKEN: AtomicU32 = AtomicU32::new(0);
 
     fn active_shm() -> Option<&'static CrashSharedMemory> {
         let ptr = ACTIVE_SHM_PTR.load(Ordering::Acquire) as *const CrashSharedMemory;
@@ -771,6 +773,40 @@ pub(crate) mod win_host {
             tid,
             exception_pointers as u64,
         );
+        // Nothing inside the mod handled this, and the guard never recovers, so the fault
+        // is about to reach the game's own handlers. Games with their own crash reporter
+        // (Cyberpunk: a __try around its render loop) catch it there and never reach the
+        // unhandled-exception filter, so take the dump now, while the context is intact.
+        if is_fatal_code(exception_code) {
+            capture_dump(shm);
+        }
+    }
+
+    /// Exception codes that end the process unless someone recovers: NTSTATUS errors and
+    /// C++ exceptions. Informational codes (debug strings, thread names) are not crashes.
+    fn is_fatal_code(code: u32) -> bool {
+        const MSVC_CPP_EXCEPTION: u32 = 0xE06D_7363;
+        code >= 0xC000_0000 || code == MSVC_CPP_EXCEPTION
+    }
+
+    /// Signals the watcher and waits for the dump, at most once per crash. Allocation-free.
+    fn capture_dump(shm: &CrashSharedMemory) {
+        if DUMP_TAKEN.swap(1, Ordering::AcqRel) != 0 {
+            return;
+        }
+        // Signal even while the watcher is PENDING: the trigger is manual-reset, so a
+        // slow-starting watcher still sees it once its handshake completes.
+        let trig_raw = TRIGGER_EVENT_HANDLE.load(Ordering::Acquire);
+        let done_raw = DONE_EVENT_HANDLE.load(Ordering::Acquire);
+        let watcher_alive = shm.watcher_state.load(Ordering::Acquire) != WATCHER_STATE_DEAD
+            && WATCHER_PROCESS_HANDLE.load(Ordering::Acquire) != 0;
+        if watcher_alive && trig_raw != 0 && done_raw != 0 {
+            // SAFETY: Signalling our own event handle.
+            unsafe {
+                let _ = SetEvent(HANDLE(trig_raw as *mut c_void));
+            }
+            wait_for_dump(shm, done_raw);
+        }
     }
 
     /// Called from the C `__finally` block in `seh_guard.c` when a guarded call returns
@@ -879,8 +915,15 @@ pub(crate) mod win_host {
 
             let child = locate_crashwatch_exe().and_then(|exe_path| {
                 let _ = std::fs::create_dir_all(crash_reports_dir);
-                Command::new(exe_path)
-                    .arg("--pid")
+                let mut cmd = Command::new(exe_path);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt as _;
+                    // The watcher is a console program: no window over the game.
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                cmd.arg("--pid")
                     .arg(pid.to_string())
                     .arg("--shm")
                     .arg(&shm_name)
@@ -913,6 +956,7 @@ pub(crate) mod win_host {
             TRIGGER_EVENT_HANDLE.store(trigger_event.0 as usize, Ordering::Release);
             DONE_EVENT_HANDLE.store(done_event.0 as usize, Ordering::Release);
             FILTER_ENTERED.store(0, Ordering::Release);
+            DUMP_TAKEN.store(0, Ordering::Release);
 
             // SAFETY: Installing our top-level filter; remember the previous one to chain to.
             let previous = unsafe { SetUnhandledExceptionFilter(Some(unhandled_exception_filter)) };
@@ -948,6 +992,25 @@ pub(crate) mod win_host {
             if let Some(shm) = self.shm() {
                 shm.push_log_line(line);
             }
+        }
+
+        /// Puts our unhandled-exception filter back on top if the game replaced it, and
+        /// chains to the game's filter from then on. Games install their own crash
+        /// handler after Stage 0 (Cyberpunk's freezes the process with its reporter), so
+        /// this runs from the frame tick. Returns `true` when it took the slot back.
+        pub fn reassert_filter(&self) -> bool {
+            let ours = unhandled_exception_filter as *const () as usize;
+            // SAFETY: Installing our own filter; the OS returns the current one.
+            let current = filter_addr(unsafe {
+                SetUnhandledExceptionFilter(Some(unhandled_exception_filter))
+            });
+            if current == ours {
+                return false;
+            }
+            // Someone installed over us: chain to them. Their filter chains to whatever it
+            // replaced (ours, or the one we chained to), so nothing is lost.
+            PREVIOUS_FILTER.store(current, Ordering::Release);
+            true
         }
 
         /// Returns `true` once the watcher has completed its handshake and is still running.
@@ -1139,25 +1202,14 @@ pub(crate) mod win_host {
                 }
             }
 
-            // Signal even while the watcher is PENDING: the trigger is manual-reset, so a
-            // slow-starting watcher still sees it once its handshake completes.
-            let trig_raw = TRIGGER_EVENT_HANDLE.load(Ordering::Acquire);
-            let done_raw = DONE_EVENT_HANDLE.load(Ordering::Acquire);
-            let watcher_alive = shm.watcher_state.load(Ordering::Acquire) != WATCHER_STATE_DEAD
-                && WATCHER_PROCESS_HANDLE.load(Ordering::Acquire) != 0;
-            if watcher_alive && trig_raw != 0 && done_raw != 0 {
-                // SAFETY: Signalling our own event handle.
-                unsafe {
-                    let _ = SetEvent(HANDLE(trig_raw as *mut c_void));
-                }
-                wait_for_dump(shm, done_raw);
-            }
+            capture_dump(shm);
         }
 
         let result = chain_previous(ep);
         // If the process survives (a chained filter returned CONTINUE_EXECUTION, or the
         // game called UnhandledExceptionFilter from its own handler), re-arm for the next crash.
         FILTER_ENTERED.store(0, Ordering::Release);
+        DUMP_TAKEN.store(0, Ordering::Release);
         result
     }
 

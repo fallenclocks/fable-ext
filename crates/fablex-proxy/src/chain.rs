@@ -201,6 +201,16 @@ pub const BOOT_PATH_ENV: &str = "FABLEX_PROXY_BOOT";
 /// fallback thread, as it would for an EXE whose imports are hidden or packed.
 pub const FORCE_FALLBACK_ENV: &str = "FABLEX_PROXY_FORCE_FALLBACK";
 
+/// Test-only file switch with the same effect as [`FORCE_FALLBACK_ENV`], for launches
+/// that cannot carry an environment variable (a game started through Steam).
+#[must_use]
+pub fn force_fallback_marker_path(exe_dir: &Path) -> PathBuf {
+    exe_dir
+        .join("FableExtMods")
+        .join("_selftest")
+        .join("force_fallback")
+}
+
 /// What the proxy does in a given host process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostVerdict {
@@ -456,6 +466,12 @@ mod tests {
         assert_eq!(plan_bootstrap(3, false), BootstrapPlan::IatHooks);
         assert_eq!(plan_bootstrap(3, true), BootstrapPlan::FallbackThread);
         assert_eq!(BootPath::FallbackThread.id(), "fallback-thread");
+    }
+
+    #[test]
+    fn force_fallback_marker_lives_in_selftest_folder() {
+        let p = force_fallback_marker_path(Path::new("/game"));
+        assert!(p.ends_with(Path::new("FableExtMods/_selftest/force_fallback")));
     }
 
     #[test]

@@ -833,6 +833,7 @@ unsafe extern "system" fn create_swap_chain_detour(
 
 unsafe extern "system" fn exit_process_detour(exit_code: u32) {
     // Other threads are still alive here, so the runtime can flush and unload cleanly.
+    crate::frame::record_exit_code(exit_code);
     crate::frame::on_process_exit();
     let orig = ORIG_EXIT_PROCESS.load(Ordering::Acquire);
     // SAFETY: `orig` is the MinHook trampoline for `kernel32!ExitProcess`.

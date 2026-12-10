@@ -55,6 +55,10 @@ struct CrashWatchSession;
 impl CrashWatchSession {
     fn push_log(&self, _line: &str) {}
     fn update_snapshots(&self, _lo: &str, _graph: &str, _domains: &str, _env: &str) {}
+    #[allow(clippy::unused_self)]
+    fn reassert_filter(&self) -> bool {
+        false
+    }
 }
 
 /// Boot progress reported by [`boot_stage`] / `fablex_boot_stage`.
@@ -843,6 +847,19 @@ fn on_process_exit() {
     loop {
         match runtime_lock().try_lock() {
             Ok(guard) => {
+                if let Some(rt) = guard.as_ref() {
+                    rt.log(
+                        &serde_json::json!({
+                            "code": "FX-I006",
+                            "level": "info",
+                            "component": "fablex-stage",
+                            "message": "The game called ExitProcess",
+                            "exit_code": frame::exit_code(),
+                            "stage": BOOT_STAGE.load(Ordering::Acquire),
+                        })
+                        .to_string(),
+                    );
+                }
                 drop(guard);
                 break;
             }
@@ -876,6 +893,24 @@ fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         return;
     };
     rt.frames_ticked += 1;
+
+    // The game can install its own crash handler after Stage 0; keep ours on top
+    // (it chains to theirs). One SetUnhandledExceptionFilter call per frame at first, then per second.
+    if rt.frames_ticked <= 120 || rt.frames_ticked % 60 == 1 {
+        if let Some(cw) = rt.crashwatch.as_ref() {
+            if cw.reassert_filter() {
+                let line = serde_json::json!({
+                    "code": "FX-I007",
+                    "level": "info",
+                    "component": "fablex-crashwatch",
+                    "message": "The game installed its own crash handler; FableExt's crash capture runs first and then hands over to it",
+                    "frame": rt.frames_ticked,
+                })
+                .to_string();
+                emit_log(&rt.mods_dir, rt.crashwatch.as_ref(), &line);
+            }
+        }
+    }
 
     if let Some(ref mut reloader) = live.hot_reloader {
         let events = reloader.process_reloads(&live.script_host);
