@@ -35,6 +35,52 @@ cargo deny check licenses bans sources
 
 For docs changes, run `npm ci && npm run build` in `docs/`.
 
+## In-game test reports
+
+Unit tests and the WARP CI host can't show that hooks, boot, crash handling, the proxy DLL or asset loading still work inside a real game. Pull requests that change those parts need an **in-game test report** before they can merge. The "In-game test" status on the pull request says whether yours does and why.
+
+### Which pull requests need one
+
+Those that change a path listed in [`.github/ingame-test/required-paths.txt`](.github/ingame-test/required-paths.txt): the proxy, the runtime core (`fablex-stage`), the engine bridge (hooks, overlay, VFS), address library resolution and the ID table, and the asset loading VFS. Docs, the Lua API, the CLI, file formats, tests and tooling don't need one, and their status passes on its own.
+
+### How to make a report
+
+1. Open the pull request's checks, find the **Self-test bundle** workflow run for the latest commit, and download the `fable-ext-selftest-win64` artifact. Use the bundle from that run, not an older one: the report names the commit and the exact bundle it was built from.
+2. Follow `README.txt` in the bundle and double-click `Run-SelfTest.cmd`. Until Fable is out, the test game is Cyberpunk 2077 (Steam).
+3. When it finishes, a ready-made pull request comment is on your clipboard (also saved as `pr-comment.md` in `local\selftest\<time>`). Paste it as a comment on the pull request without editing it.
+
+The comment holds a one-line JSON report (`ingame-report.json`) with the commit, the bundle hash, the game build, the game EXE's SHA-256 and each check's result. It contains no file paths or user names. The "In-game test" status then checks that:
+
+- the report's commit is the pull request's latest commit, or an earlier one after which no path on the list changed,
+- the bundle hash matches a bundle CI built from that commit (the runner hashes every file in the bundle before it starts, so a changed or mixed-up bundle is caught),
+- the run passed, including the `full` scenario.
+
+A report proves which build was tested. It can't prove the run was honest, since anyone can edit a file on their own PC. That's what signing is for.
+
+### Signed reports from trusted testers
+
+A report signed with a key on the trusted tester list gets the **verified in game** label and satisfies the check. Without a signature, a report satisfies the check only when a maintainer posted it. A report from anyone else is still welcome as evidence, and a maintainer can re-run the test.
+
+To become a trusted tester:
+
+1. Make a signing key on your own PC (Windows has `ssh-keygen` built in; on Windows 10, install Settings > Apps > Optional features > OpenSSH Client if it's missing):
+   ```
+   ssh-keygen -t ed25519 -f "%USERPROFILE%\.ssh\fablex_ingame" -C "fablex in-game tester"
+   ```
+   A passphrase is recommended. ssh-keygen asks for it when a report is signed.
+2. Open a pull request that adds one line with your **public** key (`fablex_ingame.pub`) to [`.github/ingame-test/allowed_signers`](.github/ingame-test/allowed_signers):
+   ```
+   your-github-login namespaces="fablex-ingame-report" ssh-ed25519 AAAA... fablex in-game tester
+   ```
+   A maintainer merges it if they trust you. The gate reads this file from `main` only.
+3. Run the self-test with your key: set the environment variable `FABLEXT_SIGNING_KEY` to the key's path once (`setx FABLEXT_SIGNING_KEY "%USERPROFILE%\.ssh\fablex_ingame"`, then open a new window), or run `.\selftest.ps1 -SignKey <path>`. The pasted comment then carries a signature block.
+
+Never share the private key file (the one without `.pub`), and never put it in the repository, a pull request or a CI secret. If a key leaks, open a pull request removing its line.
+
+### Waiving the check
+
+A maintainer can add the **in-game test waived** label when a change on a listed path can't affect the game, for example a comment-only edit. Only people with triage access can add labels.
+
 ## Not affiliated with Microsoft
 
 FableExt is an unofficial fan project. Don't use Fable or Xbox logos or artwork in the repository, docs or release pages, and don't describe FableExt as official or endorsed.

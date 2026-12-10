@@ -1,0 +1,8 @@
+# Trusted in-game testers: SSH public keys whose signed reports get the "verified in game"
+# label. One line per key, in ssh-keygen's allowed_signers format:
+#
+#   <github-login> namespaces="fablex-ingame-report" ssh-ed25519 AAAA... <comment>
+#
+# Only public keys go here. Private keys stay on each tester's own PC: never in this
+# repository, in CI secrets or in a pull request. CONTRIBUTING.md explains how to make one.
+# The gate reads this file from the default branch, so adding a key takes a merged PR.
