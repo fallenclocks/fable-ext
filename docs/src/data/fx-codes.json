@@ -609,17 +609,6 @@
     "audience": "author"
   },
   {
-    "code": "FX-E404",
-    "title": "A Lua mod uses an old FableExt function",
-    "meaning": "The mod calls a function that has a newer replacement. It still works; this is a note for the mod's author.",
-    "player_steps": [
-      "Nothing to do. The mod keeps working.",
-      "If you want the note gone, check the mod's Nexus page for an update."
-    ],
-    "author_fix": "Switch to the replacement named in the message. Deprecated functions keep working for at least six months; see the stability policy.",
-    "audience": "author"
-  },
-  {
     "code": "FX-E403",
     "title": "FableExt could not save or load its extra save data",
     "meaning": "Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.",
@@ -630,6 +619,17 @@
     ],
     "author_fix": "",
     "audience": "player"
+  },
+  {
+    "code": "FX-E404",
+    "title": "A Lua mod uses an old FableExt function",
+    "meaning": "The mod calls a function that has a newer replacement. It still works; this is a note for the mod's author.",
+    "player_steps": [
+      "Nothing to do. The mod keeps working.",
+      "If you want the note gone, check the mod's Nexus page for an update."
+    ],
+    "author_fix": "Switch to the replacement named in the message. Deprecated functions keep working for at least six months; see the stability policy.",
+    "audience": "author"
   },
   {
     "code": "FX-E405",
