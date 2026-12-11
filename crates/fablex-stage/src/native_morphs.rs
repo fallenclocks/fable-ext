@@ -27,6 +27,7 @@ fn status_for(err: &MorphError) -> FablexStatus {
     match err {
         MorphError::UnknownChannel(_) => FablexStatus::ErrNotFound,
         MorphError::Invalid(_) => FablexStatus::ErrInvalidArg,
+        MorphError::Excluded { .. } => FablexStatus::ErrPermissionDenied,
         MorphError::Save(_) => FablexStatus::ErrQuotaExceeded,
     }
 }
@@ -222,11 +223,25 @@ mod tests {
 
         // A Lua mod's value, written through the same host.
         morphs
-            .set("luamod", PersistentActorId(42), "shapes:muscle", MorphWrite::instant(0.25))
+            .set(
+                "luamod",
+                PersistentActorId(42),
+                "shapes:muscle",
+                MorphWrite::instant(0.25),
+            )
             .unwrap();
         let mut status = 99u32;
         let st = unsafe {
-            set(api.host_ctx, s("native"), 42, s("shapes:muscle"), 0.5, 0.0, 0, &mut status)
+            set(
+                api.host_ctx,
+                s("native"),
+                42,
+                s("shapes:muscle"),
+                0.5,
+                0.0,
+                0,
+                &mut status,
+            )
         };
         assert_eq!(st, FablexStatus::Ok);
         assert_eq!(status, FABLEX_MORPH_APPLIED);
@@ -248,12 +263,32 @@ mod tests {
 
         // Unknown channel, bad flags, unloaded actor, clear.
         assert_eq!(
-            unsafe { set(api.host_ctx, s("native"), 42, s("x:y"), 1.0, 0.0, 0, &mut status) },
+            unsafe {
+                set(
+                    api.host_ctx,
+                    s("native"),
+                    42,
+                    s("x:y"),
+                    1.0,
+                    0.0,
+                    0,
+                    &mut status,
+                )
+            },
             FablexStatus::ErrNotFound
         );
         assert_eq!(
             unsafe {
-                set(api.host_ctx, s("native"), 42, s("shapes:muscle"), 1.0, 0.0, 64, &mut status)
+                set(
+                    api.host_ctx,
+                    s("native"),
+                    42,
+                    s("shapes:muscle"),
+                    1.0,
+                    0.0,
+                    64,
+                    &mut status,
+                )
             },
             FablexStatus::ErrInvalidArg
         );

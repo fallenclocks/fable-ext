@@ -550,7 +550,11 @@ impl ActorWorld for MockActorWorld {
         Ok(())
     }
 
-    fn set_morph_weights(&self, handle: ActorHandle, weights: &[(String, f32)]) -> BridgeResult<()> {
+    fn set_morph_weights(
+        &self,
+        handle: ActorHandle,
+        weights: &[(String, f32)],
+    ) -> BridgeResult<()> {
         let mut s = self.write();
         let Some(id) = s.resolve(handle) else {
             return Err(crate::error::BridgeError::UnknownHandle {

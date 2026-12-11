@@ -322,7 +322,11 @@ pub trait ActorWorld: Send + Sync {
     /// after `actor.model_ready`. Called by the core, never by mods.
     ///
     /// Defaults to unsupported: the engine side lands with the `morphs.apply` capability.
-    fn set_morph_weights(&self, handle: ActorHandle, weights: &[(String, f32)]) -> BridgeResult<()> {
+    fn set_morph_weights(
+        &self,
+        handle: ActorHandle,
+        weights: &[(String, f32)],
+    ) -> BridgeResult<()> {
         let _ = (handle, weights);
         Err(BridgeError::GameplayUnavailable {
             feature: "morphs.apply",

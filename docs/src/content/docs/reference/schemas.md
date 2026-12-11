@@ -75,10 +75,16 @@ FableExt locks four **JSON Schema Draft 2020-12** input contracts and three outp
 
 - **Schema file:** [`mesh_sidecar.schema.json`](/schemas/mesh_sidecar.schema.json)
 - **Read by:** `fablex mesh check` and `fablex mesh build` on a glTF file (`<name>.fablex.json` next to it). The Blender add-on writes it.
-- **Fields:** `schema` (`1`), optional `target`, `family`, `fits`, `slot`, `materials`, `skeleton`, `reference`, `max_influences`. Unknown fields are refused. See [glTF conventions](/architecture/gltf-conventions/).
+- **Fields:** `schema` (`1`), optional `target`, `family`, `fits`, `slot`, `materials`, `morphs`, `skeleton`, `reference`, `max_influences`. Unknown fields are refused. See [glTF conventions](/architecture/gltf-conventions/).
 
 ## 12. Extra bone declarations (`extra_bones.schema.json`)
 
 - **Schema file:** [`extra_bones.schema.json`](/schemas/extra_bones.schema.json)
 - **Written by:** `fablex mesh build --mod`, into the mod's `character/extra_bones.json`. Checked by `fablex check` (`FX-E234`).
 - **Fields:** `schema` (`1`) and `bones`: each `{ id: "<mod_id>:<bone>", parent, rest: { translation, rotation, scale }, used_by }`, sorted by id.
+
+## 13. Morph channels (`character_morphs.schema.json`)
+
+- **Schema file:** [`character_morphs.schema.json`](/schemas/character_morphs.schema.json)
+- **Location in mod:** `<mod_id>/character/morphs.json`
+- **Fields:** `channels` (`id` in the mod's own namespace, `min`, `max`, `default`, `description`). Any mod may write its own value to a declared channel; values are summed with the default and the body package's `shape_defaults`, then clamped. Errors emit `FX-E601`; writing to an undeclared channel is `FX-E602`. Full guide: [Smooth body morphing](/cookbook/smooth-body-morphing/).

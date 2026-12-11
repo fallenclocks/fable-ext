@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -111,7 +112,34 @@ def sidecar_data(context, materials: dict[str, str] | None = None) -> dict:
         "reference": bpy.path.abspath(s.reference_path) if s.reference_path else "",
         "max_influences": s.max_influences,
         "materials": materials if materials is not None else material_map(context),
+        "morphs": morph_map(context),
     }
+
+
+def channel_name(namespace: str, key_name: str) -> str:
+    """`Big Belly` in namespace `my_mod` -> `my_mod:big_belly` (a morph channel ID)."""
+    name = re.sub(r"[^a-z0-9_.-]+", "_", key_name.strip().lower()).strip("_")
+    return f"{namespace}:{name}"
+
+
+def morph_map(context) -> dict[str, str]:
+    """Shape key name -> morph channel, for plain names when a channel namespace is set.
+
+    Shape keys already named `<mod_id>:<name>` need no entry. The first key (the basis) is not a
+    morph target and is skipped.
+    """
+    namespace = context.scene.fablex.morph_namespace.strip()
+    if not namespace:
+        return {}
+    out = {}
+    for obj in objects_in_scope(context):
+        keys = getattr(getattr(obj, "data", None), "shape_keys", None)
+        if obj.type != "MESH" or keys is None:
+            continue
+        for kb in keys.key_blocks[1:]:
+            if ":" not in kb.name:
+                out[kb.name] = channel_name(namespace, kb.name)
+    return out
 
 
 def material_map(context) -> dict[str, str]:
@@ -202,6 +230,13 @@ def resolve_target(context, target: str | None):
     bare = target.split(":", 1)[-1]
     for obj in objs:
         if obj.type == "ARMATURE" and (target in obj.data.bones or bare in obj.data.bones):
+            return obj
+    # A morph target: the mesh with that shape key (or the key the sidecar mapped to it).
+    mapped = {v: k for k, v in morph_map(context).items()}
+    key_name = mapped.get(target, target)
+    for obj in objs:
+        keys = getattr(getattr(obj, "data", None), "shape_keys", None)
+        if obj.type == "MESH" and keys is not None and key_name in keys.key_blocks:
             return obj
     return None
 

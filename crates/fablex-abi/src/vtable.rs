@@ -352,7 +352,8 @@ pub struct FablexHostApi {
     ///
     /// `FablexStatus::ErrNotFound`: no installed mod declares the channel (`FX-E602`).
     /// `FablexStatus::ErrInvalidArg`: a number is out of range. `FablexStatus::ErrQuotaExceeded`:
-    /// the per-actor co-save is full.
+    /// the per-actor co-save is full. `FablexStatus::ErrPermissionDenied`: the player excluded
+    /// the actor from character mods (`FX-I613`).
     #[allow(clippy::type_complexity)]
     pub morph_set: Option<
         unsafe extern "C" fn(

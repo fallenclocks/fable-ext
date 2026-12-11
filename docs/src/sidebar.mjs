@@ -36,6 +36,7 @@ export const sidebar = [
       { label: 'Write a cheat mod', slug: 'cookbook/write-a-cheat-mod' },
       { label: 'Expose a framework API', slug: 'cookbook/expose-a-framework-api' },
       { label: 'Replace a body mesh (preview)', slug: 'cookbook/replace-a-body-mesh' },
+      { label: 'Smooth body morphing', slug: 'cookbook/smooth-body-morphing' },
       { label: 'UI, Shops, Meshes & Quests', slug: 'cookbook/rpg-recipes' },
     ],
   },

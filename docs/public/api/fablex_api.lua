@@ -323,6 +323,66 @@ function FablexBodies.assign(actor, package, opts) end
 ---@return boolean
 function FablexBodies.clear(actor) end
 
+---@class FablexMorphChannelInfo
+---@field id string `<mod_id>:<name>`
+---@field mod string declaring mod
+---@field min number
+---@field max number
+---@field default number
+---@field description string
+
+---@class FablexMorphOptions
+---@field over? number seconds to reach the value (default 0: at once; at most 3600)
+---@field curve? "smooth"|"linear" transition curve (default "smooth")
+---@field save? boolean keep it in this mod's per-actor co-save (default true)
+
+---@class FablexMorphs
+local FablexMorphs = {}
+
+---Sets this mod's value on a morph channel of an actor. Every mod's value is added to the
+---channel default and the body's shape defaults, then clamped to the channel range.
+---Returns "applied", "pending" (the actor is not loaded; applied when its model is
+---ready) or "not_applied_yet" (no `morphs.apply` capability yet; kept and saved), or
+---nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).
+---@param actor FablexActorRef
+---@param channel string `<mod_id>:<name>` declared in some mod's character/morphs.json
+---@param value number
+---@param opts? FablexMorphOptions
+---@return "applied"|"pending"|"not_applied_yet"|nil status
+---@return string? error
+function FablexMorphs.set(actor, channel, value, opts) end
+
+---This mod's own target on the channel (what it last set), or nil.
+---@param actor FablexActorRef
+---@param channel string
+---@return number?
+---@return string? error
+function FablexMorphs.get(actor, channel) end
+
+---The channel's composed value now: every mod, the body and the default, clamped.
+---@param actor FablexActorRef
+---@param channel string
+---@return number?
+---@return string? error
+function FablexMorphs.value(actor, channel) end
+
+---Removes this mod's value on one channel, or on every channel when `channel` is nil,
+---saved values included. Returns true if there was any.
+---@param actor FablexActorRef
+---@param channel? string
+---@return boolean?
+---@return string? error
+function FablexMorphs.clear(actor, channel) end
+
+---Every channel declared by an installed mod.
+---@return FablexMorphChannelInfo[]
+function FablexMorphs.channels() end
+
+---Per channel: the value, the default, the body's share and each mod's contribution.
+---@param actor FablexActorRef
+---@return table<string, table>
+function FablexMorphs.explain(actor) end
+
 ---@class FablexHookContext
 ---@field hook_point FablexHookPoint
 ---@field dt_seconds number
@@ -669,6 +729,91 @@ function FablexInterop.version(full_name) end
 ---@return string? error
 function FablexInterop.get(full_name, requirement) end
 
+---What to lease. `kind` is built-in (`actor_control`, `camera`, `input`, `time_scale`,
+---`ai_pause`, `equipment_hide`) or `<mod_id>:<name>`.
+---@class FablexLeaseSpec
+---@field kind string
+---@field actor? FablexActorRef needed by actor kinds; leave out for `camera`, `input`, `time_scale`
+---@field key? string sub-key; for `equipment_hide`, the slot name
+---@field priority? "low"|"normal"|"high" higher takes the lease from lower (default normal)
+---@field tag? string what you are doing, shown to refused mods (at most 64 bytes)
+---@field intent? "cosmetic"|"gameplay"|"scene" required by `equipment_hide`
+---@field on_release? fun(ev: FablexLeaseEvent) runs when the lease is taken away (not when you release it)
+
+---A held lease. `local l <close> = fablex.leases.acquire{...}` releases it at the end of the block.
+---@class FablexLease
+---@field token integer
+---@field kind string
+---@field actor string? persistent actor ID
+---@field key string?
+---@field tag string
+---@field priority string
+---@field release fun(self: FablexLease): boolean
+---@field held fun(self: FablexLease): boolean
+
+---@class FablexLeaseInfo
+---@field token integer
+---@field kind string
+---@field actor string? persistent actor ID
+---@field key string?
+---@field holder string mod ID
+---@field tag string
+---@field priority string
+---@field intent string?
+---@field mine boolean
+
+---@class FablexLeaseRefusal
+---@field reason "held"|"unsupported"|"effect_failed"
+---@field message string
+---@field holder string? for `held`
+---@field tag string? for `held`
+---@field priority string? for `held`
+---@field capability string? for `unsupported`
+
+---@class FablexLeaseEvent: FablexLeaseInfo
+---@field reason "preempted"|"save_load"|"despawn"|"takeover"
+---@field by string? for `preempted`: the mod that took it
+---@field by_tag string? for `preempted`
+---@field detail string? for `takeover`, such as "cutscene"
+
+---Exclusive leases: one mod at a time drives an actor, the camera, input or game speed.
+---@class FablexLeases
+local FablexLeases = {}
+
+---Takes a lease. Returns the lease, or `nil, refusal` when another mod holds it (the
+---refusal names it) or the kind's effect is not live on this game build. Bad requests
+---raise an error. Leases end on release, quarantine, unload, save load and despawn.
+---@param spec FablexLeaseSpec
+---@return FablexLease? lease
+---@return FablexLeaseRefusal? refusal
+function FablexLeases.acquire(spec) end
+
+---Releases one of your leases (the lease or its token).
+---@param lease FablexLease|integer
+---@return boolean released false if it had already ended
+function FablexLeases.release(lease) end
+
+---Who holds a lease, or nil when it is free.
+---@param kind string
+---@param actor? FablexActorRef
+---@param key? string
+---@return FablexLeaseInfo?
+function FablexLeases.check(kind, actor, key) end
+
+---Registers lease kind `<this mod id>:<name>` so other mods can acquire it too.
+---@param name string lowercase letters, digits, `_` and `.`
+---@return string full_name
+function FablexLeases.register_kind(name) end
+
+---False for `ai_pause` / `equipment_hide` when their effect is not live on this game build.
+---@param kind string
+---@return boolean
+function FablexLeases.available(kind) end
+
+---Every lease this mod holds.
+---@return FablexLeaseInfo[]
+function FablexLeases.mine() end
+
 ---@class FablexDomains
 ---@field character FablexCharacterDomain?
 ---@field ui FablexUiDomain?
@@ -691,6 +836,8 @@ local FablexDomains = {}
 ---@field actors FablexActors
 ---@field tags FablexTags
 ---@field bodies FablexBodies
+---@field morphs FablexMorphs
+---@field leases FablexLeases
 fablex = {}
 fablex.log = FablexLog
 fablex.mod = FablexModInfo
@@ -704,6 +851,8 @@ fablex.interop = FablexInterop
 fablex.actors = FablexActors
 fablex.tags = FablexTags
 fablex.bodies = FablexBodies
+fablex.morphs = FablexMorphs
+fablex.leases = FablexLeases
 
 ---True when the running engine bridge offers capability `name`
 ---(for example "core.interop", "cosave.actor", "actors.identity").
@@ -881,10 +1030,132 @@ function FablexStats.set(stat_id, value) end
 ---@return string[]
 function FablexStats.known_stats() end
 
+---In-game clock. Hours count from midnight at the start of day 1 and only move
+---forward. Until the clock is mapped for the running build, is_available() returns
+---false and the other getters raise an error.
+---@class FablexWorld
+local FablexWorld = {}
+
+---Whether the in-game clock is mapped for the running game build.
+---@return boolean
+function FablexWorld.is_available() end
+
+---Hours since midnight on day 1 (32.5 is 08:30 on day 2).
+---@return number hours
+function FablexWorld.game_time_hours() end
+
+---Current in-game day, starting at 1.
+---@return integer day
+function FablexWorld.game_day() end
+
+---Hour of the current day, 0 up to (not including) 24.
+---@return number hours
+function FablexWorld.time_of_day() end
+
+---@class FablexTimeSkip
+---@field hours number Length of the jump in hours
+---@field from_hours number Clock before the jump
+---@field to_hours number Clock after the jump
+---@field reason "sleep"|"wait"|"fast_travel"|"other"
+
+---Calls `fn` on the next tick after each clock jump (sleeping, waiting, fast travel).
+---Normal passing of time is not reported. Same as fablex.events.on("world.time_skipped", fn);
+---returns the subscription ID for fablex.events.off.
+---@param fn fun(ev: FablexTimeSkip)
+---@return integer subscription_id
+function FablexWorld.on_time_skipped(fn) end
+
 ---@class FablexApi
 ---@field player FablexPlayer
 ---@field inventory FablexInventory
 ---@field stats FablexStats
+---@field world FablexWorld
 fablex.player = FablexPlayer
 fablex.inventory = FablexInventory
 fablex.stats = FablexStats
+fablex.world = FablexWorld
+
+-- Overlay windows for Lua mods (0.x-experimental). Core keeps your widget list and draws it
+-- every frame, so no Lua runs while drawing; clicks and changes reach your callbacks on
+-- your next tick.
+
+---@class FablexUi
+local FablexUi = {}
+
+---Whether the overlay is on, so windows will be shown. Windows created while it is off
+---still work as objects but are never drawn.
+---@return boolean
+function FablexUi.is_available() end
+
+---@class FablexWindowSpec
+---@field id string Short id, unique within your mod (a-z, 0-9, '_', '-')
+---@field title? string Title bar text (default: the id)
+---@field hotkey? string Key that toggles the window, like "F7" or "Ctrl+K"
+---@field open? boolean Open right away (default false)
+---@field capture_input? boolean Keep keyboard, mouse and controller from the game while open (default true)
+---@field size? number[] {width, height} as fractions of the screen (default {0.3, 0.5})
+---@field pos? number[] {x, y} of the top-left corner as fractions of the screen
+
+---@class FablexWidget
+---@field type "label"|"button"|"checkbox"|"slider"|"combo"|"separator"
+---@field id? string Needed for win:get and win:set, and to keep a value across set_widgets calls
+---@field label? string Text next to the control (labels use `text`)
+---@field text? string Text of a label
+---@field tooltip? string Shown while the mouse is over the widget
+---@field disabled? boolean Greyed out and not clickable
+---@field value? boolean|number Checkbox state, slider value, or combo item number (from 1)
+---@field min? number Slider minimum
+---@field max? number Slider maximum
+---@field integer? boolean Slider moves in whole numbers
+---@field items? string[] Combo choices
+---@field on_click? fun() Button callback
+---@field on_change? fun(value: any, item?: string) Checkbox, slider (when released) or combo callback
+
+---A window created with fablex.ui.create_window.
+---@class FablexWindow
+---@field id string
+---@field title string
+---@field hotkey? string The hotkey in effect (nil if none or if another window owns it)
+local FablexWindow = {}
+
+---Replaces the widget list. Widgets that keep their id and type but leave out `value`
+---keep their current value.
+---@param widgets FablexWidget[]
+function FablexWindow:set_widgets(widgets) end
+
+---Current value of the widget with this id (label text, checkbox state, slider value,
+---combo item number), or nil.
+---@param id string
+---@return any
+function FablexWindow:get(id) end
+
+---Sets a widget's value without calling its on_change.
+---@param id string
+---@param value any
+function FablexWindow:set(id, value) end
+
+function FablexWindow:open() end
+
+function FablexWindow:close() end
+
+---@return boolean open
+function FablexWindow:toggle() end
+
+---@return boolean
+function FablexWindow:is_open() end
+
+---Whether the window is registered with the overlay (false when the overlay is off).
+---@return boolean
+function FablexWindow:is_shown() end
+
+---Removes the window. The object does nothing afterwards.
+function FablexWindow:destroy() end
+
+---Creates a window drawn by core from the widget list you give it with set_widgets.
+---@param spec FablexWindowSpec
+---@return FablexWindow
+function FablexUi.create_window(spec) end
+
+---@class FablexApi
+---@field ui FablexUi
+fablex.ui = FablexUi

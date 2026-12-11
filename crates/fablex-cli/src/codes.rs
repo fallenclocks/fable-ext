@@ -228,7 +228,7 @@ pub const CATALOG: &[CodeHelp] = &[
     help!("FX-E235", Author, "A mesh file does not follow the export conventions",
         "The glTF file has something the mesh compiler cannot turn into a game mesh as it is.",
         ["This only appears while building a mod. Ask the mod's author if you see it.", REPORT],
-        "Follow the glTF conventions page (triangles, _LOD names, applied transforms, materials)."),
+        "Follow the glTF conventions page (triangles, _LOD names, applied transforms, materials, shape keys named after morph channels)."),
     help!("FX-E236", Author, "A mod ships a test mesh the game cannot load",
         "The mesh was built in FableExt's synthetic test layout, which exists only for testing the tools.",
         ["Disable the mod and check its Nexus page for a fixed version.", REPORT],

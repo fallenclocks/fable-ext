@@ -267,7 +267,7 @@ end
 fablex.morphs.set(actor, channel, value, opts?) -> status: "applied"|"pending"|"not_applied_yet"|nil, error: string?
 ```
 
-Sets this mod's value on a morph channel of an actor. Every mod's value is added to the channel default and the body's shape defaults, then clamped to the channel range. Returns "applied", "pending" (the actor is not loaded; applied when its model is ready) or "not_applied_yet" (no `morphs.apply` capability yet; kept and saved), or nil and an error (`FX-E602` for an undeclared channel).
+Sets this mod's value on a morph channel of an actor. Every mod's value is added to the channel default and the body's shape defaults, then clamped to the channel range. Returns "applied", "pending" (the actor is not loaded; applied when its model is ready) or "not_applied_yet" (no `morphs.apply` capability yet; kept and saved), or nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

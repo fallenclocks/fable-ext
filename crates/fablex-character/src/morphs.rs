@@ -126,7 +126,10 @@ impl MorphRegistry {
             return Err(format!("channel '{}' is declared twice", def.id));
         }
         if !(def.min.is_finite() && def.max.is_finite() && def.default.is_finite()) {
-            return Err(format!("'{}': min, max and default must be numbers", def.id));
+            return Err(format!(
+                "'{}': min, max and default must be numbers",
+                def.id
+            ));
         }
         if def.min >= def.max {
             return Err(format!(
@@ -563,11 +566,15 @@ mod tests {
             default,
             description: String::new(),
         };
-        assert!(r.check_def(&d("body:muscle", 0.0, 1.0, 0.0), "body").is_err());
+        assert!(r
+            .check_def(&d("body:muscle", 0.0, 1.0, 0.0), "body")
+            .is_err());
         assert!(r.check_def(&d("other:x", 0.0, 1.0, 0.0), "body").is_err());
         assert!(r.check_def(&d("body:x", 1.0, 1.0, 1.0), "body").is_err());
         assert!(r.check_def(&d("body:x", 0.0, 1.0, 2.0), "body").is_err());
-        assert!(r.check_def(&d("body:x", 0.0, f32::NAN, 0.0), "body").is_err());
+        assert!(r
+            .check_def(&d("body:x", 0.0, f32::NAN, 0.0), "body")
+            .is_err());
         assert!(r.check_def(&d("body:Bad", 0.0, 1.0, 0.0), "body").is_err());
         assert!(r.check_def(&d("body:x", -1.0, 1.0, 0.0), "body").is_ok());
     }
@@ -582,7 +589,10 @@ mod tests {
         assert_eq!(a.value(&r, &base, "body:muscle"), Some(1.0));
         let e = a.explain(&r, &base, None);
         assert_eq!(e["body:muscle"]["clamped"], true);
-        assert_eq!(e["body:muscle"]["contributions"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            e["body:muscle"]["contributions"].as_array().unwrap().len(),
+            2
+        );
         a.clear("potion", None);
         assert!((a.value(&r, &base, "body:muscle").unwrap() - 0.6).abs() < 1e-6);
         assert_eq!(a.value(&r, &base, "nobody:x"), None);

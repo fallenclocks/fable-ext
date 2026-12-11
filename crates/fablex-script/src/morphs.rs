@@ -64,6 +64,14 @@ pub enum MorphError {
     /// A number or option is out of range.
     #[error("{0}")]
     Invalid(String),
+    /// The actor is on the player's character exclusion list (`FX-I613`).
+    #[error("FX-I613: actor {id} is on the user's exclusion list ({why})")]
+    Excluded {
+        /// The actor.
+        id: PersistentActorId,
+        /// Which list entry matched.
+        why: String,
+    },
     /// The co-save refused the write (for example the per-actor size limit).
     #[error("could not save the morph value: {0}")]
     Save(String),
@@ -95,6 +103,9 @@ struct ActorEntry {
 #[derive(Default)]
 struct State {
     actors: HashMap<PersistentActorId, ActorEntry>,
+    /// Loaded actors on the player's exclusion list, and the entry that matched: no morph
+    /// reaches them.
+    excluded: HashMap<PersistentActorId, String>,
     /// Actors whose saved values were read this session.
     hydrated: HashSet<PersistentActorId>,
     queue: VecDeque<PersistentActorId>,
@@ -251,11 +262,8 @@ impl MorphHost {
         let mut view = scoped
             .actor(id.raw())
             .map_err(|e| MorphError::Save(e.to_string()))?;
-        let mut saved: BTreeMap<String, f32> = view
-            .get_json(MORPH_SLUG)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let mut saved: BTreeMap<String, f32> =
+            view.get_json(MORPH_SLUG).ok().flatten().unwrap_or_default();
         f(&mut saved);
         if saved.is_empty() {
             view.delete(MORPH_SLUG)
@@ -292,6 +300,12 @@ impl MorphHost {
             return Err(MorphError::UnknownChannel(channel.to_owned()));
         }
         let mut st = self.state();
+        if let Some(why) = st.excluded.get(&id) {
+            return Err(MorphError::Excluded {
+                id,
+                why: why.clone(),
+            });
+        }
         self.hydrate(&mut st, id);
         if w.save {
             self.save_value(mod_id, id, |m| {
@@ -394,6 +408,19 @@ impl MorphHost {
         }
     }
 
+    /// Marks a loaded actor as excluded by the player (`Some(entry)`) or not.
+    pub fn set_excluded(&self, id: PersistentActorId, why: Option<String>) {
+        let mut st = self.state();
+        match why {
+            Some(w) => {
+                st.excluded.insert(id, w);
+            }
+            None => {
+                st.excluded.remove(&id);
+            }
+        }
+    }
+
     /// An actor's model was (re)built: the engine has reset its weights, so everything is sent
     /// again.
     pub fn on_model_ready(&self, id: PersistentActorId) {
@@ -461,6 +488,9 @@ impl MorphHost {
                 break;
             };
             st.queued.remove(&id);
+            if st.excluded.contains_key(&id) {
+                continue; // the player keeps this actor as the game made it
+            }
             let Some(handle) = world.handle_of(id) else {
                 continue; // not loaded: sent again at actor.model_ready
             };
@@ -515,9 +545,7 @@ impl MorphHost {
         let mut st = self.state();
         self.hydrate(&mut st, id);
         match st.actors.get(&id) {
-            Some(e) => e
-                .morphs
-                .explain(&reg, &e.base, e.base_package.as_deref()),
+            Some(e) => e.morphs.explain(&reg, &e.base, e.base_package.as_deref()),
             None => JsonValue::Object(serde_json::Map::new()),
         }
     }

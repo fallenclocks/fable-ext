@@ -29,6 +29,7 @@ Open the sidebar in the 3D viewport (`N`) and pick the **FableExt** tab.
 | Target skeleton | Set by **Load Skeleton**. |
 | Reference data | Body family reference data, when you have it. |
 | Max bones per vertex | The influence limit to check (0: the default). |
+| Morph channels of | A mod ID. Shape keys with plain names (`Muscle`) then drive that mod's channel (`<mod_id>:muscle`); keys already named `<mod_id>:<name>` are left alone. See [Smooth body morphing](/cookbook/smooth-body-morphing/). |
 | Export | Scene, active collection or selected objects. |
 | Layout | Game layout, or `synthetic-v1` to test the pipeline. |
 

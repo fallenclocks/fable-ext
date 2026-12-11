@@ -19,6 +19,8 @@ import bpy
 from fablex_mesh_tools import core
 
 MOD_ID = "testmod"
+# The shape key is named like the morph channel the test mod declares, so nothing is unlinked.
+BELLY = f"{MOD_ID}:belly"
 FAMILY = "fablex_sample:body"
 GAME_MATERIAL = "sample/skin.materialbin"
 TARGET = "characters/test/body.modelbin"
@@ -120,7 +122,7 @@ def torso_mesh(name: str, arm) -> bpy.types.Object:
 
     # Shape key: the belly (front, -Y in Blender) of rings 1 and 2 pushes forward.
     obj.shape_key_add(name="Basis")
-    belly = obj.shape_key_add(name="belly")
+    belly = obj.shape_key_add(name=BELLY)
     for r in (1, 2):
         for s in range(SEGMENTS):
             i = r * SEGMENTS + s
@@ -155,6 +157,11 @@ def base_scene(work: Path, skeleton_glb: Path, reference: Path) -> dict:
         ),
         encoding="utf-8",
     )
+    (mod_dir / "character").mkdir(exist_ok=True)
+    (mod_dir / "character" / "morphs.json").write_text(
+        json.dumps({"channels": [{"id": BELLY, "description": "Belly forward"}]}),
+        encoding="utf-8",
+    )
     s = ctx.scene.fablex
     s.mod_dir = str(mod_dir)
     s.target_path = TARGET
@@ -165,6 +172,7 @@ def base_scene(work: Path, skeleton_glb: Path, reference: Path) -> dict:
     s.mesh_name = "body"
     s.layout = "synthetic-v1"
     s.scope = "SCENE"
+    s.morph_namespace = ""
     return {"armature": arm, "lod0": body, "lod1": lods[0], "mod_dir": mod_dir}
 
 

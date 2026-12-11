@@ -282,6 +282,18 @@ class BrokenScenes(unittest.TestCase):
         hits = self.expect("FX-E235", "Body_LOD1")
         self.assertEqual(hits[0].severity, "warning")
 
+    def test_plain_shape_key_needs_a_channel(self):
+        objs = fresh("morphplain")
+        objs["lod0"].data.shape_keys.key_blocks[scenes.BELLY].name = "Belly"
+        hits = self.expect("FX-E235", "Belly")
+        self.assertEqual(hits[0].severity, "warning")
+        # With the channel namespace set, the sidecar maps Belly to testmod:belly.
+        bpy.context.scene.fablex.morph_namespace = scenes.MOD_ID
+        report = core.run_check(bpy.context)
+        self.assertEqual([f for f in report.findings if f.code == "FX-E235"], [], describe(report))
+        sidecar = json.loads((WORK / "morphplain" / "export" / "body.fablex.json").read_text())
+        self.assertEqual(sidecar["morphs"], {"Belly": scenes.BELLY})
+
     def test_build_refuses_broken_scene(self):
         objs = fresh("refuse")
         for g in objs["lod0"].vertex_groups:

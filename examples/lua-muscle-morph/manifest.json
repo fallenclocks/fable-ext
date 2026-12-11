@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "mod_id": "lua-muscle-morph",
+  "name": "Muscle Morph",
+  "version": "0.1.0",
+  "abi_version": "0.2",
+  "author": "FableExt Contributors",
+  "description": "The hero's body grows more muscular as strength rises, changing smoothly over time like the classic Fable games. Declares a morph channel, drives it from a stat, and keeps it with the save.",
+  "license": "MIT",
+  "tiers": {
+    "scripts": [
+      "scripts/init.lua"
+    ]
+  }
+}

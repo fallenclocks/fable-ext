@@ -143,12 +143,18 @@ fn two_mods_compose_and_the_engine_gets_the_clamped_sum() {
 
     let s = w.eval(
         "gym",
-        &format!("return fablex.morphs.set({}, 'shapes:muscle', 0.6)", hero.to_raw()),
+        &format!(
+            "return fablex.morphs.set({}, 'shapes:muscle', 0.6)",
+            hero.to_raw()
+        ),
     );
     assert_eq!(s, json!("applied"));
     w.eval(
         "potions",
-        &format!("return fablex.morphs.set({}, 'shapes:muscle', 0.7, {{ save = false }})", hero.to_raw()),
+        &format!(
+            "return fablex.morphs.set({}, 'shapes:muscle', 0.7, {{ save = false }})",
+            hero.to_raw()
+        ),
     );
     w.frame(0.016);
     assert_eq!(w.weight(hero, "shapes:muscle"), Some(1.0));
@@ -160,21 +166,48 @@ fn two_mods_compose_and_the_engine_gets_the_clamped_sum() {
             h = hero.to_raw()
         ),
     );
-    assert!(near(v[0].as_f64().unwrap(), 0.6) && near(v[1].as_f64().unwrap(), 1.0), "{v}");
+    assert!(
+        near(v[0].as_f64().unwrap(), 0.6) && near(v[1].as_f64().unwrap(), 1.0),
+        "{v}"
+    );
 
     let explain = w.host.actor_explain(hero).unwrap();
     let m = &explain["morphs"]["shapes:muscle"];
     assert_eq!(m["clamped"], true);
     assert_eq!(m["contributions"].as_array().unwrap().len(), 2);
+    let mut console = fablex_script::Console::new(Arc::clone(&w.host));
+    console.submit(&format!("actor explain {}", hero.to_raw()));
+    let text: String = console
+        .view()
+        .lines
+        .into_iter()
+        .map(|l| l.text + "\n")
+        .collect();
+    assert!(
+        text.contains("morph: shapes:muscle = 1.000 from gym 0.600, potions 0.700 [clamped]"),
+        "{text}"
+    );
 
     // Clearing one mod lowers the total; clearing both sends the default back.
     assert_eq!(
-        w.eval("potions", &format!("return fablex.morphs.clear({})", hero.to_raw())),
+        w.eval(
+            "potions",
+            &format!("return fablex.morphs.clear({})", hero.to_raw())
+        ),
         json!(true)
     );
     w.frame(0.016);
-    assert!(near(f64::from(w.weight(hero, "shapes:muscle").unwrap()), 0.6));
-    w.eval("gym", &format!("return fablex.morphs.clear({}, 'shapes:muscle')", hero.to_raw()));
+    assert!(near(
+        f64::from(w.weight(hero, "shapes:muscle").unwrap()),
+        0.6
+    ));
+    w.eval(
+        "gym",
+        &format!(
+            "return fablex.morphs.clear({}, 'shapes:muscle')",
+            hero.to_raw()
+        ),
+    );
     w.frame(0.016);
     assert_eq!(w.weight(hero, "shapes:muscle"), Some(0.0));
 }
@@ -214,7 +247,10 @@ fn transitions_are_smooth_and_sent_in_small_steps() {
     w.frame(0.0);
     assert_eq!(w.weight(hero, "shapes:muscle"), Some(1.0));
     w.frame(0.5);
-    assert!(near(f64::from(w.weight(hero, "shapes:muscle").unwrap()), 0.5));
+    assert!(near(
+        f64::from(w.weight(hero, "shapes:muscle").unwrap()),
+        0.5
+    ));
     // A settled actor costs nothing per frame.
     w.frame(1.0);
     let calls = w.actors().morph_calls();
@@ -236,10 +272,18 @@ fn per_frame_budget_spreads_many_actors_over_frames() {
     for h in &crowd {
         w.eval(
             "gym",
-            &format!("return fablex.morphs.set({}, 'shapes:weight', -0.5)", h.to_raw()),
+            &format!(
+                "return fablex.morphs.set({}, 'shapes:weight', -0.5)",
+                h.to_raw()
+            ),
         );
     }
-    let done = |w: &World| crowd.iter().filter(|h| w.weight(**h, "shapes:weight").is_some()).count();
+    let done = |w: &World| {
+        crowd
+            .iter()
+            .filter(|h| w.weight(**h, "shapes:weight").is_some())
+            .count()
+    };
     w.frame(0.016);
     assert_eq!(done(&w), 10);
     w.frame(0.016);
@@ -260,11 +304,17 @@ fn values_survive_save_and_load_and_unsaved_ones_do_not() {
     w.frame(0.016);
     w.eval(
         "gym",
-        &format!("return fablex.morphs.set({}, 'shapes:muscle', 0.8, {{ over = 30 }})", npc.to_raw()),
+        &format!(
+            "return fablex.morphs.set({}, 'shapes:muscle', 0.8, {{ over = 30 }})",
+            npc.to_raw()
+        ),
     );
     w.eval(
         "potions",
-        &format!("return fablex.morphs.set({}, 'shapes:weight', 0.5, {{ save = false }})", npc.to_raw()),
+        &format!(
+            "return fablex.morphs.set({}, 'shapes:weight', 0.5, {{ save = false }})",
+            npc.to_raw()
+        ),
     );
     w.frame(1.0);
 
@@ -275,8 +325,9 @@ fn values_survive_save_and_load_and_unsaved_ones_do_not() {
     w.actors().load_save(&save);
     w.frame(0.016);
     let npc = w.bridge.mock_actors().unwrap();
-    let h = fablex_bridge_api::ActorWorld::handle_of(npc, fablex_bridge_api::PersistentActorId(500))
-        .unwrap();
+    let h =
+        fablex_bridge_api::ActorWorld::handle_of(npc, fablex_bridge_api::PersistentActorId(500))
+            .unwrap();
     // The saved target shows at once (the transition is not saved); the unsaved write is gone.
     assert_eq!(w.weight(h, "shapes:muscle"), Some(0.8));
     assert_eq!(w.weight(h, "shapes:weight"), None);
@@ -287,7 +338,10 @@ fn writes_to_unloaded_actors_apply_at_model_ready() {
     let tmp = tempfile::tempdir().unwrap();
     let w = World::new();
     w.host.load_resolved_mods(&mods(tmp.path()), None);
-    let status = w.eval("gym", "return fablex.morphs.set('900', 'shapes:muscle', 0.4)");
+    let status = w.eval(
+        "gym",
+        "return fablex.morphs.set('900', 'shapes:muscle', 0.4)",
+    );
     assert_eq!(status, json!("pending"));
     w.frame(0.016);
     let h = w
@@ -316,17 +370,29 @@ fn body_package_shape_defaults_add_to_mod_values() {
     w.host.load_resolved_mods(&all, None);
     let h = w.actors().spawn(MockActorSpec::template("miller"));
     w.frame(0.016);
-    w.eval("gym", &format!("return fablex.morphs.set({}, 'shapes:weight', 0.5)", h.to_raw()));
+    w.eval(
+        "gym",
+        &format!(
+            "return fablex.morphs.set({}, 'shapes:weight', 0.5)",
+            h.to_raw()
+        ),
+    );
     w.frame(0.016);
     assert_eq!(w.weight(h, "shapes:weight"), Some(0.5));
     assert_eq!(
-        w.eval("dresser", &format!("return assign({}, 'shapes:stocky')", h.to_raw())),
+        w.eval(
+            "dresser",
+            &format!("return assign({}, 'shapes:stocky')", h.to_raw())
+        ),
         json!("applied")
     );
     w.frame(0.016);
     assert!(near(f64::from(w.weight(h, "shapes:weight").unwrap()), 0.75));
     let explain = w.host.actor_explain(h).unwrap();
-    assert_eq!(explain["morphs"]["shapes:weight"]["body"]["package"], "shapes:stocky");
+    assert_eq!(
+        explain["morphs"]["shapes:weight"]["body"]["package"],
+        "shapes:stocky"
+    );
 }
 
 #[test]
@@ -338,12 +404,18 @@ fn refusals_and_bad_options() {
     w.frame(0.016);
     let v = w.eval(
         "gym",
-        &format!("local _, e = fablex.morphs.set({}, 'nobody:thing', 1) return e", h.to_raw()),
+        &format!(
+            "local _, e = fablex.morphs.set({}, 'nobody:thing', 1) return e",
+            h.to_raw()
+        ),
     );
     assert!(v.as_str().unwrap().starts_with("FX-E602"), "{v}");
     let v = w.eval(
         "gym",
-        &format!("local _, e = fablex.morphs.set({}, 'shapes:muscle', 1, {{ over = -2 }}) return e", h.to_raw()),
+        &format!(
+            "local _, e = fablex.morphs.set({}, 'shapes:muscle', 1, {{ over = -2 }}) return e",
+            h.to_raw()
+        ),
     );
     assert!(v.as_str().unwrap().contains("over"), "{v}");
     let e = w.eval(
@@ -370,7 +442,9 @@ fn without_the_engine_side_values_are_kept_and_saved_but_not_sent() {
     bridge.set_capabilities(caps);
     let w = World::with_bridge(bridge);
     w.host.load_resolved_mods(&mods(tmp.path()), None);
-    let h = w.actors().spawn(MockActorSpec::template("miller").with_id(77));
+    let h = w
+        .actors()
+        .spawn(MockActorSpec::template("miller").with_id(77));
     w.frame(0.016);
     let v = w.eval(
         "gym",
@@ -393,4 +467,42 @@ fn without_the_engine_side_values_are_kept_and_saved_but_not_sent() {
         .get("fablex.morphs")
         .unwrap()
         .is_some());
+}
+
+#[test]
+fn excluded_actors_are_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    let all = mods(tmp.path());
+    std::fs::create_dir_all(tmp.path().join("_user")).unwrap();
+    std::fs::write(
+        tmp.path().join("_user/character_exclusions.json"),
+        r#"{ "templates": ["guard"] }"#,
+    )
+    .unwrap();
+    let w = World::new();
+    w.host.load_resolved_mods(&all, None);
+    let guard = w
+        .actors()
+        .spawn(MockActorSpec::template("guard").with_id(31));
+    w.frame(0.016);
+    let e = w.eval(
+        "gym",
+        &format!(
+            "local _, e = fablex.morphs.set({}, 'shapes:muscle', 1) return e",
+            guard.to_raw()
+        ),
+    );
+    assert!(e.as_str().unwrap().starts_with("FX-I613"), "{e}");
+    // A value written before an excluded actor ever loaded never reaches it either.
+    assert_eq!(
+        w.eval("gym", "return fablex.morphs.set('32', 'shapes:muscle', 1)"),
+        json!("pending")
+    );
+    let other = w
+        .actors()
+        .spawn(MockActorSpec::template("guard").with_id(32));
+    w.frame(0.016);
+    w.frame(0.016);
+    assert_eq!(w.weight(other, "shapes:muscle"), None);
+    assert_eq!(w.weight(guard, "shapes:muscle"), None);
 }

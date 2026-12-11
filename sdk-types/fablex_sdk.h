@@ -810,7 +810,8 @@ typedef struct FablexHostApi {
    *
    * `FablexStatus::ErrNotFound`: no installed mod declares the channel (`FX-E602`).
    * `FablexStatus::ErrInvalidArg`: a number is out of range. `FablexStatus::ErrQuotaExceeded`:
-   * the per-actor co-save is full.
+   * the per-actor co-save is full. `FablexStatus::ErrPermissionDenied`: the player excluded
+   * the actor from character mods (`FX-I613`).
    */
   FablexStatus (*morph_set)(void *host_ctx,
                             struct FablexStr mod_id,

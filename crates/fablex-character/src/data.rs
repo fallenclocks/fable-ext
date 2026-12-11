@@ -18,8 +18,8 @@ use crate::bodies::{
 };
 use crate::condition::{referenced_tags, Condition, CustomConditions, EvalCtx};
 use crate::exclusions::{ExclusionList, EXCLUSIONS_FILE};
-use crate::morphs::{MorphRegistry, MorphsFile, MORPHS_FILE};
 use crate::ids::{is_own, namespace, split_namespaced, CORE_NAMESPACE};
+use crate::morphs::{MorphRegistry, MorphsFile, MORPHS_FILE};
 use crate::rules::{Decision, Rule};
 use crate::tags::{
     builtin_tags, is_builtin, TagIndex, TagInterner, TagSet, TagTarget, TagsFile, TAGS_FILE,

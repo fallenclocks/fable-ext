@@ -244,10 +244,10 @@ impl HostShared {
 
     /// Points the actor's morph base at its body package's `shape_defaults`.
     pub fn sync_morph_base(&self, id: fablex_bridge_api::PersistentActorId) {
-        let package = self
-            .character
-            .actor_state(id)
-            .and_then(|s| s.body.value.clone());
+        let state = self.character.actor_state(id);
+        self.morphs
+            .set_excluded(id, state.as_ref().and_then(|s| s.ctx.excluded_by.clone()));
+        let package = state.and_then(|s| s.body.value.clone());
         let base = package
             .as_deref()
             .map(|p| self.character.data().package_morph_defaults(p))

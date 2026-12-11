@@ -219,7 +219,7 @@ def layouts(exe: str) -> list[dict]:
 def write_sidecar(path: str, data: dict) -> None:
     """Writes a `<name>.fablex.json` sidecar (schema 1), leaving out empty values."""
     clean = {"schema": 1}
-    for key in ("target", "family", "fits", "slot", "materials", "skeleton", "reference", "max_influences"):
+    for key in ("target", "family", "fits", "slot", "materials", "morphs", "skeleton", "reference", "max_influences"):
         value = data.get(key)
         if value not in (None, "", [], {}, 0):
             clean[key] = value

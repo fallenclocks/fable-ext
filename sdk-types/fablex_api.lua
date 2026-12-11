@@ -343,7 +343,7 @@ local FablexMorphs = {}
 ---channel default and the body's shape defaults, then clamped to the channel range.
 ---Returns "applied", "pending" (the actor is not loaded; applied when its model is
 ---ready) or "not_applied_yet" (no `morphs.apply` capability yet; kept and saved), or
----nil and an error (`FX-E602` for an undeclared channel).
+---nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).
 ---@param actor FablexActorRef
 ---@param channel string `<mod_id>:<name>` declared in some mod's character/morphs.json
 ---@param value number

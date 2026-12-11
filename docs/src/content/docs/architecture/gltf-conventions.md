@@ -57,6 +57,8 @@ Facts about a body **family** (its bones, UV layout) live once in `character/bod
 
 Shape keys export as glTF morph targets. Their names come from `mesh.extras.targetNames`, which Blender writes. Position and normal offsets are kept; tangent offsets are not. Names are matched across parts, so use the same name for the same shape on every object. Decimated LODs usually drop morphs; morphs are a LOD 0 feature.
 
+A shape key is driven in game by the [morph channel](/cookbook/smooth-body-morphing/) of the same name (`<mod_id>:<name>`, declared in some mod's `character/morphs.json`). Name the key after the channel, or map a plain name to it in the sidecar's `morphs`. With `--mod`, a key no installed mod's channel drives is a warning (`FX-E235`); without it, only the name's shape is checked. A key whose offsets are all zero is a warning and one with non-finite offsets an error (`FX-E231`).
+
 ## Materials
 
 Each glTF material name maps to a game material in the sidecar's `materials` table. A part with no material is a warning (`FX-E235`). The game material decides the vertex layout the compiler writes (`FX-E226` when they do not fit). **Guess:** how material references are stored.
@@ -69,6 +71,7 @@ Each glTF material name maps to a game material in the sidecar's `materials` tab
   "target": "characters/hero/body.modelbin",
   "family": "my_bodies:athletic",
   "materials": { "Skin": "characters/hero/skin.materialbin" },
+  "morphs": { "Muscle": "my_bodies:muscle" },
   "skeleton": "../reference/hero.skeleton.glb",
   "max_influences": 4
 }
@@ -81,6 +84,7 @@ Each glTF material name maps to a game material in the sidecar's `materials` tab
 | `fits` | Further families an outfit or attachment fits. |
 | `slot` | Attachment slot (`<mod_id>:<slot>`) for skinned attachments. |
 | `materials` | glTF material name to game material path. |
+| `morphs` | Shape key (morph target) name to the morph channel that drives it. Keys already named like a channel need no entry. |
 | `skeleton` | Target skeleton glTF, relative to the sidecar. Stays on your machine. |
 | `reference` | Body family reference data (mapping run), relative to the sidecar. |
 | `max_influences` | Influence limit per vertex. |

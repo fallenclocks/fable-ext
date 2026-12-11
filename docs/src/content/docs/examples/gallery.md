@@ -41,6 +41,14 @@ Reads NPC relationship and settlement state and reacts to menu events, checking 
 
 Shows: `fablex.domains`, `required_domains`, `fablex.events`, `world_ready hook`.
 
+### Muscle Morph
+
+**Intermediate** · [`examples/lua-muscle-morph`](https://github.com/fallenclocks/fable-ext/tree/main/examples/lua-muscle-morph) · [Tutorial](/cookbook/smooth-body-morphing/)
+
+The hero grows more muscular as strength rises, changing smoothly over time like the classic Fable games. Declares a morph channel and keeps the value with the save.
+
+Shows: `character/morphs.json`, `fablex.morphs`, `fablex.actors.player`, `fablex.stats`.
+
 ## Rust
 
 ### Playtime Tracker

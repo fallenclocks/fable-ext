@@ -15,6 +15,7 @@ This page is the data side of [Character Extension Points](/architecture/charact
 | :--- | :--- | :--- |
 | `character/tags.json` | [`character_tags.schema.json`](/schemas/character_tags.schema.json) | Tags the mod defines, and which templates, items, packages and animations carry them |
 | `character/bodies.json` | [`character_bodies.schema.json`](/schemas/character_bodies.schema.json) | Body families, body packages, `fits` declarations and distribution rules |
+| `character/morphs.json` | [`character_morphs.schema.json`](/schemas/character_morphs.schema.json) | Morph channels other mods can drive (see [Smooth body morphing](/cookbook/smooth-body-morphing/)) |
 
 The player's own file is `FableExtMods/_user/character_exclusions.json` ([`character_exclusions.schema.json`](/schemas/character_exclusions.schema.json)). Mods never ship it.
 
