@@ -63,7 +63,7 @@
     "nexus_mod_id": {
       "type": "integer",
       "minimum": 1,
-      "description": "Optional positive Nexus Mods numeric ID for nxm:// and metadata linking."
+      "description": "Optional positive Nexus Mods numeric ID (the number in the mod page URL). MO2 and Vortex use it to check for updates of mods installed from a file."
     },
     "game_build_range": {
       "$ref": "#/$defs/semverReq",

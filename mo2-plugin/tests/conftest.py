@@ -138,6 +138,9 @@ class VersionInfo:
     def canonicalString(self) -> str:
         return f"{self.major}.{self.minor}.{self.subminor}"
 
+    def isValid(self) -> bool:
+        return (self.major, self.minor, self.subminor) != (0, 0, 0)
+
 
 class PluginSetting:
     def __init__(self, key: str, description: str, default_value: Any) -> None:
@@ -650,9 +653,30 @@ class FakeModInterface:
         self._is_foreign = is_foreign
         self._is_backup = is_backup
         self._is_overwrite = is_overwrite
+        self._nexus_id = 0
+        self._game_name = ""
+        self._version = VersionInfo()
 
     def name(self) -> str:
         return self._name
+
+    def nexusId(self) -> int:
+        return self._nexus_id
+
+    def setNexusID(self, nexus_id: int) -> None:
+        self._nexus_id = int(nexus_id)
+
+    def gameName(self) -> str:
+        return self._game_name
+
+    def setGameName(self, name: str) -> None:
+        self._game_name = name
+
+    def version(self) -> VersionInfo:
+        return self._version
+
+    def setVersion(self, version: VersionInfo) -> None:
+        self._version = version
 
     def absolutePath(self) -> str:
         return str(self._path)
@@ -676,6 +700,14 @@ class FakeModInterface:
 class FakeModList:
     def __init__(self, mods: Sequence[FakeModInterface] = ()) -> None:
         self._mods = {m.name(): m for m in mods}
+        self.installed_callbacks: list[Callable[[Any], None]] = []
+
+    def allMods(self) -> list[str]:
+        return list(self._mods)
+
+    def onModInstalled(self, callback: Callable[[Any], None]) -> bool:
+        self.installed_callbacks.append(callback)
+        return True
 
     def allModsByProfilePriority(self, _profile: Any = None) -> list[str]:
         return [m.name() for m in sorted(self._mods.values(), key=lambda m: m.priority())]
