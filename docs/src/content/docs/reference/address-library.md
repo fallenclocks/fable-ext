@@ -133,7 +133,7 @@ Signature kinds:
 
 A field ID looks like this. Its stored per-build value is the offset, not an RVA, and must be at most `0x100000`:
 
-```json
+```json nocheck
 "character.health": {
   "kind": "field_offset",
   "description": "Current health of any character",
@@ -160,7 +160,7 @@ The hooks only queue the event; it runs at the start of the next frame, on the f
 
 Save and load need the save file's path. `path_arg` on the ID says which argument holds it:
 
-```json
+```json nocheck
 "game.save_game": {
   "kind": "function",
   "description": "Writes a save file",
@@ -185,6 +185,8 @@ fablex addrlib regen --table fablex-ids.json --exe "<game>/Fable.exe" \
 ```
 
 `regen` rescans every ID, diffs against the last known build and reports each ID as unchanged, moved, added or **broken** (exit code 2 when any ID is broken). The `Address library regeneration` workflow runs this only on a self-hosted runner that has the game installed. It reads the local Steam app manifest (no Steam credentials), reads the EXE in place, and opens a pull request that changes only the ID table (or updates the one already open for that build). Set the `ADDRLIB_PR_TOKEN` secret to a token with contents and pull-request write access so CI runs on those pull requests; with the default token GitHub does not start other workflows. A GitHub-hosted dry run exercises the same pipeline on a synthetic sample game.
+
+On the runner, the workflow now runs `scripts/patchday/patch-day.ps1`, which uses `fablex addrlib patch`: `regen` plus checks and repairs. It marks IDs whose signatures still match but now land somewhere suspicious, re-finds broken IDs by comparing the new build with the previous one, and applies the repairs it is sure about. The whole flow, from the Steam update to a released table, is in the [Patch-Day Runbook](/architecture/patch-day-runbook/).
 
 ## Stand-in tables for testing
 

@@ -1,0 +1,61 @@
+---
+title: Stability and deprecation policy
+description: What FableExt promises not to break from launch, what stays experimental, how deprecated functions are announced, and what happens when the game updates.
+---
+
+FableExt makes one promise to mod authors: **a mod written against the launch release keeps loading on later FableExt releases.** This page says exactly what that covers, what it does not, and how changes are announced.
+
+The promise separates two things that are easy to mix up:
+
+- **Shape** is what your code sees: function names, arguments, return types and manifest fields. FableExt controls the shape, so FableExt can promise it.
+- **Availability** is whether a feature works on the game build you are running. A game patch can move code, so no loader can promise that.
+
+## Stable from launch
+
+These keep their shape from the first public release (0.1.0) on, even though FableExt's version number starts with `0.`:
+
+| Surface | What stays the same |
+| :--- | :--- |
+| Lua API (`fablex.*`) | Every function's name, arguments and return types, and the lifecycle globals (`on_init`, `on_tick`, ...). New functions and new optional arguments can be added. |
+| `manifest.json` (`schema_version: 1`) | Every field and its meaning. New optional fields can be added. A manifest that is valid today stays valid. |
+| Patch files (`*.patch.json`) | Every operation, selector rule and field. New operations can be added. |
+| Settings files (`config.defaults.toml`, `config.ui.toml`) | Every field and its meaning. |
+| Error codes (`FX-E*`) | A code keeps its meaning. Codes are added, never reused. |
+
+Nothing on this list is removed or changed without a deprecation first (see below).
+
+## Experimental (may change before 1.0)
+
+| Surface | Why it is not frozen yet |
+| :--- | :--- |
+| Native plugin ABI (`fablex_sdk.h`, `abi_version`) | It stays `0.x` until the real game is mapped. While it is `0.x` a native plugin must be built for the host's exact minor version (`FX-E108`). New host functions are only ever appended to the end of the table, and every release note says whether the minor changed. The Rust SDK marks old functions with `#[deprecated]` so the compiler warns. |
+| RPG domains (`fablex.domains.*`, `required_domains`) | Parked until the game is mapped; see [RPG Domains](/reference/rpg-domains/). |
+| Capability names beyond `core.interop` and `cosave.actor` | They turn on as the game is mapped; see [capability flags](/reference/abi-sdk-lua/#capability-flags). |
+| Item, stat and address IDs | They name things in the game, so they come from the game build. See below. |
+
+## Deprecation
+
+When a stable function has to change, the old name stays and keeps working. It is **deprecated**:
+
+1. The function is listed in `DEPRECATED_LUA_API` (`crates/fablex-script/src/deprecation.rs`) with the version that deprecated it and its replacement.
+2. Editors with the LuaLS stubs (`.fablex/types/fablex_api.lua`) show it struck through, with the replacement.
+3. `fablex check` reports `FX-E404` (a warning) for each script and line that names it.
+4. In the game, the first call from each mod logs one `FX-E404` warning naming the mod, the function and the replacement. Later calls are silent, so players are not spammed.
+
+A deprecated function keeps working for **at least six months after the release that first warns about it**, and is never removed in that same release. Each removal is listed in the release notes of the release before it.
+
+Nothing is deprecated today.
+
+## When the game updates
+
+FableExt does not change shape because of a game patch. Instead, availability changes:
+
+- **Gameplay functions report unavailable.** `fablex.player.is_available()` (and the same on `inventory` and `stats`) returns `false` until FableExt has an ID table for the new build. The functions still exist and still take the same arguments; call `is_available()` first and do nothing when it is `false`.
+- **Only mods that need a missing ID are paused.** A mod that lists an ID in `requires_ids` that does not resolve on the new build is disabled with `FX-E304`. Every other mod keeps loading. See [Address Library](/reference/address-library/).
+- **The fix is a new ID table, not a new mod.** Most patches only need a refreshed ID table. Mods do not need to be rebuilt.
+
+A major game update can be different: if the game's engine or compiler changes so much that many IDs cannot be found again, FableExt moves forward with the new game version and says so in the release notes. Authors will be told which IDs are gone and what replaces them.
+
+## Revisit after the first game patch
+
+This policy was written before Fable shipped. After the first game patch the maintainers will check whether the split between shape and availability held up, and confirm or adjust this page. Any change is listed in the release notes.

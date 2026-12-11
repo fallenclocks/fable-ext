@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[command(
     name = "fablex",
     version,
-    about = "Unified FableExt CLI (new, run, check, inspect, pack, codegen, recon, mesh, doctor, explain)",
+    about = "Unified FableExt CLI (new, run, check, inspect, pack, codegen, recon, mesh, doctor, explain, api)",
     propagate_version = true
 )]
 pub struct Cli {
@@ -31,7 +31,7 @@ pub enum Commands {
     Inspect(InspectArgs),
     /// Run preflight validation and package a mod into a Nexus/MO2-ready `.zip` archive.
     Pack(PackArgs),
-    /// Generate or drift-check `sdk-types/fablex_sdk.h` and `sdk-types/fablex_api.lua`.
+    /// Generate or drift-check `sdk-types/fablex_sdk.h`, `fablex_api.lua` and `fablex_api.json`.
     Codegen(CodegenArgs),
     /// Validate, scan and regenerate the address library ID table (`fablex-ids.json`).
     Addrlib(AddrlibArgs),
@@ -46,6 +46,8 @@ pub enum Commands {
     Doctor(DoctorArgs),
     /// Explain an `FX-*` code in plain words and say what to do about it.
     Explain(ExplainArgs),
+    /// Look up the Lua API: a function's signature, parameters and description.
+    Api(ApiArgs),
 }
 
 /// Which mod manager deploys mods (changes what `fablex doctor` can see on disk).
@@ -100,6 +102,17 @@ pub struct ExplainArgs {
     /// Print the Markdown used by the docs' troubleshooting page (with `--all`).
     #[arg(long, requires = "all")]
     pub markdown: bool,
+}
+
+/// Arguments for `fablex api`.
+#[derive(Debug, Clone, Args)]
+pub struct ApiArgs {
+    /// A function, callback, class or type name, or part of one (`set_health`,
+    /// `fablex.config.get`, `on_tick`, `FablexHookPoint`). Leave out to list everything.
+    pub query: Option<String>,
+    /// Print JSON instead of text (the whole API when no query is given).
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Authoring tier for `fablex new`.
@@ -179,6 +192,9 @@ pub struct RunArgs {
     /// Also print framework log lines.
     #[arg(long, short)]
     pub verbose: bool,
+    /// Print a JSON report on stdout at the end (progress lines go to stderr). Not with --watch.
+    #[arg(long, conflicts_with = "watch")]
+    pub json: bool,
 }
 
 /// Arguments for `fablex check`.
@@ -332,6 +348,78 @@ pub enum AddrlibCommand {
         #[arg(long, value_name = "PATH")]
         report_json: Option<PathBuf>,
     },
+    /// Patch day: regenerate for a new build, check every ID, repair broken ones by
+    /// comparing with the previous build, and write a paste-safe report. Exits 0 when
+    /// nothing needs review, 2 otherwise.
+    ///
+    /// Give `--old-exe` (a local copy of the previous build's EXE, kept by
+    /// scripts/patchday/patch-day.ps1) for real repairs; without it only the shift of
+    /// neighbouring IDs is used and nothing is applied automatically.
+    Patch {
+        /// Path to `fablex-ids.json`.
+        #[arg(long)]
+        table: PathBuf,
+        /// The new build's game executable (read locally, never uploaded).
+        #[arg(long)]
+        exe: PathBuf,
+        /// The previous build's game executable (read locally, never uploaded).
+        #[arg(long)]
+        old_exe: Option<PathBuf>,
+        /// Steam depot build ID of the new build.
+        #[arg(long)]
+        steam_build_id: Option<u64>,
+        /// New build's EXE version string.
+        #[arg(long, default_value = "")]
+        exe_version: String,
+        /// Apply repairs automatically: `high` (default) or `none`.
+        #[arg(long, default_value = "high", value_parser = ["high", "none"])]
+        apply: String,
+        /// Accept a candidate for an ID: `ID=#N` (candidate number from the report) or,
+        /// for function IDs, `ID=0xRVA` (a function on the new build). Repeatable.
+        #[arg(long = "accept", value_name = "ID=#N|ID=0xRVA")]
+        accept: Vec<String>,
+        /// Write the updated table back to `--table`.
+        #[arg(long)]
+        write: bool,
+        /// Write the JSON report here (`schemas/patch_report.schema.json`).
+        #[arg(long, value_name = "PATH")]
+        report_json: Option<PathBuf>,
+        /// Write the Markdown summary here.
+        #[arg(long, value_name = "PATH")]
+        report_md: Option<PathBuf>,
+    },
+    /// Rehearse patch repair on two real builds of a game, with no ID table: samples
+    /// functions on the old build, finds where they really went, and scores the repair
+    /// matcher. Prints counts only (safe to share).
+    Drill {
+        /// The older build's EXE.
+        #[arg(long)]
+        old_exe: PathBuf,
+        /// The newer build's EXE.
+        #[arg(long)]
+        new_exe: PathBuf,
+        /// Functions to sample.
+        #[arg(long, default_value_t = 60)]
+        samples: usize,
+        /// Also write a local-only rehearsal ID table built on the OLD build (its
+        /// offsets recorded), to run scripts/patchday/patch-day.ps1 against. It holds
+        /// game strings and bytes: keep it under local/, never commit or upload it.
+        #[arg(long, value_name = "PATH")]
+        table_out: Option<PathBuf>,
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write `supported-builds.json` for a published ID table: one row per known
+    /// build, so players and `fablex update` can tell whether their game is covered.
+    Manifest {
+        /// Path to `fablex-ids.json`.
+        #[arg(long)]
+        table: PathBuf,
+        /// Output path.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Write a local-only ID table for a stand-in test game (for the in-game
     /// self-test): its entry point as `selftest.entry_by_offset` (stored offset) and
     /// `selftest.entry_by_signature` (signature scan). The table holds a short byte
@@ -354,6 +442,10 @@ pub enum AddrlibCommand {
         /// and one ambiguous signature).
         #[arg(long, default_value_t = 0)]
         variant: u8,
+        /// Write the patch-day pair instead: `patch_old.exe`, `patch_new.exe` and a
+        /// table, where the new build breaks signatures the way real patches do.
+        #[arg(long)]
+        pair: bool,
     },
     /// Find candidate functions in a game EXE and propose signatures for new IDs
     /// (release-day discovery). Reads the EXE on disk; never runs it.

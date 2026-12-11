@@ -13,7 +13,7 @@ The FableExt overlay can show interactive windows that you click and type into w
 These live in `fablex-bridge-api` (`widgets.rs`, `overlay_ui.rs`) and do not expose Dear ImGui, so a window crate does not depend on it. `RecordingUi` draws headlessly for unit tests and can script clicks, typing, slider moves and key presses.
 
 :::note
-Windows are a Rust-level API for FableExt itself and companion crates for now. Lua and native mods keep using text panels (`register_panel`) until a mod-facing window API is designed.
+Windows are a Rust-level API for FableExt itself and companion crates for now. Native plugins can use the parked `ui` domain's text panels (`register_panel`); Lua mods have no panel or window API yet. A mod-facing window API will come later.
 :::
 
 ## Example

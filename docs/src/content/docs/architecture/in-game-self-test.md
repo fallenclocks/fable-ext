@@ -20,7 +20,7 @@ The self-test verifies what FableExt claims inside a real game process: boot, th
 
 The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results.jsonl`. Every line carries the run's nonce; lines from an older run are ignored.
 
-```json
+```json nocheck
 {"type":"run_start","nonce":"…","scenario":"full","cases":["boot.stage0","…"]}
 {"type":"case","nonce":"…","id":"boot.stage0","status":"started","frame":0}
 {"type":"case","nonce":"…","id":"boot.stage0","status":"PASS","detail":"exe=Cyberpunk2077.exe, proxy boot path=iat","frame":0}

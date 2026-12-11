@@ -29,8 +29,10 @@ pub mod error;
 pub mod explore;
 pub mod host;
 pub mod mockworld;
+pub mod patch;
 pub mod pe;
 pub mod regen;
+pub mod repair;
 pub mod resolver;
 pub mod rtti;
 pub mod rva;
@@ -45,6 +47,7 @@ pub use error::{AddrlibError, SigError};
 pub use explore::{mock_explorer, Catalog, CatalogExplorer};
 pub use host::{read_field, write_field, Addressing, FieldRef, HookError, ScriptedHookFn};
 pub use mockworld::{MockAddressing, MockWorld};
+pub use patch::{patch, Accept, ApplyPolicy, PatchOptions, PatchReport, PatchStatus};
 pub use pe::{PeImage, PeLayout, PeSection, RuntimeFunction};
 pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{

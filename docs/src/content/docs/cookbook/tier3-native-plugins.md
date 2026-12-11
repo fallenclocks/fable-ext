@@ -1,6 +1,6 @@
 ---
 title: "Tier 3: Native C/Rust Plugins"
-description: Author versioned #[repr(C)] DLL plugins using fablex-sdk (Rust) or sdk-types/fablex_sdk.h (C11 / C++17).
+description: "Author versioned #[repr(C)] DLL plugins using fablex-sdk (Rust) or sdk-types/fablex_sdk.h (C11 / C++17)."
 ---
 
 Tier 3 is built for high-frequency hooks, custom ImGui overlays, and native data structures. Native plugins ship as `plugins/<name>.dll` and export a single C ABI symbol: `fablex_plugin_entry`.

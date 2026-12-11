@@ -27,6 +27,22 @@ use fablex_script::{ScriptHost, ScriptHostOptions};
 use fablex_sdk::CoSaveStore;
 
 use crate::hot_reload::{HotReloader, WatchedModRoot};
+
+/// Set while a session runs with [`MockOptions::json`]: progress lines go to stderr so stdout
+/// holds only the JSON report.
+static PROGRESS_TO_STDERR: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Prints a progress line to stdout, or to stderr in JSON mode.
+macro_rules! say {
+    ($($arg:tt)*) => {
+        if PROGRESS_TO_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!($($arg)*);
+        } else {
+            println!($($arg)*);
+        }
+    };
+}
 use crate::native_loader::{NativeHostContext, NativePluginManager};
 
 /// Options for one mock session.
@@ -49,6 +65,9 @@ pub struct MockOptions {
     pub config_dir: Option<PathBuf>,
     /// Print framework log lines too, not only mod logs.
     pub verbose: bool,
+    /// Send progress lines to stderr, so the caller can print [`MockReport::to_json`] alone
+    /// on stdout.
+    pub json: bool,
 }
 
 impl Default for MockOptions {
@@ -62,12 +81,13 @@ impl Default for MockOptions {
             expect: Vec::new(),
             config_dir: None,
             verbose: false,
+            json: false,
         }
     }
 }
 
 /// One line of mod output captured during the session.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct MockLogLine {
     /// Frame the line was written in (0 = during load).
     pub frame: u64,
@@ -101,6 +121,24 @@ impl MockReport {
     #[must_use]
     pub fn passed(&self) -> bool {
         self.errors.is_empty() && self.missing_expectations.is_empty()
+    }
+
+    /// The report as JSON (`fablex run --json`), for tools and coding assistants.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "schema": "fablex-run-report/1",
+            "passed": self.passed(),
+            "frames": self.frames,
+            "loaded": self.loaded,
+            "plugins": self.plugins.iter().map(|(mod_id, file)| serde_json::json!({
+                "mod_id": mod_id,
+                "file": file.display().to_string(),
+            })).collect::<Vec<_>>(),
+            "errors": self.errors,
+            "missing_expectations": self.missing_expectations,
+            "logs": self.logs,
+        })
     }
 }
 
@@ -352,7 +390,7 @@ impl Printer {
     }
 
     fn emit(&self, report: &mut MockReport, line: MockLogLine) {
-        println!(
+        say!(
             "  [frame {:>4}] {:<width$}  {:<5}  {}",
             line.frame,
             line.mod_id,
@@ -367,6 +405,7 @@ impl Printer {
 /// Runs one mock session and returns what happened. Prints progress to stdout/stderr.
 #[must_use]
 pub fn run(options: &MockOptions) -> MockReport {
+    PROGRESS_TO_STDERR.store(options.json, std::sync::atomic::Ordering::Relaxed);
     let _ = tracing::subscriber::set_global_default(MockTracing {
         verbose: options.verbose,
     });
@@ -427,12 +466,12 @@ pub fn run(options: &MockOptions) -> MockReport {
         width,
     };
 
-    println!(
+    say!(
         "fablex mock game: {} mod(s), mock bridge with every domain and gameplay enabled",
         mods.len()
     );
     for m in &mods {
-        println!("  load   {} {}", m.mod_id, m.manifest.version);
+        say!("  load   {} {}", m.mod_id, m.manifest.version);
         report.loaded.push(m.mod_id.clone());
     }
 
@@ -474,7 +513,7 @@ pub fn run(options: &MockOptions) -> MockReport {
                 report.errors.push(msg);
                 continue;
             };
-            println!("  plugin {} <- {}", m.mod_id, file.display());
+            say!("  plugin {} <- {}", m.mod_id, file.display());
             match natives.load_plugin(&m.mod_id, &file) {
                 Ok(()) => report.plugins.push((m.mod_id.clone(), file)),
                 Err(err) => {
@@ -519,7 +558,7 @@ pub fn run(options: &MockOptions) -> MockReport {
         None
     };
     if options.watch {
-        println!(
+        say!(
             "  watch  hot reload on: save a .lua or .toml file to reload its mod (Ctrl+C to stop)"
         );
     }
@@ -546,9 +585,9 @@ pub fn run(options: &MockOptions) -> MockReport {
         if let Some(ref mut r) = reloader {
             for (mod_id, ok) in r.process_reloads(&host) {
                 if ok {
-                    println!("  reload {mod_id}: ok");
+                    say!("  reload {mod_id}: ok");
                 } else {
-                    println!("  reload {mod_id}: failed, the previous version keeps running");
+                    say!("  reload {mod_id}: failed, the previous version keeps running");
                 }
             }
         }
@@ -587,17 +626,17 @@ pub fn run(options: &MockOptions) -> MockReport {
         }
     }
 
-    println!(
+    say!(
         "fablex mock game: {} frame(s), {} log line(s), {} error(s)",
         report.frames,
         report.logs.len(),
         report.errors.len()
     );
     for missing in &report.missing_expectations {
-        println!("  FAIL   expected a log line containing {missing:?}");
+        say!("  FAIL   expected a log line containing {missing:?}");
     }
     if report.passed() {
-        println!("  PASS");
+        say!("  PASS");
     }
     report
 }
@@ -719,6 +758,28 @@ mod tests {
         assert_eq!(
             report.missing_expectations,
             vec!["never printed".to_owned()]
+        );
+    }
+
+    #[test]
+    fn json_report_carries_the_verdict_errors_and_logs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ok = lua_mod(tmp.path(), "fine", r#"fablex.log.info("hello json")"#);
+        let report = run(&opts(vec![ok], &["hello json"]));
+        let json = report.to_json();
+        assert_eq!(json["schema"], "fablex-run-report/1");
+        assert_eq!(json["passed"], true);
+        assert_eq!(json["loaded"][0], "fine");
+        assert_eq!(json["logs"][0]["message"], "hello json");
+        assert_eq!(json["logs"][0]["mod_id"], "fine");
+
+        let tmp2 = tempfile::tempdir().unwrap();
+        let bad = lua_mod(tmp2.path(), "broken_json", "local x = = 1");
+        let json = run(&opts(vec![bad], &[])).to_json();
+        assert_eq!(json["passed"], false);
+        assert!(
+            json["errors"][0].as_str().unwrap().starts_with("FX-E401"),
+            "errors start with a code `fablex explain` knows: {json}"
         );
     }
 

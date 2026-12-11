@@ -143,6 +143,8 @@ pub enum ErrorCode {
     FxE401,
     /// Lua 5.4 mod exceeded memory or per-call instruction quota and was quarantined.
     FxE402,
+    /// A Lua mod uses a deprecated `fablex.*` function (still works; see the stability policy).
+    FxE404,
     /// Tier 3 native SEH hardware exception attributed at the FFI boundary.
     FxE405,
     /// Tier 3 native plugin returned a logical `FablexStatus` error.
@@ -153,7 +155,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 46] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -196,6 +198,7 @@ impl ErrorCode {
         Self::FxE312,
         Self::FxE401,
         Self::FxE402,
+        Self::FxE404,
         Self::FxE405,
         Self::FxE406,
         Self::FxE407,
@@ -247,6 +250,7 @@ impl ErrorCode {
             Self::FxE312 => "FX-E312",
             Self::FxE401 => "FX-E401",
             Self::FxE402 => "FX-E402",
+            Self::FxE404 => "FX-E404",
             Self::FxE405 => "FX-E405",
             Self::FxE406 => "FX-E406",
             Self::FxE407 => "FX-E407",
@@ -297,9 +301,12 @@ impl ErrorCode {
             | Self::FxE305
             | Self::FxE310
             | Self::FxE312 => ErrorCategory::BridgeAndOverlay,
-            Self::FxE401 | Self::FxE402 | Self::FxE405 | Self::FxE406 | Self::FxE407 => {
-                ErrorCategory::RuntimeAndRollback
-            }
+            Self::FxE401
+            | Self::FxE402
+            | Self::FxE404
+            | Self::FxE405
+            | Self::FxE406
+            | Self::FxE407 => ErrorCategory::RuntimeAndRollback,
         }
     }
 
@@ -320,7 +327,8 @@ impl ErrorCode {
             | Self::FxE302
             | Self::FxE303
             | Self::FxE304
-            | Self::FxE305 => Severity::Warning,
+            | Self::FxE305
+            | Self::FxE404 => Severity::Warning,
             Self::FxE101
             | Self::FxE102
             | Self::FxE103
@@ -400,6 +408,7 @@ impl ErrorCode {
             Self::FxE312 => "DX12 graphics device removed or reset",
             Self::FxE401 => "Lua 5.4 syntax or runtime error quarantined per-mod",
             Self::FxE402 => "Lua 5.4 memory or instruction quota exceeded; mod quarantined",
+            Self::FxE404 => "Lua mod uses a deprecated fablex function (still works)",
             Self::FxE405 => "Tier 3 native SEH hardware fault attributed at FFI boundary",
             Self::FxE406 => "Tier 3 native plugin returned logical FablexStatus error",
             Self::FxE407 => "Transactional boot rollback reverted staged registrations",
@@ -486,6 +495,7 @@ impl FromStr for ErrorCode {
             "FX-E312" => Ok(Self::FxE312),
             "FX-E401" => Ok(Self::FxE401),
             "FX-E402" => Ok(Self::FxE402),
+            "FX-E404" => Ok(Self::FxE404),
             "FX-E405" => Ok(Self::FxE405),
             "FX-E406" => Ok(Self::FxE406),
             "FX-E407" => Ok(Self::FxE407),

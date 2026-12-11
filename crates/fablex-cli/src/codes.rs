@@ -258,6 +258,10 @@ pub const CATALOG: &[CodeHelp] = &[
         "A script mod was slowing your game down too much, so FableExt stopped it to protect your frame rate.",
         ["Check the mod's Nexus page for an update.", "Disable the mod if it keeps happening.", REPORT],
         "Spread work across frames with `fablex.task`, or raise `lua_limits` if the cost is justified."),
+    help!("FX-E404", Author, "A Lua mod uses an old FableExt function",
+        "The mod calls a function that has a newer replacement. It still works; this is a note for the mod's author.",
+        ["Nothing to do. The mod keeps working.", "If you want the note gone, check the mod's Nexus page for an update."],
+        "Switch to the replacement named in the message. Deprecated functions keep working for at least six months; see the stability policy."),
     help!("FX-E403", Player, "FableExt could not save or load its extra save data",
         "Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.",
         ["Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.",
@@ -387,6 +391,9 @@ pub fn lookup(code: &str) -> Option<&'static CodeHelp> {
     CATALOG.iter().find(|h| h.code.eq_ignore_ascii_case(wanted))
 }
 
+/// Where the full error-code list lives on the docs site.
+pub const DOCS_URL: &str = "https://fablex.dev/reference/error-codes/";
+
 /// Formats one entry for a terminal.
 #[must_use]
 pub fn format_text(help: &CodeHelp) -> String {
@@ -400,6 +407,7 @@ pub fn format_text(help: &CodeHelp) -> String {
     if !help.author_fix.is_empty() {
         out.push_str(&format!("\nFor the mod's author: {}\n", help.author_fix));
     }
+    out.push_str(&format!("\nMore help: {DOCS_URL}\n"));
     out
 }
 

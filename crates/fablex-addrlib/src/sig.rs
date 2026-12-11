@@ -174,6 +174,32 @@ impl Signature {
         }
     }
 
+    /// Where this signature matches before `offset` and `rip` are applied: the
+    /// pattern's match start or the `lea` instruction. `None` for vtable slots, which
+    /// have no code anchor. Used by patch repair to find the same spot on a new build.
+    pub fn anchor(&self, image: &PeImage<'_>) -> Option<Result<Rva, SigError>> {
+        match self {
+            Self::Pattern { pattern, .. } => Some(scan_code_unique(image, pattern)),
+            Self::StringRef { string, .. } => Some(
+                find_unique_string(image, string)
+                    .and_then(|text| find_unique_lea_ref(image, string, text)),
+            ),
+            // Field offsets are not addresses: patch repair does not move them.
+            Self::VtableSlot { .. } | Self::FieldDisp { .. } => None,
+        }
+    }
+
+    /// The `offset` and `rip` follow-up of a pattern or string signature.
+    #[must_use]
+    pub const fn follow(&self) -> Option<(i32, Option<RipOperand>)> {
+        match self {
+            Self::Pattern { offset, rip, .. } | Self::StringRef { offset, rip, .. } => {
+                Some((*offset, *rip))
+            }
+            Self::VtableSlot { .. } | Self::FieldDisp { .. } => None,
+        }
+    }
+
     /// Checks static invariants (non-empty string, sane RIP operand).
     pub fn validate(&self) -> Result<(), String> {
         let check_rip = |rip: &Option<RipOperand>| match rip {

@@ -81,9 +81,17 @@ def test_required_paths_cover_risky_code_and_skip_docs() -> None:
         "sdk-types/fablex.d.lua",
         "scripts/selftest/selftest.ps1",
         ".github/workflows/ci.yml",
+        "crates/fablex-stage/src/mockgame.rs",
+        "crates/fablex-stage/src/bin/mock.rs",
     ]
     assert vr.risky_files(risky, pats) == risky
     assert vr.risky_files(safe, pats) == []
+
+
+def test_exclusion_lines_carve_files_back_out() -> None:
+    pats = ["crates/a/src/**", "!crates/a/src/mock.rs"]
+    files = ["crates/a/src/boot.rs", "crates/a/src/mock.rs"]
+    assert vr.risky_files(files, pats) == ["crates/a/src/boot.rs"]
 
 
 def test_glob_semantics() -> None:

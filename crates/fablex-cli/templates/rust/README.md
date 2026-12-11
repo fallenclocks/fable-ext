@@ -13,4 +13,4 @@ A FableExt native plugin in Rust.
 Your code is in `src/lib.rs`. `fablex run` finds the plugin in `plugins/`, `target/debug` or
 `target/release`, so you never copy files while developing.
 
-Docs: https://fable-ext-docs.pages.dev/tutorials/first-rust-mod/
+Docs: https://fablex.dev/tutorials/first-rust-mod/
