@@ -3,7 +3,7 @@ schema_version = "1.0.0"
 id = "fablex_mesh_tools"
 version = "0.1.0"
 name = "FableExt Mesh Tools"
-tagline = "Export, check and build meshes for FableExt mods with the fablex CLI"
+tagline = "Export, check and build FableExt meshes with the fablex CLI"
 maintainer = "FableExt contributors"
 type = "add-on"
 website = "https://github.com/fallenclocks/fable-ext"
@@ -15,7 +15,7 @@ license = ["SPDX:GPL-3.0-or-later"]
 copyright = ["2026 FableExt contributors"]
 
 [permissions]
-files = "Writes glTF and sidecar files and runs the fablex program on them"
+files = "Write glTF and sidecar files and run fablex on them"
 
 [build]
 paths_exclude_pattern = ["__pycache__/", "/.git/", "*.zip"]
