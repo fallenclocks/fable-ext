@@ -113,6 +113,16 @@ def check_examples(fablex: Path, only: str | None) -> None:
         mock_run(fablex, mod_dir, e.get("expect", []), int(e.get("frames", 120)))
 
 
+def check_cpp_wrapper() -> None:
+    """Unit tests for the header-only C++ wrapper, sdk-types/fablex.hpp."""
+    print("\n== sdk-types/fablex.hpp unit tests", flush=True)
+    with tempfile.TemporaryDirectory(prefix="fablex-hpp-") as tmp:
+        build_dir = Path(tmp) / "build"
+        run(["cmake", "-S", REPO / "sdk-types" / "tests" / "cpp", "-B", build_dir])
+        run(["cmake", "--build", build_dir, "--config", "Debug"])
+        run(["ctest", "--test-dir", build_dir, "-C", "Debug", "--output-on-failure"])
+
+
 def check_scaffolds(fablex: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="fablex-scaffolds-") as tmp:
         root = Path(tmp)
@@ -260,6 +270,8 @@ def main() -> None:
     both = not args.examples and not args.scaffolds
     if args.examples or both or args.only:
         check_examples(fablex, args.only)
+    if (args.examples or both) and not args.only:
+        check_cpp_wrapper()
     if (args.scaffolds or both) and not args.only:
         check_scaffolds(fablex)
     print("\nPASS  every example and scaffold built and ran in the mock game")

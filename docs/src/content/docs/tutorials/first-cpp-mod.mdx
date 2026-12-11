@@ -7,8 +7,10 @@ import { Code, Aside } from '@astrojs/starlight/components';
 import pluginCpp from '../../../../../examples/first-cpp-mod/src/plugin.cpp?raw';
 
 You will make **Milestone Herald**: a native plugin that counts frames and play time and
-announces each second of play to other mods as an event. It uses the plain C API in
-`fablex_sdk.h`, so the same steps work for C or any language that can export a C function.
+announces play time to other mods as an event, with a setting players can change. It uses
+`fablex.hpp`, a small header-only C++ wrapper over the C API in `fablex_sdk.h`. (Plain C,
+or any language that can export a C function, works with `fablex_sdk.h` directly; see the
+last section.)
 
 **You need:** the [FableExt tools](/tutorials/#the-tools), CMake 3.16 or newer, and a C++17
 compiler: Visual Studio 2022 (or its Build Tools) on Windows, GCC or Clang elsewhere.
@@ -33,7 +35,8 @@ first-cpp-mod/
 ├── manifest.json            lists plugins/first_cpp_mod.dll
 ├── CMakeLists.txt           builds first_cpp_mod.dll
 ├── src/plugin.cpp           your plugin
-├── include/fablex_sdk.h     the FableExt C API
+├── include/fablex.hpp       the C++ wrapper (header-only)
+├── include/fablex_sdk.h     the FableExt C API it wraps
 └── plugins/                 release builds go here for packaging
 ```
 
@@ -56,6 +59,13 @@ works too), loaded it into a mock game and called your callbacks the way the gam
 
 ## 3. Write the plugin
 
+Add `config.defaults.toml` next to `manifest.json`:
+
+```toml
+# How often to announce play time, in seconds.
+announce_every_seconds = 1
+```
+
 Replace `src/plugin.cpp` with:
 
 <Code code={pluginCpp} lang="cpp" title="src/plugin.cpp" />
@@ -67,7 +77,7 @@ cmake --build build && fablex run .
 ```
 
 ```text
-  [frame    0] first-cpp-mod  info   Milestone Herald ready
+  [frame    0] first-cpp-mod  info   Milestone Herald ready (announcing every 1 second(s))
   [frame    1] first-cpp-mod  info   The world is ready; counting play time
   [frame   61] first-cpp-mod  info   Second 1 of play (61 frames)
   [frame  120] first-cpp-mod  info   Goodbye
@@ -76,22 +86,39 @@ cmake --build build && fablex run .
 
 How it fits together:
 
-- **`fablex_plugin_entry`** is the one function FableExt looks up in your DLL. It checks the
-  host's ABI version, then fills in `FablexPluginVTable`: your callbacks, your `mod_id`
-  (the same as in `manifest.json`), and `plugin_ctx`, a pointer FableExt passes back to every
-  callback. Callbacks you leave null are skipped.
-- **The host table** (`FablexHostApi`) stays valid until `on_unload` returns, so keeping the
-  pointer from `on_register` is safe. Every host function takes `host_ctx` first.
-- **Strings** cross the boundary as `FablexStr` (pointer and length, UTF-8, no terminator).
-  The host copies what it needs during the call.
-- **Return `FablexStatus_Ok`** from each callback. Any other status is logged against your
-  mod; a native crash is caught and attributed to your mod in the crash report.
+- **`FABLEX_PLUGIN(Herald, "first-cpp-mod")`** writes `fablex_plugin_entry`, the one
+  function FableExt looks up in your DLL. It checks the host's ABI version and makes one
+  `Herald`. The mod ID must match `manifest.json`.
+- **`fablex::Plugin`** has a method per moment in the game: `on_register`,
+  `on_world_pre_init`, `on_world_ready`, `on_tick` (every frame, with the frame time) and
+  `on_unload`. Override the ones you need. Keep state in your class.
+- **`host()`** is a `fablex::Host`: `info`/`warn`/`error` log lines, `emit` and `subscribe`
+  for events (any Lua or native mod can listen), `config_int`/`config_bool`/`config_value`
+  for flat settings (`config_toml()` gives the whole file), `cosave_get`/`cosave_set` for
+  data kept with the save, and `resolve_id` for game code. It stays valid until `on_unload`
+  returns.
+- **Safe with any FableExt version:** each `Host` call first checks that the running
+  FableExt has that function, so a mod built with a newer header gets a clean "not found"
+  on an older FableExt instead of a crash. An exception thrown from a callback is caught
+  and reported against your mod; it never reaches the game.
+
+Change `announce_every_seconds` in `FableExtMods/_config/first-cpp-mod.toml` (or pass
+`--config-dir` to `fablex run`) to see the setting take effect.
 
 <Aside type="tip">
-  `MOD_EXPORT` exports the entry point on every compiler. `CXX_VISIBILITY_PRESET hidden` in
-  `CMakeLists.txt` keeps everything else private, and on MSVC the static runtime means
-  players don't need a Visual C++ redistributable.
+  `CXX_VISIBILITY_PRESET hidden` in `CMakeLists.txt` keeps everything but the entry point
+  private, and on MSVC the static runtime means players don't need a Visual C++
+  redistributable.
 </Aside>
+
+### Without the wrapper
+
+`fablex.hpp` is optional: it only calls the C API in `fablex_sdk.h`. In C, or to see what
+it does, export `fablex_plugin_entry` yourself, check `host->abi_major` and
+`host->struct_size`, fill in `FablexPluginVTable` (callbacks, `mod_id`, and a `plugin_ctx`
+pointer passed back to each callback), and keep the `FablexHostApi` pointer from
+`on_register`. Strings cross as `FablexStr` (pointer and length, UTF-8, no terminator).
+The [ABI reference](/reference/abi-sdk-lua/) has the details.
 
 ## 4. Try it in the game
 

@@ -72,6 +72,7 @@ const GITIGNORE: &str = include_str!("../../templates/common/gitignore");
 const VSCODE_EXTENSIONS: &str = include_str!("../../templates/common/vscode-extensions.json");
 /// The C header and Lua stubs this CLI was built with, copied into new mods.
 const SDK_HEADER: &str = include_str!("../../../../sdk-types/fablex_sdk.h");
+const SDK_CPP_WRAPPER: &str = include_str!("../../../../sdk-types/fablex.hpp");
 const LUA_STUBS: &str = include_str!("../../../../sdk-types/fablex_api.lua");
 const LUA_API_JSON: &str = include_str!("../../../../sdk-types/fablex_api.json");
 /// Where Rust mods get the SDK crates from unless `--sdk-path` is given.
@@ -380,6 +381,7 @@ fn scaffold_cpp(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
         &names.fill(CPP_PLUGIN),
     )?;
     write_lf(&mod_dir.join("include").join("fablex_sdk.h"), SDK_HEADER)?;
+    write_lf(&mod_dir.join("include").join("fablex.hpp"), SDK_CPP_WRAPPER)?;
     write_lf(&mod_dir.join("README.md"), &names.fill(CPP_README))?;
     write_agent_notes(mod_dir, names, CPP_AGENTS)?;
     write_lf(&mod_dir.join(".gitignore"), GITIGNORE)?;

@@ -1,0 +1,4 @@
+# Settings players can override in FableExtMods/_config/first-cpp-mod.toml.
+
+# How often to announce play time, in seconds.
+announce_every_seconds = 1
