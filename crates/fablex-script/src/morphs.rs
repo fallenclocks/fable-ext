@@ -20,7 +20,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use fablex_bridge_api::{ActorHandle, ActorWorld, EngineBridge, PersistentActorId};
 use fablex_character::morphs::diff_for_apply;
-use fablex_character::{ActorMorphs, MorphRegistry, MorphWrite, MORPH_SLUG};
+use fablex_character::{ActorMorphs, MorphRegistry, MORPH_SLUG};
+pub use fablex_character::{MorphCurve, MorphWrite};
 use fablex_sdk::CoSaveStore;
 use serde_json::{json, Value as JsonValue};
 
@@ -157,6 +158,27 @@ impl MorphHost {
     pub fn load(&self, registry: MorphRegistry, load_order: Vec<String>) {
         *self.registry.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(registry);
         *self.load_order.write().unwrap_or_else(|e| e.into_inner()) = load_order;
+    }
+
+    /// Declares `(id, min, max)` channels (default 0) and a load order, for tests in other
+    /// crates that have no mod folders.
+    #[doc(hidden)]
+    pub fn load_channels_for_tests(&self, channels: &[(&str, f32, f32)], order: &[&str]) {
+        let mut reg = MorphRegistry::default();
+        for (id, min, max) in channels {
+            let mod_id = id.split_once(':').map_or(*id, |(m, _)| m);
+            reg.insert(
+                fablex_character::MorphChannelDef {
+                    id: (*id).to_owned(),
+                    min: *min,
+                    max: *max,
+                    default: 0.0,
+                    description: String::new(),
+                },
+                mod_id,
+            );
+        }
+        self.load(reg, order.iter().map(|s| (*s).to_owned()).collect());
     }
 
     /// Sets how many actors are sent to the engine per frame (at least 1).

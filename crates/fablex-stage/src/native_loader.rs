@@ -58,6 +58,8 @@ pub struct NativeHostContext {
     pub interop: Arc<fablex_script::InteropRegistry>,
     /// Actor control leases shared with the Lua script host (ABI 0.3).
     pub leases: Arc<fablex_bridge_api::LeaseService>,
+    /// Morph channels shared with the Lua script host.
+    pub morphs: Arc<fablex_script::MorphHost>,
     /// Native interop bookkeeping (which plugin is loading, pending call results).
     pub interop_state: crate::native_interop::NativeInteropState,
 }
@@ -155,6 +157,10 @@ impl NativePluginManager {
             lease_acquire: Some(crate::native_leases::host_lease_acquire),
             lease_release: Some(crate::native_leases::host_lease_release),
             lease_check: Some(crate::native_leases::host_lease_check),
+            morph_set: Some(crate::native_morphs::host_morph_set),
+            morph_get: Some(crate::native_morphs::host_morph_get),
+            morph_value: Some(crate::native_morphs::host_morph_value),
+            morph_clear: Some(crate::native_morphs::host_morph_clear),
         });
         Self {
             plugins: Vec::new(),
@@ -793,6 +799,7 @@ mod interop_tests {
             domain_available: [false; 6],
             interop: Arc::clone(&interop),
             leases: Arc::new(fablex_bridge_api::LeaseService::new()),
+            morphs: crate::native_morphs::test_morph_host(),
             interop_state: crate::native_interop::NativeInteropState::default(),
         });
         (mgr, interop)

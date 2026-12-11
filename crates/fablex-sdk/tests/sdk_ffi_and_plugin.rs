@@ -191,6 +191,10 @@ impl FakeHostState {
             lease_acquire: None,
             lease_release: None,
             lease_check: None,
+            morph_set: None,
+            morph_get: None,
+            morph_value: None,
+            morph_clear: None,
         }
     }
 

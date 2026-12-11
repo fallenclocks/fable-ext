@@ -62,7 +62,9 @@ pub use gameplay::TIME_SKIPPED_TOPIC;
 pub use host::{ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};
 pub use lua_windows::{MAX_WIDGETS_PER_WINDOW, MAX_WINDOWS_PER_MOD};
-pub use morphs::{MorphError, MorphHost, MorphStats, MorphStatus, MORPHS_CAPABILITY};
+pub use morphs::{
+    MorphCurve, MorphError, MorphHost, MorphStats, MorphStatus, MorphWrite, MORPHS_CAPABILITY,
+};
 pub use mod_config::{ConfigChangeSource, ConfigSetError, ModSettings, CONFIG_CHANGED_TOPIC};
 pub use runtime::{ModVmStatus, ScriptLogEntry};
 pub use scheduler::MAX_PENDING_PER_MOD;

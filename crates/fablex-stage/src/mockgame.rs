@@ -521,6 +521,7 @@ pub fn run(options: &MockOptions) -> MockReport {
         domain_available: [true; 6],
         interop: Arc::clone(host.interop()),
         leases: Arc::clone(host.leases()),
+        morphs: Arc::clone(host.morphs()),
         interop_state: crate::native_interop::NativeInteropState::default(),
     });
     // Declared `provides` of every mod, so undeclared interfaces get FX-W110 as in the game.

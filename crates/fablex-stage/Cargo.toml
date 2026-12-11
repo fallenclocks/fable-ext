@@ -50,6 +50,9 @@ clap = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true
+# Tests only: the mock actor world for the morph host tests. Dev-dependency features do not
+# reach the shipped DLL (resolver 2).
+fablex-bridge-api = { workspace = true, features = ["mock"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

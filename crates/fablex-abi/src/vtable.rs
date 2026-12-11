@@ -341,6 +341,63 @@ pub struct FablexHostApi {
             out_len: *mut usize,
         ) -> FablexStatus,
     >,
+    /// Sets `mod_id`'s value on morph channel `channel` (`<mod_id>:<name>`, declared in some
+    /// mod's `character/morphs.json`) of actor `actor_id` (a persistent actor ID). The core adds
+    /// every mod's value, the channel default and the body's shape defaults, then clamps.
+    ///
+    /// `over_seconds`: time to reach `value` from the current value (`0` = at once, at most
+    /// 3600). `flags`: `FABLEX_MORPH_LINEAR`, `FABLEX_MORPH_NO_SAVE`. `out_status` (may be
+    /// `NULL`) receives `FABLEX_MORPH_APPLIED`, `FABLEX_MORPH_PENDING` or
+    /// `FABLEX_MORPH_NOT_APPLIED_YET`. Appended in 0.2; check `struct_size`.
+    ///
+    /// `FablexStatus::ErrNotFound`: no installed mod declares the channel (`FX-E602`).
+    /// `FablexStatus::ErrInvalidArg`: a number is out of range. `FablexStatus::ErrQuotaExceeded`:
+    /// the per-actor co-save is full.
+    #[allow(clippy::type_complexity)]
+    pub morph_set: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            actor_id: u64,
+            channel: FablexStr,
+            value: f32,
+            over_seconds: f32,
+            flags: u32,
+            out_status: *mut u32,
+        ) -> FablexStatus,
+    >,
+    /// Reads `mod_id`'s own target on `channel` (what it last set) into `*out_value`.
+    /// `FablexStatus::ErrNotFound` when it has none or the channel is unknown (appended in 0.2).
+    pub morph_get: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            actor_id: u64,
+            channel: FablexStr,
+            out_value: *mut f32,
+        ) -> FablexStatus,
+    >,
+    /// Reads the composed value of `channel` now (every mod, the body, the default) into
+    /// `*out_value`. `FablexStatus::ErrNotFound` for an unknown channel (appended in 0.2).
+    pub morph_value: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            actor_id: u64,
+            channel: FablexStr,
+            out_value: *mut f32,
+        ) -> FablexStatus,
+    >,
+    /// Removes `mod_id`'s value on `channel`, or on every channel when `channel` is empty,
+    /// saved values included. `FablexStatus::ErrNotFound` when it had none (appended in 0.2).
+    pub morph_clear: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            actor_id: u64,
+            channel: FablexStr,
+        ) -> FablexStatus,
+    >,
 }
 
 impl FablexHostApi {
@@ -376,6 +433,10 @@ impl FablexHostApi {
             lease_acquire: None,
             lease_release: None,
             lease_check: None,
+            morph_set: None,
+            morph_get: None,
+            morph_value: None,
+            morph_clear: None,
         }
     }
 }

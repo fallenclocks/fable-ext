@@ -855,6 +855,7 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         domain_available: domain_availability_array(&*rt.bridge),
         interop: Arc::clone(script_host.interop()),
         leases: Arc::clone(script_host.leases()),
+        morphs: Arc::clone(script_host.morphs()),
         interop_state: crate::native_interop::NativeInteropState::default(),
     });
     // Declared `provides` of every mod, so undeclared interfaces get FX-W110 for native too.
