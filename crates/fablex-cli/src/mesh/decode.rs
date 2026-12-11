@@ -2,7 +2,7 @@
 //!
 //! A decoder turns the blobs of one `'Grub'` bundle into a [`MeshModel`]. Decoders are keyed
 //! by the `Modl` blob version, because one engine version bumps several blob versions at once.
-//! None are registered yet: they need format facts from a real install (the local, read-only
+//! No game version is registered yet: those need format facts from a real install (the local, read-only
 //! test bed), and until then every field is reported as `not_decoded`, never guessed.
 
 use forzatech_formats::GrubBundle;
@@ -33,8 +33,13 @@ pub struct Decoder {
     pub decode: fn(&GrubBundle<'_>) -> Result<MeshModel, String>,
 }
 
-/// Registered decoders. Empty until per-version layouts are confirmed.
-pub const DECODERS: &[Decoder] = &[];
+/// Registered decoders. The game's versions are added once per-version layouts are confirmed;
+/// until then the only entry is the synthetic test layout (`Modl` v254.1), which no game uses.
+pub const DECODERS: &[Decoder] = &[Decoder {
+    modl_major: super::layout::synthetic::MODL_MAJOR,
+    modl_minor: super::layout::synthetic::MODL_MINOR,
+    decode: super::layout::synthetic::decode,
+}];
 
 /// Decodes `bundle` with the decoder for its `Modl` version, if one is registered.
 #[must_use]

@@ -52,8 +52,9 @@ Read-only facts about a loaded actor, or nil when it is not loaded.
 
 ```lua
 local player = fablex.actors.player()
-if player then
-  local facts = fablex.actors.get(player)
+local facts = player and fablex.actors.get(player)
+if facts then
+  fablex.log.info("player " .. facts.id .. " is a " .. facts.template)
 end
 ```
 
@@ -69,8 +70,8 @@ The player's handle, or nil before the player exists.
 
 ```lua
 local player = fablex.actors.player()
-if not player then
-  fablex.log.debug("no player yet")
+if player == nil then
+  fablex.log.info("no player yet")
 end
 ```
 
@@ -93,7 +94,7 @@ local count = 0
 for actor in fablex.actors.loaded() do
   count = count + 1
 end
-fablex.log.info(count .. " actors loaded")
+fablex.log.info(count .. " actors are loaded")
 ```
 
 ## `fablex.tags.of`
@@ -113,7 +114,9 @@ Every tag the actor carries, built-in `core:` tags included.
 ```lua
 local player = fablex.actors.player()
 if player then
-  local tags = fablex.tags.of(player)
+  for _, tag in ipairs(fablex.tags.of(player)) do
+    fablex.log.info("player has " .. tag)
+  end
 end
 ```
 
@@ -130,12 +133,10 @@ fablex.tags.has(actor, tag) -> boolean
 
 **Returns:** `boolean`
 
-**Errors:** Raises an error for a tag that is not `<mod_id>:<name>`.
-
 ```lua
 local player = fablex.actors.player()
-if player and fablex.tags.has(player, "core:player") then
-  fablex.log.info("tagged as the player")
+if player and fablex.tags.has(player, "my_mod:cursed") then
+  fablex.log.info("the player is cursed")
 end
 ```
 
@@ -154,7 +155,9 @@ Tags attached to an item ID.
 **Returns:** `string[]`
 
 ```lua
-local tags = fablex.tags.item("fable:health_potion")
+for _, tag in ipairs(fablex.tags.item("iron_sword")) do
+  fablex.log.info("iron_sword: " .. tag)
+end
 ```
 
 ## `fablex.tags.defined`
@@ -169,7 +172,7 @@ Every tag any loaded mod defines.
 
 ```lua
 for _, info in ipairs(fablex.tags.defined()) do
-  fablex.log.debug(info.tag)
+  fablex.log.info(info.tag .. " from " .. info.mod)
 end
 ```
 
@@ -184,8 +187,8 @@ Every registered body package.
 **Returns:** `FablexBodyPackageInfo[]`
 
 ```lua
-for _, pkg in ipairs(fablex.bodies.list()) do
-  fablex.log.debug(pkg.id)
+for _, package in ipairs(fablex.bodies.list()) do
+  fablex.log.info(package.id .. " (" .. package.family .. ")")
 end
 ```
 
@@ -205,8 +208,9 @@ Which body the actor has and why, or nil when it is not loaded.
 
 ```lua
 local player = fablex.actors.player()
-if player then
-  local decision = fablex.bodies.get(player)
+local decision = player and fablex.bodies.get(player)
+if decision then
+  fablex.log.info("body: " .. (decision.value or "vanilla") .. ", because " .. decision.reason)
 end
 ```
 
@@ -226,13 +230,13 @@ Assigns a body package to one actor, stored in this mod's per-actor co-save. Ret
 
 **Returns:** `"applied"\|"pending"\|"not_applied_yet"\|nil` status, `string?` error
 
-**Errors:** Returns nil and a message (`FX-E602` unknown package, `FX-I613` excluded actor, `FX-E611` family mismatch) instead of raising.
-
 ```lua
 local player = fablex.actors.player()
 if player then
-  local status, err = fablex.bodies.assign(player, "my_bodies:athletic")
-  if not status then fablex.log.warn(err) end
+  local status, err = fablex.bodies.assign(player, "my_mod:athletic")
+  if status == nil then
+    fablex.log.warn(err)
+  end
 end
 ```
 
@@ -252,8 +256,8 @@ Removes this mod's assignment. Returns true if there was one.
 
 ```lua
 local player = fablex.actors.player()
-if player then
-  fablex.bodies.clear(player)
+if player and fablex.bodies.clear(player) then
+  fablex.log.info("removed this mod's body choice")
 end
 ```
 
