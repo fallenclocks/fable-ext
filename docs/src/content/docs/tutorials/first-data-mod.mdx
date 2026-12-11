@@ -1,0 +1,101 @@
+---
+title: Your first data mod
+description: Change shop prices with a patch that stacks with other mods. No code, no compiler, about ten minutes.
+---
+
+import { Code, Aside } from '@astrojs/starlight/components';
+import patchJson from '../../../../../examples/bxml-economy-rebalance/patches/bowerstone_economy.patch.json?raw';
+
+You will make **Economy Rebalance**: a mod that raises a sword's price, adds a surcharge to a
+hammer, shortens a shop's restock time and puts a new item on its shelf. It is a **data
+mod** (Tier 1): it contains no code, only a patch that says what to change in a game data
+file.
+
+**You need:** the [FableExt tools](/tutorials/#the-tools) and a text editor.
+
+<Aside>
+  A patch changes single values in a game file instead of shipping a whole edited copy.
+  Two mods that change different shop prices both apply, and two that multiply the same
+  price multiply together. A replaced file would make the last mod installed win.
+</Aside>
+
+## 1. Create the mod
+
+```bash
+fablex new my-prices --tier asset
+cd my-prices
+fablex check .
+```
+
+```text
+my-prices/
+├── manifest.json                      the mod's ID and version, and which patches to load
+├── config.defaults.toml               settings (unused by a data mod)
+├── patches/sample.patch.json          your changes
+└── assets/Media/Data/Sample.bxml      a small sample data file to try patches on
+```
+
+`fablex check` validates the manifest and every patch against the
+[schemas](/reference/schemas/), the same checks Mod Organizer 2 and Vortex run for players.
+
+## 2. Write the patch
+
+A patch names one game data file (`target`) and lists operations on it. Each operation
+finds a value with a `path` (element names, `[@id='...']` to pick one, `@name` for an
+attribute) and changes it:
+
+<Code code={patchJson} lang="json" title="patches/bowerstone_economy.patch.json" />
+
+| `op` | What it does | Stacks with other mods |
+| :--- | :--- | :--- |
+| `multiply` | Multiplies a number (`value_type` says how to round). | Yes: 1.25 and 1.10 from two mods give 1.375. |
+| `add` | Adds to a number. | Yes: both amounts are added. |
+| `set` | Replaces a value. | The mod later in the load order wins, and `fablex check` notes it (`FX-E205`). |
+| `upsert` | Adds an element, or updates its attributes if it is already there. | Yes, per attribute. |
+
+`comment` is optional and shows up in traces, so players and other authors can see why a
+value changed. The full list of operations is in [Tier 1: Patches & Assets](/cookbook/tier1-patches-and-assets/).
+
+## 3. Preview the result
+
+`fablex inspect` applies your patch to a data file and shows what changed and which mod
+changed it. The finished example ships a small `Economy.bxml` to try it on:
+
+```bash
+fablex inspect examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml \
+  --patches examples --trace --diff
+```
+
+```text
+Provenance trace for Media/Data/Economy.bxml:
+  Economy/Shop[@id='bowerstone_blacksmith']/Item[@id='sword_iron']/@base_price: base(120) -> bxml-economy-rebalance(*1.25 => 150) ["Scale Iron Sword base price ..."]
+  ...
+Diff (4 change(s)):
+  - Economy/Shop[@id="bowerstone_blacksmith"]/Item[@id="sword_iron"]/@base_price = 120
+  + Economy/Shop[@id="bowerstone_blacksmith"]/Item[@id="sword_iron"]/@base_price = 150
+  ...
+```
+
+Point `--patches` at a folder with several mods to see how they stack. Add
+`--write-preview out.bxml` to save the patched file.
+
+<Aside type="caution" title="Game file names are placeholders until release">
+  The paths and IDs here (`Media/Data/Economy.bxml`, `sword_iron`) are stand-ins. Once the
+  game is out, `fablex inspect` on the real files shows the real names; the patch format
+  stays the same.
+</Aside>
+
+## 4. Package it
+
+```bash
+fablex pack . --fomod --out my-prices.zip
+```
+
+The zip installs in Mod Organizer 2 and Vortex like any other mod. See
+[MO2 & Nexus packaging](/getting-started/mo2-and-nexus/) before you upload.
+
+## Next
+
+- Replace whole files (textures, meshes) by putting them under `assets/` at the game's
+  path: [Tier 1: Patches & Assets](/cookbook/tier1-patches-and-assets/).
+- Need logic, not just values? [Your first Lua mod](/tutorials/first-lua-mod/).

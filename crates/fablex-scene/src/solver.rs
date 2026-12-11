@@ -100,6 +100,13 @@ pub fn discover_mods_dir(mods_dir: &Path) -> Result<DiscoveredMods, Diagnostic> 
         .collect();
     entries.sort();
 
+    // A single mod folder (what `fablex new` suggests: `fablex check .` inside the mod) is
+    // checked on its own, as if it were the only mod installed.
+    if mods_dir.join("manifest.json").is_file() {
+        let own = std::fs::canonicalize(mods_dir).unwrap_or_else(|_| mods_dir.to_path_buf());
+        entries = vec![own];
+    }
+
     let mut out = DiscoveredMods::default();
     let default_lo = mods_dir.join("fablex_load_order.json");
     if default_lo.is_file() {
