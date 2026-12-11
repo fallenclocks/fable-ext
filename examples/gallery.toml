@@ -58,7 +58,7 @@ title = "NPC Inspector"
 language = "Lua"
 level = "Intermediate"
 summary = "Reads NPC relationship and settlement state and reacts to menu events, checking each RPG domain before using it."
-teaches = ["fablex.domains", "required_domains", "fablex.events", "world_ready hook"]
+teaches = ["checking a domain before use", "fablex.events", "world_ready hook"]
 expect = ["(world_ready) settlement=bowerstone"]
 
 [[example]]
@@ -66,7 +66,7 @@ dir = "hero-morph-unlocker"
 title = "Hero Morph Unlocker"
 language = "Rust"
 level = "Intermediate"
-summary = "Sets hero morph weights and registers a wardrobe item through the Character domain, and degrades cleanly where the domain is missing (as in the mock today)."
+summary = "Sets hero morph weights and registers a wardrobe item through the Character domain, and keeps working when the game build does not offer that domain (RPG domains are parked for launch)."
 teaches = ["domain queries", "graceful fallback", "MockEngineBridge tests"]
 build = "cargo"
 expect = ["Hero Morph Unlocker registered"]

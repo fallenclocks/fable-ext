@@ -155,10 +155,12 @@ fn collect_lua_files_sorted(root: &Path) -> Vec<PathBuf> {
             continue;
         };
         for entry in entries.flatten() {
+            // Links and junctions are skipped, never followed.
+            let Ok(ft) = entry.file_type() else { continue };
             let p = entry.path();
-            if p.is_dir() {
+            if ft.is_dir() {
                 stack.push(p);
-            } else if p.is_file()
+            } else if ft.is_file()
                 && p.extension()
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("lua"))

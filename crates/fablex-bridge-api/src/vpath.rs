@@ -218,6 +218,12 @@ fn validate_vpath_strict(s: &str) -> BridgeResult<()> {
                 reason: "':' is forbidden (blocks drive letters, ADS, and URI schemes)".to_owned(),
             });
         }
+        if WINDOWS_FORBIDDEN_CHARS.contains(&ch) {
+            return Err(BridgeError::InvalidVPath {
+                input: s.to_owned(),
+                reason: format!("'{ch}' is not allowed in Windows file names"),
+            });
+        }
         if (ch as u32) <= 0x1F || ch == '\x7f' {
             return Err(BridgeError::InvalidVPath {
                 input: s.to_owned(),
@@ -240,9 +246,50 @@ fn validate_vpath_strict(s: &str) -> BridgeResult<()> {
                 reason: "'.' and '..' path segments are forbidden".to_owned(),
             });
         }
+        if seg.ends_with('.') || seg.ends_with(' ') {
+            return Err(BridgeError::InvalidVPath {
+                input: s.to_owned(),
+                reason: format!(
+                    "segment '{seg}' ends with '.' or a space, which Windows drops (another file would be used)"
+                ),
+            });
+        }
+        if is_windows_reserved_name(seg) {
+            return Err(BridgeError::InvalidVPath {
+                input: s.to_owned(),
+                reason: format!("'{seg}' is a reserved device name on Windows"),
+            });
+        }
     }
 
     Ok(())
+}
+
+/// Characters Windows does not allow in file names, beyond `\`, `:` and control characters.
+const WINDOWS_FORBIDDEN_CHARS: [char; 6] = ['<', '>', '"', '|', '?', '*'];
+
+/// `true` for Windows device names (`CON`, `NUL`, `COM1`, `LPT¹`, `CONIN$` ...), with or
+/// without an extension and trailing spaces before it (`nul.txt`, `CON .bxml`): opening one
+/// opens the device instead of a file.
+#[must_use]
+pub fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ');
+    let lower = stem.to_ascii_lowercase();
+    match lower.as_str() {
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" => true,
+        _ => {
+            let mut chars = lower.chars();
+            let prefix: String = chars.by_ref().take(3).collect();
+            let digit = chars.next();
+            (prefix == "com" || prefix == "lpt")
+                && chars.next().is_none()
+                && matches!(digit, Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'))
+        }
+    }
 }
 
 impl fmt::Debug for VPath {

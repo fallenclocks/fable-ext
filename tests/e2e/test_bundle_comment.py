@@ -24,7 +24,7 @@ SERVER = "https://github.com"
 class FakeGH:
     repo = "o/r"
 
-    def __init__(self, run: dict[str, Any], comments: list[dict[str, Any]] | None = None, artifacts: list[dict[str, Any]] | None = None, pulls: list[dict[str, Any]] | None = None) -> None:
+    def __init__(self, run: dict[str, Any], comments: list[dict[str, Any]] | None = None, artifacts: list[dict[str, Any]] | None = None, pulls: list[dict[str, Any]] | None = None, files: list[str] | None = None) -> None:
         self.run_data = run
         self.comments = comments or []
         self.artifacts = artifacts if artifacts is not None else [
@@ -32,6 +32,7 @@ class FakeGH:
             {"id": 56, "name": "selftest-bundle-manifest", "expired": False},
         ]
         self.pulls = pulls if pulls is not None else [{"number": 7, "head": {"sha": HEAD}}, {"number": 8, "head": {"sha": "b" * 40}}]
+        self.files = files if files is not None else ["crates/fablex-proxy/src/lib.rs", "README.md"]
         self.sent: list[tuple[str, str, Any]] = []
 
     def get(self, path: str) -> Any:
@@ -47,6 +48,8 @@ class FakeGH:
             return self.pulls
         if path == "issues/7/comments":
             return self.comments
+        if path == "pulls/7/files":
+            return [{"filename": f} for f in self.files]
         raise AssertionError(path)
 
     def send(self, method: str, path: str, body: Any = None) -> int:
@@ -123,3 +126,45 @@ def test_missing_artifact_is_reported() -> None:
     gh = FakeGH(_run(), artifacts=[])
     bc.run(gh, 99, SERVER)  # type: ignore[arg-type]
     assert "expired or is missing" in gh.sent[0][2]["body"]
+
+
+def test_pr_without_in_game_test_paths_gets_no_comment() -> None:
+    for status, conclusion in (("queued", None), ("completed", "success")):
+        gh = FakeGH(_run(status=status, conclusion=conclusion), artifacts=[], files=["docs/src/content/docs/index.mdx"])
+        assert bc.run(gh, 99, SERVER) == ["#7: bundle not needed; no comment"]  # type: ignore[arg-type]
+        assert gh.sent == []
+
+
+def test_excluded_paths_do_not_need_the_bundle() -> None:
+    gh = FakeGH(_run(), files=["crates/fablex-stage/src/mockgame.rs"])
+    assert bc.run(gh, 99, SERVER) == ["#7: bundle not needed; no comment"]  # type: ignore[arg-type]
+
+
+def test_bundle_inputs_need_the_bundle_even_off_the_gate_list() -> None:
+    gh = FakeGH(_run(), files=["scripts/selftest/selftest.ps1"])
+    assert bc.run(gh, 99, SERVER) == ["#7: posted"]  # type: ignore[arg-type]
+
+
+def test_existing_comment_says_not_needed_once_the_risky_change_is_gone() -> None:
+    old = {"id": 1234, "user": {"login": bc.BOT_LOGIN}, "body": bc.STICKY_MARKER + "\nold link"}
+    gh = FakeGH(_run(), comments=[old], files=["README.md"])
+    assert bc.run(gh, 99, SERVER) == ["#7: updated"]  # type: ignore[arg-type]
+    [(method, path, body)] = gh.sent
+    assert (method, path) == ("PATCH", "issues/comments/1234")
+    assert "Not built" in body["body"] and "/artifacts/" not in body["body"]
+    assert "fablex-ingame-report" not in body["body"]
+
+
+def test_bundle_paths_are_the_gate_list_plus_bundle_inputs() -> None:
+    import verify_report as vr
+
+    patterns = vr.load_patterns()
+    files = [
+        "crates/fablex-proxy/src/lib.rs",
+        "crates/fablex-stage/src/mockgame.rs",
+        "tests/selftest/mods/x/init.lua",
+        "docs/README.md",
+    ]
+    assert vr.bundle_files(files, patterns) == ["crates/fablex-proxy/src/lib.rs", "tests/selftest/mods/x/init.lua"]
+    # Everything the gate asks a report for is built.
+    assert set(vr.risky_files(files, patterns)) <= set(vr.bundle_files(files, patterns))

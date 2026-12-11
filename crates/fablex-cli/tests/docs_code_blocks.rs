@@ -9,6 +9,11 @@
 //!   pass `manifest.schema.json`; without, it is an excerpt and its keys must be manifest fields
 //!   (and pass the schema once the required fields are filled in).
 //! - **TOML** must parse. A block with `[[settings]]` or `[[pages]]` must pass `config_ui.schema.json`.
+//! - **Rust**: a block with `impl FablexPlugin` is a whole plugin, and its page must be one of the
+//!   pages `fablex-sdk` compiles as doctests (`docs_pages` in `crates/fablex-sdk/src/lib.rs`).
+//!   In every Rust block, `host.name(...)` and `api.name(...)` must be `fablex-sdk` methods.
+//! - **C / C++** must compile against `sdk-types/fablex_sdk.h` (`-std=c11` and `-std=c++17`,
+//!   syntax only) when a C compiler is on `PATH`.
 //!
 //! A block that is deliberately partial or pseudo-code opts out with `nocheck` after the
 //! language: ```` ```lua nocheck ````.
@@ -69,7 +74,12 @@ fn doc_blocks() -> Vec<Block> {
                 code.push_str(body.get(indent..).unwrap_or(body.trim_start()));
                 code.push('\n');
             }
-            if !skip && matches!(lang.as_str(), "lua" | "json" | "toml") {
+            if !skip
+                && matches!(
+                    lang.as_str(),
+                    "lua" | "json" | "toml" | "rust" | "c" | "cpp"
+                )
+            {
                 out.push(Block {
                     file: rel.clone(),
                     line: idx + 1,
@@ -436,6 +446,135 @@ fn check_toml(block: &Block, schemas: &SchemaSuite, problems: &mut Vec<String>) 
     }
 }
 
+/// Docs pages that `fablex-sdk` compiles as doctests.
+fn doctested_pages() -> Vec<String> {
+    let lib = fs::read_to_string(repo_root().join("crates/fablex-sdk/src/lib.rs")).unwrap();
+    lib.lines()
+        .filter_map(|l| l.split("docs/src/content/docs/").nth(1))
+        .map(|rest| rest.split('"').next().unwrap().to_owned())
+        .collect()
+}
+
+/// Every `pub fn` name in `fablex-sdk`.
+fn sdk_methods() -> std::collections::BTreeSet<String> {
+    let mut files = Vec::new();
+    collect_rs(&repo_root().join("crates/fablex-sdk/src"), &mut files);
+    let mut out = std::collections::BTreeSet::new();
+    for f in files {
+        let text = fs::read_to_string(f).unwrap();
+        for line in text.lines() {
+            let t = line.trim_start();
+            let rest = t
+                .strip_prefix("pub fn ")
+                .or_else(|| t.strip_prefix("pub unsafe fn "))
+                .or_else(|| t.strip_prefix("pub const fn "));
+            if let Some(rest) = rest {
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                out.insert(name);
+            }
+        }
+    }
+    out
+}
+
+fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_rs(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// `host.name(` / `api.name(` calls in a Rust block.
+fn host_calls(code: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for recv in ["host.", "api."] {
+        let mut rest = code;
+        while let Some(at) = rest.find(recv) {
+            let before = rest[..at].chars().last();
+            rest = &rest[at + recv.len()..];
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                continue;
+            }
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            let after = rest[name.len()..].trim_start();
+            if !name.is_empty() && (after.starts_with('(') || after.starts_with("::<")) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+fn check_rust(
+    block: &Block,
+    doctested: &[String],
+    methods: &std::collections::BTreeSet<String>,
+    problems: &mut Vec<String>,
+) {
+    if block.code.contains("impl FablexPlugin") && !doctested.contains(&block.file) {
+        problems.push(format!(
+            "{}: a whole plugin example must compile: add the page to `docs_pages` in \
+             crates/fablex-sdk/src/lib.rs",
+            block.at()
+        ));
+    }
+    for name in host_calls(&block.code) {
+        if !methods.contains(&name) {
+            problems.push(format!(
+                "{}: `{name}` is not a fablex-sdk method",
+                block.at()
+            ));
+        }
+    }
+}
+
+/// A C compiler on `PATH` (`cc`, `gcc` or `clang`) and its C++ counterpart.
+fn c_compilers() -> Option<(&'static str, &'static str)> {
+    let works = |cmd: &str| {
+        std::process::Command::new(cmd)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    [("gcc", "g++"), ("clang", "clang++"), ("cc", "c++")]
+        .into_iter()
+        .find(|(c, cxx)| works(c) && works(cxx))
+}
+
+fn check_c(block: &Block, compilers: (&str, &str), problems: &mut Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let include = repo_root().join("sdk-types");
+    for (compiler, std, ext) in [(compilers.0, "c11", "c"), (compilers.1, "c++17", "cpp")] {
+        let src = dir.path().join(format!("block.{ext}"));
+        fs::write(&src, &block.code).unwrap();
+        let out = std::process::Command::new(compiler)
+            .arg("-fsyntax-only")
+            .arg(format!("-std={std}"))
+            .arg("-I")
+            .arg(&include)
+            .arg(&src)
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            problems.push(format!(
+                "{}: does not compile as {std}:\n{}",
+                block.at(),
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+    }
+}
+
 #[test]
 fn docs_code_blocks_match_the_tools() {
     let api = Api::from_stubs();
@@ -445,11 +584,27 @@ fn docs_code_blocks_match_the_tools() {
         blocks.iter().filter(|b| b.lang == "lua").count() >= 10,
         "found too few Lua blocks; is the docs path right?"
     );
+    let doctested = doctested_pages();
+    assert!(
+        !doctested.is_empty(),
+        "found no doctested pages in fablex-sdk"
+    );
+    let methods = sdk_methods();
+    let compilers = c_compilers();
+    if compilers.is_none() {
+        eprintln!("no C compiler on PATH: C and C++ docs blocks are not compiled");
+    }
     let mut problems = Vec::new();
     for block in &blocks {
         match block.lang.as_str() {
             "lua" => check_lua(block, &api, &mut problems),
             "json" => check_json(block, &schemas, &mut problems),
+            "rust" => check_rust(block, &doctested, &methods, &mut problems),
+            "c" | "cpp" => {
+                if let Some(c) = compilers {
+                    check_c(block, c, &mut problems);
+                }
+            }
             _ => check_toml(block, &schemas, &mut problems),
         }
     }
@@ -512,4 +667,59 @@ fn checker_catches_known_mistakes() {
     problems.clear();
     check_json(&typo, &schemas, &mut problems);
     assert_eq!(problems.len(), 1, "{problems:?}");
+
+    // The old cookbook plugin: wrong method name, and a whole plugin on an untested page.
+    let methods = sdk_methods();
+    assert!(methods.contains("keep") && methods.contains("hook_install"));
+    let stale = Block {
+        file: "cookbook/old.md".into(),
+        line: 1,
+        lang: "rust".into(),
+        code: "impl FablexPlugin for P {\n fn on_register(&mut self, host: &HostApi) {\n host.log_info(\"x\")?; let a = myhost.log_info(); } }\n".into(),
+    };
+    problems.clear();
+    check_rust(&stale, &doctested_pages(), &methods, &mut problems);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[1].contains("log_info"));
+
+    if let Some(c) = c_compilers() {
+        let fragment = Block {
+            file: "x.md".into(),
+            line: 1,
+            lang: "c".into(),
+            code: "#include \"fablex_sdk.h\"\nif (host->log) { }\n".into(),
+        };
+        problems.clear();
+        check_c(&fragment, c, &mut problems);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+}
+
+/// The `FablexHostApi` line in the ABI reference names every function pointer in the header.
+#[test]
+fn abi_reference_lists_every_host_function() {
+    let header = fs::read_to_string(repo_root().join("sdk-types/fablex_sdk.h")).unwrap();
+    let start = header.find("typedef struct FablexHostApi {").unwrap();
+    let end = start + header[start..].find("} FablexHostApi;").unwrap();
+    let fields: Vec<&str> = header[start..end]
+        .split("(*")
+        .skip(1)
+        .map(|rest| rest.split(')').next().unwrap())
+        .collect();
+    assert!(fields.len() >= 19, "parsed too few fields: {fields:?}");
+    let page =
+        fs::read_to_string(repo_root().join("docs/src/content/docs/reference/abi-sdk-lua.md"))
+            .unwrap();
+    let line = page
+        .lines()
+        .find(|l| l.contains("`FablexHostApi`:"))
+        .expect("abi-sdk-lua.md has a `FablexHostApi`: line");
+    let missing: Vec<&&str> = fields
+        .iter()
+        .filter(|f| !line.contains(&format!("`{f}`")) && !line.contains(&format!("`{f}(")))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "reference/abi-sdk-lua.md does not list these FablexHostApi functions: {missing:?}"
+    );
 }
