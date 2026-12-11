@@ -42,6 +42,11 @@ stage1_fallback_seconds = 30
 overlay_enabled = false   # off by default; FX-E310 only when turned off on purpose
 console_enabled = true    # the in-game console window (needs the overlay)
 console_hotkey = "Grave"  # key that opens it: "F1", "Insert", "Ctrl+Shift+K", "~" ...
+# Merge Windows' own fonts for accented Latin, Greek, Cyrillic, Japanese, Chinese and
+# Korean into the overlay, so mod names and settings in those scripts aren't boxes.
+fallback_fonts = true
+# A font file of your own (.ttf, .otf or .ttc), used first for every script.
+# fallback_font_path = "C:\\Fonts\\NotoSansCJK-Regular.ttc"
 
 [settings_menu]           # optional mod settings menu; needs the overlay
 enabled = true

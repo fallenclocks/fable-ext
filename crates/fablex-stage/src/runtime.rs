@@ -193,6 +193,8 @@ pub struct FablexUserFlags {
     /// `dev.game_build_override`: pretend to be this game build for `game_build_range`
     /// checks (for testing mods against a future build). Not for players.
     pub game_build_override: Option<String>,
+    /// `ui.fallback_fonts` (default `true`) and `ui.fallback_font_path`.
+    pub overlay_fonts: forzatech_bridge::config::OverlayFontConfig,
 }
 
 impl FablexUserFlags {
@@ -209,6 +211,7 @@ impl FablexUserFlags {
         let mut game_build_override = None;
         let mut console_enabled = true;
         let mut console_hotkey = None;
+        let mut overlay_fonts = forzatech_bridge::config::OverlayFontConfig::default();
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
         if let Ok(raw) = fs::read_to_string(&cfg_path) {
             if let Ok(val) = raw.parse::<toml::Value>() {
@@ -238,6 +241,17 @@ impl FablexUserFlags {
                     .and_then(|t| t.get("console_hotkey"))
                     .and_then(toml::Value::as_str)
                     .map(str::to_owned);
+                if let Some(flag) = ui
+                    .and_then(|t| t.get("fallback_fonts"))
+                    .and_then(toml::Value::as_bool)
+                {
+                    overlay_fonts.fallback_fonts = flag;
+                }
+                overlay_fonts.extra_font = ui
+                    .and_then(|t| t.get("fallback_font_path"))
+                    .and_then(toml::Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from);
                 game_build_override = val
                     .get("dev")
                     .and_then(|t| t.get("game_build_override"))
@@ -253,6 +267,7 @@ impl FablexUserFlags {
             console_enabled,
             console_hotkey,
             game_build_override,
+            overlay_fonts,
         }
     }
 }
@@ -403,6 +418,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         vfs_hooks_enabled: true,
         dx12_hooks_enabled: true,
         mods_dir: Some(mods_dir.clone()),
+        overlay_fonts: flags.overlay_fonts.clone(),
     };
     let bridge = Arc::new(ForzaTechBridge::new(bridge_cfg));
 
@@ -676,6 +692,7 @@ fn run_passive_recon(mods_dir: &Path) {
         vfs_hooks_enabled: false,
         dx12_hooks_enabled: false,
         mods_dir: Some(mods_dir.to_path_buf()),
+        ..BridgeConfig::default()
     });
     drop(bridge);
 }

@@ -299,6 +299,21 @@ fn state_lock() -> &'static Mutex<OverlayState> {
     })
 }
 
+static FONT_CONFIG: Mutex<Option<crate::config::OverlayFontConfig>> = Mutex::new(None);
+
+/// Fonts the next renderer merges into its atlas (`[ui] fallback_fonts`, `fallback_font_path`).
+pub(crate) fn set_font_config(cfg: crate::config::OverlayFontConfig) {
+    *FONT_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
+}
+
+fn font_config() -> crate::config::OverlayFontConfig {
+    FONT_CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
 pub(crate) fn set_overlay_enabled(enabled: bool) {
     OVERLAY_ENABLED.store(enabled, Ordering::Release);
 }
@@ -732,6 +747,17 @@ impl OverlayRenderer {
 
         let mut imgui_ctx = imgui::Context::create();
         imgui_ctx.set_ini_filename(None);
+        // Non-Latin text (mod names, settings) needs glyphs the built-in font lacks.
+        let font_plan = crate::overlay_fonts::plan_fallback_fonts(&font_config());
+        let font_report = crate::overlay_fonts::build_font_atlas(&mut imgui_ctx, &font_plan);
+        for (path, reason) in &font_report.failed {
+            tracing::warn!("overlay font {} not loaded: {reason}", path.display());
+        }
+        tracing::info!(
+            "overlay fonts: built-in + {} fallback font(s) {:?}",
+            font_report.loaded.len(),
+            font_report.loaded
+        );
         // The font atlas also holds the white texel ImGui samples for solid fills, so
         // without it every window and every glyph is fully transparent.
         let (font_w, font_h, font_upload, font_upload_pitch) = {

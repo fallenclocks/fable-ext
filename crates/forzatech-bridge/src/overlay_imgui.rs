@@ -681,6 +681,9 @@ mod tests {
         let mut spec = WindowSpec::interactive("fablex.console", "Console");
         spec.toggle_key = Some(KeyChord::key(vk::OEM_3));
         reg.register_window("fablex", spec, cb).unwrap();
+        let _imgui = crate::IMGUI_CONTEXT_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut c = ctx();
 
         // Closed: nothing drawn, typing goes nowhere.

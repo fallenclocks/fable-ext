@@ -19,6 +19,8 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+# The overlay's font code is tested on every platform.
+imgui.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
