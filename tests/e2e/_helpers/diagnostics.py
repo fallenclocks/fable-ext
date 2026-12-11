@@ -48,6 +48,12 @@ LOCKED_FX_ERROR_CODES: tuple[str, ...] = (
     "FX-E234",
     "FX-E235",
     "FX-E236",
+    # FX-?24x (new items and new files)
+    "FX-E240",
+    "FX-E241",
+    "FX-E242",
+    "FX-W243",
+    "FX-W244",
     # FX-E3xx (Engine Bridge & DX12 Overlay)
     "FX-E302",
     "FX-E303",

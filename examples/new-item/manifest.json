@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "mod_id": "flame-sword",
+  "name": "Flame Sword",
+  "version": "0.1.0",
+  "abi_version": "0.2",
+  "author": "FableExt Contributors",
+  "description": "Adds a brand-new sword next to the originals and gives one to the player. The finished mod from the Add a new item cookbook page.",
+  "license": "MIT",
+  "tiers": {
+    "scripts": [
+      "scripts/init.lua"
+    ]
+  }
+}

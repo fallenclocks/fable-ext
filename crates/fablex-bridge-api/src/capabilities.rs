@@ -69,6 +69,11 @@ pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
         always: false,
     },
     CapabilityInfo {
+        name: "content.items",
+        meaning: "New items declared in `content/*.json` are created in game and can be given to the player.",
+        always: false,
+    },
+    CapabilityInfo {
         name: "leases.ai_pause",
         meaning: "`ai_pause` leases pause the actor's AI in game.",
         always: false,

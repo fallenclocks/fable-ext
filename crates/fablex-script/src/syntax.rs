@@ -4,7 +4,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use fablex_scene::{Diagnostic, ErrorCode, ModManifest, Severity};
-use mlua::{ChunkMode, Error as LuaError, Lua, LuaOptions, StdLib};
+use mlua::chunk::ChunkMode;
+use mlua::{Error as LuaError, Lua, LuaOptions, StdLib};
 
 /// Validates Lua 5.4 source syntax without executing the chunk (`FX-E401`).
 ///

@@ -342,6 +342,55 @@ fn resolve_inputs(inputs: &[PathBuf]) -> (Vec<ResolvedMod>, Vec<String>) {
     (solved.ordered_mods, errors)
 }
 
+/// Reads the mods' new items (`content/*.json`, `new_assets/`) and creates them in the mock,
+/// with an in-memory ID ledger (nothing is written next to the mods). Errors fail the run;
+/// warnings are printed.
+fn load_mock_content(
+    mods: &[ResolvedMod],
+    bridge: &MockEngineBridge,
+    report: &mut MockReport,
+) -> fablex_scene::ContentRegistry {
+    let (new_files, _, mut diags) = fablex_scene::content::scan_new_assets(mods);
+    let base: std::collections::BTreeSet<String> = fablex_bridge_api::PLACEHOLDER_ITEM_IDS
+        .iter()
+        .map(|e| e.id.to_owned())
+        .collect();
+    let collected = fablex_scene::content::collect_content(mods, &new_files, Some(&base));
+    diags.extend(collected.diagnostics);
+    for d in &diags {
+        let line = format_diag(d);
+        if d.severity == Severity::Error {
+            eprintln!("  error  {line}");
+            report.errors.push(line);
+        } else {
+            say!("  warn   {line}");
+        }
+    }
+    let mut registry = collected.registry;
+    let mut ledger = fablex_scene::ContentIdLedger::new();
+    let outcome = fablex_scene::content::register_content(&mut registry, bridge, &mut ledger);
+    for f in &outcome.failed {
+        let line = format!(
+            "FX-E246 [{}] new item '{}' was not created: {}",
+            f.mod_id, f.id, f.reason
+        );
+        eprintln!("  error  {line}");
+        report.errors.push(line);
+    }
+    for rec in registry.iter() {
+        say!(
+            "  item   {} (copies {}{})",
+            rec.id,
+            rec.template,
+            rec.name
+                .as_deref()
+                .map(|n| format!(", \"{n}\""))
+                .unwrap_or_default()
+        );
+    }
+    registry
+}
+
 fn default_config_dir(inputs: &[PathBuf]) -> Option<PathBuf> {
     let first = inputs.first()?;
     let mods_root = if first.join("manifest.json").is_file() {
@@ -455,6 +504,7 @@ pub fn run(options: &MockOptions) -> MockReport {
                 fablex_bridge_api::CAPABILITY_LEASE_AI_PAUSE,
                 fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,
             ])
+            .with_mock_content()
             .with_mock_actors(),
     );
     // One player actor, so `fablex.actors.player()`, bodies and morphs have someone to act on.
@@ -510,6 +560,11 @@ pub fn run(options: &MockOptions) -> MockReport {
         say!("  load   {} {}", m.mod_id, m.manifest.version);
         report.loaded.push(m.mod_id.clone());
     }
+    host.set_content(Some(Arc::new(load_mock_content(
+        &mods,
+        mock_bridge.as_ref(),
+        &mut report,
+    ))));
 
     // Native plugins first, as in the game.
     let mut merged_configs = BTreeMap::new();

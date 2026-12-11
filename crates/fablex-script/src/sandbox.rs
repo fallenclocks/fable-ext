@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use fablex_scene::{Diagnostic, ErrorCode, LuaLimits, Severity};
 use mlua::{
-    ChunkMode, Error as LuaError, Function, HookTriggers, Lua, LuaOptions, MultiValue,
+    chunk::ChunkMode, Error as LuaError, Function, HookTriggers, Lua, LuaOptions, MultiValue,
     Result as LuaResult, StdLib, Table, Thread, Value, Variadic, VmState,
 };
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
@@ -203,20 +203,26 @@ impl Drop for QuotaCallGuard<'_> {
 
 /// Builds the instruction & memory hook closure attached to both the main Lua
 /// thread and any Lua coroutine created via `coroutine.create` / `coroutine.wrap`.
-pub(crate) fn install_thread_quota_hook_on_lua(lua: &Lua, quota: &Arc<QuotaState>) {
+pub(crate) fn install_thread_quota_hook_on_lua(
+    lua: &Lua,
+    quota: &Arc<QuotaState>,
+) -> LuaResult<()> {
     let triggers = HookTriggers::new().every_nth_instruction(quota.step);
     let q = Arc::clone(quota);
     lua.set_hook(triggers, move |lua_ref, _debug| {
         quota_hook_tick(lua_ref, &q)
-    });
+    })
 }
 
-pub(crate) fn install_thread_quota_hook_on_thread(thread: &Thread, quota: &Arc<QuotaState>) {
+pub(crate) fn install_thread_quota_hook_on_thread(
+    thread: &Thread,
+    quota: &Arc<QuotaState>,
+) -> LuaResult<()> {
     let triggers = HookTriggers::new().every_nth_instruction(quota.step);
     let q = Arc::clone(quota);
     thread.set_hook(triggers, move |lua_ref, _debug| {
         quota_hook_tick(lua_ref, &q)
-    });
+    })
 }
 
 fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState) -> LuaResult<VmState> {
@@ -430,7 +436,7 @@ pub(crate) fn create_sandboxed_lua(
         let q_create = Arc::clone(quota);
         let create_fn = lua.create_function(move |_lua, f: Function| {
             let thread: Thread = orig_create.call(f)?;
-            install_thread_quota_hook_on_thread(&thread, &q_create);
+            install_thread_quota_hook_on_thread(&thread, &q_create)?;
             Ok(thread)
         })?;
         coroutine.raw_set("create", create_fn.clone())?;
@@ -474,7 +480,7 @@ pub(crate) fn create_sandboxed_lua(
     // port that charges matcher steps to the same instruction quota.
     crate::string_guard::install_budgeted_string_functions(&lua, quota)?;
 
-    install_thread_quota_hook_on_lua(&lua, quota);
+    install_thread_quota_hook_on_lua(&lua, quota)?;
     Ok(lua)
 }
 

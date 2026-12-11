@@ -14,7 +14,9 @@ use fablex_scene::{
     TransactionLog,
 };
 use fablex_sdk::{validate_mod_id, CoSaveStore};
-use mlua::{ChunkMode, Function, MultiValue, ThreadStatus, Value};
+use mlua::chunk::ChunkMode;
+use mlua::thread::ThreadStatus;
+use mlua::{Function, MultiValue, Value};
 use serde_json::Value as JsonValue;
 
 use crate::bindings::{install_fablex_bindings, load_effective_config_map};
@@ -155,6 +157,17 @@ impl ScriptHost {
             .addressing
             .write()
             .unwrap_or_else(|e| e.into_inner()) = addressing;
+    }
+
+    /// Installs the content records behind `fablex.content` (new items from `content/*.json`).
+    ///
+    /// Call before loading mods. Without them, `fablex.content.list()` is empty.
+    pub fn set_content(&self, registry: Option<Arc<fablex_scene::ContentRegistry>>) {
+        *self
+            .shared
+            .content
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = registry;
     }
 
     /// Installs the overlay window registry behind `fablex.ui` (Lua mod windows).

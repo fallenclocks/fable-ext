@@ -41,6 +41,7 @@ export const sidebar = [
       { label: 'Tier 3: Native C/Rust Plugins', slug: 'cookbook/tier3-native-plugins' },
       { label: 'Write a cheat mod', slug: 'cookbook/write-a-cheat-mod' },
       { label: 'Expose a framework API', slug: 'cookbook/expose-a-framework-api' },
+      { label: 'Add a new item', slug: 'cookbook/add-a-new-item' },
       { label: 'Replace a body mesh (preview)', slug: 'cookbook/replace-a-body-mesh' },
       { label: 'Smooth body morphing', slug: 'cookbook/smooth-body-morphing' },
       { label: 'UI, Shops, Meshes & Quests', slug: 'cookbook/rpg-recipes' },
@@ -54,6 +55,7 @@ export const sidebar = [
         label: 'Mod files',
         items: [
           { label: 'JSON Schemas', slug: 'reference/schemas' },
+          { label: 'New Items and Files', slug: 'reference/new-content' },
           { label: 'Settings Description (config.ui.toml)', slug: 'reference/settings-schema' },
           { label: 'Character Data (tags, rules, bodies)', slug: 'reference/character-data' },
           { label: 'Binary XML (.bxml) Format', slug: 'reference/bxml-format' },

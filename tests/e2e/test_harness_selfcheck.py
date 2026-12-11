@@ -649,7 +649,7 @@ def test_fixtures_mock_crash_report_zip(tmp_path: Path) -> None:
 
 @pytest.mark.selfcheck
 def test_diagnostics_valid_six_fields_and_check_envelope() -> None:
-    assert len(LOCKED_FX_ERROR_CODES) == 58
+    assert len(LOCKED_FX_ERROR_CODES) == 63
     assert SPEC_LOCKED_CODES.issubset(set(LOCKED_FX_ERROR_CODES))
 
     clean_report = {

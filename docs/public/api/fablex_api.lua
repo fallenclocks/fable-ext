@@ -1159,3 +1159,43 @@ function FablexUi.create_window(spec) end
 ---@class FablexApi
 ---@field ui FablexUi
 fablex.ui = FablexUi
+
+---New items that mods declare in content/*.json. Records are read-only. Every mod
+---sees every record, so a framework mod can find the ones carrying its ext keys.
+---@class FablexContent
+local FablexContent = {}
+
+---@class FablexContentRecord
+---@field id string Full ID, "<mod_id>:<name>".
+---@field kind string What the record adds ("item").
+---@field mod string Mod that declared it.
+---@field template string Full ID of the item it copies.
+---@field name? string Display name, if set.
+---@field created boolean Whether the game created it (false until the item table is mapped).
+---@field assets table<string, string> Asset role to virtual path.
+---@field ext table<string, any> Framework data, keyed "<framework>/<key>".
+
+---Whether new items are created in the running game build (capability content.items).
+---@return boolean
+function FablexContent.is_available() end
+
+---The record with this full ID, or nil.
+---@param id string
+---@return FablexContentRecord|nil record
+function FablexContent.get(id) end
+
+---Full IDs of loaded records, templates before the records that copy them.
+---Filter keys: kind, mod, ext (records that carry that ext key).
+---@param filter? {kind?: string, mod?: string, ext?: string}
+---@return string[]
+function FablexContent.list(filter) end
+
+---One ext value of a record, or nil.
+---@param id string
+---@param key string
+---@return any
+function FablexContent.ext(id, key) end
+
+---@class FablexApi
+---@field content FablexContent
+fablex.content = FablexContent

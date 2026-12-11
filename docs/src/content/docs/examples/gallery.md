@@ -103,6 +103,14 @@ Changes shop prices with a composable patch instead of replacing the game file, 
 
 Shows: `patches`, `multiply / add / set / upsert`, `provenance tracing`.
 
+### Flame Sword
+
+**Beginner** · [`examples/new-item`](https://github.com/fallenclocks/fable-ext/tree/main/examples/new-item) · [Tutorial](/cookbook/add-a-new-item/)
+
+Adds a brand-new sword next to the originals (content/*.json and new_assets/) and gives one to the player.
+
+Shows: `content/*.json`, `new_assets/`, `fablex.content`, `ext keys`.
+
 ## Add your example
 
 Make a mod folder under `examples/`, add an `[[example]]` entry to

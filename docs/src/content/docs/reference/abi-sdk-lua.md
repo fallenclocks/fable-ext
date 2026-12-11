@@ -85,10 +85,11 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `actors.events` | Actor spawn and despawn events are delivered. |
 | `bodies.assign` | The bridge can assign body meshes to actors. |
 | `morphs.apply` | [Morph channel](/cookbook/smooth-body-morphing/) values change actors' bodies in game. |
+| `content.items` | New items from `content/*.json` are created in game ([New items and files](/reference/new-content/)). |
 | `leases.ai_pause` | `ai_pause` leases pause the actor's AI in game. |
 | `leases.equipment_hide` | `equipment_hide` leases hide an equipment slot from drawing in game (inventory unchanged). |
 
-Only `core.interop`, `core.leases` and `cosave.actor` are on today; the others turn on as the game is mapped. The mock game (`fablex run`) also turns on the two `leases.*` effects and, with one player actor, `actors.*`, `bodies.assign` and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
+Only `core.interop`, `core.leases` and `cosave.actor` are on today; the others turn on as the game is mapped. The mock game (`fablex run`) also turns on `content.items`, the two `leases.*` effects and, with one player actor, `actors.*`, `bodies.assign` and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
 
 ## Per-actor co-saves
 
