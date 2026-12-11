@@ -15,6 +15,8 @@ The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starti
 4. **World ready**: fires once when the game reports the world is loaded (`FX-I004`).
 5. **Exit**: an `ExitProcess` hook runs `on_shutdown` and unloads mods (bounded to 2 seconds). It does not write a co-save: co-saves are written only when the game saves, so a co-save always matches its save file.
 
+Stage 0 starts by clearing `FableExtMods/_runtime/cache/`: everything in it is rebuilt each start, so files left by removed mods or a crash never pile up. Only `build_identity.json` is kept, which saves hashing the game executable on every start.
+
 If a native plugin fails to load in Stage 1, that mod and its dependents are disabled and the data patches and VFS files mounted in Stage 0 are rebuilt without them (`FX-I005`).
 
 With the overlay off (the default) and recon off, only the Present hooks are installed, which is all the runtime needs to tick. Present is taken from the game's own swapchain when it is created. The resize, color-space and XInput hooks and the overlay's queue binding are only installed for the overlay or recon.

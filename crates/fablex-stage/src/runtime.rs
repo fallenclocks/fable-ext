@@ -383,6 +383,15 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("cache"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("crash_reports"));
+    // Nothing from this session is in the cache yet: clear what earlier sessions left.
+    let pruned = crate::cache_prune::prune_runtime_cache(&mods_dir.join("_runtime").join("cache"));
+    if pruned.files > 0 {
+        info!(
+            "cleared {} stale file(s) ({} KiB) from _runtime/cache",
+            pruned.files,
+            pruned.bytes / 1024
+        );
+    }
 
     let flags = FablexUserFlags::load(&mods_dir);
     let identity = probe_current_process(Some(&mods_dir.join("_runtime").join("cache")));

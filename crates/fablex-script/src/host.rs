@@ -1243,6 +1243,17 @@ impl ScriptHost {
             .collect()
     }
 
+    /// Bytes each mod's Lua VM uses right now, by `mod_id` (active and quarantined VMs).
+    #[must_use]
+    pub fn lua_memory_bytes(&self) -> BTreeMap<String, usize> {
+        self.vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(id, vm)| (id.clone(), vm.lua.used_memory()))
+            .collect()
+    }
+
     /// Returns the lifecycle [`ModVmStatus`] for `mod_id`, if registered.
     #[must_use]
     pub fn mod_status(&self, mod_id: &str) -> Option<ModVmStatus> {
