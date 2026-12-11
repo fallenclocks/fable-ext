@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod actors;
 pub mod bridge;
 pub mod capabilities;
 pub mod contract;
@@ -18,6 +19,8 @@ pub mod error;
 pub mod gameplay;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
+#[cfg(any(test, feature = "mock"))]
+pub mod mock_actors;
 pub mod overlay_ui;
 pub mod pattern;
 pub mod types;
@@ -28,6 +31,10 @@ pub mod widgets;
 /// Canonical workspace crate name for `fablex-bridge-api`.
 pub const CRATE_NAME: &str = "fablex-bridge-api";
 
+pub use actors::{
+    ActorEvent, ActorEventKind, ActorFacts, ActorHandle, ActorWorld, AgeClass, EquippedItem,
+    ACTOR_TOPIC_PREFIX,
+};
 pub use bridge::{EngineBridge, FableRpgBridge};
 pub use capabilities::{
     is_valid_capability_name, CapabilityInfo, CapabilitySet, CORE_CAPABILITIES, KNOWN_CAPABILITIES,
@@ -58,6 +65,8 @@ pub use mock::{
     MockCharacterBridge, MockCombatBridge, MockEconomyBridge, MockEngineBridge,
     MockNpcSocialBridge, MockUiBridge, MockWorldBridge, MountedOverride,
 };
+#[cfg(any(test, feature = "mock"))]
+pub use mock_actors::{MockActorSpec, MockActorWorld, MockWorldSave};
 pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;
 pub use types::{

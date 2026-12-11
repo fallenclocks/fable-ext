@@ -324,7 +324,7 @@
     {
       "path": "fablex.events.on",
       "signature": "fablex.events.on(topic, handler)",
-      "description": "Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM.",
+      "description": "Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM. For `actor.*` topics pass a filter first, so actors you do not care about cost nothing: `fablex.events.on(\"actor.model_ready\", { templates = { \"guard\" } }, fn)`.",
       "params": [
         {
           "name": "topic",
@@ -370,7 +370,7 @@
     {
       "path": "fablex.events.emit",
       "signature": "fablex.events.emit(topic, payload)",
-      "description": "Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`\"my_mod.something\"`) so topics from different mods do not collide.",
+      "description": "Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`\"my_mod.something\"`) so topics from different mods do not collide. `actor.*` topics are sent by the core only.",
       "params": [
         {
           "name": "topic",
@@ -389,6 +389,228 @@
         {
           "type": "integer",
           "name": "delivered_count",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.actors.get",
+      "signature": "fablex.actors.get(actor)",
+      "description": "Read-only facts about a loaded actor, or nil when it is not loaded.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActorFacts?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.actors.player",
+      "signature": "fablex.actors.player()",
+      "description": "The player's handle, or nil before the player exists.",
+      "params": [],
+      "returns": [
+        {
+          "type": "integer?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.actors.loaded",
+      "signature": "fablex.actors.loaded(filter)",
+      "description": "Iterates loaded actors (handles), optionally filtered.",
+      "params": [
+        {
+          "name": "filter",
+          "type": "FablexActorFilter",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "fun(): integer?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.of",
+      "signature": "fablex.tags.of(actor)",
+      "description": "Every tag the actor carries, built-in `core:` tags included.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.has",
+      "signature": "fablex.tags.has(actor, tag)",
+      "description": "",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "tag",
+          "type": "string",
+          "optional": false,
+          "description": "`<mod_id>:<name>`"
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.item",
+      "signature": "fablex.tags.item(item_id)",
+      "description": "Tags attached to an item ID.",
+      "params": [
+        {
+          "name": "item_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.defined",
+      "signature": "fablex.tags.defined()",
+      "description": "Every tag any loaded mod defines.",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexTagInfo[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.list",
+      "signature": "fablex.bodies.list()",
+      "description": "Every registered body package.",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexBodyPackageInfo[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.get",
+      "signature": "fablex.bodies.get(actor)",
+      "description": "Which body the actor has and why, or nil when it is not loaded.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexBodyDecision?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.assign",
+      "signature": "fablex.bodies.assign(actor, package, opts)",
+      "description": "Assigns a body package to one actor, stored in this mod's per-actor co-save. Returns \"applied\", \"pending\" (applied when the actor's model is ready) or \"not_applied_yet\" (this game build has no `bodies.assign` capability yet), or nil and an `FX-E602`, `FX-I613` or `FX-E611` message.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "package",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "opts",
+          "type": "{exclusive?: boolean}",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "\"applied\"|\"pending\"|\"not_applied_yet\"|nil",
+          "name": "status",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.clear",
+      "signature": "fablex.bodies.clear(actor)",
+      "description": "Removes this mod's assignment. Returns true if there was one.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
           "description": ""
         }
       ]
@@ -448,7 +670,7 @@
     {
       "path": "fablex.domains.character.set_slot_mesh",
       "signature": "fablex.domains.character.set_slot_mesh(entity, slot, model_vpath)",
-      "description": "",
+      "description": "Shows `model_vpath` in an equipment slot of `entity`, replacing the slot's current mesh.",
       "params": [
         {
           "name": "entity",
@@ -474,7 +696,7 @@
     {
       "path": "fablex.domains.character.clear_slot_mesh",
       "signature": "fablex.domains.character.clear_slot_mesh(entity, slot)",
-      "description": "",
+      "description": "Removes a mesh set with `set_slot_mesh`, so the slot shows the game's own mesh again.",
       "params": [
         {
           "name": "entity",
@@ -494,7 +716,7 @@
     {
       "path": "fablex.domains.character.get_slot_mesh",
       "signature": "fablex.domains.character.get_slot_mesh(entity, slot)",
-      "description": "",
+      "description": "The mesh path set on a slot with `set_slot_mesh`, or nil.",
       "params": [
         {
           "name": "entity",
@@ -520,7 +742,7 @@
     {
       "path": "fablex.domains.character.set_morph_weight",
       "signature": "fablex.domains.character.set_morph_weight(entity, morph_id, weight)",
-      "description": "",
+      "description": "Sets a body morph weight on `entity`.",
       "params": [
         {
           "name": "entity",
@@ -546,7 +768,7 @@
     {
       "path": "fablex.domains.character.get_morph_weight",
       "signature": "fablex.domains.character.get_morph_weight(entity, morph_id)",
-      "description": "",
+      "description": "Reads a body morph weight of `entity`.",
       "params": [
         {
           "name": "entity",
@@ -572,7 +794,7 @@
     {
       "path": "fablex.domains.character.register_wardrobe_item",
       "signature": "fablex.domains.character.register_wardrobe_item(item)",
-      "description": "",
+      "description": "Adds an item to the wardrobe list other mods and menus can pick from.",
       "params": [
         {
           "name": "item",
@@ -586,7 +808,7 @@
     {
       "path": "fablex.domains.character.list_wardrobe",
       "signature": "fablex.domains.character.list_wardrobe()",
-      "description": "",
+      "description": "Every wardrobe item registered this session, by any mod.",
       "params": [],
       "returns": [
         {
@@ -599,7 +821,7 @@
     {
       "path": "fablex.domains.ui.is_overlay_enabled",
       "signature": "fablex.domains.ui.is_overlay_enabled()",
-      "description": "",
+      "description": "Whether the FableExt overlay is on (`ui.overlay_enabled` in the runtime config).",
       "params": [],
       "returns": [
         {
@@ -612,7 +834,7 @@
     {
       "path": "fablex.domains.ui.set_input_capture",
       "signature": "fablex.domains.ui.set_input_capture(state)",
-      "description": "",
+      "description": "Asks the overlay to take keyboard, mouse or gamepad input away from the game.",
       "params": [
         {
           "name": "state",
@@ -626,7 +848,7 @@
     {
       "path": "fablex.domains.ui.get_input_capture",
       "signature": "fablex.domains.ui.get_input_capture()",
-      "description": "",
+      "description": "Which input the overlay currently takes from the game.",
       "params": [],
       "returns": [
         {
@@ -639,7 +861,7 @@
     {
       "path": "fablex.domains.ui.on_menu_event",
       "signature": "fablex.domains.ui.on_menu_event(callback)",
-      "description": "",
+      "description": "Calls `callback` when a game menu opens or closes.",
       "params": [
         {
           "name": "callback",
@@ -659,7 +881,7 @@
     {
       "path": "fablex.domains.economy.on_price_calc",
       "signature": "fablex.domains.economy.on_price_calc(callback, priority)",
-      "description": "",
+      "description": "Calls `callback` when a shop prices an item. Change `ev.final_price` to change the price.",
       "params": [
         {
           "name": "callback",
@@ -685,7 +907,7 @@
     {
       "path": "fablex.domains.npc_social.set_memory_flag",
       "signature": "fablex.domains.npc_social.set_memory_flag(npc_id, flag, value)",
-      "description": "",
+      "description": "Stores a number an NPC remembers about the player under `flag`.",
       "params": [
         {
           "name": "npc_id",
@@ -711,7 +933,7 @@
     {
       "path": "fablex.domains.npc_social.get_memory_flag",
       "signature": "fablex.domains.npc_social.get_memory_flag(npc_id, flag)",
-      "description": "",
+      "description": "Reads a flag set with `set_memory_flag`, or nil.",
       "params": [
         {
           "name": "npc_id",
@@ -737,7 +959,7 @@
     {
       "path": "fablex.domains.npc_social.set_settlement_reputation",
       "signature": "fablex.domains.npc_social.set_settlement_reputation(settlement_id, reputation)",
-      "description": "",
+      "description": "Sets the player's reputation in a settlement.",
       "params": [
         {
           "name": "settlement_id",
@@ -757,7 +979,7 @@
     {
       "path": "fablex.domains.npc_social.get_settlement_reputation",
       "signature": "fablex.domains.npc_social.get_settlement_reputation(settlement_id)",
-      "description": "",
+      "description": "The player's reputation in a settlement.",
       "params": [
         {
           "name": "settlement_id",
@@ -777,7 +999,7 @@
     {
       "path": "fablex.domains.npc_social.on_relationship_change",
       "signature": "fablex.domains.npc_social.on_relationship_change(callback, priority)",
-      "description": "",
+      "description": "Calls `callback` when an NPC's opinion of the player changes.",
       "params": [
         {
           "name": "callback",
@@ -803,7 +1025,7 @@
     {
       "path": "fablex.domains.combat.override_weapon_stat",
       "signature": "fablex.domains.combat.override_weapon_stat(weapon_id, stat_name, value)",
-      "description": "",
+      "description": "Overrides one stat of a weapon type for this session.",
       "params": [
         {
           "name": "weapon_id",
@@ -829,7 +1051,7 @@
     {
       "path": "fablex.domains.combat.get_weapon_stat_override",
       "signature": "fablex.domains.combat.get_weapon_stat_override(weapon_id, stat_name)",
-      "description": "",
+      "description": "The value set with `override_weapon_stat`, or nil.",
       "params": [
         {
           "name": "weapon_id",
@@ -855,7 +1077,7 @@
     {
       "path": "fablex.domains.combat.on_damage",
       "signature": "fablex.domains.combat.on_damage(callback, priority)",
-      "description": "",
+      "description": "Calls `callback` before damage is applied. Change `ev.final_damage` to change it.",
       "params": [
         {
           "name": "callback",
@@ -881,7 +1103,7 @@
     {
       "path": "fablex.domains.world.set_quest_stage",
       "signature": "fablex.domains.world.set_quest_stage(quest_id, stage)",
-      "description": "",
+      "description": "Moves a quest to `stage`.",
       "params": [
         {
           "name": "quest_id",
@@ -901,7 +1123,7 @@
     {
       "path": "fablex.domains.world.get_quest_stage",
       "signature": "fablex.domains.world.get_quest_stage(quest_id)",
-      "description": "",
+      "description": "A quest's current stage, or nil if the quest is unknown.",
       "params": [
         {
           "name": "quest_id",
@@ -921,7 +1143,7 @@
     {
       "path": "fablex.domains.world.set_time_of_day",
       "signature": "fablex.domains.world.set_time_of_day(hours)",
-      "description": "",
+      "description": "Sets the time of day, in hours.",
       "params": [
         {
           "name": "hours",
@@ -935,7 +1157,7 @@
     {
       "path": "fablex.domains.world.get_time_of_day",
       "signature": "fablex.domains.world.get_time_of_day()",
-      "description": "",
+      "description": "The time of day in hours, or nil when the game does not report one.",
       "params": [],
       "returns": [
         {
@@ -948,7 +1170,7 @@
     {
       "path": "fablex.domains.world.set_weather_override",
       "signature": "fablex.domains.world.set_weather_override(weather_id)",
-      "description": "",
+      "description": "Forces a weather; nil gives control back to the game.",
       "params": [
         {
           "name": "weather_id",
@@ -962,7 +1184,7 @@
     {
       "path": "fablex.domains.world.get_weather_override",
       "signature": "fablex.domains.world.get_weather_override()",
-      "description": "",
+      "description": "The weather set with `set_weather_override`, or nil.",
       "params": [],
       "returns": [
         {
@@ -975,7 +1197,7 @@
     {
       "path": "fablex.domains.world.mount_audio_override",
       "signature": "fablex.domains.world.mount_audio_override(cue_vpath, override_vpath)",
-      "description": "",
+      "description": "Plays `override_vpath` wherever the game plays the sound cue `cue_vpath`.",
       "params": [
         {
           "name": "cue_vpath",
@@ -1001,7 +1223,7 @@
     {
       "path": "fablex.domains.world.on_quest_stage",
       "signature": "fablex.domains.world.on_quest_stage(callback, priority)",
-      "description": "",
+      "description": "Calls `callback` when any quest changes stage.",
       "params": [
         {
           "name": "callback",
@@ -1027,7 +1249,7 @@
     {
       "path": "fablex.domains.world.on_demon_door",
       "signature": "fablex.domains.world.on_demon_door(callback, priority)",
-      "description": "",
+      "description": "Calls `callback` when the player opens or fails to open a demon door.",
       "params": [
         {
           "name": "callback",
@@ -1078,7 +1300,7 @@
     {
       "path": "fablex.addr.build_info",
       "signature": "fablex.addr.build_info()",
-      "description": "",
+      "description": "The running game build and how many of the ID table's IDs resolved on it.",
       "params": [],
       "returns": [
         {
@@ -1117,7 +1339,7 @@
     {
       "path": "fablex.addr.unhook",
       "signature": "fablex.addr.unhook(handle)",
-      "description": "",
+      "description": "Removes a hook made with `fablex.addr.hook`. Returns true if it was installed.",
       "params": [
         {
           "name": "handle",
@@ -1416,7 +1638,7 @@
     {
       "path": "fablex.player.get_health",
       "signature": "fablex.player.get_health()",
-      "description": "",
+      "description": "The player's current health.",
       "params": [],
       "returns": [
         {
@@ -1449,7 +1671,7 @@
     {
       "path": "fablex.player.get_max_health",
       "signature": "fablex.player.get_max_health()",
-      "description": "",
+      "description": "The player's maximum health.",
       "params": [],
       "returns": [
         {
@@ -1476,7 +1698,7 @@
     {
       "path": "fablex.player.get_damage_multiplier",
       "signature": "fablex.player.get_damage_multiplier()",
-      "description": "",
+      "description": "The multiplier set with `set_damage_multiplier` (1 is normal).",
       "params": [],
       "returns": [
         {
@@ -1503,7 +1725,7 @@
     {
       "path": "fablex.player.get_god_mode",
       "signature": "fablex.player.get_god_mode()",
-      "description": "",
+      "description": "Whether god mode is on.",
       "params": [],
       "returns": [
         {
@@ -1595,7 +1817,7 @@
     {
       "path": "fablex.inventory.get_count",
       "signature": "fablex.inventory.get_count(item_id)",
-      "description": "",
+      "description": "How many of an item the player carries.",
       "params": [
         {
           "name": "item_id",
@@ -1641,7 +1863,7 @@
     {
       "path": "fablex.stats.get",
       "signature": "fablex.stats.get(stat_id)",
-      "description": "",
+      "description": "Reads a player stat.",
       "params": [
         {
           "name": "stat_id",
@@ -1868,6 +2090,252 @@
     {
       "name": "FablexEvents",
       "path": "fablex.events",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexActorFilter",
+      "description": "",
+      "fields": [
+        {
+          "name": "templates",
+          "type": "string[]",
+          "optional": true,
+          "description": "the actor's template is one of these"
+        },
+        {
+          "name": "tags",
+          "type": "string[]",
+          "optional": true,
+          "description": "same as tags_any"
+        },
+        {
+          "name": "tags_any",
+          "type": "string[]",
+          "optional": true,
+          "description": "the actor carries at least one of these tags"
+        },
+        {
+          "name": "tags_all",
+          "type": "string[]",
+          "optional": true,
+          "description": "the actor carries every one of these tags"
+        }
+      ]
+    },
+    {
+      "name": "FablexActorEvent",
+      "description": "",
+      "fields": [
+        {
+          "name": "actor",
+          "type": "integer",
+          "optional": false,
+          "description": "handle"
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "persistent actor ID"
+        },
+        {
+          "name": "template",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexActorFacts",
+      "description": "",
+      "fields": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "persistent actor ID"
+        },
+        {
+          "name": "persistent_id",
+          "type": "string",
+          "optional": false,
+          "description": "same as id"
+        },
+        {
+          "name": "template",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "body_type",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "species",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "faction",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "age_class",
+          "type": "\"adult\"|\"child\"|\"unknown\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "area",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexActors",
+      "path": "fablex.actors",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexTagInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "tag",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "mod",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexTags",
+      "path": "fablex.tags",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexBodyPackageInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "family",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "mod",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "mesh",
+          "type": "string",
+          "optional": false,
+          "description": "virtual path the package is served at"
+        }
+      ]
+    },
+    {
+      "name": "FablexBodyDecision",
+      "description": "",
+      "fields": [
+        {
+          "name": "registry",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "string",
+          "optional": true,
+          "description": "package ID, nil for the vanilla body"
+        },
+        {
+          "name": "source",
+          "type": "\"excluded\"|\"explicit\"|\"rule\"|\"vanilla\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "source_mod",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "rule_id",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "reason",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "code",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "losers",
+          "type": "table[]",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexBodies",
+      "path": "fablex.bodies",
       "description": "",
       "fields": []
     },
@@ -2355,6 +2823,24 @@
           "type": "FablexInterop",
           "optional": false,
           "description": ""
+        },
+        {
+          "name": "actors",
+          "type": "FablexActors",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "tags",
+          "type": "FablexTags",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "bodies",
+          "type": "FablexBodies",
+          "optional": false,
+          "description": ""
         }
       ]
     },
@@ -2479,6 +2965,11 @@
         "opened",
         "closed"
       ]
+    },
+    {
+      "name": "FablexActorRef",
+      "type": "integer|string|{handle?: integer, id?: integer|string, persistent_id?: integer|string}",
+      "values": []
     }
   ]
 }

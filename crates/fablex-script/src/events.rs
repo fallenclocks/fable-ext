@@ -23,6 +23,44 @@ struct Subscription {
     id: u64,
     mod_id: Arc<str>,
     handler: EventHandlerFn,
+    /// Actor filter; filtered subscriptions only receive [`EventBus::emit_actor`].
+    filter: Option<Arc<ActorFilter>>,
+}
+
+/// Native filter on an actor event subscription, checked against the actor before any payload
+/// is built. Every non-empty list must match.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActorFilter {
+    /// The actor's template is one of these.
+    pub templates: Vec<String>,
+    /// The actor has at least one of these tags.
+    pub tags_any: Vec<String>,
+    /// The actor has every one of these tags.
+    pub tags_all: Vec<String>,
+}
+
+impl ActorFilter {
+    /// `true` when the filter has no condition (it matches every actor).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.templates.is_empty() && self.tags_any.is_empty() && self.tags_all.is_empty()
+    }
+
+    /// `true` when `subject` passes the filter.
+    #[must_use]
+    pub fn matches(&self, subject: &dyn ActorSubject) -> bool {
+        (self.templates.is_empty() || self.templates.iter().any(|t| t == subject.template()))
+            && (self.tags_any.is_empty() || self.tags_any.iter().any(|t| subject.has_tag(t)))
+            && self.tags_all.iter().all(|t| subject.has_tag(t))
+    }
+}
+
+/// The actor an actor event is about, as filters see it.
+pub trait ActorSubject {
+    /// Template ID.
+    fn template(&self) -> &str;
+    /// `true` when the actor carries `tag`.
+    fn has_tag(&self, tag: &str) -> bool;
 }
 
 /// Subscribers of one topic. Shared behind an `Arc`, so sending an event takes one
@@ -34,6 +72,7 @@ type SubList = Arc<Vec<Subscription>>;
 pub struct EventBus {
     next_id: AtomicU64,
     subs_by_topic: RwLock<BTreeMap<String, SubList>>,
+    actor_payloads_built: AtomicU64,
 }
 
 impl fmt::Debug for EventBus {
@@ -120,7 +159,67 @@ impl EventBus {
         Self {
             next_id: AtomicU64::new(1),
             subs_by_topic: RwLock::new(BTreeMap::new()),
+            actor_payloads_built: AtomicU64::new(0),
         }
+    }
+
+    /// Subscribes `mod_id` to an actor topic with a native [`ActorFilter`]. The subscription
+    /// only receives [`Self::emit_actor`] for actors that pass the filter.
+    pub fn subscribe_filtered(
+        &self,
+        mod_id: impl Into<String>,
+        topic: impl Into<String>,
+        filter: ActorFilter,
+        handler: EventHandlerFn,
+    ) -> Result<u64, EventEmitError> {
+        self.subscribe_inner(mod_id.into(), topic.into(), handler, Some(Arc::new(filter)))
+    }
+
+    /// Sends an actor event. Filters are checked against `subject` first; the payload is built
+    /// once, and only if at least one subscriber matches, then shared by all of them.
+    ///
+    /// Returns the number of subscribers invoked.
+    pub fn emit_actor(
+        &self,
+        topic: &str,
+        subject: &dyn ActorSubject,
+        payload: impl FnOnce() -> JsonValue,
+    ) -> Result<usize, EventEmitError> {
+        if topic.trim().is_empty() {
+            return Err(EventEmitError::EmptyTopic);
+        }
+        let _depth = DispatchDepthGuard::enter(topic)?;
+        let Some(snapshot) = self
+            .subs_by_topic
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(topic)
+            .cloned()
+        else {
+            return Ok(0);
+        };
+        let mut built: Option<JsonValue> = None;
+        let mut payload = Some(payload);
+        let mut count = 0usize;
+        for sub in snapshot.iter() {
+            if sub.filter.as_ref().is_some_and(|f| !f.matches(subject)) {
+                continue;
+            }
+            let p = built.get_or_insert_with(|| {
+                self.actor_payloads_built.fetch_add(1, Ordering::Relaxed);
+                (payload.take().expect("built once"))()
+            });
+            (sub.handler)(topic, p);
+            count += 1;
+        }
+        Ok(count)
+    }
+
+    /// How many actor event payloads [`Self::emit_actor`] has built (one per event with at
+    /// least one matching subscriber).
+    #[must_use]
+    pub fn actor_payloads_built(&self) -> u64 {
+        self.actor_payloads_built.load(Ordering::Relaxed)
     }
 
     /// Subscribes `mod_id` to `topic`, returning a unique positive subscription ID.
@@ -130,15 +229,25 @@ impl EventBus {
         topic: impl Into<String>,
         handler: EventHandlerFn,
     ) -> Result<u64, EventEmitError> {
-        let topic = topic.into();
+        self.subscribe_inner(mod_id.into(), topic.into(), handler, None)
+    }
+
+    fn subscribe_inner(
+        &self,
+        mod_id: String,
+        topic: String,
+        handler: EventHandlerFn,
+        filter: Option<Arc<ActorFilter>>,
+    ) -> Result<u64, EventEmitError> {
         if topic.trim().is_empty() {
             return Err(EventEmitError::EmptyTopic);
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let sub = Subscription {
             id,
-            mod_id: Arc::from(mod_id.into()),
+            mod_id: Arc::from(mod_id),
             handler,
+            filter,
         };
         let mut guard = self
             .subs_by_topic
@@ -196,10 +305,13 @@ impl EventBus {
         else {
             return Ok(0);
         };
-        for sub in snapshot.iter() {
+        let mut count = 0usize;
+        // Filtered subscriptions are for actor events only; they never get plain emits.
+        for sub in snapshot.iter().filter(|s| s.filter.is_none()) {
             (sub.handler)(topic, payload);
+            count += 1;
         }
-        Ok(snapshot.len())
+        Ok(count)
     }
 
     /// Returns the active subscription count for `topic`.

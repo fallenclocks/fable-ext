@@ -30,8 +30,232 @@ pub const FORZATECH_EXTENSIONS: &[&str] = &[
     "slt",
 ];
 
+/// Loads every resolved mod's character data and the user's exclusion list, as the runtime
+/// does, and validates body package mesh headers (`FX-E203`). Returns the data and its
+/// diagnostics (`FX-E601`..`FX-I613`, `FX-E203`).
+pub fn load_character_data(
+    mods_dir: &Path,
+    resolved: &[fablex_scene::ResolvedMod],
+) -> (fablex_character::CharacterData, Vec<Diagnostic>) {
+    let inputs: Vec<fablex_character::CharacterModInput> = resolved
+        .iter()
+        .filter_map(|m| {
+            m.mod_dir
+                .as_ref()
+                .map(|d| fablex_character::CharacterModInput {
+                    mod_id: m.mod_id.clone(),
+                    mod_dir: d.clone(),
+                })
+        })
+        .collect();
+    let (exclusions, mut diags) = fablex_character::CharacterData::load_exclusions(mods_dir);
+    let (data, more) = fablex_character::CharacterData::load(
+        &inputs,
+        exclusions,
+        fablex_character::CustomConditions::new(),
+        &fablex_character::NoMeshBones,
+    );
+    diags.extend(more);
+    for pkg in data.bodies().packages.values() {
+        for (_, file) in &pkg.files {
+            let is_mesh = file
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("modelbin"));
+            if !is_mesh || file.starts_with(inputs_dir(&inputs, &pkg.mod_id).join("assets")) {
+                // Files under assets/ are already checked with the rest of the mod's assets.
+                continue;
+            }
+            let bad = match inspect_file(file) {
+                Ok(AssetInspection::Unknown { .. }) => Some("not a ForzaTech .modelbin".to_owned()),
+                Ok(_) => None,
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(why) = bad {
+                diags.push(
+                    Diagnostic::new(
+                        ErrorCode::FxE203,
+                        Severity::Error,
+                        format!("Body package '{}' ships a damaged mesh", pkg.def.id),
+                        vec![pkg.mod_id.clone()],
+                        format!("'{}': {why}", file.display()),
+                        "Re-export the mesh as a valid .modelbin.",
+                    )
+                    .with_location(file.display().to_string()),
+                );
+            }
+        }
+    }
+    (data, diags)
+}
+
+fn inputs_dir(inputs: &[fablex_character::CharacterModInput], mod_id: &str) -> PathBuf {
+    inputs
+        .iter()
+        .find(|m| m.mod_id == mod_id)
+        .map(|m| m.mod_dir.clone())
+        .unwrap_or_default()
+}
+
+/// Builds the actor facts for `--explain-template`.
+pub fn explain_facts(
+    template: &str,
+    facts: &[String],
+    wear: &[String],
+    actor_id: Option<u64>,
+) -> Result<
+    (
+        fablex_bridge_api::ActorFacts,
+        Vec<fablex_bridge_api::EquippedItem>,
+    ),
+    String,
+> {
+    let mut f = fablex_bridge_api::ActorFacts {
+        template_id: template.to_owned(),
+        id: fablex_bridge_api::PersistentActorId(actor_id.unwrap_or(0)),
+        ..Default::default()
+    };
+    for kv in facts {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| format!("--explain-fact '{kv}': expected name=value"))?;
+        match k {
+            "body_type" => f.body_type = v.to_owned(),
+            "species" => f.species = v.to_owned(),
+            "faction" => f.faction = v.to_owned(),
+            "area" => f.area = v.to_owned(),
+            "age_class" => {
+                f.age_class = fablex_bridge_api::AgeClass::parse(v)
+                    .ok_or_else(|| format!("--explain-fact age_class={v}: use adult, child or unknown"))?;
+            }
+            other => {
+                return Err(format!(
+                    "--explain-fact: unknown fact '{other}' (body_type, species, faction, age_class, area)"
+                ))
+            }
+        }
+    }
+    let equipment = wear
+        .iter()
+        .map(|kv| {
+            kv.split_once('=')
+                .map(|(slot, item)| fablex_bridge_api::EquippedItem {
+                    slot: slot.to_owned(),
+                    item_id: item.to_owned(),
+                })
+                .ok_or_else(|| format!("--explain-wear '{kv}': expected slot=item"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((f, equipment))
+}
+
+fn run_explain_template(args: &CheckArgs, template: &str) -> Result<bool, String> {
+    let report = run_check_pipeline_with(
+        &args.mods_dir,
+        args.load_order.as_deref(),
+        args.game_build.as_deref(),
+        args.strict,
+        None,
+    )?;
+    let outcome = check_mods_dir(
+        &args.mods_dir,
+        &SceneCheckOptions {
+            load_order_path: args.load_order.clone(),
+            game_build: args.game_build.clone(),
+            available_domains: None,
+            available_capabilities: None,
+            base_documents: BTreeMap::new(),
+            strict: args.strict,
+            excluded_mods: Default::default(),
+        },
+    );
+    let (data, _) = load_character_data(&args.mods_dir, &outcome.resolved_mods);
+    let (facts, equipment) = explain_facts(
+        template,
+        &args.explain_facts,
+        &args.explain_wear,
+        args.explain_actor_id,
+    )?;
+    let mut out = data.explain_template(facts, equipment, args.explain_seed.unwrap_or(0));
+    if args.explain_actor_id.is_none() {
+        // Without an actor ID the pick is only an example: say so.
+        if let Some(body) = out
+            .get_mut("body")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            body.insert(
+                "note".into(),
+                "weighted and chance picks depend on the actor; pass --explain-actor-id for the exact pick".into(),
+            );
+        }
+    }
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+        );
+    } else {
+        print_explain_template(&out);
+    }
+    Ok(report.ok)
+}
+
+fn print_explain_template(out: &serde_json::Value) {
+    let s = |v: &serde_json::Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    println!("Template: {}", s(&out["template"]));
+    if let Some(tags) = out["tags"].as_array() {
+        println!(
+            "Tags: {}",
+            tags.iter().map(s).collect::<Vec<_>>().join(", ")
+        );
+    }
+    if !out["excluded_by"].is_null() {
+        println!(
+            "Excluded by the user's exclusion list: {}",
+            s(&out["excluded_by"])
+        );
+    }
+    let rules = out["body_rules"].as_array().cloned().unwrap_or_default();
+    if rules.is_empty() {
+        println!("Body rules: none match");
+    } else {
+        println!("Body rules that match, winner first:");
+        for r in &rules {
+            let picks: Vec<String> = r["picks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| format!("{} (weight {})", s(&p["package"]), p["weight"]))
+                .collect();
+            println!(
+                "  {}  mod {}  priority {}  {}: {}",
+                s(&r["rule"]),
+                s(&r["mod"]),
+                r["priority"],
+                s(&r["specificity"]),
+                picks.join(", ")
+            );
+        }
+    }
+    let body = &out["body"];
+    println!(
+        "Body: {}  ({})",
+        body["value"].as_str().unwrap_or("vanilla"),
+        s(&body["reason"])
+    );
+    if let Some(code) = body["code"].as_str() {
+        println!("  code: {code} (fablex explain {code})");
+    }
+    if let Some(note) = body["note"].as_str() {
+        println!("  note: {note}");
+    }
+}
+
 /// Executes `fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict]`.
 pub fn execute(args: &CheckArgs) -> Result<bool, String> {
+    if let Some(template) = args.explain_template.as_deref() {
+        return run_explain_template(args, template);
+    }
     let capabilities = args.capabilities.as_deref().map(parse_capability_list);
     let report = run_check_pipeline_with(
         &args.mods_dir,
@@ -162,6 +386,10 @@ pub fn run_check_pipeline_with(
         &shipped_assets,
         &[],
     ));
+
+    // 6. Character data: tags, body packages, rules, exclusion list (FX-E6xx).
+    let (_, character_diags) = load_character_data(mods_dir, &outcome.resolved_mods);
+    diagnostics.extend(character_diags);
 
     let ratings = outcome.report.content_ratings;
     Ok(

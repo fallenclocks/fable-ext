@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/character_exclusions.schema.json",
+  "title": "FableExt character exclusion list",
+  "description": "`FableExtMods/_user/character_exclusions.json`: the player's list of actors, templates and tags that no character mod may change. It beats every rule and every assignment.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "actors": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "oneOf": [
+          {
+            "type": "integer",
+            "minimum": 1
+          },
+          {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,19}$"
+          }
+        ]
+      },
+      "description": "Persistent actor IDs (number, or decimal string above 2^53)."
+    },
+    "templates": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "tags": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(?:core|[a-z0-9][a-z0-9_-]{1,63}):[a-z0-9_.-]{1,128}$"
+      }
+    }
+  }
+}
