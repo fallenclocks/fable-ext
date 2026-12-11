@@ -646,8 +646,8 @@ pub enum MeshCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Run the mesh lint rules (FX-E220 to FX-E233) on a `.modelbin`, a mod folder, or a
-    /// `FableExtMods/` folder. `fablex check` runs the same rules.
+    /// Run the mesh lint rules (FX-E220 to FX-E236) on a `.modelbin`, a `.gltf`/`.glb`, a mod
+    /// folder, or a `FableExtMods/` folder. `fablex check` runs the same rules on mods.
     Check {
         /// File, mod folder (with `manifest.json`) or mods folder.
         path: PathBuf,
@@ -663,5 +663,69 @@ pub enum MeshCommand {
         /// Fail on warnings too.
         #[arg(long)]
         strict: bool,
+        /// glTF only: sidecar file to use instead of `<name>.fablex.json` next to the glTF.
+        #[arg(long, value_name = "PATH")]
+        sidecar: Option<PathBuf>,
+        /// glTF only: target skeleton (from `fablex mesh export --skeleton-only`).
+        #[arg(long, value_name = "PATH")]
+        skeleton: Option<PathBuf>,
+        /// glTF only: the mod folder the mesh belongs to (for extra bone ids).
+        #[arg(long = "mod", value_name = "MOD_DIR")]
+        mod_dir: Option<PathBuf>,
+    },
+    /// Compile a glTF file (and its `<name>.fablex.json` sidecar) into a `.modelbin`. Runs every
+    /// check first and writes nothing when one fails. With `--mod`, also declares extra bones in
+    /// the mod's `character/extra_bones.json`.
+    Build {
+        /// The `.gltf` or `.glb` file.
+        gltf: PathBuf,
+        /// Output file. Default: `<mod>/assets/<sidecar target>`.
+        #[arg(short, long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// The mod folder the mesh belongs to.
+        #[arg(long = "mod", value_name = "MOD_DIR")]
+        mod_dir: Option<PathBuf>,
+        /// Sidecar file to use instead of `<name>.fablex.json` next to the glTF.
+        #[arg(long, value_name = "PATH")]
+        sidecar: Option<PathBuf>,
+        /// Target skeleton (from `fablex mesh export --skeleton-only`), overriding the sidecar.
+        #[arg(long, value_name = "PATH")]
+        skeleton: Option<PathBuf>,
+        /// Byte layout to write (see `fablex mesh layouts`). Default: the game's layout.
+        #[arg(long)]
+        layout: Option<String>,
+        /// Also fail on warnings.
+        #[arg(long)]
+        strict: bool,
+        /// Emit JSON: `{ "check": <fablex check envelope>, "build": {...} }`.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Convert a `.modelbin` to glTF (for a decodable version), or write its skeleton only, to
+    /// skin a new mesh against. The output stays on this machine: never ship game meshes.
+    Export {
+        /// A `.modelbin` file, or a `.zip` archive with `--entry`.
+        file: PathBuf,
+        /// Read this member of a `.zip` archive, in memory.
+        #[arg(long, value_name = "ARCHIVE_PATH")]
+        entry: Option<String>,
+        /// Output `.glb` (binary) or `.gltf` (text).
+        #[arg(short, long, value_name = "PATH")]
+        out: PathBuf,
+        /// Write the skeleton only (bones and rest pose, no meshes).
+        #[arg(long)]
+        skeleton_only: bool,
+    },
+    /// List the byte layouts `fablex mesh build --layout` can write.
+    Layouts {
+        /// Emit JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Write a made-up practice character (synthetic test layout) and its reference data into a
+    /// folder, to try the whole pipeline with no game files.
+    Sample {
+        /// Folder to write `sample_body.modelbin` and `sample_body.reference.json` into.
+        dir: PathBuf,
     },
 }

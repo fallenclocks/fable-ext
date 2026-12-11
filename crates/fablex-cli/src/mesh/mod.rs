@@ -1,20 +1,32 @@
-//! Mesh tooling behind `fablex mesh`: inspection (`info`), folder statistics (`survey`) and
-//! lint rules (`check`, also run by `fablex check`).
+//! Mesh tooling behind `fablex mesh`: inspection (`info`), folder statistics (`survey`), lint
+//! rules (`check`, also run by `fablex check`) and the compiler (`build` glTF to `.modelbin`,
+//! `export` back to glTF).
 //!
 //! Layering: `forzatech-formats` walks the `'Grub'` bundle; [`mod@decode`] turns blobs into the
 //! engine-neutral [`model::MeshModel`] (per bundle version, none registered yet); [`mod@info`] and
-//! [`mod@lint`] read that model; [`mod@survey`] only counts.
+//! [`mod@lint`] read that model; [`mod@survey`] only counts. The compiler reads glTF with
+//! [`mod@gltf_in`], writes bytes through a pluggable [`mod@layout`], decodes them again and
+//! compares by value ([`mod@compare`]), and writes glTF with [`mod@gltf_out`].
 
+pub mod compare;
 pub mod decode;
+pub mod extra_bones;
+pub mod gltf_in;
+pub mod gltf_out;
 pub mod info;
+pub mod layout;
 pub mod lint;
+pub mod math;
 pub mod model;
+pub mod pipeline;
+pub mod sample;
+pub mod sidecar;
 pub mod survey;
 
 use std::fs;
 use std::path::Path;
 
-use fablex_scene::Diagnostic;
+use fablex_scene::{Diagnostic, ErrorCode, Severity};
 use forzatech_formats::GrubBundle;
 
 use decode::{decode, DecodeOutcome};
@@ -52,16 +64,69 @@ pub struct FileLint {
 #[must_use]
 pub fn lint_bytes(bytes: &[u8], ctx: &LintContext<'_>) -> Option<FileLint> {
     let bundle = GrubBundle::parse(bytes).ok()?;
+    let mut pre = Vec::new();
+    if layout::synthetic::is_synthetic(&bundle) && !ctx.mod_id.is_empty() {
+        pre.push(
+            Diagnostic::new(
+                ErrorCode::FxE236,
+                Severity::Error,
+                "A shipped mesh is in the synthetic test layout, which the game cannot load".to_owned(),
+                vec![ctx.mod_id.to_owned()],
+                "It was built with `--layout synthetic-v1`, which exists only to test the tools.".to_owned(),
+                "Rebuild the mesh with a game layout (fablex mesh build without --layout synthetic-v1)."
+                    .to_owned(),
+            )
+            .with_location(ctx.location.to_owned()),
+        );
+    }
     Some(match decode(&bundle) {
         DecodeOutcome::Decoded(model) => FileLint {
-            diagnostics: lint(&model, ctx),
+            diagnostics: pre.into_iter().chain(lint(&model, ctx)).collect(),
             not_decoded: None,
         },
         DecodeOutcome::NotDecoded { reason } => FileLint {
-            diagnostics: Vec::new(),
+            diagnostics: pre,
             not_decoded: Some(reason),
         },
     })
+}
+
+/// Validates the mod's `character/extra_bones.json`: it parses, and every id is `<mod_id>:<bone>`
+/// with a valid bone name (`FX-E234`).
+pub fn check_extra_bones_file(mod_id: &str, mod_dir: &Path, diagnostics: &mut Vec<Diagnostic>) {
+    let loc = extra_bones::file_path(mod_dir).display().to_string();
+    let bad = |what: String, how: &str| {
+        Diagnostic::new(
+            ErrorCode::FxE234,
+            Severity::Error,
+            what,
+            vec![mod_id.to_owned()],
+            "The core cannot add these bones to the skeleton, so meshes using them would not move."
+                .to_owned(),
+            how.to_owned(),
+        )
+        .with_location(loc.clone())
+    };
+    match extra_bones::load(mod_dir) {
+        Err(e) => diagnostics.push(bad(
+            e,
+            "Rebuild the mesh with `fablex mesh build --mod` to rewrite the file.",
+        )),
+        Ok(file) => {
+            let prefix = format!("{mod_id}:");
+            for b in &file.bones {
+                let ok =
+                    b.id.strip_prefix(&prefix)
+                        .is_some_and(extra_bones::valid_bone_name);
+                if !ok {
+                    diagnostics.push(bad(
+                        format!("extra bone id '{}' is not '{prefix}<bone>'", b.id),
+                        "A mod may only declare bones under its own id; rebuild with `fablex mesh build --mod`.",
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// Lints every `.modelbin` under `<mod_dir>/assets/`. Returns the asset paths it saw (for the
@@ -74,6 +139,7 @@ pub fn lint_mod_meshes(
     let assets = mod_dir.join("assets");
     let mut shipped = Vec::new();
     let mut not_decoded = 0usize;
+    check_extra_bones_file(mod_id, mod_dir, diagnostics);
     if !assets.is_dir() {
         return (shipped, not_decoded);
     }

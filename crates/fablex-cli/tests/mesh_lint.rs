@@ -49,23 +49,15 @@ fn clean_model() -> MeshModel {
             min: [0.0, 0.0, 0.0],
             max: [1.0, 1.0, 0.0],
         }),
+        morphs: Vec::new(),
     };
     MeshModel {
         meshes: vec![part("body_lod0", 0b01), part("body_lod1", 0b10)],
         skeleton: Some(Skeleton {
             bones: vec![
-                Bone {
-                    name: "root".into(),
-                    parent: None,
-                },
-                Bone {
-                    name: "spine".into(),
-                    parent: Some(0),
-                },
-                Bone {
-                    name: "head".into(),
-                    parent: Some(1),
-                },
+                Bone::new("root", None),
+                Bone::new("spine", Some(0)),
+                Bone::new("head", Some(1)),
             ],
         }),
         materials: vec![MaterialBinding {
