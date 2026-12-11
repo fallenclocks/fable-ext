@@ -253,6 +253,12 @@ fn class_names(ty: &str) -> Vec<String> {
 }
 
 fn code(text: &str) -> String {
+    format!("`{text}`")
+}
+
+/// Inline code inside a Markdown table cell: pipes must be escaped so GFM
+/// does not split the cell.
+fn code_cell(text: &str) -> String {
     format!("`{}`", text.replace('|', "\\|"))
 }
 
@@ -313,7 +319,7 @@ fn write_function(out: &mut String, f: &LuaFunction, note: Option<&FunctionNote>
                 out,
                 "| `{}` | {} | {} |",
                 p.name,
-                code(&p.ty),
+                code_cell(&p.ty),
                 notes.join("; ")
             );
         }
@@ -363,7 +369,7 @@ fn write_class(out: &mut String, class: &LuaClass, api: &LuaApi) {
                 out,
                 "| `{}` | {} | {} |",
                 field.name,
-                code(&field.ty),
+                code_cell(&field.ty),
                 notes.join("; ")
             );
         }

@@ -3,7 +3,7 @@ title: Install FableExt (players)
 description: The short install guide for players, with Mod Organizer 2, Vortex or by hand, checking the install, fixes and uninstalling.
 ---
 
-FableExt is a requirement for other mods. It doesn't change the game by itself: install it once, then install the mods that need it. FableExt plays the role SKSE and Address Library play for Skyrim ([more on that](/getting-started/coming-from-other-games/)). This page is the same guide as the Install tab on FableExt's Nexus page. Mod authors and anyone who wants every detail should read [Installation & Proton](/getting-started/installation/).
+FableExt is a requirement for other mods. It doesn't change the game by itself: install it once, then install the mods that need it. FableExt plays the role SKSE and Address Library play for Skyrim ([more on that](/getting-started/coming-from-other-games/)). This page is the same guide as the Install tab on FableExt's Nexus page. Mod authors and anyone who wants every detail should read [Installation (full reference)](/getting-started/installation/).
 
 You need one download from the Nexus page (or [GitHub releases](https://github.com/fallenclocks/fable-ext/releases)): the **FableExt runtime** (`fable-ext-<version>-win64-runtime.zip`). It includes the ID table, the small data file that tells FableExt where things are in your version of the game.
 

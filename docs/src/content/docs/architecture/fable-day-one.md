@@ -61,7 +61,7 @@ The Steam app ID (`2769570`) is already confirmed from the store page.
 
 - [ ] Set `FABLE_EXE_NAME` on the runner to the `ExeRel` from step 3, and restart the runner so it picks it up.
 - [ ] Run the **Address library regeneration** workflow (Actions > Address library regeneration > Run workflow on `main`). The `regen` job runs on the PC, reads the Steam build ID from `appmanifest_2769570.acf` and the EXE in place, and opens a pull request that changes only `data/addrlib/fablex-ids.json`.
-- [ ] Review that pull request. IDs reported as **broken** need a new signature before anything that uses them works; until then, mods that need them are disabled with `FX-E304`, which is the designed behaviour.
+- [ ] Review that pull request. IDs reported as **broken** need a new signature before anything that uses them works; until then, mods that need them are disabled with `FX-E304`, which is the designed behavior.
 - [ ] After every game update: run the workflow again (or enable its schedule once the runner is stable).
 
 The self-test itself does not need this table: it makes a stand-in table from the EXE on the PC, which never leaves it.

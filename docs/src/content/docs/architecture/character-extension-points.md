@@ -162,7 +162,7 @@ These depend on engine systems nobody outside the studio has seen. If the game p
 
 **Content rating.** `manifest.json` gains an optional `content_rating` (`"general"` by default, or `"mature"`). It is information only: it is passed to mod managers so a collection or profile can see which mods are mature-rated, and it is shown in `fablex check`. The host's own adult tag remains the authority for what a mod page must be tagged as.
 
-**Child characters.** Fable lets the player have children, so child actors exist in this game. The core does not restrict what a mod may do to them: like the script extenders in other ecosystems, it is neutral tooling, and it cannot see what a mesh, texture or animation depicts. Responsibility sits with mod authors and with the host's rules, summarised in [Rules for mods built on these hooks](#rules-for-mods-built-on-these-hooks).
+**Child characters.** Fable lets the player have children, so child actors exist in this game. The core does not restrict what a mod may do to them: like the script extenders in other ecosystems, it is neutral tooling, and it cannot see what a mesh, texture or animation depicts. Responsibility sits with mod authors and with the host's rules, summarized in [Rules for mods built on these hooks](#rules-for-mods-built-on-these-hooks).
 
 The core gives authors what they need to meet those rules:
 

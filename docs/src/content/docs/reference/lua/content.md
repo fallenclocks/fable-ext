@@ -35,7 +35,7 @@ The record with this full ID, or nil.
 | :--- | :--- | :--- |
 | `id` | `string` |  |
 
-**Returns:** `FablexContentRecord\|nil` record
+**Returns:** `FablexContentRecord|nil` record
 
 **Errors:** Raises an error when `id` is not a string. An unknown ID returns nil.
 

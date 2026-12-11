@@ -22,7 +22,7 @@ Sets this mod's value on a morph channel of an actor. Every mod's value is added
 | `value` | `number` |  |
 | `opts` | `FablexMorphOptions` | optional |
 
-**Returns:** `"applied"\|"pending"\|"not_applied_yet"\|nil` status, `string?` error
+**Returns:** `"applied"|"pending"|"not_applied_yet"|nil` status, `string?` error
 
 ```lua
 local player = fablex.actors.player()
@@ -163,4 +163,4 @@ end
 
 ### `FablexActorRef`
 
-`integer\|string\|FablexActorFacts\|{handle?: integer, id?: integer\|string, persistent_id?: integer\|string}`
+`integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}`

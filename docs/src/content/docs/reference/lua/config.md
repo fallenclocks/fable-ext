@@ -104,4 +104,4 @@ end)
 
 ### `FablexJsonValue`
 
-`FablexJsonScalar\|FablexJsonValue[]\|table<string, FablexJsonValue>`
+`FablexJsonScalar|FablexJsonValue[]|table<string, FablexJsonValue>`

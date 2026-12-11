@@ -1,6 +1,6 @@
 ---
 title: CLI Reference (fablex)
-description: Command reference for fablex new, run, check, inspect, mesh, pack, codegen, recon, doctor, explain and api.
+description: Command reference for fablex new, run, dev, check, inspect, mesh, pack, codegen, recon, addrlib, explore, doctor, explain and api.
 ---
 
 The `fablex` executable (`crates/fablex-cli`) is the cross-platform developer and CI tool for FableExt.

@@ -19,7 +19,7 @@ Only binaries built from this repository by its public release workflow ([`relea
 | `fablex_core.dll`, `fablex-crashwatch.exe`, `fablex.exe` | runtime |
 | `fablex.exe`, `fablex-mock.exe` | SDK and CLI |
 
-Nothing else is signed: not third-party mods, not files built on someone's own machine, not nightly or pull request builds. Third-party code inside our binaries comes only from the dependencies listed in each release's `THIRD-PARTY-NOTICES.html`, which CI checks for licence and source (`cargo-deny`).
+Nothing else is signed: not third-party mods, not files built on someone's own machine, not nightly or pull request builds. Third-party code inside our binaries comes only from the dependencies listed in each release's `THIRD-PARTY-NOTICES.html`, which CI checks for license and source (`cargo-deny`).
 
 ## Who can do what
 
@@ -32,7 +32,7 @@ All maintainer accounts must use two-factor authentication. How someone becomes 
 
 ## How a release is made
 
-1. Every change reaches `main` through a pull request with passing CI (build and tests on Windows and Linux, licence checks, and the [clean-room](https://github.com/fallenclocks/fable-ext/blob/main/CLEAN_ROOM.md) content guard). `main` has linear history.
+1. Every change reaches `main` through a pull request with passing CI (build and tests on Windows and Linux, license checks, and the [clean-room](https://github.com/fallenclocks/fable-ext/blob/main/CLEAN_ROOM.md) content guard). `main` has linear history.
 2. A maintainer tags the release commit. `release.yml` builds every binary on GitHub-hosted runners, packages the archives and writes `SHA256SUMS.txt`.
 3. With signing in place, the workflow sends the unsigned binaries to SignPath, an approver approves the request, and the signed files go into the archives before the hashes are taken.
 4. The GitHub release and the Nexus Mods files are uploaded from that workflow run's output. Release notes link to the run.

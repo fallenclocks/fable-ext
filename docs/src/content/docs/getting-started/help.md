@@ -29,6 +29,6 @@ FableExt has one maintainer today and wants more. A contributor who has had seve
 
 ## Who owns what
 
-FableExt is a community project, not a company product. Its code is open source under the MPL-2.0 and MIT licences (see [Licensing](/reference/licensing/)), so anyone can fork it.
+FableExt is a community project, not a company product. Its code is open source under the MPL-2.0 and MIT licenses (see [Licensing](/reference/licensing/)), so anyone can fork it.
 
-The project's name, the GitHub repository, the docs domain and the Nexus Mods page are held on the project's behalf. They can and will be handed to co-maintainers, so the project does not depend on one person staying active. If the maintainers stop answering for a long time, active contributors should open an issue asking for a handover; if nobody answers, they are free to fork under a new name, and the licences allow it.
+The project's name, the GitHub repository, the docs domain and the Nexus Mods page are held on the project's behalf. They can and will be handed to co-maintainers, so the project does not depend on one person staying active. If the maintainers stop answering for a long time, active contributors should open an issue asking for a handover; if nobody answers, they are free to fork under a new name, and the licenses allow it.

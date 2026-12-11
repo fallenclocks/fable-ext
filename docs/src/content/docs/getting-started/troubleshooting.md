@@ -531,6 +531,14 @@ A script mod was slowing your game down too much, so FableExt stopped it to prot
 
 *For the mod's author:* Spread work across frames with `fablex.task`, or raise `lua_limits` if the cost is justified.
 
+### `FX-E403`: FableExt could not save or load its extra save data
+
+Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.
+
+1. Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.
+2. Keep any `.fablex.corrupt` or `.fablex.unread` file and send it with your bug report.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
 ### `FX-E404`: A Lua mod uses an old FableExt function
 
 The mod calls a function that has a newer replacement. It still works; this is a note for the mod's author.
@@ -539,14 +547,6 @@ The mod calls a function that has a newer replacement. It still works; this is a
 2. If you want the note gone, check the mod's Nexus page for an update.
 
 *For the mod's author:* Switch to the replacement named in the message. Deprecated functions keep working for at least six months; see the stability policy.
-
-### `FX-E403`: FableExt could not save or load its extra save data
-
-Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.
-
-1. Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.
-2. Keep any `.fablex.corrupt` or `.fablex.unread` file and send it with your bug report.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
 ### `FX-E405`: A mod's DLL crashed the game
 

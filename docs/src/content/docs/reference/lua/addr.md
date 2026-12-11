@@ -121,7 +121,7 @@ Reads field `id` of the object at `object` (an address from a hook argument, `de
 | `object` | `integer` |  |
 | `id` | `string` |  |
 
-**Returns:** `(integer\|number\|boolean)?` value, `string?` error
+**Returns:** `(integer|number|boolean)?` value, `string?` error
 
 **Errors:** Raises an error for an ID that is not in the mod's `requires_ids`. Returns nil and an error for a null or unreadable object.
 

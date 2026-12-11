@@ -72,13 +72,13 @@ throttle_slow_mods = true
 
 [dev]
 # Watch mods' scripts/ folders and hot-reload Lua on change. Off for players.
-hot_reload = true
+# hot_reload = true
 # Test beds only: fire world-ready after this many frames.
-world_ready_after_frames = 600
+# world_ready_after_frames = 600
 # Pretend to be this game build when checking game_build_range. Without this or a
 # file version in the game executable, build gating is skipped (FX-W002); Steam build
 # ids are logged but never compared against game_build_range.
-game_build_override = "1.0.0.0"
+# game_build_override = "1.0.0.0"
 
 [lifecycle]
 # The game's save folder (%VAR% expanded). Used to find the save file when the
