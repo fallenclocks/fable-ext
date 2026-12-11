@@ -1,0 +1,12 @@
+line-length = 120
+target-version = "py311"
+
+[format]
+line-ending = "lf"
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]  # the formatter wraps code; long strings stay readable
+
+[lint.isort]
+known-first-party = ["fablex_mesh_tools", "scenes"]
