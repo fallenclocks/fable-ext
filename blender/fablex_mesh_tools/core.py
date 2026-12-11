@@ -276,15 +276,16 @@ def limit_and_normalize(obj, limit: int) -> None:
     """Keeps the `limit` strongest bone weights per vertex and makes each vertex sum to one."""
     deform = _deform_group_indices(obj)
     for v in obj.data.vertices:
-        groups = [g for g in v.groups if g.group in deform and g.weight > 0.0]
-        groups.sort(key=lambda g: g.weight, reverse=True)
-        for g in groups[limit:]:
-            obj.vertex_groups[g.group].remove([v.index])
+        # Copy (group, weight) first: removing a group invalidates the vertex's group list.
+        groups = [(g.group, g.weight) for g in v.groups if g.group in deform and g.weight > 0.0]
+        groups.sort(key=lambda g: g[1], reverse=True)
+        for group, _ in groups[limit:]:
+            obj.vertex_groups[group].remove([v.index])
         kept = groups[:limit]
-        total = sum(g.weight for g in kept)
+        total = sum(w for _, w in kept)
         if total > 0.0:
-            for g in kept:
-                obj.vertex_groups[g.group].add([v.index], g.weight / total, "REPLACE")
+            for group, w in kept:
+                obj.vertex_groups[group].add([v.index], w / total, "REPLACE")
 
 
 def _deform_group_indices(obj) -> set[int]:
