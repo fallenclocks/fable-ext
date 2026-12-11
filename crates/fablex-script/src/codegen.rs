@@ -233,8 +233,9 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
     writeln!(
         out,
         "---An actor: a handle (integer, goes stale when the actor unloads), a persistent ID\n\
-         ---(decimal string) or a table with `handle`, `id` or `persistent_id`.\n\
-         ---@alias FablexActorRef integer|string|{{handle?: integer, id?: integer|string, persistent_id?: integer|string}}\n\n\
+         ---(decimal string) or a table with `handle`, `id` or `persistent_id`, such as the facts\n\
+         ---that `fablex.actors.player`, `get` and `loaded` return.\n\
+         ---@alias FablexActorRef integer|string|FablexActorFacts|{{handle?: integer, id?: integer|string, persistent_id?: integer|string}}\n\n\
          ---@class FablexActorFilter\n\
          ---@field templates? string[] the actor's template is one of these\n\
          ---@field tags? string[] same as tags_any\n\
@@ -260,12 +261,13 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param actor FablexActorRef\n\
          ---@return FablexActorFacts?\n\
          function FablexActors.get(actor) end\n\n\
-         ---The player's handle, or nil before the player exists.\n\
-         ---@return integer?\n\
+         ---The player's facts (usable wherever an actor is expected), or nil before the player exists.\n\
+         ---@return FablexActorFacts?\n\
          function FablexActors.player() end\n\n\
-         ---Iterates loaded actors (handles), optionally filtered.\n\
+         ---Iterates loaded actors, optionally filtered. Each step gives the actor's facts, which\n\
+         ---can be passed wherever an actor is expected.\n\
          ---@param filter? FablexActorFilter\n\
-         ---@return fun(): integer?\n\
+         ---@return fun(): FablexActorFacts?\n\
          function FablexActors.loaded(filter) end\n\n\
          ---@class FablexTagInfo\n\
          ---@field tag string\n\

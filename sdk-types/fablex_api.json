@@ -416,11 +416,11 @@
     {
       "path": "fablex.actors.player",
       "signature": "fablex.actors.player()",
-      "description": "The player's handle, or nil before the player exists.",
+      "description": "The player's facts (usable wherever an actor is expected), or nil before the player exists.",
       "params": [],
       "returns": [
         {
-          "type": "integer?",
+          "type": "FablexActorFacts?",
           "name": "",
           "description": ""
         }
@@ -429,7 +429,7 @@
     {
       "path": "fablex.actors.loaded",
       "signature": "fablex.actors.loaded(filter)",
-      "description": "Iterates loaded actors (handles), optionally filtered.",
+      "description": "Iterates loaded actors, optionally filtered. Each step gives the actor's facts, which can be passed wherever an actor is expected.",
       "params": [
         {
           "name": "filter",
@@ -440,7 +440,7 @@
       ],
       "returns": [
         {
-          "type": "fun(): integer?",
+          "type": "fun(): FablexActorFacts?",
           "name": "",
           "description": ""
         }
@@ -3091,7 +3091,7 @@
     },
     {
       "name": "FablexActorRef",
-      "type": "integer|string|{handle?: integer, id?: integer|string, persistent_id?: integer|string}",
+      "type": "integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}",
       "values": []
     }
   ]

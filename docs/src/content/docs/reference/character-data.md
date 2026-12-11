@@ -146,10 +146,10 @@ One list for every character mod: body rules, explicit assignments and later reg
 
 ```lua
 -- Actors
-local me = fablex.actors.player()                 -- handle or nil
+local me = fablex.actors.player()                 -- facts table, or nil before the player exists
 local facts = fablex.actors.get(me)               -- {handle, id, template, body_type, species, faction, age_class, area}
 for actor in fablex.actors.loaded({ tags = { "my_bodies:guards" } }) do
-  fablex.log.info("guard " .. tostring(actor))
+  fablex.log.info("guard " .. actor.id)           -- each step gives the actor's facts
 end
 
 -- Tags
@@ -168,7 +168,7 @@ local status, err = fablex.bodies.assign(actor, "my_bodies:athletic", { exclusiv
 fablex.bodies.clear(actor)                        -- drop this mod's assignment
 ```
 
-An actor can be passed as a handle (integer), a persistent ID (string) or a table with `handle`, `id` or `persistent_id`. Handles go stale when an actor unloads; persistent IDs do not. Writes to an actor that is not loaded are kept and replayed when its model is ready.
+An actor can be passed as a handle (integer), a persistent ID (string) or a table with `handle`, `id` or `persistent_id`, such as the facts that `player`, `get` and `loaded` return. Handles go stale when an actor unloads; persistent IDs do not. Writes to an actor that is not loaded are kept and replayed when its model is ready.
 
 ## Actor events
 
