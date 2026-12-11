@@ -98,4 +98,4 @@ end
 
 ### `FablexActorRef`
 
-`integer\|string\|FablexActorFacts\|{handle?: integer, id?: integer\|string, persistent_id?: integer\|string}`
+`integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}`

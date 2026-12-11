@@ -36,7 +36,7 @@ Enable Recon Mode in the config file. The environment variable also works, but o
    FABLEX_RECON=1
    ```
 
-On **Steam Deck / SteamOS / Proton**, Wine ignores local proxy DLLs unless overridden in **Steam → Fable → Properties → Launch Options** (see [Installation & Proton Setup](/getting-started/installation/)):
+On **Steam Deck / SteamOS / Proton**, Wine ignores local proxy DLLs unless overridden in **Steam → Fable → Properties → Launch Options** (see [Installation (full reference)](/getting-started/installation/)):
 
 ```text
 WINEDLLOVERRIDES="version=n,b" %command%

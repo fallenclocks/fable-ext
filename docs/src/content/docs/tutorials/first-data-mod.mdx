@@ -59,7 +59,15 @@ value changed. The full list of operations is in [Tier 1: Patches & Assets](/coo
 ## 3. Preview the result
 
 `fablex inspect` applies your patch to a data file and shows what changed and which mod
-changed it. The finished example ships a small `Economy.bxml` to try it on:
+changed it. To preview the scaffolded `patches/sample.patch.json` against the sample file
+in `my-prices`, run:
+
+```bash
+fablex inspect assets/Media/Data/Sample.bxml --patches .. --trace --diff
+```
+
+From a checkout of the FableExt repository, the finished example ships a small
+`Economy.bxml` to try the full `bowerstone_economy.patch.json` on:
 
 ```bash
 fablex inspect examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml \

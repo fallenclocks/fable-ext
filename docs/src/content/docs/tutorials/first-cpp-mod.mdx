@@ -93,7 +93,7 @@ How it fits together:
   `on_world_pre_init`, `on_world_ready`, `on_tick` (every frame, with the frame time) and
   `on_unload`. Override the ones you need. Keep state in your class.
 - **`host()`** is a `fablex::Host`: `info`/`warn`/`error` log lines, `emit` and `subscribe`
-  for events (any Lua or native mod can listen), `config_int`/`config_bool`/`config_value`
+  for events (any Lua or native mod can listen), `config_int`/`config_float`/`config_bool`/`config_value`
   for flat settings (`config_toml()` gives the whole file), `cosave_get`/`cosave_set` for
   data kept with the save, and `resolve_id` for game code. It stays valid until `on_unload`
   returns.

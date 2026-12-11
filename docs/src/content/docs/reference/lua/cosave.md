@@ -177,4 +177,4 @@ Methods: [`FablexActorCoSave:get`](#fablexactorcosaveget), [`FablexActorCoSave:s
 
 ### `FablexJsonValue`
 
-`FablexJsonScalar\|FablexJsonValue[]\|table<string, FablexJsonValue>`
+`FablexJsonScalar|FablexJsonValue[]|table<string, FablexJsonValue>`

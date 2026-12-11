@@ -72,4 +72,4 @@ fablex.events.emit("bounty_board:claimed", { gold = 100 })
 
 ### `FablexJsonValue`
 
-`FablexJsonScalar\|FablexJsonValue[]\|table<string, FablexJsonValue>`
+`FablexJsonScalar|FablexJsonValue[]|table<string, FablexJsonValue>`

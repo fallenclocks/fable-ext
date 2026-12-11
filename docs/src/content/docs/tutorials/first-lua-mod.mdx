@@ -18,6 +18,7 @@ the **Lua** extension (by sumneko) gives you autocomplete for the whole API.
 
 ```bash
 fablex new first-lua-mod --lang lua
+cd first-lua-mod
 ```
 
 That makes a folder you can run straight away:
@@ -39,7 +40,7 @@ first-lua-mod/
 ## 2. Run it without the game
 
 ```bash
-fablex run first-lua-mod
+fablex run .
 ```
 
 ```text
@@ -67,7 +68,7 @@ underlined before you ever run it.
 Start the mock game in watch mode and leave it running:
 
 ```bash
-fablex run first-lua-mod --watch
+fablex run . --watch
 ```
 
 Now replace `config.defaults.toml` with the mod's settings:
@@ -133,8 +134,8 @@ out of the real `FableExtMods/`.)
 ## 6. Check and package it
 
 ```bash
-fablex check FableExtMods               # or any folder that holds your mods
-fablex pack first-lua-mod --fomod       # first-lua-mod.zip, ready for Nexus or MO2
+fablex check .                          # validate this mod (or pass a folder of mods)
+fablex pack . --fomod                   # first-lua-mod.zip, ready for Nexus or MO2
 ```
 
 `fablex pack` leaves out the editor files (`.fablex/`, `.vscode/`, `.luarc.json`).

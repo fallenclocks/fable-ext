@@ -59,7 +59,7 @@ Assigns a body package to one actor, stored in this mod's per-actor co-save. Ret
 | `package` | `string` |  |
 | `opts` | `{exclusive?: boolean}` | optional |
 
-**Returns:** `"applied"\|"pending"\|"not_applied_yet"\|nil` status, `string?` error
+**Returns:** `"applied"|"pending"|"not_applied_yet"|nil` status, `string?` error
 
 ```lua
 local player = fablex.actors.player()
@@ -119,4 +119,4 @@ end
 
 ### `FablexActorRef`
 
-`integer\|string\|FablexActorFacts\|{handle?: integer, id?: integer\|string, persistent_id?: integer\|string}`
+`integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}`

@@ -1,6 +1,6 @@
 ---
-title: "Cookbook: UI, Shops, Meshes & Quests"
-description: Copy-pasteable recipes across character meshes, DX12 UI overlays, economy shop pricing, and world quest hooks.
+title: "RPG domain recipes (parked)"
+description: Parked 0.x-experimental recipes across character meshes, menu events, economy shop pricing, and world quest hooks (not available at launch).
 ---
 
 Practical recipes combining Tier 1 `.patch.json` edits, Tier 2 Lua 5.4 scripts, and the six capability-gated `0.x-experimental` RPG domains (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`).
@@ -50,7 +50,7 @@ end
 
 ## Recipe 3: React to Menus (`ui`)
 
-The `ui` domain tells a mod when game menus open and close, and whether the FableExt overlay is on. Lua mods cannot draw their own windows yet; see [Overlay windows](/reference/overlay-windows/).
+The parked `ui` domain tells a mod when game menus open and close, and whether the FableExt overlay is on. For drawing your own interactive Lua overlay windows today, use [`fablex.ui`](/reference/lua/ui/) instead; see [Overlay windows](/reference/overlay-windows/).
 
 ```lua
 function on_world_ready()
