@@ -1,0 +1,27 @@
+---
+// Release / patch-day data from GitHub: rendered at build time, then refreshed in the
+// browser so the page is current between docs deploys. See src/lib/github.ts.
+import { githubDataForBuild, renderView, type LiveView } from '../lib/github';
+
+interface Props {
+  view: LiveView;
+}
+const { view } = Astro.props;
+const html = renderView(view, await githubDataForBuild());
+---
+<div class="fx-live" data-fx-live={view} set:html={html} />
+
+<script>
+  import { fetchGithubData, renderView, type LiveView } from '../lib/github';
+
+  const boxes = document.querySelectorAll<HTMLElement>('[data-fx-live]');
+  if (boxes.length > 0) {
+    fetchGithubData()
+      .then((data) => {
+        for (const box of boxes) box.innerHTML = renderView(box.dataset.fxLive as LiveView, data);
+      })
+      .catch(() => {
+        // Keep the build-time copy (GitHub rate limit or offline).
+      });
+  }
+</script>
