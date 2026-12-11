@@ -719,7 +719,10 @@ mod tests {
             end)
             "#,
         );
-        let mut o = opts(vec![dir], &["window shown=true", "slept 8 h (sleep), day 1"]);
+        let mut o = opts(
+            vec![dir],
+            &["window shown=true", "slept 8 h (sleep), day 1"],
+        );
         o.frames = 40;
         let report = run(&o);
         assert!(report.passed(), "{report:?}");

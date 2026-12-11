@@ -23,6 +23,18 @@ pub const MESH_INFO_SCHEMA_JSON: &str = include_str!("../../../schemas/mesh_info
 /// Raw source of `schemas/mesh_survey.schema.json`.
 pub const MESH_SURVEY_SCHEMA_JSON: &str = include_str!("../../../schemas/mesh_survey.schema.json");
 
+/// Raw source of `schemas/character_tags.schema.json`.
+pub const CHARACTER_TAGS_SCHEMA_JSON: &str =
+    include_str!("../../../schemas/character_tags.schema.json");
+
+/// Raw source of `schemas/character_bodies.schema.json`.
+pub const CHARACTER_BODIES_SCHEMA_JSON: &str =
+    include_str!("../../../schemas/character_bodies.schema.json");
+
+/// Raw source of `schemas/character_exclusions.schema.json`.
+pub const CHARACTER_EXCLUSIONS_SCHEMA_JSON: &str =
+    include_str!("../../../schemas/character_exclusions.schema.json");
+
 /// Which locked schema contract to validate against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SchemaKind {
@@ -38,6 +50,12 @@ pub enum SchemaKind {
     MeshInfo,
     /// `schemas/mesh_survey.schema.json` (`fablex mesh survey --json` output)
     MeshSurvey,
+    /// `schemas/character_tags.schema.json` (`character/tags.json` in a mod)
+    CharacterTags,
+    /// `schemas/character_bodies.schema.json` (`character/bodies.json` in a mod)
+    CharacterBodies,
+    /// `schemas/character_exclusions.schema.json` (the player's character exclusion list)
+    CharacterExclusions,
 }
 
 impl SchemaKind {
@@ -51,6 +69,9 @@ impl SchemaKind {
             Self::ConfigUi => CONFIG_UI_SCHEMA_JSON,
             Self::MeshInfo => MESH_INFO_SCHEMA_JSON,
             Self::MeshSurvey => MESH_SURVEY_SCHEMA_JSON,
+            Self::CharacterTags => CHARACTER_TAGS_SCHEMA_JSON,
+            Self::CharacterBodies => CHARACTER_BODIES_SCHEMA_JSON,
+            Self::CharacterExclusions => CHARACTER_EXCLUSIONS_SCHEMA_JSON,
         }
     }
 
@@ -64,6 +85,9 @@ impl SchemaKind {
             Self::ConfigUi => "schemas/config_ui.schema.json",
             Self::MeshInfo => "schemas/mesh_info.schema.json",
             Self::MeshSurvey => "schemas/mesh_survey.schema.json",
+            Self::CharacterTags => "schemas/character_tags.schema.json",
+            Self::CharacterBodies => "schemas/character_bodies.schema.json",
+            Self::CharacterExclusions => "schemas/character_exclusions.schema.json",
         }
     }
 }
@@ -76,6 +100,9 @@ pub struct SchemaSuite {
     config_ui: Validator,
     mesh_info: Validator,
     mesh_survey: Validator,
+    character_tags: Validator,
+    character_bodies: Validator,
+    character_exclusions: Validator,
 }
 
 impl fmt::Debug for SchemaSuite {
@@ -94,6 +121,9 @@ impl SchemaSuite {
             config_ui: compile_one(SchemaKind::ConfigUi)?,
             mesh_info: compile_one(SchemaKind::MeshInfo)?,
             mesh_survey: compile_one(SchemaKind::MeshSurvey)?,
+            character_tags: compile_one(SchemaKind::CharacterTags)?,
+            character_bodies: compile_one(SchemaKind::CharacterBodies)?,
+            character_exclusions: compile_one(SchemaKind::CharacterExclusions)?,
         })
     }
 
@@ -107,6 +137,9 @@ impl SchemaSuite {
             SchemaKind::ConfigUi => &self.config_ui,
             SchemaKind::MeshInfo => &self.mesh_info,
             SchemaKind::MeshSurvey => &self.mesh_survey,
+            SchemaKind::CharacterTags => &self.character_tags,
+            SchemaKind::CharacterBodies => &self.character_bodies,
+            SchemaKind::CharacterExclusions => &self.character_exclusions,
         };
         validator
             .iter_errors(instance)

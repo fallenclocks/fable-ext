@@ -15,6 +15,7 @@ fablex-abi.workspace = true
 fablex-sdk.workspace = true
 fablex-bridge-api.workspace = true
 fablex-scene.workspace = true
+fablex-character.workspace = true
 fablex-addrlib.workspace = true
 mlua.workspace = true
 serde.workspace = true
