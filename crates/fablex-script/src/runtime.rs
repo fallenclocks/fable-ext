@@ -189,6 +189,8 @@ pub(crate) struct HostShared {
     /// Per-mod cheat settings (damage multiplier, god mode) combined before they reach
     /// the gameplay bridge; see [`crate::gameplay::GameplayArbiter`].
     pub gameplay_arbiter: Mutex<crate::gameplay::GameplayArbiter>,
+    /// New content records behind `fablex.content` (none until the runtime installs them).
+    pub content: RwLock<Option<Arc<fablex_scene::ContentRegistry>>>,
 }
 
 impl HostShared {
@@ -232,6 +234,7 @@ impl HostShared {
             deprecation_warned: Mutex::new(BTreeSet::new()),
             overlay_ui: RwLock::new(None),
             gameplay_arbiter: Mutex::new(crate::gameplay::GameplayArbiter::default()),
+            content: RwLock::new(None),
         }
     }
 

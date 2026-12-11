@@ -167,6 +167,7 @@ fn run_explain_template(args: &CheckArgs, template: &str) -> Result<bool, String
             base_documents: BTreeMap::new(),
             strict: args.strict,
             excluded_mods: Default::default(),
+            known_base_items: None,
         },
     );
     let (data, _) = load_character_data(&args.mods_dir, &outcome.resolved_mods);
@@ -320,6 +321,7 @@ pub fn run_check_pipeline_with(
         base_documents: BTreeMap::new(),
         strict,
         excluded_mods: Default::default(),
+        known_base_items: None,
     };
 
     let initial_outcome = check_mods_dir(mods_dir, &base_opts);

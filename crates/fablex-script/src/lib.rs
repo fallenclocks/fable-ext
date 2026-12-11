@@ -16,6 +16,7 @@ mod character;
 mod character_lua;
 pub mod codegen;
 pub mod console;
+mod content_lua;
 pub mod deprecation;
 pub mod events;
 pub mod explorer_text;

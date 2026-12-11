@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/content.schema.json",
+  "title": "FableExt content records",
+  "description": "A mod's `content/*.json`: new items it adds to the game, and `ext` data it adds to other mods' items. Full IDs are `<mod_id>:<name>`; a mod declares IDs in its own namespace only. Checked by `fablex check` (FX-E240 to FX-W244).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "description": "Format version. Optional; 1 when absent."
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/item" },
+      "description": "New items."
+    },
+    "extend": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/extend" },
+      "description": "ext keys added to records other mods declare. The mod must depend on the record's mod."
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^([a-z0-9][a-z0-9_-]*:)?[a-z0-9][a-z0-9_./-]*$"
+    },
+    "item": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "template"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id",
+          "description": "The name (core adds `<mod_id>:`), or the full ID in the mod's own namespace."
+        },
+        "template": {
+          "$ref": "#/$defs/id",
+          "description": "The existing item the engine copies: `fable:<name>` for a base-game item, a bare name for one of this mod's items, `<mod_id>:<name>` for a dependency's item."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Display name."
+        },
+        "assets": {
+          "type": "object",
+          "maxProperties": 32,
+          "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+          "additionalProperties": {
+            "type": "string",
+            "description": "`path` = this mod's new_assets/path; `<mod_id>:path` = another mod's new file; `fable:path` = a file the game ships."
+          },
+          "description": "Asset role (mesh, icon, ...) to file."
+        },
+        "ext": { "$ref": "#/$defs/ext" }
+      }
+    },
+    "extend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "ext"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]*:[a-z0-9][a-z0-9_./-]*$",
+          "description": "Full ID of the record to extend."
+        },
+        "ext": { "$ref": "#/$defs/ext" }
+      }
+    },
+    "ext": {
+      "type": "object",
+      "maxProperties": 64,
+      "propertyNames": { "pattern": "^[a-z0-9_.-]{1,64}/[a-z0-9_.-]{1,64}$" },
+      "description": "Framework data: `<framework>/<key>` to any JSON value (16 KiB each). Core stores it and never reads it."
+    }
+  }
+}

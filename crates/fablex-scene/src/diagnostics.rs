@@ -137,6 +137,16 @@ pub enum ErrorCode {
     FxE235,
     /// A shipped mesh uses the synthetic test layout the game cannot load.
     FxE236,
+    /// A content file (`content/*.json`) cannot be read or does not match the schema.
+    FxE240,
+    /// A content ID or new file outside the mod's own namespace, or a duplicate ID.
+    FxE241,
+    /// A content reference (template, asset or extended record) does not resolve.
+    FxE242,
+    /// Two mods set the same `ext` key on the same content record.
+    FxW243,
+    /// An `assets/` file replaces another mod's new file.
+    FxW244,
     /// Byte-pattern signature unresolved on current game build; domain degraded.
     FxE302,
     /// Byte-pattern signature matched more than once; no address is trusted.
@@ -182,7 +192,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 63] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -221,6 +231,11 @@ impl ErrorCode {
         Self::FxE234,
         Self::FxE235,
         Self::FxE236,
+        Self::FxE240,
+        Self::FxE241,
+        Self::FxE242,
+        Self::FxW243,
+        Self::FxW244,
         Self::FxE302,
         Self::FxE303,
         Self::FxE304,
@@ -285,6 +300,11 @@ impl ErrorCode {
             Self::FxE234 => "FX-E234",
             Self::FxE235 => "FX-E235",
             Self::FxE236 => "FX-E236",
+            Self::FxE240 => "FX-E240",
+            Self::FxE241 => "FX-E241",
+            Self::FxE242 => "FX-E242",
+            Self::FxW243 => "FX-W243",
+            Self::FxW244 => "FX-W244",
             Self::FxE302 => "FX-E302",
             Self::FxE303 => "FX-E303",
             Self::FxE304 => "FX-E304",
@@ -349,7 +369,12 @@ impl ErrorCode {
             | Self::FxE233
             | Self::FxE234
             | Self::FxE235
-            | Self::FxE236 => ErrorCategory::VfsAndPatchEngine,
+            | Self::FxE236
+            | Self::FxE240
+            | Self::FxE241
+            | Self::FxE242
+            | Self::FxW243
+            | Self::FxW244 => ErrorCategory::VfsAndPatchEngine,
             Self::FxE302
             | Self::FxE303
             | Self::FxE304
@@ -378,7 +403,9 @@ impl ErrorCode {
     pub const fn default_severity(self) -> Severity {
         match self {
             Self::FxE205 | Self::FxE310 | Self::FxI613 => Severity::Info,
-            Self::FxW604 | Self::FxW610 | Self::FxW612 => Severity::Warning,
+            Self::FxW243 | Self::FxW244 | Self::FxW604 | Self::FxW610 | Self::FxW612 => {
+                Severity::Warning
+            }
             Self::FxE210
             | Self::FxE216
             | Self::FxE223
@@ -421,6 +448,9 @@ impl ErrorCode {
             | Self::FxE234
             | Self::FxE235
             | Self::FxE236
+            | Self::FxE240
+            | Self::FxE241
+            | Self::FxE242
             | Self::FxE312
             | Self::FxE401
             | Self::FxE402
@@ -476,6 +506,11 @@ impl ErrorCode {
             Self::FxE234 => "Mesh is skinned to an extra bone that cannot be declared",
             Self::FxE235 => "glTF file does not follow the FableExt mesh conventions",
             Self::FxE236 => "Mesh uses the synthetic test layout",
+            Self::FxE240 => "Content file cannot be read",
+            Self::FxE241 => "Content ID or new file outside the mod's namespace",
+            Self::FxE242 => "Content reference does not resolve",
+            Self::FxW243 => "Two mods set the same ext key on a content record",
+            Self::FxW244 => "A mod replaces another mod's new file",
             Self::FxE302 => "Byte-pattern signature unresolved; RPG domain degraded",
             Self::FxE303 => "Byte-pattern signature ambiguous (matched more than once)",
             Self::FxE304 => "Mod disabled: a required address-library ID did not resolve",
@@ -575,6 +610,11 @@ impl FromStr for ErrorCode {
             "FX-E234" => Ok(Self::FxE234),
             "FX-E235" => Ok(Self::FxE235),
             "FX-E236" => Ok(Self::FxE236),
+            "FX-E240" => Ok(Self::FxE240),
+            "FX-E241" => Ok(Self::FxE241),
+            "FX-E242" => Ok(Self::FxE242),
+            "FX-W243" => Ok(Self::FxW243),
+            "FX-W244" => Ok(Self::FxW244),
             "FX-E302" => Ok(Self::FxE302),
             "FX-E303" => Ok(Self::FxE303),
             "FX-E304" => Ok(Self::FxE304),

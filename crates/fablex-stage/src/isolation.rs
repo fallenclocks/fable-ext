@@ -59,6 +59,9 @@ pub fn check_with_isolation(mods_dir: &Path, base: &SceneCheckOptions) -> Isolat
             .iter()
             .filter(|d| d.severity == Severity::Error)
         {
+            if is_content_record_error(diag.code) {
+                continue;
+            }
             let culprits = culprits_for(diag, &outcome.report.load_order);
             if culprits.is_empty() {
                 unattributed.push(diag.clone());
@@ -99,7 +102,7 @@ pub fn check_with_isolation(mods_dir: &Path, base: &SceneCheckOptions) -> Isolat
 }
 
 fn culprits_for(diag: &Diagnostic, load_order: &[String]) -> Vec<String> {
-    if diag.mods.is_empty() {
+    if diag.mods.is_empty() || is_content_record_error(diag.code) {
         return Vec::new();
     }
     if diag.code == ErrorCode::FxE209 && diag.mods.len() > 1 {
@@ -114,6 +117,16 @@ fn culprits_for(diag: &Diagnostic, load_order: &[String]) -> Vec<String> {
         }
     }
     diag.mods.clone()
+}
+
+/// Content record problems (`FX-E240`..`FX-E242`) drop only the record or file at fault, so
+/// they never disable the whole mod; the runtime logs them instead.
+#[must_use]
+pub fn is_content_record_error(code: ErrorCode) -> bool {
+    matches!(
+        code,
+        ErrorCode::FxE240 | ErrorCode::FxE241 | ErrorCode::FxE242
+    )
 }
 
 /// Returns `failed` plus every resolved mod that depends on it, directly or transitively

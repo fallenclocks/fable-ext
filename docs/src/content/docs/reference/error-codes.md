@@ -69,6 +69,21 @@ Reported by `fablex check` and `fablex mesh check` (see [Mesh tools](/reference/
 | `FX-E235` | `error` / `warning` | A glTF file breaks the [mesh conventions](/architecture/gltf-conventions/): non-triangle primitives, LOD above 7, a mesh bound to an armature without weights, no meshes (`error`); a part without material, a moved armature (`warning`). | Follow the conventions page; the Blender add-on's export settings already do. |
 | `FX-E236` | `error` | A shipped `.modelbin` is in the `synthetic-v1` test layout, which the game cannot load. | Rebuild with a game layout. |
 
+## `FX-?24x` — New Items and New Files
+
+Reported by `fablex check` (`FX-E240` to `FX-W244`) and in the runtime log (`FX-W245` to `FX-I247`). The letter is the default severity. Content problems skip only the record or file at fault; they never disable the whole mod. See [New items and files](/reference/new-content/).
+
+| Code | Severity | Meaning | How to Fix |
+| :--- | :--- | :--- | :--- |
+| `FX-E240` | `error` | A `content/*.json` file cannot be parsed, has an unknown field or schema version, or a record has a bad name, role or `ext` key. | Match `schemas/content.schema.json`. |
+| `FX-E241` | `error` | A record ID outside the mod's own namespace, a duplicate ID, or an `assets/` file under `fablex_content/<mod>/` that no mod ships as a new file. | Write bare names; put new files in your own `new_assets/`. |
+| `FX-E242` | `error` | A template, asset reference or `extend` target that does not resolve, a template cycle, or a reference to another mod that is not a dependency. | Fix the reference or add the dependency. |
+| `FX-W243` | `warning` | Two mods set the same `ext` key on the same record. The later mod in load order wins. | Reorder, or agree on key ownership. |
+| `FX-W244` | `warning` | An `assets/` file replaces another mod's new file (or the mod's own). The later mod in load order wins. | Depend on the original mod so the replacement loads after it. |
+| `FX-W245` | `warning` | A loaded save holds a content ID row that disagrees with `_runtime/content_ids.json`, or the ledger could not be written. | Keep the ledger with the saves; copy it with saves moved between PCs. |
+| `FX-E246` | `error` | The engine refused a new item, its template is missing on this build, or the ledger could not be read or is full. The item and its copies are skipped. | Read the log line's reason; check the template exists. |
+| `FX-I247` | `info` | The game's item table is not mapped on this build, so declared items wait (capability `content.items` is off). | None. |
+
 ## `FX-E3xx` — Engine Bridge & DX12 Overlay
 
 | Code | Severity | Meaning | How to Fix |

@@ -21,6 +21,10 @@ pub const COSAVE_EXTENSION: &str = "fablex";
 /// Reserved key of the per-save character seed in the core-issued ID table.
 const CHARACTER_SEED_KEY: &[u8] = b"\0fablex.character.seed";
 
+/// Reserved key prefix of content ID rows (`<prefix><mod_id>:<name>` to engine number) in the
+/// core-issued ID table. Starts with a NUL byte, so no engine identity can use it.
+const CONTENT_ID_PREFIX: &[u8] = b"\0fablex.content:";
+
 /// 4-byte file header magic (`"FXCS"`).
 pub const COSAVE_MAGIC: [u8; 4] = *b"FXCS";
 
@@ -969,6 +973,32 @@ impl CoSaveStore {
     /// Sets the character seed (tests and tools).
     pub fn set_character_seed(&mut self, seed: u64) {
         self.issued_ids.insert(CHARACTER_SEED_KEY.to_vec(), seed);
+    }
+
+    /// Content ID rows this save holds: full `<mod_id>:<name>` ID to engine number.
+    #[must_use]
+    pub fn content_ids(&self) -> BTreeMap<String, u32> {
+        self.issued_ids
+            .range(CONTENT_ID_PREFIX.to_vec()..)
+            .take_while(|(k, _)| k.starts_with(CONTENT_ID_PREFIX))
+            .filter_map(|(k, &v)| {
+                let id = std::str::from_utf8(&k[CONTENT_ID_PREFIX.len()..]).ok()?;
+                Some((id.to_owned(), u32::try_from(v).ok()?))
+            })
+            .collect()
+    }
+
+    /// Replaces the content ID rows with `rows`. IDs too long for a key are skipped.
+    pub fn set_content_ids(&mut self, rows: &BTreeMap<String, u32>) {
+        self.issued_ids
+            .retain(|k, _| !k.starts_with(CONTENT_ID_PREFIX));
+        for (id, &raw) in rows {
+            let mut key = CONTENT_ID_PREFIX.to_vec();
+            key.extend_from_slice(id.as_bytes());
+            if key.len() <= MAX_ISSUED_KEY_BYTES {
+                self.issued_ids.insert(key, u64::from(raw));
+            }
+        }
     }
 
     /// Issues (or returns the already issued) core actor ID for engine identity `key`.

@@ -157,6 +157,17 @@ impl ScriptHost {
             .unwrap_or_else(|e| e.into_inner()) = addressing;
     }
 
+    /// Installs the content records behind `fablex.content` (new items from `content/*.json`).
+    ///
+    /// Call before loading mods. Without them, `fablex.content.list()` is empty.
+    pub fn set_content(&self, registry: Option<Arc<fablex_scene::ContentRegistry>>) {
+        *self
+            .shared
+            .content
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = registry;
+    }
+
     /// Installs the overlay window registry behind `fablex.ui` (Lua mod windows).
     ///
     /// Call before loading mods. Without one, `fablex.ui.is_available()` is `false` and

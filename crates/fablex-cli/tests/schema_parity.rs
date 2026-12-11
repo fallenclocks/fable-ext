@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use fablex_cli::schemas::{
     SchemaKind, SchemaSuite, CHARACTER_BODIES_SCHEMA_JSON, CHARACTER_EXCLUSIONS_SCHEMA_JSON,
-    CHARACTER_TAGS_SCHEMA_JSON, CONFIG_UI_SCHEMA_JSON, EXTRA_BONES_SCHEMA_JSON,
-    LOAD_ORDER_SCHEMA_JSON, MANIFEST_SCHEMA_JSON, MESH_INFO_SCHEMA_JSON, MESH_SIDECAR_SCHEMA_JSON,
-    MESH_SURVEY_SCHEMA_JSON, PATCH_SCHEMA_JSON,
+    CHARACTER_TAGS_SCHEMA_JSON, CONFIG_UI_SCHEMA_JSON, CONTENT_SCHEMA_JSON,
+    EXTRA_BONES_SCHEMA_JSON, LOAD_ORDER_SCHEMA_JSON, MANIFEST_SCHEMA_JSON, MESH_INFO_SCHEMA_JSON,
+    MESH_SIDECAR_SCHEMA_JSON, MESH_SURVEY_SCHEMA_JSON, PATCH_SCHEMA_JSON,
 };
 use fablex_scene::{LoadOrderFile, ModManifest, PatchDocument};
 use serde_json::json;
@@ -36,6 +36,7 @@ fn embedded_schemas_match_repo_schema_files_byte_for_byte() {
         ("mesh_survey.schema.json", MESH_SURVEY_SCHEMA_JSON),
         ("mesh_sidecar.schema.json", MESH_SIDECAR_SCHEMA_JSON),
         ("extra_bones.schema.json", EXTRA_BONES_SCHEMA_JSON),
+        ("content.schema.json", CONTENT_SCHEMA_JSON),
         ("character_tags.schema.json", CHARACTER_TAGS_SCHEMA_JSON),
         ("character_bodies.schema.json", CHARACTER_BODIES_SCHEMA_JSON),
         (
@@ -239,6 +240,31 @@ fn load_order_schema_and_rust_model_parity() {
         assert!(
             rust_res.is_err(),
             "load_order case {idx}: expected LoadOrderFile rejection"
+        );
+    }
+}
+
+/// The example's content file and the scene parser agree with `content.schema.json`.
+#[test]
+fn content_schema_accepts_the_example_and_refuses_what_the_parser_refuses() {
+    let suite = SchemaSuite::compile().unwrap();
+    let example: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(repo_root().join("examples/new-item/content/items.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(suite.validate(SchemaKind::Content, &example).is_empty());
+    for bad in [
+        json!({"items": [{"id": "x"}]}),
+        json!({"items": [{"id": "x", "template": "fable:a", "colour": "red"}]}),
+        json!({"items": [{"id": "x", "template": "fable:a", "ext": {"nokey": 1}}]}),
+        json!({"items": [{"id": "x", "template": "fable:a", "assets": {"Mesh": "a"}}]}),
+        json!({"extend": [{"id": "bare", "ext": {}}]}),
+        json!({"schema_version": 2}),
+        json!({"unknown": []}),
+    ] {
+        assert!(
+            !suite.validate(SchemaKind::Content, &bad).is_empty(),
+            "schema accepted {bad}"
         );
     }
 }

@@ -1,0 +1,113 @@
+---
+title: "New Items and Files"
+description: How mods add new items and new files next to the game's own, with namespaced IDs, stable engine numbers and conflict reports.
+---
+
+FableExt lets a mod **add** things to the game, not only replace them: a brand-new sword next to the originals, with its own mesh and icon. Core owns the parts every such mod needs, so no two frameworks invent their own:
+
+- **New files** in a per-mod folder, so two mods can never ship the same new file.
+- **Content records** with IDs of the form `<mod_id>:<name>`, so two mods can never declare the same item.
+- **Stable engine numbers** for those IDs, so reordering or adding mods never breaks a save.
+- **Conflict reports** in `fablex check`, which MO2 and Vortex show.
+
+:::caution[Waiting on the game]
+Until the game's item table is mapped, new items are checked, listed by `fablex.content` and created in the mock game (`fablex run`), but not created in the real game: capability `content.items` is off and the runtime logs `FX-I247`. Write and test mods now; they start working when FableExt maps the game.
+:::
+
+## Mod layout
+
+```text
+my_mod/
+  manifest.json
+  content/
+    items.json          # one or more files, any names
+  new_assets/
+    meshes/flame_sword.modelbin
+    ui/flame_sword_icon.dds
+  assets/               # replacements of existing files, as before
+```
+
+- Every file in `new_assets/` mounts at `fablex_content/<mod_id>/<path>`. Only your mod can put files there.
+- `assets/` keeps its meaning: it replaces a file the game (or another mod) already has.
+
+## Content records
+
+```json
+{
+  "$schema": "https://fable-ext.dev/schemas/content.schema.json",
+  "items": [
+    {
+      "id": "flame_sword",
+      "template": "fable:iron_sword",
+      "name": "Flame Sword",
+      "assets": {
+        "mesh": "meshes/flame_sword.modelbin",
+        "icon": "ui/flame_sword_icon.dds"
+      },
+      "ext": { "loot/tier": 3 }
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| :--- | :--- |
+| `id` | The name. Core adds your `mod_id`, so this one is `my_mod:flame_sword`. You may write the full ID, but only in your own namespace (`FX-E241`). |
+| `template` | The existing item the game copies to make the new one: `fable:<name>` for a base-game item, a bare name for another of your items, `<mod_id>:<name>` for an item of a mod you depend on. Templates may chain; cycles are refused (`FX-E242`). |
+| `name` | Display name (up to 128 characters). |
+| `assets` | Role to file. `path` is your own `new_assets/path`, `<mod_id>:path` is another mod's new file (needs a dependency), `fable:path` is a file the game ships. Roles are lowercase words such as `mesh`, `icon`, `texture_diffuse`. |
+| `ext` | Data for frameworks, keyed `<framework>/<key>`. Core stores it and never reads it. |
+
+The schema is [`content.schema.json`](/schemas/content.schema.json). A bad record is skipped with an error naming the file; the rest of the mod still loads.
+
+### Adding data to another mod's item
+
+A framework (loot tables, shops, crafting) reads `ext` keys. To tag another mod's item, depend on that mod and use `extend`:
+
+```json
+{
+  "extend": [
+    { "id": "my_mod:flame_sword", "ext": { "shop/price": 250 } }
+  ]
+}
+```
+
+If two mods set the same key on the same item, the later one in the load order wins and `fablex check` reports `FX-W243` with both mod names.
+
+## Replacing another mod's new file
+
+A retexture of someone else's new sword is an ordinary `assets/` file at the new file's path:
+
+```text
+my_retexture/assets/fablex_content/my_mod/ui/flame_sword_icon.dds
+```
+
+`fablex check` reports `FX-W244` so the player sees which mod wins. Add the original mod to your `dependencies` so yours loads after it. Putting a file under another mod's folder that it does not ship is refused (`FX-E241`).
+
+## Engine numbers (the ID ledger)
+
+The game names items by number. FableExt picks each new item's number from its full ID (a hash into a range reserved for mod content), so the same ID gets the same number on every PC and in any load order. A collision moves to the next free number and is written to `FableExtMods/_runtime/content_ids.json`, so a number never changes once given.
+
+- Numbers of uninstalled mods stay reserved, so an old save never sees a different item in their place.
+- Each co-save records the numbers its save uses. Loading a save made with different numbers (another PC, a deleted ledger) logs `FX-W245`. Keep `content_ids.json` with your saves.
+
+## Reading content from scripts
+
+[`fablex.content`](/reference/lua/content/) lists every record, read-only:
+
+```lua
+for _, id in ipairs(fablex.content.list({ ext = "loot/tier" })) do
+  local tier = fablex.content.ext(id, "loot/tier")
+  fablex.log.info(id .. " is loot tier " .. tostring(tier))
+end
+```
+
+New items work everywhere item IDs do, for example `fablex.inventory.add_item("my_mod:flame_sword", 1)`, once `fablex.content.is_available()` is true.
+
+## What core does not do
+
+Stats, prices, shop stock, loot tables and crafting recipes are gameplay design, not plumbing. They belong to framework mods built on FableExt that read `ext` keys, so they can change with the game without risking core's [stability promise](/reference/stability/).
+
+## Codes
+
+`FX-E240` to `FX-W244` come from `fablex check`; `FX-W245`, `FX-E246` and `FX-I247` from the runtime log. See the [error code catalog](/reference/error-codes/).

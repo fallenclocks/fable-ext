@@ -409,6 +409,34 @@ example = '''
 local ok = fablex.inventory.is_available()
 '''
 
+["fablex.content.is_available"]
+example = '''
+if not fablex.content.is_available() then
+  fablex.log.info("new items are declared but not created on this game build yet")
+end
+'''
+
+["fablex.content.get"]
+errors = "Raises an error when `id` is not a string. An unknown ID returns nil."
+example = '''
+local sword = fablex.content.get("my_mod:flame_sword")
+if sword then fablex.log.info(sword.name or sword.id) end
+'''
+
+["fablex.content.list"]
+errors = "Raises an error for a filter that is not a table, or an unknown filter key."
+example = '''
+for _, id in ipairs(fablex.content.list({ ext = "loot/tier" })) do
+  fablex.log.info(id .. " tier " .. tostring(fablex.content.ext(id, "loot/tier")))
+end
+'''
+
+["fablex.content.ext"]
+errors = "Raises an error when `id` or `key` is not a string."
+example = '''
+local tier = fablex.content.ext("my_mod:flame_sword", "loot/tier") or 1
+'''
+
 ["fablex.inventory.add_item"]
 errors = "Raises an error when `is_available()` is false, for a malformed item ID, an unknown item, or a count outside 1 to 9999."
 example = '''

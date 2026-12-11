@@ -82,3 +82,10 @@ FableExt locks four **JSON Schema Draft 2020-12** input contracts and three outp
 - **Schema file:** [`extra_bones.schema.json`](/schemas/extra_bones.schema.json)
 - **Written by:** `fablex mesh build --mod`, into the mod's `character/extra_bones.json`. Checked by `fablex check` (`FX-E234`).
 - **Fields:** `schema` (`1`) and `bones`: each `{ id: "<mod_id>:<bone>", parent, rest: { translation, rotation, scale }, used_by }`, sorted by id.
+
+## 13. Content records (`content.schema.json`)
+
+- **Schema file:** [`content.schema.json`](/schemas/content.schema.json)
+- **Read from:** every `*.json` in a mod's `content/` folder. Checked by `fablex check` (`FX-E240` to `FX-W244`).
+- **Fields:** optional `schema_version` (`1`), `items` (each `{ id, template, name?, assets?, ext? }`) and `extend` (each `{ id, ext }` for another mod's record). Unknown fields are refused. See [New items and files](/reference/new-content/).
+

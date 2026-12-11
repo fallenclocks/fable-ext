@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use fablex_bridge_api::{DomainId, OverrideSource, VPath};
 
+use crate::content::{check_additive_override, collect_content, scan_new_assets, ContentRegistry};
 use crate::data_doc::DataDocument;
 use crate::diagnostics::{CheckReport, Diagnostic, ErrorCode, Severity};
 use crate::patch::{ModPatch, PatchDocument, PatchEngine, ProvenanceTrace};
@@ -31,6 +32,9 @@ pub struct SceneCheckOptions {
     pub strict: bool,
     /// Mods to treat as disabled (see [`crate::SolveOptions::excluded_mods`]).
     pub excluded_mods: BTreeSet<String>,
+    /// Base-game item IDs (`fable:*`) when known; `None` accepts any well-formed `fable:`
+    /// template in content records.
+    pub known_base_items: Option<BTreeSet<String>>,
 }
 
 /// Complete scene preflight result returned by [`check_mods_dir`].
@@ -46,6 +50,8 @@ pub struct SceneCheckOutcome {
     pub traces: BTreeMap<VPath, ProvenanceTrace>,
     /// Patched [`DataDocument`] outputs for targets that had a base document.
     pub patched_documents: BTreeMap<VPath, DataDocument>,
+    /// New content records (`content/*.json`) that passed their checks.
+    pub content: ContentRegistry,
 }
 
 /// Runs full scene validation (`discover_mods_dir` -> `LoadOrderSolver` -> `VfsRegistry` ->
@@ -61,6 +67,7 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
                 vfs: VfsRegistry::new(),
                 traces: BTreeMap::new(),
                 patched_documents: BTreeMap::new(),
+                content: ContentRegistry::default(),
             };
         }
     };
@@ -87,8 +94,24 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
     let mut vfs = VfsRegistry::new();
     let mut patches_by_target: BTreeMap<VPath, Vec<ModPatch>> = BTreeMap::new();
 
+    // New files first: their namespace decides which assets/ files may land under it.
+    let (new_files, new_file_sources, new_file_diags) = scan_new_assets(&solved.ordered_mods);
+    diagnostics.extend(new_file_diags);
+    let load_rank: BTreeMap<&str, usize> = solved
+        .ordered_mods
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (m.mod_id.as_str(), i))
+        .collect();
+
     for resolved in &solved.ordered_mods {
         vfs.register_exclusive_paths(&resolved.mod_id, &resolved.manifest.exclusive_paths);
+
+        for (owner, vp, abs) in &new_file_sources {
+            if owner == &resolved.mod_id {
+                vfs.mount_asset(owner, vp.clone(), OverrideSource::FilePath(abs.clone()));
+            }
+        }
 
         if let Some(ref mod_dir) = resolved.mod_dir {
             // Collect loose assets/ overrides in deterministic relative order.
@@ -99,6 +122,15 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
                     if let Ok(rel) = abs_file.strip_prefix(&assets_dir) {
                         match VPath::from_relative_path(rel) {
                             Ok(vp) => {
+                                if !check_additive_override(
+                                    &resolved.mod_id,
+                                    &vp,
+                                    &new_files,
+                                    &load_rank,
+                                    &mut diagnostics,
+                                ) {
+                                    continue;
+                                }
                                 vfs.mount_asset(
                                     &resolved.mod_id,
                                     vp,
@@ -169,6 +201,13 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
 
     diagnostics.extend(vfs.take_diagnostics());
 
+    let content = collect_content(
+        &solved.ordered_mods,
+        &new_files,
+        options.known_base_items.as_ref(),
+    );
+    diagnostics.extend(content.diagnostics);
+
     let mut traces = BTreeMap::new();
     let mut patched_documents = BTreeMap::new();
 
@@ -209,10 +248,11 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
         vfs,
         traces,
         patched_documents,
+        content: content.registry,
     }
 }
 
-fn collect_files_sorted(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn collect_files_sorted(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {

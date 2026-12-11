@@ -394,6 +394,73 @@ The mesh was built in FableExt's synthetic test layout, which exists only for te
 
 *For the mod's author:* Rebuild the mesh with a game layout (fablex mesh build without --layout synthetic-v1).
 
+### `FX-E240`: A mod's new-item file cannot be read
+
+One of the mod's content/*.json files is broken or does not match the format. The items in it are skipped; the rest of the mod still loads.
+
+1. Check the mod's Nexus page for a fixed version.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Fix the file so it matches schemas/content.schema.json; `fablex check` shows the file and the problem.
+
+### `FX-E241`: A mod declares an item or file under another mod's name
+
+New items must be named `<mod_id>:<name>` with the mod's own ID, and new files can only go in its own new_assets/ folder. The item or file at fault is skipped.
+
+1. Check the mod's Nexus page for a fixed version.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Write just the item name (core adds your mod_id), keep each name unique, and put new files in your own new_assets/. Use `extend` to add data to another mod's item.
+
+### `FX-E242`: A new item needs something that is missing
+
+A new item copies another item, uses a file, or extends an item that is not there: usually a mod it builds on is missing or disabled. That item is skipped.
+
+1. Install and enable the mods listed on the item mod's Nexus page as requirements.
+2. Run `fablex check` to see which item and which reference.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* List every mod whose items or files you use under dependencies, and check template IDs and asset paths.
+
+### `FX-W243`: Two mods change the same detail of an item
+
+Both mods set the same value on one new item. The mod later in the load order wins; the item still works.
+
+1. Nothing to do if the result is what you want.
+2. Otherwise move the mod whose value you want lower (later) in your mod manager's load order.
+
+*For the mod's author:* If your mod should not override the other, use a different ext key or ask the other author which one owns it.
+
+### `FX-W244`: A mod replaces another mod's new file
+
+A mod ships its own copy of a file another mod added, such as a retexture of a new sword. The copy from the mod later in the load order is used.
+
+1. Nothing to do if this is a retexture or patch you installed on purpose.
+2. If the replacement is not used, place the replacing mod after the original in your load order.
+
+*For the mod's author:* Add the original mod to your dependencies so your replacement always loads after it.
+
+### `FX-W245`: A save knows a new item by a different number
+
+This save was made on another PC, or before FableExt's list of new items was reset, and one item number does not match. That item may be missing or show as something else in this save.
+
+1. Do not delete FableExtMods/_runtime/content_ids.json; it keeps new items stable between saves.
+2. If you moved saves from another PC, copy that PC's content_ids.json too.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+### `FX-E246`: A new item could not be created in the game
+
+The game refused a new item, or the item it copies does not exist in this game version. That item (and items that copy it) are missing; the rest of the mod works.
+
+1. Update the mod and FableExt; the game may have changed.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Check that the template is a base item `fablex.inventory.known_items()` lists, and read the reason in the log line.
+
+### `FX-I247`: New items will appear once this game version is supported
+
+Mods declare new items, but FableExt cannot create items on this game version yet. Mods can still read them with fablex.content.
+
 ### `FX-E302`: FableExt could not find part of the game on this version
 
 The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.

@@ -13,6 +13,7 @@
 pub mod actors;
 pub mod bridge;
 pub mod capabilities;
+pub mod content;
 pub mod contract;
 pub mod domains;
 pub mod error;
@@ -40,6 +41,12 @@ pub use actors::{
 pub use bridge::{EngineBridge, FableRpgBridge};
 pub use capabilities::{
     is_valid_capability_name, CapabilityInfo, CapabilitySet, CORE_CAPABILITIES, KNOWN_CAPABILITIES,
+};
+#[cfg(any(test, feature = "mock"))]
+pub use content::MockContentBridge;
+pub use content::{
+    ContentBridge, ItemRegistration, RawIdRange, CAPABILITY_CONTENT_ITEMS,
+    PLACEHOLDER_CONTENT_RANGE,
 };
 pub use domains::{
     CharacterSlot, CombatDamageCallback, CombatDamageEvent, CombatFinisherCallback,
