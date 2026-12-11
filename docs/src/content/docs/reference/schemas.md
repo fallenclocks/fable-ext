@@ -5,6 +5,12 @@ description: Locked Draft 2020-12 JSON Schema contracts for mod manifests, decla
 
 FableExt locks four **JSON Schema Draft 2020-12** input contracts and three output contracts in `schemas/` (served directly from `/schemas/` on this site and verified in CI by `schema_parity` tests).
 
+## Virtual paths
+
+Every path a mod names (patch `target`, `exclusive_paths`, `tiers` entries, load-order files) is a **virtual path**: relative, `/`-separated, at most 1024 characters, and safe to create on Windows. That rules out `\`, `:`, control characters, empty segments, `.` and `..`, the characters `< > " | ? *`, segments that end in `.` or a space (Windows drops those, so another file would be used), and Windows device names such as `CON`, `NUL`, `AUX`, `COM1` or `LPT1`, with or without an extension (`nul.txt`). Non-ASCII names are fine. `fablex check` reports a path that breaks these rules; the runtime refuses it.
+
+When FableExt reads a mod's folder it never follows links or junctions, and a script listed in the manifest must be inside the mod's own folder.
+
 ## 1. Mod Manifest (`manifest.schema.json`)
 
 - **Schema file:** [`manifest.schema.json`](/schemas/manifest.schema.json)

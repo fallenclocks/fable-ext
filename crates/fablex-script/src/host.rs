@@ -1392,8 +1392,26 @@ fn collect_entry_scripts(spec: &RegisteredModSpec) -> Result<Vec<(String, String
     }
 
     let mut out = Vec::with_capacity(rel_paths.len());
+    let canon_mod_dir = std::fs::canonicalize(mod_dir).ok();
     for rel in rel_paths {
         let abs = mod_dir.join(&rel);
+        // A link or junction must not lead a script path out of the mod's folder.
+        if let (Some(root), Ok(target)) = (&canon_mod_dir, std::fs::canonicalize(&abs)) {
+            if !target.starts_with(root) {
+                return Err(Diagnostic::new(
+                    ErrorCode::FxE401,
+                    Severity::Error,
+                    format!(
+                        "Script '{rel}' of mod '{}' is outside the mod's folder",
+                        spec.mod_id
+                    ),
+                    vec![spec.mod_id.clone()],
+                    format!("'{rel}' is a link or junction that points outside the mod's folder."),
+                    format!("Replace '{rel}' in '{}' with the real file.", spec.mod_id),
+                )
+                .with_location(&rel));
+            }
+        }
         let src = std::fs::read_to_string(&abs).map_err(|err| {
             Diagnostic::new(
                 ErrorCode::FxE401,

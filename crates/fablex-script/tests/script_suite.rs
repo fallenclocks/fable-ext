@@ -851,3 +851,49 @@ fn hot_reload_without_lifecycle_globals_is_fine() {
     host.reload_mod("plain_mod").unwrap();
     assert!(!host.is_quarantined("plain_mod"));
 }
+
+#[cfg(unix)]
+#[test]
+fn entry_script_linked_outside_the_mod_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let outside = tmp.path().join("elsewhere.lua");
+    std::fs::write(&outside, "fablex.log.info('outside')\n").unwrap();
+    let mod_dir = tmp.path().join("linked");
+    std::fs::create_dir_all(mod_dir.join("scripts")).unwrap();
+    std::os::unix::fs::symlink(&outside, mod_dir.join("scripts/main.lua")).unwrap();
+
+    let mf = ModManifest::from_json_value(
+        json!({
+            "schema_version": 1,
+            "mod_id": "linked",
+            "name": "Linked",
+            "version": "1.0.0",
+            "abi_version": format!("{FABLEX_ABI_MAJOR}.{FABLEX_ABI_MINOR}"),
+            "tiers": { "scripts": ["scripts/main.lua"] }
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+    let host = ScriptHost::with_mock_bridge();
+    host.load_resolved_mods(
+        &[ResolvedMod {
+            mod_id: "linked".to_owned(),
+            priority: 0,
+            manifest: mf,
+            mod_dir: Some(mod_dir),
+            real_path: None,
+            source_mod_name: None,
+        }],
+        None,
+    );
+    assert!(host.is_quarantined("linked"));
+    let diags = host.diagnostics();
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == ErrorCode::FxE401 && d.what.contains("outside the mod's folder")),
+        "{diags:#?}"
+    );
+    assert!(!host.logs().iter().any(|l| l.message == "outside"));
+}
