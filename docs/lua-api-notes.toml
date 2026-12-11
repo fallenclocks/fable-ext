@@ -648,3 +648,96 @@ if world then
   end)
 end
 '''
+
+# fablex.actors / fablex.tags / fablex.bodies --------------------------------------------------
+
+["fablex.actors.player"]
+example = '''
+local me = fablex.actors.player()
+if me then
+  fablex.log.info("player handle: " .. tostring(me))
+end
+'''
+
+["fablex.actors.get"]
+example = '''
+local me = fablex.actors.player()
+local facts = me and fablex.actors.get(me)
+if facts then
+  fablex.log.info("player facts loaded")
+end
+'''
+
+["fablex.actors.loaded"]
+example = '''
+local count = 0
+for _ in fablex.actors.loaded() do
+  count = count + 1
+end
+fablex.log.info(count .. " actors loaded")
+'''
+
+["fablex.tags.of"]
+example = '''
+local me = fablex.actors.player()
+if me then
+  for _, tag in ipairs(fablex.tags.of(me)) do
+    fablex.log.info("player tag: " .. tag)
+  end
+end
+'''
+
+["fablex.tags.has"]
+example = '''
+local me = fablex.actors.player()
+if me and fablex.tags.has(me, "my_mod:companion") then
+  fablex.log.info("the player is tagged as a companion")
+end
+'''
+
+["fablex.tags.item"]
+example = '''
+for _, tag in ipairs(fablex.tags.item("fable:health_potion")) do
+  fablex.log.info("potion tag: " .. tag)
+end
+'''
+
+["fablex.tags.defined"]
+example = '''
+for _, info in ipairs(fablex.tags.defined()) do
+  fablex.log.info("defined tag: " .. tostring(info.tag))
+end
+'''
+
+["fablex.bodies.list"]
+example = '''
+for _, pkg in ipairs(fablex.bodies.list()) do
+  fablex.log.info("body package: " .. tostring(pkg.id))
+end
+'''
+
+["fablex.bodies.get"]
+example = '''
+local me = fablex.actors.player()
+local decision = me and fablex.bodies.get(me)
+if decision then
+  fablex.log.info("player body decided")
+end
+'''
+
+["fablex.bodies.assign"]
+example = '''
+local me = fablex.actors.player()
+if me then
+  local status, err = fablex.bodies.assign(me, "my_mod:athletic")
+  fablex.log.info("assign: " .. tostring(status or err))
+end
+'''
+
+["fablex.bodies.clear"]
+example = '''
+local me = fablex.actors.player()
+if me and fablex.bodies.clear(me) then
+  fablex.log.info("removed this mod's body assignment")
+end
+'''

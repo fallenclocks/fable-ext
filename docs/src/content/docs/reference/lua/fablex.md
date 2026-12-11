@@ -36,6 +36,229 @@ function on_tick(dt_seconds)
 end
 ```
 
+## `fablex.actors.get`
+
+```text
+fablex.actors.get(actor) -> FablexActorFacts?
+```
+
+Read-only facts about a loaded actor, or nil when it is not loaded.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `actor` | `FablexActorRef` |  |
+
+**Returns:** `FablexActorFacts?`
+
+```lua
+local me = fablex.actors.player()
+local facts = me and fablex.actors.get(me)
+if facts then
+  fablex.log.info("player facts loaded")
+end
+```
+
+## `fablex.actors.player`
+
+```text
+fablex.actors.player() -> integer?
+```
+
+The player's handle, or nil before the player exists.
+
+**Returns:** `integer?`
+
+```lua
+local me = fablex.actors.player()
+if me then
+  fablex.log.info("player handle: " .. tostring(me))
+end
+```
+
+## `fablex.actors.loaded`
+
+```text
+fablex.actors.loaded(filter?) -> fun(): integer?
+```
+
+Iterates loaded actors (handles), optionally filtered.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `filter` | `FablexActorFilter` | optional |
+
+**Returns:** `fun(): integer?`
+
+```lua
+local count = 0
+for _ in fablex.actors.loaded() do
+  count = count + 1
+end
+fablex.log.info(count .. " actors loaded")
+```
+
+## `fablex.tags.of`
+
+```text
+fablex.tags.of(actor) -> string[]
+```
+
+Every tag the actor carries, built-in `core:` tags included.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `actor` | `FablexActorRef` |  |
+
+**Returns:** `string[]`
+
+```lua
+local me = fablex.actors.player()
+if me then
+  for _, tag in ipairs(fablex.tags.of(me)) do
+    fablex.log.info("player tag: " .. tag)
+  end
+end
+```
+
+## `fablex.tags.has`
+
+```text
+fablex.tags.has(actor, tag) -> boolean
+```
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `actor` | `FablexActorRef` |  |
+| `tag` | `string` | `<mod_id>:<name>` |
+
+**Returns:** `boolean`
+
+```lua
+local me = fablex.actors.player()
+if me and fablex.tags.has(me, "my_mod:companion") then
+  fablex.log.info("the player is tagged as a companion")
+end
+```
+
+## `fablex.tags.item`
+
+```text
+fablex.tags.item(item_id) -> string[]
+```
+
+Tags attached to an item ID.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `item_id` | `string` |  |
+
+**Returns:** `string[]`
+
+```lua
+for _, tag in ipairs(fablex.tags.item("fable:health_potion")) do
+  fablex.log.info("potion tag: " .. tag)
+end
+```
+
+## `fablex.tags.defined`
+
+```text
+fablex.tags.defined() -> FablexTagInfo[]
+```
+
+Every tag any loaded mod defines.
+
+**Returns:** `FablexTagInfo[]`
+
+```lua
+for _, info in ipairs(fablex.tags.defined()) do
+  fablex.log.info("defined tag: " .. tostring(info.tag))
+end
+```
+
+## `fablex.bodies.list`
+
+```text
+fablex.bodies.list() -> FablexBodyPackageInfo[]
+```
+
+Every registered body package.
+
+**Returns:** `FablexBodyPackageInfo[]`
+
+```lua
+for _, pkg in ipairs(fablex.bodies.list()) do
+  fablex.log.info("body package: " .. tostring(pkg.id))
+end
+```
+
+## `fablex.bodies.get`
+
+```text
+fablex.bodies.get(actor) -> FablexBodyDecision?
+```
+
+Which body the actor has and why, or nil when it is not loaded.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `actor` | `FablexActorRef` |  |
+
+**Returns:** `FablexBodyDecision?`
+
+```lua
+local me = fablex.actors.player()
+local decision = me and fablex.bodies.get(me)
+if decision then
+  fablex.log.info("player body decided")
+end
+```
+
+## `fablex.bodies.assign`
+
+```text
+fablex.bodies.assign(actor, package, opts?) -> status: "applied"|"pending"|"not_applied_yet"|nil, error: string?
+```
+
+Assigns a body package to one actor, stored in this mod's per-actor co-save. Returns "applied", "pending" (applied when the actor's model is ready) or "not_applied_yet" (this game build has no `bodies.assign` capability yet), or nil and an `FX-E602`, `FX-I613` or `FX-E611` message.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `actor` | `FablexActorRef` |  |
+| `package` | `string` |  |
+| `opts` | `{exclusive?: boolean}` | optional |
+
+**Returns:** `"applied"\|"pending"\|"not_applied_yet"\|nil` status, `string?` error
+
+```lua
+local me = fablex.actors.player()
+if me then
+  local status, err = fablex.bodies.assign(me, "my_mod:athletic")
+  fablex.log.info("assign: " .. tostring(status or err))
+end
+```
+
+## `fablex.bodies.clear`
+
+```text
+fablex.bodies.clear(actor) -> boolean
+```
+
+Removes this mod's assignment. Returns true if there was one.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `actor` | `FablexActorRef` |  |
+
+**Returns:** `boolean`
+
+```lua
+local me = fablex.actors.player()
+if me and fablex.bodies.clear(me) then
+  fablex.log.info("removed this mod's body assignment")
+end
+```
+
 ## `fablex.has`
 
 ```text
@@ -201,3 +424,63 @@ fablex.after(1, function()
   fablex.log.info(string.format("%.1f s elapsed", fablex.now() - started))
 end)
 ```
+
+## Types
+
+### `FablexActorFacts`
+
+| Field | Type | Notes |
+| :--- | :--- | :--- |
+| `handle` | `integer` |  |
+| `id` | `string` | persistent actor ID |
+| `persistent_id` | `string` | same as id |
+| `template` | `string` |  |
+| `body_type` | `string` |  |
+| `species` | `string` |  |
+| `faction` | `string` |  |
+| `age_class` | `"adult"\|"child"\|"unknown"` |  |
+| `area` | `string` |  |
+
+### `FablexActorFilter`
+
+| Field | Type | Notes |
+| :--- | :--- | :--- |
+| `templates` | `string[]` | may be nil; the actor's template is one of these |
+| `tags` | `string[]` | may be nil; same as tags_any |
+| `tags_any` | `string[]` | may be nil; the actor carries at least one of these tags |
+| `tags_all` | `string[]` | may be nil; the actor carries every one of these tags |
+
+### `FablexTagInfo`
+
+| Field | Type | Notes |
+| :--- | :--- | :--- |
+| `tag` | `string` |  |
+| `mod` | `string` |  |
+| `description` | `string` |  |
+
+### `FablexBodyPackageInfo`
+
+| Field | Type | Notes |
+| :--- | :--- | :--- |
+| `id` | `string` |  |
+| `family` | `string` |  |
+| `mod` | `string` |  |
+| `description` | `string` |  |
+| `mesh` | `string` | virtual path the package is served at |
+
+### `FablexBodyDecision`
+
+| Field | Type | Notes |
+| :--- | :--- | :--- |
+| `registry` | `string` |  |
+| `value` | `string` | may be nil; package ID, nil for the vanilla body |
+| `source` | `"excluded"\|"explicit"\|"rule"\|"vanilla"` |  |
+| `source_mod` | `string` | may be nil |
+| `rule_id` | `string` | may be nil |
+| `reason` | `string` |  |
+| `code` | `string` | may be nil |
+| `losers` | `table[]` |  |
+
+### `FablexActorRef`
+
+`integer\|string\|{handle?: integer, id?: integer\|string, persistent_id?: integer\|string}`

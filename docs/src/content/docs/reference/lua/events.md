@@ -13,7 +13,7 @@ A message bus shared by every mod, Lua and native. Prefix topics with your mod I
 fablex.events.on(topic, handler) -> subscription_id: integer
 ```
 
-Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM.
+Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM. For `actor.*` topics pass a filter first, so actors you do not care about cost nothing: `fablex.events.on("actor.model_ready", { templates = { "guard" } }, fn)`.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -53,7 +53,7 @@ fablex.events.off(sub)
 fablex.events.emit(topic, payload?) -> delivered_count: integer
 ```
 
-Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`"my_mod.something"`) so topics from different mods do not collide.
+Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`"my_mod.something"`) so topics from different mods do not collide. `actor.*` topics are sent by the core only.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
