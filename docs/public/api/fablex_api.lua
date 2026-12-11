@@ -669,6 +669,91 @@ function FablexInterop.version(full_name) end
 ---@return string? error
 function FablexInterop.get(full_name, requirement) end
 
+---What to lease. `kind` is built-in (`actor_control`, `camera`, `input`, `time_scale`,
+---`ai_pause`, `equipment_hide`) or `<mod_id>:<name>`.
+---@class FablexLeaseSpec
+---@field kind string
+---@field actor? FablexActorRef needed by actor kinds; leave out for `camera`, `input`, `time_scale`
+---@field key? string sub-key; for `equipment_hide`, the slot name
+---@field priority? "low"|"normal"|"high" higher takes the lease from lower (default normal)
+---@field tag? string what you are doing, shown to refused mods (at most 64 bytes)
+---@field intent? "cosmetic"|"gameplay"|"scene" required by `equipment_hide`
+---@field on_release? fun(ev: FablexLeaseEvent) runs when the lease is taken away (not when you release it)
+
+---A held lease. `local l <close> = fablex.leases.acquire{...}` releases it at the end of the block.
+---@class FablexLease
+---@field token integer
+---@field kind string
+---@field actor string? persistent actor ID
+---@field key string?
+---@field tag string
+---@field priority string
+---@field release fun(self: FablexLease): boolean
+---@field held fun(self: FablexLease): boolean
+
+---@class FablexLeaseInfo
+---@field token integer
+---@field kind string
+---@field actor string? persistent actor ID
+---@field key string?
+---@field holder string mod ID
+---@field tag string
+---@field priority string
+---@field intent string?
+---@field mine boolean
+
+---@class FablexLeaseRefusal
+---@field reason "held"|"unsupported"|"effect_failed"
+---@field message string
+---@field holder string? for `held`
+---@field tag string? for `held`
+---@field priority string? for `held`
+---@field capability string? for `unsupported`
+
+---@class FablexLeaseEvent: FablexLeaseInfo
+---@field reason "preempted"|"save_load"|"despawn"|"takeover"
+---@field by string? for `preempted`: the mod that took it
+---@field by_tag string? for `preempted`
+---@field detail string? for `takeover`, such as "cutscene"
+
+---Exclusive leases: one mod at a time drives an actor, the camera, input or game speed.
+---@class FablexLeases
+local FablexLeases = {}
+
+---Takes a lease. Returns the lease, or `nil, refusal` when another mod holds it (the
+---refusal names it) or the kind's effect is not live on this game build. Bad requests
+---raise an error. Leases end on release, quarantine, unload, save load and despawn.
+---@param spec FablexLeaseSpec
+---@return FablexLease? lease
+---@return FablexLeaseRefusal? refusal
+function FablexLeases.acquire(spec) end
+
+---Releases one of your leases (the lease or its token).
+---@param lease FablexLease|integer
+---@return boolean released false if it had already ended
+function FablexLeases.release(lease) end
+
+---Who holds a lease, or nil when it is free.
+---@param kind string
+---@param actor? FablexActorRef
+---@param key? string
+---@return FablexLeaseInfo?
+function FablexLeases.check(kind, actor, key) end
+
+---Registers lease kind `<this mod id>:<name>` so other mods can acquire it too.
+---@param name string lowercase letters, digits, `_` and `.`
+---@return string full_name
+function FablexLeases.register_kind(name) end
+
+---False for `ai_pause` / `equipment_hide` when their effect is not live on this game build.
+---@param kind string
+---@return boolean
+function FablexLeases.available(kind) end
+
+---Every lease this mod holds.
+---@return FablexLeaseInfo[]
+function FablexLeases.mine() end
+
 ---@class FablexDomains
 ---@field character FablexCharacterDomain?
 ---@field ui FablexUiDomain?
@@ -691,6 +776,7 @@ local FablexDomains = {}
 ---@field actors FablexActors
 ---@field tags FablexTags
 ---@field bodies FablexBodies
+---@field leases FablexLeases
 fablex = {}
 fablex.log = FablexLog
 fablex.mod = FablexModInfo
@@ -704,6 +790,7 @@ fablex.interop = FablexInterop
 fablex.actors = FablexActors
 fablex.tags = FablexTags
 fablex.bodies = FablexBodies
+fablex.leases = FablexLeases
 
 ---True when the running engine bridge offers capability `name`
 ---(for example "core.interop", "cosave.actor", "actors.identity").

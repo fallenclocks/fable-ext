@@ -17,7 +17,7 @@ hero:
       variant: minimal
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 import SupportedBuilds from '../../components/SupportedBuilds.astro';
 
 ## For players
@@ -50,38 +50,47 @@ FableExt is the shared base that Fable mods install on, the way Skyrim mods need
 
 ## For mod authors
 
-### Three-tier mod authoring
+### Make your first mod
+
+Pick a language. Each tutorial goes from nothing to a mod running on your PC in about ten minutes, with no game install needed. The finished code is in the repository's `examples/` folder.
 
 <CardGrid>
-  <Card title="Tier 1 — Assets & Declarative Patches" icon="document">
-    Drop virtual asset overrides under <code>assets/</code> or write composable, attribute-keyed
-    <code>patches/*.patch.json</code> diffs (validated against{' '}
-    <a href="/schemas/patch.schema.json">patch.schema.json</a>) with full provenance tracing.
+  <LinkCard
+    title="Lua"
+    description="Best for most mods: cheats, gameplay tweaks, reacting to what happens in the game. No compiler, and changes show up live."
+    href="/tutorials/first-lua-mod/"
+  />
+  <LinkCard
+    title="Rust"
+    description="A native plugin with the safe Rust SDK, for heavy work or hooking game functions."
+    href="/tutorials/first-rust-mod/"
+  />
+  <LinkCard
+    title="C++"
+    description="A native plugin built with CMake against the C header."
+    href="/tutorials/first-cpp-mod/"
+  />
+</CardGrid>
+
+<CardGrid>
+  <Card title="Can I make a mod without code?" icon="document">
+    Yes. Replace textures, models and other files, or change game data such as prices and
+    stats with small patch files that stack with other mods. Start with
+    [Your first data mod](/tutorials/first-data-mod/).
   </Card>
-  <Card title="Tier 2 — Sandboxed Lua 5.4 Scripting" icon="rocket">
-    Hot-reloadable <code>scripts/*.lua</code> modules running inside isolated per-mod Lua 5.4 VMs
-    with memory/instruction quotas, typed <code>fablex.events</code>, and{' '}
-    <code>fablex_api.lua</code> autocomplete.
-  </Card>
-  <Card title="Tier 3 — Versioned C ABI Native Plugins" icon="puzzle">
-    Pure <code>#[repr(C)]</code> DLL plugins compiled against <code>fablex_sdk.h</code> or the
-    safe <code>fablex-sdk</code> Rust crate, protected by C SEH boundary attribution and
-    out-of-process crash bundles.
-  </Card>
-  <Card title="Mod Organizer 2 & Standalone Parity" icon="setting">
-    First-class MO2 USVFS integration (<code>game_fable.py</code>,{' '}
-    <code>fablex_mo2_sync.py</code>, <code>fablex_diagnose.py</code>) plus deterministic
-    manifest-based load-order resolution when running standalone or via Vortex.
+  <Card title="Where to get help" icon="information">
+    Every problem FableExt reports has a code such as `FX-E304`; the
+    [error catalog](/reference/error-codes/) explains each one. For anything else, see
+    [Getting help](/getting-started/help/).
   </Card>
 </CardGrid>
 
-### Quick navigation
+### After your first mod
 
-- **Making your first mod?** Pick [Lua, Rust or C++](/tutorials/) and have it running in ten minutes, no game install needed, then browse the [example gallery](/examples/gallery/).
-- **New to FableExt?** Players: [Install FableExt](/getting-started/install-for-players/). Mod authors: follow [Installation](/getting-started/installation/), [Scaffolding with `fablex new`](/getting-started/scaffolding/), and [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/).
-- **Writing a mod?** Browse the [Tier 1 Patches & Assets](/cookbook/tier1-patches-and-assets/), [Tier 2 Lua 5.4 Scripting](/cookbook/tier2-lua-scripting/), and [Tier 3 Native Plugins](/cookbook/tier3-native-plugins/) cookbooks, or follow a task recipe: [write a cheat mod](/cookbook/write-a-cheat-mod/) or [replace a body mesh](/cookbook/replace-a-body-mesh/).
-- **Debugging or integrating?** Check the [FX-E* Error Code Catalog](/reference/error-codes/), [CLI Reference](/reference/cli/), [JSON Schemas](/reference/schemas/), and [ABI, Rust SDK & LuaLS API](/reference/abi-sdk-lua/).
-- **Understanding internals?** Read [Workspace Crate DAG](/architecture/workspace-dag/), [USVFS & DirectStorage Layering](/architecture/vfs-and-directstorage/), and [Fault Isolation & SEH Crash Bundles](/architecture/fault-isolation-and-seh/).
+- **Recipes:** [Lua scripting](/cookbook/tier2-lua-scripting/), [a cheat mod](/cookbook/write-a-cheat-mod/), [native plugins](/cookbook/tier3-native-plugins/), [replace a body mesh](/cookbook/replace-a-body-mesh/), and the [example gallery](/examples/gallery/).
+- **Look things up:** the [Lua API](/reference/lua/), the [CLI](/reference/cli/), [manifest and patch schemas](/reference/schemas/), and the [stability policy](/reference/stability/).
+- **Publish:** [package for Nexus](/getting-started/mo2-and-nexus/) and set `nexus_mod_id` so players get update alerts.
+- **How it works inside:** the Internals section of the sidebar.
 
 ---
 

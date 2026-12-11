@@ -6,6 +6,8 @@ export const sidebar = [
   {
     label: 'Getting Started (players)',
     items: [
+      { label: 'Status', slug: 'status' },
+      { label: 'Download & releases', slug: 'releases' },
       { label: 'Install FableExt', slug: 'getting-started/install-for-players' },
       { label: 'Installation & Proton', slug: 'getting-started/installation' },
       { label: 'Troubleshooting', slug: 'getting-started/troubleshooting' },
@@ -94,7 +96,9 @@ export const sidebar = [
     ],
   },
   {
+    // Maintainers' launch and patch checklists. Not needed to make a mod.
     label: 'Launch Runbooks',
+    collapsed: true,
     items: [
       { label: 'Fable Day-One Checklist', slug: 'architecture/fable-day-one' },
       { label: 'Day-1 Recon Triage Playbook', slug: 'architecture/day1-recon-playbook' },
@@ -104,7 +108,9 @@ export const sidebar = [
     ],
   },
   {
-    label: 'Architecture',
+    // How FableExt works inside. Not needed to make a mod, so it starts collapsed.
+    label: 'Internals',
+    collapsed: true,
     items: [
       { label: 'Workspace Crate DAG', slug: 'architecture/workspace-dag' },
       { label: 'USVFS & DirectStorage Layering', slug: 'architecture/vfs-and-directstorage' },
