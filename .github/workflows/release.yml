@@ -344,11 +344,29 @@ jobs:
           tar -C "$stage_dir" -czf "$tarball" fablex sdk-types schemas README.md SHA256SUMS.txt LICENSE LICENSE-MIT LICENSE-MPL-2.0 THIRD-PARTY.md vendored-c-libraries.txt THIRD-PARTY-NOTICES.html
           tar -tzf "$tarball"
 
+      # The Blender add-on is its own download: GPL-3.0-or-later (Blender requires it) and
+      # versioned against Blender, so it never goes into the runtime or SDK archives.
+      # Same layout as `blender --command extension build` (manifest at the zip root; CI
+      # builds and tests it with real Blender), plus the GPL text.
+      - name: Package the Blender add-on (separate download)
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=blender/fablex_mesh_tools
+          ver=$(python3 -c "import tomllib,sys; print(tomllib.load(open(sys.argv[1],'rb'))['version'])" "$src/blender_manifest.toml")
+          [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad add-on version '$ver'" >&2; exit 1; }
+          out="$PWD/_dist/fablex_mesh_tools-${ver}.zip"
+          (cd "$src" && find . -type f ! -path '*/__pycache__/*' ! -name '*.zip' ! -name '*.pyc' | sed 's#^\./##' | sort | zip -q -X "$out" -@)
+          (cd blender && zip -q -X "$out" LICENSE)
+          unzip -l "$out"
+
       - name: Upload Linux x64 CLI bundle
         uses: actions/upload-artifact@v4
         with:
           name: fable-ext-linux-cli-bundle
-          path: _dist/*.tar.gz
+          path: |
+            _dist/*.tar.gz
+            _dist/fablex_mesh_tools-*.zip
           if-no-files-found: error
 
   publish-release:
