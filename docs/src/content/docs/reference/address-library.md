@@ -107,7 +107,18 @@ One mod owns a given target at a time. A second mod that hooks the same function
 
 ## The ID table (`fablex-ids.json`)
 
-The table is a separate, versioned data file shipped in `FableExtMods/_bin/`. It holds only ID names, RVAs and short signatures, never game code.
+The table is a separate, versioned data file in `FableExtMods/_bin/`. It holds only ID names, RVAs and short signatures, never game code.
+
+### Bundled and standalone copies
+
+Players need one download, and a game patch still needs no new FableExt build:
+
+| File | Comes from | Purpose |
+| :-- | :-- | :-- |
+| `_bin/fablex-ids.bundled.json` | The FableExt runtime zip (`release.yml` copies `data/addrlib/fablex-ids.json` at the tagged commit) | A fresh install works with one download. |
+| `_bin/fablex-ids.json` | The standalone ID table (`fablex-ids-<build>.zip`, released as `ids-v<n>` by `addrlib-publish.yml`) | Published after a game patch, before the next FableExt release. |
+
+At startup FableExt uses the **readable table with the highest `table_version`**; on a tie, the standalone `fablex-ids.json` wins. A damaged copy is skipped and logged, so a bad download never hides a good table. Every regeneration keeps earlier builds and bumps the version, so the newer table always knows every build the older one does. The two files have different names, so Mod Organizer 2 and Vortex never report a file conflict and install order doesn't matter. The log's first address-library line names the table in use, and `fablex doctor` shows it, flags an older standalone table that is being ignored, and says when neither table knows the running game build. `fablex check` reads the same table. The code is `crates/fablex-addrlib/src/installed.rs`.
 
 ```json
 {

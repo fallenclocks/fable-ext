@@ -137,7 +137,14 @@ jobs:
           Copy-Item _stage_win64/bin/winhttp.dll "$runtimeStage/fallback-winhttp/winhttp.dll" -Force
           # Players get the CLI too, for `fablex doctor` (the MO2 plugin also finds it in _bin).
           Copy-Item _stage_win64/bin/fablex.exe "$runtimeStage/FableExtMods/_bin/fablex.exe" -Force
-          $doctorCmd = "@echo off`r`nrem FableExt doctor: checks this install and explains what is wrong. It only reads files.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
+          # The ID table for the current game build, bundled so a fresh install needs one
+          # download. It is a separate data file under its own name: the standalone ID-table
+          # download (_bin/fablex-ids.json, addrlib-publish.yml) overrides it when newer, with
+          # no file conflict in MO2 or Vortex. See crates/fablex-addrlib/src/installed.rs.
+          & _stage_win64/bin/fablex.exe addrlib validate data/addrlib/fablex-ids.json
+          if ($LASTEXITCODE -ne 0) { throw "data/addrlib/fablex-ids.json failed validation" }
+          Copy-Item data/addrlib/fablex-ids.json "$runtimeStage/FableExtMods/_bin/fablex-ids.bundled.json" -Force
+          $doctorCmd = ""@echo off`r`nrem FableExt doctor: checks this install and explains what is wrong. It only reads files.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Run-FableExt-Doctor.cmd"), $doctorCmd, [System.Text.UTF8Encoding]::new($false))
 
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
@@ -166,7 +173,12 @@ jobs:
                <GameRoot>\version.dll
                <GameRoot>\FableExtMods\_bin\fablex_core.dll
                <GameRoot>\FableExtMods\_bin\fablex-crashwatch.exe
+               <GameRoot>\FableExtMods\_bin\fablex-ids.bundled.json
                <GameRoot>\FableExtMods\_config\fablex.toml
+
+             The ID table for the current game build is included, so this is the only
+             download you need. After a game update, install the newest separate ID table
+             (fablex-ids-<game build>.zip) the same way; it overrides the included one.
 
              Fallback proxy: ONLY if version.dll conflicts with another wrapper, remove
              version.dll and copy fallback-winhttp\winhttp.dll next to Fable.exe instead.
@@ -257,6 +269,7 @@ jobs:
             "FableExtMods/_bin/fablex_core.dll",
             "FableExtMods/_bin/fablex-crashwatch.exe",
             "FableExtMods/_bin/fablex.exe",
+            "FableExtMods/_bin/fablex-ids.bundled.json",
             "FableExtMods/Run-FableExt-Doctor.cmd",
             "FableExtMods/_config/fablex.toml",
             "FableExtMods/SHA256SUMS.txt",

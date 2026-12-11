@@ -231,8 +231,10 @@ def _is_fomod_dir(entry: Any) -> bool:
     return len(list(entry)) > 0
 
 
-# FableExt's own folders inside FableExtMods/. The runtime zip ships _bin/ and _config/,
-# and the ID table zip ships _bin/fablex-ids.json, so both install as ordinary MO2 mods.
+# FableExt's own folders inside FableExtMods/. The runtime zip ships _bin/ and _config/
+# (with the bundled _bin/fablex-ids.bundled.json), and the separate ID table zip ships
+# _bin/fablex-ids.json, so both install as ordinary MO2 mods. The two table files have
+# different names, so they never conflict; FableExt uses the newer one.
 # _runtime/ is written by the game at run time and never comes from an archive.
 _FRAMEWORK_DIRS: frozenset[str] = frozenset({"_bin", "_config"})
 

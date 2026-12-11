@@ -7,9 +7,9 @@ FableExt is a requirement for other mods. It doesn't change the game by itself. 
 [*]Built for the [b]Steam[/b] version of Fable on Windows. Steam Deck and Linux are untested.
 [*][b]Does not work[/b] with the Microsoft Store or Game Pass version. FableExt detects it and stays off.
 [*][b]Single player only.[/b] Don't use it online.
-[*]You need two files from the Files tab: the [b]FableExt runtime[/b] and the [b]ID table[/b] for your game build.
+[*]You need one file from the Files tab: the [b]FableExt runtime[/b]. It includes the ID table for the current game version.
 [*]Install with Mod Organizer 2, Vortex, or by hand. [b]Read the install guide first:[/b] [url=https://fablex.dev/getting-started/install-for-players/]Install FableExt[/url].
-[*]After a game update, check [url=https://fablex.dev/getting-started/game-updates/]When Fable updates[/url]. Usually you only need a new ID table, not a new FableExt.
+[*]After a game update, check [url=https://fablex.dev/getting-started/game-updates/]When Fable updates[/url]. Usually you only need the new ID table (a small optional file here), not a new FableExt.
 [*]Something wrong? Double-click [font=Courier New]FableExtMods\Run-FableExt-Doctor.cmd[/font] in your game folder. It checks the install and says what to fix.
 [/list]
 
@@ -28,8 +28,8 @@ FableExt is a requirement for other mods. It doesn't change the game by itself. 
 
 [size=4][b]Files on this page[/b][/size]
 [list]
-[*][b]FableExt runtime[/b]: the part players need. Goes into the game folder.
-[*][b]ID table for game build X[/b]: matches your game version. Updated after each game patch.
+[*][b]FableExt runtime[/b]: the part players need. Goes into the game folder. Includes the ID table for the current game version.
+[*][b]ID table for game build X[/b]: optional. Only needed after a game update, until the next FableExt release. Overrides the table included with FableExt.
 [*][b]SDK and CLI[/b]: for mod authors only.
 [*][b]MO2 plugin[/b]: optional. Adds Fable support and conflict checks to Mod Organizer 2.
 [*][b]Blender add-on[/b]: optional, for mesh authors. Exports and builds meshes with the FableExt CLI from Blender 4.5 or newer. Players never need it. Licensed GPL-3.0-or-later, as Blender requires.

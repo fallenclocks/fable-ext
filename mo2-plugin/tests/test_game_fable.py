@@ -163,6 +163,7 @@ def test_mod_data_checker_valid_fomod_fixable_and_invalid(
             "fallback-winhttp/winhttp.dll",
             "FableExtMods/_bin/fablex_core.dll",
             "FableExtMods/_bin/fablex.exe",
+            "FableExtMods/_bin/fablex-ids.bundled.json",
             "FableExtMods/_config/fablex.toml",
             "FableExtMods/Run-FableExt-Doctor.cmd",
             "FableExtMods/SHA256SUMS.txt",
@@ -174,12 +175,15 @@ def test_mod_data_checker_valid_fomod_fixable_and_invalid(
     assert checker.dataLooksValid(fixed_runtime) == mobase.ModDataChecker.VALID
     assert fixed_runtime.exists("_bin/fablex_core.dll")
     assert fixed_runtime.exists("_config/fablex.toml")
+    # The bundled table keeps its own name, so a separate ID table never conflicts with it.
+    assert fixed_runtime.exists("_bin/fablex-ids.bundled.json")
+    assert not fixed_runtime.exists("_bin/fablex-ids.json")
     assert fixed_runtime.exists("Run-FableExt-Doctor.cmd")
     assert not fixed_runtime.exists("version.dll")
     assert not fixed_runtime.exists("INSTALL.txt")
     assert not fixed_runtime.exists("fallback-winhttp/winhttp.dll")
 
-    # The ID table zip (fablex-ids-<build>.zip).
+    # The separate ID table zip (fablex-ids-<build>.zip), installed after a game update.
     ids = build_tree(["FableExtMods/_bin/fablex-ids.json"])
     assert checker.dataLooksValid(ids) == mobase.ModDataChecker.FIXABLE
     fixed_ids = checker.fix(ids)

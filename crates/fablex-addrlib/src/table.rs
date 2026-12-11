@@ -1,7 +1,8 @@
 //! The versioned ID table: stable ID names, per-build RVAs and fallback signatures.
 //!
-//! The table ships as its own data file (`fablex-ids.json`), separate from the
-//! FableExt binaries, so a game patch only needs a table update. It contains ID
+//! The table is its own data file, separate from the FableExt binaries, so a game
+//! patch only needs a table update. The runtime zip bundles the current table, and a
+//! newer standalone `fablex-ids.json` overrides it (see [`crate::installed`]). It contains ID
 //! names, RVAs and short signatures only.
 //!
 //! ```json

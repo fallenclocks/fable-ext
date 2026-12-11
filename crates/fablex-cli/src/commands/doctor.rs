@@ -1051,30 +1051,78 @@ pub fn read_pe_file_version(bytes: &[u8]) -> Option<String> {
     None
 }
 
+/// The ID table: which copy is used (the one bundled in the runtime zip or a separately
+/// installed newer one, see [`fablex_addrlib::installed`]) and whether it knows this game
+/// build.
 fn check_id_table(mods_dir: &Path, identity: Option<&ExeIdentity>, no_hash: bool) -> DoctorCheck {
-    let path = mods_dir.join("_bin").join("fablex-ids.json");
-    if !path.is_file() {
-        return DoctorCheck::new(
-            "id_table",
-            Status::Warn,
-            "FableExt's game-code table (_bin/fablex-ids.json) is missing",
-        )
-        .detail("Mods that hook game code will be switched off; data, asset and most script mods still work.")
-        .fix("Update FableExt, or extract its runtime zip again.")
-        .code("FX-E304");
-    }
-    let table = match fablex_addrlib::IdTable::load(&path) {
-        Ok(t) => t,
-        Err(e) => {
+    use fablex_addrlib::{TableSource, BUNDLED_ID_TABLE_FILE, ID_TABLE_FILE};
+
+    let selection = fablex_addrlib::select_installed_table(&mods_dir.join("_bin"));
+    let Some((table, source, _)) = selection.table() else {
+        if selection.candidates.is_empty() {
             return DoctorCheck::new(
                 "id_table",
-                Status::Fail,
-                "FableExt's game-code table (_bin/fablex-ids.json) is damaged",
+                Status::Warn,
+                format!("FableExt's game-code table (_bin/{BUNDLED_ID_TABLE_FILE}) is missing"),
             )
-            .detail(e.to_string())
-            .fix("Extract the runtime zip again, replacing the file.");
+            .detail("Mods that hook game code will be switched off; data, asset and most script mods still work.")
+            .fix("Update FableExt, or install its runtime zip again: the table comes with it.")
+            .code("FX-E304");
         }
+        let mut c = DoctorCheck::new(
+            "id_table",
+            Status::Fail,
+            "FableExt's game-code table is damaged",
+        );
+        for (cand, err) in selection.damaged() {
+            c = c.detail(format!("_bin/{}: {err}", cand.source.file_name()));
+        }
+        return c
+            .fix("Install the FableExt runtime zip again (and the separate ID table, if you use one), replacing the files.")
+            .code("FX-E304");
     };
+
+    let using = format!(
+        "Using _bin/{} (table revision {}, {}).",
+        source.file_name(),
+        table.table_version,
+        source.label()
+    );
+    let mut extra_details = vec![using];
+    let mut extra_fixes = Vec::new();
+    for (cand, older) in selection.superseded() {
+        if cand.source == TableSource::Standalone {
+            extra_details.push(format!(
+                "An older separately installed table (_bin/{ID_TABLE_FILE}, revision {}) is ignored because FableExt's own table is newer. You can remove it.",
+                older.table_version
+            ));
+        }
+    }
+    let mut damaged = false;
+    for (cand, err) in selection.damaged() {
+        damaged = true;
+        extra_details.push(format!(
+            "_bin/{} is damaged and was skipped: {err}",
+            cand.source.file_name()
+        ));
+        extra_fixes.push(format!(
+            "Download the ID table again and replace _bin/{}.",
+            cand.source.file_name()
+        ));
+    }
+    let finish = |mut c: DoctorCheck| {
+        for d in &extra_details {
+            c = c.detail(d.clone());
+        }
+        for f in &extra_fixes {
+            c = c.fix(f.clone());
+        }
+        if damaged && c.status == Status::Ok {
+            c.status = Status::Warn;
+        }
+        c
+    };
+
     let Some(sha) = identity.and_then(|i| i.sha256.as_deref()) else {
         let mut c = DoctorCheck::new(
             "id_table",
@@ -1087,7 +1135,7 @@ fn check_id_table(mods_dir: &Path, identity: Option<&ExeIdentity>, no_hash: bool
         if no_hash {
             c = c.detail("Skipped because of --no-hash.");
         }
-        return c;
+        return finish(c);
     };
     if let Some(build) = table.builds.get(sha) {
         let label = if build.exe_version.is_empty() {
@@ -1097,22 +1145,22 @@ fn check_id_table(mods_dir: &Path, identity: Option<&ExeIdentity>, no_hash: bool
         } else {
             build.exe_version.clone()
         };
-        return DoctorCheck::new(
+        return finish(DoctorCheck::new(
             "id_table",
             Status::Ok,
             format!(
                 "Your game version ({label}) is supported by this FableExt (table revision {})",
                 table.table_version
             ),
-        );
+        ));
     }
     let mut c = DoctorCheck::new(
         "id_table",
         Status::Warn,
-        "Your game version is newer (or older) than this FableExt knows about",
+        "Your game version is newer (or older) than FableExt's game-code table knows about",
     )
     .detail("FableExt will search for the game code it needs. Most mods keep working; any that need code it cannot find are switched off, and the log says which.")
-    .fix("Install the newest ID table for your game version, or update FableExt. See https://fablex.dev/getting-started/game-updates/")
+    .fix("Install the newest ID table for your game version (a small separate download on Nexus and GitHub; it overrides the one bundled with FableExt), or update FableExt. See https://fablex.dev/getting-started/game-updates/")
     .code("FX-E302")
     .code("FX-E304");
     if let Some((_, latest)) = table.latest_build() {
@@ -1123,7 +1171,7 @@ fn check_id_table(mods_dir: &Path, identity: Option<&ExeIdentity>, no_hash: bool
             ));
         }
     }
-    c
+    finish(c)
 }
 
 // ---------------------------------------------------------------------------------------

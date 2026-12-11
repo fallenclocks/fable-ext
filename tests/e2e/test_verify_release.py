@@ -52,6 +52,7 @@ def runtime_files() -> dict[str, bytes]:
         "FableExtMods/_bin/fablex_core.dll": fake_pe(salt=b"c"),
         "FableExtMods/_bin/fablex-crashwatch.exe": fake_pe(salt=b"cw"),
         "FableExtMods/_bin/fablex.exe": fake_pe(salt=b"cli"),
+        "FableExtMods/_bin/fablex-ids.bundled.json": b'{"format": 1, "game": "fable", "table_version": 2, "ids": {}, "builds": {}}',
         "FableExtMods/_config/fablex.toml": b"[ui]\noverlay_enabled = false\n[fablex]\nrecon = false\n",
         "FableExtMods/Run-FableExt-Doctor.cmd": b"@echo off",
         "FableExtMods/licenses/LICENSE-MPL-2.0": b"mpl",
@@ -163,6 +164,19 @@ def test_tampered_archive_fails_outer_sums(tmp_path: Path) -> None:
         (lambda f: f.__setitem__("FableExtMods/_bin/fablex_core.dll", fake_pe(0x14C)), "is not x64"),
         (lambda f: f.__setitem__("FableExtMods/_bin/fablex_core.pdb", b"pdb"), "forbidden file type"),
         (lambda f: f.__setitem__("FableExtMods/x/body.modelbin", b"m"), "forbidden file type"),
+        (lambda f: f.pop("FableExtMods/_bin/fablex-ids.bundled.json"), "missing FableExtMods/_bin/fablex-ids.bundled.json"),
+        (
+            lambda f: f.__setitem__("FableExtMods/_bin/fablex-ids.bundled.json", b"{ nope"),
+            "fablex-ids.bundled.json is not valid JSON",
+        ),
+        (
+            lambda f: f.__setitem__("FableExtMods/_bin/fablex-ids.bundled.json", b'{"game": "other"}'),
+            "is not a FableExt ID table",
+        ),
+        (
+            lambda f: f.__setitem__("FableExtMods/_bin/fablex-ids.json", b"{}"),
+            "must not contain FableExtMods/_bin/fablex-ids.json",
+        ),
         (
             lambda f: f.__setitem__("FableExtMods/_config/fablex.toml", b"[fablex]\nrecon = true\n"),
             "recon = true",
@@ -181,6 +195,12 @@ def test_reports_shipped_overlay_default(tmp_path: Path) -> None:
     rel = make_release(tmp_path / "rel")
     notes = vr.verify(rel, TAG).notes
     assert any("overlay_enabled = false" in n for n in notes)
+
+
+def test_reports_bundled_id_table(tmp_path: Path) -> None:
+    rel = make_release(tmp_path / "rel")
+    notes = vr.verify(rel, TAG).notes
+    assert any("bundled ID table revision 2" in n for n in notes), notes
 
 
 def test_blender_addon_is_its_own_download(tmp_path: Path) -> None:

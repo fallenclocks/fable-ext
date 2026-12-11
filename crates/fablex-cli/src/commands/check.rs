@@ -423,10 +423,12 @@ pub fn run_check_pipeline_with(
     )
 }
 
-/// The ID table next to the mods (`<mods_dir>/_bin/fablex-ids.json`), if there is one.
+/// The ID table FableExt would use for these mods (the newer of `_bin/fablex-ids.json`
+/// and the bundled `_bin/fablex-ids.bundled.json`), if there is one.
 fn load_id_table(mods_dir: &Path) -> Option<fablex_addrlib::IdTable> {
-    let path = mods_dir.join("_bin").join("fablex-ids.json");
-    fablex_addrlib::IdTable::load(&path).ok()
+    fablex_addrlib::select_installed_table(&mods_dir.join("_bin"))
+        .table()
+        .map(|(t, _, _)| t.clone())
 }
 
 /// `FX-E305`: a mod with native plugins that uses IDs in an area (the first segment, such

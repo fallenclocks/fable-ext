@@ -1,6 +1,7 @@
 //! Host-side address library and hook registry.
 //!
-//! Loads the ID table (`FableExtMods/_bin/fablex-ids.json`), resolves every ID for
+//! Loads the ID table (the newer of `FableExtMods/_bin/fablex-ids.json` and the
+//! bundled `fablex-ids.bundled.json`, see [`fablex_addrlib::installed`]), resolves every ID for
 //! the running build, and owns every hook mods install, so plugins never ship their
 //! own scanner or hook library. One mod may own a given target at a time; a second
 //! request is refused with a conflict that names the owner.
@@ -16,14 +17,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use fablex_addrlib::{
-    resolve, Addressing, FieldRef, FieldSpec, HookError, IdKind, IdTable, PathArg, PeImage,
-    Resolution, ResolveOptions, ScriptedHookFn,
+    resolve, select_installed_table, Addressing, FieldRef, FieldSpec, HookError, IdKind, IdTable,
+    PathArg, PeImage, Resolution, ResolveOptions, ScriptedHookFn, BUNDLED_ID_TABLE_FILE,
+    ID_TABLE_FILE,
 };
 use fablex_bridge_api::{GameBuildInfo, MemoryAccess};
 use fablex_scene::required_ids::{apply_required_ids, RequiredIdsOutcome};
 use fablex_scene::ResolvedMod;
 
-/// Path of the ID table relative to `FableExtMods/`.
+/// Path of the standalone ID table relative to `FableExtMods/`.
 pub const ID_TABLE_RELATIVE_PATH: &str = "_bin/fablex-ids.json";
 
 /// Number of script hook thunks (concurrent Lua hooks per process).
@@ -293,21 +295,22 @@ impl AddressingHost {
     #[must_use]
     pub fn boot(input: AddressingBoot<'_>, backend: Box<dyn HookBackend>) -> (Self, Vec<String>) {
         let mut log = Vec::new();
-        let table_path = input.mods_dir.join(ID_TABLE_RELATIVE_PATH);
-        let table = if table_path.is_file() {
-            match IdTable::load(&table_path) {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    log.push(format!("address library table unusable: {e}"));
-                    None
+        let selection = select_installed_table(&input.mods_dir.join("_bin"));
+        log.extend(selection.log_lines());
+        let (table, table_path) = match selection.table() {
+            Some((t, _, path)) => (Some(t.clone()), path.to_path_buf()),
+            None => {
+                let path = input.mods_dir.join(ID_TABLE_RELATIVE_PATH);
+                if selection.candidates.is_empty() {
+                    log.push(format!(
+                        "no address library table in {} ({} or {}); all IDs unresolved",
+                        input.mods_dir.join("_bin").display(),
+                        ID_TABLE_FILE,
+                        BUNDLED_ID_TABLE_FILE
+                    ));
                 }
+                (None, path)
             }
-        } else {
-            log.push(format!(
-                "no address library table at {}; all IDs unresolved",
-                table_path.display()
-            ));
-            None
         };
 
         let mut code_ranges = Vec::new();
@@ -1379,6 +1382,49 @@ mod tests {
             host.hook_native("m", 0x10, 0x20),
             Err(HookError::InvalidTarget(_))
         ));
+    }
+
+    #[test]
+    fn boot_uses_bundled_table_and_a_newer_standalone_overrides_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("_bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join(BUNDLED_ID_TABLE_FILE), sample_table_json()).unwrap();
+        let game = sample_game(0, false, true);
+        let mapped = game.builder.build_mapped();
+        let boot = |dir: &Path| {
+            AddressingHost::boot(
+                AddressingBoot {
+                    mods_dir: dir,
+                    build: GameBuildInfo::default(),
+                    image: Some((&mapped, DEFAULT_IMAGE_BASE)),
+                },
+                Box::new(UnsupportedBackend),
+            )
+        };
+
+        // Fresh install: only the table from the runtime zip.
+        let (host, log) = boot(dir.path());
+        assert!(
+            log.iter().any(|l| l.contains("bundled with FableExt")),
+            "{log:?}"
+        );
+        assert!(host.resolve_id("player.apply_damage").is_ok());
+        let bundled_version = host.build_info()["table_version"].as_u64().unwrap();
+
+        // A separately downloaded, newer table wins.
+        let mut newer = IdTable::from_json(sample_table_json()).unwrap();
+        newer.table_version = u32::try_from(bundled_version).unwrap() + 1;
+        std::fs::write(bin.join(ID_TABLE_FILE), newer.to_json().unwrap()).unwrap();
+        let (host, log) = boot(dir.path());
+        assert!(
+            log.iter().any(|l| l.contains("separately installed")),
+            "{log:?}"
+        );
+        assert_eq!(
+            host.build_info()["table_version"].as_u64(),
+            Some(bundled_version + 1)
+        );
     }
 
     fn field_mod(id: &str, requires: &[&str]) -> ResolvedMod {

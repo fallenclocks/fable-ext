@@ -52,7 +52,7 @@ Nothing reaches players without the maintainer's merge. No game file ever enters
    Run it on the table as it was before patch day (`git checkout main -- data/addrlib/fablex-ids.json` first), so the numbers match the report. `ID=#N` picks candidate N from the report (1 is the best). `ID=0xRVA` names a function on the new build directly (function IDs only). Commit and push to the same branch.
 5. Run the in-game self-test with the new table (copy it to `FableExtMods\_bin\fablex-ids.json` in the self-test install, then `Run-SelfTest-Fable.cmd`) and post the report on the pull request. The **In-game test** check requires it for `data/addrlib/**`.
 6. Merge. Within a few minutes the `ids-v<N>` release appears with the table, `supported-builds.json` and `SHA256SUMS.txt`.
-7. Upload `fablex-ids.json` to the Nexus page as a new version of the ID table file (until [`fablex update`](https://github.com/fallenclocks/fable-ext/issues/118) fetches it for players).
+7. Upload `fablex-ids-<build>.zip` to the Nexus page as a new version of the optional ID table file (until [`fablex update`](https://github.com/fallenclocks/fable-ext/issues/118) fetches it for players). It overrides the table bundled in the FableExt runtime zip, and the next FableExt release bundles it.
 
 If an ID cannot be fixed today, merging without it is fine: the build entry simply has no offset for it, the runtime tries its signatures, and only mods that need that ID are blocked, with a message naming it.
 

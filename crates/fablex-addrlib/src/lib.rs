@@ -15,7 +15,8 @@
 //! Every signature must match exactly once. A pattern that matches twice is an
 //! error, never a guess (`FX-E303`).
 //!
-//! The ID table is a separate, versioned data file. It holds only ID names, RVAs and
+//! The ID table is a separate, versioned data file. FableExt ships the current one
+//! inside its runtime zip, and a newer standalone table overrides it ([`installed`]). It holds only ID names, RVAs and
 //! short signatures: never game code.
 //!
 //! This crate forbids `unsafe` and has no OS dependencies. The Windows bridge hands
@@ -28,6 +29,7 @@ pub mod discover;
 pub mod error;
 pub mod explore;
 pub mod host;
+pub mod installed;
 pub mod mockworld;
 pub mod patch;
 pub mod pe;
@@ -46,6 +48,10 @@ pub const CRATE_NAME: &str = "fablex-addrlib";
 pub use error::{AddrlibError, SigError};
 pub use explore::{mock_explorer, Catalog, CatalogExplorer};
 pub use host::{read_field, write_field, Addressing, FieldRef, HookError, ScriptedHookFn};
+pub use installed::{
+    select_installed_table, TableCandidate, TableSelection, TableSource, BUNDLED_ID_TABLE_FILE,
+    ID_TABLE_FILE,
+};
 pub use mockworld::{MockAddressing, MockWorld};
 pub use patch::{patch, Accept, ApplyPolicy, PatchOptions, PatchReport, PatchStatus};
 pub use pe::{PeImage, PeLayout, PeSection, RuntimeFunction};

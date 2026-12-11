@@ -1,8 +1,11 @@
 name: Address library publish
 
 # Releases the ID table for players after a maintainer merges it, so a game patch
-# needs no new FableExt build: players run `fablex update` (or their mod manager does)
-# and get the new table.
+# needs no new FableExt build. The FableExt runtime zip already bundles the table that
+# was current when it was built (FableExtMods/_bin/fablex-ids.bundled.json, release.yml);
+# this standalone table (FableExtMods/_bin/fablex-ids.json) overrides it when its
+# table_version is the same or higher (crates/fablex-addrlib/src/installed.rs), so the
+# two never conflict in a mod manager.
 #
 # Release: tag ids-v<table_version>, assets fablex-ids.json, supported-builds.json,
 # fablex-ids-<newest game build>.zip (the Nexus file: FableExtMods/_bin/fablex-ids.json)
@@ -86,7 +89,7 @@ jobs:
             exit 0
           fi
           {
-            echo "ID table $TAG for FableExt. Players: install \`${{ steps.table.outputs.package }}\` like any mod (or extract it into the game folder), or download \`fablex-ids.json\` into \`FableExtMods/_bin/\`."
+            echo "ID table $TAG for FableExt. FableExt already includes an ID table; you only need this one after a game update, before the next FableExt release. Players: install \`${{ steps.table.outputs.package }}\` like any mod (or extract it into the game folder), or download \`fablex-ids.json\` into \`FableExtMods/_bin/\`. It overrides the table bundled with FableExt."
             echo
             echo "| Steam build | EXE version | IDs | EXE SHA-256 |"
             echo "| --: | :-- | --: | :-- |"
