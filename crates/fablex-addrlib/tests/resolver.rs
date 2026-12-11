@@ -299,12 +299,14 @@ fn unknown_build_writes_cache_and_reuses_it() {
         .all(|r| r.source == ResolvedSource::Cache));
     assert!(second.failed["world.spawn_item"].attempts[0].starts_with("cached failure"));
 
-    // Changing a signature changes the fingerprint and invalidates the cache.
+    // Changing a signature changes the fingerprint and invalidates the cache
+    // (descriptions do not: they never change what a scan finds).
     let mut edited = t.clone();
-    edited.ids.get_mut("world.spawn_item").unwrap().signatures = vec![serde_json::from_str(
-        r#"{ "kind": "pattern", "pattern": "48 8B C4 55 41 56 41 57", "offset": 0 }"#,
-    )
-    .unwrap()];
+    edited.ids.get_mut("world.spawn_item").unwrap().signatures =
+        vec![
+            serde_json::from_str(r#"{ "kind": "pattern", "pattern": "48 8B C4 55 41 56 41" }"#)
+                .unwrap(),
+        ];
     edited.ids.get_mut("world.spawn_item").unwrap().description = "edited".into();
     let third = resolve(&edited, SHA_B, &image, &opts);
     assert!(third

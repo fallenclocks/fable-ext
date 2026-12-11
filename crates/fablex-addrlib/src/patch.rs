@@ -1,7 +1,8 @@
 //! Patch day: regenerate the ID table for a new game build, check every result,
 //! repair what broke, and write one machine-readable report for people and agents.
 //!
-//! [`patch`] runs [`regenerate`], then:
+//! The work is Sledgehammer's ([`sledgehammer_discover::patch`](mod@sledgehammer_discover::patch)): it runs
+//! [`regenerate`](crate::regen::regenerate), then
 //!
 //! * **checks** every ID that resolved: do all of its signatures agree, and does a
 //!   function ID still land on a function start? A signature that matches but lands
@@ -12,270 +13,26 @@
 //!   maintainer or agent accepted, then regenerates again so the new build's offsets
 //!   are recorded.
 //!
+//! This module converts the table, writes the result back into `fablex-ids.json`'s
+//! shape (descriptions, path arguments and field metadata kept), stamps FableExt's
+//! report schema and adds FX codes to failure messages.
+//!
 //! The [`PatchReport`] (`schemas/patch_report.schema.json`) holds ID names, RVAs,
 //! scores, counts and proposed signatures only. It is safe to paste into a pull
 //! request or an AI chat; game bytes and strings never appear outside signatures.
 
-use std::collections::{BTreeMap, HashSet};
-use std::fmt::Write as _;
-
-use serde::{Deserialize, Serialize};
-
-use crate::discover;
+use crate::error::with_fx_code;
 use crate::pe::PeImage;
-use crate::regen::{regenerate, DiffStatus, NewBuild};
-use crate::repair::{Candidate, Confidence, Repair, RepairContext, RepairOptions};
-use crate::rva::Rva;
-use crate::sig::Signature;
-use crate::table::{IdEntry, IdKind, IdTable};
+use crate::regen::NewBuild;
+use crate::table::IdTable;
+
+pub use sledgehammer_discover::patch::{
+    drill, Accept, ApplyPolicy, Baseline, DrillReport, DrillScore, PatchEntry, PatchOptions,
+    PatchReport, PatchStatus,
+};
 
 /// Schema identifier written into every report.
 pub const PATCH_REPORT_SCHEMA: &str = "fablex.patch-report/1";
-
-/// Final state of one ID after patch day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PatchStatus {
-    /// Same RVA as the baseline build.
-    Unchanged,
-    /// Signatures found it at a new RVA and every check passed.
-    Moved,
-    /// Resolved; the baseline had no RVA for it.
-    Added,
-    /// Signatures were broken; a repair was applied (automatically or accepted).
-    Repaired,
-    /// Resolved, but a check failed and repair did not confirm it. Needs review.
-    Suspect,
-    /// Broken; repair has candidates but none was applied. Needs review.
-    NeedsReview,
-    /// Broken and no candidate found. Needs a human or agent with `fablex addrlib find`.
-    Unresolved,
-}
-
-impl PatchStatus {
-    /// `true` when someone has to look at this ID before release.
-    #[must_use]
-    pub const fn needs_attention(self) -> bool {
-        matches!(self, Self::Suspect | Self::NeedsReview | Self::Unresolved)
-    }
-}
-
-/// How to apply repairs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ApplyPolicy {
-    /// Report only.
-    #[default]
-    None,
-    /// Apply `high` confidence repairs of broken IDs.
-    High,
-}
-
-/// A maintainer's or agent's pick for one ID.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Accept {
-    /// Candidate number from the report (1-based, as printed).
-    Candidate(usize),
-    /// A function on the new build (function IDs only).
-    Function(Rva),
-}
-
-/// Options for [`patch`].
-#[derive(Debug, Clone, Default)]
-pub struct PatchOptions {
-    /// Automatic apply policy.
-    pub apply: ApplyPolicy,
-    /// Accepted candidates by ID.
-    pub accept: BTreeMap<String, Accept>,
-}
-
-/// The previous build the new one was compared with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Baseline {
-    /// EXE SHA-256 of the baseline build.
-    pub exe_sha256: String,
-    /// Its EXE version.
-    #[serde(default)]
-    pub exe_version: String,
-    /// Its Steam build ID.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub steam_build_id: Option<u64>,
-    /// `true` when a local copy of its EXE was compared (much better repairs).
-    pub exe_available: bool,
-}
-
-/// One ID in the report.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PatchEntry {
-    /// Stable ID name.
-    pub id: String,
-    /// What it points at.
-    pub kind: IdKind,
-    /// Final status.
-    pub status: PatchStatus,
-    /// RVA on the baseline build.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub old_rva: Option<Rva>,
-    /// RVA recorded for the new build.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub new_rva: Option<Rva>,
-    /// Signature index that resolved it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub signature: Option<usize>,
-    /// Failed checks (for suspect IDs) or remarks.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub checks: Vec<String>,
-    /// Why the old signatures failed (broken IDs).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attempts: Vec<String>,
-    /// Repair findings, for broken and suspect IDs.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repair: Option<Repair>,
-    /// How a repair was applied: `auto` or `accepted`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub applied: Option<String>,
-}
-
-/// The patch-day report.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PatchReport {
-    /// [`PATCH_REPORT_SCHEMA`].
-    pub schema: String,
-    /// The new build.
-    pub new_build: NewBuild,
-    /// The build it was compared with.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub baseline: Option<Baseline>,
-    /// Table revision before.
-    pub table_version_before: u32,
-    /// Table revision after.
-    pub table_version_after: u32,
-    /// Count per status.
-    pub counts: BTreeMap<PatchStatus, usize>,
-    /// IDs that need review before release.
-    pub needs_attention: usize,
-    /// One entry per ID, sorted by ID.
-    pub ids: Vec<PatchEntry>,
-}
-
-impl PatchReport {
-    /// Number of IDs with `status`.
-    #[must_use]
-    pub fn count(&self, status: PatchStatus) -> usize {
-        self.counts.get(&status).copied().unwrap_or(0)
-    }
-
-    /// Markdown summary for a pull request body. Holds no signatures, bytes or strings.
-    #[must_use]
-    pub fn to_markdown(&self) -> String {
-        let short = |s: &str| s.get(..12).unwrap_or(s).to_owned();
-        let mut md = String::new();
-        let _ = writeln!(md, "## Patch day: address library\n");
-        let _ = writeln!(
-            md,
-            "- New build: `{}` (exe {}, Steam build {})",
-            short(&self.new_build.exe_sha256),
-            if self.new_build.exe_version.is_empty() {
-                "unknown"
-            } else {
-                &self.new_build.exe_version
-            },
-            self.new_build
-                .steam_build_id
-                .map_or_else(|| "unknown".to_owned(), |b| b.to_string())
-        );
-        match &self.baseline {
-            Some(b) => {
-                let _ = writeln!(
-                    md,
-                    "- Baseline: `{}` (Steam build {}), old EXE {}",
-                    short(&b.exe_sha256),
-                    b.steam_build_id
-                        .map_or_else(|| "unknown".to_owned(), |x| x.to_string()),
-                    if b.exe_available {
-                        "compared"
-                    } else {
-                        "not available: repairs used neighbours only"
-                    }
-                );
-            }
-            None => {
-                let _ = writeln!(md, "- Baseline: none (first build)");
-            }
-        }
-        let _ = writeln!(
-            md,
-            "- Table version: {} -> {}\n",
-            self.table_version_before, self.table_version_after
-        );
-        let parts: Vec<String> = self
-            .counts
-            .iter()
-            .map(|(s, n)| format!("{n} {}", label(*s)))
-            .collect();
-        let _ = writeln!(md, "**{}**\n", parts.join(", "));
-        if self.needs_attention == 0 {
-            let _ = writeln!(md, "Every ID resolved and passed its checks.\n");
-        } else {
-            let _ = writeln!(
-                md,
-                "**{} ID(s) need review before release.** Details are in `patch-report.json`.\n",
-                self.needs_attention
-            );
-        }
-        let _ = writeln!(md, "| ID | Status | Old RVA | New RVA | Notes |");
-        let _ = writeln!(md, "| :-- | :-- | --: | --: | :-- |");
-        let rva = |r: Option<Rva>| r.map_or_else(|| "-".to_owned(), |r| r.to_string());
-        for e in &self.ids {
-            let mut notes: Vec<String> = e.checks.clone();
-            if let Some(how) = &e.applied {
-                notes.push(format!("repair applied ({how})"));
-            }
-            if let Some(r) = &e.repair {
-                if let (Some(conf), Some(best)) = (r.confidence, r.candidates.first()) {
-                    if e.applied.is_none() {
-                        notes.push(format!(
-                            "best candidate {} ({:?}, score {}, {} candidates)",
-                            best.target,
-                            conf,
-                            best.score,
-                            r.candidates.len()
-                        ));
-                    } else {
-                        notes.push(format!(
-                            "score {}, {}",
-                            best.score,
-                            best.evidence.join(", ")
-                        ));
-                    }
-                } else if !r.notes.is_empty() {
-                    notes.push(r.notes.join("; "));
-                }
-            }
-            let _ = writeln!(
-                md,
-                "| `{}` | {} | {} | {} | {} |",
-                e.id,
-                label(e.status),
-                rva(e.old_rva),
-                rva(e.new_rva),
-                notes.join("; ").replace('|', "/")
-            );
-        }
-        md
-    }
-}
-
-const fn label(s: PatchStatus) -> &'static str {
-    match s {
-        PatchStatus::Unchanged => "unchanged",
-        PatchStatus::Moved => "moved",
-        PatchStatus::Added => "added",
-        PatchStatus::Repaired => "repaired",
-        PatchStatus::Suspect => "suspect",
-        PatchStatus::NeedsReview => "needs review",
-        PatchStatus::Unresolved => "unresolved",
-    }
-}
 
 /// Runs patch day for `new_image`. `old_image` is the baseline build's EXE, when a
 /// local copy exists. Returns the updated table and the report.
@@ -286,283 +43,18 @@ pub fn patch(
     old_image: Option<&PeImage<'_>>,
     options: &PatchOptions,
 ) -> Result<(IdTable, PatchReport), String> {
-    for id in options.accept.keys() {
-        if !table.ids.contains_key(id) {
-            return Err(format!("--accept names '{id}', which is not in the table"));
-        }
+    let (anchors, mut report) =
+        sledgehammer_discover::patch(&table.anchors(), build, new_image, old_image, options)?;
+    PATCH_REPORT_SCHEMA.clone_into(&mut report.schema);
+    for entry in &mut report.ids {
+        entry.attempts = std::mem::take(&mut entry.attempts)
+            .into_iter()
+            .map(with_fx_code)
+            .collect();
     }
-    let (first, diff) = regenerate(table, build, new_image)?;
-    let baseline_entry = diff
-        .baseline_sha256
-        .as_ref()
-        .and_then(|sha| table.builds.get(sha).map(|b| (sha.clone(), b.clone())));
-    let empty = BTreeMap::new();
-    let old_offsets = baseline_entry.as_ref().map_or(&empty, |(_, b)| &b.offsets);
-
-    // Checks on everything that resolved.
-    let mut checks: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for e in &diff.entries {
-        let (Some(new_rva), Some(entry)) = (e.new_rva, table.ids.get(&e.id)) else {
-            continue;
-        };
-        let mut failed = Vec::new();
-        for (idx, sig) in entry.signatures.iter().enumerate() {
-            if let Ok(other) = sig.resolve(new_image) {
-                if other != new_rva {
-                    failed.push(format!(
-                        "signature #{idx} resolves to {other}, not {new_rva}"
-                    ));
-                }
-            }
-        }
-        if entry.kind == IdKind::Function && new_image.runtime_function_count() > 0 {
-            let was_start = match (old_image, e.old_rva) {
-                (Some(old), Some(o)) => old.function_start(o.0) == Some(o),
-                _ => true,
-            };
-            if was_start && new_image.function_start(new_rva.0) != Some(new_rva) {
-                failed.push("not a function start on the new build".to_owned());
-            }
-        }
-        if !failed.is_empty() {
-            checks.insert(e.id.clone(), failed);
-        }
-    }
-
-    let anchors: Vec<(Rva, Rva)> = diff
-        .entries
-        .iter()
-        .filter(|e| !checks.contains_key(&e.id))
-        .filter_map(|e| Some((e.old_rva?, e.new_rva?)))
-        .collect();
-    let to_repair: Vec<String> = diff
-        .entries
-        .iter()
-        .filter(|e| e.status == DiffStatus::Broken || checks.contains_key(&e.id))
-        .map(|e| e.id.clone())
-        .collect();
-    let mut ctx = RepairContext::new(
-        table,
-        old_image,
-        old_offsets,
-        new_image,
-        &anchors,
-        RepairOptions::default(),
-    );
-    ctx.prepare(&to_repair);
-
-    let mut repairs: BTreeMap<String, Repair> = BTreeMap::new();
-    let mut chosen: BTreeMap<String, (Candidate, &'static str)> = BTreeMap::new();
-    for id in &to_repair {
-        let mut repair = ctx.repair(id);
-        let broken = diff
-            .entries
-            .iter()
-            .any(|e| &e.id == id && e.status == DiffStatus::Broken);
-        match options.accept.get(id) {
-            Some(Accept::Candidate(n)) => {
-                let c = repair
-                    .candidates
-                    .get(n.saturating_sub(1))
-                    .cloned()
-                    .ok_or_else(|| {
-                        format!(
-                            "--accept {id}=#{n}: there are only {} candidates",
-                            repair.candidates.len()
-                        )
-                    })?;
-                if c.signatures.is_empty() {
-                    return Err(format!(
-                        "--accept {id}=#{n}: that candidate has no working signature"
-                    ));
-                }
-                chosen.insert(id.clone(), (c, "accepted"));
-            }
-            Some(Accept::Function(rva)) => {
-                if table.ids[id].kind != IdKind::Function {
-                    return Err(format!(
-                        "--accept {id}=0x..: only function IDs take an RVA; use #N"
-                    ));
-                }
-                let c = ctx.evaluate(id, *rva).ok_or_else(|| {
-                    format!("--accept {id}: the old build has no site for this ID")
-                })?;
-                if c.signatures.is_empty() {
-                    return Err(format!(
-                        "--accept {id}={rva}: no unique signature for that function"
-                    ));
-                }
-                repair.candidates.insert(0, c.clone());
-                chosen.insert(id.clone(), (c, "accepted"));
-            }
-            None => {
-                if broken && options.apply == ApplyPolicy::High {
-                    if let Some(c) = repair.high() {
-                        chosen.insert(id.clone(), (c.clone(), "auto"));
-                    }
-                }
-            }
-        }
-        repairs.insert(id.clone(), repair);
-    }
-
-    // Apply: replace signatures, keeping old ones that still resolve to the new target.
-    let mut final_table = first;
-    if !chosen.is_empty() {
-        let mut edited = table.clone();
-        for (id, (c, _)) in &chosen {
-            let Some(entry) = edited.ids.get_mut(id) else {
-                continue;
-            };
-            let mut sigs: Vec<Signature> = c.signatures.clone();
-            for old in &entry.signatures {
-                if old.resolve(new_image) == Ok(c.target) && !sigs.contains(old) {
-                    sigs.push(old.clone());
-                }
-            }
-            entry.signatures = sigs;
-        }
-        edited.validate().map_err(|e| e.to_string())?;
-        let (second, diff2) = regenerate(&edited, build, new_image)?;
-        for (id, (c, _)) in &chosen {
-            let got = diff2
-                .entries
-                .iter()
-                .find(|e| &e.id == id)
-                .and_then(|e| e.new_rva);
-            if got != Some(c.target) {
-                return Err(format!(
-                    "internal check failed: repaired {id} resolves to {got:?}, expected {}",
-                    c.target
-                ));
-            }
-        }
-        final_table = second;
-    }
-    let new_offsets = final_table
-        .builds
-        .get(&diff.new_build.exe_sha256)
-        .map(|b| b.offsets.clone())
-        .unwrap_or_default();
-
-    let mut ids = Vec::new();
-    for e in &diff.entries {
-        let kind = table.ids.get(&e.id).map_or(IdKind::Function, |x| x.kind);
-        let mut entry = PatchEntry {
-            id: e.id.clone(),
-            kind,
-            status: match e.status {
-                DiffStatus::Unchanged => PatchStatus::Unchanged,
-                DiffStatus::Moved => PatchStatus::Moved,
-                DiffStatus::Added => PatchStatus::Added,
-                DiffStatus::Broken => PatchStatus::Unresolved,
-            },
-            old_rva: e.old_rva,
-            new_rva: new_offsets.get(&e.id).copied(),
-            signature: e.signature,
-            checks: checks.get(&e.id).cloned().unwrap_or_default(),
-            attempts: e.attempts.iter().map(|a| scrub_attempt(a)).collect(),
-            repair: repairs.get(&e.id).cloned(),
-            applied: chosen.get(&e.id).map(|(_, how)| (*how).to_owned()),
-        };
-        if entry.applied.is_some() {
-            entry.status = PatchStatus::Repaired;
-            for c in &mut entry.checks {
-                *c = format!("before repair: {c}");
-            }
-            entry.signature = Some(0);
-        } else if e.status == DiffStatus::Broken {
-            entry.status = if entry
-                .repair
-                .as_ref()
-                .is_some_and(|r| !r.candidates.is_empty())
-            {
-                PatchStatus::NeedsReview
-            } else {
-                PatchStatus::Unresolved
-            };
-        } else if !entry.checks.is_empty() {
-            // A high-confidence repair that lands on the same RVA confirms it.
-            let confirmed = entry
-                .repair
-                .as_ref()
-                .and_then(Repair::high)
-                .is_some_and(|c| Some(c.target) == e.new_rva);
-            if confirmed {
-                entry
-                    .checks
-                    .push("confirmed by repair: same RVA with high confidence".to_owned());
-            } else {
-                entry.status = PatchStatus::Suspect;
-            }
-        }
-        ids.push(entry);
-    }
-    let mut counts = BTreeMap::new();
-    for e in &ids {
-        *counts.entry(e.status).or_insert(0) += 1;
-    }
-    let needs_attention = ids.iter().filter(|e| e.status.needs_attention()).count();
-    let report = PatchReport {
-        schema: PATCH_REPORT_SCHEMA.to_owned(),
-        new_build: diff.new_build.clone(),
-        baseline: baseline_entry.map(|(sha, b)| Baseline {
-            exe_sha256: sha,
-            exe_version: b.exe_version,
-            steam_build_id: b.steam_build_id,
-            exe_available: old_image.is_some(),
-        }),
-        table_version_before: table.table_version,
-        table_version_after: final_table.table_version,
-        counts,
-        needs_attention,
-        ids,
-    };
-    Ok((final_table, report))
-}
-
-/// Resolver messages quote the pattern or string that failed. Keep the reason only.
-fn scrub_attempt(a: &str) -> String {
-    let mut out = String::new();
-    let mut in_quote = false;
-    for ch in a.chars() {
-        if ch == '\'' || ch == '"' {
-            if in_quote {
-                out.push_str("...");
-            }
-            in_quote = !in_quote;
-            out.push(ch);
-        } else if !in_quote {
-            out.push(ch);
-        }
-    }
-    out
-}
-
-/// Functions that use a unique string (8 to 64 characters) through exactly one `lea`:
-/// string text -> (function start, `lea` RVA).
-fn sample_functions(image: &PeImage<'_>) -> BTreeMap<String, (u32, u32)> {
-    let all = discover::data_strings(image);
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for (_, t) in &all {
-        *counts.entry(t.as_str()).or_default() += 1;
-    }
-    let unique: Vec<&(Rva, String)> = all
-        .iter()
-        .filter(|(_, t)| counts.get(t.as_str()) == Some(&1) && (8..=64).contains(&t.len()))
-        .collect();
-    let targets: HashSet<u32> = unique.iter().map(|(r, _)| r.0).collect();
-    let refs = discover::lea_refs_to(image, &targets);
-    unique
-        .iter()
-        .filter_map(|(rva, text)| {
-            let [insn] = refs.get(&rva.0)?.as_slice() else {
-                return None;
-            };
-            let f = image.function_start(*insn)?;
-            Some((text.clone(), (f.0, *insn)))
-        })
-        .collect()
+    let updated = table.with_anchors(&anchors);
+    updated.validate().map_err(|e| e.to_string())?;
+    Ok((updated, report))
 }
 
 /// A rehearsal ID table for a real game build: `samples` functions spread over the
@@ -571,39 +63,15 @@ fn sample_functions(image: &PeImage<'_>) -> BTreeMap<String, (u32, u32)> {
 /// patterns, so it must stay on the machine that made it (`local/` is git-ignored).
 #[must_use]
 pub fn drill_table(image: &PeImage<'_>, samples: usize) -> IdTable {
+    let anchors = sledgehammer_discover::drill_table(image, samples);
     let mut table = IdTable::new("drill");
-    let map = sample_functions(image);
-    let all: Vec<(&String, &(u32, u32))> = map.iter().collect();
-    if all.is_empty() || samples == 0 {
-        return table;
-    }
-    let n = samples.min(all.len());
-    let step = all.len() / n;
-    let mut seen = HashSet::new();
-    for k in 0..n {
-        let (text, (f, insn)) = all[k * step];
-        if !seen.insert(*f) {
-            continue;
-        }
-        let hit = discover::StringHit {
-            rva: Rva(0),
-            text: text.clone(),
-            unique: true,
-            refs: vec![discover::CodeRef {
-                insn: Rva(*insn),
-                function: Some(Rva(*f)),
-            }],
-        };
-        let (proposals, _) = discover::propose_signatures(image, Rva(*f), &[hit]);
-        if proposals.is_empty() {
-            continue;
-        }
+    for (name, anchor) in anchors.anchors {
         table.ids.insert(
-            format!("drill.f{k:04}"),
-            IdEntry {
-                kind: IdKind::Function,
+            name,
+            crate::table::IdEntry {
+                kind: anchor.kind,
                 description: "Patch-day rehearsal sample".to_owned(),
-                signatures: proposals.into_iter().map(|p| p.signature).collect(),
+                signatures: anchor.signatures,
                 path_arg: None,
                 field: None,
             },
@@ -612,142 +80,15 @@ pub fn drill_table(image: &PeImage<'_>, samples: usize) -> IdTable {
     table
 }
 
-/// Accuracy of the repair matcher on one pair of real builds, as counts only.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DrillScore {
-    /// Functions repaired with `high` confidence.
-    pub high: usize,
-    /// ... of which the target was right.
-    pub high_correct: usize,
-    /// Functions whose best candidate (any confidence) was right.
-    pub top1_correct: usize,
-    /// Functions where the right answer was among the candidates.
-    pub in_candidates: usize,
-    /// Functions with no candidate at all.
-    pub no_candidate: usize,
-}
-
-/// Result of [`drill`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DrillReport {
-    /// Functions with unwind data, old and new.
-    pub functions: (usize, usize),
-    /// Sample functions picked on the old build.
-    pub sampled: usize,
-    /// Samples whose true new location is known (a unique string they use is still
-    /// referenced once on the new build).
-    pub with_truth: usize,
-    /// Samples whose true location moved.
-    pub moved: usize,
-    /// With all evidence.
-    pub full: DrillScore,
-    /// Without strings: how well byte similarity alone does (strings can change).
-    pub bytes_only: DrillScore,
-    /// `true` when every `high` answer was right in both modes.
-    pub passed: bool,
-}
-
-/// Rehearses patch repair on two real builds of a game, with no ID table: picks
-/// `samples` functions on the old build that reference a unique string, finds where
-/// each one truly is on the new build through that string, then asks the matcher to
-/// find each one as if its signatures had broken. Counts only, safe to share.
-#[must_use]
-pub fn drill(old: &PeImage<'_>, new: &PeImage<'_>, samples: usize) -> DrillReport {
-    let mut report = DrillReport {
-        functions: (old.runtime_function_count(), new.runtime_function_count()),
-        ..DrillReport::default()
-    };
-    let old_map = sample_functions(old);
-    if old_map.is_empty() || samples == 0 {
-        return report;
-    }
-    let new_map = sample_functions(new);
-    let all: Vec<(&String, &(u32, u32))> = old_map.iter().collect();
-    let n = samples.min(all.len());
-    let step = all.len() / n;
-    let mut ids: BTreeMap<String, IdEntry> = BTreeMap::new();
-    let mut old_offsets: BTreeMap<String, Rva> = BTreeMap::new();
-    let mut truth: BTreeMap<String, Rva> = BTreeMap::new();
-    let mut seen_functions = HashSet::new();
-    for k in 0..n {
-        let (text, (f, _)) = all[k * step];
-        if !seen_functions.insert(*f) {
-            continue;
-        }
-        let id = format!("drill.f{k:04}");
-        report.sampled += 1;
-        ids.insert(
-            id.clone(),
-            IdEntry {
-                kind: IdKind::Function,
-                description: String::new(),
-                signatures: vec![Signature::StringRef {
-                    string: "unused".to_owned(),
-                    offset: 0,
-                    rip: None,
-                }],
-                path_arg: None,
-                field: None,
-            },
-        );
-        old_offsets.insert(id.clone(), Rva(*f));
-        if let Some((nf, _)) = new_map.get(text) {
-            truth.insert(id, Rva(*nf));
-        }
-    }
-    report.with_truth = truth.len();
-    report.moved = truth
-        .iter()
-        .filter(|(id, t)| old_offsets.get(*id) != Some(t))
-        .count();
-    let names: Vec<String> = truth.keys().cloned().collect();
-    // Other samples act as the "IDs that still resolved" a real patch day has.
-    let anchors: Vec<(Rva, Rva)> = truth
-        .iter()
-        .filter_map(|(id, t)| Some((*old_offsets.get(id)?, *t)))
-        .collect();
-    for (use_strings, score) in [(true, &mut report.full), (false, &mut report.bytes_only)] {
-        let mut ctx = RepairContext::with_ids(
-            &ids,
-            Some(old),
-            &old_offsets,
-            new,
-            &anchors,
-            RepairOptions { use_strings },
-        );
-        ctx.prepare(&names);
-        for id in &names {
-            let want = truth[id];
-            let r = ctx.repair(id);
-            if r.candidates.is_empty() {
-                score.no_candidate += 1;
-                continue;
-            }
-            if r.candidates[0].target == want {
-                score.top1_correct += 1;
-            }
-            if r.candidates.iter().any(|c| c.target == want) {
-                score.in_candidates += 1;
-            }
-            if r.confidence == Some(Confidence::High) {
-                score.high += 1;
-                if r.candidates[0].target == want {
-                    score.high_correct += 1;
-                }
-            }
-        }
-    }
-    report.passed = report.with_truth > 0
-        && report.full.high == report.full.high_correct
-        && report.bytes_only.high == report.bytes_only.high_correct;
-    report
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::regen::regenerate;
+    use crate::repair::Confidence;
     use crate::resolver::scan_id;
+    use crate::rva::Rva;
     use crate::testing::patch_pair;
+    use std::collections::BTreeMap;
 
     fn sha(bytes: &[u8]) -> String {
         // Fixture-only stand-in hash: distinct per input, valid hex.

@@ -68,7 +68,7 @@ fn first_build_adds_everything_then_patch_moves_and_breaks() {
     let md = r2.to_markdown();
     assert!(md.contains("**4 auto-resolved**"), "{md}");
     assert!(md.contains("**1 broken**"), "{md}");
-    assert!(md.contains("### Broken IDs"), "{md}");
+    assert!(md.contains("### Broken anchors"), "{md}");
 
     // Rerunning on the same build is a no-op for the table version.
     let (t3, r3) = regenerate(

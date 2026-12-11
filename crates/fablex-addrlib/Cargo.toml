@@ -6,13 +6,23 @@ license.workspace = true
 repository.workspace = true
 description = "FableExt address library: stable named IDs, versioned ID table, signature fallback resolver and regeneration diff"
 
+[features]
+# Patch-day tooling (regeneration, repair, discovery) from Sledgehammer's developer-only
+# crate. Only `fablex-cli` enables it, so it is never linked into fablex_core.dll.
+patch-tools = ["dep:sledgehammer-discover"]
+
 [dependencies]
 fablex-bridge-api.workspace = true
+# Finding things in the game image (PE, signatures, RTTI, resolution) is Sledgehammer's.
+sledgehammer-scan.workspace = true
+sledgehammer-discover = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+fablex-addrlib = { path = ".", features = ["patch-tools"] }
+sledgehammer-scan = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 
 [lints]
