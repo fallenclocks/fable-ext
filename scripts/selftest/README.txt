@@ -1,10 +1,13 @@
-FableExt self-test (Cyberpunk 2077 stand-in, and Fable from Early Access)
-=========================================================================
+FableExt self-test (Cyberpunk 2077 stand-in, RDR2 and Forza Horizon 6 for the
+Sledgehammer gate, and Fable from Early Access)
+=================================================================================
 
 Until Fable is out, the test game is Cyberpunk 2077: use Run-SelfTest.cmd and
 Run-OverlayCheck.cmd. From Fable's Early Access (Feb 18 2027) use
 Run-SelfTest-Fable.cmd and Run-OverlayCheck-Fable.cmd instead; the steps below are the
-same, and the "Fable" section near the end lists what differs.
+same, and the "Fable" section near the end lists what differs. The RDR2 and Forza
+Horizon 6 sections list what differs for those games (FH6 is offline only and needs a
+firewall rule first).
 
 What this does
 --------------
@@ -106,6 +109,51 @@ Fable (from Early Access)
     .\selftest.ps1 -Game fable -Scenario gamepass
   It finds the copy in the Xbox app's XboxGames folder; if not, add
   -GameDir "C:\XboxGames\Fable\Content".
+
+
+Red Dead Redemption 2
+---------------------
+Run-SelfTest-RDR2.cmd and Run-OverlayCheck-RDR2.cmd run the same checks in RDR2
+(Story Mode only).
+- Sign in to the Rockstar Games Launcher once, online, before switching Steam offline:
+  Steam starts the launcher first, and the launcher starts RDR2.
+- Set the game to DirectX 12: Settings > Graphics > Advanced Settings > Graphics API >
+  DirectX 12. The self-test refuses to start on Vulkan.
+- No other mods: Backlot (version.dll and the Backlot folder), ScriptHookRDR2
+  (dinput8.dll, ScriptHookRDR2.dll), Lenny's Mod Loader (the lml folder, vfs.asi) and
+  ReShade all count. Move them out of the game folder for the run.
+- RDR2 has no frame generation, so the overlay check skips those questions.
+- Loading straight into a save (-Save) and the gamepass scenario are not available.
+
+
+Forza Horizon 6 (offline only)
+------------------------------
+FH6 has its own anti-cheat, which FableExt does not recognise, and players have been
+banned for modding it. Run it offline only. Run-SelfTest-FH6.cmd refuses to start
+unless Windows Firewall blocks the game from the network.
+
+One time, before the first run:
+1. Buy the Steam version. Launch it once online with no mods, get past the intro, quit.
+2. If it asks for an Xbox sign-in, use a separate Microsoft account, not the one you
+   will use for Fable.
+3. Turn off Steam Cloud for FH6 (Steam > right-click FH6 > Properties > General), and
+   keep test saves separate.
+4. Block the game in Windows Firewall. In an administrator PowerShell window, with the
+   path of the game EXE in your install (Steam > right-click FH6 > Manage > Browse
+   local files):
+     New-NetFirewallRule -DisplayName "Forza Horizon 6 offline (FableExt self-test)" -Direction Outbound -Action Block -Profile Any -Program "<install folder>\ForzaHorizon6.exe"
+   If the self-test still refuses, it prints the exact command for your install.
+5. Switch Steam to offline mode, start FH6 once without mods and check it says it is
+   offline.
+
+Then run Run-SelfTest-FH6.cmd or Run-OverlayCheck-FH6.cmd as above. Only run the
+self-test and the overlay check; don't play for progression.
+
+Before going online again (for example to take a game update): make sure the
+version.dll and FableExtMods folder are gone from the game folder (the self-test
+removes them at the end), run Steam's Verify integrity of game files, remove or disable
+the firewall rule, then reconnect. Never start FH6 online with the proxy installed.
+The self-test refuses -KeepInstalled for FH6 for the same reason.
 
 
 If something goes wrong

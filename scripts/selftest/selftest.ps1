@@ -27,6 +27,9 @@
   Test game profile: the name of a file in the games folder next to this script.
     cyberpunk  Cyberpunk 2077, the pre-release stand-in (default)
     fable      Fable, from Early Access (values marked TODO are filled in on day one)
+    rdr2       Red Dead Redemption 2 (Steam, DX12, Story Mode), a Sledgehammer gate game
+    fh6        Forza Horizon 6 (Steam), a Sledgehammer gate game. Offline only: refuses
+               to run unless Windows Firewall blocks the game EXE
   Everything game-specific (EXE, Steam app ID, launch arguments, other mod tools to
   refuse, crash reporter behaviour, timeouts) lives in games\<name>.psd1.
 
@@ -172,6 +175,7 @@ function Import-GameProfile([string]$name) {
         OtherModHint = 'other mod tools'; VersionDllOwnerHint = 'another mod loader'
         StorePackagePattern = ''; StoreFolderName = ''; StoreExeRel = ''; CrashMayHang = $false
         CrashReporterHint = ''; WorldReadyAfterFrames = 900; FrameGenSetting = "the game's graphics settings"; Todo = @()
+        HasFrameGen = $true; SettingsChecks = @(); RefuseScenarios = @{}; RequireFirewallBlock = $false; FirewallBlockAlso = @()
     }
     foreach ($k in $defaults.Keys) { if (-not $p.ContainsKey($k)) { $p[$k] = $defaults[$k] } }
     $p.Key = $name
@@ -335,6 +339,159 @@ function Find-OtherMods($prof, [string]$gameDir) {
         }
     }
     return , $found
+}
+
+function Get-ScenarioRefusal($prof, [string[]]$scenarios) {
+    # Message for the first scenario the profile refuses, or $null.
+    $refuse = $prof.RefuseScenarios
+    if ($null -eq $refuse) { return $null }
+    foreach ($sc in @($scenarios)) {
+        if ($refuse.ContainsKey($sc)) { return "The $($prof.Name) profile does not run the $sc scenario: $($refuse[$sc])" }
+    }
+    return $null
+}
+
+function Expand-ProfilePath([string]$path) {
+    # {Documents} follows a Documents folder moved to OneDrive or another drive.
+    $docs = [Environment]::GetFolderPath('MyDocuments')
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
+    return [Environment]::ExpandEnvironmentVariables($path.Replace('{Documents}', $docs).Replace('{LocalAppData}', $local))
+}
+
+function Test-SettingsChecks($prof) {
+    # Game settings the run depends on (RDR2: DirectX 12, not Vulkan). Returns one entry
+    # per check: @{ Status = 'ok' | 'wrong' | 'missing'; File; Message }.
+    $out = @()
+    foreach ($c in @($prof.SettingsChecks)) {
+        if ($null -eq $c) { continue }
+        $file = Expand-ProfilePath ([string]$c.File)
+        if (-not (Test-Path -LiteralPath $file)) {
+            $out += @{ Status = 'missing'; File = $file; Message = [string]$c.Message }
+            continue
+        }
+        $text = Get-Content -LiteralPath $file -Raw
+        $ok = $text -match [string]$c.MustMatch
+        $out += @{ Status = $(if ($ok) { 'ok' } else { 'wrong' }); File = $file; Message = [string]$c.Message }
+    }
+    return , $out
+}
+
+# ------------------------------------------------------------------------------------
+# Firewall gate (profiles with RequireFirewallBlock, such as Forza Horizon 6)
+# ------------------------------------------------------------------------------------
+# The game's own anti-cheat is not one the runtime's safety gate recognises, so for these
+# games the self-test only runs while Windows Firewall blocks the game from the network.
+
+function Test-AnyValue($value) {
+    # Firewall filter values: 'Any' (or nothing) means the rule is not narrowed.
+    $vals = @(@($value) | Where-Object { $null -ne $_ -and [string]$_ -ne '' })
+    if ($vals.Count -eq 0) { return $true }
+    return ($vals.Count -eq 1) -and ([string]$vals[0] -ieq 'Any')
+}
+
+function ConvertTo-FullPath([string]$path) {
+    $p = [Environment]::ExpandEnvironmentVariables($path.Trim().Trim('"'))
+    try { $p = [System.IO.Path]::GetFullPath($p) } catch { }
+    return $p.TrimEnd('\', '/')
+}
+
+function Test-FirewallRuleBlocks($rule, [string]$exePath, [string[]]$needProfiles) {
+    # $rule: Enabled, Direction, Action, Program, Profiles (names, or 'Any'), Protocol,
+    # RemoteAddress, LocalAddress, InterfaceType, Service. True when the rule blocks every
+    # outbound connection of $exePath on each profile in $needProfiles.
+    if (-not $rule.Enabled) { return $false }
+    if ([string]$rule.Direction -ne 'Outbound' -or [string]$rule.Action -ne 'Block') { return $false }
+    $prog = [string]$rule.Program
+    if (-not (Test-AnyValue $prog)) {
+        if ((ConvertTo-FullPath $prog) -ine (ConvertTo-FullPath $exePath)) { return $false }
+    }
+    foreach ($k in @('Protocol', 'RemoteAddress', 'LocalAddress', 'InterfaceType', 'Service')) {
+        if (-not (Test-AnyValue $rule[$k])) { return $false }
+    }
+    $profiles = @(@($rule.Profiles) | ForEach-Object { [string]$_ })
+    if (($profiles.Count -eq 0) -or ($profiles -contains 'Any')) { return $true }
+    foreach ($n in $needProfiles) { if ($profiles -notcontains $n) { return $false } }
+    return $true
+}
+
+function Test-FirewallBlock([string[]]$exePaths, $state) {
+    # $state from Get-FirewallState: @{ Available; Error; Rules; ActiveProfiles; ProfileEnabled }.
+    # Returns @{ Ok; Problems }: fail-closed, anything unknown is a problem.
+    $problems = @()
+    if (-not $state.Available) {
+        return @{ Ok = $false; Problems = @("Windows Firewall could not be read ($($state.Error)). A third-party firewall cannot be checked; use Windows Firewall for this game.") }
+    }
+    # With no active network the rule must cover every profile the PC could join.
+    $need = @($state.ActiveProfiles)
+    if ($need.Count -eq 0) { $need = @('Domain', 'Private', 'Public') }
+    foreach ($n in $need) {
+        if (-not ($state.ProfileEnabled.ContainsKey($n) -and $state.ProfileEnabled[$n])) {
+            $problems += "Windows Firewall is off for the $n network profile. Turn it on (Windows Security > Firewall & network protection)."
+        }
+    }
+    foreach ($exe in $exePaths) {
+        $hit = @($state.Rules | Where-Object { Test-FirewallRuleBlocks $_ $exe $need }) | Select-Object -First 1
+        if (-not $hit) {
+            $problems += "No enabled outbound Block rule covers $exe for all traffic on the $($need -join ', ') profile(s)."
+        }
+    }
+    return @{ Ok = ($problems.Count -eq 0); Problems = $problems }
+}
+
+function Get-FirewallState {
+    # Reads Windows Firewall's effective (ActiveStore) policy. Never throws.
+    $state = @{ Available = $false; Error = ''; Rules = @(); ActiveProfiles = @(); ProfileEnabled = @{} }
+    if (-not (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue)) {
+        $state.Error = 'the NetSecurity module is not available'
+        return $state
+    }
+    try {
+        foreach ($p in @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop)) {
+            $state.ProfileEnabled[[string]$p.Name] = ([string]$p.Enabled -eq 'True')
+        }
+        foreach ($c in @(Get-NetConnectionProfile -ErrorAction SilentlyContinue)) {
+            $cat = [string]$c.NetworkCategory
+            if ($cat -eq 'DomainAuthenticated') { $cat = 'Domain' }
+            if ($cat -and $state.ActiveProfiles -notcontains $cat) { $state.ActiveProfiles += $cat }
+        }
+        $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Direction Outbound -Action Block -Enabled True -ErrorAction SilentlyContinue)
+        foreach ($r in $rules) {
+            $app = $r | Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue
+            $port = $r | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue
+            $addr = $r | Get-NetFirewallAddressFilter -ErrorAction SilentlyContinue
+            $itf = $r | Get-NetFirewallInterfaceTypeFilter -ErrorAction SilentlyContinue
+            $svc = $r | Get-NetFirewallServiceFilter -ErrorAction SilentlyContinue
+            $state.Rules += @{
+                Name          = [string]$r.DisplayName
+                Enabled       = ([string]$r.Enabled -eq 'True')
+                Direction     = [string]$r.Direction
+                Action        = [string]$r.Action
+                Program       = $(if ($app) { [string]$app.Program } else { 'Any' })
+                Profiles      = @(([string]$r.Profile) -split ',\s*' | Where-Object { $_ })
+                Protocol      = $(if ($port) { $port.Protocol } else { 'Any' })
+                RemoteAddress = $(if ($addr) { $addr.RemoteAddress } else { 'Any' })
+                LocalAddress  = $(if ($addr) { $addr.LocalAddress } else { 'Any' })
+                InterfaceType = $(if ($itf) { $itf.InterfaceType } else { 'Any' })
+                Service       = $(if ($svc) { $svc.Service } else { 'Any' })
+            }
+        }
+        $state.Available = $true
+    } catch {
+        $state.Error = $_.Exception.Message
+    }
+    return $state
+}
+
+function Get-FirewallFixText($prof, [string[]]$exePaths) {
+    $lines = @("Add the rule from an administrator PowerShell window:")
+    $i = 0
+    foreach ($exe in $exePaths) {
+        $i++
+        $label = if ($exePaths.Count -gt 1) { "$($prof.Name) offline $i" } else { "$($prof.Name) offline" }
+        $lines += "  New-NetFirewallRule -DisplayName `"$label (FableExt self-test)`" -Direction Outbound -Action Block -Profile Any -Program `"$exe`""
+    }
+    $lines += 'Then make sure the game cannot connect (it should say it is offline) before the first run.'
+    return ($lines -join "`n")
 }
 
 # ------------------------------------------------------------------------------------
@@ -828,7 +985,13 @@ function Invoke-OverlayQuestions($ctx) {
         @('console.fg_on', 'Turn frame generation ON and open the console again. Is it visible and steady, and does typing still work?'),
         @('console.closes', 'Press Escape. Does the console close, and do keyboard, mouse and camera work normally again (no stuck keys)?')
     )
+    # Asked only when the game has frame generation.
+    $fgOnly = @('overlay.visible_fg_on', 'overlay.game_ok_fg_on', 'overlay.toggle_ok', 'console.fg_on')
     foreach ($q in $questions) {
+        if ((-not $ctx.Profile.HasFrameGen) -and ($fgOnly -contains $q[0])) {
+            $rows += New-Row 'overlay' $q[0] 'SKIP' "the game has no frame generation" $false $q[1]
+            continue
+        }
         $a = ''
         while ($a -notin @('y', 'n', 's')) { $a = (Read-Host "  $($q[1]) [y = yes, n = no, s = skip]").Trim().ToLower() }
         $st = @{ y = 'PASS'; n = 'FAIL'; s = 'SKIP' }[$a]
@@ -964,6 +1127,12 @@ $isGamePassRun = $Scenario -contains 'gamepass'
 if ($isGamePassRun -and @($Scenario).Count -gt 1) {
     Stop-WithMessage 'Run the gamepass scenario on its own: .\selftest.ps1 -Game <game> -Scenario gamepass'
 }
+$refusal = Get-ScenarioRefusal $prof $Scenario
+if ($refusal) { Stop-WithMessage $refusal }
+if ($prof.RequireFirewallBlock -and $KeepInstalled) {
+    Stop-WithMessage ("-KeepInstalled is refused for $($prof.Name): the proxy must never stay in the game folder, " +
+        "where a later online launch would load it.")
+}
 if ($Save -and -not $prof.SaveArg) {
     Stop-WithMessage "The $($prof.Name) profile has no launch argument for loading a save yet (SaveArg in $($prof.File)). Run without -Save."
 }
@@ -1030,6 +1199,21 @@ $exeHash = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash.ToLower()
 Write-Step 'Safety checks'
 if (Get-Process -Name $prof.ProcessName -ErrorAction SilentlyContinue) {
     Stop-WithMessage "$($prof.Name) is already running. Quit it first."
+}
+if ($prof.RequireFirewallBlock) {
+    # Fail-closed: no switch skips this. The runtime's safety gate does not recognise this
+    # game's anti-cheat, so the firewall rule is the gate.
+    $fwExes = @($exePath) + @(@($prof.FirewallBlockAlso) | Where-Object { $_ -and -not (Test-Todo $_) } | ForEach-Object { Join-Path $GameDir $_ })
+    $fw = Test-FirewallBlock $fwExes (Get-FirewallState)
+    if (-not $fw.Ok) {
+        Stop-WithMessage ("$($prof.Name) is tested offline only, and Windows Firewall does not block it yet:`n" +
+            (($fw.Problems | ForEach-Object { "  - $_" }) -join "`n") + "`n" + (Get-FirewallFixText $prof $fwExes))
+    }
+    Write-Ok "Windows Firewall blocks $($prof.Name) from the network"
+}
+foreach ($c in (Test-SettingsChecks $prof)) {
+    if ($c.Status -eq 'wrong') { Stop-WithMessage $c.Message }
+    if ($c.Status -eq 'missing') { Write-Warn2 "could not check a game setting ($(Split-Path -Leaf $c.File) not found). $($c.Message)" }
 }
 if (-not $isGamePassRun) {
     $st = Test-SteamOffline $steamRoot
