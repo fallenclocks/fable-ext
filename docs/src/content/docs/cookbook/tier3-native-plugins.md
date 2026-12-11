@@ -1,6 +1,6 @@
 ---
-title: "Tier 3: Native C/Rust Plugins"
-description: "Author versioned #[repr(C)] DLL plugins using fablex-sdk (Rust) or sdk-types/fablex_sdk.h (C11 / C++17)."
+title: "Native C/C++/Rust Plugins"
+description: "Author versioned native DLL plugins using fablex-sdk (Rust), sdk-types/fablex.hpp (C++17) or sdk-types/fablex_sdk.h (C11)."
 ---
 
 Tier 3 is built for high-frequency hooks, custom ImGui overlays, and native data structures. Native plugins ship as `plugins/<name>.dll` and export a single C ABI symbol: `fablex_plugin_entry`.
@@ -16,20 +16,20 @@ Use `fablex-sdk` to get safe wrappers (`HostApi`, domain queries that return `Op
 ```rust
 use fablex_sdk::{export_fablex_plugin, FablexLogLevel, FablexPlugin, HostApi, KeptHost, SdkError};
 
-const MOD_ID: &str = "hero-morph-unlocker";
+const MOD_ID: &str = "hello-native";
 
 #[derive(Default)]
-struct HeroMorphPlugin {
+struct HelloNativePlugin {
     host: Option<KeptHost>,
 }
 
-impl FablexPlugin for HeroMorphPlugin {
+impl FablexPlugin for HelloNativePlugin {
     fn mod_id(&self) -> &str {
         MOD_ID
     }
 
     fn on_register(&mut self, host: &HostApi<'_>) -> Result<(), SdkError> {
-        host.log(FablexLogLevel::Info, "Registering hero morph plugin")?;
+        host.log(FablexLogLevel::Info, "Registering hello-native")?;
         if host.has_capability("bodies.assign") {
             host.log(FablexLogLevel::Info, "This build can assign body meshes")?;
         }
@@ -40,13 +40,13 @@ impl FablexPlugin for HeroMorphPlugin {
     fn on_world_ready(&mut self) -> Result<(), SdkError> {
         if let Some(host) = &self.host {
             host.api()?
-                .emit_event("hero-morph-unlocker.ready", &serde_json::json!({ "ok": true }))?;
+                .emit_event("hello-native.ready", &serde_json::json!({ "ok": true }))?;
         }
         Ok(())
     }
 }
 
-export_fablex_plugin!(HeroMorphPlugin);
+export_fablex_plugin!(HelloNativePlugin);
 ```
 
 The lifecycle callbacks are `on_register(host)`, `on_world_pre_init()`, `on_world_ready()`, `on_tick(dt_seconds)` and `on_unload()`; each one you leave out does nothing. The [Rust tutorial](/tutorials/first-rust-mod/) builds a complete plugin, with config, co-saves and tests, step by step.
@@ -68,7 +68,7 @@ FABLEX_PLUGIN(Hello, "hello-mod")
 
 ## Option C: C11 / C++17 with `sdk-types/fablex_sdk.h` only
 
-Include the generated header [`fablex_sdk.h`](/reference/abi-sdk-lua/#c-abi-header-fablex_sdkh) (verified for both `-std=c11` and `-std=c++17` in CI). Always validate `struct_size` and `abi_major` / `abi_minor` before dereferencing host or domain vtables:
+Include the generated header [`fablex_sdk.h`](/reference/abi-sdk-lua/#c-abi-header-fablex_sdkh) (verified for both `-std=c11` and `-std=c++17` in CI). This sample is plain C11; C++ authors should use `fablex.hpp` (Option B, or the [C++ tutorial](/tutorials/first-cpp-mod/)). Host and plugin tables grow by appending functions, so check `abi_major` once in the entry function and, before using a host function, check that `struct_size` reaches it (here `log`, via `offsetof`). Do not compare against `sizeof(struct FablexHostApi)`: that would reject a perfectly good older FableExt that lacks functions you never call.
 
 ```c
 #include "fablex_sdk.h"
@@ -84,18 +84,22 @@ static const struct FablexHostApi* g_host = NULL;
 
 static FablexStatus on_register(void* plugin_ctx, const struct FablexHostApi* host) {
     (void)plugin_ctx;
-    if (!host || host->struct_size < sizeof(struct FablexHostApi)) {
+    if (!host || host->struct_size < offsetof(struct FablexHostApi, log) + sizeof(host->log)) {
         return FablexStatus_ErrAbiMismatch;
     }
     g_host = host;
 
-    if (host->query_domain) {
-        const void* econ = host->query_domain(
-            host->host_ctx,
-            FABLEX_DOMAIN_ECONOMY,
-            FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1
-        );
-        (void)econ;
+    /* Check the table reaches has_capability before calling it. */
+    if (host->struct_size >= offsetof(struct FablexHostApi, has_capability) + sizeof(host->has_capability) &&
+        host->has_capability) {
+        const char name[] = "bodies.assign";
+        struct FablexStr cap = { (const uint8_t*)name, sizeof(name) - 1 };
+        if (host->has_capability(host->host_ctx, cap)) {
+            const char msg[] = "This build can assign body meshes";
+            struct FablexStr id = { (const uint8_t*)"c_sample_plugin", 15 };
+            struct FablexStr text = { (const uint8_t*)msg, sizeof(msg) - 1 };
+            host->log(host->host_ctx, id, FablexLogLevel_Info, text);
+        }
     }
     return FablexStatus_Ok;
 }
@@ -104,9 +108,11 @@ FABLEX_EXPORT FablexStatus fablex_plugin_entry(
     const struct FablexHostApi* host,
     struct FablexPluginVTable* out_vtable
 ) {
-    (void)host;
-    if (!out_vtable || out_vtable->struct_size < sizeof(struct FablexPluginVTable)) {
+    if (!host || !out_vtable || out_vtable->struct_size < sizeof(struct FablexPluginVTable)) {
         return FablexStatus_ErrInvalidArg;
+    }
+    if (host->abi_major != FABLEX_ABI_MAJOR) {
+        return FablexStatus_ErrAbiMismatch;
     }
     out_vtable->abi_major = FABLEX_ABI_MAJOR;
     out_vtable->abi_minor = FABLEX_ABI_MINOR;
@@ -115,5 +121,7 @@ FABLEX_EXPORT FablexStatus fablex_plugin_entry(
     return FablexStatus_Ok;
 }
 ```
+
+The RPG domain vtables (`query_domain`) are parked: the host returns `NULL` for every domain, so do not build on them. See [RPG domains](/reference/rpg-domains/).
 
 > **SEH Attribution (`FX-E405`):** Every call from `fablex-stage` into your DLL runs inside an MSVC C `__try`/`__except` shim. Logical `FablexStatus::Err*` returns (`FX-E406`) are logged safely, whereas hardware faults (`STATUS_ACCESS_VIOLATION`) are attributed to your `mod_id` before `fablex-crashwatch.exe` captures a `crash_report_<timestamp>.zip`.

@@ -56,18 +56,18 @@ my_mod/
 | `template` | The existing item the game copies to make the new one: `fable:<name>` for a base-game item, a bare name for another of your items, `<mod_id>:<name>` for an item of a mod you depend on. Templates may chain; cycles are refused (`FX-E242`). |
 | `name` | Display name (up to 128 characters). |
 | `assets` | Role to file. `path` is your own `new_assets/path`, `<mod_id>:path` is another mod's new file (needs a dependency), `fable:path` is a file the game ships. Roles are lowercase words such as `mesh`, `icon`, `texture_diffuse`. |
-| `ext` | Data for frameworks, keyed `<framework>/<key>`. Core stores it and never reads it. |
+| `ext` | Data for frameworks, keyed `<framework>/<key>`. Start the key with your framework's `mod_id` so two frameworks never share a key; in this example `loot` is the `mod_id` of a loot framework. Core stores it and never reads it. |
 
 The schema is [`content.schema.json`](/schemas/content.schema.json). A bad record is skipped with an error naming the file; the rest of the mod still loads.
 
 ### Adding data to another mod's item
 
-A framework (loot tables, shops, crafting) reads `ext` keys. To tag another mod's item, depend on that mod and use `extend`:
+A framework (loot tables, shops, crafting) reads `ext` keys, which begin with its own `mod_id` (here `shop_prices`). To tag another mod's item, depend on that mod and use `extend`:
 
 ```json
 {
   "extend": [
-    { "id": "my_mod:flame_sword", "ext": { "shop/price": 250 } }
+    { "id": "my_mod:flame_sword", "ext": { "shop_prices/price": 250 } }
   ]
 }
 ```

@@ -1,6 +1,6 @@
 ---
 title: Start here
-description: Pick a language and make your first FableExt mod in about ten minutes, without the game installed.
+description: Pick a language and make your first FableExt mod.
 ---
 
 import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
@@ -9,9 +9,11 @@ import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 **No code needed** to replace textures and models or change game data: start with [Your first data mod](/tutorials/first-data-mod/). **Stuck?** Look up the `FX-` code in the [error catalog](/reference/error-codes/), or see [Getting help](/getting-started/help/).
 </Aside>
 
-Every tutorial ends with a working mod that you run on your own PC in seconds, before you
-ever start the game. The finished code is in the repository's `examples/` folder, and CI
-builds and runs it on every change, so what you read here works with the current FableExt.
+Every tutorial ends with a working mod. You check it quickly with `fablex run`, which loads
+it in a stand-in "mock" game, and then test it in Fable itself before you publish: the mock
+game only checks that your mod loads and calls the API correctly, not that it works in the
+real game. The finished code is in the repository's `examples/` folder, and CI builds and
+runs it on every change.
 
 <CardGrid>
   <LinkCard
@@ -21,7 +23,7 @@ builds and runs it on every change, so what you read here works with the current
   />
   <LinkCard
     title="Your first Lua mod"
-    description="Recommended for most mods: god mode, a damage boost and potions, set from config. Edit live with hot reload."
+    description="God mode, a damage boost and potions, set from config."
     href="/tutorials/first-lua-mod/"
   />
   <LinkCard
@@ -31,20 +33,12 @@ builds and runs it on every change, so what you read here works with the current
   />
   <LinkCard
     title="Your first C++ mod"
-    description="A native plugin built with CMake against the C header, sending events from the frame loop."
+    description="A native plugin built with CMake and the header-only fablex.hpp wrapper, sending events from the frame loop."
     href="/tutorials/first-cpp-mod/"
   />
 </CardGrid>
 
-## Which language?
-
-| You want to | Use |
-| --- | --- |
-| Change gameplay, react to events, add cheats, tweak settings | **Lua**. No compiler, hot reload, and a bug in your script stops only your mod. |
-| Change data files (prices, stats) so they stack with other mods | **Patches** (`fablex new --tier asset`), no code at all. See [your first data mod](/tutorials/first-data-mod/). |
-| Hook game functions, do heavy work, or reuse a native library | **Rust** or **C++** native plugins. |
-
-You can mix them: a native plugin and a Lua mod talk to each other through
+You can mix languages: a native plugin and a Lua mod talk to each other through
 `fablex.events`, whatever language each is written in.
 
 ## The tools
@@ -55,6 +49,7 @@ Every tutorial uses two programs from the **SDK download**
 - `fablex` makes, checks and packages mods.
 - `fablex-mock` is the mock game that `fablex run` starts. It loads your mod against a
   stand-in engine with every API available, prints everything your mod logs, and exits.
+  It is a quick check, not a replacement for testing in the game.
 
 Unzip it anywhere and add that folder to your `PATH`. From a source checkout instead:
 

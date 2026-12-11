@@ -187,6 +187,9 @@ export function renderDownload(data: GithubData | null): string {
   const nexus = NEXUS_URL
     ? `<a class="fx-button" href="${esc(NEXUS_URL)}">Download from Nexus Mods</a>`
     : '';
+  if (!data) {
+    return `<p>Release information could not be loaded right now. See <a href="${REPO_URL}/releases">GitHub releases</a>. ${nexus}</p>`;
+  }
   if (!latest) {
     return `<p><strong>FableExt is not released yet.</strong> It comes out when Fable does, on Nexus Mods and on <a href="${REPO_URL}/releases">GitHub releases</a>. ${nexus}</p>`;
   }

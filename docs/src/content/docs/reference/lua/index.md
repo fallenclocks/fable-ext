@@ -7,11 +7,11 @@ description: Every function a Lua mod can call, one page per fablex table, gener
 
 Every function a Lua mod can call, generated from the same stubs your editor uses for autocomplete (`.fablex/types/fablex_api.lua` in a scaffolded mod). Every example on these pages runs in the mock game in CI.
 
-The shape of these functions is stable from launch; see the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.
+The shape of these functions is stable from launch, except `fablex.ui` and `fablex.domains`; see the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.
 
 | Page | Functions |
 | :--- | :--- |
-| [fablex: timers, tasks & lifecycle](/reference/lua/fablex/) | 47 |
+| [fablex: timers, tasks & lifecycle](/reference/lua/fablex/) | 8 |
 | [fablex.log](/reference/lua/log/) | 5 |
 | [fablex.config](/reference/lua/config/) | 5 |
 | [fablex.cosave](/reference/lua/cosave/) | 9 |
@@ -24,4 +24,11 @@ The shape of these functions is stable from launch; see the [stability policy](/
 | [fablex.content](/reference/lua/content/) | 4 |
 | [fablex.stats](/reference/lua/stats/) | 4 |
 | [fablex.addr](/reference/lua/addr/) | 8 |
+| [fablex.world](/reference/lua/world/) | 5 |
+| [fablex.ui](/reference/lua/ui/) | 11 |
+| [fablex.leases](/reference/lua/leases/) | 6 |
+| [fablex.actors](/reference/lua/actors/) | 3 |
+| [fablex.tags](/reference/lua/tags/) | 4 |
+| [fablex.bodies](/reference/lua/bodies/) | 4 |
+| [fablex.morphs](/reference/lua/morphs/) | 6 |
 | [fablex.domains (parked)](/reference/lua/domains/) | 29 |

@@ -31,6 +31,12 @@ An interface is named `<provider mod id>/<name>`, for example `body_core/bodies`
 
 Bump the interface version the way you would a library: a new method is a minor bump, removing or changing a method is a major bump. Keep the interface version separate from the mod version so a bug-fix release of the mod does not look like an API change.
 
+### Changing a major version
+
+A mod cannot provide the same name at two versions: a second `provide` of a name it already provides fails with `AlreadyProvided`. So when a method must change incompatibly, publish the new interface beside the old one under a new name, for example `body_core/bodies2` next to `body_core/bodies`, and keep both working for a while. Consumers move to `bodies2` when they are ready; `fablex.interop.version` tells you which names are installed.
+
+To deprecate the old name, say so in your docs and changelog, log a warning from its handlers (once per caller is enough), and remove it in a later release. Removing it is a major change of your mod, and consumers that still require it get `FX-E110` at boot instead of a failure at call time.
+
 ## Provide an interface from Lua
 
 Call `fablex.interop.provide` while your scripts load (at the top level of `init.lua`, not inside `on_world_ready` or a timer). Each handler takes one argument and returns one value, and both must be JSON-like: `nil`, booleans, numbers, strings and tables.
@@ -151,7 +157,8 @@ A hard requirement that is missing disables the mod with `FX-E111`. For a soft r
 
 ```lua
 if fablex.has("actors.events") then
-  fablex.events.on("actor_spawned", on_spawn)
+  -- Pass a filter: an unfiltered actor.* subscription logs a warning.
+  fablex.events.on("actor.spawned", { templates = { "guard" } }, on_spawn)
 end
 ```
 

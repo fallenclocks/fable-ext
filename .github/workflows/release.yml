@@ -283,6 +283,7 @@ jobs:
             "fablex.exe",
             "fablex-mock.exe",
             "sdk-types/fablex_sdk.h",
+            "sdk-types/fablex.hpp",
             "sdk-types/fablex_api.lua",
             "schemas/manifest.schema.json",
             "schemas/patch.schema.json",

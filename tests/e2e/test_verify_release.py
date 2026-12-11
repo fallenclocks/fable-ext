@@ -69,6 +69,7 @@ def sdk_files() -> dict[str, bytes]:
         "fablex-mock.exe": fake_pe(salt=b"m"),
         "sdk-types/fablex_sdk.h": b"// h",
         "sdk-types/fablex_api.lua": b"-- lua",
+        "sdk-types/fablex.hpp": b"// hpp",
         "schemas/manifest.schema.json": b"{}",
         "README.md": b"# r",
         "LICENSE-MIT": b"mit",

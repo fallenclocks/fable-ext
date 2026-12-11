@@ -97,6 +97,7 @@ SDK_REQUIRED = (
     "fablex-mock.exe",
     "SHA256SUMS.txt",
     "sdk-types/fablex_sdk.h",
+    "sdk-types/fablex.hpp",
     "sdk-types/fablex_api.lua",
     "schemas/manifest.schema.json",
     "README.md",

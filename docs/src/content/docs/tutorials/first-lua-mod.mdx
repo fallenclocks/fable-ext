@@ -27,8 +27,12 @@ first-lua-mod/
 ├── manifest.json            what the mod is: ID, version, which scripts to load
 ├── config.defaults.toml     settings players can override
 ├── scripts/init.lua         your code
-├── .fablex/types/           API types for editor autocomplete
+├── .fablex/types/           API types for editor autocomplete (fablex_api.lua and .json)
 ├── .luarc.json              tells the Lua extension where those types are
+├── .vscode/                 recommends the Lua extension
+├── AGENTS.md                notes for AI coding assistants (CLAUDE.md points to it)
+├── CLAUDE.md
+├── .gitignore
 └── README.md                the commands you'll use, in one table
 ```
 
@@ -118,6 +122,13 @@ reloads while you play. `reload first-lua-mod` in the console does the same by h
 When you are done, `fablex dev --stop --game "..."` removes the copy and turns hot reload
 off. (Using Mod Organizer 2 for the game? Install the mod there instead; MO2 keeps mods
 out of the real `FableExtMods/`.)
+
+<Aside type="caution" title="The mock game is where this tutorial works today">
+  The player, inventory and stats calls need engine functions that are mapped only after
+  the game is out. On the real game `fablex.player.is_available()` returns false, so Hero
+  Boost logs a warning and changes nothing. Everything else (config, events, timers,
+  logging) works there now. Use `fablex run` to see the full effect.
+</Aside>
 
 ## 6. Check and package it
 

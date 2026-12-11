@@ -145,6 +145,55 @@ static PAGES: &[PageSpec] = &[
         intro: "Stable address IDs and hooks on game functions. A script may only use IDs listed in its manifest's `requires_ids`. See [Address Library & Hooks](/reference/address-library/).",
     },
     PageSpec {
+        file: "world",
+        label: "fablex.world",
+        title: "fablex.world",
+        prefix: "fablex.world.",
+        intro: "The in-game clock: time of day, day count and a callback when the player sleeps or waits. This is not the parked `fablex.domains.world`. Call `is_available()` first.",
+    },
+    PageSpec {
+        file: "ui",
+        label: "fablex.ui",
+        title: "fablex.ui",
+        prefix: "fablex.ui.",
+        intro: "Overlay windows for Lua mods. `create_window` returns a window object whose methods are listed below. This is not the parked `fablex.domains.ui`. Experimental until the day-one runbook has run on the real game (see the [stability policy](/reference/stability/)). See [Overlay windows](/reference/overlay-windows/#lua-mod-windows).",
+    },
+    PageSpec {
+        file: "leases",
+        label: "fablex.leases",
+        title: "fablex.leases",
+        prefix: "fablex.leases.",
+        intro: "Exclusive control of one thing (an actor, the camera, input, time scale) so two mods do not fight over it; a refused request names the holder. See [Actor control leases](/reference/leases/).",
+    },
+    PageSpec {
+        file: "actors",
+        label: "fablex.actors",
+        title: "fablex.actors",
+        prefix: "fablex.actors.",
+        intro: "Handles to actors in the world, for the character, body and morph APIs. See [Character data](/reference/character-data/#lua-api).",
+    },
+    PageSpec {
+        file: "tags",
+        label: "fablex.tags",
+        title: "fablex.tags",
+        prefix: "fablex.tags.",
+        intro: "Tags on actors and items, from `character/tags.json`. See [Character data](/reference/character-data/#lua-api).",
+    },
+    PageSpec {
+        file: "bodies",
+        label: "fablex.bodies",
+        title: "fablex.bodies",
+        prefix: "fablex.bodies.",
+        intro: "Body packages that mods declare in `character/bodies.json`, and assigning them to actors. See [Character data](/reference/character-data/#lua-api).",
+    },
+    PageSpec {
+        file: "morphs",
+        label: "fablex.morphs",
+        title: "fablex.morphs",
+        prefix: "fablex.morphs.",
+        intro: "Smooth body shape channels that mods declare in `character/morphs.json`. Every mod's value on a channel is added up. See [Smooth body morphing](/cookbook/smooth-body-morphing/).",
+    },
+    PageSpec {
         file: "domains",
         label: "fablex.domains (parked)",
         title: "fablex.domains (parked)",
@@ -396,7 +445,7 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
     let mut index = format!(
         "---\ntitle: Lua API reference\ndescription: Every function a Lua mod can call, one page per fablex table, generated from the LuaLS stubs.\n---\n\n{GENERATED_NOTE}\n\n\
          Every function a Lua mod can call, generated from the same stubs your editor uses for autocomplete (`.fablex/types/fablex_api.lua` in a scaffolded mod). Every example on these pages runs in the mock game in CI.\n\n\
-         The shape of these functions is stable from launch; see the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.\n\n\
+         The shape of these functions is stable from launch, except `fablex.ui` and `fablex.domains`; see the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.\n\n\
          | Page | Functions |\n| :--- | :--- |\n"
     );
     for spec in PAGES {

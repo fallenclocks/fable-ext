@@ -1,5 +1,5 @@
 ---
-title: ABI, Rust SDK & LuaLS API
+title: ABI, C/C++/Rust SDK & LuaLS API
 description: Reference for sdk-types/fablex_sdk.h, crates/fablex-sdk (config, keybinds, co-saves), and sdk-types/fablex_api.lua.
 ---
 
@@ -16,10 +16,25 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
   - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, `resolve_id`, `get_build_info`, `hook_install`, `hook_remove` (see [Address Library](/reference/address-library/)), and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended, no version bump: check `struct_size`) `resolve_field(host_ctx, mod_id, id, out_offset, out_value_type)` with `FABLEX_VALUE_*` type codes, then `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/)), then `morph_set`, `morph_get`, `morph_value`, `morph_clear` ([smooth body morphing](/cookbook/smooth-body-morphing/))
   - `FablexPluginVTable`: `struct_size`, `abi_major`, `abi_minor`, `plugin_ctx`, `mod_id`, `on_register`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_unload`
 
+## C++ wrapper (`fablex.hpp`)
+
+- **Artifact:** `sdk-types/fablex.hpp`: header-only C++17 over `fablex_sdk.h` (which it includes), MIT like the rest of `sdk-types/`. `fablex new <id> --lang cpp` copies both headers into `include/`.
+- **`FABLEX_PLUGIN(Class, "mod-id")`** writes `fablex_plugin_entry`, checks `abi_major` and the host table size, and routes the lifecycle callbacks to your `fablex::Plugin` subclass. Exceptions never cross into FableExt (they become `FablexStatus_ErrInternal`).
+- **`fablex::Host`** wraps logging (`info`, `warn`, ...), events (`emit`, `subscribe` with lambdas), config (`config_toml`, `config_int`, `config_float`, `config_bool`), co-save (`cosave_get`, `cosave_set`, `cosave_delete`), `has_capability`, `resolve_id` and `resolve_field`. Each call checks that the running host's table is long enough.
+- **Not wrapped:** actor leases, morphs, hooks, interop (`provide_interface`, `call_interface`, `query_interface`), per-actor co-saves and `get_build_info`. Use `host.raw()` to get the `FablexHostApi` table and call those C functions directly, checking `struct_size` first.
+
 ## Safe Rust SDK (`fablex-sdk`)
 
 - **`FablexPlugin` & `export_fablex_plugin!`:** Safe trait wrapper around `FablexPluginVTable` with an automatic `std::panic::catch_unwind` FFI barrier.
 - **`HostApi::keep()` → `KeptHost`:** only `on_register` receives the host; keep a `KeptHost` there to log, send events, or use the co-save and config from `on_world_ready`, `on_tick` and the other callbacks. The host keeps its API table valid until `on_unload` returns (the same rule holds for C and C++ plugins that store the `FablexHostApi` pointer).
+- **Dependency:** `fablex new <id> --lang rust` writes `fablex-sdk = { git = "https://github.com/fallenclocks/fable-ext", branch = "main" }` into `Cargo.toml` (or a `path` entry with `--sdk-path`). Domain clients (`try_query_*`, `DomainQueries`) need the `experimental-domains` feature and are parked: the host returns `NULL` for every domain (see [RPG domains](/reference/rpg-domains/)).
+- **Other `HostApi` methods:**
+  - `provide_interface`, `call_interface`, `query_interface` ([Expose a framework API](/cookbook/expose-a-framework-api/))
+  - `has_capability` (see the capability table below)
+  - `resolve_id`, `resolve_field` (returns a `FieldOffset`), `build_info_json`, and the unsafe `hook_install` / `hook_remove` ([Address Library](/reference/address-library/))
+  - `lease_acquire` with a `LeaseSpec`, and `lease_release` ([actor control leases](/reference/leases/))
+  - `morph_set` with `MorphOptions` ([smooth body morphing](/cookbook/smooth-body-morphing/))
+  - `cosave()` and per-actor `cosave().actor(id)`
 - **Layered TOML Config:** Reads immutable `<mod_id>/config.defaults.toml` merged with mutable `FableExtMods/_config/<mod_id>.toml` (atomic temp-file write + rename for MO2 Overwrite safety).
 - **Keybinds:** `KeybindDescriptor` matching `manifest.schema.json` keybind definitions.
 - **Co-Save Persistence (`CoSaveStore`):** Sidecar `<save_slot>.fablex` format (`FXCS` magic, format v2 with per-actor entries; v1 still loads; CRC32 integrity, atomic temp+rename) storing namespaced `<mod_id>:<slug>` binary entries without touching vanilla save files.

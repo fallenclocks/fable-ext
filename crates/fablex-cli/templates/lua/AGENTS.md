@@ -6,7 +6,7 @@ Cursor; it is safe to keep or delete.
 
 ## Files
 
-- `manifest.json`: the mod's id, version and scripts. Keep `"id"` as `__MOD_ID__`.
+- `manifest.json`: the mod's id, version and scripts. Keep `"mod_id"` as `__MOD_ID__`.
 - `scripts/init.lua`: the entry script. More scripts can be loaded with `require("name")`
   from `scripts/`.
 - `config.defaults.toml`: default settings, read with `fablex.config.get("key", default)`.

@@ -36,7 +36,7 @@ The `core:` namespace is reserved for built-in tags that the core derives from r
 | `core:covers.<slot>` | An equipped item occupies that slot |
 | `core:player` | The actor is the player |
 
-Age class is information only. FableExt does not block any rule on it; a mod that wants to leave a class out writes one condition line, such as `{"not": {"tag": "core:age.child"}}`.
+Age class is information only. FableExt does not block any rule on it. The class is `unknown` until the game's age field is mapped (and for any actor the game gives no class), so a mod that is not for children should match positively on the adult tag, `{"tag": "core:age.adult"}`, and treat `core:age.unknown` as excluded. Excluding only `core:age.child` lets every unknown actor through.
 
 ## Tags
 
@@ -113,7 +113,7 @@ Rules are compiled to a flat program at boot and evaluated in native code when a
 - **Families** say which bones every package must skin to and which UV layout textures share. Outfit authors target a family, not one body, so one outfit fits every package in the family. A family's `age_class` is information only.
 - **Packages** point at files inside the mod folder (outside `assets/`). Each package is served at its own virtual path, `FableExt/bodies/<mod_id>/<name>/<file>`, so two packages never collide. A missing file is `FX-E602`; a bad `.modelbin` header is `FX-E203`; a package whose mesh lacks a family bone is `FX-E603` (checked once the mesh tools can read the mesh).
 - **Fits** say which outfits (by item ID or asset path) were made for which families. When an actor's chosen body is in a family that its outfit does not fit, the actor keeps the vanilla body and FableExt reports `FX-W604`, instead of showing a broken outfit.
-- **Rules** pick a package per actor. The pick is stable: it is a hash of the persistent actor ID, the rule and the save's character seed, so it survives save and load without storing anything. Only explicit assignments (`fablex.bodies.assign`) are stored.
+- **Rules** pick a package per actor. The pick is stable: it is a hash of the persistent actor ID, the rule and the save's character seed, so it survives save and load without storing anything. Only explicit assignments (`fablex.bodies.assign`) are stored. A weighted `pick` is the only randomness in core. Preset pools and random body pools belong to framework mods built on these rules.
 
 ### Who wins
 
@@ -125,6 +125,10 @@ For each actor FableExt decides in this order:
 4. **Vanilla.** If the winning package was uninstalled, the actor falls back to vanilla with `FX-W612`.
 
 Two rules from different mods that can match the same actors at the same priority and specificity are `FX-W610` (the later mod wins; `fablex check` names both). Two **exclusive** rules that overlap, or an exclusive rule that overlaps another mod's rule, are `FX-E611`.
+
+### Reserved co-save keys
+
+The `fablex.` prefix is reserved for per-actor co-save slugs that core writes on your behalf: `fablex.body` holds a mod's explicit body assignments and `fablex.morphs` its saved morph values. They live in the writing mod's own per-actor co-save and count toward its per-actor size limit. Do not use a slug that starts with `fablex.` for your own data.
 
 ### Variant cap
 

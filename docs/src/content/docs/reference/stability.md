@@ -16,7 +16,7 @@ These keep their shape from the first public release (0.1.0) on, even though Fab
 
 | Surface | What stays the same |
 | :--- | :--- |
-| Lua API (`fablex.*`) | Every function's name, arguments and return types, and the lifecycle globals (`on_init`, `on_tick`, ...). New functions and new optional arguments can be added. |
+| Lua API (`fablex.*`, except `fablex.ui` and `fablex.domains`, see below) | Every function's name, arguments and return types, and the lifecycle globals (`on_init`, `on_tick`, ...). New functions and new optional arguments can be added. |
 | `manifest.json` (`schema_version: 1`) | Every field and its meaning. New optional fields can be added. A manifest that is valid today stays valid. |
 | Patch files (`*.patch.json`) | Every operation, selector rule and field. New operations can be added. |
 | Settings files (`config.defaults.toml`, `config.ui.toml`) | Every field and its meaning. |
@@ -28,7 +28,8 @@ Nothing on this list is removed or changed without a deprecation first (see belo
 
 | Surface | Why it is not frozen yet |
 | :--- | :--- |
-| Native plugin ABI (`fablex_sdk.h`, `abi_version`) | It stays `0.x` until the real game is mapped. While it is `0.x` a native plugin must be built for the host's exact minor version (`FX-E108`). New host functions are only ever appended to the end of the table, and every release note says whether the minor changed. The Rust SDK marks old functions with `#[deprecated]` so the compiler warns. |
+| Native plugin ABI (`fablex_sdk.h`, `abi_version`) | It stays `0.x` until the [day-one runbook](/architecture/fable-day-one/) is done and the first game patch has been handled (expected about a month after launch). While it is `0.x` a native plugin must be built for the host's exact minor version (`FX-E108`). New host functions are only ever appended to the end of the table, and every release note says whether the minor changed. The Rust SDK marks old functions with `#[deprecated]` so the compiler warns. |
+| Lua overlay windows (`fablex.ui`) | Stable once the [day-one runbook](/architecture/fable-day-one/) has been run on the real game, because window input and drawing can only be checked there. Until then names and arguments may still change, with release notes. |
 | RPG domains (`fablex.domains.*`, `required_domains`) | Parked until the game is mapped; see [RPG Domains](/reference/rpg-domains/). |
 | Capability names beyond `core.interop`, `core.leases` and `cosave.actor` | They turn on as the game is mapped; see [capability flags](/reference/abi-sdk-lua/#capability-flags). |
 | Item, stat and address IDs | They name things in the game, so they come from the game build. See below. |
@@ -50,9 +51,9 @@ Nothing is deprecated today.
 
 FableExt does not change shape because of a game patch. Instead, availability changes:
 
-- **Gameplay functions report unavailable.** `fablex.player.is_available()` (and the same on `inventory` and `stats`) returns `false` until FableExt has an ID table for the new build. The functions still exist and still take the same arguments; call `is_available()` first and do nothing when it is `false`.
+- **Gameplay functions report unavailable.** `fablex.player.is_available()` (and the same on `inventory` and `stats`) returns `false` when the game code it needs could not be found on the new build, until a new ID table covers it. The functions still exist and still take the same arguments; call `is_available()` first and do nothing when it is `false`.
 - **Only mods that need a missing ID are paused.** A mod that lists an ID in `requires_ids` that does not resolve on the new build is disabled with `FX-E304`. Every other mod keeps loading. See [Address Library](/reference/address-library/).
-- **The fix is a new ID table, not a new mod.** Most patches only need a refreshed ID table. Mods do not need to be rebuilt.
+- **The fix is a new ID table, not a new mod.** Most patches only need a refreshed ID table. Mods do not need to be rebuilt for a game patch (a FableExt ABI minor change is different: see `FX-E108` above).
 
 A major game update can be different: if the game's engine or compiler changes so much that many IDs cannot be found again, FableExt moves forward with the new game version and says so in the release notes. Authors will be told which IDs are gone and what replaces them. See [Era breaks](/reference/address-library/#era-breaks).
 

@@ -9,7 +9,7 @@ FableExt is open source under two licenses. The copyright holder is "FableExt co
 
 | License | Covers |
 | :--- | :--- |
-| **MIT** | Everything a mod links against, copies or generates: `crates/fablex-abi`, `crates/fablex-sdk`, `sdk-types/` (`fablex_sdk.h`, `fablex_api.lua`), `schemas/`, `examples/`, these docs and all their code samples, `vortex-extension/`, and the files `fablex new` generates. |
+| **MIT** | Everything a mod links against, copies or generates: `crates/fablex-abi`, `crates/fablex-sdk`, `sdk-types/` (`fablex_sdk.h`, `fablex.hpp`, `fablex_api.lua`, `fablex_api.json`), `schemas/`, `examples/`, these docs and all their code samples, `vortex-extension/`, and the files `fablex new` generates. |
 | **MPL-2.0** | Everything else: the runtime (`version.dll` / `winhttp.dll` proxy, `fablex_core.dll`, `fablex-crashwatch.exe`), the address library, the Lua script host, asset staging, the `fablex` CLI and the Mod Organizer 2 plugin. |
 
 ## What it means for your mod
@@ -34,7 +34,7 @@ FableExt's dependencies all use permissive licenses (MIT, Apache-2.0, BSD, ISC, 
 
 FableExt is an unofficial fan project. It is not affiliated with, endorsed by or sponsored by Microsoft, Xbox Game Studios or Playground Games. *Fable* is a trademark of the Microsoft group of companies.
 
-Neither of FableExt's licenses covers Fable itself. The repository holds no game code, binaries, assets or keys, and FableExt grants no rights to them. Mods that include or change game assets fall under Microsoft's [Game Content Usage Rules](https://www.xbox.com/en-US/developers/rules), which allow personal, non-commercial use: don't sell mods or put them behind a paywall.
+Neither of FableExt's licenses covers Fable itself. The repository holds no game code, binaries, assets or keys, and FableExt grants no rights to them. The ID tables hold only names, offsets and short search patterns that locate the game's functions at runtime. Mods that include or change game assets fall under Microsoft's [Game Content Usage Rules](https://www.xbox.com/en-US/developers/rules), which allow personal, non-commercial use: don't sell mods or put them behind a paywall.
 
 ### Text for mod pages
 
