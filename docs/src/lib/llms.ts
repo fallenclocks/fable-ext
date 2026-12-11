@@ -96,6 +96,10 @@ export function pageMarkdown(doc: Doc): string {
       return `**${kind[0].toUpperCase()}${kind.slice(1)}${title ? `: ${title}` : ''}.**`;
     });
     body = body.replace(/<SupportedBuilds\s*\/>/g, () => supportedBuildsMarkdown());
+    body = body.replace(
+      /<LogReader\s*\/>/g,
+      '(Interactive tool: open this page in a browser and drop a log file on it.)',
+    );
     body = body.replace(/<\/?(?:Card|CardGrid|Steps|Aside|Tabs|TabItem)\b[^>]*>/g, '');
   }
 
