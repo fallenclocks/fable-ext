@@ -18,10 +18,10 @@ version: 2
 
 updates:
   - package-ecosystem: cargo
-    directories:
-      - "/" # main workspace, Cargo.lock at the root
-      - "/examples/first-rust-mod" # standalone example with its own Cargo.lock
-      - "/examples/hero-morph-unlocker" # standalone example
+    # Only the root workspace. The standalone examples (examples/first-rust-mod,
+    # examples/hero-morph-unlocker) are left out: Dependabot edited the ROOT Cargo.toml when it
+    # updated them, and their few dependencies follow the workspace anyway.
+    directory: "/"
     schedule:
       interval: weekly
       day: monday
@@ -31,7 +31,19 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps(cargo)"
+    ignore:
+      # windows / windows-core drive the proxy DLL and the DX12 hooks. A breaking update means an
+      # API migration of hook code that needs an in-game test, so we take it on purpose (after
+      # launch), not from a weekly bot PR. On 0.x crates a minor bump is breaking too, so both are
+      # ignored; patch updates still come through.
+      - dependency-name: "windows*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
+      # The windows-rs crates must move together (windows and windows-core share types), so
+      # they always arrive in one pull request.
+      windows-rs:
+        applies-to: version-updates
+        patterns: ["windows", "windows-*"]
       cargo-minor-patch:
         applies-to: version-updates
         update-types: [minor, patch]
