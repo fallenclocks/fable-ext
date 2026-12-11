@@ -12,7 +12,7 @@ The add-on works end to end today with the `synthetic-v1` test layout and the pr
 ## Install
 
 1. Install FableExt's tools so that `fablex` (or `fablex.exe`) is on your computer.
-2. Download `fablex_mesh_tools-<version>.zip` from the release, then in Blender: **Edit > Preferences > Get Extensions > Install from Disk**.
+2. Download `fablex_mesh_tools-<version>.zip` from the [GitHub release](https://github.com/fallenclocks/fable-ext/releases) or the optional files on FableExt's Nexus page. It is its own download, never part of the runtime or SDK zips, and its version follows Blender rather than FableExt's. Then in Blender: **Edit > Preferences > Get Extensions > Install from Disk**.
 3. In the add-on's preferences, set **fablex program** to the path of `fablex`, unless it is already on your `PATH`. The add-on checks the version and says plainly if `fablex` is missing or too old.
 
 The add-on is licensed GPL-3.0-or-later, as Blender requires for add-ons. It only runs `fablex` as a separate program.

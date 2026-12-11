@@ -108,6 +108,14 @@ def make_release(
         folder / f"fable-ext-{tag}-linux-x64-cli.tar.gz",
         {"fablex": b"\x7fELF...", "SHA256SUMS.txt": b"", "sdk-types/fablex_sdk.h": b"", "LICENSE-MIT": b""},
     )
+    write_zip(
+        folder / "fablex_mesh_tools-0.1.0.zip",
+        {
+            "__init__.py": b"# add-on",
+            "blender_manifest.toml": b'id = "fablex_mesh_tools"\nversion = "0.1.0"\nlicense = ["SPDX:GPL-3.0-or-later"]\n',
+            "LICENSE": b"GPL",
+        },
+    )
     lines = [
         f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}"
         for p in sorted(folder.iterdir())
@@ -172,3 +180,16 @@ def test_reports_shipped_overlay_default(tmp_path: Path) -> None:
     rel = make_release(tmp_path / "rel")
     notes = vr.verify(rel, TAG).notes
     assert any("overlay_enabled = false" in n for n in notes)
+
+
+def test_blender_addon_is_its_own_download(tmp_path: Path) -> None:
+    rel = make_release(tmp_path / "rel")
+    (rel / "fablex_mesh_tools-0.1.0.zip").unlink()
+    assert any("expected one Blender add-on zip" in f for f in failures(rel))
+
+
+def test_blender_addon_bundled_in_sdk_fails(tmp_path: Path) -> None:
+    files = sdk_files()
+    files["blender/fablex_mesh_tools/blender_manifest.toml"] = b'version = "0.1.0"\n'
+    rel = make_release(tmp_path / "rel", sdk=files)
+    assert any("bundles the Blender add-on" in f for f in failures(rel))

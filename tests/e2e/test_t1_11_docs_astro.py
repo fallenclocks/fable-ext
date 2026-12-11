@@ -160,7 +160,7 @@ def test_t1_11_05_rendered_docs_cover_required_sections_and_domains(
         "tier 1",
         "tier 2",
         "tier 3",
-        "architecture",
+        "internals",  # the sidebar section for architecture pages (#100)
         "mod organizer",
     )
     missing_topics = [t for t in required_topics if t not in corpus_lower]
