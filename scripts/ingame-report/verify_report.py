@@ -109,6 +109,32 @@ def risky_files(files: list[str], patterns: list[str]) -> list[str]:
     ]
 
 
+# What the "Self-test bundle" workflow checks besides the binaries: its own scripts, test
+# mods, the WARP host and this list. A pull request touching these builds the bundle even
+# when the in-game test gate would not ask for a report, so the bundle's own CI still runs.
+BUNDLE_EXTRA_PATTERNS = (
+    ".github/ingame-test/**",
+    ".github/workflows/selftest-bundle.yml",
+    "scripts/selftest/**",
+    "tests/selftest/**",
+    "tests/dummy-dx12-host/**",
+)
+
+
+def bundle_files(files: list[str], patterns: list[str]) -> list[str]:
+    """Files that make a pull request build the self-test bundle.
+
+    The in-game test paths (`patterns`, from required-paths.txt) plus the bundle's own
+    inputs. Used by the Self-test bundle workflow and its sticky link comment, so the bundle
+    is built exactly when a report can be asked for and the two never drift apart.
+    """
+    return risky_files(files, [*patterns, *BUNDLE_EXTRA_PATTERNS])
+
+
+def pr_files(gh: "GitHub", pr_number: int) -> list[str]:
+    return [f["filename"] for f in gh.pages(f"pulls/{pr_number}/files")]
+
+
 # --------------------------------------------------------------------------------------
 # Reports
 # --------------------------------------------------------------------------------------
@@ -294,7 +320,7 @@ def evaluate(gh: GitHub, pr_number: int, patterns: list[str]) -> tuple[dict[str,
     pr = gh.get(f"pulls/{pr_number}")
     head = pr["head"]["sha"]
     labels = {lb["name"] for lb in pr.get("labels", [])}
-    files = [f["filename"] for f in gh.pages(f"pulls/{pr_number}/files")]
+    files = pr_files(gh, pr_number)
     risky = risky_files(files, patterns)
     log = [f"Head `{head[:12]}`; {len(files)} changed files, {len(risky)} on in-game test paths."]
     log += [f"- `{f}`" for f in risky[:20]]
