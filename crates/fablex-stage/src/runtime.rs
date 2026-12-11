@@ -472,6 +472,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
             "level": "info",
             "component": "fablex-stage",
             "message": "Stage 0 boot",
+            "fablex_version": env!("CARGO_PKG_VERSION"),
             "mods_dir": mods_dir.to_string_lossy(),
             "exe": exe_name,
             "boot_thread": std::thread::current().name().unwrap_or("unnamed"),
@@ -1935,6 +1936,7 @@ fn update_crashwatch_snapshots(rt: &StageRuntime) {
         .unwrap_or_else(|_| "{}".to_string());
     let env_json = serde_json::json!({
         "game_build": rt.identity.info,
+        "fablex_version": env!("CARGO_PKG_VERSION"),
         "boot_stage": BOOT_STAGE.load(Ordering::Acquire),
         "abi_major": FABLEX_ABI_MAJOR,
         "abi_minor": FABLEX_ABI_MINOR,

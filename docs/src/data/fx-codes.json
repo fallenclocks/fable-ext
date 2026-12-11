@@ -1,0 +1,998 @@
+[
+  {
+    "code": "FX-E101",
+    "title": "A mod's manifest.json is broken or missing",
+    "meaning": "FableExt could not read one mod's manifest.json, or the folder name does not match the mod's id. That mod is not loaded.",
+    "player_steps": [
+      "Make sure the mod is installed as FableExtMods/<mod_id>/manifest.json, not one folder deeper (a common unzip mistake). `fablex doctor` spots this.",
+      "Reinstall the mod with Vortex or MO2 instead of copying files by hand.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Validate with `fablex check`; keep `mod_id` equal to the folder name and `schema_version` at 1.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E102",
+    "title": "A mod needs another mod that is missing or the wrong version",
+    "meaning": "A mod lists a requirement that is not installed, is turned off, or is too old or too new. That mod (and anything that needs it) is turned off.",
+    "player_steps": [
+      "Open the mod's Nexus page, check its Requirements tab, and install or update what it lists.",
+      "Make sure the required mod is enabled in your mod manager.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Loosen or fix the SemVer range in `dependencies` if your mod really works with the installed version.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E103",
+    "title": "A mod was made for a different game version",
+    "meaning": "The mod says which Fable versions it supports, and yours is not one of them. It is turned off so it cannot break your game.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update for your game version.",
+      "If you just updated the game, wait for the mod author to update it.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Test on the new build and widen `game_build_range`, or publish an update.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E104",
+    "title": "Two or more mods each say they must load after the other",
+    "meaning": "The listed mods have a circular \"load after\" or dependency rule, so FableExt cannot order them. They are turned off.",
+    "player_steps": [
+      "Disable one of the mods named in the message.",
+      "Check those mods' Nexus pages for compatibility notes or patches.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Remove the circular `dependencies` / `load_after` edge between the listed mods.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E108",
+    "title": "A mod was built for a different version of FableExt",
+    "meaning": "The mod needs a newer (or older) FableExt than the one installed. It is turned off.",
+    "player_steps": [
+      "Update FableExt to the latest release from its Nexus page.",
+      "If FableExt is already up to date, the mod needs an update; check its Nexus page.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Rebuild against the current SDK and set `abi_version` to the host's ABI (while the ABI is 0.x the minor must match).",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E109",
+    "title": "A mod needs a part of the game FableExt cannot reach on this game version",
+    "meaning": "The mod needs game features (such as characters or the UI) that FableExt has not been able to find on this game version yet. Usually this happens right after a game update.",
+    "player_steps": [
+      "Update FableExt; new game versions are supported through updates.",
+      "Until then, disable the mod named in the message.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Mark domains you can live without as optional and check them at runtime with `query_domain`.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E110",
+    "title": "A mod needs another mod's API, and it is missing or too old",
+    "meaning": "The mod uses an API published by another mod (a framework), and no enabled mod provides that API at a version it can use. The mod is not loaded.",
+    "player_steps": [
+      "Install or enable the framework mod named in the message.",
+      "If it is installed, update it from its Nexus page; the message says which version is needed.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "List the interface in `requires_interfaces` only when the mod cannot work without it; otherwise check `fablex.interop.version` at runtime.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E111",
+    "title": "A mod needs a game feature FableExt does not offer yet",
+    "meaning": "The mod needs a FableExt feature (a capability) that is not available on this game version or this FableExt release. The mod is not loaded.",
+    "player_steps": [
+      "Update FableExt; new features arrive through updates.",
+      "Until then, disable the mod named in the message.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Move optional capabilities out of `required_capabilities` and test them with `fablex.has` at runtime.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E112",
+    "title": "The load order file is damaged",
+    "meaning": "FableExtMods/fablex_load_order.json could not be read. FableExt falls back to its own order.",
+    "player_steps": [
+      "Let your mod manager write it again: in MO2, change any mod's priority and back; in Vortex, deploy again.",
+      "Or delete fablex_load_order.json; FableExt will order mods by their own rules.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E113",
+    "title": "A mod's settings menu description is broken",
+    "meaning": "The mod's config.ui.toml has a mistake, so its settings do not show in the settings menu. The mod itself may still run.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Fix `config.ui.toml` to match the settings schema; `fablex check` points at the line.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E114",
+    "title": "A mod's settings do not match its defaults",
+    "meaning": "A setting in the mod's settings menu does not match its default values, so that setting is skipped.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Align each setting's key, type, bounds or options with `config.defaults.toml`.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E115",
+    "title": "Two mods use the same key",
+    "meaning": "Two mods (or a mod and FableExt itself) start with the same key binding, so one key press triggers both.",
+    "player_steps": [
+      "Open the mod settings menu (F10) and give one of the two actions a different key.",
+      "If a mod has no setting for its key, ask its author to add one."
+    ],
+    "author_fix": "Pick a less common default key, or add a `keybind` setting in config.ui.toml so players can change it.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E201",
+    "title": "A mod's data patch file is broken",
+    "meaning": "One of the mod's .patch.json files is invalid, so FableExt skipped the mod's patches.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Validate against `patch.schema.json`; use keyed selectors such as `[@id='...']`, never positions like `[3]`.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E202",
+    "title": "A mod tried to write the wrong kind of value into game data",
+    "meaning": "A mod's patch put, for example, text where the game expects a number. That change was skipped.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update; this often happens after a game update.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Match `value_type` and `value` to the attribute's real type; `fablex inspect --trace` shows it.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E203",
+    "title": "A mod ships a damaged game file",
+    "meaning": "A file in the mod's assets folder is damaged or not a real game file. It is not used.",
+    "player_steps": [
+      "Download and reinstall the mod; the download may have been cut short.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Re-export the asset and verify it with `fablex inspect`.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E205",
+    "title": "Two mods change the same value; the later one wins",
+    "meaning": "Both mods set the same value. The one lower in your load order (loaded later) wins. This is normal.",
+    "player_steps": [
+      "Nothing to do. To let the other mod win, move it lower in your mod manager's load order."
+    ],
+    "author_fix": "Prefer `add` / `multiply` operations when you want changes to stack with other mods.",
+    "audience": "status"
+  },
+  {
+    "code": "FX-E209",
+    "title": "Two mods both claim exclusive control of the same thing",
+    "meaning": "Two mods each say they must be the only one changing a file or value. The one later in your load order is turned off.",
+    "player_steps": [
+      "Choose one of the two mods and disable the other.",
+      "Look on both mods' Nexus pages for a compatibility patch.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Only mark a path `exclusive` when a merge truly cannot work.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E210",
+    "title": "A mod replaces a whole file and wipes out another mod's changes",
+    "meaning": "A mod later in your load order replaces a whole game file, so an earlier mod's smaller changes to that file are lost.",
+    "player_steps": [
+      "Move the mod that replaces the whole file above (earlier than) the other mod in your load order.",
+      "Or keep only one of them.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Ship a `.patch.json` instead of a whole-file override when you only change part of a file.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E214",
+    "title": "A mod's patch did not find what it wanted to change",
+    "meaning": "A mod tried to change something that is not there, often because the game was updated or another mod removed it. That change was skipped.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "Try moving the mod in your load order.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Fix the selector, or set `\"on_missing\": \"skip\"` for optional compatibility patches.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E215",
+    "title": "A mod's patch matched more than it meant to",
+    "meaning": "A mod's change would have hit several entries instead of one, so FableExt skipped it to be safe.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Narrow the selector or set `\"allow_multi_match\": true` if that is intended.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E216",
+    "title": "A mod's change was skipped because another mod removed that part",
+    "meaning": "An earlier mod removed something this mod wanted to change. Nothing broke; the change was skipped.",
+    "player_steps": [
+      "If you want both mods' changes, move this mod above the one that removes things.",
+      "Check both mods' pages for compatibility notes."
+    ],
+    "author_fix": "Add a `when.mod_not_loaded` guard or document the load order your mod needs.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E220",
+    "title": "A mod's mesh is rigged to bones the character does not have",
+    "meaning": "Parts of that mesh would follow the wrong bone or none, so it can stretch or stay behind when the character moves.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update, or disable the mod if the mesh looks wrong.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Rig to the target skeleton and remove extra vertex groups before export.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E221",
+    "title": "A mod's mesh has parts that follow no bone",
+    "meaning": "Some vertices of a rigged mesh have no bone weight, so they stay in place or stretch when the character moves.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Weight every vertex to at least one bone.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E222",
+    "title": "A mod's mesh uses too many bones per vertex",
+    "meaning": "The game drops the extra bone influences, which bends parts of the mesh the wrong way.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Limit influences per vertex and normalize the weights before export.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E223",
+    "title": "A mod's mesh has bone weights that do not add up",
+    "meaning": "Parts of the mesh may shrink or swell slightly when the character moves.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Normalize all weights before export.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E224",
+    "title": "A mod's model is missing a detail level",
+    "meaning": "The model has no full-detail version, or skips a detail level, so it may vanish at some distances.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Provide LOD 0 and every LOD in between.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E225",
+    "title": "A mod's model looks different at different distances",
+    "meaning": "Its detail levels use different materials or bones, so it can pop or change look as you move away.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Use the same materials and bones on every LOD.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E226",
+    "title": "A mod's mesh does not fit its material",
+    "meaning": "The material's shader cannot read the mesh's vertex data, which shows as black or exploded geometry.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Export with the layout the material expects, or bind a matching material.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E227",
+    "title": "A mod's mesh has no texture coordinates",
+    "meaning": "Textures on that mesh will look like one flat color.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Unwrap the mesh or transfer UVs from the original before export.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E228",
+    "title": "A mod's mesh has no tangents",
+    "meaning": "Surface detail (normal maps) on that mesh will be lit wrongly.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Export tangents.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E229",
+    "title": "A body mod does not match the body type it says it is for",
+    "meaning": "Outfits or parts made for that body type may show gaps or not follow the body.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Start from the family's reference body and keep its bones and seam vertices.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E230",
+    "title": "A mod's mesh has broken triangles",
+    "meaning": "Some triangles have no area. Usually harmless, but they can cause lighting glitches.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Merge by distance and delete degenerate geometry.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E231",
+    "title": "A mod's mesh has invalid data",
+    "meaning": "The mesh contains invalid numbers or indices; the game can crash or draw spikes across the screen.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Re-export the mesh; apply transforms and clean it up.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E232",
+    "title": "A mod's mesh has a wrong bounding box",
+    "meaning": "The game may hide the mesh when it is still on screen.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Recompute bounds on export.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E233",
+    "title": "Two mods spell the same file differently",
+    "meaning": "Two file paths differ only in capital letters. Windows treats them as one file, so which one wins is unpredictable.",
+    "player_steps": [
+      "If something looks wrong, disable one of the two mods named in the message.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Spell the path exactly like the game's own file.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E234",
+    "title": "A mod's mesh uses a bone nobody adds to the character",
+    "meaning": "The mesh is rigged to an extra bone that cannot be added to the skeleton, so parts of it would not move.",
+    "player_steps": [
+      "If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Parent every extra bone to a bone of the target skeleton and use plain names; fablex declares it on build.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E235",
+    "title": "A mesh file does not follow the export conventions",
+    "meaning": "The glTF file has something the mesh compiler cannot turn into a game mesh as it is.",
+    "player_steps": [
+      "This only appears while building a mod. Ask the mod's author if you see it.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Follow the glTF conventions page (triangles, _LOD names, applied transforms, materials).",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E236",
+    "title": "A mod ships a test mesh the game cannot load",
+    "meaning": "The mesh was built in FableExt's synthetic test layout, which exists only for testing the tools.",
+    "player_steps": [
+      "Disable the mod and check its Nexus page for a fixed version.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Rebuild the mesh with a game layout (fablex mesh build without --layout synthetic-v1).",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E302",
+    "title": "FableExt could not find part of the game on this version",
+    "meaning": "The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.",
+    "player_steps": [
+      "Update FableExt to the latest release; game updates are supported through updates.",
+      "If you just updated the game, give the FableExt release a day or two to catch up.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Nothing to do in your mod; the address library is updated centrally.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E303",
+    "title": "FableExt found more than one possible match for a piece of game code",
+    "meaning": "FableExt refuses to guess, so it did not use that piece of game code. Mods that need it may be switched off.",
+    "player_steps": [
+      "Update FableExt to the latest release.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E304",
+    "title": "A mod was switched off because your game version is not supported yet",
+    "meaning": "The mod needs a piece of game code that FableExt has not found on your game version yet. Only that mod is off; the others keep loading.",
+    "player_steps": [
+      "Update FableExt; its ID table is updated after game patches.",
+      "Check the mod's Nexus page for an update.",
+      "`fablex doctor` tells you whether your game version is in FableExt's table."
+    ],
+    "author_fix": "List only the IDs you really need in `requires_ids`.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E305",
+    "title": "A native plugin probably reads game data at fixed offsets",
+    "meaning": "The plugin uses address IDs in an area where FableExt has field IDs, but declares none. Fixed offsets break when a game patch moves a field, even though the plugin still loads.",
+    "player_steps": [
+      "Read fields with resolve_field (Rust: HostApi::resolve_field) and list the field IDs in requires_ids.",
+      "See the address library reference: field offsets."
+    ],
+    "author_fix": "",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E310",
+    "title": "The in-game overlay is off on purpose",
+    "meaning": "The overlay (console and settings menu) is off because of safe mode or `ui.overlay_enabled = false`. Mods still work.",
+    "player_steps": [
+      "To turn the overlay on, set `overlay_enabled = true` under `[ui]` in FableExtMods/_config/fablex.toml."
+    ],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-E312",
+    "title": "The graphics driver reset while the game was running",
+    "meaning": "Windows reported that the GPU was removed or reset. This is usually a driver, overclock or overlay problem rather than a mod.",
+    "player_steps": [
+      "Update your graphics driver and undo any GPU overclock.",
+      "Turn off other overlays (ReShade, RivaTuner, Discord, frame generation tools) and try again.",
+      "Turn off the FableExt overlay: `overlay_enabled = false` under `[ui]` in FableExtMods/_config/fablex.toml.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E401",
+    "title": "A Lua mod hit an error and was paused",
+    "meaning": "One script mod crashed. FableExt stopped only that mod; the game and other mods keep running.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "Disable the mod if it keeps happening.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Fix the error at the file and line in the traceback; hot reload clears the quarantine.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E402",
+    "title": "A Lua mod used too much memory or time and was paused",
+    "meaning": "A script mod was slowing your game down too much, so FableExt stopped it to protect your frame rate.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "Disable the mod if it keeps happening.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Spread work across frames with `fablex.task`, or raise `lua_limits` if the cost is justified.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E404",
+    "title": "A Lua mod uses an old FableExt function",
+    "meaning": "The mod calls a function that has a newer replacement. It still works; this is a note for the mod's author.",
+    "player_steps": [
+      "Nothing to do. The mod keeps working.",
+      "If you want the note gone, check the mod's Nexus page for an update."
+    ],
+    "author_fix": "Switch to the replacement named in the message. Deprecated functions keep working for at least six months; see the stability policy.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E403",
+    "title": "FableExt could not save or load its extra save data",
+    "meaning": "Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.",
+    "player_steps": [
+      "Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.",
+      "Keep any `.fablex.corrupt` or `.fablex.unread` file and send it with your bug report.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E405",
+    "title": "A mod's DLL crashed the game",
+    "meaning": "A native (DLL) mod crashed. FableExt wrote a crash report that names the mod.",
+    "player_steps": [
+      "Disable the mod named in the crash report.",
+      "Send the crash_report_*.zip from FableExtMods/_runtime/crash_reports/ to that mod's author.",
+      "Check the mod's Nexus page for an update."
+    ],
+    "author_fix": "Open `crash.dmp` from the bundle in a debugger; `attribution.json` names the callback that faulted.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E406",
+    "title": "A mod's DLL reported an error",
+    "meaning": "A native (DLL) mod reported that something went wrong. The game keeps running.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Look up the `FablexStatus` code in the log next to your `mod_id`.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E407",
+    "title": "A mod was switched off while the game started",
+    "meaning": "FableExt turned off one mod (and mods that need it) because of another problem. The message lists the reason code; the other mods loaded normally.",
+    "player_steps": [
+      "Run `fablex explain <code>` for each code listed in the message and follow its steps.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Fix the cause code listed with the disabled mod.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E501",
+    "title": "FableExt is switched off by its kill switch",
+    "meaning": "Someone (maybe you, maybe a troubleshooting guide) turned FableExt off. No mods load.",
+    "player_steps": [
+      "Delete FableExtMods/_config/DISABLE_FABLEX if it exists.",
+      "Set `kill_switch = false` under `[safety]` in FableExtMods/_config/fablex.toml.",
+      "Remove the FABLEX_DISABLE environment variable if you set one."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E502",
+    "title": "This is the Microsoft Store / Game Pass version of the game",
+    "meaning": "FableExt only supports the Steam version of Fable. Store and Game Pass installs are protected and FableExt stays off there.",
+    "player_steps": [
+      "Use the Steam version of the game."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E503",
+    "title": "Anti-cheat is running, so FableExt switched itself off",
+    "meaning": "FableExt is single-player only and never runs next to anti-cheat.",
+    "player_steps": [
+      "Start the game in offline / single-player mode without anti-cheat.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W503",
+    "title": "Anti-cheat files are installed but not running",
+    "meaning": "The game ships anti-cheat files, but they were not loaded this session, so FableExt runs normally and keeps checking.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-E504",
+    "title": "The game is online, so FableExt switched itself off",
+    "meaning": "FableExt is single-player only and turns itself off in online sessions until you restart the game offline.",
+    "player_steps": [
+      "Restart the game and play offline."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E601",
+    "title": "A mod's character data file is broken",
+    "meaning": "One of the mod's character files (character/tags.json or character/bodies.json), or your character exclusion list, has a mistake. That whole file is ignored, so the bodies or tags it adds do not appear.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "If the message names FableExtMods/_user/character_exclusions.json, fix or delete that file; nothing is excluded until it reads cleanly.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Validate the file against `schemas/character_tags.schema.json` or `schemas/character_bodies.schema.json`; IDs you declare must be `<your mod_id>:<name>`.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-E602",
+    "title": "A mod refers to a body, family, tag or file that is not there",
+    "meaning": "A mod's character data names something no installed mod provides, or a file it does not ship. The part that refers to it is left out; the rest of the mod works.",
+    "player_steps": [
+      "If the message names another mod's family or package, install that mod (it is usually listed as a requirement on the Nexus page).",
+      "Otherwise reinstall the mod; a file may be missing from the download.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Ship every file a package lists, spell IDs exactly, and list the framework that declares your family in `dependencies`.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E603",
+    "title": "A body mesh uses bones its body family does not have",
+    "meaning": "A body package is skinned to bones its family does not declare, so outfits made for that family would not follow it. The package is left out.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Skin the mesh only to the family's bones, or ask the family's author to add the bone; `fablex mesh check --family` shows which bones.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-W604",
+    "title": "An outfit does not fit the body a mod picked",
+    "meaning": "An actor wears an outfit made for a different body family than the body a mod chose, so FableExt keeps the game's own body for that actor instead of showing a broken outfit.",
+    "player_steps": [
+      "Nothing breaks. To get the modded body on that actor, use an outfit made for its body family, or a conversion from the outfit's Nexus page.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Declare the families your outfit really fits in `fits`, or pick packages of a family the outfit fits.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W610",
+    "title": "Two mods want to choose the body of the same characters; one wins",
+    "meaning": "Two body distribution mods have rules for the same characters. The winner is named in the message (higher priority, then the more specific rule, then the mod later in your load order). Neither mod is turned off.",
+    "player_steps": [
+      "Nothing to do if the result is what you want.",
+      "To let the other mod win, move it lower in your mod manager's load order.",
+      "`actor explain` in the in-game console shows which mod and rule chose a character's body."
+    ],
+    "author_fix": "Target templates or tags as narrowly as you can, and use `priority` only for deliberate overrides.",
+    "audience": "status"
+  },
+  {
+    "code": "FX-E611",
+    "title": "Two mods both claim the same characters exclusively",
+    "meaning": "Two mods each say they must be the only one choosing these characters' bodies. One claim is refused; the message names both mods.",
+    "player_steps": [
+      "Choose one of the two mods and disable the other, or exclude the shared characters from one of them.",
+      "Look on both mods' Nexus pages for a compatibility note.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Claim actors exclusively only when your mod cannot work alongside another; check `fablex.bodies.get` before assigning.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W612",
+    "title": "A saved body choice names a body that is no longer installed",
+    "meaning": "Your save remembers a body chosen for a character, but the mod that provided that body is not installed. The character shows the game's own body. Nothing is lost: reinstall the mod and the choice comes back.",
+    "player_steps": [
+      "Reinstall the body mod named in the message, or choose a new body for that character in the framework mod's menu."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-I613",
+    "title": "A character is on your exclusion list",
+    "meaning": "FableExt keeps every body, tag rule and character mod away from this character because your exclusion list (FableExtMods/_user/character_exclusions.json) names it, its template or one of its tags.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I001",
+    "title": "FableExt started (stage 0)",
+    "meaning": "The proxy DLL loaded FableExt, read its config and checked your mods. If you see this line, the install is working.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I002",
+    "title": "Game version identified",
+    "meaning": "FableExt recorded which game version you have.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I003",
+    "title": "FableExt is fully running (stage 1)",
+    "meaning": "Scripts and DLL mods are loaded.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I004",
+    "title": "The game world is ready",
+    "meaning": "Mods received their \"world ready\" event.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I005",
+    "title": "Mods were reloaded without a broken DLL mod",
+    "meaning": "A DLL mod failed to load, so FableExt rebuilt the mod set without it. See the FX-E407 line for which mod.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I006",
+    "title": "The game exited",
+    "meaning": "FableExt logged the game's exit code and how far it got.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I007",
+    "title": "The game replaced the crash handler; FableExt put its own back on top",
+    "meaning": "Normal. FableExt writes its crash report first and then lets the game's own handler run.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I010",
+    "title": "Loading a mod's DLL",
+    "meaning": "Normal.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I020",
+    "title": "A script mod was reloaded",
+    "meaning": "Normal while a mod author is working on a mod.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I030",
+    "title": "Mod save data written",
+    "meaning": "Normal; it happens each time the game saves.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I031",
+    "title": "Mod save data loaded",
+    "meaning": "Normal; it happens each time a save is loaded.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I032",
+    "title": "Saved data for characters that are gone was cleaned up",
+    "meaning": "Normal. Mods' notes about characters that no longer exist in your world were removed when the game saved.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I033",
+    "title": "Saved data of an uninstalled mod was removed",
+    "meaning": "Normal. A mod you removed some time ago left data in your saves; after enough saves without it, that data was cleaned up.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I040",
+    "title": "The in-game self-test is on",
+    "meaning": "A test setting is on. Players should not see this.",
+    "player_steps": [
+      "Set `enabled = false` under `[selftest]` in FableExtMods/_config/fablex.toml."
+    ],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I050",
+    "title": "The in-game console is ready",
+    "meaning": "The message names the key that opens it.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I051",
+    "title": "The object explorer is ready",
+    "meaning": "The message names the key that opens it.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I060",
+    "title": "FableExt hooked a game save, load or world-loaded function",
+    "meaning": "Normal. Mod save data and world-ready events now come straight from the game.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-W001",
+    "title": "FableExt is staying off inside this program",
+    "meaning": "The program that loaded FableExt is not the game (for example a launcher or crash reporter), or it is not in `boot.allowed_exes`. That is normal for helper programs.",
+    "player_steps": [
+      "If this names the game's own .exe, fix or remove `allowed_exes` under `[boot]` in FableExtMods/_config/fablex.toml."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W002",
+    "title": "The game's .exe has no version number",
+    "meaning": "Mods that only support certain game versions cannot be checked, so they all load.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-W003",
+    "title": "FableExt never saw the game draw a frame",
+    "meaning": "Scripts will not run. This usually means another overlay or graphics wrapper got in the way, or the game is not using DirectX 12.",
+    "player_steps": [
+      "Turn off other overlays and graphics wrappers (ReShade, dxgi.dll / d3d12.dll mods) and try again.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W050",
+    "title": "The console hotkey setting is invalid",
+    "meaning": "The key in `ui.console_hotkey` is not valid or is already used, so the default key (Grave / `~`) is used.",
+    "player_steps": [
+      "Fix `console_hotkey` under `[ui]` in FableExtMods/_config/fablex.toml, for example \"F1\"."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W051",
+    "title": "The object explorer hotkey setting is invalid",
+    "meaning": "The key in `ui.explorer_hotkey` is not valid or is already used, so the default key (F9) is used.",
+    "player_steps": [
+      "Fix `explorer_hotkey` under `[ui]` in FableExtMods/_config/fablex.toml, for example \"F8\"."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W060",
+    "title": "Mod save data was skipped for one save",
+    "meaning": "FableExt could not hook a save or load function, or did not know which file the game saved. Your game save is fine; mods that store data in it may start fresh for that save.",
+    "player_steps": [
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-W070",
+    "title": "The game was updated and FableExt's ID table has not caught up",
+    "meaning": "Fable updated itself to a version this FableExt release does not list yet. FableExt searched for the game code it needs; mods that need code it could not find are switched off, and the rest keep working.",
+    "player_steps": [
+      "Check the supported game versions and the new ID table at https://fablex.dev/getting-started/game-updates/.",
+      "Install the new ID table (or FableExt update) when it is out; you do not need to reinstall your mods.",
+      "To avoid this next time, set Steam to update Fable only when you launch it, and launch through Steam offline mode until FableExt supports the update."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W110",
+    "title": "A mod published an API it did not declare",
+    "meaning": "The API works, but other mods cannot list it as a requirement. Nothing changes for your game.",
+    "player_steps": [
+      "Nothing to do as a player."
+    ],
+    "author_fix": "Add the interface name and version to `provides` in manifest.json.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-W111",
+    "title": "A mod's API call failed",
+    "meaning": "One mod asked another for something and the answering mod hit an error. Both keep running; the feature that asked may not work.",
+    "player_steps": [
+      "If a feature stops working, update both mods named in the message.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Check the error in the log; validate arguments in your handlers and return clear errors.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-W410",
+    "title": "A Lua mod took too long in one frame",
+    "meaning": "That frame's work for the mod was cut short. The mod keeps running; three of these close together pause it (FX-E402).",
+    "player_steps": [
+      "If your game stutters, try disabling the mod named in the message."
+    ],
+    "author_fix": "Spread per-frame work with `fablex.task`.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-W411",
+    "title": "A Lua mod is slow, so it runs less often",
+    "meaning": "To keep your frame rate up, FableExt now runs this mod every 2nd, 4th or 8th frame.",
+    "player_steps": [
+      "Nothing to do unless the mod misbehaves; then disable it or report it."
+    ],
+    "author_fix": "Profile your `on_tick` and move heavy work into tasks.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-I411",
+    "title": "A slowed-down Lua mod is fast again",
+    "meaning": "Normal.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-W412",
+    "title": "Lua mods used the whole frame budget",
+    "meaning": "Some script mods ran a frame late. Normal with many script mods; only a problem if you notice stutter.",
+    "player_steps": [
+      "If the game stutters, try disabling script mods one at a time."
+    ],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-W420",
+    "title": "A mod tried to save too much data for one character",
+    "meaning": "The mod's save data per character, or in total, hit FableExt's limit, so that write was refused. Your saves are fine.",
+    "player_steps": [
+      "If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib` and `mod_actor_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml."
+    ],
+    "author_fix": "Store less per actor; keep large shared data in the mod's global co-save.",
+    "audience": "author"
+  }
+]

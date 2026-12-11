@@ -72,6 +72,6 @@ WINEDLLOVERRIDES="winhttp=n,b" %command%
 
 ## Next Steps
 
-- Something not working? [Run the doctor](/getting-started/troubleshooting/): double-click `FableExtMods/Run-FableExt-Doctor.cmd`.
+- Something not working? [Run the doctor](/getting-started/troubleshooting/): double-click `FableExtMods/Run-FableExt-Doctor.cmd`. Or drop the log on [Read a log](/getting-started/read-a-log/).
 - [Scaffold your first mod with `fablex new`](/getting-started/scaffolding/)
 - [Configure Mod Organizer 2 & Nexus packaging](/getting-started/mo2-and-nexus/)

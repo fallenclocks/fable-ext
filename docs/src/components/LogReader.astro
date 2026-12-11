@@ -1,0 +1,172 @@
+---
+// The "Read a log" tool. Everything runs in the reader's browser: the file is read with the
+// File API and never uploaded. Parsing lives in src/lib/log-reader.mjs (tested in docs/tests).
+import catalog from '../data/fx-codes.json';
+---
+<div class="log-reader not-content">
+  <label class="drop" data-drop>
+    <input type="file" accept=".jsonl,.log,.txt,.json,.zip" data-file hidden />
+    <strong>Drop <code>fablex.jsonl</code> or a <code>crash_report_*.zip</code> here</strong>
+    <span>or click to pick a file. It stays on your computer.</span>
+  </label>
+  <details>
+    <summary>Or paste log text</summary>
+    <textarea data-paste rows="6" placeholder="Paste lines from fablex.jsonl, or a log someone posted"></textarea>
+    <button type="button" data-read>Read pasted text</button>
+  </details>
+  <div data-out aria-live="polite"></div>
+  <script type="application/json" data-catalog set:html={JSON.stringify(catalog)} />
+</div>
+
+<script>
+  import { summarizeFile, summarizeText } from '../lib/log-reader.mjs';
+
+  type Summary = Awaited<ReturnType<typeof summarizeFile>>;
+
+  const root = document.querySelector('.log-reader') as HTMLElement;
+  const catalog = JSON.parse(root.querySelector('[data-catalog]')!.textContent || '[]');
+  const out = root.querySelector('[data-out]') as HTMLElement;
+  const drop = root.querySelector('[data-drop]') as HTMLElement;
+  const input = root.querySelector('[data-file]') as HTMLInputElement;
+
+  function el(tag: string, text?: string, cls?: string): HTMLElement {
+    const e = document.createElement(tag);
+    if (text !== undefined) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+
+  function code(text: string): HTMLElement {
+    return el('code', text);
+  }
+
+  /** Text with `backtick` spans shown as code (the catalog uses Markdown code spans). */
+  function rich(tag: string, text: string): HTMLElement {
+    const e = el(tag);
+    text.split(/(`[^`]+`)/).forEach((part) => {
+      if (part.startsWith('`') && part.endsWith('`') && part.length > 1) e.append(code(part.slice(1, -1)));
+      else if (part) e.append(part);
+    });
+    return e;
+  }
+
+  function render(s: Summary, name: string) {
+    out.replaceChildren();
+    const head = el('h3', s.source === 'crash' ? `Crash report: ${name}` : `Log: ${name}`);
+    out.append(head);
+    if (s.source === 'empty') {
+      out.append(el('p', 'No FableExt log lines found in this file. Pick FableExtMods/_runtime/logs/fablex.jsonl, or a crash_report_*.zip from FableExtMods/_runtime/crash_reports.'));
+      return;
+    }
+
+    const facts = el('dl');
+    const fact = (k: string, v: string) => facts.append(el('dt', k), el('dd', v));
+    fact('FableExt version', s.fablexVersion ?? 'not in this file');
+    const b = s.gameBuild;
+    fact('Game build', b ? [b.exe_version && `version ${b.exe_version}`, b.steam_build_id != null && `Steam build ${b.steam_build_id}`].filter(Boolean).join(', ') || 'unknown' : 'not in this file');
+    fact('How far it got', s.stage);
+    if (s.sessions > 1) fact('Game starts in file', `${s.sessions} (showing the last one)`);
+    out.append(facts);
+
+    if (s.blockedBy) {
+      const p = el('p', '', 'verdict bad');
+      p.append('FableExt stayed off for this game start: ', code(s.blockedBy), '. Fix that first; the rest of the list may follow from it.');
+      out.append(p);
+    } else if (s.crash) {
+      const p = el('p', '', 'verdict bad');
+      p.append('The game crashed inside ', code(s.crash.mod_id || 'an unknown mod'), ` (${s.crash.callback_site}, ${s.crash.exception_code}). Disable that mod and tell its author; send them this zip.`);
+      out.append(p);
+    } else if (s.problems.length === 0) {
+      out.append(el('p', 'No errors or warnings in the last game start. If something still looks wrong in game, the problem is probably inside one mod: ask on its Nexus page.', 'verdict ok'));
+    }
+
+    if (s.disabledMods.length > 0) {
+      out.append(el('h4', 'Mods FableExt turned off'));
+      const ul = el('ul');
+      for (const m of s.disabledMods) {
+        const li = el('li');
+        li.append(code(m.mod_id), m.why ? `: ${m.why}` : '');
+        for (const c of m.codes) li.append(' ', code(c));
+        ul.append(li);
+      }
+      out.append(ul);
+    }
+
+    if (s.problems.length > 0) {
+      out.append(el('h4', `Problems (${s.problems.length})`));
+      for (const p of s.problems) {
+        const box = el('section', undefined, `problem ${p.level}`);
+        const title = el('h5');
+        const link = el('a') as HTMLAnchorElement;
+        link.href = '/getting-started/troubleshooting/';
+        link.append(code(p.code));
+        title.append(link, ' ', p.help ? p.help.title : 'Code not in this version of the catalog');
+        if (p.count > 1) title.append(` (×${p.count})`);
+        box.append(title);
+        if (p.mods.length) {
+          const who = el('p');
+          who.append('Mods: ');
+          p.mods.forEach((m: string, i: number) => who.append(i ? ', ' : '', code(m)));
+          box.append(who);
+        }
+        if (p.help) {
+          box.append(rich('p', p.help.meaning));
+          if (p.help.player_steps.length) {
+            const ol = el('ol');
+            for (const step of p.help.player_steps) ol.append(rich('li', step));
+            box.append(ol);
+          }
+        } else if (p.message) {
+          box.append(el('p', p.message));
+        }
+        out.append(box);
+      }
+    }
+  }
+
+  async function readFile(f: File) {
+    out.replaceChildren(el('p', `Reading ${f.name}...`));
+    try {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      render(await summarizeFile(bytes, catalog), f.name);
+    } catch (e) {
+      out.replaceChildren(el('p', `Could not read ${f.name}: ${(e as Error).message}`, 'verdict bad'));
+    }
+  }
+
+  input.addEventListener('change', () => input.files?.[0] && readFile(input.files[0]));
+  drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+  drop.addEventListener('drop', (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    const f = e.dataTransfer?.files?.[0];
+    if (f) readFile(f);
+  });
+  root.querySelector('[data-read]')!.addEventListener('click', () => {
+    const text = (root.querySelector('[data-paste]') as HTMLTextAreaElement).value;
+    render(summarizeText(text, catalog), 'pasted text');
+  });
+</script>
+
+<style is:global>
+  .log-reader { margin-block: 1rem; }
+  .log-reader .drop {
+    display: flex; flex-direction: column; gap: .25rem; align-items: center;
+    padding: 2rem 1rem; border: 2px dashed var(--sl-color-gray-4); border-radius: .5rem;
+    cursor: pointer; text-align: center;
+  }
+  .log-reader .drop.over { border-color: var(--sl-color-accent); background: var(--sl-color-accent-low); }
+  .log-reader textarea { width: 100%; font-family: var(--sl-font-mono); font-size: .85em; margin-block: .5rem; }
+  .log-reader dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
+  .log-reader dt { font-weight: 600; }
+  .log-reader dd { margin: 0; }
+  .log-reader .verdict { padding: .75rem 1rem; border-radius: .5rem; margin-block: 1rem; }
+  .log-reader .verdict.bad { background: var(--sl-color-red-low); }
+  .log-reader .verdict.ok { background: var(--sl-color-green-low); }
+  .log-reader .problem { border-left: 4px solid var(--sl-color-orange); padding: .25rem 1rem; margin-block: .75rem; }
+  .log-reader .problem.error { border-left-color: var(--sl-color-red); }
+  .log-reader .problem h5 { margin: .25rem 0; }
+  .log-reader h3, .log-reader h4 { margin-top: 1.25rem; }
+  .log-reader ol { padding-left: 1.5rem; }
+</style>

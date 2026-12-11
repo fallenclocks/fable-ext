@@ -474,6 +474,19 @@ fn troubleshooting_page_matches_catalog() {
     );
 }
 
+/// The docs' "Read a log" page ships the catalog as JSON: `fablex explain --all --json`.
+#[test]
+fn log_reader_catalog_matches() {
+    let path = docs_dir().join("../../data/fx-codes.json");
+    let raw = fs::read_to_string(&path).unwrap();
+    let want = serde_json::to_string_pretty(codes::CATALOG).unwrap();
+    assert_eq!(
+        raw.trim(),
+        want.trim(),
+        "regenerate docs/src/data/fx-codes.json with: cargo run -p fablex-cli -- explain --all --json > docs/src/data/fx-codes.json"
+    );
+}
+
 /// The doctor tells FableExt's proxy from other mods' `version.dll` by two strings the proxy
 /// carries. If the proxy stops using them, this fails before players get false alarms.
 #[test]
