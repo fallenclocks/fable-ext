@@ -72,6 +72,17 @@ pub enum SdkError {
         field: &'static str,
     },
 
+    /// Another mod holds the lease asked for.
+    #[error("lease '{kind}' is held by '{holder}' ({tag})")]
+    LeaseHeld {
+        /// The kind asked for.
+        kind: String,
+        /// The holder's mod ID.
+        holder: String,
+        /// The holder's tag, possibly empty.
+        tag: String,
+    },
+
     /// The host returned a non-`Ok` [`FablexStatus`] code.
     #[error("host operation '{operation}' failed with status {status}")]
     HostStatus {
@@ -147,6 +158,7 @@ impl SdkError {
             Self::AbiMismatch { .. } => FablexStatus::ErrAbiMismatch,
             Self::DomainVersionMismatch { .. } => FablexStatus::ErrDomainUnavailable,
             Self::HostStatus { status, .. } => *status,
+            Self::LeaseHeld { .. } => FablexStatus::ErrConflict,
             Self::Config(ConfigError::InvalidModId { .. })
             | Self::CoSave(
                 CoSaveError::InvalidModId { .. }

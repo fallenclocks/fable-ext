@@ -19,6 +19,7 @@ mod fs_util;
 pub mod host;
 pub mod interop;
 pub mod keybind;
+pub mod leases;
 pub mod plugin;
 
 /// Re-export of the underlying C ABI crate (`fablex-abi`).
@@ -63,6 +64,7 @@ pub use field::{FieldOffset, FieldScalar};
 pub use host::{HostActorCoSave, HostApi, HostCoSave, KeptHost};
 pub use interop::InterfaceHandler;
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
+pub use leases::{LeaseEvent, LeaseGuard, LeasePriority, LeaseSpec};
 pub use plugin::FablexPlugin;
 
 /// Internal macro support items — NOT part of the public API contract.

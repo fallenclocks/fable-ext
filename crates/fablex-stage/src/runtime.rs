@@ -127,6 +127,8 @@ pub struct StageRuntime {
     load_order: Vec<String>,
     live: Option<LiveRuntime>,
     frames_ticked: u64,
+    /// Lease generation last written to the log (crash bundles carry the recent log).
+    leases_logged: u64,
     world_ready_count: u64,
     /// What fired the first world-ready (`hook:game.world_loaded`, `dev...`, `notify`).
     world_ready_source: Option<String>,
@@ -696,6 +698,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         load_order: outcome.report.load_order,
         live: None,
         frames_ticked: 0,
+        leases_logged: 0,
         world_ready_count: 0,
         world_ready_source: None,
         lifecycle,
@@ -877,6 +880,7 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         merged_configs: Mutex::new(merged_configs),
         domain_available: domain_availability_array(&*rt.bridge),
         interop: Arc::clone(script_host.interop()),
+        leases: Arc::clone(script_host.leases()),
         interop_state: crate::native_interop::NativeInteropState::default(),
     });
     // Declared `provides` of every mod, so undeclared interfaces get FX-W110 for native too.
@@ -1174,6 +1178,25 @@ fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     let mut hook_ctx = HookContext::tick(dt_seconds);
     rt.bridge.dispatch_hook(HookPoint::Tick, &mut hook_ctx);
     live.native_plugins.tick_all(dt_seconds);
+
+    // Who holds which lease, so a crash bundle's recent log shows it. At most once a second.
+    if rt.frames_ticked.is_multiple_of(60) {
+        let leases = live.script_host.leases();
+        let generation = leases.generation();
+        if generation != rt.leases_logged {
+            rt.leases_logged = generation;
+            let (active, more) = leases.summary(360);
+            let line = serde_json::json!({
+                "level": "debug",
+                "component": "fablex-leases",
+                "frame": rt.frames_ticked,
+                "active": active,
+                "more": more,
+            })
+            .to_string();
+            emit_log(&rt.mods_dir, rt.crashwatch.as_ref(), &line);
+        }
+    }
 
     if rt.world_ready_count == 0 {
         if let Some(n) = rt.boot_cfg.dev_world_ready_after_frames {
@@ -1637,6 +1660,8 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     rt.log(&line.to_string());
     rt.current_save = Some(save_path.to_path_buf());
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    // Leases are never saved: a loaded save starts with none (holders are told).
+    live.script_host.reset_actor_state();
     let mut store = store;
     store.set_actor_limits(rt.boot_cfg.cosave_actor_limits);
     *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;

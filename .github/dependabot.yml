@@ -1,0 +1,71 @@
+# Dependabot version updates.
+# https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+#
+# One reviewer handles every pull request, so updates are kept quiet:
+# - weekly, on Monday morning (UTC);
+# - minor and patch updates of each ecosystem arrive as ONE grouped pull request;
+# - major updates arrive one per dependency, so each breaking change is reviewed on its own;
+# - a 7-day cooldown skips releases that are pulled or patched again within a week.
+# Security updates are not affected by any of this: they still open as soon as an advisory lands.
+#
+# Every Rust update still has to pass the "Dependency Licenses & Repo Content Guard" CI job
+# (cargo-deny with deny.toml), so a new crate with a license we don't allow fails CI instead of
+# merging quietly.
+#
+# Python has no manifest to track: CI installs its tools (pytest, ruff, mypy, filelock) unpinned.
+# vortex-extension/package.json has no dependencies, so npm only covers the docs site.
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directories:
+      - "/" # main workspace, Cargo.lock at the root
+      - "/examples/first-rust-mod" # standalone example with its own Cargo.lock
+      - "/examples/hero-morph-unlocker" # standalone example
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(cargo)"
+    groups:
+      cargo-minor-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: "/docs"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(docs)"
+    groups:
+      docs-minor-patch:
+        applies-to: version-updates
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps(actions)"
+    groups:
+      # Actions are pinned to major tags (actions/checkout@v4), so most updates are majors;
+      # group all of them into one weekly pull request.
+      github-actions:
+        applies-to: version-updates
+        patterns: ["*"]

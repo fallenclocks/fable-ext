@@ -30,7 +30,7 @@ Nothing on this list is removed or changed without a deprecation first (see belo
 | :--- | :--- |
 | Native plugin ABI (`fablex_sdk.h`, `abi_version`) | It stays `0.x` until the real game is mapped. While it is `0.x` a native plugin must be built for the host's exact minor version (`FX-E108`). New host functions are only ever appended to the end of the table, and every release note says whether the minor changed. The Rust SDK marks old functions with `#[deprecated]` so the compiler warns. |
 | RPG domains (`fablex.domains.*`, `required_domains`) | Parked until the game is mapped; see [RPG Domains](/reference/rpg-domains/). |
-| Capability names beyond `core.interop` and `cosave.actor` | They turn on as the game is mapped; see [capability flags](/reference/abi-sdk-lua/#capability-flags). |
+| Capability names beyond `core.interop`, `core.leases` and `cosave.actor` | They turn on as the game is mapped; see [capability flags](/reference/abi-sdk-lua/#capability-flags). |
 | Item, stat and address IDs | They name things in the game, so they come from the game build. See below. |
 
 ## Deprecation

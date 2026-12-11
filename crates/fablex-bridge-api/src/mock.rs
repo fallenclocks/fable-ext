@@ -1443,3 +1443,83 @@ impl FableRpgBridge for MockEngineBridge {
             .then_some(&self.world as &dyn FableWorldBridge)
     }
 }
+
+/// Records what lease effects would do in game: which actors have paused AI and which
+/// equipment slots are hidden (with intent). Inventory is never touched, matching the engine
+/// contract.
+#[derive(Debug, Default)]
+pub struct MockLeaseEffects {
+    paused: RwLock<std::collections::BTreeSet<PersistentActorId>>,
+    hidden: RwLock<BTreeMap<(PersistentActorId, String), crate::leases::HideIntent>>,
+    fail_next: AtomicBool,
+}
+
+impl MockLeaseEffects {
+    /// A backend with nothing paused or hidden.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `true` while `actor`'s AI is paused.
+    #[must_use]
+    pub fn is_ai_paused(&self, actor: PersistentActorId) -> bool {
+        read_lock(&self.paused).contains(&actor)
+    }
+
+    /// Hidden slots of `actor` and why, sorted by slot.
+    #[must_use]
+    pub fn hidden_slots(
+        &self,
+        actor: PersistentActorId,
+    ) -> Vec<(String, crate::leases::HideIntent)> {
+        read_lock(&self.hidden)
+            .iter()
+            .filter(|((a, _), _)| *a == actor)
+            .map(|((_, s), i)| (s.clone(), *i))
+            .collect()
+    }
+
+    /// Makes the next effect call fail (to test rollback).
+    pub fn fail_next(&self) {
+        self.fail_next.store(true, Ordering::SeqCst);
+    }
+
+    fn check_fail(&self) -> Result<(), String> {
+        if self.fail_next.swap(false, Ordering::SeqCst) {
+            Err("mock: effect failed on request".to_owned())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl crate::leases::LeaseEffects for MockLeaseEffects {
+    fn set_ai_paused(&self, actor: PersistentActorId, paused: bool) -> Result<(), String> {
+        self.check_fail()?;
+        let mut set = write_lock(&self.paused);
+        if paused {
+            set.insert(actor);
+        } else {
+            set.remove(&actor);
+        }
+        Ok(())
+    }
+
+    fn set_equipment_hidden(
+        &self,
+        actor: PersistentActorId,
+        slot: &str,
+        intent: crate::leases::HideIntent,
+        hidden: bool,
+    ) -> Result<(), String> {
+        self.check_fail()?;
+        let mut map = write_lock(&self.hidden);
+        if hidden {
+            map.insert((actor, slot.to_owned()), intent);
+        } else {
+            map.remove(&(actor, slot.to_owned()));
+        }
+        Ok(())
+    }
+}

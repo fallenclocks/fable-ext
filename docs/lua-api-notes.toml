@@ -286,6 +286,64 @@ if api then
 end
 '''
 
+# fablex.leases --------------------------------------------------------------------------------
+
+["fablex.leases.acquire"]
+errors = "Raises an error for a malformed request: unknown kind, missing or unexpected actor, missing `intent` for `equipment_hide`, a bad `priority`, or a tag over 64 bytes. A lease someone else holds is not an error: it returns `nil` and a refusal."
+example = '''
+local lease, refusal = fablex.leases.acquire{
+  kind = "actor_control",
+  actor = "4242",          -- a handle, an actor from fablex.actors, or a persistent ID string
+  tag = "escort quest",
+  on_release = function(ev)
+    fablex.log.info("lost the escort to " .. tostring(ev.by) .. " (" .. ev.reason .. ")")
+  end,
+}
+if not lease then
+  fablex.log.info("busy: " .. refusal.holder .. " is " .. refusal.tag)
+  return
+end
+-- ... drive the actor, then:
+lease:release()
+'''
+
+["fablex.leases.release"]
+errors = "Raises an error for another mod's lease."
+example = '''
+local lease = fablex.leases.acquire{ kind = "camera", tag = "photo mode" }
+if lease then
+  fablex.leases.release(lease)
+end
+'''
+
+["fablex.leases.check"]
+example = '''
+local holder = fablex.leases.check("actor_control", "4242")
+if holder and not holder.mine then
+  fablex.log.info(holder.holder .. " is using this actor: " .. holder.tag)
+end
+'''
+
+["fablex.leases.register_kind"]
+errors = "Raises an error for a name with characters other than lowercase letters, digits, `_` and `.`, or another mod's prefix."
+example = '''
+local kind = fablex.leases.register_kind("mount")   -- "<your mod id>:mount"
+'''
+
+["fablex.leases.available"]
+example = '''
+if fablex.leases.available("ai_pause") then
+  local pause = fablex.leases.acquire{ kind = "ai_pause", actor = "4242", tag = "conversation" }
+end
+'''
+
+["fablex.leases.mine"]
+example = '''
+for _, l in ipairs(fablex.leases.mine()) do
+  fablex.log.debug(l.kind .. " " .. tostring(l.actor))
+end
+'''
+
 # fablex.player --------------------------------------------------------------------------------
 
 ["fablex.player.is_available"]

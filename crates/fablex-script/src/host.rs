@@ -175,6 +175,14 @@ impl ScriptHost {
         &self.shared.event_bus
     }
 
+    /// Actor control leases (`fablex.leases`), shared with native plugins. The runtime calls
+    /// [`LeaseService::release_all`](fablex_bridge_api::LeaseService::release_all) when a save
+    /// loads and `preempt_all` when the game takes over.
+    #[must_use]
+    pub fn leases(&self) -> &Arc<fablex_bridge_api::LeaseService> {
+        &self.shared.leases
+    }
+
     /// Returns the interop registry (`fablex.interop`, capability flags). Native plugins
     /// register and call interfaces through the same registry.
     #[must_use]
@@ -335,12 +343,17 @@ impl ScriptHost {
     /// resolution at `actor.model_ready`). [`Self::run_frame`] calls this; tests may call it
     /// directly. Lua delivery happens in [`Self::run_frame`].
     pub fn pump_actor_events(&self) {
-        for (m, level, msg) in self
-            .shared
-            .character
-            .pump(self.shared.engine_bridge.as_ref(), &self.shared.cosave)
-        {
+        let mut unloaded = Vec::new();
+        for (m, level, msg) in self.shared.character.pump(
+            self.shared.engine_bridge.as_ref(),
+            &self.shared.cosave,
+            &mut unloaded,
+        ) {
             self.shared.record_log(&m, level, msg);
+        }
+        // An actor that left the world takes its leases with it (holders are told: despawn).
+        for id in unloaded {
+            self.shared.leases.release_actor(id);
         }
     }
 
@@ -350,21 +363,57 @@ impl ScriptHost {
     #[must_use]
     pub fn actor_explain(&self, handle: fablex_bridge_api::ActorHandle) -> Option<JsonValue> {
         let world = self.shared.engine_bridge.actor_world()?;
-        self.shared.character.explain(world, handle)
+        let mut out = self.shared.character.explain(world, handle)?;
+        // Who holds a lease on the actor: holder, kind, key and tag.
+        if let (Some(facts), JsonValue::Object(m)) = (world.facts(handle), &mut out) {
+            let leases = self.shared.leases.for_actor(facts.id);
+            m.insert(
+                "leases".to_owned(),
+                serde_json::to_value(leases).unwrap_or(JsonValue::Null),
+            );
+        }
+        Some(out)
     }
 
     /// Decisions for up to `limit` loaded actors, player first, for crash bundles.
     #[must_use]
     pub fn character_decisions_json(&self, limit: usize) -> JsonValue {
-        match self.shared.engine_bridge.actor_world() {
+        let mut out = match self.shared.engine_bridge.actor_world() {
             Some(world) => self.shared.character.decisions_json(world, limit),
             None => JsonValue::Array(Vec::new()),
+        };
+        // Each listed actor's leases, so a bundle shows who was driving it.
+        if let JsonValue::Array(items) = &mut out {
+            for item in items {
+                let id = item
+                    .get("id")
+                    .and_then(|v| match v {
+                        JsonValue::String(s) => s.parse::<u64>().ok(),
+                        JsonValue::Number(n) => n.as_u64(),
+                        _ => None,
+                    })
+                    .map(fablex_bridge_api::PersistentActorId);
+                if let (Some(id), JsonValue::Object(m)) = (id, item) {
+                    let leases = self.shared.leases.for_actor(id);
+                    if !leases.is_empty() {
+                        m.insert(
+                            "leases".to_owned(),
+                            serde_json::to_value(leases).unwrap_or(JsonValue::Null),
+                        );
+                    }
+                }
+            }
         }
+        out
     }
 
-    /// A save is about to load: forget per-actor decisions and pending writes. Every actor
-    /// reloads after this and is resolved again from the new co-save.
+    /// A save is about to load: end every lease (holders are told: `save_load`) and forget
+    /// per-actor decisions and pending writes. Every actor reloads after this and is resolved
+    /// again from the new co-save.
     pub fn reset_actor_state(&self) {
+        self.shared
+            .leases
+            .release_all(fablex_bridge_api::LeaseReleaseReason::SaveLoad);
         self.shared.character.reset_actors();
     }
 
@@ -1210,6 +1259,9 @@ impl ScriptHost {
                 .shared
                 .interop
                 .detach(mod_id, Some(crate::interop::ProviderKind::Lua));
+            self.shared
+                .leases
+                .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
         }
     }
 

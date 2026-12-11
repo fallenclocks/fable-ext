@@ -1,0 +1,147 @@
+---
+title: Actor control leases
+description: One mod at a time drives an actor, the camera, input or game speed. Refusals name the holder; the core releases leases on quarantine, unload, save load and despawn.
+---
+
+Two mods that both move the same NPC, or both take the camera, break each other in ways players blame on the wrong mod. A **lease** is an exclusive claim: while one mod holds it, another mod asking for the same thing is refused, and the refusal says who holds it and why (the holder's tag). Nothing is saved: leases end at the latest when a save loads.
+
+:::note[What exists today]
+Leases, refusals and automatic release work on every build (capability `core.leases`). The two kinds with an in-game effect, `ai_pause` and `equipment_hide`, are recorded by the mock game (`fablex run`) and turn on in game with their capability flags once those engine seams are mapped. Cutscene takeover is wired as soon as recon finds the cutscene start.
+:::
+
+## Kinds
+
+A lease is on a key: a **kind**, an **actor** (or none, for world-wide kinds) and an optional **sub-key**. Built-in kinds:
+
+| Kind | Actor | Sub-key | Effect while held |
+| :--- | :--- | :--- | :--- |
+| `actor_control` | required | optional | None: coordination only (a scene, a follower command). |
+| `camera` | none | optional | None: coordination only. |
+| `input` | none | optional | None: coordination only. |
+| `time_scale` | none | optional | None: coordination only. |
+| `ai_pause` | required | optional | The actor's AI is paused. Needs `leases.ai_pause`. |
+| `equipment_hide` | required | the slot name | The slot is not drawn. Inventory and stats do not change. Needs `leases.equipment_hide` and an `intent`. |
+
+Mods can name their own kinds `<mod_id>:<name>` (lowercase letters, digits, `_`, `.`). Acquiring a kind under your own prefix registers it; `fablex.leases.register_kind` registers it up front so other mods can acquire it before you do. Another mod's kind that nobody registered is an error, which catches typos.
+
+`equipment_hide` carries an **intent**, `cosmetic` (the player chose a look), `gameplay` (a rule of the mod) or `scene` (an animation needs it out of the way), so `actor explain` and other mods can tell them apart. Slot names are the slots the game and mods register; there is no fixed numbered slot list.
+
+## Priority and refusals
+
+Each request has a priority: `low`, `normal` (default) or `high`. A strictly higher priority takes the lease from its holder; equal or lower is refused. A mod asking again for a lease it already holds is refused too. Keep `high` for things the player started and expects to finish.
+
+## When leases end
+
+| Reason | When | Holder's `on_release` runs |
+| :--- | :--- | :--- |
+| `released` | The holder released it (or its `<close>` variable went out of scope). | No |
+| `preempted` | A higher-priority request took it (`by`, `by_tag` say who). | Yes |
+| `save_load` | A save loaded. | Yes |
+| `despawn` | The actor left the world. | Yes |
+| `takeover` | The core took everything back, for example a cutscene (`detail`). | Yes |
+| `quarantine` | The holder was quarantined. | No |
+| `unload` | The holder was unloaded or hot-reloaded. | No |
+
+The callback runs after the core has removed the lease and undone its effect, so it may acquire again. A crashed or quarantined mod can never leave an actor frozen or a helmet invisible: effects are undone on every path.
+
+## Lua
+
+```lua
+local lease, refusal = fablex.leases.acquire{
+  kind = "actor_control",
+  actor = "4242",            -- a handle, an actor from fablex.actors, or a persistent ID string
+  tag = "escort quest",
+  on_release = function(ev)
+    fablex.log.info("lost the escort: " .. ev.reason)
+  end,
+}
+if not lease then
+  fablex.log.info(refusal.holder .. " is using this actor (" .. refusal.tag .. ")")
+  return
+end
+lease:release()
+```
+
+With Lua 5.4's `<close>`, the lease ends with the block, even when the block raises an error:
+
+```lua
+do
+  local cam <close> = fablex.leases.acquire{ kind = "camera", tag = "photo mode" }
+  -- ... use the camera
+end
+```
+
+Hiding a slot for a scene:
+
+```lua
+if fablex.leases.available("equipment_hide") then
+  local hood <close> = fablex.leases.acquire{
+    kind = "equipment_hide", actor = "4242", key = "head", intent = "scene", tag = "haircut",
+  }
+end
+```
+
+`fablex.leases.check(kind, actor, key)` tells who holds a lease without asking for it, and `fablex.leases.mine()` lists yours. See the [Lua reference](/reference/lua/) for every function.
+
+## Rust
+
+```rust
+use fablex_sdk::{LeasePriority, LeaseSpec, SdkError};
+
+fn start_scene(host: &fablex_sdk::HostApi<'_>, npc: u64) -> Result<(), SdkError> {
+    let spec = LeaseSpec::actor("actor_control", npc)
+        .priority(LeasePriority::High)
+        .tag("tavern scene");
+    match host.lease_acquire(&spec, Some(|ev: &fablex_sdk::LeaseEvent| {
+        // preempted, save_load, despawn or takeover
+        let _ = &ev.reason;
+    })) {
+        Ok(guard) => {
+            // The lease ends when `guard` drops. `guard.into_token()` keeps it longer.
+            drop(guard);
+            Ok(())
+        }
+        Err(SdkError::LeaseHeld { holder, tag, .. }) => {
+            host.log(fablex_sdk::FablexLogLevel::Info, &format!("{holder} has it: {tag}"))
+        }
+        Err(e) => Err(e),
+    }
+}
+```
+
+## C and C++
+
+```c
+#include "fablex_sdk.h"
+#include <string.h>
+
+/* Builds a FablexStr from a C string. */
+static struct FablexStr fx_str(const char *s) {
+    struct FablexStr out = { (const uint8_t *)s, strlen(s) };
+    return out;
+}
+
+static void on_lease_released(void *user_data, uint64_t token, struct FablexStr event_json) {
+    /* event_json says why: preempted, save_load, despawn or takeover */
+    (void)user_data; (void)token; (void)event_json;
+}
+
+static void pause_npc(const FablexHostApi *host, struct FablexStr mod_id, uint64_t npc_id) {
+    uint64_t token = 0;
+    FablexStatus st = host->lease_acquire(host->host_ctx, mod_id, fx_str("ai_pause"), npc_id,
+                                          fx_str(""), 1 /* normal */, fx_str("conversation"),
+                                          fx_str(""), on_lease_released, NULL, &token);
+    if (st == FablexStatus_ErrConflict) {
+        /* host->lease_check(...) writes the holder as JSON */
+        return;
+    }
+    /* ... */
+    host->lease_release(host->host_ctx, mod_id, token);
+}
+```
+
+`lease_acquire` returns `ErrConflict` when someone holds the lease, `ErrDomainUnavailable` when an effect kind is not live on this build, `ErrNotFound` for an unknown mod kind and `ErrInvalidArg` for a malformed request. The release callback receives the token and the event as JSON. These three functions were appended to `FablexHostApi` without a minor version bump: check `struct_size` before using them, as the Rust SDK does.
+
+## Diagnostics
+
+`actor explain` in the [console](/reference/console/) lists each lease on the actor with its holder, kind, slot, tag, priority and intent. The runtime log (and so every crash bundle's recent log) records who holds what, at most once a second when it changes.

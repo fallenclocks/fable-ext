@@ -24,6 +24,7 @@ mod gameplay;
 pub mod host;
 pub mod interop;
 mod interop_lua;
+mod leases_lua;
 mod lua_pattern;
 mod lua_windows;
 pub mod mod_config;

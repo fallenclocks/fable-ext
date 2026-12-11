@@ -1243,3 +1243,28 @@ fn capability_reference_table_lists_every_known_capability() {
         "docs capability table out of sync with KNOWN_CAPABILITIES"
     );
 }
+
+#[test]
+fn lease_reference_table_lists_every_builtin_kind() {
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/src/content/docs/reference/leases.md");
+    let text = std::fs::read_to_string(&page).expect("leases page readable");
+    let section = text
+        .split("## Kinds")
+        .nth(1)
+        .and_then(|s| s.split("\n## ").next())
+        .expect("kinds section present");
+    let documented: std::collections::BTreeSet<&str> = section
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .filter_map(|l| l.split('`').next())
+        .collect();
+    let known: std::collections::BTreeSet<&str> = fablex_bridge_api::BUILTIN_LEASE_KINDS
+        .iter()
+        .map(|k| k.name)
+        .collect();
+    assert_eq!(
+        documented, known,
+        "docs lease kinds out of sync with BUILTIN_LEASE_KINDS"
+    );
+}

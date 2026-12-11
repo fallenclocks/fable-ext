@@ -450,7 +450,11 @@ pub fn run(options: &MockOptions) -> MockReport {
     let mock_bridge = Arc::new(
         MockEngineBridge::new()
             .with_all_mock_domains()
-            .with_mock_gameplay(),
+            .with_mock_gameplay()
+            .with_capabilities([
+                fablex_bridge_api::CAPABILITY_LEASE_AI_PAUSE,
+                fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,
+            ]),
     );
     let bridge: Arc<dyn EngineBridge> = Arc::clone(&mock_bridge) as Arc<dyn EngineBridge>;
     let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
@@ -468,6 +472,9 @@ pub fn run(options: &MockOptions) -> MockReport {
     host.set_addressing(Some(Arc::new(fablex_addrlib::MockAddressing::new(Arc::new(
         fablex_addrlib::MockWorld::new(0, 0),
     ))) as Arc<dyn fablex_addrlib::Addressing>));
+    // Lease effects (paused AI, hidden equipment) are recorded, not drawn.
+    host.leases()
+        .set_effects(Some(Arc::new(fablex_bridge_api::MockLeaseEffects::new())));
 
     let width = mods
         .iter()
@@ -513,6 +520,7 @@ pub fn run(options: &MockOptions) -> MockReport {
         merged_configs: Mutex::new(merged_configs),
         domain_available: [true; 6],
         interop: Arc::clone(host.interop()),
+        leases: Arc::clone(host.leases()),
         interop_state: crate::native_interop::NativeInteropState::default(),
     });
     // Declared `provides` of every mod, so undeclared interfaces get FX-W110 as in the game.

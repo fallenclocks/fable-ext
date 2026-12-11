@@ -30,6 +30,17 @@ pub type FablexInterfaceInvokeFn = Option<
     ) -> FablexStatus,
 >;
 
+/// Called when a native plugin's lease ends involuntarily while the plugin lives on:
+/// preempted by a higher priority, a save loaded, the actor despawned, or the core took over.
+/// The core has already removed the lease (and undone its effect), so the callback may acquire
+/// again. Not called for `lease_release`, or when the plugin itself is unloaded.
+///
+/// `event_json` is UTF-8 JSON: `token`, `kind`, `actor` (when set), `key` (when set),
+/// `holder`, `tag`, `priority`, `reason` (`preempted`, `save_load`, `despawn`, `takeover`),
+/// plus `by`/`by_tag` for `preempted` and `detail` for `takeover`. Valid only for the call.
+pub type FablexLeaseReleasedFn =
+    Option<unsafe extern "C" fn(user_data: *mut c_void, token: u64, event_json: FablexStr)>;
+
 /// Stable `1.0` host API vtable supplied by `fablex-stage` to Tier 3 native plugins.
 ///
 /// Consumers MUST validate `struct_size >= sizeof(FablexHostApi)` at offset 0 and
@@ -279,6 +290,57 @@ pub struct FablexHostApi {
             out_value_type: *mut u32,
         ) -> FablexStatus,
     >,
+    /// Takes an exclusive lease for `mod_id` on `(kind, actor_id, key)` and writes its token
+    /// to `*out_token` (appended in 0.2; check `struct_size`).
+    ///
+    /// `kind`: built-in (`actor_control`, `camera`, `input`, `time_scale`, `ai_pause`,
+    /// `equipment_hide`) or `<mod_id>:<name>` (your own prefix registers it). `actor_id` `0`
+    /// means world-wide. `key` may be empty (no sub-key). `priority`: `0` low, `1` normal,
+    /// `2` high; higher takes the lease from lower. `tag`: up to 64 bytes, shown to refused
+    /// mods. `intent`: empty, or for `equipment_hide` `cosmetic`, `gameplay` or `scene`.
+    /// `on_release` / `user_data` may be `NULL`; see [`FablexLeaseReleasedFn`].
+    ///
+    /// `FablexStatus::ErrConflict`: someone holds it (call `lease_check` for who).
+    /// `FablexStatus::ErrDomainUnavailable`: the kind's effect is not live on this build.
+    /// `FablexStatus::ErrNotFound`: another mod's kind that nobody registered.
+    /// `FablexStatus::ErrInternal`: the engine failed to apply the effect.
+    #[allow(clippy::type_complexity)]
+    pub lease_acquire: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            kind: FablexStr,
+            actor_id: u64,
+            key: FablexStr,
+            priority: u32,
+            tag: FablexStr,
+            intent: FablexStr,
+            on_release: FablexLeaseReleasedFn,
+            user_data: *mut c_void,
+            out_token: *mut u64,
+        ) -> FablexStatus,
+    >,
+    /// Releases lease `token` held by `mod_id` (appended in 0.2). `FablexStatus::ErrNotFound`
+    /// when it is no longer held; `FablexStatus::ErrPermissionDenied` for another mod's token.
+    pub lease_release: Option<
+        unsafe extern "C" fn(host_ctx: *mut c_void, mod_id: FablexStr, token: u64) -> FablexStatus,
+    >,
+    /// Writes the holder of `(kind, actor_id, key)` as UTF-8 JSON (`token`, `kind`, `actor`,
+    /// `key`, `holder`, `tag`, `priority`, `intent`) into `out_buf`, with two-call buffer sizing
+    /// as `cosave_get` (appended in 0.2). `FablexStatus::ErrNotFound` when nobody holds it.
+    /// `mod_id` is the caller.
+    pub lease_check: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            kind: FablexStr,
+            actor_id: u64,
+            key: FablexStr,
+            out_buf: *mut u8,
+            buf_cap: usize,
+            out_len: *mut usize,
+        ) -> FablexStatus,
+    >,
 }
 
 impl FablexHostApi {
@@ -311,6 +373,9 @@ impl FablexHostApi {
             cosave_actor_set: None,
             cosave_actor_delete: None,
             resolve_field: None,
+            lease_acquire: None,
+            lease_release: None,
+            lease_check: None,
         }
     }
 }
