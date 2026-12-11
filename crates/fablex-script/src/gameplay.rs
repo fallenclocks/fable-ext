@@ -11,13 +11,15 @@
 //! see [`fablex_bridge_api::gameplay`] for why, and for what the placeholder ID
 //! table does and does not promise.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use fablex_bridge_api::gameplay::{
     validate_damage_multiplier, validate_gameplay_id, validate_health, validate_item_count,
-    validate_max_health, validate_stat_value, GameplayBridge, MAX_ITEM_COUNT_PER_CALL,
+    validate_max_health, validate_stat_value, GameplayBridge, MAX_DAMAGE_MULTIPLIER,
+    MAX_ITEM_COUNT_PER_CALL,
 };
-use fablex_bridge_api::BridgeError;
+use fablex_bridge_api::{BridgeError, BridgeResult, ValuePipeline};
 use mlua::{Error as LuaError, FromLuaMulti, IntoLuaMulti, Lua, Result as LuaResult, Table, Value};
 
 use crate::runtime::HostShared;
@@ -28,6 +30,83 @@ fn fail(func: &str, detail: impl std::fmt::Display) -> LuaError {
 
 fn bridge_err(func: &'static str) -> impl Fn(BridgeError) -> LuaError {
     move |e| fail(func, e)
+}
+
+/// Standing cheat settings that several mods may hold at once.
+///
+/// Each mod's damage multiplier is kept separately and the bridge receives their
+/// product, so two mods that each double damage give 4x whatever order they ran in,
+/// and unloading one leaves the other's 2x. God mode stays on while any mod holds it.
+/// A mod's share is dropped when it is unloaded, reloaded or quarantined, so a broken
+/// cheat mod can't leave the player stuck with its settings.
+#[derive(Debug, Default)]
+pub(crate) struct GameplayArbiter {
+    damage: ValuePipeline,
+    god_mode: BTreeSet<String>,
+}
+
+impl GameplayArbiter {
+    fn effective_damage(damage: &ValuePipeline) -> f64 {
+        damage.resolve(1.0).clamp(0.0, MAX_DAMAGE_MULTIPLIER)
+    }
+
+    /// Records `mod_id`'s multiplier and applies the combined value to `bridge`.
+    /// Nothing changes if the bridge refuses.
+    pub(crate) fn set_damage_multiplier(
+        &mut self,
+        bridge: &dyn GameplayBridge,
+        mod_id: &str,
+        multiplier: f64,
+    ) -> BridgeResult<()> {
+        let mut next = self.damage.clone();
+        next.set_multiply(mod_id, Some(multiplier))?;
+        bridge.set_damage_multiplier(Self::effective_damage(&next))?;
+        self.damage = next;
+        Ok(())
+    }
+
+    /// Records whether `mod_id` wants god mode and applies "any mod holds it".
+    pub(crate) fn set_god_mode(
+        &mut self,
+        bridge: &dyn GameplayBridge,
+        mod_id: &str,
+        enabled: bool,
+    ) -> BridgeResult<()> {
+        let mut next = self.god_mode.clone();
+        if enabled {
+            next.insert(mod_id.to_owned());
+        } else {
+            next.remove(mod_id);
+        }
+        bridge.set_god_mode(!next.is_empty())?;
+        self.god_mode = next;
+        Ok(())
+    }
+
+    /// Drops everything `mod_id` holds and re-applies the rest to `bridge`, if any.
+    pub(crate) fn release_mod(&mut self, bridge: Option<&dyn GameplayBridge>, mod_id: &str) {
+        let had_damage = self.damage.remove_owner(mod_id);
+        let had_god = self.god_mode.remove(mod_id);
+        let Some(bridge) = bridge else { return };
+        if had_damage {
+            if let Err(e) = bridge.set_damage_multiplier(Self::effective_damage(&self.damage)) {
+                tracing::warn!(mod_id, error = %e, "could not restore damage multiplier after mod release");
+            }
+        }
+        if had_god {
+            if let Err(e) = bridge.set_god_mode(!self.god_mode.is_empty()) {
+                tracing::warn!(mod_id, error = %e, "could not restore god mode after mod release");
+            }
+        }
+    }
+}
+
+/// Releases `mod_id`'s standing cheat settings (called when its VM is torn down).
+pub(crate) fn release_mod(host: &HostShared, mod_id: &str) {
+    host.gameplay_arbiter
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .release_mod(host.engine_bridge.query_gameplay(), mod_id);
 }
 
 fn number_arg(func: &str, param: &str, value: &Value) -> LuaResult<f64> {
@@ -137,7 +216,7 @@ fn string_list(lua: &Lua, ids: Vec<String>) -> LuaResult<Table> {
     Ok(out)
 }
 
-fn build_player_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
+fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaResult<Table> {
     let tbl = new_table(lua, host)?;
 
     const GET_HEALTH: &str = "fablex.player.get_health";
@@ -170,10 +249,16 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
     })?;
 
     const SET_DMG: &str = "fablex.player.set_damage_multiplier";
-    bind(lua, &tbl, host, SET_DMG, |_, g, v: Value| {
+    let (arb_host, owner) = (Arc::clone(host), mod_id.to_owned());
+    bind(lua, &tbl, host, SET_DMG, move |_, g, v: Value| {
         let mult = number_arg(SET_DMG, "multiplier", &v)?;
         let mult = validate_damage_multiplier(mult).map_err(bridge_err(SET_DMG))?;
-        g.set_damage_multiplier(mult).map_err(bridge_err(SET_DMG))
+        arb_host
+            .gameplay_arbiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_damage_multiplier(g, &owner, mult)
+            .map_err(bridge_err(SET_DMG))
     })?;
 
     const GET_GOD: &str = "fablex.player.get_god_mode";
@@ -182,14 +267,20 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
     })?;
 
     const SET_GOD: &str = "fablex.player.set_god_mode";
-    bind(lua, &tbl, host, SET_GOD, |_, g, v: Value| {
+    let (arb_host, owner) = (Arc::clone(host), mod_id.to_owned());
+    bind(lua, &tbl, host, SET_GOD, move |_, g, v: Value| {
         let Value::Boolean(enabled) = v else {
             return Err(fail(
                 SET_GOD,
                 format!("'enabled' must be a boolean (got {})", v.type_name()),
             ));
         };
-        g.set_god_mode(enabled).map_err(bridge_err(SET_GOD))
+        arb_host
+            .gameplay_arbiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_god_mode(g, &owner, enabled)
+            .map_err(bridge_err(SET_GOD))
     })?;
 
     Ok(tbl)
@@ -262,8 +353,9 @@ pub(crate) fn install_gameplay_bindings(
     lua: &Lua,
     fablex_tbl: &Table,
     host: &Arc<HostShared>,
+    mod_id: &str,
 ) -> LuaResult<()> {
-    fablex_tbl.raw_set("player", build_player_table(lua, host)?)?;
+    fablex_tbl.raw_set("player", build_player_table(lua, host, mod_id)?)?;
     fablex_tbl.raw_set("inventory", build_inventory_table(lua, host)?)?;
     fablex_tbl.raw_set("stats", build_stats_table(lua, host)?)?;
     Ok(())
@@ -301,14 +393,17 @@ function FablexPlayer.set_max_health(max_health) end
 ---@return number multiplier
 function FablexPlayer.get_damage_multiplier() end
 
----Scales damage the player deals (0 to 1000, 1 is normal).
+---Scales damage the player deals (0 to 1000, 1 is normal). Each mod's multiplier
+---is kept separately and they multiply together (two mods at 2 give 4); 1 removes
+---this mod's share. get_damage_multiplier returns the combined value.
 ---@param multiplier number
 function FablexPlayer.set_damage_multiplier(multiplier) end
 
 ---@return boolean enabled
 function FablexPlayer.get_god_mode() end
 
----Makes the player ignore incoming damage.
+---Makes the player ignore incoming damage. God mode stays on while any mod has
+---it on; false only withdraws this mod's request.
 ---@param enabled boolean
 function FablexPlayer.set_god_mode(enabled) end
 

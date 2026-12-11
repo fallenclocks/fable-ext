@@ -178,6 +178,9 @@ pub(crate) struct HostShared {
     /// `(mod_id, function path)` pairs that already logged `FX-E404` this session, so a
     /// hot reload does not repeat the warning.
     pub deprecation_warned: Mutex<BTreeSet<(String, &'static str)>>,
+    /// Per-mod cheat settings (damage multiplier, god mode) combined before they reach
+    /// the gameplay bridge; see [`crate::gameplay::GameplayArbiter`].
+    pub gameplay_arbiter: Mutex<crate::gameplay::GameplayArbiter>,
 }
 
 impl HostShared {
@@ -215,6 +218,7 @@ impl HostShared {
             soft_overruns: Mutex::new(Vec::new()),
             frame_costs: Mutex::new(HashMap::new()),
             deprecation_warned: Mutex::new(BTreeSet::new()),
+            gameplay_arbiter: Mutex::new(crate::gameplay::GameplayArbiter::default()),
         }
     }
 
@@ -266,6 +270,7 @@ impl HostShared {
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
         let _ = self.interop.detach(&vm.mod_id, Some(ProviderKind::Lua));
+        crate::gameplay::release_mod(self, &vm.mod_id);
         if let Some(addressing) = self.addressing() {
             addressing.unhook_all(&vm.mod_id);
         }
