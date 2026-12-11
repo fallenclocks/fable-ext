@@ -59,7 +59,7 @@ Run it
    account it will post as, and posts only if you type y. This needs the GitHub CLI,
    signed in as you (one time: winget install --id GitHub.cli, then gh auth login);
    no password or token is stored in this folder. Wrong account? Type n, run
-   gh auth switch, then: .\selftest.ps1 -PostReport "local\selftest\<folder>"
+   gh auth switch, then: .\Run-SelfTest.cmd -PostReport "local\selftest\<folder>"
    Either way the same comment (a summary plus a small machine-readable report,
    ingame-report.json) is copied to your clipboard, so you can paste it on the pull
    request or into the chat yourself. The report names the commit and bundle you
@@ -84,19 +84,21 @@ close it with Escape. The answers go into the same kind of report.
 Optional checks
 ---------------
 Run these from the black window (open PowerShell in this folder: click the folder's
-address bar, type powershell, press Enter):
+address bar, type powershell, press Enter). Options go after the .cmd file of the game
+(Run-SelfTest-RDR2.cmd, Run-SelfTest-FH6.cmd, ...); running .\selftest.ps1 directly
+fails where Windows disables scripts.
 
 - Load straight into a save (better coverage once a world is loaded):
-    .\selftest.ps1 -Save "ManualSave-0"
+    .\Run-SelfTest.cmd -Save "ManualSave-0"
   (use the name of one of your saves; Cyberpunk keeps them in
    Saved Games\CD Projekt Red\Cyberpunk 2077)
 
 - Game Pass copy, only if you also have Cyberpunk through PC Game Pass. FableExt must
   refuse to run there:
-    .\selftest.ps1 -Scenario gamepass -GameDir "C:\XboxGames\Cyberpunk 2077\Content"
+    .\Run-SelfTest.cmd -Scenario gamepass -GameDir "C:\XboxGames\Cyberpunk 2077\Content"
   (point -GameDir at the folder that contains bin\x64\Cyberpunk2077.exe)
 
-- One scenario only: .\selftest.ps1 -Scenario full   (or late-boot, crash)
+- One scenario only: .\Run-SelfTest.cmd -Scenario full   (or late-boot, crash)
 
 
 Fable (from Early Access)
@@ -108,10 +110,10 @@ Fable (from Early Access)
 - Until the Fable profile is confirmed, the window lists "values to confirm" before it
   starts. That is expected: the run carries on. If it says it could not pick the game
   EXE, run it again from PowerShell with the EXE it lists, for example:
-    .\selftest.ps1 -Game fable -ExeRel "Fable.exe"
+    .\Run-SelfTest-Fable.cmd -ExeRel "Fable.exe"
 - Loading straight into a save (-Save) is not supported for Fable yet.
 - Game Pass copy (FableExt must refuse it):
-    .\selftest.ps1 -Game fable -Scenario gamepass
+    .\Run-SelfTest-Fable.cmd -Scenario gamepass
   It finds the copy in the Xbox app's XboxGames folder; if not, add
   -GameDir "C:\XboxGames\Fable\Content".
 
