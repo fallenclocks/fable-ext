@@ -700,6 +700,14 @@ FableExt could not hook a save or load function, or did not know which file the 
 
 1. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
+### `FX-W070`: The game was updated and FableExt's ID table has not caught up
+
+Fable updated itself to a version this FableExt release does not list yet. FableExt searched for the game code it needs; mods that need code it could not find are switched off, and the rest keep working.
+
+1. Check the supported game versions and the new ID table at https://fablex.dev/getting-started/game-updates/.
+2. Install the new ID table (or FableExt update) when it is out; you do not need to reinstall your mods.
+3. To avoid this next time, set Steam to update Fable only when you launch it, and launch through Steam offline mode until FableExt supports the update.
+
 ### `FX-W110`: A mod published an API it did not declare
 
 The API works, but other mods cannot list it as a requirement. Nothing changes for your game.
