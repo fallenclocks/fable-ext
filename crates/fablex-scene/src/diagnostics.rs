@@ -83,6 +83,8 @@ pub enum ErrorCode {
     FxE113,
     /// `config.ui.toml` setting disagrees with `config.defaults.toml` (missing key, type, bounds).
     FxE114,
+    /// Two mods (or a mod and FableExt) bind the same key by default.
+    FxE115,
     /// Invalid `.patch.json` schema or forbidden positional selector (`[N]`).
     FxE201,
     /// Typed value coercion or arithmetic type mismatch against ForzaTech field type.
@@ -180,7 +182,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 58] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -192,6 +194,7 @@ impl ErrorCode {
         Self::FxE112,
         Self::FxE113,
         Self::FxE114,
+        Self::FxE115,
         Self::FxE201,
         Self::FxE202,
         Self::FxE203,
@@ -255,6 +258,7 @@ impl ErrorCode {
             Self::FxE112 => "FX-E112",
             Self::FxE113 => "FX-E113",
             Self::FxE114 => "FX-E114",
+            Self::FxE115 => "FX-E115",
             Self::FxE201 => "FX-E201",
             Self::FxE202 => "FX-E202",
             Self::FxE203 => "FX-E203",
@@ -318,7 +322,8 @@ impl ErrorCode {
             | Self::FxE111
             | Self::FxE112
             | Self::FxE113
-            | Self::FxE114 => ErrorCategory::ManifestAndLoadOrder,
+            | Self::FxE114
+            | Self::FxE115 => ErrorCategory::ManifestAndLoadOrder,
             Self::FxE201
             | Self::FxE202
             | Self::FxE203
@@ -387,7 +392,8 @@ impl ErrorCode {
             | Self::FxE303
             | Self::FxE304
             | Self::FxE305
-            | Self::FxE404 => Severity::Warning,
+            | Self::FxE404
+            | Self::FxE115 => Severity::Warning,
             Self::FxE101
             | Self::FxE102
             | Self::FxE103
@@ -443,6 +449,7 @@ impl ErrorCode {
             Self::FxE112 => "Invalid fablex_load_order.json schema or syntax",
             Self::FxE113 => "Invalid config.ui.toml settings description",
             Self::FxE114 => "config.ui.toml setting disagrees with config.defaults.toml",
+            Self::FxE115 => "Two mods bind the same key by default",
             Self::FxE201 => "Invalid patch schema or forbidden positional selector [N]",
             Self::FxE202 => "Typed coercion or arithmetic mismatch in patch operation",
             Self::FxE203 => "Invalid or corrupt ForzaTech binary asset header",
@@ -541,6 +548,7 @@ impl FromStr for ErrorCode {
             "FX-E112" => Ok(Self::FxE112),
             "FX-E113" => Ok(Self::FxE113),
             "FX-E114" => Ok(Self::FxE114),
+            "FX-E115" => Ok(Self::FxE115),
             "FX-E201" => Ok(Self::FxE201),
             "FX-E202" => Ok(Self::FxE202),
             "FX-E203" => Ok(Self::FxE203),

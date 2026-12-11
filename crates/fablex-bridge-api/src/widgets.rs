@@ -903,3 +903,90 @@ mod tests {
         assert!(validate_window_id("a b").is_err());
     }
 }
+
+/// Keys FableExt itself uses by default, with what they open. Mods that bind one of these
+/// by default are reported as a conflict (`fablex check`, the settings menu).
+pub const RESERVED_DEFAULT_KEYS: &[(&str, &str)] = &[
+    ("Grave", "the FableExt console"),
+    ("F10", "the mod settings menu"),
+    ("F9", "the game object explorer"),
+];
+
+/// One key binding, for conflict detection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyUse {
+    /// Who binds it: a mod ID, or `"fablex"` for FableExt's own keys.
+    pub owner: String,
+    /// What it does, such as a keybind id or label.
+    pub action: String,
+    /// The chord.
+    pub chord: KeyChord,
+}
+
+/// FableExt's own default keys as [`KeyUse`]s, owned by `"fablex"`.
+#[must_use]
+pub fn reserved_key_uses() -> Vec<KeyUse> {
+    RESERVED_DEFAULT_KEYS
+        .iter()
+        .filter_map(|(key, action)| {
+            KeyChord::parse(key).ok().map(|chord| KeyUse {
+                owner: "fablex".to_owned(),
+                action: (*action).to_owned(),
+                chord,
+            })
+        })
+        .collect()
+}
+
+/// Groups bindings that use the same chord. Only groups of two or more are returned, in
+/// chord order; a group made only of FableExt's own keys is never a conflict.
+#[must_use]
+pub fn keybind_conflicts(uses: &[KeyUse]) -> Vec<Vec<KeyUse>> {
+    let mut by_chord: std::collections::BTreeMap<(u16, u8), Vec<KeyUse>> =
+        std::collections::BTreeMap::new();
+    for u in uses {
+        by_chord
+            .entry((u.chord.key, u.chord.modifiers.bits()))
+            .or_default()
+            .push(u.clone());
+    }
+    by_chord
+        .into_values()
+        .filter(|g| g.len() > 1 && g.iter().any(|u| u.owner != "fablex"))
+        .collect()
+}
+
+#[cfg(test)]
+mod keybind_conflict_tests {
+    use super::*;
+
+    fn use_of(owner: &str, action: &str, chord: &str) -> KeyUse {
+        KeyUse {
+            owner: owner.into(),
+            action: action.into(),
+            chord: KeyChord::parse(chord).unwrap(),
+        }
+    }
+
+    #[test]
+    fn same_chord_conflicts_regardless_of_spelling() {
+        let mut uses = reserved_key_uses();
+        uses.push(use_of("a", "god", "ctrl+f8"));
+        uses.push(use_of("b", "fly", "Ctrl+F8"));
+        uses.push(use_of("c", "menu", "F8"));
+        uses.push(use_of("d", "console", "`"));
+        let groups = keybind_conflicts(&uses);
+        assert_eq!(groups.len(), 2, "{groups:#?}");
+        assert!(groups
+            .iter()
+            .any(|g| g.iter().any(|u| u.owner == "d") && g.iter().any(|u| u.owner == "fablex")));
+        assert!(groups
+            .iter()
+            .any(|g| g.iter().map(|u| u.owner.as_str()).collect::<Vec<_>>() == ["a", "b"]));
+    }
+
+    #[test]
+    fn fablex_keys_alone_are_not_a_conflict() {
+        assert!(keybind_conflicts(&reserved_key_uses()).is_empty());
+    }
+}

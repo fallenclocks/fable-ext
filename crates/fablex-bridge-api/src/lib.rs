@@ -82,6 +82,7 @@ pub use types::{
 pub use value_pipeline::{Contribution, ValuePipeline};
 pub use vpath::VPath;
 pub use widgets::{
-    HistoryDirection, InputTextOptions, InputTextResult, KeyChord, KeyChordError, Modifiers,
-    RecordingUi, UiWindowHandle, WidgetBody, WidgetUi, WindowDrawCallback, WindowSpec,
+    keybind_conflicts, reserved_key_uses, HistoryDirection, InputTextOptions, InputTextResult,
+    KeyChord, KeyChordError, KeyUse, Modifiers, RecordingUi, UiWindowHandle, WidgetBody, WidgetUi,
+    WindowDrawCallback, WindowSpec, RESERVED_DEFAULT_KEYS,
 };

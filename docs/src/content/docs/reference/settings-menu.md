@@ -19,6 +19,7 @@ FableExt ships an optional in-game **Mod Settings** menu, in the spirit of Skyri
 - **Reset** next to a setting restores the mod's default. **Reset page to defaults** does the whole page.
 - Settings marked **(restart)** are saved straight away but only take effect after you restart the game.
 - To rebind a key, click the binding, then press the new key with any modifiers (Ctrl, Shift, Alt).
+- If the key is already used by another mod's setting, the FableExt console (`Grave`), the object explorer (`F9`) or this menu (`F10`), the menu says who else uses it, and the binding shows **Also used by ...** until you pick a different key. Both actions would react to the key, so pick another one.
 - Your values are saved to `FableExtMods/_config/<mod_id>.toml`. Only values you changed are written, so when a mod update changes a default you have not touched, you get the new default. Under MO2 this file lands in the Overwrite folder.
 
 ### Options

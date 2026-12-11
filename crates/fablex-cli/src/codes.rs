@@ -118,6 +118,11 @@ pub const CATALOG: &[CodeHelp] = &[
         ["Check the mod's Nexus page for an update.", REPORT],
         "Align each setting's key, type, bounds or options with `config.defaults.toml`."),
     // FX-E2xx: data patches and file overrides.
+    help!("FX-E115", Player, "Two mods use the same key",
+        "Two mods (or a mod and FableExt itself) start with the same key binding, so one key press triggers both.",
+        ["Open the mod settings menu (F10) and give one of the two actions a different key.",
+         "If a mod has no setting for its key, ask its author to add one."],
+        "Pick a less common default key, or add a `keybind` setting in config.ui.toml so players can change it."),
     help!("FX-E201", Author, "A mod's data patch file is broken",
         "One of the mod's .patch.json files is invalid, so FableExt skipped the mod's patches.",
         ["Check the mod's Nexus page for an update.", REPORT],
