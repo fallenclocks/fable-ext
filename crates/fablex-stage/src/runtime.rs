@@ -220,7 +220,7 @@ impl FablexUserFlags {
         let mut explorer_hotkey = None;
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
         if let Ok(raw) = fs::read_to_string(&cfg_path) {
-            if let Ok(val) = raw.parse::<toml::Value>() {
+            if let Ok(val) = toml::from_str::<toml::Value>(&raw) {
                 if let Some(flag) = val
                     .get("ui")
                     .and_then(|t| t.get("overlay_enabled"))
