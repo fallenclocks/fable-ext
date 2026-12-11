@@ -73,7 +73,7 @@ base64 = "0.22"
 
 # Windows-only external dependencies (ONLY referenced under [target.'cfg(windows)'.*])
 windows = "0.62"
-windows-core = "0.62"
+windows-core = "0.101"
 imgui = "0.12"
 minhook = "0.9"
 
