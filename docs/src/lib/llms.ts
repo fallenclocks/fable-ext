@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { getCollection, type CollectionEntry } from 'astro:content';
 import { sidebar } from '../sidebar.mjs';
+import { supportedBuildsMarkdown } from './builds';
 
 export const SITE = 'https://fablex.dev';
 
@@ -94,6 +95,7 @@ export function pageMarkdown(doc: Doc): string {
       const title = attr(tag, 'title');
       return `**${kind[0].toUpperCase()}${kind.slice(1)}${title ? `: ${title}` : ''}.**`;
     });
+    body = body.replace(/<SupportedBuilds\s*\/>/g, () => supportedBuildsMarkdown());
     body = body.replace(/<\/?(?:Card|CardGrid|Steps|Aside|Tabs|TabItem)\b[^>]*>/g, '');
   }
 

@@ -1,0 +1,47 @@
+---
+title: When Fable updates
+description: Supported game versions, how to keep Steam from updating Fable before FableExt is ready, and what to do after a game patch.
+---
+
+import SupportedBuilds from '../../../components/SupportedBuilds.astro';
+
+Game updates move the game code that FableExt hooks. FableExt copes with most of them by itself, but a patch can arrive before FableExt has caught up. This page says what happens and what to do.
+
+## Supported game versions
+
+<SupportedBuilds />
+
+FableExt reads this list from its ID table, the small data file that says where game functions are on each version. A new table usually follows a game patch within a day or two. It is published as its own download on FableExt's Nexus page and on [GitHub releases](https://github.com/fallenclocks/fable-ext/releases), and does not require reinstalling FableExt or your mods.
+
+## What happens after a game update
+
+When you start a game version that is not in the list above, FableExt writes one line to its log, `FX-W070`, and shows it in `fablex doctor`:
+
+> The game was updated to Steam build ..., which this FableExt ID table does not list yet. FableExt found ... of ... game functions by searching for them. ... Other mods keep working.
+
+FableExt then:
+
+- searches the new game for every function it needs, using patterns stored in the ID table;
+- switches off only the mods that need a function it could not find (`FX-E304`). Every other mod keeps loading;
+- never changes how mods call FableExt. A feature whose game code is missing reports itself unavailable instead (for example `fablex.player.is_available()` returns false), so mods can skip it instead of crashing.
+
+Your saves are not touched. Mods that were switched off come back on their own once a new ID table is installed.
+
+## Keep Steam from updating Fable before FableExt is ready
+
+1. In your Steam **Library**, right-click Fable and choose **Properties**.
+2. Open **Updates** and set **Automatic Updates** to **Only update this game when I launch it**.
+3. When a patch comes out, check this page or FableExt's Nexus page before you play. Until FableExt supports the patch, start Steam in **Offline Mode** (Steam menu, **Go Offline**) to keep playing the version you have.
+
+Steam may still require an update to play online or after a long time offline. FableExt is single-player only, so offline mode loses nothing it needs.
+
+## After a patch, step by step
+
+1. Start the game once. If everything works, you are done.
+2. If mods are missing, run `fablex doctor` or look for `FX-W070` and `FX-E304` in `FableExtMods/_runtime/logs/`. They say which mods were switched off.
+3. Check the list above, or FableExt's Nexus page, for a new ID table. Install it the same way you installed FableExt (your mod manager updates it like any other mod).
+4. If a mod still fails with the new table, check that mod's Nexus page for an update. A few mods need their author to update them after a large patch.
+
+## For mod authors
+
+Use `requires_ids` and `is_available()` so your mod fails narrowly; see the [stability policy](/reference/stability/#when-the-game-updates) for what FableExt promises across game updates.

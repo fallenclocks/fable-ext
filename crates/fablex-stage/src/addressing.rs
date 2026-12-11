@@ -666,6 +666,41 @@ impl Drop for AddressingHost {
     }
 }
 
+/// Docs page players are sent to after a game update.
+pub const GAME_UPDATES_URL: &str = "https://fablex.dev/getting-started/game-updates/";
+
+/// The one plain `FX-W070` message for a game build the ID table does not list, or `None`
+/// on a known build. `disabled_mods` is how many mods were switched off for missing IDs.
+#[must_use]
+pub fn game_update_notice(
+    res: &Resolution,
+    steam_build_id: Option<u64>,
+    disabled_mods: usize,
+) -> Option<String> {
+    if res.known_build {
+        return None;
+    }
+    let build = steam_build_id.map_or_else(
+        || {
+            let short = res.exe_sha256.get(..12).unwrap_or(&res.exe_sha256);
+            format!("game build {short}")
+        },
+        |id| format!("Steam build {id}"),
+    );
+    let total = res.resolved.len() + res.failed.len();
+    let mods = match disabled_mods {
+        0 => "No mods had to be switched off.".to_owned(),
+        1 => "1 mod that needs the rest is switched off until then.".to_owned(),
+        n => format!("{n} mods that need the rest are switched off until then."),
+    };
+    Some(format!(
+        "The game was updated to {build}, which this FableExt ID table does not list yet. \
+         FableExt found {} of {total} game functions by searching for them. {mods} \
+         Other mods keep working. Get the new ID table when it is out: {GAME_UPDATES_URL}",
+        res.resolved.len()
+    ))
+}
+
 /// Boots the address library for the running game: build identity from the engine
 /// bridge, image from the live process (Windows), platform hook backend.
 #[must_use]
@@ -895,6 +930,39 @@ mod tests {
     use fablex_addrlib::testing::{sample_game, sample_table_json, DEFAULT_IMAGE_BASE};
 
     use super::*;
+
+    fn resolution(known: bool, failed: &[&str]) -> Resolution {
+        Resolution {
+            exe_sha256: "0123456789abcdef".into(),
+            known_build: known,
+            table_version: 3,
+            resolved: BTreeMap::new(),
+            failed: failed
+                .iter()
+                .map(|id| {
+                    (
+                        (*id).to_owned(),
+                        fablex_addrlib::resolver::ResolveFailure {
+                            attempts: vec!["no match".into()],
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn game_update_notice_only_on_unknown_builds() {
+        assert_eq!(game_update_notice(&resolution(true, &[]), Some(1), 0), None);
+        let msg = game_update_notice(&resolution(false, &["a", "b"]), Some(987), 2).unwrap();
+        assert!(msg.contains("Steam build 987"), "{msg}");
+        assert!(msg.contains("found 0 of 2"), "{msg}");
+        assert!(msg.contains("2 mods that need the rest"), "{msg}");
+        assert!(msg.contains(GAME_UPDATES_URL), "{msg}");
+        let msg = game_update_notice(&resolution(false, &[]), None, 0).unwrap();
+        assert!(msg.contains("game build 0123456789ab"), "{msg}");
+        assert!(msg.contains("No mods had to be switched off"), "{msg}");
+    }
 
     /// Records detours instead of patching code; the "trampoline" is the target
     /// itself, so calling a recorded detour exercises the full dispatch path.

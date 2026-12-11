@@ -1,0 +1,23 @@
+---
+import { supportedBuilds, tableVersion } from '../lib/builds';
+const builds = supportedBuilds();
+---
+{builds.length === 0 ? (
+  <p>ID table v{tableVersion} lists no game builds yet: Fable is not out, or its first table is still being made.</p>
+) : (
+  <>
+    <p>ID table v{tableVersion} supports these game builds (newest first):</p>
+    <table>
+      <thead><tr><th>Game version</th><th>Steam build</th><th>EXE hash</th></tr></thead>
+      <tbody>
+        {builds.map((b) => (
+          <tr>
+            <td>{b.exeVersion || 'unknown'}</td>
+            <td>{b.steamBuildId ?? 'unknown'}</td>
+            <td><code>{b.sha256.slice(0, 12)}</code></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </>
+)}
