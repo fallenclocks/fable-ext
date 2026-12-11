@@ -188,6 +188,23 @@ fablex addrlib regen --table fablex-ids.json --exe "<game>/Fable.exe" \
 
 On the runner, the workflow now runs `scripts/patchday/patch-day.ps1`, which uses `fablex addrlib patch`: `regen` plus checks and repairs. It marks IDs whose signatures still match but now land somewhere suspicious, re-finds broken IDs by comparing the new build with the previous one, and applies the repairs it is sure about. The whole flow, from the Steam update to a released table, is in the [Patch-Day Runbook](/architecture/patch-day-runbook/).
 
+## One build of your plugin, many game builds
+
+A native plugin that reaches the game only through IDs (`resolve_id`, `resolve_field`, hooks by ID) does not need a rebuild when the game updates. After a patch, FableExt ships a new ID table; your same DLL resolves the same IDs to the new addresses and offsets. Two tests in `crates/fablex-stage/src/addressing.rs` hold this in CI: one loads one plugin against two game builds (code moved, a struct grew) with two table versions and checks it finds the right function and field on each; the other drops an ID from the newer table and checks that only the mods requiring it are disabled (`FX-E304`).
+
+What breaks this: hard-coded addresses or offsets, byte patterns you scan for yourself, and struct layouts you copy into your code. Use IDs and `field_offset` IDs instead, and list every ID you need in `requires_ids` so FableExt disables your mod cleanly instead of letting it run with a missing piece.
+
+### Era breaks
+
+An **era break** is a game update that changes the engine or the compiler so much that many IDs cannot be found again on the new build: functions get inlined or split, structs are reorganized, signatures stop matching. Skyrim's 1.6 (Anniversary Edition) update was one: nearly every address moved, the community Address Library needed a new ID database, and native plugins split into separate SE and AE builds until a shared library let one build cover both.
+
+FableExt's plan for one:
+
+- **FableExt moves forward with the new game version.** The ID table for the new era starts fresh; mods keep using ID names, so most of them only need IDs that still exist.
+- **IDs that no longer make sense are retired, not reused.** A retired ID's name never points at something different later. The release notes list retired IDs and their replacements.
+- **What authors do:** check the release notes for IDs you use, switch to replacements, and publish an update. A mod whose `requires_ids` are all still there needs nothing. A plugin that relied on a struct layout through `field_offset` IDs keeps working as long as those fields still exist.
+- **What FableExt does not do:** keep the old era working side by side. Players on an old game version keep the old FableExt release; see [Stability](/reference/stability/#when-the-game-updates).
+
 ## Stand-in tables for testing
 
 `fablex addrlib standin-table --exe <game.exe> --out <FableExtMods>/_bin/fablex-ids.json` writes a table for any x64 game with two IDs at its entry point: `selftest.entry_by_offset` (stored offset for this exact EXE) and `selftest.entry_by_signature` (signature scan only). The in-game self-test uses it on the pre-release stand-in game to exercise both resolution paths and a real hook install and removal. The table contains a short byte pattern copied from that EXE, so it is generated on the tester's PC and must never be committed or uploaded.
