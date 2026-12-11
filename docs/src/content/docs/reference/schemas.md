@@ -46,3 +46,15 @@ FableExt locks four **JSON Schema Draft 2020-12** input contracts and two output
 - **Schema file:** [`mesh_survey.schema.json`](/schemas/mesh_survey.schema.json)
 - **Produced by:** `fablex mesh survey <dir> --json`; compared with `fablex mesh survey-diff`.
 - **Fields:** counts only. Every key is limited by a pattern (4CC tags, version numbers, size buckets, error codes) and every histogram to 257 keys, so the report cannot carry file contents. `paths` appears only with `--paths`. See [Mesh tools](/reference/mesh-tools/).
+
+## 7. Mesh sidecar (`mesh_sidecar.schema.json`)
+
+- **Schema file:** [`mesh_sidecar.schema.json`](/schemas/mesh_sidecar.schema.json)
+- **Read by:** `fablex mesh check` and `fablex mesh build` on a glTF file (`<name>.fablex.json` next to it). The Blender add-on writes it.
+- **Fields:** `schema` (`1`), optional `target`, `family`, `fits`, `slot`, `materials`, `skeleton`, `reference`, `max_influences`. Unknown fields are refused. See [glTF conventions](/architecture/gltf-conventions/).
+
+## 8. Extra bone declarations (`extra_bones.schema.json`)
+
+- **Schema file:** [`extra_bones.schema.json`](/schemas/extra_bones.schema.json)
+- **Written by:** `fablex mesh build --mod`, into the mod's `character/extra_bones.json`. Checked by `fablex check` (`FX-E234`).
+- **Fields:** `schema` (`1`) and `bones`: each `{ id: "<mod_id>:<bone>", parent, rest: { translation, rotation, scale }, used_by }`, sorted by id.

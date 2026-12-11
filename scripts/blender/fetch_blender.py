@@ -80,6 +80,7 @@ def main() -> int:
     exe = folder / ("blender.exe" if sys.platform == "win32" else "blender")
     if not exe.is_file():
         raise SystemExit(f"{exe} not found after unpacking")
+    exe = exe.as_posix()
     print(exe)
     out = os.environ.get("GITHUB_OUTPUT")
     if out:

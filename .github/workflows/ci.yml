@@ -267,7 +267,7 @@ jobs:
 
       - name: Validate the extension manifest
         shell: bash
-        run: ${{ steps.blender.outputs.exe }} --factory-startup --command extension validate blender/fablex_mesh_tools
+        run: '"${{ steps.blender.outputs.exe }}" --factory-startup --command extension validate blender/fablex_mesh_tools'
 
       - name: Run the add-on tests in headless Blender
         shell: bash
@@ -281,7 +281,7 @@ jobs:
         if: runner.os == 'Linux' && matrix.blender == '5.3'
         run: |
           mkdir -p dist
-          ${{ steps.blender.outputs.exe }} --factory-startup --command extension build \
+          "${{ steps.blender.outputs.exe }}" --factory-startup --command extension build \
             --source-dir blender/fablex_mesh_tools --output-dir dist
 
       - name: Upload the add-on package

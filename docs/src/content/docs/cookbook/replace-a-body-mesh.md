@@ -17,7 +17,7 @@ Virtual paths mirror the game's own `Media/...` layout. Work out the path of the
 fablex inspect path/to/your_model.modelbin
 ```
 
-The CLI verifies headers of ForzaTech binary assets (`.modelbin`, `.swatchbin`, `.bxml` and others). A corrupt or mislabeled file is reported as [`FX-E203`](/reference/error-codes/) by `fablex check`. For a model, `fablex mesh info` shows the blob table and `fablex mesh check` runs the mesh lint rules (see [Mesh tools](/reference/mesh-tools/)).
+The CLI verifies headers of ForzaTech binary assets (`.modelbin`, `.swatchbin`, `.bxml` and others). A corrupt or mislabeled file is reported as [`FX-E203`](/reference/error-codes/) by `fablex check`. For a model, `fablex mesh info` shows the blob table and `fablex mesh check` runs the mesh lint rules (see [Mesh tools](/reference/mesh-tools/)). To make the mesh, follow the [glTF conventions](/architecture/gltf-conventions/) and build it with `fablex mesh build` or the [Blender add-on](/reference/blender-addon/).
 
 :::note
 This page deliberately does not list game file names. Take the exact virtual path from your own copy of the game or from a documented community source, not from this guide.
