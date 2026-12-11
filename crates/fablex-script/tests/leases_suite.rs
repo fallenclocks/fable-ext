@@ -92,10 +92,19 @@ fn refusal_names_the_holder_and_release_frees_it() {
     assert_eq!(info["priority"], "normal");
 
     // Releasing someone else's token is an error; one's own works once.
-    let err = w.eval("mod_b", "local ok, e = pcall(fablex.leases.release, 1) return tostring(e)");
-    assert!(err.as_str().unwrap().contains("belongs to mod 'mod_a'"), "{err}");
+    let err = w.eval(
+        "mod_b",
+        "local ok, e = pcall(fablex.leases.release, 1) return tostring(e)",
+    );
+    assert!(
+        err.as_str().unwrap().contains("belongs to mod 'mod_a'"),
+        "{err}"
+    );
     assert_eq!(
-        w.eval("mod_a", "return { lease:release(), lease:release(), lease:held() }"),
+        w.eval(
+            "mod_a",
+            "return { lease:release(), lease:release(), lease:held() }"
+        ),
         json!([true, false, false])
     );
     assert_eq!(
@@ -129,11 +138,26 @@ fn bad_requests_raise_and_kinds_are_namespaced() {
     w.load("mod_a", "");
     w.load("mod_b", "");
     for (code, needle) in [
-        (r#"fablex.leases.acquire{ kind = "actor_control" }"#, "needs an actor"),
-        (r#"fablex.leases.acquire{ kind = "camera", actor = "1" }"#, "world-wide"),
-        (r#"fablex.leases.acquire{ kind = "mod_a:ride", priority = "max" }"#, "priority"),
-        (r#"fablex.leases.acquire{ kind = "nope" }"#, "unknown lease kind"),
-        (r#"fablex.leases.register_kind("mod_b:x")"#, "belongs to mod 'mod_b'"),
+        (
+            r#"fablex.leases.acquire{ kind = "actor_control" }"#,
+            "needs an actor",
+        ),
+        (
+            r#"fablex.leases.acquire{ kind = "camera", actor = "1" }"#,
+            "world-wide",
+        ),
+        (
+            r#"fablex.leases.acquire{ kind = "mod_a:ride", priority = "max" }"#,
+            "priority",
+        ),
+        (
+            r#"fablex.leases.acquire{ kind = "nope" }"#,
+            "unknown lease kind",
+        ),
+        (
+            r#"fablex.leases.register_kind("mod_b:x")"#,
+            "belongs to mod 'mod_b'",
+        ),
     ] {
         let got = w.eval(
             "mod_a",
@@ -191,10 +215,16 @@ fn preemption_save_load_and_despawn_call_back_the_holder() {
     );
 
     // Save load ends every lease; the holder hears about it.
-    w.eval("mod_b", "return fablex.leases.release(fablex.leases.mine()[1].token)");
+    w.eval(
+        "mod_b",
+        "return fablex.leases.release(fablex.leases.mine()[1].token)",
+    );
     w.eval("mod_a", "events = {} take('again') return true");
     w.host.reset_actor_state();
-    assert_eq!(w.eval("mod_a", "return events[1].reason"), json!("save_load"));
+    assert_eq!(
+        w.eval("mod_a", "return events[1].reason"),
+        json!("save_load")
+    );
     assert!(w.host.leases().all().is_empty());
 
     // The actor leaves the world: its leases go with it.
@@ -207,7 +237,10 @@ fn preemption_save_load_and_despawn_call_back_the_holder() {
     // Core takeover (cutscene, once recon finds it).
     w.eval("mod_a", "events = {} take('again') return true");
     w.host.leases().preempt_all("cutscene");
-    assert_eq!(w.eval("mod_a", "return events[1].reason"), json!("takeover"));
+    assert_eq!(
+        w.eval("mod_a", "return events[1].reason"),
+        json!("takeover")
+    );
 }
 
 #[test]
@@ -224,10 +257,7 @@ fn quarantine_unload_and_reload_release_without_calling_back() {
     assert!(w.host.is_quarantined("mod_a"));
     assert!(w.host.leases().all().is_empty(), "quarantine releases");
 
-    w.load(
-        "mod_c",
-        r#"fablex.leases.acquire{ kind = "input" }"#,
-    );
+    w.load("mod_c", r#"fablex.leases.acquire{ kind = "input" }"#);
     assert_eq!(w.host.leases().all().len(), 1);
     w.host.reload_mod("mod_c").unwrap();
     // The reloaded script took it again; the old VM's lease was released first.
@@ -282,7 +312,10 @@ fn effect_kinds_pause_ai_and_hide_equipment_and_always_undo() {
     assert!(w.fx.is_ai_paused(id));
     w.host.unload_mod("mod_a");
     assert!(!w.fx.is_ai_paused(id), "unload undoes the pause");
-    assert!(w.fx.hidden_slots(id).is_empty(), "unload shows the slot again");
+    assert!(
+        w.fx.hidden_slots(id).is_empty(),
+        "unload shows the slot again"
+    );
 }
 
 #[test]
@@ -319,5 +352,8 @@ fn actor_explain_and_crash_decisions_show_lease_holders() {
     assert_eq!(row["leases"][0]["tag"], "kiss scene");
     let (summary, more) = w.host.leases().summary(200);
     assert_eq!(more, 0);
-    assert_eq!(summary, vec!["mod_a equipment_hide on actor 600 [head] (kiss scene)"]);
+    assert_eq!(
+        summary,
+        vec!["mod_a equipment_hide on actor 600 [head] (kiss scene)"]
+    );
 }

@@ -288,6 +288,7 @@ pub struct FablexHostApi {
     /// `FablexStatus::ErrDomainUnavailable`: the kind's effect is not live on this build.
     /// `FablexStatus::ErrNotFound`: another mod's kind that nobody registered.
     /// `FablexStatus::ErrInternal`: the engine failed to apply the effect.
+    #[allow(clippy::type_complexity)]
     pub lease_acquire: Option<
         unsafe extern "C" fn(
             host_ctx: *mut c_void,

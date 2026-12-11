@@ -1061,7 +1061,7 @@ fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     live.native_plugins.tick_all(dt_seconds);
 
     // Who holds which lease, so a crash bundle's recent log shows it. At most once a second.
-    if rt.frames_ticked % 60 == 0 {
+    if rt.frames_ticked.is_multiple_of(60) {
         let leases = live.script_host.leases();
         let generation = leases.generation();
         if generation != rt.leases_logged {

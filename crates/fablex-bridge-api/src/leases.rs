@@ -417,7 +417,9 @@ pub enum LeaseError {
     #[error("invalid lease request: {0}")]
     Invalid(String),
     /// Mod-named kind nobody registered.
-    #[error("unknown lease kind '{0}' (built-in kinds, or '<mod_id>:<name>' registered by that mod)")]
+    #[error(
+        "unknown lease kind '{0}' (built-in kinds, or '<mod_id>:<name>' registered by that mod)"
+    )]
     UnknownKind(String),
     /// The kind belongs to another mod and only it may register it.
     #[error("lease kind '{kind}' belongs to mod '{owner}'")]
@@ -606,8 +608,7 @@ impl LeaseRegistry {
         &mut self,
         req: &LeaseRequest,
     ) -> Result<Option<&'static LeaseKindInfo>, LeaseError> {
-        fablex_sdk::validate_mod_id(&req.mod_id)
-            .map_err(|e| LeaseError::Invalid(e.to_string()))?;
+        fablex_sdk::validate_mod_id(&req.mod_id).map_err(|e| LeaseError::Invalid(e.to_string()))?;
         check_text("tag", &req.tag, MAX_LEASE_TAG_BYTES)?;
         if let Some(k) = &req.key.key {
             if k.is_empty() {
@@ -961,10 +962,7 @@ impl LeaseService {
 
     /// Ends every lease on `actor` (despawn).
     pub fn release_actor(&self, actor: PersistentActorId) -> Vec<LeaseReleased> {
-        self.release_where(
-            |l| l.key.actor == Some(actor),
-            &LeaseReleaseReason::Despawn,
-        )
+        self.release_where(|l| l.key.actor == Some(actor), &LeaseReleaseReason::Despawn)
     }
 
     /// Ends every lease (a save loaded).
@@ -1055,7 +1053,10 @@ mod tests {
     const A: PersistentActorId = PersistentActorId(7);
 
     fn control(mod_id: &str) -> LeaseRequest {
-        LeaseRequest::new(mod_id, LeaseKey::new("actor_control", Some(A), None::<String>))
+        LeaseRequest::new(
+            mod_id,
+            LeaseKey::new("actor_control", Some(A), None::<String>),
+        )
     }
 
     #[test]
@@ -1184,9 +1185,7 @@ mod tests {
     #[test]
     fn kinds_and_scope_rules() {
         let s = LeaseService::new();
-        let world = |m: &str, k: &str| {
-            LeaseRequest::new(m, LeaseKey::new(k, None, None::<String>))
-        };
+        let world = |m: &str, k: &str| LeaseRequest::new(m, LeaseKey::new(k, None, None::<String>));
         // Unregistered kinds of other mods are unknown; own prefix registers on first use.
         assert!(matches!(
             s.acquire(world("beta", "alpha:ride"), None),
@@ -1228,8 +1227,10 @@ mod tests {
         ));
         // Different sub-keys are different leases.
         let k = |key: &str| LeaseKey::new("alpha:ride", Some(A), Some(key));
-        s.acquire(LeaseRequest::new("alpha", k("left")), None).unwrap();
-        s.acquire(LeaseRequest::new("beta", k("right")), None).unwrap();
+        s.acquire(LeaseRequest::new("alpha", k("left")), None)
+            .unwrap();
+        s.acquire(LeaseRequest::new("beta", k("right")), None)
+            .unwrap();
     }
 
     #[derive(Default)]
@@ -1274,7 +1275,10 @@ mod tests {
         ]));
         s.acquire(pause, None).unwrap();
         let hide = |slot: &str| {
-            LeaseRequest::new("alpha", LeaseKey::new("equipment_hide", Some(A), Some(slot)))
+            LeaseRequest::new(
+                "alpha",
+                LeaseKey::new("equipment_hide", Some(A), Some(slot)),
+            )
         };
         assert!(matches!(
             s.acquire(hide("helmet"), None),

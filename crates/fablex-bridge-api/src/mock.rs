@@ -1469,7 +1469,10 @@ impl MockLeaseEffects {
 
     /// Hidden slots of `actor` and why, sorted by slot.
     #[must_use]
-    pub fn hidden_slots(&self, actor: PersistentActorId) -> Vec<(String, crate::leases::HideIntent)> {
+    pub fn hidden_slots(
+        &self,
+        actor: PersistentActorId,
+    ) -> Vec<(String, crate::leases::HideIntent)> {
         read_lock(&self.hidden)
             .iter()
             .filter(|((a, _), _)| *a == actor)

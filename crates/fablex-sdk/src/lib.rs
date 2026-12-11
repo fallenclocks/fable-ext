@@ -61,8 +61,8 @@ pub use fablex_abi::{
 pub use ffi::MAX_HOST_BUFFER_BYTES;
 pub use host::{HostActorCoSave, HostApi, HostCoSave, KeptHost};
 pub use interop::InterfaceHandler;
-pub use leases::{LeaseEvent, LeaseGuard, LeasePriority, LeaseSpec};
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
+pub use leases::{LeaseEvent, LeaseGuard, LeasePriority, LeaseSpec};
 pub use plugin::FablexPlugin;
 
 /// Internal macro support items — NOT part of the public API contract.

@@ -274,10 +274,8 @@ impl HostShared {
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
         let _ = self.interop.detach(&vm.mod_id, Some(ProviderKind::Lua));
-        self.leases.release_mod(
-            &vm.mod_id,
-            fablex_bridge_api::LeaseReleaseReason::Unload,
-        );
+        self.leases
+            .release_mod(&vm.mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
         if let Some(addressing) = self.addressing() {
             addressing.unhook_all(&vm.mod_id);
         }

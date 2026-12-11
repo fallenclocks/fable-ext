@@ -55,7 +55,13 @@ fn native_callback(func: FablexLeaseReleasedFn, user_data: *mut c_void) -> Optio
         let json = serde_json::to_string(ev).unwrap_or_default();
         // SAFETY: the plugin registered `func`/`user_data` and keeps them valid while it is
         // loaded; its leases are released (without this call) before it unloads.
-        unsafe { func(ud as *mut c_void, ev.lease.token.0, FablexStr::from_str(&json)) };
+        unsafe {
+            func(
+                ud as *mut c_void,
+                ev.lease.token.0,
+                FablexStr::from_str(&json),
+            )
+        };
     }))
 }
 
@@ -212,7 +218,11 @@ mod tests {
         }
     }
 
-    fn manager() -> (NativePluginManager, Arc<LeaseService>, Arc<MockLeaseEffects>) {
+    fn manager() -> (
+        NativePluginManager,
+        Arc<LeaseService>,
+        Arc<MockLeaseEffects>,
+    ) {
         let leases = Arc::new(LeaseService::new());
         let fx = Arc::new(MockLeaseEffects::new());
         leases.set_effects(Some(fx.clone()));
@@ -337,7 +347,10 @@ mod tests {
         // Save load: callback runs with the reason; effect undone.
         leases.release_all(LeaseReleaseReason::SaveLoad);
         assert_eq!(RELEASED.load(Ordering::SeqCst), token);
-        assert!(LAST_JSON.lock().unwrap().contains("\"reason\":\"save_load\""));
+        assert!(LAST_JSON
+            .lock()
+            .unwrap()
+            .contains("\"reason\":\"save_load\""));
         assert!(!fx.is_ai_paused(PersistentActorId(42)));
         let st = unsafe { release(api.host_ctx, s("nat_mod"), token) };
         assert_eq!(st, FablexStatus::ErrNotFound);
@@ -413,11 +426,14 @@ mod tests {
             .unwrap();
         leases.preempt_all("cutscene");
         assert_eq!(*seen.lock().unwrap(), vec!["takeover".to_owned()]);
-        assert_eq!(guard.release().unwrap(), false);
+        assert!(!guard.release().unwrap());
 
         // into_token keeps the lease past the guard.
         let token = a
-            .lease_acquire(&LeaseSpec::world("camera"), None::<fn(&fablex_sdk::LeaseEvent)>)
+            .lease_acquire(
+                &LeaseSpec::world("camera"),
+                None::<fn(&fablex_sdk::LeaseEvent)>,
+            )
             .unwrap()
             .into_token();
         assert!(leases.get(fablex_bridge_api::LeaseToken(token)).is_some());
