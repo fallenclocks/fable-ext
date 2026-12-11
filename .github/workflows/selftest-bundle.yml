@@ -38,7 +38,7 @@ jobs:
     steps:
       - name: Checkout the path lists and checker
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -66,7 +66,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Guard against committed self-test output
         shell: pwsh
@@ -260,7 +260,7 @@ jobs:
           Get-ChildItem $b -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path $b).Path.Length + 1) }
 
       - name: Upload the bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fable-ext-selftest-win64
           path: _bundle/
@@ -270,7 +270,7 @@ jobs:
       # Small and kept longer than the bundle: the in-game test gate downloads it to check
       # that a report's bundle hash belongs to a bundle built from the report's commit.
       - name: Upload the bundle manifest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: selftest-bundle-manifest
           path: _manifest/

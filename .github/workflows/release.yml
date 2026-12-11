@@ -26,7 +26,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -289,7 +289,7 @@ jobs:
           Get-ChildItem $distDir
 
       - name: Upload Windows x64 release bundles
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fable-ext-win64-bundles
           path: _dist/*.zip
@@ -300,7 +300,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -345,7 +345,7 @@ jobs:
           tar -tzf "$tarball"
 
       - name: Upload Linux x64 CLI bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fable-ext-linux-cli-bundle
           path: _dist/*.tar.gz
@@ -361,10 +361,10 @@ jobs:
       contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -387,7 +387,7 @@ jobs:
           python3 scripts/release/verify_release.py dist --tag "$RELEASE_TAG" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload SHA256SUMS.txt artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fable-ext-sha256sums
           path: dist/SHA256SUMS.txt
