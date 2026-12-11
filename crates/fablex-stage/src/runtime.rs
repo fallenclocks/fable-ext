@@ -206,6 +206,9 @@ pub struct FablexUserFlags {
     pub game_build_override: Option<String>,
     /// `ui.fallback_fonts` (default `true`) and `ui.fallback_font_path`.
     pub overlay_fonts: forzatech_bridge::config::OverlayFontConfig,
+    /// `core.runtime`: which plumbing this session runs on (`FX-W004` when the setting
+    /// could not be followed).
+    pub core_runtime: crate::core_runtime::RuntimeSelection,
 }
 
 impl FablexUserFlags {
@@ -226,61 +229,63 @@ impl FablexUserFlags {
         let mut explorer_enabled = true;
         let mut explorer_hotkey = None;
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
-        if let Ok(raw) = fs::read_to_string(&cfg_path) {
-            if let Ok(val) = toml::from_str::<toml::Value>(&raw) {
-                if let Some(flag) = val
-                    .get("ui")
-                    .and_then(|t| t.get("overlay_enabled"))
-                    .and_then(toml::Value::as_bool)
-                {
-                    overlay_enabled = flag;
-                    overlay_explicitly_off = !flag;
-                }
-                if let Some(flag) = val
-                    .get("fablex")
-                    .and_then(|t| t.get("recon"))
-                    .and_then(toml::Value::as_bool)
-                {
-                    recon_enabled = recon_enabled || flag;
-                }
-                let ui = val.get("ui");
-                if let Some(flag) = ui
-                    .and_then(|t| t.get("console_enabled"))
-                    .and_then(toml::Value::as_bool)
-                {
-                    console_enabled = flag;
-                }
-                console_hotkey = ui
-                    .and_then(|t| t.get("console_hotkey"))
-                    .and_then(toml::Value::as_str)
-                    .map(str::to_owned);
-                if let Some(flag) = ui
-                    .and_then(|t| t.get("fallback_fonts"))
-                    .and_then(toml::Value::as_bool)
-                {
-                    overlay_fonts.fallback_fonts = flag;
-                }
-                overlay_fonts.extra_font = ui
-                    .and_then(|t| t.get("fallback_font_path"))
-                    .and_then(toml::Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .map(std::path::PathBuf::from);
-                if let Some(flag) = ui
-                    .and_then(|t| t.get("explorer_enabled"))
-                    .and_then(toml::Value::as_bool)
-                {
-                    explorer_enabled = flag;
-                }
-                explorer_hotkey = ui
-                    .and_then(|t| t.get("explorer_hotkey"))
-                    .and_then(toml::Value::as_str)
-                    .map(str::to_owned);
-                game_build_override = val
-                    .get("dev")
-                    .and_then(|t| t.get("game_build_override"))
-                    .and_then(toml::Value::as_str)
-                    .map(str::to_owned);
+        let parsed = fs::read_to_string(&cfg_path)
+            .ok()
+            .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
+        let core_runtime = crate::core_runtime::RuntimeSelection::from_config(parsed.as_ref());
+        if let Some(val) = parsed {
+            if let Some(flag) = val
+                .get("ui")
+                .and_then(|t| t.get("overlay_enabled"))
+                .and_then(toml::Value::as_bool)
+            {
+                overlay_enabled = flag;
+                overlay_explicitly_off = !flag;
             }
+            if let Some(flag) = val
+                .get("fablex")
+                .and_then(|t| t.get("recon"))
+                .and_then(toml::Value::as_bool)
+            {
+                recon_enabled = recon_enabled || flag;
+            }
+            let ui = val.get("ui");
+            if let Some(flag) = ui
+                .and_then(|t| t.get("console_enabled"))
+                .and_then(toml::Value::as_bool)
+            {
+                console_enabled = flag;
+            }
+            console_hotkey = ui
+                .and_then(|t| t.get("console_hotkey"))
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned);
+            if let Some(flag) = ui
+                .and_then(|t| t.get("fallback_fonts"))
+                .and_then(toml::Value::as_bool)
+            {
+                overlay_fonts.fallback_fonts = flag;
+            }
+            overlay_fonts.extra_font = ui
+                .and_then(|t| t.get("fallback_font_path"))
+                .and_then(toml::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from);
+            if let Some(flag) = ui
+                .and_then(|t| t.get("explorer_enabled"))
+                .and_then(toml::Value::as_bool)
+            {
+                explorer_enabled = flag;
+            }
+            explorer_hotkey = ui
+                .and_then(|t| t.get("explorer_hotkey"))
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned);
+            game_build_override = val
+                .get("dev")
+                .and_then(|t| t.get("game_build_override"))
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned);
         }
 
         Self {
@@ -293,6 +298,7 @@ impl FablexUserFlags {
             explorer_hotkey,
             game_build_override,
             overlay_fonts,
+            core_runtime,
         }
     }
 }
@@ -505,9 +511,24 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
             "mods_dir": mods_dir.to_string_lossy(),
             "exe": exe_name,
             "boot_thread": std::thread::current().name().unwrap_or("unnamed"),
+            "runtime": flags.core_runtime.active.as_str(),
         })
         .to_string(),
     );
+    if let Some(message) = flags.core_runtime.fallback_message() {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-W004",
+                "level": "warn",
+                "component": "fablex-stage",
+                "message": message,
+                "runtime": flags.core_runtime.active.as_str(),
+            })
+            .to_string(),
+        );
+    }
     emit_log(&mods_dir, cw, &build_identity_log_line(&identity));
     // FX-E310 only when the overlay was turned off on purpose (safe mode or explicit
     // `overlay_enabled = false`); off-by-default alone does not log it.

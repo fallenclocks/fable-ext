@@ -151,6 +151,7 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-W001` | `warn` | This executable is not in `boot.allowed_exes` (or is a known crash reporter/launcher); FableExt stays passive. |
 | `FX-W002` | `warn` | No file version in the game executable; `game_build_range` checks are skipped (any hash or Steam build id is still logged). |
 | `FX-W003` | `warn` | No DX12 Present was seen within `boot.stage1_fallback_seconds`; Stage 1 ran without a frame hook and scripts will not tick. |
+| `FX-W004` | `warn` | `[core] runtime` asked for a runtime this build can't run on yet (`sledgehammer`), or has an unknown value; FableExt runs on its own plumbing (`fablex`). |
 | `FX-I051` | `info` | The object explorer window is registered; the message names the key that opens it. |
 | `FX-I060` | `info` | A lifecycle hook is installed: the game function named by `game.world_loaded`, `game.save_game` or `game.load_game` now drives `on_world_ready`, co-save writes or co-save loads. |
 | `FX-W060` | `warn` | A lifecycle ID is in the table but could not be hooked, or the game saved or loaded and no save path was known (set `path_arg` on the ID or `lifecycle.save_dir`). The co-save is skipped for that save; the game is not affected. |

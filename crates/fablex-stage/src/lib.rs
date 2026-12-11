@@ -5,6 +5,7 @@ pub mod addressing;
 pub mod boot;
 pub mod cache_prune;
 pub mod console_window;
+pub mod core_runtime;
 pub mod crash_protocol;
 pub mod explorer_window;
 pub mod hot_reload;
@@ -23,6 +24,7 @@ pub mod selftest;
 pub mod settings_menu;
 
 pub use boot::{exe_allowed, BootConfig};
+pub use core_runtime::{CoreRuntime, RuntimeSelection, SLEDGEHAMMER_REV};
 pub use crash_protocol::{
     pack_crash_report_zip, CrashAttribution, CrashBundleData, CrashSharedMemory, CRASH_SHM_MAGIC,
     RING_BUFFER_CAPACITY,

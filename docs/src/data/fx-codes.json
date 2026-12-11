@@ -972,6 +972,16 @@
     "audience": "player"
   },
   {
+    "code": "FX-W004",
+    "title": "The runtime setting was not used",
+    "meaning": "`[core] runtime` in FableExtMods/_config/fablex.toml asked for a runtime this build can't run on, or has a value that isn't \"fablex\" or \"sledgehammer\". FableExt runs on its own plumbing (\"fablex\"), the default, and mods work as usual.",
+    "player_steps": [
+      "Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml, or set it to \"fablex\"."
+    ],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
     "code": "FX-W050",
     "title": "The console hotkey setting is invalid",
     "meaning": "The key in `ui.console_hotkey` is not valid or is already used, so the default key (Grave / `~`) is used.",

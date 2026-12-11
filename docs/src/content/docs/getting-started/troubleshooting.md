@@ -762,6 +762,12 @@ Scripts will not run. This usually means another overlay or graphics wrapper got
 1. Turn off other overlays and graphics wrappers (ReShade, dxgi.dll / d3d12.dll mods) and try again.
 2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
+### `FX-W004`: The runtime setting was not used
+
+`[core] runtime` in FableExtMods/_config/fablex.toml asked for a runtime this build can't run on, or has a value that isn't "fablex" or "sledgehammer". FableExt runs on its own plumbing ("fablex"), the default, and mods work as usual.
+
+1. Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml, or set it to "fablex".
+
 ### `FX-W050`: The console hotkey setting is invalid
 
 The key in `ui.console_hotkey` is not valid or is already used, so the default key (Grave / `~`) is used.
