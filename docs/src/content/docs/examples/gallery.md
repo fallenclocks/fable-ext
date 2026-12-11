@@ -77,7 +77,7 @@ fablex run examples/hero-morph-unlocker
 
 Counts frames and announces each second of play as an event. The finished mod from the C++ tutorial.
 
-Shows: `fablex_plugin_entry`, `plugin_ctx state`, `logging`, `events`, `CMake`.
+Shows: `fablex.hpp wrapper`, `FABLEX_PLUGIN`, `settings`, `logging`, `events`, `CMake`.
 
 ```bash
 cmake -S examples/first-cpp-mod -B examples/first-cpp-mod/build

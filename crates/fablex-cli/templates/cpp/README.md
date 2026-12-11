@@ -10,7 +10,8 @@ A FableExt native plugin in C++.
 | Release build for players | `cmake --build build --config Release`, then copy `__CRATE__.dll` to `plugins/` |
 | Package it for Nexus | `fablex pack . --fomod` |
 
-Your code is in `src/plugin.cpp`; the FableExt C API is `include/fablex_sdk.h`. `fablex run`
+Your code is in `src/plugin.cpp`. It uses `include/fablex.hpp`, a small C++ wrapper over the
+FableExt C API in `include/fablex_sdk.h`. `fablex run`
 finds the plugin in `plugins/` or `build/`, so you never copy files while developing.
 
 Docs: https://fablex.dev/tutorials/first-cpp-mod/

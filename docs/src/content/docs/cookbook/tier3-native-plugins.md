@@ -51,7 +51,22 @@ export_fablex_plugin!(HeroMorphPlugin);
 
 The lifecycle callbacks are `on_register(host)`, `on_world_pre_init()`, `on_world_ready()`, `on_tick(dt_seconds)` and `on_unload()`; each one you leave out does nothing. The [Rust tutorial](/tutorials/first-rust-mod/) builds a complete plugin, with config, co-saves and tests, step by step.
 
-## Option B: C11 / C++17 with `sdk-types/fablex_sdk.h`
+## Option B: C++17 with `sdk-types/fablex.hpp`
+
+`fablex.hpp` is a header-only C++17 wrapper over the C API (MIT, like the rest of the SDK). `FABLEX_PLUGIN(MyPlugin, "my-mod")` writes the entry point and the ABI checks; your class derives from `fablex::Plugin` and gets a `fablex::Host` for logging, events (with lambdas), settings, co-save data and address IDs. Each host call checks the host table's `struct_size` first, so a newer header on an older FableExt fails cleanly. `fablex new my-mod --lang cpp` sets up a CMake project with it; the [C++ tutorial](/tutorials/first-cpp-mod/) walks through one.
+
+```cpp
+#include "fablex.hpp"
+
+class Hello : public fablex::Plugin {
+ public:
+  void on_register(fablex::Host& host) override { host.info("Hello!"); }
+  void on_tick(float) override { /* every frame */ }
+};
+FABLEX_PLUGIN(Hello, "hello-mod")
+```
+
+## Option C: C11 / C++17 with `sdk-types/fablex_sdk.h` only
 
 Include the generated header [`fablex_sdk.h`](/reference/abi-sdk-lua/#c-abi-header-fablex_sdkh) (verified for both `-std=c11` and `-std=c++17` in CI). Always validate `struct_size` and `abi_major` / `abi_minor` before dereferencing host or domain vtables:
 

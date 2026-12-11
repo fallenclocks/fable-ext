@@ -7,23 +7,28 @@ Code, Codex or Cursor; it is safe to keep or delete.
 ## Files
 
 - `manifest.json`: the mod's id, version and plugin file. Keep `"id"` as `__MOD_ID__`.
-- `src/plugin.cpp`: the plugin. FableExt calls the exported `fablex_plugin_entry`, which fills
-  a `FablexPluginVTable` with callbacks.
-- `include/fablex_sdk.h`: the C API, generated. Read it, never edit it. Every function and
-  struct is documented there.
+- `src/plugin.cpp`: the plugin, a class derived from `fablex::Plugin`. `FABLEX_PLUGIN(Class,
+  "__MOD_ID__")` exports the entry point FableExt calls.
+- `include/fablex.hpp`: the header-only C++ wrapper (`fablex::Plugin`, `fablex::Host`). Read
+  it, never edit it.
+- `include/fablex_sdk.h`: the C API the wrapper calls, generated. Every function and struct is
+  documented there.
 - `CMakeLists.txt`: builds `__CRATE__` as a shared library.
 
 ## The API
 
-Look up a function in `include/fablex_sdk.h` before using it; do not guess names.
+Look up a method in `include/fablex.hpp` (or a function in `include/fablex_sdk.h`) before
+using it; do not guess names.
 
-- Callbacks: `on_register(ctx, host)`, `on_world_pre_init`, `on_world_ready`,
-  `on_tick(ctx, dt_seconds)`, `on_unload`. Return `FablexStatus_Ok` or an error status.
-- The `FablexHostApi*` from `on_register` stays valid until `on_unload` returns. Every host
-  function takes `host->host_ctx` and your mod id as a `FablexStr` (pointer plus length, not
-  NUL-terminated).
-- Check `host->struct_size` and that a function pointer is not null before calling it: older
-  hosts may not have newer functions.
+- Override `on_register(fablex::Host&)`, `on_world_pre_init()`, `on_world_ready()`,
+  `on_tick(float dt_seconds)`, `on_unload()`. Exceptions are caught and reported; don't rely
+  on that for control flow.
+- `host()` (a `fablex::Host`) logs (`info`, `warn`, `error`), sends and receives events
+  (`emit`, `subscribe`), reads settings (`config_int`, `config_bool`, `config_value`,
+  `config_toml`), stores data with the save (`cosave_get`, `cosave_set`) and resolves game
+  IDs (`resolve_id`). Each call checks the host table size first, so it is safe on older hosts.
+- For anything else, `host().raw()` is the C `FablexHostApi*`: check `host->struct_size` and
+  that a function pointer is not null before calling it.
 - RPG domain queries return null on builds where they are not mapped, including the mock game.
 
 ## Check every change
