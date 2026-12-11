@@ -59,5 +59,5 @@ Log what your change does with `fablex.log.info(...)` so step 1 can see it.
 `fablex pack . --fomod` builds the zip for Nexus (it leaves out `.fablex/`, `.vscode/`,
 `AGENTS.md` and `CLAUDE.md`).
 
-Docs: https://fable-ext-docs.pages.dev/tutorials/first-lua-mod/ . The whole docs site as one
-text file for assistants: https://fable-ext-docs.pages.dev/llms-full.txt
+Docs: https://fablex.dev/tutorials/first-lua-mod/ . The whole docs site as one
+text file for assistants: https://fablex.dev/llms-full.txt

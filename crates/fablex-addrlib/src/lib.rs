@@ -27,8 +27,10 @@
 pub mod discover;
 pub mod error;
 pub mod host;
+pub mod patch;
 pub mod pe;
 pub mod regen;
+pub mod repair;
 pub mod resolver;
 pub mod rva;
 pub mod sig;
@@ -40,6 +42,7 @@ pub const CRATE_NAME: &str = "fablex-addrlib";
 
 pub use error::{AddrlibError, SigError};
 pub use host::{Addressing, HookError, ScriptedHookFn};
+pub use patch::{patch, Accept, ApplyPolicy, PatchOptions, PatchReport, PatchStatus};
 pub use pe::{PeImage, PeLayout, PeSection, RuntimeFunction};
 pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{

@@ -1,0 +1,2975 @@
+{
+  "schema": "fablex-lua-api/1",
+  "functions": [
+    {
+      "path": "fablex.log.trace",
+      "signature": "fablex.log.trace(message)",
+      "description": "Writes a trace line to this mod's log (`[mod_id]` is added for you).",
+      "params": [
+        {
+          "name": "message",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.log.debug",
+      "signature": "fablex.log.debug(message)",
+      "description": "Writes a debug line to this mod's log.",
+      "params": [
+        {
+          "name": "message",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.log.info",
+      "signature": "fablex.log.info(message)",
+      "description": "Writes an info line to this mod's log. `fablex run` prints these.",
+      "params": [
+        {
+          "name": "message",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.log.warn",
+      "signature": "fablex.log.warn(message)",
+      "description": "Writes a warning to this mod's log.",
+      "params": [
+        {
+          "name": "message",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.log.error",
+      "signature": "fablex.log.error(message)",
+      "description": "Writes an error to this mod's log. Does not stop the script; use `error()` for that.",
+      "params": [
+        {
+          "name": "message",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.mod.active_mods",
+      "signature": "fablex.mod.active_mods()",
+      "description": "IDs of every mod loaded this session, in load order.",
+      "params": [],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.mod.is_mod_loaded",
+      "signature": "fablex.mod.is_mod_loaded(mod_id)",
+      "description": "Whether another mod is loaded, for optional integrations.",
+      "params": [
+        {
+          "name": "mod_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.mod.has_domain",
+      "signature": "fablex.mod.has_domain(domain_name)",
+      "description": "Whether an RPG domain (`\"character\"`, `\"ui\"`, `\"economy\"`, `\"npc_social\"`, `\"combat\"`, `\"world\"`) is usable on this game build. Check before calling `fablex.domains.<name>`.",
+      "params": [
+        {
+          "name": "domain_name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.config.get",
+      "signature": "fablex.config.get(key, default)",
+      "description": "Reads a value. `key` may be dotted (`\"cheats.damage_scale\"`).",
+      "params": [
+        {
+          "name": "key",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "default",
+          "type": "FablexJsonValue",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexJsonValue",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.config.get_all",
+      "signature": "fablex.config.get_all()",
+      "description": "Every config key as one table.",
+      "params": [],
+      "returns": [
+        {
+          "type": "table<string, FablexJsonValue>",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.config.set",
+      "signature": "fablex.config.set(key, value)",
+      "description": "Stores a value (dotted keys allowed) and saves it to the player's override file. Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type. Returns the value actually stored.",
+      "params": [
+        {
+          "name": "key",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "FablexJsonValue",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexJsonValue",
+          "name": "stored",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.config.reload",
+      "signature": "fablex.config.reload()",
+      "description": "Re-reads config files from disk; fires on_change for every value that changed.",
+      "params": [],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.config.on_change",
+      "signature": "fablex.config.on_change(key_prefix, handler)",
+      "description": "Calls `handler` when one of this mod's values changes (script, settings menu or reload). With `key_prefix`, only keys equal to it or under it (`\"cheats\"` matches `\"cheats.scale\"`). Returns a subscription id for fablex.events.off.",
+      "params": [
+        {
+          "name": "key_prefix",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "handler",
+          "type": "fun(key: string, value: FablexJsonValue, old_value: FablexJsonValue, source: \"script\"|\"menu\"|\"reload\")",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "subscription_id",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.cosave.get",
+      "signature": "fablex.cosave.get(key)",
+      "description": "Reads a value this mod stored in the current save's co-save (`nil` if absent).",
+      "params": [
+        {
+          "name": "key",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexJsonValue",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.cosave.set",
+      "signature": "fablex.cosave.set(key, value)",
+      "description": "Stores a JSON-like value in the co-save. It is written next to the game save when the game saves, and only this mod can read it.",
+      "params": [
+        {
+          "name": "key",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "FablexJsonValue",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.cosave.delete",
+      "signature": "fablex.cosave.delete(key)",
+      "description": "Removes a co-save key. Returns true if it existed.",
+      "params": [
+        {
+          "name": "key",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.cosave.list_keys",
+      "signature": "fablex.cosave.list_keys()",
+      "description": "Every co-save key this mod has stored.",
+      "params": [],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.cosave.actor",
+      "signature": "fablex.cosave.actor(actor)",
+      "description": "Opens this mod's per-actor co-save for `actor`: a persistent actor ID (integer or decimal string) or a table with a `persistent_id` field. Needs the `cosave.actor` capability.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "integer|string|{persistent_id: integer|string}",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActorCoSave",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.events.on",
+      "signature": "fablex.events.on(topic, handler)",
+      "description": "Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM. For `actor.*` topics pass a filter first, so actors you do not care about cost nothing: `fablex.events.on(\"actor.model_ready\", { templates = { \"guard\" } }, fn)`.",
+      "params": [
+        {
+          "name": "topic",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "handler",
+          "type": "fun(payload: FablexJsonValue, topic: string)",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "subscription_id",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.events.off",
+      "signature": "fablex.events.off(subscription_id)",
+      "description": "Removes a subscription made with `fablex.events.on`.",
+      "params": [
+        {
+          "name": "subscription_id",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.events.emit",
+      "signature": "fablex.events.emit(topic, payload)",
+      "description": "Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`\"my_mod.something\"`) so topics from different mods do not collide. `actor.*` topics are sent by the core only.",
+      "params": [
+        {
+          "name": "topic",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "payload",
+          "type": "FablexJsonValue",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "delivered_count",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.actors.get",
+      "signature": "fablex.actors.get(actor)",
+      "description": "Read-only facts about a loaded actor, or nil when it is not loaded.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActorFacts?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.actors.player",
+      "signature": "fablex.actors.player()",
+      "description": "The player's handle, or nil before the player exists.",
+      "params": [],
+      "returns": [
+        {
+          "type": "integer?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.actors.loaded",
+      "signature": "fablex.actors.loaded(filter)",
+      "description": "Iterates loaded actors (handles), optionally filtered.",
+      "params": [
+        {
+          "name": "filter",
+          "type": "FablexActorFilter",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "fun(): integer?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.of",
+      "signature": "fablex.tags.of(actor)",
+      "description": "Every tag the actor carries, built-in `core:` tags included.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.has",
+      "signature": "fablex.tags.has(actor, tag)",
+      "description": "",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "tag",
+          "type": "string",
+          "optional": false,
+          "description": "`<mod_id>:<name>`"
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.item",
+      "signature": "fablex.tags.item(item_id)",
+      "description": "Tags attached to an item ID.",
+      "params": [
+        {
+          "name": "item_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.defined",
+      "signature": "fablex.tags.defined()",
+      "description": "Every tag any loaded mod defines.",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexTagInfo[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.list",
+      "signature": "fablex.bodies.list()",
+      "description": "Every registered body package.",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexBodyPackageInfo[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.get",
+      "signature": "fablex.bodies.get(actor)",
+      "description": "Which body the actor has and why, or nil when it is not loaded.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexBodyDecision?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.assign",
+      "signature": "fablex.bodies.assign(actor, package, opts)",
+      "description": "Assigns a body package to one actor, stored in this mod's per-actor co-save. Returns \"applied\", \"pending\" (applied when the actor's model is ready) or \"not_applied_yet\" (this game build has no `bodies.assign` capability yet), or nil and an `FX-E602`, `FX-I613` or `FX-E611` message.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "package",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "opts",
+          "type": "{exclusive?: boolean}",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "\"applied\"|\"pending\"|\"not_applied_yet\"|nil",
+          "name": "status",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.clear",
+      "signature": "fablex.bodies.clear(actor)",
+      "description": "Removes this mod's assignment. Returns true if there was one.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.hooks.on",
+      "signature": "fablex.hooks.on(hook_point, callback, priority)",
+      "description": "Runs `callback` at a game hook point. Lower `priority` runs first (default 0); equal priorities run in registration order. Return `\"cancel\"` or `\"stop_propagation\"` to change what happens next, or nothing to continue.",
+      "params": [
+        {
+          "name": "hook_point",
+          "type": "FablexHookPoint",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "callback",
+          "type": "fun(ctx: FablexHookContext): FablexHookControl?",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "handle",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.hooks.off",
+      "signature": "fablex.hooks.off(handle)",
+      "description": "Removes a hook registered with `fablex.hooks.on`.",
+      "params": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.character.set_slot_mesh",
+      "signature": "fablex.domains.character.set_slot_mesh(entity, slot, model_vpath)",
+      "description": "",
+      "params": [
+        {
+          "name": "entity",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "slot",
+          "type": "FablexCharacterSlot",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "model_vpath",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.character.clear_slot_mesh",
+      "signature": "fablex.domains.character.clear_slot_mesh(entity, slot)",
+      "description": "",
+      "params": [
+        {
+          "name": "entity",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "slot",
+          "type": "FablexCharacterSlot",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.character.get_slot_mesh",
+      "signature": "fablex.domains.character.get_slot_mesh(entity, slot)",
+      "description": "",
+      "params": [
+        {
+          "name": "entity",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "slot",
+          "type": "FablexCharacterSlot",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "string?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.character.set_morph_weight",
+      "signature": "fablex.domains.character.set_morph_weight(entity, morph_id, weight)",
+      "description": "",
+      "params": [
+        {
+          "name": "entity",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "morph_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "weight",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.character.get_morph_weight",
+      "signature": "fablex.domains.character.get_morph_weight(entity, morph_id)",
+      "description": "",
+      "params": [
+        {
+          "name": "entity",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "morph_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "number",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.character.register_wardrobe_item",
+      "signature": "fablex.domains.character.register_wardrobe_item(item)",
+      "description": "",
+      "params": [
+        {
+          "name": "item",
+          "type": "FablexWardrobeItem",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.character.list_wardrobe",
+      "signature": "fablex.domains.character.list_wardrobe()",
+      "description": "",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexWardrobeItem[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.ui.is_overlay_enabled",
+      "signature": "fablex.domains.ui.is_overlay_enabled()",
+      "description": "",
+      "params": [],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.ui.set_input_capture",
+      "signature": "fablex.domains.ui.set_input_capture(state)",
+      "description": "",
+      "params": [
+        {
+          "name": "state",
+          "type": "FablexInputCaptureState",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.ui.get_input_capture",
+      "signature": "fablex.domains.ui.get_input_capture()",
+      "description": "",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexInputCaptureState",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.ui.on_menu_event",
+      "signature": "fablex.domains.ui.on_menu_event(callback)",
+      "description": "",
+      "params": [
+        {
+          "name": "callback",
+          "type": "fun(ev: FablexMenuEvent)",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "handle",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.economy.on_price_calc",
+      "signature": "fablex.domains.economy.on_price_calc(callback, priority)",
+      "description": "",
+      "params": [
+        {
+          "name": "callback",
+          "type": "fun(ev: FablexPriceCalcEvent): FablexHookControl?",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "handle",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.npc_social.set_memory_flag",
+      "signature": "fablex.domains.npc_social.set_memory_flag(npc_id, flag, value)",
+      "description": "",
+      "params": [
+        {
+          "name": "npc_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "flag",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.npc_social.get_memory_flag",
+      "signature": "fablex.domains.npc_social.get_memory_flag(npc_id, flag)",
+      "description": "",
+      "params": [
+        {
+          "name": "npc_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "flag",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.npc_social.set_settlement_reputation",
+      "signature": "fablex.domains.npc_social.set_settlement_reputation(settlement_id, reputation)",
+      "description": "",
+      "params": [
+        {
+          "name": "settlement_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "reputation",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.npc_social.get_settlement_reputation",
+      "signature": "fablex.domains.npc_social.get_settlement_reputation(settlement_id)",
+      "description": "",
+      "params": [
+        {
+          "name": "settlement_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "number",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.npc_social.on_relationship_change",
+      "signature": "fablex.domains.npc_social.on_relationship_change(callback, priority)",
+      "description": "",
+      "params": [
+        {
+          "name": "callback",
+          "type": "fun(ev: FablexNpcRelationshipEvent): FablexHookControl?",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "handle",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.combat.override_weapon_stat",
+      "signature": "fablex.domains.combat.override_weapon_stat(weapon_id, stat_name, value)",
+      "description": "",
+      "params": [
+        {
+          "name": "weapon_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "stat_name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.combat.get_weapon_stat_override",
+      "signature": "fablex.domains.combat.get_weapon_stat_override(weapon_id, stat_name)",
+      "description": "",
+      "params": [
+        {
+          "name": "weapon_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "stat_name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "number?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.combat.on_damage",
+      "signature": "fablex.domains.combat.on_damage(callback, priority)",
+      "description": "",
+      "params": [
+        {
+          "name": "callback",
+          "type": "fun(ev: FablexCombatDamageEvent): FablexHookControl?",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "handle",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.world.set_quest_stage",
+      "signature": "fablex.domains.world.set_quest_stage(quest_id, stage)",
+      "description": "",
+      "params": [
+        {
+          "name": "quest_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "stage",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.world.get_quest_stage",
+      "signature": "fablex.domains.world.get_quest_stage(quest_id)",
+      "description": "",
+      "params": [
+        {
+          "name": "quest_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.world.set_time_of_day",
+      "signature": "fablex.domains.world.set_time_of_day(hours)",
+      "description": "",
+      "params": [
+        {
+          "name": "hours",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.world.get_time_of_day",
+      "signature": "fablex.domains.world.get_time_of_day()",
+      "description": "",
+      "params": [],
+      "returns": [
+        {
+          "type": "number?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.world.set_weather_override",
+      "signature": "fablex.domains.world.set_weather_override(weather_id)",
+      "description": "",
+      "params": [
+        {
+          "name": "weather_id",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.domains.world.get_weather_override",
+      "signature": "fablex.domains.world.get_weather_override()",
+      "description": "",
+      "params": [],
+      "returns": [
+        {
+          "type": "string?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.world.mount_audio_override",
+      "signature": "fablex.domains.world.mount_audio_override(cue_vpath, override_vpath)",
+      "description": "",
+      "params": [
+        {
+          "name": "cue_vpath",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "override_vpath",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "handle",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.world.on_quest_stage",
+      "signature": "fablex.domains.world.on_quest_stage(callback, priority)",
+      "description": "",
+      "params": [
+        {
+          "name": "callback",
+          "type": "fun(ev: FablexQuestStageEvent): FablexHookControl?",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "handle",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.domains.world.on_demon_door",
+      "signature": "fablex.domains.world.on_demon_door(callback, priority)",
+      "description": "",
+      "params": [
+        {
+          "name": "callback",
+          "type": "fun(ev: FablexDemonDoorEvent): FablexHookControl?",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "priority",
+          "type": "integer",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "handle",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.addr.resolve_id",
+      "signature": "fablex.addr.resolve_id(id)",
+      "description": "Resolves a stable ID (e.g. `player.apply_damage`) to an absolute address.",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer?",
+          "name": "address",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.addr.build_info",
+      "signature": "fablex.addr.build_info()",
+      "description": "",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexBuildInfo",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.addr.hook",
+      "signature": "fablex.addr.hook(id, callback)",
+      "description": "Hooks the function behind `id`. The callback receives the first four integer/pointer arguments and `original(...)`, which runs the game's code (pass replacement arguments, or none to reuse the incoming ones). Return the value the call should return, or nil to return the original's result. Floating-point arguments are not supported in script hooks.",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "callback",
+          "type": "fun(args: integer[], original: fun(a1?: integer, a2?: integer, a3?: integer, a4?: integer): integer): integer?",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "handle",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.addr.unhook",
+      "signature": "fablex.addr.unhook(handle)",
+      "description": "",
+      "params": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "removed",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.interop.provide",
+      "signature": "fablex.interop.provide(name, version, handlers)",
+      "description": "Publishes interface `<this mod id>/<name>`. Only valid while this mod's scripts load. Declare it in the manifest's `provides` table so other mods can require it. Each handler receives one JSON-like argument and returns one JSON-like result.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": false,
+          "description": "short interface name, e.g. \"bodies\""
+        },
+        {
+          "name": "version",
+          "type": "string",
+          "optional": false,
+          "description": "semver, e.g. \"1.2.0\""
+        },
+        {
+          "name": "handlers",
+          "type": "table<string, fun(args: FablexJsonValue): FablexJsonValue>",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "string",
+          "name": "full_name",
+          "description": "\"<mod id>/<name>\""
+        }
+      ]
+    },
+    {
+      "path": "fablex.interop.call",
+      "signature": "fablex.interop.call(full_name, method, args)",
+      "description": "Calls `method` on interface `full_name` (\"<mod id>/<name>\").",
+      "params": [
+        {
+          "name": "full_name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "method",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "args",
+          "type": "FablexJsonValue",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexJsonValue?",
+          "name": "result",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.interop.version",
+      "signature": "fablex.interop.version(full_name)",
+      "description": "The version a provider published for `full_name`, or nil when nobody provides it.",
+      "params": [
+        {
+          "name": "full_name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "string?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.interop.get",
+      "signature": "fablex.interop.get(full_name, requirement)",
+      "description": "Returns a proxy whose fields are the interface's methods: `api.method(args)` or `api:method(args)`. Each call returns `result` or `nil, error`.",
+      "params": [
+        {
+          "name": "full_name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "requirement",
+          "type": "string",
+          "optional": true,
+          "description": "semver requirement, e.g. \"^1.2\""
+        }
+      ],
+      "returns": [
+        {
+          "type": "table<string, fun(...): FablexJsonValue?, string?>?",
+          "name": "proxy",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.has",
+      "signature": "fablex.has(name)",
+      "description": "True when the running engine bridge offers capability `name` (for example \"core.interop\", \"cosave.actor\", \"actors.identity\").",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.after",
+      "signature": "fablex.after(seconds, callback)",
+      "description": "Runs `callback` once, `seconds` of game time from now (at the earliest next frame). Counts toward this mod's per-frame budget when it runs.",
+      "params": [
+        {
+          "name": "seconds",
+          "type": "number",
+          "optional": false,
+          "description": "0 to 31536000"
+        },
+        {
+          "name": "callback",
+          "type": "fun()",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "id",
+          "description": "pass to `fablex.cancel`"
+        }
+      ]
+    },
+    {
+      "path": "fablex.every",
+      "signature": "fablex.every(seconds, callback)",
+      "description": "Runs `callback` every `seconds` of game time (0 = every frame), at most once per frame.",
+      "params": [
+        {
+          "name": "seconds",
+          "type": "number",
+          "optional": false,
+          "description": "0 to 31536000"
+        },
+        {
+          "name": "callback",
+          "type": "fun()",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "id",
+          "description": "pass to `fablex.cancel`"
+        }
+      ]
+    },
+    {
+      "path": "fablex.task",
+      "signature": "fablex.task(fn)",
+      "description": "Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one.",
+      "params": [
+        {
+          "name": "fn",
+          "type": "fun()",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "id",
+          "description": "pass to `fablex.cancel`"
+        }
+      ]
+    },
+    {
+      "path": "fablex.cancel",
+      "signature": "fablex.cancel(id)",
+      "description": "Cancels a timer or task.",
+      "params": [
+        {
+          "name": "id",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "cancelled",
+          "description": "false if it already finished or never existed"
+        }
+      ]
+    },
+    {
+      "path": "fablex.yield",
+      "signature": "fablex.yield()",
+      "description": "Inside `fablex.task`: pauses until the next frame.",
+      "params": [],
+      "returns": []
+    },
+    {
+      "path": "fablex.wait",
+      "signature": "fablex.wait(seconds)",
+      "description": "Inside `fablex.task`: pauses for `seconds` of game time.",
+      "params": [
+        {
+          "name": "seconds",
+          "type": "number",
+          "optional": false,
+          "description": "0 to 31536000"
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.now",
+      "signature": "fablex.now()",
+      "description": "Game time in seconds since the scripts started (stops while the game shows no frames).",
+      "params": [],
+      "returns": [
+        {
+          "type": "number",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.player.is_available",
+      "signature": "fablex.player.is_available()",
+      "description": "Whether gameplay functions are mapped for the running game build.",
+      "params": [],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.player.get_health",
+      "signature": "fablex.player.get_health()",
+      "description": "",
+      "params": [],
+      "returns": [
+        {
+          "type": "number",
+          "name": "health",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.player.set_health",
+      "signature": "fablex.player.set_health(health)",
+      "description": "Sets current health (0 to 1e9), clamped to max health.",
+      "params": [
+        {
+          "name": "health",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "number",
+          "name": "applied_health",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.player.get_max_health",
+      "signature": "fablex.player.get_max_health()",
+      "description": "",
+      "params": [],
+      "returns": [
+        {
+          "type": "number",
+          "name": "max_health",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.player.set_max_health",
+      "signature": "fablex.player.set_max_health(max_health)",
+      "description": "Sets max health (above 0, up to 1e9). Current health is lowered to fit.",
+      "params": [
+        {
+          "name": "max_health",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.player.get_damage_multiplier",
+      "signature": "fablex.player.get_damage_multiplier()",
+      "description": "",
+      "params": [],
+      "returns": [
+        {
+          "type": "number",
+          "name": "multiplier",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.player.set_damage_multiplier",
+      "signature": "fablex.player.set_damage_multiplier(multiplier)",
+      "description": "Scales damage the player deals (0 to 1000, 1 is normal).",
+      "params": [
+        {
+          "name": "multiplier",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.player.get_god_mode",
+      "signature": "fablex.player.get_god_mode()",
+      "description": "",
+      "params": [],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "enabled",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.player.set_god_mode",
+      "signature": "fablex.player.set_god_mode(enabled)",
+      "description": "Makes the player ignore incoming damage.",
+      "params": [
+        {
+          "name": "enabled",
+          "type": "boolean",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.inventory.is_available",
+      "signature": "fablex.inventory.is_available()",
+      "description": "Whether gameplay functions are mapped for the running game build.",
+      "params": [],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.inventory.add_item",
+      "signature": "fablex.inventory.add_item(item_id, count)",
+      "description": "Adds items to the player's inventory (count 1 to 9999, default 1).",
+      "params": [
+        {
+          "name": "item_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "count",
+          "type": "integer",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "new_total",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.inventory.remove_item",
+      "signature": "fablex.inventory.remove_item(item_id, count)",
+      "description": "Removes up to `count` items (1 to 9999, default 1).",
+      "params": [
+        {
+          "name": "item_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "count",
+          "type": "integer",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "removed",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.inventory.get_count",
+      "signature": "fablex.inventory.get_count(item_id)",
+      "description": "",
+      "params": [
+        {
+          "name": "item_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "count",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.inventory.known_items",
+      "signature": "fablex.inventory.known_items()",
+      "description": "Item IDs the running build knows, sorted.",
+      "params": [],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.stats.is_available",
+      "signature": "fablex.stats.is_available()",
+      "description": "Whether gameplay functions are mapped for the running game build.",
+      "params": [],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.stats.get",
+      "signature": "fablex.stats.get(stat_id)",
+      "description": "",
+      "params": [
+        {
+          "name": "stat_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "number",
+          "name": "value",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.stats.set",
+      "signature": "fablex.stats.set(stat_id, value)",
+      "description": "Sets a stat (-1e9 to 1e9).",
+      "params": [
+        {
+          "name": "stat_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": []
+    },
+    {
+      "path": "fablex.stats.known_stats",
+      "signature": "fablex.stats.known_stats()",
+      "description": "Stat IDs the running build knows, sorted.",
+      "params": [],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    }
+  ],
+  "callbacks": [
+    {
+      "name": "on_init",
+      "type": "fun()?",
+      "description": "Optional lifecycle callback invoked once, after every mod's scripts have loaded."
+    },
+    {
+      "name": "on_world_pre_init",
+      "type": "fun()?",
+      "description": "Optional lifecycle callback invoked before world state finishes loading."
+    },
+    {
+      "name": "on_world_ready",
+      "type": "fun()?",
+      "description": "Optional lifecycle callback invoked once the world is ready."
+    },
+    {
+      "name": "on_reload",
+      "type": "fun()?",
+      "description": "Optional callback invoked after this mod is hot-reloaded. Before it runs, the new scripts get `on_init`, `on_world_pre_init` and `on_world_ready` again (only those the game has already reached), so most mods need nothing here."
+    },
+    {
+      "name": "on_save",
+      "type": "fun()?",
+      "description": "Optional callback invoked just before the game writes a save (co-save values set here are included)."
+    },
+    {
+      "name": "on_load",
+      "type": "fun()?",
+      "description": "Optional callback invoked after the game loads a save and its co-save."
+    },
+    {
+      "name": "on_shutdown",
+      "type": "fun()?",
+      "description": "Optional callback invoked when the game exits."
+    },
+    {
+      "name": "on_tick",
+      "type": "fun(dt_seconds: number)?",
+      "description": "Optional per-frame callback. Counts toward `lua_limits.max_instructions_per_tick` and the shared frame budget; `dt_seconds` covers every frame since the last call."
+    }
+  ],
+  "classes": [
+    {
+      "name": "FablexLog",
+      "path": "fablex.log",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexModInfo",
+      "path": "fablex.mod",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "Active mod identifier"
+        },
+        {
+          "name": "version",
+          "type": "string",
+          "optional": false,
+          "description": "Mod SemVer string"
+        },
+        {
+          "name": "load_order_index",
+          "type": "integer",
+          "optional": false,
+          "description": "Zero-based load-order index"
+        }
+      ]
+    },
+    {
+      "name": "FablexConfig",
+      "path": "fablex.config",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexCoSave",
+      "path": "fablex.cosave",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexActorCoSave",
+      "description": "Data this mod keeps for one actor, saved with the game and dropped when the actor is gone.",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "the actor's persistent ID, as a decimal string"
+        }
+      ],
+      "methods": [
+        {
+          "path": "FablexActorCoSave:get",
+          "signature": "FablexActorCoSave:get(key)",
+          "description": "",
+          "params": [
+            {
+              "name": "key",
+              "type": "string",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexJsonValue",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexActorCoSave:set",
+          "signature": "FablexActorCoSave:set(key, value)",
+          "description": "Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.",
+          "params": [
+            {
+              "name": "key",
+              "type": "string",
+              "optional": false,
+              "description": ""
+            },
+            {
+              "name": "value",
+              "type": "FablexJsonValue",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": []
+        },
+        {
+          "path": "FablexActorCoSave:delete",
+          "signature": "FablexActorCoSave:delete(key)",
+          "description": "",
+          "params": [
+            {
+              "name": "key",
+              "type": "string",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "boolean",
+              "name": "removed",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexActorCoSave:keys",
+          "signature": "FablexActorCoSave:keys()",
+          "description": "",
+          "params": [],
+          "returns": [
+            {
+              "type": "string[]",
+              "name": "",
+              "description": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "FablexEvents",
+      "path": "fablex.events",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexActorFilter",
+      "description": "",
+      "fields": [
+        {
+          "name": "templates",
+          "type": "string[]",
+          "optional": true,
+          "description": "the actor's template is one of these"
+        },
+        {
+          "name": "tags",
+          "type": "string[]",
+          "optional": true,
+          "description": "same as tags_any"
+        },
+        {
+          "name": "tags_any",
+          "type": "string[]",
+          "optional": true,
+          "description": "the actor carries at least one of these tags"
+        },
+        {
+          "name": "tags_all",
+          "type": "string[]",
+          "optional": true,
+          "description": "the actor carries every one of these tags"
+        }
+      ]
+    },
+    {
+      "name": "FablexActorEvent",
+      "description": "",
+      "fields": [
+        {
+          "name": "actor",
+          "type": "integer",
+          "optional": false,
+          "description": "handle"
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "persistent actor ID"
+        },
+        {
+          "name": "template",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexActorFacts",
+      "description": "",
+      "fields": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "persistent actor ID"
+        },
+        {
+          "name": "persistent_id",
+          "type": "string",
+          "optional": false,
+          "description": "same as id"
+        },
+        {
+          "name": "template",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "body_type",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "species",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "faction",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "age_class",
+          "type": "\"adult\"|\"child\"|\"unknown\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "area",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexActors",
+      "path": "fablex.actors",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexTagInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "tag",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "mod",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexTags",
+      "path": "fablex.tags",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexBodyPackageInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "family",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "mod",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "mesh",
+          "type": "string",
+          "optional": false,
+          "description": "virtual path the package is served at"
+        }
+      ]
+    },
+    {
+      "name": "FablexBodyDecision",
+      "description": "",
+      "fields": [
+        {
+          "name": "registry",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "string",
+          "optional": true,
+          "description": "package ID, nil for the vanilla body"
+        },
+        {
+          "name": "source",
+          "type": "\"excluded\"|\"explicit\"|\"rule\"|\"vanilla\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "source_mod",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "rule_id",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "reason",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "code",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "losers",
+          "type": "table[]",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexBodies",
+      "path": "fablex.bodies",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexHookContext",
+      "description": "",
+      "fields": [
+        {
+          "name": "hook_point",
+          "type": "FablexHookPoint",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "dt_seconds",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "source_mod",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "vpath",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "cancelled",
+          "type": "boolean",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "data",
+          "type": "table<string, boolean|integer|number|string|number[]>",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexHooks",
+      "path": "fablex.hooks",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexWardrobeItem",
+      "description": "",
+      "fields": [
+        {
+          "name": "namespaced_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "slot",
+          "type": "FablexCharacterSlot",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "model_vpath",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "material_vpath",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexCharacterDomain",
+      "path": "fablex.domains.character",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexInputCaptureState",
+      "description": "",
+      "fields": [
+        {
+          "name": "keyboard",
+          "type": "boolean",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "mouse",
+          "type": "boolean",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "gamepad",
+          "type": "boolean",
+          "optional": true,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexMenuEvent",
+      "description": "",
+      "fields": [
+        {
+          "name": "menu_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "kind",
+          "type": "FablexMenuEventKind",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexUiDomain",
+      "path": "fablex.domains.ui",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexPriceCalcEvent",
+      "description": "",
+      "fields": [
+        {
+          "name": "shop_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "item_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "is_buying",
+          "type": "boolean",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "base_price",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "final_price",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "reputation_modifier",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexEconomyDomain",
+      "path": "fablex.domains.economy",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexNpcRelationshipEvent",
+      "description": "",
+      "fields": [
+        {
+          "name": "npc_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "relation_kind",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "affinity_delta",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "current_affinity",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexNpcSocialDomain",
+      "path": "fablex.domains.npc_social",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexCombatDamageEvent",
+      "description": "",
+      "fields": [
+        {
+          "name": "attacker",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "defender",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "damage_kind",
+          "type": "FablexDamageKind",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "base_damage",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "final_damage",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "is_critical",
+          "type": "boolean",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexCombatDomain",
+      "path": "fablex.domains.combat",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexQuestStageEvent",
+      "description": "",
+      "fields": [
+        {
+          "name": "quest_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "previous_stage",
+          "type": "integer",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "new_stage",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexDemonDoorEvent",
+      "description": "",
+      "fields": [
+        {
+          "name": "door_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "player",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "unlocked",
+          "type": "boolean",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexWorldDomain",
+      "path": "fablex.domains.world",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexBuildInfo",
+      "description": "Running game build reported by `fablex.addr.build_info()`.",
+      "fields": [
+        {
+          "name": "steam_app_id",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "steam_build_id",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "exe_version",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "exe_sha256",
+          "type": "string?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "table_version",
+          "type": "integer?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "known_build",
+          "type": "boolean?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "ids_resolved",
+          "type": "integer?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "ids_failed",
+          "type": "integer?",
+          "optional": true,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexAddr",
+      "path": "fablex.addr",
+      "description": "Stable address IDs and host-owned hooks. Only IDs listed in the mod's `manifest.json` `requires_ids` may be used.",
+      "fields": []
+    },
+    {
+      "name": "FablexInterop",
+      "path": "fablex.interop",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexDomains",
+      "path": "fablex.domains",
+      "description": "",
+      "fields": [
+        {
+          "name": "character",
+          "type": "FablexCharacterDomain?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "ui",
+          "type": "FablexUiDomain?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "economy",
+          "type": "FablexEconomyDomain?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "npc_social",
+          "type": "FablexNpcSocialDomain?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "combat",
+          "type": "FablexCombatDomain?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "world",
+          "type": "FablexWorldDomain?",
+          "optional": true,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexApi",
+      "description": "",
+      "fields": [
+        {
+          "name": "log",
+          "type": "FablexLog",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "mod",
+          "type": "FablexModInfo",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "config",
+          "type": "FablexConfig",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "cosave",
+          "type": "FablexCoSave",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "events",
+          "type": "FablexEvents",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "hooks",
+          "type": "FablexHooks",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "domains",
+          "type": "FablexDomains",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "addr",
+          "type": "FablexAddr",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "interop",
+          "type": "FablexInterop",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "actors",
+          "type": "FablexActors",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "tags",
+          "type": "FablexTags",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "bodies",
+          "type": "FablexBodies",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexPlayer",
+      "path": "fablex.player",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexInventory",
+      "path": "fablex.inventory",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexStats",
+      "path": "fablex.stats",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexApi",
+      "description": "",
+      "fields": [
+        {
+          "name": "player",
+          "type": "FablexPlayer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "inventory",
+          "type": "FablexInventory",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "stats",
+          "type": "FablexStats",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    }
+  ],
+  "aliases": [
+    {
+      "name": "FablexJsonScalar",
+      "type": "nil|boolean|integer|number|string",
+      "values": []
+    },
+    {
+      "name": "FablexJsonValue",
+      "type": "FablexJsonScalar|FablexJsonValue[]|table<string, FablexJsonValue>",
+      "values": []
+    },
+    {
+      "name": "FablexHookControl",
+      "type": "",
+      "values": [
+        "continue",
+        "stop_propagation",
+        "cancel"
+      ]
+    },
+    {
+      "name": "FablexHookPoint",
+      "type": "",
+      "values": [
+        "tick",
+        "world_pre_init",
+        "world_ready",
+        "asset_resolve",
+        "ui_render",
+        "menu_event",
+        "shop_populate",
+        "price_calc",
+        "property_rent",
+        "job_reward",
+        "npc_routine",
+        "npc_relationship",
+        "combat_damage",
+        "spell_upgrade",
+        "combat_finisher",
+        "encounter_spawn",
+        "quest_stage_changed",
+        "demon_door",
+        "region_stream",
+        "save_load",
+        "save_write",
+        "string"
+      ]
+    },
+    {
+      "name": "FablexCharacterSlot",
+      "type": "",
+      "values": [
+        "head",
+        "torso",
+        "hands",
+        "legs",
+        "hair",
+        "weapon"
+      ]
+    },
+    {
+      "name": "FablexDamageKind",
+      "type": "",
+      "values": [
+        "melee",
+        "ranged",
+        "will_spell",
+        "environmental",
+        "other"
+      ]
+    },
+    {
+      "name": "FablexMenuEventKind",
+      "type": "",
+      "values": [
+        "opened",
+        "closed"
+      ]
+    },
+    {
+      "name": "FablexActorRef",
+      "type": "integer|string|{handle?: integer, id?: integer|string, persistent_id?: integer|string}",
+      "values": []
+    }
+  ]
+}

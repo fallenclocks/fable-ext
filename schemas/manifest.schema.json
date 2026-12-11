@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/manifest.schema.json",
+  "$id": "https://fablex.dev/schemas/manifest.schema.json",
   "title": "FableExt Mod Manifest",
   "description": "Canonical Draft 2020-12 contract for FableExt mod manifests (<mod_id>/manifest.json).",
   "type": "object",

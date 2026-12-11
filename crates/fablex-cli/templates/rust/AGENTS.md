@@ -51,5 +51,5 @@ Run these from this folder after each edit, and fix what they report before sayi
 `cargo build --release`, copy `target/release/__CRATE__.dll` to `plugins/`, then
 `fablex pack . --fomod`.
 
-Docs: https://fable-ext-docs.pages.dev/tutorials/first-rust-mod/ . The whole docs site as one
-text file for assistants: https://fable-ext-docs.pages.dev/llms-full.txt
+Docs: https://fablex.dev/tutorials/first-rust-mod/ . The whole docs site as one
+text file for assistants: https://fablex.dev/llms-full.txt

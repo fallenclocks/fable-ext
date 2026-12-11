@@ -148,7 +148,9 @@ One list for every character mod: body rules, explicit assignments and later reg
 -- Actors
 local me = fablex.actors.player()                 -- handle or nil
 local facts = fablex.actors.get(me)               -- {handle, id, template, body_type, species, faction, age_class, area}
-for actor in fablex.actors.loaded({ tags = { "my_bodies:guards" } }) do ... end
+for actor in fablex.actors.loaded({ tags = { "my_bodies:guards" } }) do
+  fablex.log.info("guard " .. tostring(actor))
+end
 
 -- Tags
 fablex.tags.has(actor, "core:age.adult")          -- true/false

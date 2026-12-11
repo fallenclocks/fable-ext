@@ -11,8 +11,8 @@ use fablex_addrlib::testing::{sample_game, sample_table_json};
 use std::collections::BTreeMap;
 
 use fablex_addrlib::{
-    discover, regenerate, resolve, BuildEntry, IdEntry, IdKind, IdTable, NewBuild, PeImage,
-    ResolveOptions, ResolvedSource, Rva, Signature,
+    discover, patch, regenerate, resolve, Accept, ApplyPolicy, BuildEntry, IdEntry, IdKind,
+    IdTable, NewBuild, PatchOptions, PeImage, ResolveOptions, ResolvedSource, Rva, Signature,
 };
 use sha2::{Digest, Sha256};
 
@@ -136,7 +136,124 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         AddrlibCommand::Find { .. } => find(&args.command),
-        AddrlibCommand::Sample { out, variant } => {
+        AddrlibCommand::Patch { .. } => patch_cmd(&args.command),
+        AddrlibCommand::Drill {
+            old_exe,
+            new_exe,
+            samples,
+            json,
+            table_out,
+        } => {
+            let old_bytes = read(old_exe)?;
+            let new_bytes = read(new_exe)?;
+            let old = PeImage::from_file_bytes(&old_bytes).map_err(|e| e.to_string())?;
+            let new = PeImage::from_file_bytes(&new_bytes).map_err(|e| e.to_string())?;
+            if let Some(path) = table_out {
+                let table = fablex_addrlib::patch::drill_table(&old, *samples);
+                let build = NewBuild {
+                    exe_sha256: sha256_hex(&old_bytes),
+                    exe_version: String::new(),
+                    steam_build_id: None,
+                };
+                let (table, _) = regenerate(&table, &build, &old)?;
+                write_text(path, &table.to_json().map_err(|e| e.to_string())?)?;
+                eprintln!(
+                    "wrote {} ({} rehearsal IDs on the old build; LOCAL ONLY: it holds game strings and bytes)",
+                    path.display(),
+                    table.ids.len()
+                );
+            }
+            let report = fablex_addrlib::patch::drill(&old, &new, *samples);
+            if *json {
+                print_json(&report)?;
+            } else {
+                println!(
+                    "functions: {} old, {} new\nsampled {}, true location known for {} ({} moved)",
+                    report.functions.0,
+                    report.functions.1,
+                    report.sampled,
+                    report.with_truth,
+                    report.moved
+                );
+                for (name, s) in [
+                    ("all evidence", &report.full),
+                    ("bytes only", &report.bytes_only),
+                ] {
+                    println!(
+                        "{name:>12}: high {} (right {}), best candidate right {}, right one listed {}, nothing found {}",
+                        s.high, s.high_correct, s.top1_correct, s.in_candidates, s.no_candidate
+                    );
+                }
+                println!(
+                    "{}",
+                    if report.passed {
+                        "PASS (every high-confidence answer was right)"
+                    } else {
+                        "FAIL"
+                    }
+                );
+            }
+            Ok(if report.passed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(EXIT_BROKEN_IDS)
+            })
+        }
+        AddrlibCommand::Manifest { table, out } => {
+            let t = load_table(table)?;
+            let builds: Vec<serde_json::Value> = t
+                .builds
+                .iter()
+                .map(|(sha, b)| {
+                    serde_json::json!({
+                        "exe_sha256": sha,
+                        "exe_version": b.exe_version,
+                        "steam_build_id": b.steam_build_id,
+                        "ids_resolved": b.offsets.len(),
+                        "ids_total": t.ids.len(),
+                    })
+                })
+                .collect();
+            let manifest = serde_json::json!({
+                "schema": "fablex.supported-builds/1",
+                "game": t.game,
+                "table_version": t.table_version,
+                "table_fingerprint": t.fingerprint(),
+                "builds": builds,
+            });
+            let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())? + "\n";
+            write_text(out, &text)?;
+            println!(
+                "wrote {} ({} builds, table v{})",
+                out.display(),
+                t.builds.len(),
+                t.table_version
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        AddrlibCommand::Sample {
+            out,
+            variant,
+            pair: true,
+        } => {
+            let _ = variant;
+            let p = fablex_addrlib::testing::patch_pair();
+            std::fs::create_dir_all(out)
+                .map_err(|e| format!("failed to create {}: {e}", out.display()))?;
+            for (name, bytes) in [("patch_old.exe", &p.old), ("patch_new.exe", &p.new)] {
+                let path = out.join(name);
+                std::fs::write(&path, bytes)
+                    .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+            }
+            let table = out.join("fablex-ids.json");
+            write_text(&table, &p.table_json)?;
+            println!(
+                "wrote patch_old.exe, patch_new.exe and fablex-ids.json in {}",
+                out.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        AddrlibCommand::Sample { out, variant, .. } => {
             let game = match variant {
                 0 => sample_game(0, false, false),
                 1 => sample_game(0x40, false, false),
@@ -156,6 +273,96 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn parse_accept(text: &str) -> Result<(String, Accept), String> {
+    let (id, pick) = text
+        .split_once('=')
+        .ok_or_else(|| format!("--accept '{text}': expected ID=#N or ID=0xRVA"))?;
+    let pick = pick.trim();
+    let accept = if let Some(n) = pick.strip_prefix('#') {
+        let n: usize = n
+            .parse()
+            .map_err(|_| format!("--accept '{text}': '{n}' is not a candidate number"))?;
+        if n == 0 {
+            return Err(format!("--accept '{text}': candidates are numbered from 1"));
+        }
+        Accept::Candidate(n)
+    } else {
+        Accept::Function(parse_rva(pick)?)
+    };
+    Ok((id.trim().to_owned(), accept))
+}
+
+fn patch_cmd(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
+    let AddrlibCommand::Patch {
+        table,
+        exe,
+        old_exe,
+        steam_build_id,
+        exe_version,
+        apply,
+        accept,
+        write,
+        report_json,
+        report_md,
+    } = cmd
+    else {
+        unreachable!("patch_cmd() is only called for AddrlibCommand::Patch");
+    };
+    let t = load_table(table)?;
+    let bytes = read(exe)?;
+    let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
+    let old_bytes = old_exe.as_deref().map(read).transpose()?;
+    let old_image = old_bytes
+        .as_deref()
+        .map(PeImage::from_file_bytes)
+        .transpose()
+        .map_err(|e| format!("--old-exe: {e}"))?;
+    let build = NewBuild {
+        exe_sha256: sha256_hex(&bytes),
+        exe_version: exe_version.clone(),
+        steam_build_id: *steam_build_id,
+    };
+    if let (Some(old), Some((latest, _))) = (&old_bytes, t.latest_build()) {
+        let old_sha = sha256_hex(old);
+        if old_sha != latest && old_sha != build.exe_sha256 {
+            eprintln!(
+                "warning: --old-exe ({}) is not the table's latest build ({}); repairs compare against the wrong build",
+                &old_sha[..12],
+                &latest[..12.min(latest.len())]
+            );
+        }
+    }
+    let options = PatchOptions {
+        apply: if apply == "none" {
+            ApplyPolicy::None
+        } else {
+            ApplyPolicy::High
+        },
+        accept: accept
+            .iter()
+            .map(|a| parse_accept(a))
+            .collect::<Result<_, _>>()?,
+    };
+    let (updated, report) = patch(&t, &build, &image, old_image.as_ref(), &options)?;
+    let md = report.to_markdown();
+    println!("{md}");
+    if let Some(path) = report_md {
+        write_text(path, &md)?;
+    }
+    if let Some(path) = report_json {
+        let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        write_text(path, &(json + "\n"))?;
+    }
+    if *write {
+        write_text(table, &updated.to_json().map_err(|e| e.to_string())?)?;
+    }
+    Ok(if report.needs_attention == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_BROKEN_IDS)
+    })
 }
 
 fn parse_rva(text: &str) -> Result<Rva, String> {

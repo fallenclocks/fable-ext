@@ -3,7 +3,7 @@ title: JSON Schemas
 description: Locked Draft 2020-12 JSON Schema contracts for mod manifests, declarative patches, MO2/standalone load order, and per-mod settings descriptions.
 ---
 
-FableExt locks four **JSON Schema Draft 2020-12** input contracts and two output contracts in `schemas/` (served directly from `/schemas/` on this site and verified in CI by `schema_parity` tests).
+FableExt locks four **JSON Schema Draft 2020-12** input contracts and three output contracts in `schemas/` (served directly from `/schemas/` on this site and verified in CI by `schema_parity` tests).
 
 ## 1. Mod Manifest (`manifest.schema.json`)
 
@@ -64,3 +64,9 @@ FableExt locks four **JSON Schema Draft 2020-12** input contracts and two output
 - **Schema file:** [`character_exclusions.schema.json`](/schemas/character_exclusions.schema.json)
 - **Location at runtime:** `FableExtMods/_user/character_exclusions.json` (the player's file, never shipped by a mod).
 - **Fields:** `actors` (persistent actor IDs), `templates` and `tags`. Anything listed here is left alone by every character mod (`FX-I613`).
+
+## 10. Patch-day report (`patch_report.schema.json`)
+
+- **Schema file:** [`patch_report.schema.json`](/schemas/patch_report.schema.json)
+- **Produced by:** `fablex addrlib patch --report-json <file>`
+- **Fields:** `schema` (`fablex.patch-report/1`), `new_build`, optional `baseline` (with `exe_available`), table versions, `counts` per status, `needs_attention`, and `ids`: per ID its `kind`, `status` (`unchanged`, `moved`, `added`, `repaired`, `suspect`, `needs_review`, `unresolved`), RVAs, failed `checks`, scrubbed `attempts`, and `repair` candidates with scores, evidence in words and proposed signatures. Safe to paste. See the [Patch-Day Runbook](/architecture/patch-day-runbook/).

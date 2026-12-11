@@ -99,3 +99,170 @@ fn regen_pipeline_on_sample_builds() {
         assert!(!text.contains("MZ\u{90}") && text.len() < 16 * 1024, "{f}");
     }
 }
+
+/// Patch day end to end: baseline on the old build, `patch` on the new build with the
+/// old EXE, then the accepted fixes, then the published manifest. Every report must
+/// match `schemas/patch_report.schema.json`.
+#[test]
+fn patch_day_pipeline_on_the_sample_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let s = |p: &str| d.join(p).to_string_lossy().into_owned();
+    let schema: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../schemas/patch_report.schema.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let validator = jsonschema::draft202012::new(&schema).unwrap();
+    let check = |path: &str| -> serde_json::Value {
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let errors: Vec<String> = validator.iter_errors(&v).map(|e| e.to_string()).collect();
+        assert!(errors.is_empty(), "{path}: {errors:#?}");
+        v
+    };
+
+    assert_eq!(
+        run(&["addrlib", "sample", "--pair", "--out", &s("")]),
+        ExitCode::SUCCESS
+    );
+    let table = s("fablex-ids.json");
+    assert_eq!(
+        run(&[
+            "addrlib",
+            "regen",
+            "--table",
+            &table,
+            "--exe",
+            &s("patch_old.exe"),
+            "--steam-build-id",
+            "100",
+            "--write"
+        ]),
+        ExitCode::SUCCESS
+    );
+    let original = std::fs::read_to_string(&table).unwrap();
+
+    // Report only: nothing applied, five IDs need attention, table untouched.
+    let code = run(&[
+        "addrlib",
+        "patch",
+        "--table",
+        &table,
+        "--exe",
+        &s("patch_new.exe"),
+        "--old-exe",
+        &s("patch_old.exe"),
+        "--steam-build-id",
+        "200",
+        "--apply",
+        "none",
+        "--report-json",
+        &s("r0.json"),
+    ]);
+    assert_eq!(code, ExitCode::from(2));
+    let r0 = check(&s("r0.json"));
+    assert_eq!(r0["needs_attention"], 5);
+    assert_eq!(std::fs::read_to_string(&table).unwrap(), original);
+
+    // Automatic: the three sure repairs are applied.
+    let code = run(&[
+        "addrlib",
+        "patch",
+        "--table",
+        &table,
+        "--exe",
+        &s("patch_new.exe"),
+        "--old-exe",
+        &s("patch_old.exe"),
+        "--steam-build-id",
+        "200",
+        "--write",
+        "--report-json",
+        &s("r1.json"),
+        "--report-md",
+        &s("r1.md"),
+    ]);
+    assert_eq!(code, ExitCode::from(2));
+    let r1 = check(&s("r1.json"));
+    assert_eq!(r1["counts"]["repaired"], 3);
+    assert_eq!(r1["needs_attention"], 2);
+
+    // With accepts (what the agent writes to accept.txt), from the original table.
+    std::fs::write(&table, &original).unwrap();
+    let code = run(&[
+        "addrlib",
+        "patch",
+        "--table",
+        &table,
+        "--exe",
+        &s("patch_new.exe"),
+        "--old-exe",
+        &s("patch_old.exe"),
+        "--steam-build-id",
+        "200",
+        "--write",
+        "--report-json",
+        &s("r2.json"),
+        "--accept",
+        "game.zeta=#1",
+        "--accept",
+        "game.delta=#1",
+    ]);
+    assert_eq!(code, ExitCode::SUCCESS);
+    let r2 = check(&s("r2.json"));
+    assert_eq!(r2["needs_attention"], 0);
+    assert_eq!(run(&["addrlib", "validate", &table]), ExitCode::SUCCESS);
+
+    // Bad accepts are refused before anything is written.
+    let cli = Cli::parse_from([
+        "fablex",
+        "addrlib",
+        "patch",
+        "--table",
+        &table,
+        "--exe",
+        &s("patch_new.exe"),
+        "--accept",
+        "game.zeta=#0",
+    ]);
+    let Commands::Addrlib(a) = cli.command else {
+        unreachable!()
+    };
+    assert!(execute(&a).is_err());
+
+    // What the publish workflow ships.
+    assert_eq!(
+        run(&[
+            "addrlib",
+            "manifest",
+            "--table",
+            &table,
+            "--out",
+            &s("sb.json")
+        ]),
+        ExitCode::SUCCESS
+    );
+    let sb: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(s("sb.json")).unwrap()).unwrap();
+    assert_eq!(sb["schema"], "fablex.supported-builds/1");
+    assert_eq!(sb["builds"].as_array().unwrap().len(), 2);
+
+    // The drill passes on the pair.
+    assert_eq!(
+        run(&[
+            "addrlib",
+            "drill",
+            "--old-exe",
+            &s("patch_old.exe"),
+            "--new-exe",
+            &s("patch_new.exe"),
+            "--samples",
+            "30"
+        ]),
+        ExitCode::SUCCESS
+    );
+}

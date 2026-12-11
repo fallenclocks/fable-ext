@@ -1,5 +1,17 @@
 name = "fable-ext"
 compatibility_date = "2026-04-01"
+main = "./worker/index.js"
+
+# The docs live at https://fablex.dev. Deploying attaches these Custom Domains
+# (Cloudflare creates the DNS records and certificates); the fablex.dev zone
+# must be in the same Cloudflare account. www and the old workers.dev address
+# redirect to the apex in worker/index.js.
+routes = [
+  { pattern = "fablex.dev", custom_domain = true },
+  { pattern = "www.fablex.dev", custom_domain = true },
+]
+workers_dev = true
+
 # Pull-request Previews (Workers Builds runs `npx wrangler preview` on non-main
 # branches). The block can stay empty: the docs site is static assets only.
 preview_urls = true
@@ -7,5 +19,9 @@ previews = { }
 
 [assets]
 directory = "./dist"
+binding = "ASSETS"
 not_found_handling = "404-page"
 html_handling = "auto-trailing-slash"
+# The Worker runs first only to redirect alternate hostnames; it hands every
+# other request straight to the static assets.
+run_worker_first = true

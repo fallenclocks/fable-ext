@@ -4,7 +4,7 @@ import starlightLinksValidator from 'starlight-links-validator';
 import { sidebar } from './src/sidebar.mjs';
 
 export default defineConfig({
-  site: 'https://fable-ext-docs.pages.dev',
+  site: 'https://fablex.dev',
   output: 'static',
   integrations: [
     starlight({

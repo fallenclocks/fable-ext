@@ -7,7 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { getCollection, type CollectionEntry } from 'astro:content';
 import { sidebar } from '../sidebar.mjs';
 
-export const SITE = 'https://fable-ext-docs.pages.dev';
+export const SITE = 'https://fablex.dev';
 
 type Doc = CollectionEntry<'docs'>;
 type SidebarItem = { label: string; slug?: string; items?: SidebarItem[] };
