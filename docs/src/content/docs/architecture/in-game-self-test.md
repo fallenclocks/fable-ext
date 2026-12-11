@@ -31,6 +31,7 @@ The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results
 * A case is marked `started` only when the runner begins work on it, so if the game dies the last started case without a result names what was running.
 * World-dependent cases wait for `on_world_ready`, otherwise they `SKIP` with "world not loaded". The stand-in has no real world hook yet, so `dev.world_ready_after_frames` fires it.
 * `world.hook` checks where world-ready came from: `PASS` when the `game.world_loaded` lifecycle hook fired it, `SKIP` when the ID table has no `game.world_loaded` for this build (the stand-in, and Fable before its IDs are picked), `FAIL` when the hook is installed but the frame-count fallback fired first.
+* `explorer.index` builds the Game Object Explorer's type index from the game's own RTTI in the background: `PASS` with the type and ID counts once it is done and a read of the game's image header through checked memory works, `SKIP` when the game has no MSVC RTTI, `FAIL` on an indexing or memory error. Nothing is written to game memory.
 * Each layer (runtime, Lua, native) has a **canary** that must `FAIL`. The report shows a failed canary as "OK (canary)"; a passing canary means the harness is broken.
 * A planned case with no result for the run's nonce counts as `FAIL`. The game's exit code is ignored.
 * `domains.contract` reports `SKIP` while the gameplay domains are mock-backed, so an in-game run never passes against mock state.

@@ -1036,11 +1036,17 @@ mod tests {
         c.submit("types char");
         let t = texts(&mut c).join("\n");
         assert!(t.contains("2 types (mock game)"), "{t}");
-        assert!(t.contains("game::PlayerCharacter  3 slots  5 fields  vtable 0x"), "{t}");
+        assert!(
+            t.contains("game::PlayerCharacter  3 slots  5 fields  vtable 0x"),
+            "{t}"
+        );
         c.submit("type game::PlayerCharacter");
         let t = texts(&mut c).join("\n");
         assert!(t.contains("bases: game::Character -> game::Actor"), "{t}");
-        assert!(t.contains("+0x130  f32  character.health  (from game::Character)"), "{t}");
+        assert!(
+            t.contains("+0x130  f32  character.health  (from game::Character)"),
+            "{t}"
+        );
         assert!(t.contains("character.apply_damage"), "{t}");
         assert!(t.contains("instance 0x200000000 (via mock)"), "{t}");
         c.submit("inspect world.player_singleton");
@@ -1054,7 +1060,10 @@ mod tests {
             "player.gold  field i32  resolved  +0x1A0  (scan)"
         );
         c.submit("type Nope");
-        assert!(texts(&mut c).last().unwrap().contains("no type named 'Nope'"));
+        assert!(texts(&mut c)
+            .last()
+            .unwrap()
+            .contains("no type named 'Nope'"));
         c.submit("inspect");
         assert!(texts(&mut c).last().unwrap().starts_with("usage: inspect"));
     }

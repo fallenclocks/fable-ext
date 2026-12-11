@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use fablex_addrlib::{resolve, Catalog, CatalogExplorer, IdTable, MockWorld, PeImage, ResolveOptions};
+use fablex_addrlib::{
+    resolve, Catalog, CatalogExplorer, IdTable, MockWorld, PeImage, ResolveOptions,
+};
 use fablex_bridge_api::Explorer;
 use fablex_script::explorer_text;
 use serde::Serialize;
@@ -14,7 +16,9 @@ use crate::cli::{ExploreArgs, ExploreCommand};
 
 fn explorer(args: &ExploreArgs) -> Result<Box<dyn Explorer>, String> {
     if args.mock {
-        return Ok(Box::new(fablex_addrlib::mock_explorer(Arc::new(MockWorld::new(0, 0)))));
+        return Ok(Box::new(fablex_addrlib::mock_explorer(Arc::new(
+            MockWorld::new(0, 0),
+        ))));
     }
     let Some(exe) = &args.exe else {
         return Err("give --mock, or --exe <game.exe> (with --table <fablex-ids.json>)".to_owned());
@@ -22,7 +26,10 @@ fn explorer(args: &ExploreArgs) -> Result<Box<dyn Explorer>, String> {
     let bytes = std::fs::read(exe).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
     let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
     let table_path = args.table.clone().or_else(|| {
-        let p = exe.parent().unwrap_or(Path::new(".")).join("fablex-ids.json");
+        let p = exe
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("fablex-ids.json");
         p.is_file().then_some(p)
     });
     let table = table_path
@@ -73,7 +80,9 @@ pub fn execute(args: &ExploreArgs) -> Result<ExitCode, String> {
         }
         ExploreCommand::Type { name } => {
             let Some(d) = ex.type_detail(name) else {
-                return Err(format!("no type named '{name}' (see `fablex explore types`)"));
+                return Err(format!(
+                    "no type named '{name}' (see `fablex explore types`)"
+                ));
             };
             let instances = ex.instances(&d.summary.name);
             let lines = explorer_text::type_detail_lines(&d, &instances);

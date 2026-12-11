@@ -49,7 +49,7 @@ pub use error::{
     ERROR_CODE_SIGNATURE_AMBIGUOUS, ERROR_CODE_SIGNATURE_UNRESOLVED,
 };
 pub use explorer::{
-    parse_address, undecorate_type_name, ExplorerId, ExplorerIdKind, Explorer, FieldReading,
+    parse_address, undecorate_type_name, Explorer, ExplorerId, ExplorerIdKind, FieldReading,
     FieldValue, InstanceRef, KnownField, MemoryAccess, ObjectView, TypeDetail, TypeSummary,
     ValueType, VtableSlot, WordReading, MAX_INSPECT_BYTES,
 };

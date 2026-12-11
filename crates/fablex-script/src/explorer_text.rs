@@ -54,7 +54,10 @@ pub fn type_detail_lines(d: &TypeDetail, instances: &[InstanceRef]) -> Vec<Strin
         out.push(format!("  vtable {}  {} slots", hex(vt), s.slot_count));
     }
     for (off, vt) in &d.secondary_vtables {
-        out.push(format!("  vtable {} for the subobject at +0x{off:X}", hex(*vt)));
+        out.push(format!(
+            "  vtable {} for the subobject at +0x{off:X}",
+            hex(*vt)
+        ));
     }
     for slot in &d.slots {
         let ids = if slot.ids.is_empty() {
@@ -153,7 +156,11 @@ pub fn object_lines(v: &ObjectView) -> Vec<String> {
     let mut zeros = 0usize;
     let flush = |out: &mut Vec<String>, zeros: &mut usize| {
         if *zeros > 0 {
-            out.push(format!("  ...    {} zero word{}", zeros, if *zeros == 1 { "" } else { "s" }));
+            out.push(format!(
+                "  ...    {} zero word{}",
+                zeros,
+                if *zeros == 1 { "" } else { "s" }
+            ));
             *zeros = 0;
         }
     };

@@ -1255,6 +1255,7 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
             frame: rt.frames_ticked,
         },
     );
+    crate::explorer_window::selftest_step(rt.frames_ticked);
     let deferred = crate::selftest::tick(&facts);
     if crate::selftest::wants_contract() {
         // The real bridge: domains it has not implemented against the game report SKIP.

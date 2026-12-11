@@ -117,12 +117,16 @@ impl Catalog {
                         ids_by_address.entry(v).or_default().push(name.clone());
                     }
                 }
-                let owner_type = entry.field.as_ref().map(|f| readable(&f.owner)).or_else(|| {
-                    entry.signatures.iter().find_map(|s| match s {
-                        Signature::VtableSlot { type_name, .. } => Some(readable(type_name)),
-                        _ => None,
-                    })
-                });
+                let owner_type = entry
+                    .field
+                    .as_ref()
+                    .map(|f| readable(&f.owner))
+                    .or_else(|| {
+                        entry.signatures.iter().find_map(|s| match s {
+                            Signature::VtableSlot { type_name, .. } => Some(readable(type_name)),
+                            _ => None,
+                        })
+                    });
                 let error = match (resolved, resolution) {
                     (Some(_), _) => None,
                     (None, Some(r)) => Some(r.failed.get(name).map_or_else(
@@ -192,12 +196,15 @@ impl Catalog {
             .filter(|id| id.kind == ExplorerIdKind::FieldOffset)
             .filter_map(|id| {
                 let owner = id.owner_type.clone()?;
-                lineage.iter().any(|l| l.eq_ignore_ascii_case(&owner)).then(|| KnownField {
-                    id: id.name.clone(),
-                    offset: id.value.and_then(|v| u32::try_from(v).ok()),
-                    value_type: id.value_type.unwrap_or(fablex_bridge_api::ValueType::U64),
-                    owner,
-                })
+                lineage
+                    .iter()
+                    .any(|l| l.eq_ignore_ascii_case(&owner))
+                    .then(|| KnownField {
+                        id: id.name.clone(),
+                        offset: id.value.and_then(|v| u32::try_from(v).ok()),
+                        value_type: id.value_type.unwrap_or(fablex_bridge_api::ValueType::U64),
+                        owner,
+                    })
             })
             .collect();
         out.sort_by_key(|f| (f.offset.unwrap_or(u32::MAX), f.id.clone()));
@@ -266,12 +273,13 @@ impl CatalogExplorer {
     pub fn with_instances(mut self, instances: BTreeMap<String, Vec<u64>>, via: &str) -> Self {
         for (ty, addrs) in instances {
             let key = readable(&ty);
-            self.instances.entry(key).or_default().extend(addrs.into_iter().map(|a| {
-                InstanceRef {
+            self.instances
+                .entry(key)
+                .or_default()
+                .extend(addrs.into_iter().map(|a| InstanceRef {
                     address: a,
                     via: via.to_owned(),
-                }
-            }));
+                }));
         }
         self
     }
@@ -335,11 +343,10 @@ impl CatalogExplorer {
             };
         }
         if self.catalog.is_code(raw) {
-            return self
-                .catalog
-                .ids_by_address
-                .get(&raw)
-                .map_or_else(|| "code".to_owned(), |ids| format!("code: {}", ids.join(", ")));
+            return self.catalog.ids_by_address.get(&raw).map_or_else(
+                || "code".to_owned(),
+                |ids| format!("code: {}", ids.join(", ")),
+            );
         }
         if raw > 0x1_0000 && offset > 0 {
             if let Some(vt) = self.read_u64(raw) {
@@ -397,7 +404,8 @@ impl Explorer for CatalogExplorer {
                         .enumerate()
                         .map(|(i, r)| {
                             let target = r.to_address(cat.load_base);
-                            let slot_ids = cat.ids_by_address.get(&target).cloned().unwrap_or_default();
+                            let slot_ids =
+                                cat.ids_by_address.get(&target).cloned().unwrap_or_default();
                             VtableSlot {
                                 index: i as u32,
                                 target,
@@ -470,12 +478,19 @@ impl Explorer for CatalogExplorer {
             .flat_map(|(_, v)| v.iter().cloned())
             .collect();
         // Globals that point at an object of this type (singletons).
-        for id in self.catalog.ids.iter().filter(|i| i.kind == ExplorerIdKind::Data) {
+        for id in self
+            .catalog
+            .ids
+            .iter()
+            .filter(|i| i.kind == ExplorerIdKind::Data)
+        {
             let Some(at) = id.value else { continue };
             let Some(ptr) = self.read_u64(at).filter(|p| *p != 0) else {
                 continue;
             };
-            let Some(vt) = self.read_u64(ptr) else { continue };
+            let Some(vt) = self.read_u64(ptr) else {
+                continue;
+            };
             if self
                 .catalog
                 .type_of_vtable(vt)
@@ -566,7 +581,13 @@ pub fn mock_explorer(world: Arc<crate::mockworld::MockWorld>) -> CatalogExplorer
     let image = PeImage::from_mapped(&mapped, world.load_base()).expect("mock image parses");
     let table = crate::mockworld::MockWorld::table();
     let res = crate::resolver::resolve(&table, "mock", &image, &Default::default());
-    let catalog = Catalog::build("mock game", Some(&image), world.load_base(), Some(&table), Some(&res));
+    let catalog = Catalog::build(
+        "mock game",
+        Some(&image),
+        world.load_base(),
+        Some(&table),
+        Some(&res),
+    );
     let instances = world.instances();
     CatalogExplorer::new(Arc::new(catalog), Some(world as Arc<dyn MemoryAccess>))
         .with_instances(instances, "mock")
@@ -628,20 +649,37 @@ mod tests {
         let v = ex.inspect("world.player_singleton").unwrap();
         assert_eq!(v.address, PLAYER_ADDRESS);
         assert_eq!(v.type_name.as_deref(), Some("game::PlayerCharacter"));
-        let health = v.fields.iter().find(|f| f.field.id == "character.health").unwrap();
+        let health = v
+            .fields
+            .iter()
+            .find(|f| f.field.id == "character.health")
+            .unwrap();
         assert_eq!(health.value, Ok(FieldValue::Float(100.0)));
-        let gold = v.fields.iter().find(|f| f.field.id == "player.gold").unwrap();
+        let gold = v
+            .fields
+            .iter()
+            .find(|f| f.field.id == "player.gold")
+            .unwrap();
         assert_eq!(gold.value, Ok(FieldValue::Int(250)));
-        assert!(v.words[0].hint.starts_with("vtable of game::PlayerCharacter"));
+        assert!(v.words[0]
+            .hint
+            .starts_with("vtable of game::PlayerCharacter"));
         // The inventory pointer is past the first 0x100 bytes, so it is read separately.
-        let inv = v.fields.iter().find(|f| f.field.id == "player.inventory").unwrap();
+        let inv = v
+            .fields
+            .iter()
+            .find(|f| f.field.id == "player.inventory")
+            .unwrap();
         assert_eq!(inv.value, Ok(FieldValue::Int(INVENTORY_ADDRESS as i64)));
 
         let npc = ex.inspect(&format!("0x{NPC_ADDRESS:X}")).unwrap();
         assert_eq!(npc.type_name.as_deref(), Some("game::Character"));
         assert!(npc.fields.iter().all(|f| f.field.id != "player.gold"));
 
-        assert!(ex.inspect("character.health").unwrap_err().contains("field_offset"));
+        assert!(ex
+            .inspect("character.health")
+            .unwrap_err()
+            .contains("field_offset"));
         assert!(ex.inspect("0x10").is_err());
     }
 

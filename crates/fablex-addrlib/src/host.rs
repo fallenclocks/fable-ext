@@ -96,7 +96,9 @@ pub trait Addressing: Send + Sync {
 
     /// `true` when `id` resolved on this build, whatever its kind (used for `requires_ids`).
     fn is_resolved(&self, id: &str) -> Result<(), String> {
-        self.resolve_id(id).map(|_| ()).or_else(|why| self.field(id).map(|_| ()).map_err(|_| why))
+        self.resolve_id(id)
+            .map(|_| ())
+            .or_else(|why| self.field(id).map(|_| ()).map_err(|_| why))
     }
 }
 
@@ -135,6 +137,9 @@ pub fn write_field(
     if object == 0 {
         return Err(format!("cannot write '{id}' of a null object"));
     }
-    let bytes = field.value_type.encode(value).map_err(|e| format!("'{id}': {e}"))?;
+    let bytes = field
+        .value_type
+        .encode(value)
+        .map_err(|e| format!("'{id}': {e}"))?;
     memory.write(object.wrapping_add(u64::from(field.offset)), &bytes)
 }

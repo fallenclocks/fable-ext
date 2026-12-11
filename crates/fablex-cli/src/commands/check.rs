@@ -200,7 +200,10 @@ pub fn check_field_ids(
     mod_dir: Option<&Path>,
 ) -> Vec<Diagnostic> {
     use fablex_addrlib::IdKind;
-    let has_plugins = manifest.tiers.as_ref().is_some_and(|t| !t.plugins.is_empty());
+    let has_plugins = manifest
+        .tiers
+        .as_ref()
+        .is_some_and(|t| !t.plugins.is_empty());
     if !has_plugins || manifest.requires_ids.is_empty() {
         return Vec::new();
     }
@@ -700,7 +703,12 @@ mod field_id_tests {
     #[test]
     fn warns_only_for_native_plugins_without_field_ids_in_a_field_area() {
         let table = fablex_addrlib::MockWorld::table();
-        let warn = check_field_ids("m", &manifest(true, &["character.apply_damage"]), &table, None);
+        let warn = check_field_ids(
+            "m",
+            &manifest(true, &["character.apply_damage"]),
+            &table,
+            None,
+        );
         assert_eq!(warn.len(), 1);
         assert_eq!(warn[0].code, ErrorCode::FxE305);
         assert!(warn[0].to_string().contains("character"), "{}", warn[0]);

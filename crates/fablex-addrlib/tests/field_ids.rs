@@ -16,7 +16,8 @@ fn table_with(extra: &str) -> Result<IdTable, String> {
 
 #[test]
 fn validation_rules() {
-    let disp = r#"{ "kind": "field_disp", "pattern": "8B 81 ?? ?? ?? ?? C3", "disp_at": 2, "size": 4 }"#;
+    let disp =
+        r#"{ "kind": "field_disp", "pattern": "8B 81 ?? ?? ?? ?? C3", "disp_at": 2, "size": 4 }"#;
     let ok = format!(
         r#""player.gold": {{ "kind": "field_offset", "field": {{ "owner": "Player", "type": "i32" }}, "signatures": [{disp}] }}"#
     );
@@ -115,7 +116,8 @@ fn stored_offsets_win_per_build_and_scan_covers_unknown_builds() {
 fn a_field_signature_that_reads_nonsense_fails_narrowly() {
     // disp8 at `48 83 ..` reads 0x83, which sign-extends to a negative offset.
     let mut table = MockWorld::table();
-    let json = r#"{ "kind": "field_disp", "pattern": "48 83 EC 28 48 8B 05", "disp_at": 1, "size": 1 }"#;
+    let json =
+        r#"{ "kind": "field_disp", "pattern": "48 83 EC 28 48 8B 05", "disp_at": 1, "size": 1 }"#;
     table.ids.get_mut("character.health").unwrap().signatures =
         vec![serde_json::from_str(json).unwrap()];
     table.validate().unwrap();

@@ -13,7 +13,9 @@ use std::sync::Mutex;
 use fablex_bridge_api::MemoryAccess;
 
 use crate::table::IdTable;
-use crate::testing::{section_rva, Blob, PeBuilder, DEFAULT_IMAGE_BASE, SCN_CODE, SCN_DATA, SCN_RDATA};
+use crate::testing::{
+    section_rva, Blob, PeBuilder, DEFAULT_IMAGE_BASE, SCN_CODE, SCN_DATA, SCN_RDATA,
+};
 
 /// Where the mock heap starts.
 pub const HEAP_BASE: u64 = 0x2_0000_0000;
@@ -99,19 +101,54 @@ impl MockWorld {
 
         // Functions. Each starts with distinct bytes so its pattern stays unique.
         let dtor = text.put(0x100 + s, &[0x48, 0x89, 0x5C, 0x24, 0x08, 0xC3]);
-        let get_pos = text.put(
-            0x140 + s,
-            &[0x48, 0x83, 0xEC, 0x18, 0xF3, 0x0F, 0x10, 0x41],
-        );
+        let get_pos = text.put(0x140 + s, &[0x48, 0x83, 0xEC, 0x18, 0xF3, 0x0F, 0x10, 0x41]);
         text.put(0x148 + s, &[offsets.position_x as u8, 0xC3]);
-        put_disp32(&mut text, 0x200 + s, &[0x48, 0x83, 0xEC, 0x28], &[0xF3, 0x0F, 0x10, 0x81], offsets.health);
-        put_disp32(&mut text, 0x240 + s, &[0x48, 0x83, 0xEC, 0x38], &[0xF3, 0x0F, 0x10, 0x81], offsets.max_health);
+        put_disp32(
+            &mut text,
+            0x200 + s,
+            &[0x48, 0x83, 0xEC, 0x28],
+            &[0xF3, 0x0F, 0x10, 0x81],
+            offsets.health,
+        );
+        put_disp32(
+            &mut text,
+            0x240 + s,
+            &[0x48, 0x83, 0xEC, 0x38],
+            &[0xF3, 0x0F, 0x10, 0x81],
+            offsets.max_health,
+        );
         let apply_damage = text.put(0x280 + s, &[0x48, 0x89, 0x6C, 0x24, 0x10, 0x56, 0x57]);
         let damage_str = rdata.put_cstr(0x10, "ApplyDamage");
         text.put_lea_rcx(0x288 + s, damage_str);
-        put_disp32(&mut text, 0x300 + s, &[0x40, 0x57, 0x48, 0x83, 0xEC, 0x20], &[0x8B, 0x81], offsets.gold);
-        put_disp32(&mut text, 0x340 + s, &[0x40, 0x56, 0x48, 0x83, 0xEC, 0x20], &[0x48, 0x8B, 0x81], offsets.inventory);
-        text.put(0x380 + s, &[0x40, 0x55, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0x41, offsets.count as u8, 0xC3]);
+        put_disp32(
+            &mut text,
+            0x300 + s,
+            &[0x40, 0x57, 0x48, 0x83, 0xEC, 0x20],
+            &[0x8B, 0x81],
+            offsets.gold,
+        );
+        put_disp32(
+            &mut text,
+            0x340 + s,
+            &[0x40, 0x56, 0x48, 0x83, 0xEC, 0x20],
+            &[0x48, 0x8B, 0x81],
+            offsets.inventory,
+        );
+        text.put(
+            0x380 + s,
+            &[
+                0x40,
+                0x55,
+                0x48,
+                0x83,
+                0xEC,
+                0x20,
+                0x8B,
+                0x41,
+                offsets.count as u8,
+                0xC3,
+            ],
+        );
         let inv_dtor = text.put(0x3C0 + s, &[0x48, 0x89, 0x74, 0x24, 0x18, 0xC3]);
         // world.player_singleton is read by `sub rsp, 28h; mov rax, [rip+disp32]`.
         let singleton = data.rva + 0x40;
@@ -183,19 +220,46 @@ impl MockWorld {
         };
         // Player.
         put(PLAYER_ADDRESS, &vtables[2].to_le_bytes());
-        put(PLAYER_ADDRESS + u64::from(offsets.position_x), &12.5f32.to_le_bytes());
-        put(PLAYER_ADDRESS + u64::from(offsets.health), &100.0f32.to_le_bytes());
-        put(PLAYER_ADDRESS + u64::from(offsets.max_health), &100.0f32.to_le_bytes());
-        put(PLAYER_ADDRESS + u64::from(offsets.gold), &250i32.to_le_bytes());
-        put(PLAYER_ADDRESS + u64::from(offsets.inventory), &INVENTORY_ADDRESS.to_le_bytes());
+        put(
+            PLAYER_ADDRESS + u64::from(offsets.position_x),
+            &12.5f32.to_le_bytes(),
+        );
+        put(
+            PLAYER_ADDRESS + u64::from(offsets.health),
+            &100.0f32.to_le_bytes(),
+        );
+        put(
+            PLAYER_ADDRESS + u64::from(offsets.max_health),
+            &100.0f32.to_le_bytes(),
+        );
+        put(
+            PLAYER_ADDRESS + u64::from(offsets.gold),
+            &250i32.to_le_bytes(),
+        );
+        put(
+            PLAYER_ADDRESS + u64::from(offsets.inventory),
+            &INVENTORY_ADDRESS.to_le_bytes(),
+        );
         // Inventory.
         put(INVENTORY_ADDRESS, &vtables[3].to_le_bytes());
-        put(INVENTORY_ADDRESS + u64::from(offsets.count), &3u32.to_le_bytes());
+        put(
+            INVENTORY_ADDRESS + u64::from(offsets.count),
+            &3u32.to_le_bytes(),
+        );
         // A villager.
         put(NPC_ADDRESS, &vtables[1].to_le_bytes());
-        put(NPC_ADDRESS + u64::from(offsets.position_x), &(-4.0f32).to_le_bytes());
-        put(NPC_ADDRESS + u64::from(offsets.health), &40.0f32.to_le_bytes());
-        put(NPC_ADDRESS + u64::from(offsets.max_health), &60.0f32.to_le_bytes());
+        put(
+            NPC_ADDRESS + u64::from(offsets.position_x),
+            &(-4.0f32).to_le_bytes(),
+        );
+        put(
+            NPC_ADDRESS + u64::from(offsets.health),
+            &40.0f32.to_le_bytes(),
+        );
+        put(
+            NPC_ADDRESS + u64::from(offsets.max_health),
+            &60.0f32.to_le_bytes(),
+        );
 
         let mapped = builder.build_mapped();
         Self {
@@ -216,7 +280,10 @@ impl MockWorld {
     /// The image as the loader maps it at [`DEFAULT_IMAGE_BASE`] (with current `.data`).
     #[must_use]
     pub fn image_mapped(&self) -> Vec<u8> {
-        self.mapped.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.mapped
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Load base of the mapped image.
@@ -284,7 +351,11 @@ impl MockWorld {
 impl MemoryAccess for MockWorld {
     fn read(&self, address: u64, out: &mut [u8]) -> Result<(), String> {
         let len = out.len() as u64;
-        let fail = || Err(format!("0x{address:X}: no readable memory in the mock game"));
+        let fail = || {
+            Err(format!(
+                "0x{address:X}: no readable memory in the mock game"
+            ))
+        };
         if address >= HEAP_BASE && address + len <= HEAP_BASE + HEAP_SIZE as u64 {
             let heap = self.heap.lock().unwrap_or_else(|e| e.into_inner());
             let at = (address - HEAP_BASE) as usize;
@@ -339,8 +410,8 @@ impl MockAddressing {
     #[must_use]
     pub fn new(world: std::sync::Arc<MockWorld>) -> Self {
         let mapped = world.image_mapped();
-        let image = crate::PeImage::from_mapped(&mapped, world.load_base())
-            .expect("mock image parses");
+        let image =
+            crate::PeImage::from_mapped(&mapped, world.load_base()).expect("mock image parses");
         let table = MockWorld::table();
         let resolution = crate::resolve(&table, "mock", &image, &crate::ResolveOptions::default());
         Self {
@@ -447,7 +518,12 @@ mod tests {
             let world = MockWorld::new(code_shift, field_shift);
             let bytes = world.image_file();
             let image = PeImage::from_file_bytes(&bytes).unwrap();
-            let res = resolve(&MockWorld::table(), "mock", &image, &ResolveOptions::default());
+            let res = resolve(
+                &MockWorld::table(),
+                "mock",
+                &image,
+                &ResolveOptions::default(),
+            );
             assert!(res.failed.is_empty(), "{:?}", res.failed);
             let o = world.offsets;
             for (id, want) in [
@@ -473,7 +549,9 @@ mod tests {
         assert!(world
             .write(DEFAULT_IMAGE_BASE + u64::from(section_rva(0)), &[0x90])
             .is_err());
-        world.write(PLAYER_ADDRESS + 0x130, &5.0f32.to_le_bytes()).unwrap();
+        world
+            .write(PLAYER_ADDRESS + 0x130, &5.0f32.to_le_bytes())
+            .unwrap();
         world.read(PLAYER_ADDRESS + 0x130, &mut b).unwrap();
         assert_eq!(f32::from_le_bytes(b), 5.0);
     }

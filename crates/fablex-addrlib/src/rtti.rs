@@ -227,9 +227,17 @@ mod tests {
         let names: Vec<&str> = classes.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
             names,
-            ["Inventory", "game::Actor", "game::Character", "game::PlayerCharacter"]
+            [
+                "Inventory",
+                "game::Actor",
+                "game::Character",
+                "game::PlayerCharacter"
+            ]
         );
-        let player = classes.iter().find(|c| c.name.ends_with("PlayerCharacter")).unwrap();
+        let player = classes
+            .iter()
+            .find(|c| c.name.ends_with("PlayerCharacter"))
+            .unwrap();
         assert_eq!(player.decorated, ".?AVPlayerCharacter@game@@");
         assert_eq!(
             player.bases,

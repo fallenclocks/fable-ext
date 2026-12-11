@@ -74,8 +74,10 @@ impl std::fmt::Debug for GameExplorer {
 }
 
 fn label_for(host: &AddressingHost) -> String {
-    host.resolution()
-        .map_or_else(|| "game (no ID table)".to_owned(), |r| format!("game, {}", r.build_label()))
+    host.resolution().map_or_else(
+        || "game (no ID table)".to_owned(),
+        |r| format!("game, {}", r.build_label()),
+    )
 }
 
 impl GameExplorer {
@@ -142,7 +144,10 @@ impl GameExplorer {
     }
 
     /// Blocks until the index is built (tests and the self-test).
-    pub fn wait_indexed(&self, timeout: std::time::Duration) -> Option<&Result<CatalogExplorer, String>> {
+    pub fn wait_indexed(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Option<&Result<CatalogExplorer, String>> {
         self.start_indexing();
         let until = std::time::Instant::now() + timeout;
         while std::time::Instant::now() < until {
@@ -199,7 +204,10 @@ pub fn parse_hotkey(text: Option<&str>) -> (KeyChord, Option<String>) {
         None => (default, None),
         Some(t) => match KeyChord::parse(t) {
             Ok(k) => (k, None),
-            Err(e) => (default, Some(format!("{e}; using {DEFAULT_EXPLORER_HOTKEY}"))),
+            Err(e) => (
+                default,
+                Some(format!("{e}; using {DEFAULT_EXPLORER_HOTKEY}")),
+            ),
         },
     }
 }
@@ -234,7 +242,11 @@ pub fn register(registry: &OverlayUiRegistry, hotkey: KeyChord) -> Result<UiWind
         draw(ui, &mut lock(&state), current().as_deref());
     });
     registry
-        .register_window(crate::console_window::CONSOLE_OWNER, window_spec(hotkey), cb)
+        .register_window(
+            crate::console_window::CONSOLE_OWNER,
+            window_spec(hotkey),
+            cb,
+        )
         .map_err(|e| e.to_string())
 }
 
@@ -276,7 +288,11 @@ fn draw_types(ui: &mut dyn WidgetUi, st: &mut UiState, ex: &dyn Explorer) {
     if stale {
         st.types_cache = Some((st.type_filter.clone(), ex.types(&st.type_filter)));
     }
-    let types = st.types_cache.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+    let types = st
+        .types_cache
+        .as_ref()
+        .map(|(_, t)| t.clone())
+        .unwrap_or_default();
     if types.is_empty() {
         ui.text_disabled(if ex.indexing() {
             "Indexing the game's types..."
@@ -295,7 +311,10 @@ fn draw_types(ui: &mut dyn WidgetUi, st: &mut UiState, ex: &dyn Explorer) {
             }
         }
         if types.len() > MAX_ROWS {
-            ui.text_disabled(&format!("... {} more; type to filter", types.len() - MAX_ROWS));
+            ui.text_disabled(&format!(
+                "... {} more; type to filter",
+                types.len() - MAX_ROWS
+            ));
         }
     });
     if let Some(name) = clicked {
@@ -325,7 +344,10 @@ fn draw_types(ui: &mut dyn WidgetUi, st: &mut UiState, ex: &dyn Explorer) {
         copy_button(ui, &d.summary.decorated);
     }
     ui.child("type_detail", [0.0, 0.0], false, &mut |ui| {
-        for line in explorer_text::type_detail_lines(&d, &[]).into_iter().skip(1) {
+        for line in explorer_text::type_detail_lines(&d, &[])
+            .into_iter()
+            .skip(1)
+        {
             ui.text(&line);
         }
         for f in &d.fields {
@@ -406,6 +428,118 @@ fn draw_inspect(ui: &mut dyn WidgetUi, st: &mut UiState, ex: &dyn Explorer) {
     }
 }
 
+// ----------------------------------------------------------------------------
+// Self-test case explorer.index
+// ----------------------------------------------------------------------------
+
+const CASE_INDEX: &str = "explorer.index";
+static TEST_SINCE: Mutex<Option<u64>> = Mutex::new(None);
+
+/// One self-test tick for `explorer.index`: the type index builds from the running game
+/// and game memory is readable (the image header at the load base). Runtime lock held.
+pub fn selftest_step(frame: u64) {
+    use crate::selftest::{mark_started, runtime_result, waits_for, Status};
+    if !waits_for(CASE_INDEX) {
+        return;
+    }
+    let mut since = lock(&TEST_SINCE);
+    let Some(ex) = current() else {
+        if frame > 600 {
+            runtime_result(
+                CASE_INDEX,
+                Status::Fail,
+                "no explorer was attached at Stage 1",
+                frame,
+            );
+        }
+        return;
+    };
+    let start = *since.get_or_insert_with(|| {
+        mark_started(CASE_INDEX, frame);
+        frame
+    });
+    let types = ex.types("");
+    if ex.indexing() {
+        if frame.saturating_sub(start) > 3600 {
+            runtime_result(
+                CASE_INDEX,
+                Status::Fail,
+                "type index not built after 3600 frames",
+                frame,
+            );
+        }
+        return;
+    }
+    let label = ex.source_label();
+    if label.contains("not available on this platform") {
+        runtime_result(CASE_INDEX, Status::Skip, &label, frame);
+        return;
+    }
+    if label.contains("types unavailable") {
+        runtime_result(CASE_INDEX, Status::Fail, &label, frame);
+        return;
+    }
+    // Memory: the image's own "MZ" through the same checked reader the field accessors use.
+    let mem = crate::addressing::active().and_then(|h| {
+        let m = h.memory()?;
+        let mut b = [0u8; 2];
+        Some(m.read(h.load_base(), &mut b).map(|()| b))
+    });
+    match mem {
+        Some(Ok(b)) if &b == b"MZ" => {}
+        Some(Ok(b)) => {
+            return runtime_result(
+                CASE_INDEX,
+                Status::Fail,
+                &format!("image header read as {b:02X?}, not MZ"),
+                frame,
+            )
+        }
+        Some(Err(e)) => {
+            return runtime_result(
+                CASE_INDEX,
+                Status::Fail,
+                &format!("memory read failed: {e}"),
+                frame,
+            )
+        }
+        None => {
+            return runtime_result(
+                CASE_INDEX,
+                Status::Skip,
+                "no checked memory access in this runtime",
+                frame,
+            )
+        }
+    }
+    let ids = ex.ids("").len();
+    if types.is_empty() {
+        runtime_result(
+            CASE_INDEX,
+            Status::Skip,
+            &format!("index built but no MSVC RTTI classes found in this EXE; {ids} IDs listed"),
+            frame,
+        );
+        return;
+    }
+    let with_slots = types.iter().filter(|t| t.slot_count > 0).count();
+    let example = types
+        .iter()
+        .max_by_key(|t| t.slot_count)
+        .map(|t| format!("{} ({} slots)", t.name, t.slot_count))
+        .unwrap_or_default();
+    runtime_result(
+        CASE_INDEX,
+        Status::Pass,
+        &format!(
+            "{} RTTI types ({with_slots} with vtable slots), {} frames to index; largest {example}; {ids} IDs; memory reads OK",
+            types.len(),
+            frame.saturating_sub(start)
+        ),
+        frame,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,7 +547,9 @@ mod tests {
     use fablex_bridge_api::RecordingUi;
 
     fn mock() -> Arc<dyn Explorer> {
-        Arc::new(fablex_addrlib::mock_explorer(Arc::new(MockWorld::new(0, 0))))
+        Arc::new(fablex_addrlib::mock_explorer(Arc::new(MockWorld::new(
+            0, 0,
+        ))))
     }
 
     #[test]
@@ -438,7 +574,11 @@ mod tests {
         ui.click("Copy##character.health");
         draw(&mut ui, &mut st, Some(ex.as_ref()));
         assert!(ui.drew("clipboard:character.health"), "{:?}", ui.log);
-        assert!(ui.entries("text:  bases: game::Character -> game::Actor").len() == 1);
+        assert!(
+            ui.entries("text:  bases: game::Character -> game::Actor")
+                .len()
+                == 1
+        );
         // The instance button fills the Inspect tab.
         let mut ui = RecordingUi::new();
         ui.click("Inspect##i200000000");
@@ -452,7 +592,8 @@ mod tests {
         let ex = mock();
         let mut st = UiState::default();
         let mut ui = RecordingUi::new();
-        ui.selected_tabs.insert("explorer_tabs".into(), "IDs".into());
+        ui.selected_tabs
+            .insert("explorer_tabs".into(), "IDs".into());
         ui.type_text("##id_filter", "gold", false);
         ui.click("Copy##player.gold");
         draw(&mut ui, &mut st, Some(ex.as_ref()));
@@ -460,7 +601,8 @@ mod tests {
         assert!(ui.drew("clipboard:player.gold"));
 
         let mut ui = RecordingUi::new();
-        ui.selected_tabs.insert("explorer_tabs".into(), "Inspect".into());
+        ui.selected_tabs
+            .insert("explorer_tabs".into(), "Inspect".into());
         ui.type_text("##inspect_target", "world.player_singleton", true);
         draw(&mut ui, &mut st, Some(ex.as_ref()));
         assert!(
@@ -491,7 +633,9 @@ mod tests {
             },
             Box::new(UnsupportedBackend),
         );
-        let host = Arc::new(host.with_memory(Arc::clone(&world) as Arc<dyn fablex_bridge_api::MemoryAccess>));
+        let host = Arc::new(
+            host.with_memory(Arc::clone(&world) as Arc<dyn fablex_bridge_api::MemoryAccess>),
+        );
         let w2 = Arc::clone(&world);
         let ex = GameExplorer::new(
             Arc::clone(&host),
@@ -499,14 +643,24 @@ mod tests {
         );
         assert_eq!(ex.ids("").len(), 8, "IDs are there before indexing");
         assert!(!ex.indexing());
-        assert!(ex.wait_indexed(std::time::Duration::from_secs(10)).unwrap().is_ok());
+        assert!(ex
+            .wait_indexed(std::time::Duration::from_secs(10))
+            .unwrap()
+            .is_ok());
         assert_eq!(ex.types("").len(), 4);
-        assert!(ex.source_label().starts_with("game, table v1"), "{}", ex.source_label());
+        assert!(
+            ex.source_label().starts_with("game, table v1"),
+            "{}",
+            ex.source_label()
+        );
         let v = ex.inspect("world.player_singleton").unwrap();
         assert_eq!(v.type_name.as_deref(), Some("game::PlayerCharacter"));
 
         let none = GameExplorer::new(host, Arc::new(|| None));
-        assert!(none.wait_indexed(std::time::Duration::from_secs(10)).unwrap().is_err());
+        assert!(none
+            .wait_indexed(std::time::Duration::from_secs(10))
+            .unwrap()
+            .is_err());
         assert!(none.source_label().contains("types unavailable"));
         assert!(none.types("").is_empty());
         assert_eq!(none.ids("gold").len(), 1);

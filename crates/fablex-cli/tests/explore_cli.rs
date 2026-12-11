@@ -57,9 +57,22 @@ fn explore_an_exe_and_propose_a_field_id() {
     let table = tmp.path().join("candidates.json");
     let rva = format!("0x{:X}", fablex_addrlib::testing::section_rva(0) + 0x204);
     let (ok, t) = fablex(&[
-        "addrlib", "find", "--exe", exe_s, "--rva", &rva, "--field", "0x130",
-        "--emit-id", "character.health", "--owner", "game::Character", "--type", "f32",
-        "--into", table.to_str().unwrap(),
+        "addrlib",
+        "find",
+        "--exe",
+        exe_s,
+        "--rva",
+        &rva,
+        "--field",
+        "0x130",
+        "--emit-id",
+        "character.health",
+        "--owner",
+        "game::Character",
+        "--type",
+        "f32",
+        "--into",
+        table.to_str().unwrap(),
     ]);
     assert!(ok, "{t}");
     assert!(t.contains("reads field +0x130"), "{t}");
@@ -70,8 +83,13 @@ fn explore_an_exe_and_propose_a_field_id() {
     std::fs::create_dir_all(&moved_dir).unwrap();
     let moved_exe = write_exe(&moved_dir, &moved);
     let (ok, t) = fablex(&[
-        "explore", "--exe", moved_exe.to_str().unwrap(), "--table", table.to_str().unwrap(),
-        "type", "game::Character",
+        "explore",
+        "--exe",
+        moved_exe.to_str().unwrap(),
+        "--table",
+        table.to_str().unwrap(),
+        "type",
+        "game::Character",
     ]);
     assert!(ok && t.contains("+0x170  f32  character.health"), "{t}");
 }

@@ -232,7 +232,11 @@ fn emit_field_into(
     write_text(table_path, &table.to_json().map_err(|e| e.to_string())?)?;
     println!(
         "{} field {id} in {}. Run `fablex addrlib regen` on it to record this build's offset.",
-        if previous.is_some() { "replaced" } else { "added" },
+        if previous.is_some() {
+            "replaced"
+        } else {
+            "added"
+        },
         table_path.display()
     );
     Ok(())
@@ -377,10 +381,15 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         let offset = parse_rva(offset)?.0;
         let sig = discover::propose_field_signature(&image, insn, offset)?;
         if *json {
-            print_json(&serde_json::json!({ "instruction": insn, "offset": Rva(offset), "signature": sig }))?;
+            print_json(
+                &serde_json::json!({ "instruction": insn, "offset": Rva(offset), "signature": sig }),
+            )?;
         } else {
             println!("instruction {insn} reads field +0x{offset:X}");
-            println!("  {}", serde_json::to_string(&sig).map_err(|e| e.to_string())?);
+            println!(
+                "  {}",
+                serde_json::to_string(&sig).map_err(|e| e.to_string())?
+            );
         }
         if let (Some(id), Some(path)) = (emit_id, into) {
             let owner = owner

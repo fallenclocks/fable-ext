@@ -221,7 +221,9 @@ impl Signature {
             } => {
                 match (pattern, string) {
                     (Some(_), Some(_)) | (None, None) => {
-                        return Err("field_disp needs exactly one of 'pattern' or 'string'".to_owned())
+                        return Err(
+                            "field_disp needs exactly one of 'pattern' or 'string'".to_owned()
+                        )
                     }
                     (Some(p), None) if p.len() < 5 => {
                         return Err(format!(

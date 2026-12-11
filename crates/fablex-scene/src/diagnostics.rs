@@ -296,9 +296,7 @@ impl ErrorCode {
             | Self::FxE304
             | Self::FxE305
             | Self::FxE310
-            | Self::FxE312 => {
-                ErrorCategory::BridgeAndOverlay
-            }
+            | Self::FxE312 => ErrorCategory::BridgeAndOverlay,
             Self::FxE401 | Self::FxE402 | Self::FxE405 | Self::FxE406 | Self::FxE407 => {
                 ErrorCategory::RuntimeAndRollback
             }

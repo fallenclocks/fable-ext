@@ -65,7 +65,10 @@ fn the_same_script_works_on_two_builds() {
         let host = ScriptHost::with_mock_bridge();
         host.set_addressing(Some(addressing.clone() as Arc<dyn Addressing>));
         host.load_resolved_mods(&[cheat_mod(tmp.path())], None);
-        assert!(!host.is_quarantined("cheats"), "script failed on shift {field_shift}");
+        assert!(
+            !host.is_quarantined("cheats"),
+            "script failed on shift {field_shift}"
+        );
         let get = |expr: &str| host.eval_json_in_mod("cheats", "t", expr).unwrap();
         assert_eq!(get("return offset"), json!(0x130 + field_shift));
         assert_eq!(get("return gold_before"), json!(250));
@@ -84,9 +87,12 @@ fn the_same_script_works_on_two_builds() {
             );
         }
         // The write really landed in the game's memory.
-        let gold =
-            fablex_addrlib::read_field(addressing.as_ref(), fablex_addrlib::mockworld::PLAYER_ADDRESS, "player.gold")
-                .unwrap();
+        let gold = fablex_addrlib::read_field(
+            addressing.as_ref(),
+            fablex_addrlib::mockworld::PLAYER_ADDRESS,
+            "player.gold",
+        )
+        .unwrap();
         assert_eq!(gold, fablex_bridge_api::FieldValue::Int(1250));
     }
 }

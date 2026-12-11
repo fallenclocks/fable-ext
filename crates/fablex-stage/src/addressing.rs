@@ -359,10 +359,7 @@ impl AddressingHost {
             .as_ref()
             .map(|t| t.ids.iter().map(|(k, v)| (k.clone(), v.path_arg)).collect())
             .unwrap_or_default();
-        let field_meta = table
-            .as_ref()
-            .map(|t| field_meta_of(t))
-            .unwrap_or_default();
+        let field_meta = table.as_ref().map(field_meta_of).unwrap_or_default();
         (
             Self {
                 resolution,
@@ -1338,7 +1335,11 @@ mod tests {
     fn boot_mock(world: &fablex_addrlib::MockWorld, table: &IdTable) -> AddressingHost {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("_bin")).unwrap();
-        std::fs::write(dir.path().join(ID_TABLE_RELATIVE_PATH), table.to_json().unwrap()).unwrap();
+        std::fs::write(
+            dir.path().join(ID_TABLE_RELATIVE_PATH),
+            table.to_json().unwrap(),
+        )
+        .unwrap();
         let mapped = world.image_mapped();
         AddressingHost::boot(
             AddressingBoot {
@@ -1360,8 +1361,14 @@ mod tests {
             let f = host.field("character.health").unwrap();
             assert_eq!(f.offset, 0x130 + shift);
             assert_eq!(f.value_type, fablex_bridge_api::ValueType::F32);
-            assert!(host.resolve_id("character.health").unwrap_err().contains("field offset"));
-            assert!(host.field("character.apply_damage").unwrap_err().contains("not a field"));
+            assert!(host
+                .resolve_id("character.health")
+                .unwrap_err()
+                .contains("field offset"));
+            assert!(host
+                .field("character.apply_damage")
+                .unwrap_err()
+                .contains("not a field"));
             assert!(host.field("nope.nope").unwrap_err().contains("not defined"));
             let kept = host.filter_required_ids(vec![field_mod("cheats", &["character.health"])]);
             assert!(kept.disabled.is_empty(), "{:?}", kept.diagnostics);
@@ -1369,7 +1376,8 @@ mod tests {
 
         // A build where the health signature no longer matches disables only the mod that needs it.
         let mut table = MockWorld::table();
-        let sig = r#"{ "kind": "field_disp", "pattern": "11 22 33 44 55 66", "disp_at": 2, "size": 4 }"#;
+        let sig =
+            r#"{ "kind": "field_disp", "pattern": "11 22 33 44 55 66", "disp_at": 2, "size": 4 }"#;
         table.ids.get_mut("character.health").unwrap().signatures =
             vec![serde_json::from_str(sig).unwrap()];
         let host = boot_mock(&MockWorld::new(0, 0), &table);
@@ -1379,7 +1387,11 @@ mod tests {
         ]);
         assert_eq!(out.disabled, ["cheats"]);
         assert_eq!(out.kept.len(), 1);
-        assert!(out.diagnostics[0].to_string().contains("FX-E304"), "{}", out.diagnostics[0]);
+        assert!(
+            out.diagnostics[0].to_string().contains("FX-E304"),
+            "{}",
+            out.diagnostics[0]
+        );
     }
 
     #[test]

@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(u32::from_le_bytes(b), 41);
         m.write(addr, &42u32.to_le_bytes()).unwrap();
         assert_eq!(*target, 42);
-        let code = refuses_null_huge_and_wrapping_access as usize as u64;
+        let code = refuses_null_huge_and_wrapping_access as *const () as usize as u64;
         assert!(m.write(code, &[0x90]).is_err());
         let rodata = "literal".as_ptr() as u64;
         assert!(m.write(rodata, &[0]).is_err());

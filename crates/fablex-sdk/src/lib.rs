@@ -13,8 +13,8 @@ pub mod cosave;
 #[cfg(feature = "experimental-domains")]
 pub mod domains;
 pub mod error;
-pub mod field;
 mod ffi;
+pub mod field;
 mod fs_util;
 pub mod host;
 pub mod interop;
@@ -53,13 +53,13 @@ pub use domains::{
     UiDomainClient, WorldDomain, WorldDomainClient,
 };
 pub use error::SdkError;
-pub use field::{FieldOffset, FieldScalar};
 pub use fablex_abi::{
     FablexCallbackHandle, FablexCharacterSlot, FablexDamageKind, FablexDomainId,
     FablexEntityHandle, FablexLogLevel, FablexMenuEventKind, FablexStatus, FablexUiPanelHandle,
     FablexVec3,
 };
 pub use ffi::MAX_HOST_BUFFER_BYTES;
+pub use field::{FieldOffset, FieldScalar};
 pub use host::{HostActorCoSave, HostApi, HostCoSave, KeptHost};
 pub use interop::InterfaceHandler;
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
