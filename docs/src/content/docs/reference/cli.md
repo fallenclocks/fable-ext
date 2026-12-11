@@ -119,19 +119,28 @@ For a `.modelbin`, `fablex inspect` prints the blob table and points at `fablex 
 
 ## `fablex mesh`
 
-Inspect, survey and lint `.modelbin` meshes. Full guide: [Mesh tools](/reference/mesh-tools/).
+Inspect, survey, lint and compile meshes. Full guide: [Mesh tools](/reference/mesh-tools/).
 
 ```bash
 fablex mesh info <file> [--entry <ARCHIVE_PATH>] [--json]
 fablex mesh survey <dir> [--json] [--out <file>] [--paths] [--all-grub] [--no-archives] [--label <text>]
 fablex mesh survey-diff <a.json> <b.json> [--json]
 fablex mesh check <file|mod_dir|mods_dir> [--json] [--reference <ref.json>] [--family <id>] [--strict]
+fablex mesh check <file.glb|file.gltf> [--sidecar <file>] [--skeleton <file>] [--mod <mod_dir>] [--json] [--strict]
+fablex mesh build <file.glb|file.gltf> [--out <file> | --mod <mod_dir>] [--sidecar <file>] [--skeleton <file>] [--layout <id>] [--strict] [--json]
+fablex mesh export <file> [--entry <ARCHIVE_PATH>] --out <file.glb|file.gltf> [--skeleton-only]
+fablex mesh layouts [--json]
+fablex mesh sample <dir>
 ```
 
 - `info`: bundle version, blob table (tags, versions, sizes, metadata tags, `Name` metadata) and, once a decoder exists for the bundle's version, meshes, skeleton and morph targets. `--json` follows [`mesh_info.schema.json`](/schemas/mesh_info.schema.json). Fields that are not decoded yet are reported as `not_decoded`, never guessed.
 - `survey`: statistics across a folder and the `.zip` archives in it: blob tags and versions, metadata tags, bundle versions, parse failures by error code. The report holds counts only, no file contents or names, and paths only with `--paths`, so it is safe to share. `--json` follows [`mesh_survey.schema.json`](/schemas/mesh_survey.schema.json).
 - `survey-diff`: compares two survey reports, for example two games or the same game before and after a patch, and lists every counter that changed.
-- `check`: runs the mesh lint rules ([`FX-E220` to `FX-E233`](/reference/error-codes/)). `fablex check` runs the same rules on every mod. Exits `1` on errors (and on warnings with `--strict`).
+- `check`: runs the mesh lint rules ([`FX-E220` to `FX-E236`](/reference/error-codes/)) on a `.modelbin`, a glTF file (with its sidecar) or mods. `fablex check` runs the same rules on every mod. Exits `1` on errors (and on warnings with `--strict`).
+- `build`: compiles glTF and its sidecar into a `.modelbin`, after every check passes; decodes the result again and compares it by value. With `--mod`, writes into `assets/<target>` and declares extra bones in `character/extra_bones.json`.
+- `export`: writes a decodable `.modelbin` as glTF, or only its skeleton with `--skeleton-only`. Output stays on your machine.
+- `layouts`: lists the byte layouts `build` can write. Only the `synthetic-v1` test layout exists until the game's format is mapped.
+- `sample`: writes a made-up practice character to try the pipeline with no game files.
 
 ## `fablex pack`
 

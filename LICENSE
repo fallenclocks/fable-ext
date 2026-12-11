@@ -18,6 +18,11 @@ so mods can use any license, including closed source:
   vortex-extension/         Vortex extension
   Files that `fablex new` generates into a mod project.
 
+GPL-3.0-or-later (blender/LICENSE): the Blender add-on in blender/. Code
+that uses Blender's Python API must be GPL. The add-on runs the fablex CLI
+as a separate program and shares no code with it, so the CLI and the rest
+of FableExt keep their licenses.
+
 MPL-2.0 (LICENSE-MPL-2.0): everything else, including the runtime
 (version.dll / winhttp.dll proxy, fablex_core.dll, crash watcher), the
 address library, script host, asset staging, the fablex CLI and the
