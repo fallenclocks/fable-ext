@@ -19,7 +19,7 @@ fn repo_root() -> PathBuf {
 fn parse_toml(path: &Path) -> toml::Value {
     let raw = fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    raw.parse::<toml::Value>()
+    toml::from_str::<toml::Value>(&raw)
         .unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()))
 }
 

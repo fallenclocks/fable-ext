@@ -10,6 +10,7 @@ description: Where to ask questions and report bugs, how decisions about FableEx
 | Report a crash or a bug in FableExt | [GitHub Issues](https://github.com/fallenclocks/fable-ext/issues). Attach the report from `fablex doctor` and any `crash_report_*.zip` from `FableExtMods/_runtime/crash_reports/`. |
 | Ask how to install or use FableExt, or how to make a mod | The **Posts** tab on FableExt's Nexus Mods page. |
 | Find out what an `FX-` code means | [Troubleshooting](/getting-started/troubleshooting/), or run `fablex explain <code>`. |
+| See what a log or crash report says | [Read a log](/getting-started/read-a-log/): drop the file on the page. |
 | Report a problem with someone else's mod | That mod's own Nexus page. The crash report names the mod at fault. |
 | Report a security problem | GitHub's private vulnerability reporting on the repository (**Security** tab, **Report a vulnerability**). Please do not open a public issue. |
 

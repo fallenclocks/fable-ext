@@ -116,7 +116,7 @@ impl BootConfig {
     #[must_use]
     pub fn parse(raw: &str) -> Self {
         let mut cfg = Self::default();
-        let Ok(val) = raw.parse::<toml::Value>() else {
+        let Ok(val) = toml::from_str::<toml::Value>(raw) else {
             return cfg;
         };
         if let Some(boot) = val.get("boot") {

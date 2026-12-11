@@ -44,7 +44,7 @@ pub fn install_from_config(
 ) -> (MenuInstallOutcome, Option<String>) {
     let root = std::fs::read_to_string(mods_dir.join("_config").join("fablex.toml"))
         .ok()
-        .and_then(|raw| raw.parse::<toml::Value>().ok());
+        .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
     let (options, warning) = MenuOptions::from_fablex_toml(root.as_ref());
     if !overlay_enabled {
         return (MenuInstallOutcome::OverlayOff, warning);

@@ -9,6 +9,7 @@ export const sidebar = [
       { label: 'Install FableExt', slug: 'getting-started/install-for-players' },
       { label: 'Installation & Proton', slug: 'getting-started/installation' },
       { label: 'Troubleshooting', slug: 'getting-started/troubleshooting' },
+      { label: 'Read a log', slug: 'getting-started/read-a-log' },
       { label: 'Player FAQ', slug: 'getting-started/faq' },
       { label: 'When Fable updates', slug: 'getting-started/game-updates' },
       { label: 'Verifying Downloads', slug: 'getting-started/verifying-downloads' },

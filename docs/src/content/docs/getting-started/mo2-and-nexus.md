@@ -31,6 +31,28 @@ my_mod-1.0.0.zip
         └── manifest.json
 ```
 
+### Update alerts: set `nexus_mod_id`
+
+Put your mod's Nexus Mods ID (the number in its page URL, `nexusmods.com/fable2027/mods/<id>`) in `manifest.json`:
+
+```json
+{
+  "schema_version": 1,
+  "mod_id": "my_mod",
+  "name": "My Mod",
+  "version": "1.0.0",
+  "abi_version": "0.2",
+  "nexus_mod_id": 1234
+}
+```
+
+This is how players hear about your updates. FableExt does not keep a compatibility list and the game-side runtime never goes online; the mod managers' own update checks do the work:
+
+- **Mod Organizer 2:** mods installed from Nexus already carry their Nexus ID. For a mod installed from a file, the FableExt plugin copies `nexus_mod_id` (and `version`) into MO2's mod info, so MO2's **Check for updates** covers it. Setting: `fill_nexus_ids` (on by default).
+- **Vortex:** the same, through the FableExt Vortex extension: it gives the mod Vortex's Nexus source and ID, and Vortex's update check does the rest.
+
+Neither ever replaces a Nexus ID the manager already has. Keep `version` in `manifest.json` equal to the version on your Nexus file, so "update available" means what it says.
+
 ## MO2 Companion Plugin Suite (`mo2-plugin/`)
 
 1. **`game_fable.py` (`BasicGame`):**
@@ -41,6 +63,7 @@ my_mod-1.0.0.zip
 2. **`fablex_mo2_sync.py` (`IPlugin`):**
    - On `onAboutToRun`, exports MO2's active left-pane priority order into `fablex_load_order.json` (conforming to [`load_order.schema.json`](/schemas/load_order.schema.json)) inside MO2's active **Overwrite** directory—never dirtying the real `<SteamGameRoot>`.
    - Records each mod's real disk path (`real_path`) so `fablex-stage`'s polling watcher can hot-reload Lua scripts and configs reliably through USVFS.
+   - Gives mods installed from a file their Nexus ID from `nexus_mod_id`, when MO2 starts and when a mod is installed, so MO2's update check covers them (see above).
 3. **`fablex_diagnose.py` (`IPluginDiagnose`):**
    - Invokes `fablex check --json` before launch to surface `.bxml` patch conflicts, missing `required_domains`, dependency cycles, and recent `crash_report_*.zip` bundles directly inside MO2's diagnostic warning icon.
    - Invokes `fablex doctor --json --mod-manager mo2` to surface install problems (proxy DLL placement, missing runtime files, game version vs the ID table, kill switch, the last start's log) as "FableExt install: ..." entries with plain-language fixes. Turn it off with the `run_install_doctor` plugin setting. See [Troubleshooting](/getting-started/troubleshooting/).

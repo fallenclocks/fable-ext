@@ -223,7 +223,7 @@ impl FablexUserFlags {
         let mut explorer_hotkey = None;
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
         if let Ok(raw) = fs::read_to_string(&cfg_path) {
-            if let Ok(val) = raw.parse::<toml::Value>() {
+            if let Ok(val) = toml::from_str::<toml::Value>(&raw) {
                 if let Some(flag) = val
                     .get("ui")
                     .and_then(|t| t.get("overlay_enabled"))
@@ -497,6 +497,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
             "level": "info",
             "component": "fablex-stage",
             "message": "Stage 0 boot",
+            "fablex_version": env!("CARGO_PKG_VERSION"),
             "mods_dir": mods_dir.to_string_lossy(),
             "exe": exe_name,
             "boot_thread": std::thread::current().name().unwrap_or("unnamed"),
@@ -1961,6 +1962,7 @@ fn update_crashwatch_snapshots(rt: &StageRuntime) {
         .unwrap_or_else(|_| "{}".to_string());
     let env_json = serde_json::json!({
         "game_build": rt.identity.info,
+        "fablex_version": env!("CARGO_PKG_VERSION"),
         "boot_stage": BOOT_STAGE.load(Ordering::Acquire),
         "abi_major": FABLEX_ABI_MAJOR,
         "abi_minor": FABLEX_ABI_MINOR,

@@ -16,6 +16,7 @@ The extension runs `fablex check <FableExtMods> --json` on your deployed mod set
 - A **Check FableExt conflicts** button on the Mods page runs it on demand.
 - A second health check runs `fablex doctor --json --mod-manager vortex` on the game folder and shows install problems (proxy DLL, runtime files, game version, mod folders, files Vortex deployed that are gone, the last start's log, crash reports) on the Dashboard.
 - A **Run FableExt doctor** button on the Mods page shows the full doctor report. See [Troubleshooting](/getting-started/troubleshooting/).
+- Update checks: a mod installed from a file gets its Nexus ID from its manifest's `nexus_mod_id`, so Vortex's own update check covers it. Mods installed from Nexus keep the ID Vortex already has. See [Update alerts](/getting-started/mo2-and-nexus/#update-alerts-set-nexus_mod_id).
 
 ## Install
 

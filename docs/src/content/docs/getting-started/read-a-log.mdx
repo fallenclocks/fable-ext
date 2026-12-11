@@ -1,0 +1,33 @@
+---
+title: Read a log
+description: Drop a FableExt log or crash report here to see which mod failed, each FX code and how to fix it. Runs in your browser; nothing is uploaded.
+---
+
+import LogReader from '../../../components/LogReader.astro';
+
+When a mod misbehaves, FableExt's log usually says why. Drop the log or a crash report on the box below and this page tells you, in plain words, what happened. It runs in your browser: the file is not uploaded or stored anywhere.
+
+<LogReader />
+
+## Which file to use
+
+| File | Where it is | When to use it |
+| :--- | :--- | :--- |
+| `fablex.jsonl` | `FableExtMods/_runtime/logs/` in the game folder | Anything that went wrong while the game was running, or FableExt not starting at all. |
+| `crash_report_<number>.zip` | `FableExtMods/_runtime/crash_reports/` | The game closed suddenly. Pick the newest one. |
+
+With Mod Organizer 2, the `_runtime` folder may be in MO2's **overwrite** folder instead.
+
+## What it shows
+
+- The **FableExt version** and the **game build** of the last game start (the log keeps several; the reader uses the last one).
+- **How far it got**: FableExt started, mods loaded, or the game world loaded with mods running.
+- **Mods FableExt turned off** for that game start, and why.
+- Each **FX code** in the log, with the mods it names and the same fix steps as [Troubleshooting](/getting-started/troubleshooting/) and `fablex explain`.
+- For a crash report, the **mod the crash happened in**, when FableExt could tell.
+
+## Reading it without this page
+
+The same checks run on your own computer with `fablex doctor` (see [Troubleshooting](/getting-started/troubleshooting/)). `fablex explain FX-E304` prints the help for one code.
+
+When you ask for help, send the log or crash report itself, not a screenshot: see [Getting help](/getting-started/help/).

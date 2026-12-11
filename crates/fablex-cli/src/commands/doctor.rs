@@ -845,7 +845,7 @@ impl RuntimeConfig {
             exists: true,
             ..Self::default()
         };
-        match raw.parse::<toml::Value>() {
+        match toml::from_str::<toml::Value>(&raw) {
             Err(e) => cfg.parse_error = Some(e.to_string().lines().next().unwrap_or("").to_owned()),
             Ok(v) => {
                 cfg.allowed_exes = v

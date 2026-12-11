@@ -35,6 +35,8 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 
 ### Asking for help
 
+No doctor handy, or helping someone else? Drop their `fablex.jsonl` or crash report on [Read a log](/getting-started/read-a-log/): it shows the same findings in your browser.
+
 Run `fablex doctor --json > doctor.json` (or copy the text from the window) and attach it, plus the newest `crash_report_*.zip` if there is one ([what is in it](/getting-started/faq/#what-is-in-a-crash-report)), to your bug report on the mod's Nexus page. The report contains folder paths from your PC (which can include your Windows user name) and file hashes, but no game files.
 
 ## What the codes mean
