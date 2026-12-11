@@ -1,18 +1,28 @@
 //! The `[core] runtime` switch: which plumbing (hooks, SEH, crash handling, I/O, boot)
 //! FableExt runs on.
 //!
-//! `fablex` is FableExt's own plumbing, the default and the only path wired today.
-//! `sledgehammer` selects the shared Sledgehammer runtime, pinned at
-//! [`SLEDGEHAMMER_REV`] in the workspace `Cargo.toml`. Until the Sledgehammer path is
-//! wired, asking for it logs `FX-W004` and FableExt runs on its own plumbing. FableExt's
-//! own path stays compiled in as the fallback through launch week, and mods see the
-//! same fablex ABI and ID table on both paths.
+//! `fablex` is FableExt's own plumbing, the default. `sledgehammer` selects the shared
+//! Sledgehammer runtime, pinned at [`SLEDGEHAMMER_REV`] in the workspace `Cargo.toml`.
+//! An unknown value logs `FX-W004` and FableExt runs on its own plumbing. FableExt's own
+//! path stays compiled in as the fallback through launch week, and mods see the same
+//! fablex ABI and ID table on both paths.
+//!
+//! On `sledgehammer` these parts run on Sledgehammer today: function hooks
+//! (`sledgehammer-hook`, see [`crate::addressing::platform_backend_for`]), the SEH guard
+//! around native plugin calls (`sledgehammer-seh`) and crash reports (`sledgehammer-seh`
+//! crashwatch, see [`crate::crashwatch_session`]). Everything else still runs on
+//! FableExt's own code on both paths.
+//!
+//! The choice is made once at Stage 0 and published with [`set_active`], so code that
+//! is not handed the runtime (the hook registry, the native plugin loader) reads it with
+//! [`active`].
 
 use std::fmt;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The Sledgehammer git revision this build pins. Kept equal to the `rev` of the
 /// `sledgehammer-*` entries in the workspace `Cargo.toml` (a test checks).
-pub const SLEDGEHAMMER_REV: &str = "bdca86efd7d8cc0a77ec3f420daec195d078a976";
+pub const SLEDGEHAMMER_REV: &str = "13f40947f9d512070eead6a4aa3c8c78de201dab";
 
 /// A runtime choice for `[core] runtime`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -47,11 +57,42 @@ impl CoreRuntime {
         }
     }
 
-    /// Whether this build can run on this runtime. Only `fablex` until the
-    /// Sledgehammer path is wired.
+    /// Whether this build can run on this runtime. Both can; kept so a runtime that a
+    /// build leaves out falls back with `FX-W004`.
     #[must_use]
     pub const fn is_available(self) -> bool {
-        matches!(self, Self::Fablex)
+        matches!(self, Self::Fablex | Self::Sledgehammer)
+    }
+}
+
+/// The runtime this process runs on, as published by [`set_active`].
+static ACTIVE: AtomicU8 = AtomicU8::new(0);
+
+/// Publishes the runtime chosen at Stage 0 for the rest of the process. Call it before
+/// the first hook is installed and before crashwatch starts.
+pub fn set_active(runtime: CoreRuntime) {
+    ACTIVE.store(runtime.to_raw(), Ordering::Release);
+}
+
+/// The runtime this process runs on: `fablex` until [`set_active`] says otherwise.
+#[must_use]
+pub fn active() -> CoreRuntime {
+    CoreRuntime::from_raw(ACTIVE.load(Ordering::Acquire))
+}
+
+impl CoreRuntime {
+    const fn to_raw(self) -> u8 {
+        match self {
+            Self::Fablex => 0,
+            Self::Sledgehammer => 1,
+        }
+    }
+
+    const fn from_raw(raw: u8) -> Self {
+        match raw {
+            1 => Self::Sledgehammer,
+            _ => Self::Fablex,
+        }
     }
 }
 
@@ -166,15 +207,21 @@ mod tests {
     }
 
     #[test]
-    fn sledgehammer_falls_back_until_wired() {
-        let sel = select("[core]\nruntime = \"sledgehammer\"\n");
-        assert_eq!(sel.active, CoreRuntime::Fablex);
-        assert_eq!(
-            sel.fallback,
-            Some(RuntimeFallback::Unavailable(CoreRuntime::Sledgehammer))
-        );
-        let msg = sel.fallback_message().expect("message");
-        assert!(msg.contains("not available"), "{msg}");
+    fn sledgehammer_is_selectable() {
+        let sel = select("[core]\nruntime = \"Sledgehammer\"\n");
+        assert_eq!(sel.active, CoreRuntime::Sledgehammer);
+        assert_eq!(sel.fallback, None);
+        assert_eq!(sel.fallback_message(), None);
+    }
+
+    #[test]
+    fn active_value_round_trips() {
+        // `ACTIVE` starts at 0, which must read as the default.
+        assert_eq!(CoreRuntime::from_raw(0), CoreRuntime::default());
+        for runtime in [CoreRuntime::Fablex, CoreRuntime::Sledgehammer] {
+            assert_eq!(CoreRuntime::from_raw(runtime.to_raw()), runtime);
+        }
+        assert_eq!(CoreRuntime::from_raw(7), CoreRuntime::Fablex);
     }
 
     #[test]

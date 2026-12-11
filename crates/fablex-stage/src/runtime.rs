@@ -39,27 +39,11 @@ use forzatech_bridge::{
 use tracing::{error, info, warn};
 
 use crate::boot::{current_exe_file_name, exe_allowed, BootConfig};
-#[cfg(windows)]
-use crate::crash_protocol::win_host::CrashWatchSession;
+use crate::crashwatch_session::CrashWatch;
 use crate::hot_reload::HotReloader;
 use crate::isolation::{check_with_isolation, dependents_closure};
 use crate::native_loader::{NativeHostContext, NativePluginManager};
 use crate::safety_gate::{self, OnlineState, SafetyMode, SafetyVerdict};
-
-/// No-op stand-in so the boot code reads the same on every OS.
-#[cfg(not(windows))]
-#[derive(Debug)]
-struct CrashWatchSession;
-
-#[cfg(not(windows))]
-impl CrashWatchSession {
-    fn push_log(&self, _line: &str) {}
-    fn update_snapshots(&self, _lo: &str, _graph: &str, _domains: &str, _env: &str) {}
-    #[allow(clippy::unused_self)]
-    fn reassert_filter(&self) -> bool {
-        false
-    }
-}
 
 /// Boot progress reported by [`boot_stage`] / `fablex_boot_stage`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -144,7 +128,7 @@ pub struct StageRuntime {
     current_save: Option<PathBuf>,
     /// A co-save that failed to read this session (I/O error); moved aside before the next save.
     unread_cosave: Option<PathBuf>,
-    crashwatch: Option<CrashWatchSession>,
+    crashwatch: Option<CrashWatch>,
     /// What started Stage 1 (`present`, `tick`, `fallback-timer`, ...), for the self-test.
     stage1_trigger: String,
     /// Safety gate verdict from Stage 0; Stage 1 re-checks against it.
@@ -173,7 +157,7 @@ impl StageRuntime {
     }
 }
 
-fn emit_log(mods_dir: &Path, cw: Option<&CrashWatchSession>, line: &str) {
+fn emit_log(mods_dir: &Path, cw: Option<&CrashWatch>, line: &str) {
     append_runtime_log(mods_dir, line);
     if let Some(cw) = cw {
         cw.push_log(line);
@@ -307,7 +291,7 @@ impl FablexUserFlags {
 /// unavailable (`FX-W051`).
 fn register_explorer_window(
     mods_dir: &Path,
-    cw: Option<&CrashWatchSession>,
+    cw: Option<&CrashWatch>,
     bridge: &ForzaTechBridge,
     flags: &FablexUserFlags,
 ) {
@@ -347,7 +331,7 @@ fn register_explorer_window(
 /// unavailable (`FX-W050`).
 fn register_console_window(
     mods_dir: &Path,
-    cw: Option<&CrashWatchSession>,
+    cw: Option<&CrashWatch>,
     bridge: &ForzaTechBridge,
     flags: &FablexUserFlags,
 ) {
@@ -493,10 +477,12 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     };
     let bridge = Arc::new(ForzaTechBridge::new(bridge_cfg));
 
-    #[cfg(windows)]
-    let crashwatch = CrashWatchSession::start(&mods_dir.join("_runtime").join("crash_reports"));
-    #[cfg(not(windows))]
-    let crashwatch: Option<CrashWatchSession> = None;
+    // Hooks, native plugin guards and crashwatch read the runtime from here on.
+    crate::core_runtime::set_active(flags.core_runtime.active);
+    let crashwatch = CrashWatch::start(
+        flags.core_runtime.active,
+        &mods_dir.join("_runtime").join("crash_reports"),
+    );
     let cw = crashwatch.as_ref();
 
     emit_log(
@@ -2086,7 +2072,7 @@ fn build_identity_log_line(identity: &BuildIdentity) -> String {
 /// it gained rows; it is never rolled back, so a number once given out stays taken.
 fn register_mod_content(
     mods_dir: &Path,
-    cw: Option<&CrashWatchSession>,
+    cw: Option<&CrashWatch>,
     mut content: fablex_scene::ContentRegistry,
     bridge: &dyn fablex_bridge_api::EngineBridge,
 ) -> (

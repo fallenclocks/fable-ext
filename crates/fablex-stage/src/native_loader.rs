@@ -451,6 +451,19 @@ impl Drop for NativePluginManager {
     }
 }
 
+/// What FableExt's C guard returns for a missing callback; Sledgehammer's guards take a
+/// function, so the loader returns the same value itself.
+#[cfg(windows)]
+const NULL_CALLBACK_STATUS: i32 = -1;
+
+/// Native plugin calls go through Sledgehammer's SEH guard (`sh_seh_*`) on
+/// `[core] runtime = "sledgehammer"`, so faults reach Sledgehammer's crashwatch, and
+/// through FableExt's own (`fablex_seh_*`) otherwise.
+#[cfg(windows)]
+fn sledgehammer_guards() -> bool {
+    crate::core_runtime::active() == crate::CoreRuntime::Sledgehammer
+}
+
 fn call_ptr1_guarded(
     mod_id_c: &CString,
     site_c: &std::ffi::CStr,
@@ -459,6 +472,13 @@ fn call_ptr1_guarded(
 ) -> i32 {
     #[cfg(windows)]
     {
+        if sledgehammer_guards() {
+            let Some(f) = func else {
+                return NULL_CALLBACK_STATUS;
+            };
+            // SAFETY: `f` is the plugin's own callback for `ctx`, as on the fablex path.
+            return unsafe { sledgehammer_seh::call_ptr1(mod_id_c, site_c, f, ctx) };
+        }
         unsafe { fablex_seh_call_ptr1(mod_id_c.as_ptr(), site_c.as_ptr(), func, ctx) }
     }
     #[cfg(not(windows))]
@@ -481,6 +501,13 @@ fn call_ptr2_guarded(
 ) -> i32 {
     #[cfg(windows)]
     {
+        if sledgehammer_guards() {
+            let Some(f) = func else {
+                return NULL_CALLBACK_STATUS;
+            };
+            // SAFETY: `f` is the plugin's own callback for these arguments.
+            return unsafe { sledgehammer_seh::call_ptr2(mod_id_c, site_c, f, arg0, arg1) };
+        }
         unsafe { fablex_seh_call_ptr2(mod_id_c.as_ptr(), site_c.as_ptr(), func, arg0, arg1) }
     }
     #[cfg(not(windows))]
@@ -505,6 +532,13 @@ fn call_tick_guarded(
 ) -> i32 {
     #[cfg(windows)]
     {
+        if sledgehammer_guards() {
+            let Some(f) = func else {
+                return NULL_CALLBACK_STATUS;
+            };
+            // SAFETY: `f` is the plugin's own tick callback for `ctx`.
+            return unsafe { sledgehammer_seh::call_tick(mod_id_c, site_c, f, ctx, dt_seconds) };
+        }
         unsafe { fablex_seh_call_tick(mod_id_c.as_ptr(), site_c.as_ptr(), func, ctx, dt_seconds) }
     }
     #[cfg(not(windows))]

@@ -80,8 +80,8 @@ minhook = "0.9"
 # Sledgehammer, the shared runtime behind the `[core] runtime` switch, pinned to an exact
 # revision. Bump the rev here and `SLEDGEHAMMER_REV` in
 # crates/fablex-stage/src/core_runtime.rs together (a test checks they match).
-sledgehammer-hook = { git = "https://github.com/fallenclocks/sledgehammer", rev = "bdca86efd7d8cc0a77ec3f420daec195d078a976" }
-sledgehammer-seh = { git = "https://github.com/fallenclocks/sledgehammer", rev = "bdca86efd7d8cc0a77ec3f420daec195d078a976" }
+sledgehammer-hook = { git = "https://github.com/fallenclocks/sledgehammer", rev = "13f40947f9d512070eead6a4aa3c8c78de201dab" }
+sledgehammer-seh = { git = "https://github.com/fallenclocks/sledgehammer", rev = "13f40947f9d512070eead6a4aa3c8c78de201dab" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

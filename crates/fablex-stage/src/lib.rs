@@ -7,6 +7,7 @@ pub mod cache_prune;
 pub mod console_window;
 pub mod core_runtime;
 pub mod crash_protocol;
+pub mod crashwatch_session;
 pub mod explorer_window;
 pub mod hot_reload;
 pub mod isolation;

@@ -116,6 +116,58 @@ pub fn platform_backend() -> Box<dyn HookBackend> {
     }
 }
 
+/// [`HookBackend`] on Sledgehammer's hook engine (`sledgehammer-hook`), used when
+/// `[core] runtime = "sledgehammer"`.
+///
+/// On Windows x64 that engine is MinHook too, sharing its process-wide state with
+/// `MinHookBackend`, and it also logs when a target already starts with another
+/// tool's jump. Its errors become the same strings the registry logs today.
+pub struct SledgehammerHooks(Box<dyn sledgehammer_hook::HookBackend>);
+
+impl SledgehammerHooks {
+    /// Sledgehammer's hook engine for this platform.
+    #[must_use]
+    pub fn platform() -> Self {
+        Self(sledgehammer_hook::platform_backend())
+    }
+
+    /// Wraps a given Sledgehammer backend (tests use a recording one).
+    #[must_use]
+    pub fn new(backend: Box<dyn sledgehammer_hook::HookBackend>) -> Self {
+        Self(backend)
+    }
+}
+
+impl std::fmt::Debug for SledgehammerHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SledgehammerHooks")
+    }
+}
+
+impl HookBackend for SledgehammerHooks {
+    fn create(&self, target: usize, detour: usize) -> Result<usize, String> {
+        self.0
+            .create(target, detour)
+            .map_err(|e| e.message().to_owned())
+    }
+    fn enable(&self, target: usize) -> Result<(), String> {
+        self.0.enable(target).map_err(|e| e.message().to_owned())
+    }
+    fn disable(&self, target: usize) -> Result<(), String> {
+        self.0.disable(target).map_err(|e| e.message().to_owned())
+    }
+}
+
+/// Returns the hook backend for `runtime`: FableExt's own ([`platform_backend`]) or
+/// Sledgehammer's ([`SledgehammerHooks`]).
+#[must_use]
+pub fn platform_backend_for(runtime: crate::CoreRuntime) -> Box<dyn HookBackend> {
+    match runtime {
+        crate::CoreRuntime::Fablex => platform_backend(),
+        crate::CoreRuntime::Sledgehammer => Box::new(SledgehammerHooks::platform()),
+    }
+}
+
 /// One script hook thunk bound to one target for the rest of the process.
 struct SlotState {
     target: u64,
@@ -791,7 +843,8 @@ pub fn game_update_notice(
 }
 
 /// Boots the address library for the running game: build identity from the engine
-/// bridge, image from the live process (Windows), platform hook backend.
+/// bridge, image from the live process (Windows), and the hook backend of the active
+/// runtime ([`crate::core_runtime::active`]).
 #[must_use]
 pub fn boot_for_runtime(
     mods_dir: &Path,
@@ -816,7 +869,7 @@ pub fn boot_for_runtime(
                 .as_ref()
                 .map(|(bytes, base)| (bytes.as_slice(), *base)),
         },
-        platform_backend(),
+        platform_backend_for(crate::core_runtime::active()),
     );
     log.extend(hash_log);
     let host = host.with_memory(Arc::new(crate::memory::ProcessMemory));
@@ -1211,6 +1264,67 @@ mod tests {
         host.remove_all_hooks();
         assert!(!backend.enabled(target as usize));
         assert!(host.active_hooks().is_empty());
+    }
+
+    /// Sledgehammer's side of [`RecordingBackend`]: the same recording, behind
+    /// `sledgehammer_hook::HookBackend`.
+    struct ShRecording(Arc<RecordingBackend>);
+
+    impl sledgehammer_hook::HookBackend for ShRecording {
+        fn create(
+            &self,
+            target: usize,
+            detour: usize,
+        ) -> Result<usize, sledgehammer_hook::HookError> {
+            HookBackend::create(&self.0, target, detour).map_err(|m| {
+                sledgehammer_hook::HookError::new(sledgehammer_hook::HookErrorKind::Other, m)
+            })
+        }
+        fn enable(&self, target: usize) -> Result<(), sledgehammer_hook::HookError> {
+            HookBackend::enable(&self.0, target).map_err(|m| {
+                sledgehammer_hook::HookError::new(sledgehammer_hook::HookErrorKind::Other, m)
+            })
+        }
+        fn disable(&self, target: usize) -> Result<(), sledgehammer_hook::HookError> {
+            HookBackend::disable(&self.0, target).map_err(|m| {
+                sledgehammer_hook::HookError::new(sledgehammer_hook::HookErrorKind::Other, m)
+            })
+        }
+    }
+
+    extern "C" fn game_xor(a: u64, b: u64, _c: u64, _d: u64) -> u64 {
+        a ^ b
+    }
+
+    #[test]
+    fn scripted_hook_runs_on_sledgehammer_backend() {
+        let recording = Arc::new(RecordingBackend::default());
+        let backend = SledgehammerHooks::new(Box::new(ShRecording(Arc::clone(&recording))));
+        let host = AddressingHost::from_parts(None, 0, GameBuildInfo::default(), Box::new(backend));
+        let target = game_xor as *const () as usize as u64;
+        host.hook_scripted("sh_mod", target, Arc::new(|a, o| o(a) + 1))
+            .unwrap();
+        assert!(recording.enabled(target as usize));
+        let detour = recording.detour_for(target as usize).unwrap();
+        assert_eq!(detour(0b1100, 0b1010, 0, 0), 0b0110 + 1);
+        host.unhook_all("sh_mod");
+        assert!(!recording.enabled(target as usize));
+    }
+
+    #[test]
+    fn sledgehammer_errors_keep_their_message() {
+        let backend = SledgehammerHooks::new(Box::new(sledgehammer_hook::UnsupportedBackend));
+        let err = HookBackend::create(&backend, 0x1000, 0x2000).unwrap_err();
+        assert_eq!(err, "function hooks are only available on Windows x64");
+        assert!(HookBackend::disable(&backend, 0x1000).is_ok());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn both_runtimes_refuse_hooks_off_windows() {
+        for runtime in [crate::CoreRuntime::Fablex, crate::CoreRuntime::Sledgehammer] {
+            assert!(platform_backend_for(runtime).create(1, 2).is_err());
+        }
     }
 
     #[test]
