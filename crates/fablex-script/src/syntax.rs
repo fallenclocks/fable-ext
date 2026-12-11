@@ -76,7 +76,8 @@ pub fn check_lua_syntax(source: &str, chunk_name: &str, mod_id: &str) -> Result<
 }
 
 /// Validates all Lua 5.4 script files declared in `manifest.tiers.scripts` and
-/// present under `<mod_dir>/scripts/` (`FX-E401`).
+/// present under `<mod_dir>/scripts/` (`FX-E401`), and warns on deprecated `fablex.*`
+/// functions they name (`FX-E404`).
 #[must_use]
 pub fn check_mod_scripts(mod_id: &str, mod_dir: &Path, manifest: &ModManifest) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
@@ -117,6 +118,13 @@ fn check_single_script_file(
         Ok(source) => {
             if let Err(diag) = check_lua_syntax(&source, chunk_label, mod_id) {
                 diagnostics.push(diag);
+            } else {
+                diagnostics.extend(crate::deprecation::scan_deprecated_uses(
+                    &source,
+                    chunk_label,
+                    mod_id,
+                    crate::deprecation::DEPRECATED_LUA_API,
+                ));
             }
         }
         Err(err) => {

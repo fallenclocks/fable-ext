@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/load_order.schema.json",
+  "$id": "https://fablex.dev/schemas/load_order.schema.json",
   "title": "FableExt Load Order",
   "description": "Canonical Draft 2020-12 IPC contract for fablex_load_order.json written by fablex_mo2_sync.py or fablex-cli and consumed by fablex-scene and fablex-stage (violations emit FX-E112).",
   "type": "object",

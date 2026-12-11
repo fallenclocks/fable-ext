@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/patch.schema.json",
+  "$id": "https://fablex.dev/schemas/patch.schema.json",
   "title": "FableExt Declarative Data Patch",
   "description": "Canonical Draft 2020-12 contract for composable .bxml and data-table diffs (patches/*.patch.json). Enforces attribute-keyed selectors and strictly rejects positional [N] indexing.",
   "type": "object",

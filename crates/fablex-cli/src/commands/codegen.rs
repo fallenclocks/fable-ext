@@ -1,5 +1,6 @@
 //! `fablex codegen` — generates or drift-checks `sdk-types/fablex_sdk.h` (via `cbindgen`)
-//! and `sdk-types/fablex_api.lua` (via `fablex_script::generate_luals_stubs`).
+//! `sdk-types/fablex_api.lua` (via `fablex_script::generate_luals_stubs`) and
+//! `sdk-types/fablex_api.json` (via `fablex_script::generate_api_json`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,14 +14,17 @@ pub fn execute(args: &CodegenArgs) -> Result<(), String> {
 
     let header_text = generate_c_header(&abi_dir)?;
     let lua_stubs = fablex_script::generate_luals_stubs().replace("\r\n", "\n");
+    let api_json = fablex_script::generate_api_json();
 
     let header_path = out_dir.join("fablex_sdk.h");
     let lua_path = out_dir.join("fablex_api.lua");
+    let json_path = out_dir.join("fablex_api.json");
 
     if args.check {
         let mut drift_errors = Vec::new();
         check_file_exact(&header_path, header_text.as_bytes(), &mut drift_errors);
         check_file_exact(&lua_path, lua_stubs.as_bytes(), &mut drift_errors);
+        check_file_exact(&json_path, api_json.as_bytes(), &mut drift_errors);
 
         if !drift_errors.is_empty() {
             return Err(format!(
@@ -30,9 +34,10 @@ pub fn execute(args: &CodegenArgs) -> Result<(), String> {
         }
 
         println!(
-            "codegen check OK: {} and {} are up to date (LF-only).",
+            "codegen check OK: {}, {} and {} are up to date (LF-only).",
             header_path.display(),
-            lua_path.display()
+            lua_path.display(),
+            json_path.display()
         );
         return Ok(());
     }
@@ -43,13 +48,17 @@ pub fn execute(args: &CodegenArgs) -> Result<(), String> {
         .map_err(|e| format!("failed to write '{}': {e}", header_path.display()))?;
     fs::write(&lua_path, lua_stubs.as_bytes())
         .map_err(|e| format!("failed to write '{}': {e}", lua_path.display()))?;
+    fs::write(&json_path, api_json.as_bytes())
+        .map_err(|e| format!("failed to write '{}': {e}", json_path.display()))?;
 
     println!(
-        "Generated {} ({} bytes) and {} ({} bytes).",
+        "Generated {} ({} bytes), {} ({} bytes) and {} ({} bytes).",
         header_path.display(),
         header_text.len(),
         lua_path.display(),
-        lua_stubs.len()
+        lua_stubs.len(),
+        json_path.display(),
+        api_json.len()
     );
     Ok(())
 }

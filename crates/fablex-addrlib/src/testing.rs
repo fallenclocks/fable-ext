@@ -413,3 +413,258 @@ pub fn sample_table_json() -> &'static str {
 }
 "#
 }
+
+/// Two builds of a synthetic game that differ the way a real patch does, for testing
+/// patch-day repair (`fablex addrlib sample --pair`).
+#[derive(Debug, Clone)]
+pub struct PatchPair {
+    /// The old build's EXE file bytes.
+    pub old: Vec<u8>,
+    /// The new build's EXE file bytes.
+    pub new: Vec<u8>,
+    /// The ID table (definitions only, no builds) written against the old build.
+    pub table_json: String,
+    /// Old RVA of each ID.
+    pub old_rvas: Vec<(&'static str, u32)>,
+    /// True RVA of each ID on the new build.
+    pub new_rvas: Vec<(&'static str, u32)>,
+}
+
+/// Deterministic byte generator for fixtures.
+struct Lcg(u64);
+
+impl Lcg {
+    fn byte(&mut self) -> u8 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        let b = (self.0 >> 33) as u8;
+        // Keep 0xCC (the int3 filler) and 0x00 out of bodies so function edges stay clear.
+        if b == 0xCC || b == 0 {
+            0x90
+        } else {
+            b
+        }
+    }
+}
+
+/// One function of the pair fixture.
+#[derive(Clone)]
+struct FnSpec {
+    name: &'static str,
+    body: Vec<u8>,
+    /// `lea rcx, [rip+string]` at this body offset.
+    lea: Option<(usize, String)>,
+    /// `mov rax, [rip+global]` at this body offset.
+    mov: Option<usize>,
+}
+
+const PAIR_BODY: usize = 0x90;
+
+fn random_body(seed: u64) -> Vec<u8> {
+    let mut rng = Lcg(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut body: Vec<u8> = (0..PAIR_BODY).map(|_| rng.byte()).collect();
+    body[PAIR_BODY - 1] = 0xC3;
+    body
+}
+
+/// Lays out `fns` in order with `.pdata`, strings in `.rdata` and the global in
+/// `.data` at `global_at`. Returns the file and each function's RVA.
+fn build_pair_image(fns: &[FnSpec], global_at: usize) -> (Vec<u8>, BTreeMapLite, u32) {
+    let text_rva = section_rva(0);
+    let rdata_rva = section_rva(1);
+    let data_rva = section_rva(2);
+    let pdata_rva = section_rva(3);
+    let mut text = Blob::code(text_rva, 0x8000);
+    let mut rdata = Blob::data(rdata_rva, 0x2000);
+    let data = Blob::data(data_rva, 0x200);
+    let global = data_rva + global_at as u32;
+    // Plain unwind info shared by every function.
+    rdata.put(0x1F00, &[0x01, 0x04, 0x00, 0x00]);
+    let mut str_at = 0x10;
+    let mut at = 0x100;
+    let mut rvas = Vec::new();
+    let mut pdata_entries = Vec::new();
+    for f in fns {
+        let rva = text.put(at, &f.body);
+        if let Some((off, s)) = &f.lea {
+            let srva = rdata.put_cstr(str_at, s);
+            str_at += (s.len() + 16) & !15;
+            text.put_lea_rcx(at + off, srva);
+        }
+        if let Some(off) = f.mov {
+            text.put_mov_rax_rip(at + off, global);
+        }
+        rvas.push((f.name, rva));
+        pdata_entries.push((rva, rva + f.body.len() as u32));
+        at += (f.body.len() + 0x20) & !15;
+    }
+    let mut pdata = Blob::data(pdata_rva, pdata_entries.len() * 12);
+    for (i, (b, e)) in pdata_entries.iter().enumerate() {
+        pdata.put_u32(i * 12, *b);
+        pdata.put_u32(i * 12 + 4, *e);
+        pdata.put_u32(i * 12 + 8, rdata_rva + 0x1F00);
+    }
+    let size = (pdata_entries.len() * 12) as u32;
+    let file = PeBuilder::new()
+        .section(".text", SCN_CODE, text.bytes)
+        .section(".rdata", SCN_RDATA, rdata.bytes)
+        .section(".data", SCN_DATA, data.bytes)
+        .section(".pdata", SCN_RDATA, pdata.bytes)
+        .data_directory(3, pdata_rva, size)
+        .build_file();
+    (file, rvas, global)
+}
+
+type BTreeMapLite = Vec<(&'static str, u32)>;
+
+fn hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Builds the [`PatchPair`] fixture. On the new build, compared with the old one:
+///
+/// * every function moved and the order changed, and a new function was added;
+/// * `game.alpha`: its anchor string was reworded (its `string_ref` breaks);
+/// * `game.beta`: two bytes of its body changed (its start pattern breaks);
+/// * `game.gamma`: unchanged body (its pattern still works: moved);
+/// * `game.delta`: an identical copy was added (its pattern turns ambiguous, and
+///   repair cannot tell the copies apart);
+/// * `game.global` (data): the instruction before the `mov` that reads it changed,
+///   and the global itself moved;
+/// * `game.zeta`: four bytes were added before its string `lea`, so its `string_ref`
+///   still matches but lands four bytes into the function (a silent wrong address).
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn patch_pair() -> PatchPair {
+    let mut fillers: Vec<FnSpec> = Vec::new();
+    const NAMES: [&str; 24] = [
+        "f00", "f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08", "f09", "f10", "f11", "f12",
+        "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23",
+    ];
+    for (i, name) in NAMES.iter().enumerate() {
+        fillers.push(FnSpec {
+            name,
+            body: random_body(100 + i as u64),
+            lea: (i % 2 == 0).then(|| (0x2C, format!("Filler routine number {i}"))),
+            mov: None,
+        });
+    }
+    let spec = |name: &'static str, seed: u64, lea: Option<&str>, mov: Option<usize>| FnSpec {
+        name,
+        body: random_body(seed),
+        lea: lea.map(|s| (0x2C, s.to_owned())),
+        mov,
+    };
+    let alpha = spec("game.alpha", 1, Some("AlphaRoutine v1"), None);
+    let beta = spec("game.beta", 2, None, None);
+    let gamma = spec("game.gamma", 3, None, None);
+    let delta = spec("game.delta", 4, None, None);
+    let epsilon = spec("epsilon", 5, None, Some(0x50));
+    let zeta = spec("game.zeta", 6, Some("ZetaHandler: begin"), None);
+
+    let mut old_fns = fillers.clone();
+    for (k, f) in [&alpha, &beta, &gamma, &delta, &epsilon, &zeta]
+        .into_iter()
+        .enumerate()
+    {
+        old_fns.insert(3 + k * 4, f.clone());
+    }
+    let (old, old_layout, old_global) = build_pair_image(&old_fns, 0x40);
+
+    // The new build.
+    let mut alpha2 = alpha.clone();
+    alpha2.lea = Some((0x2C, "AlphaRoutine v2".to_owned()));
+    let mut beta2 = beta.clone();
+    beta2.body[2] ^= 0x11;
+    beta2.body[0x40] ^= 0x22;
+    let mut delta_copy = delta.clone();
+    delta_copy.name = "delta_copy";
+    let mut epsilon2 = epsilon.clone();
+    for b in &mut epsilon2.body[0x4C..0x50] {
+        *b ^= 0x5A;
+    }
+    let mut zeta2 = zeta.clone();
+    let mut grown = vec![0x40, 0x55, 0x41, 0x56];
+    grown.extend_from_slice(&zeta.body);
+    zeta2.body = grown;
+    zeta2.lea = Some((0x2C + 4, "ZetaHandler: begin".to_owned()));
+    let added = FnSpec {
+        name: "added",
+        body: random_body(999),
+        lea: None,
+        mov: None,
+    };
+    let mut new_fns = vec![added];
+    let mut rest = fillers;
+    rest.rotate_left(5);
+    for (k, f) in [&zeta2, &epsilon2, &delta, &gamma, &beta2, &alpha2]
+        .into_iter()
+        .enumerate()
+    {
+        rest.insert(2 + k * 3, f.clone());
+    }
+    rest.insert(20, delta_copy);
+    new_fns.extend(rest);
+    let (new, new_layout, new_global) = build_pair_image(&new_fns, 0x50);
+
+    let rva_of = |layout: &BTreeMapLite, name: &str| {
+        layout
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(0, |(_, r)| *r)
+    };
+    let ids = [
+        "game.alpha",
+        "game.beta",
+        "game.delta",
+        "game.gamma",
+        "game.zeta",
+    ];
+    let mut old_rvas: Vec<(&'static str, u32)> =
+        ids.iter().map(|n| (*n, rva_of(&old_layout, n))).collect();
+    old_rvas.push(("game.global", old_global));
+    let mut new_rvas: Vec<(&'static str, u32)> =
+        ids.iter().map(|n| (*n, rva_of(&new_layout, n))).collect();
+    new_rvas.push(("game.global", new_global));
+
+    let eps = &epsilon.body;
+    let table_json = format!(
+        r#"{{
+  "format": 1,
+  "game": "fable",
+  "table_version": 1,
+  "ids": {{
+    "game.alpha": {{ "kind": "function", "description": "Fixture: anchor string reworded",
+      "signatures": [ {{ "kind": "string_ref", "string": "AlphaRoutine v1", "offset": -44 }} ] }},
+    "game.beta": {{ "kind": "function", "description": "Fixture: start bytes changed",
+      "signatures": [ {{ "kind": "pattern", "pattern": "{beta}" }} ] }},
+    "game.delta": {{ "kind": "function", "description": "Fixture: duplicated",
+      "signatures": [ {{ "kind": "pattern", "pattern": "{delta}" }} ] }},
+    "game.gamma": {{ "kind": "function", "description": "Fixture: only moved",
+      "signatures": [ {{ "kind": "pattern", "pattern": "{gamma}" }} ] }},
+    "game.global": {{ "kind": "data", "description": "Fixture: global read by epsilon",
+      "signatures": [ {{ "kind": "pattern", "pattern": "{eps_pre} 48 8B 05", "offset": 4, "rip": {{ "disp_at": 3, "insn_len": 7 }} }} ] }},
+    "game.zeta": {{ "kind": "function", "description": "Fixture: prologue grew",
+      "signatures": [ {{ "kind": "string_ref", "string": "ZetaHandler: begin", "offset": -44 }} ] }}
+  }}
+}}
+"#,
+        beta = hex(&beta.body[..16]),
+        delta = hex(&delta.body[..16]),
+        gamma = hex(&gamma.body[..16]),
+        eps_pre = hex(&eps[0x4C..0x50]),
+    );
+    PatchPair {
+        old,
+        new,
+        table_json,
+        old_rvas,
+        new_rvas,
+    }
+}

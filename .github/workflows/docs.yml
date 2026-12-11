@@ -32,6 +32,12 @@ jobs:
       - name: Build static Astro Starlight site & validate links
         run: npm --prefix docs run build
 
+      - name: Check the Worker config (custom domains, redirect script)
+        working-directory: docs
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: npx wrangler versions upload --dry-run --outdir "$RUNNER_TEMP/wrangler-dry-run"
+
       - name: Deploy static docs to Cloudflare Workers Static Assets
         if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         working-directory: docs

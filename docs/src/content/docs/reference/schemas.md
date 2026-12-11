@@ -3,7 +3,7 @@ title: JSON Schemas
 description: Locked Draft 2020-12 JSON Schema contracts for mod manifests, declarative patches, MO2/standalone load order, and per-mod settings descriptions.
 ---
 
-FableExt locks four **JSON Schema Draft 2020-12** input contracts and two output contracts in `schemas/` (served directly from `/schemas/` on this site and verified in CI by `schema_parity` tests).
+FableExt locks four **JSON Schema Draft 2020-12** input contracts and three output contracts in `schemas/` (served directly from `/schemas/` on this site and verified in CI by `schema_parity` tests).
 
 ## 1. Mod Manifest (`manifest.schema.json`)
 
@@ -47,13 +47,19 @@ FableExt locks four **JSON Schema Draft 2020-12** input contracts and two output
 - **Produced by:** `fablex mesh survey <dir> --json`; compared with `fablex mesh survey-diff`.
 - **Fields:** counts only. Every key is limited by a pattern (4CC tags, version numbers, size buckets, error codes) and every histogram to 257 keys, so the report cannot carry file contents. `paths` appears only with `--paths`. See [Mesh tools](/reference/mesh-tools/).
 
-## 7. Mesh sidecar (`mesh_sidecar.schema.json`)
+## 7. Patch-day report (`patch_report.schema.json`)
+
+- **Schema file:** [`patch_report.schema.json`](/schemas/patch_report.schema.json)
+- **Produced by:** `fablex addrlib patch --report-json <file>`
+- **Fields:** `schema` (`fablex.patch-report/1`), `new_build`, optional `baseline` (with `exe_available`), table versions, `counts` per status, `needs_attention`, and `ids`: per ID its `kind`, `status` (`unchanged`, `moved`, `added`, `repaired`, `suspect`, `needs_review`, `unresolved`), RVAs, failed `checks`, scrubbed `attempts`, and `repair` candidates with scores, evidence in words and proposed signatures. Safe to paste. See the [Patch-Day Runbook](/architecture/patch-day-runbook/).
+
+## 8. Mesh sidecar (`mesh_sidecar.schema.json`)
 
 - **Schema file:** [`mesh_sidecar.schema.json`](/schemas/mesh_sidecar.schema.json)
 - **Read by:** `fablex mesh check` and `fablex mesh build` on a glTF file (`<name>.fablex.json` next to it). The Blender add-on writes it.
 - **Fields:** `schema` (`1`), optional `target`, `family`, `fits`, `slot`, `materials`, `skeleton`, `reference`, `max_influences`. Unknown fields are refused. See [glTF conventions](/architecture/gltf-conventions/).
 
-## 8. Extra bone declarations (`extra_bones.schema.json`)
+## 9. Extra bone declarations (`extra_bones.schema.json`)
 
 - **Schema file:** [`extra_bones.schema.json`](/schemas/extra_bones.schema.json)
 - **Written by:** `fablex mesh build --mod`, into the mod's `character/extra_bones.json`. Checked by `fablex check` (`FX-E234`).

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/config_ui.schema.json",
+  "$id": "https://fablex.dev/schemas/config_ui.schema.json",
   "title": "FableExt Mod Settings Description",
   "description": "Draft 2020-12 contract for a mod's optional config.ui.toml (parsed as data and validated as JSON). Declares pages, sections, and typed settings that map onto keys of the mod's config.defaults.toml so a future in-game menu can render and validate them (violations emit FX-E113; mismatches against config.defaults.toml emit FX-E114).",
   "type": "object",

@@ -57,17 +57,23 @@ impl Kind {
 const LUA_INIT: &str = include_str!("../../templates/lua/init.lua");
 const LUA_CONFIG: &str = include_str!("../../templates/lua/config.defaults.toml");
 const LUA_README: &str = include_str!("../../templates/lua/README.md");
+const LUA_AGENTS: &str = include_str!("../../templates/lua/AGENTS.md");
 const RUST_CARGO: &str = include_str!("../../templates/rust/Cargo.toml.tmpl");
 const RUST_LIB: &str = include_str!("../../templates/rust/lib.rs");
 const RUST_README: &str = include_str!("../../templates/rust/README.md");
+const RUST_AGENTS: &str = include_str!("../../templates/rust/AGENTS.md");
 const CPP_CMAKE: &str = include_str!("../../templates/cpp/CMakeLists.txt");
 const CPP_PLUGIN: &str = include_str!("../../templates/cpp/plugin.cpp");
 const CPP_README: &str = include_str!("../../templates/cpp/README.md");
+const CPP_AGENTS: &str = include_str!("../../templates/cpp/AGENTS.md");
+/// Points Claude Code at `AGENTS.md` (other assistants read `AGENTS.md` directly).
+const CLAUDE_MD: &str = include_str!("../../templates/common/CLAUDE.md");
 const GITIGNORE: &str = include_str!("../../templates/common/gitignore");
 const VSCODE_EXTENSIONS: &str = include_str!("../../templates/common/vscode-extensions.json");
 /// The C header and Lua stubs this CLI was built with, copied into new mods.
 const SDK_HEADER: &str = include_str!("../../../../sdk-types/fablex_sdk.h");
 const LUA_STUBS: &str = include_str!("../../../../sdk-types/fablex_api.lua");
+const LUA_API_JSON: &str = include_str!("../../../../sdk-types/fablex_api.json");
 /// Where Rust mods get the SDK crates from unless `--sdk-path` is given.
 const SDK_GIT: &str = "https://github.com/fallenclocks/fable-ext";
 
@@ -322,12 +328,14 @@ fn scaffold_lua(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
         &names.fill(LUA_CONFIG),
     )?;
     write_lf(&mod_dir.join("README.md"), &names.fill(LUA_README))?;
+    write_agent_notes(mod_dir, names, LUA_AGENTS)?;
     write_lf(&mod_dir.join(".gitignore"), GITIGNORE)?;
 
     // Editor autocomplete: the API stubs this CLI was built with, wired up for LuaLS.
     let types_dir = mod_dir.join(".fablex").join("types");
     mkdir(&types_dir)?;
     write_lf(&types_dir.join("fablex_api.lua"), LUA_STUBS)?;
+    write_lf(&types_dir.join("fablex_api.json"), LUA_API_JSON)?;
     let luarc = serde_json::json!({
         "$schema": "https://raw.githubusercontent.com/LuaLS/vscode-lua/master/setting/schema.json",
         "runtime.version": "Lua 5.4",
@@ -353,6 +361,7 @@ fn scaffold_rust(mod_dir: &Path, names: &Names<'_>, sdk_deps: &str) -> Result<()
     )?;
     write_lf(&mod_dir.join("src").join("lib.rs"), &names.fill(RUST_LIB))?;
     write_lf(&mod_dir.join("README.md"), &names.fill(RUST_README))?;
+    write_agent_notes(mod_dir, names, RUST_AGENTS)?;
     write_lf(&mod_dir.join(".gitignore"), GITIGNORE)?;
     write_lf(
         &mod_dir.join("plugins").join(".gitkeep"),
@@ -372,12 +381,19 @@ fn scaffold_cpp(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
     )?;
     write_lf(&mod_dir.join("include").join("fablex_sdk.h"), SDK_HEADER)?;
     write_lf(&mod_dir.join("README.md"), &names.fill(CPP_README))?;
+    write_agent_notes(mod_dir, names, CPP_AGENTS)?;
     write_lf(&mod_dir.join(".gitignore"), GITIGNORE)?;
     write_lf(
         &mod_dir.join("plugins").join(".gitkeep"),
         "# Release builds of the plugin go here for `fablex pack`.\n",
     )?;
     write_vscode_extension(mod_dir, "ms-vscode.cmake-tools")
+}
+
+/// `AGENTS.md` for coding assistants, plus the `CLAUDE.md` pointer to it.
+fn write_agent_notes(mod_dir: &Path, names: &Names<'_>, agents: &str) -> Result<(), String> {
+    write_lf(&mod_dir.join("AGENTS.md"), &names.fill(agents))?;
+    write_lf(&mod_dir.join("CLAUDE.md"), CLAUDE_MD)
 }
 
 fn write_lf(path: &Path, content: &str) -> Result<(), String> {
