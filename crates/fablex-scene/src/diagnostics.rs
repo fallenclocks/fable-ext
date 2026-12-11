@@ -132,6 +132,9 @@ pub enum ErrorCode {
     FxE303,
     /// Mod disabled because an address-library ID it requires did not resolve.
     FxE304,
+    /// A native plugin uses IDs in an area that has field IDs but declares none: it most
+    /// likely reads struct fields at hard-coded offsets, which break on game patches.
+    FxE305,
     /// DX12 UI overlay disabled via safe-mode fallback (`ui.overlay_enabled = false`).
     FxE310,
     /// DX12 graphics device removed or reset.
@@ -150,7 +153,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -188,6 +191,7 @@ impl ErrorCode {
         Self::FxE302,
         Self::FxE303,
         Self::FxE304,
+        Self::FxE305,
         Self::FxE310,
         Self::FxE312,
         Self::FxE401,
@@ -238,6 +242,7 @@ impl ErrorCode {
             Self::FxE302 => "FX-E302",
             Self::FxE303 => "FX-E303",
             Self::FxE304 => "FX-E304",
+            Self::FxE305 => "FX-E305",
             Self::FxE310 => "FX-E310",
             Self::FxE312 => "FX-E312",
             Self::FxE401 => "FX-E401",
@@ -286,7 +291,12 @@ impl ErrorCode {
             | Self::FxE231
             | Self::FxE232
             | Self::FxE233 => ErrorCategory::VfsAndPatchEngine,
-            Self::FxE302 | Self::FxE303 | Self::FxE304 | Self::FxE310 | Self::FxE312 => {
+            Self::FxE302
+            | Self::FxE303
+            | Self::FxE304
+            | Self::FxE305
+            | Self::FxE310
+            | Self::FxE312 => {
                 ErrorCategory::BridgeAndOverlay
             }
             Self::FxE401 | Self::FxE402 | Self::FxE405 | Self::FxE406 | Self::FxE407 => {
@@ -311,7 +321,8 @@ impl ErrorCode {
             | Self::FxE233
             | Self::FxE302
             | Self::FxE303
-            | Self::FxE304 => Severity::Warning,
+            | Self::FxE304
+            | Self::FxE305 => Severity::Warning,
             Self::FxE101
             | Self::FxE102
             | Self::FxE103
@@ -386,6 +397,7 @@ impl ErrorCode {
             Self::FxE302 => "Byte-pattern signature unresolved; RPG domain degraded",
             Self::FxE303 => "Byte-pattern signature ambiguous (matched more than once)",
             Self::FxE304 => "Mod disabled: a required address-library ID did not resolve",
+            Self::FxE305 => "Native plugin declares no field IDs for an area that has them",
             Self::FxE310 => "DX12 overlay disabled via safe-mode fallback",
             Self::FxE312 => "DX12 graphics device removed or reset",
             Self::FxE401 => "Lua 5.4 syntax or runtime error quarantined per-mod",
@@ -471,6 +483,7 @@ impl FromStr for ErrorCode {
             "FX-E302" => Ok(Self::FxE302),
             "FX-E303" => Ok(Self::FxE303),
             "FX-E304" => Ok(Self::FxE304),
+            "FX-E305" => Ok(Self::FxE305),
             "FX-E310" => Ok(Self::FxE310),
             "FX-E312" => Ok(Self::FxE312),
             "FX-E401" => Ok(Self::FxE401),

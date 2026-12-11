@@ -481,6 +481,10 @@ pub trait WidgetUi {
     fn content_region_avail(&mut self) -> [f32; 2];
     /// Height of one line of text plus spacing, in pixels.
     fn line_height(&mut self) -> f32;
+    /// Copies `text` to the system clipboard (does nothing where there is none).
+    fn set_clipboard(&mut self, text: &str) {
+        let _ = text;
+    }
 }
 
 // ============================================================================
@@ -653,6 +657,9 @@ impl RecordingUi {
 }
 
 impl WidgetUi for RecordingUi {
+    fn set_clipboard(&mut self, text: &str) {
+        self.log.push(format!("clipboard:{text}"));
+    }
     fn text(&mut self, text: &str) {
         self.log.push(format!("text:{text}"));
     }
