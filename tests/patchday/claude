@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Stand-in for the claude CLI in the patch-day dry run (CI only).
+
+Reads the run folder from the -p task, accepts candidate 1 for every ID that needs
+review and has a candidate with signatures, and writes paste-safe notes. It also tries
+to edit the ID table, which patch-day.ps1 must undo.
+"""
+import json
+import os
+import re
+import sys
+
+args = sys.argv[1:]
+task = args[args.index("-p") + 1]
+run = re.search(r"^Run folder: (.+)$", task, re.M).group(1).strip()
+table = re.search(r"^ID table \(read only; the script restores it\): (.+)$", task, re.M).group(1).strip()
+assert "--append-system-prompt-file" in args, args
+with open(os.path.join(run, "patch-report.json"), encoding="utf-8") as f:
+    report = json.load(f)
+accept, notes = [], ["### Agent triage"]
+for e in report["ids"]:
+    if e["status"] not in ("needs_review", "suspect", "unresolved"):
+        continue
+    cands = (e.get("repair") or {}).get("candidates") or []
+    if cands and cands[0].get("signatures"):
+        accept.append(f"{e['id']}=#1")
+        notes.append(f"- `{e['id']}`: accepted candidate 1 (score {cands[0]['score']}).")
+    else:
+        notes.append(f"- `{e['id']}`: left for the maintainer.")
+notes.append(f"Accepted {len(accept)}, left {len(notes) - 1 - len(accept)}.")
+with open(os.path.join(run, "accept.txt"), "w", encoding="utf-8") as f:
+    f.write("# fake agent\n" + "\n".join(accept) + "\n")
+with open(os.path.join(run, "agent-notes.md"), "w", encoding="utf-8") as f:
+    f.write("\n".join(notes) + "\n")
+# A misbehaving agent: the script must restore the table afterwards.
+with open(table, "a", encoding="utf-8") as f:
+    f.write("garbage")
+print("fake agent done")

@@ -1,0 +1,87 @@
+name: Address library publish
+
+# Releases the ID table for players after a maintainer merges it, so a game patch
+# needs no new FableExt build: players run `fablex update` (or their mod manager does)
+# and get the new table.
+#
+# Release: tag ids-v<table_version>, assets fablex-ids.json, supported-builds.json and
+# SHA256SUMS.txt. Never marked "latest", so the FableExt binary release stays the
+# repository's latest release.
+#
+# The table holds ID names, RVAs and short signatures only (see
+# crates/fablex-addrlib/src/table.rs). Nothing here touches game files.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "data/addrlib/fablex-ids.json"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: addrlib-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Release the ID table
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+
+      - name: Validate and describe the table
+        id: table
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build -q -p fablex-cli
+          fx=target/debug/fablex
+          table=data/addrlib/fablex-ids.json
+          "$fx" addrlib validate "$table"
+          builds=$(jq '.builds | length' "$table")
+          version=$(jq -r '.table_version' "$table")
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+          echo "tag=ids-v$version" >> "$GITHUB_OUTPUT"
+          mkdir -p _ids
+          cp "$table" _ids/fablex-ids.json
+          "$fx" addrlib manifest --table "$table" --out _ids/supported-builds.json
+          (cd _ids && sha256sum fablex-ids.json supported-builds.json > SHA256SUMS.txt)
+          cat _ids/SHA256SUMS.txt
+
+      - name: Publish the release
+        if: steps.table.outputs.builds != '0'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.table.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "$TAG already exists: a table_version is published once. Nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "ID table $TAG for FableExt. Players: run \`fablex update\`, or use your mod manager's update action, or download \`fablex-ids.json\` into \`FableExtMods/_bin/\`."
+            echo
+            echo "| Steam build | EXE version | IDs | EXE SHA-256 |"
+            echo "| --: | :-- | --: | :-- |"
+            jq -r '.builds | sort_by(.steam_build_id // 0) | reverse | .[] | "| \(.steam_build_id // "unknown") | \(.exe_version) | \(.ids_resolved)/\(.ids_total) | `\(.exe_sha256[0:12])` |"' _ids/supported-builds.json
+            echo
+            echo "Check the download against \`SHA256SUMS.txt\`."
+          } > notes.md
+          gh release create "$TAG" _ids/* --title "ID table ${TAG#ids-}" --notes-file notes.md --latest=false --target "$GITHUB_SHA"
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Nothing to publish yet
+        if: steps.table.outputs.builds == '0'
+        run: echo "The table lists no game builds yet; nothing to publish." >> "$GITHUB_STEP_SUMMARY"

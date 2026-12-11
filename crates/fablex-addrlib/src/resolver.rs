@@ -127,7 +127,7 @@ impl ResolveOptions {
     }
 }
 
-fn check_kind(image: &PeImage<'_>, kind: IdKind, rva: Rva) -> Result<(), String> {
+pub(crate) fn check_kind(image: &PeImage<'_>, kind: IdKind, rva: Rva) -> Result<(), String> {
     let rva64 = u64::from(rva.0);
     let ok = match kind {
         IdKind::Function => image.is_code(rva64),
