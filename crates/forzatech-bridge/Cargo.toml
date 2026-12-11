@@ -16,6 +16,11 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# `[core] runtime = "sledgehammer"`: swapchain and file hooks through sledgehammer-io
+# (src/win32/sh_io.rs, redirect policy in src/sh_redirect.rs). FableExt's own detours
+# (src/win32/hooks.rs) stay the default.
+sledgehammer-hook.workspace = true
+sledgehammer-io.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

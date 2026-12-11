@@ -667,6 +667,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sledgehammer-hook",
+ "sledgehammer-io",
  "tempfile",
  "thiserror",
  "tracing",
@@ -1523,7 +1525,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "sledgehammer-hook"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=bdca86efd7d8cc0a77ec3f420daec195d078a976#bdca86efd7d8cc0a77ec3f420daec195d078a976"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=13f40947f9d512070eead6a4aa3c8c78de201dab#13f40947f9d512070eead6a4aa3c8c78de201dab"
 dependencies = [
  "minhook",
  "tracing",
@@ -1531,11 +1533,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "sledgehammer-io"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=13f40947f9d512070eead6a4aa3c8c78de201dab#13f40947f9d512070eead6a4aa3c8c78de201dab"
+dependencies = [
+ "arc-swap",
+ "sledgehammer-hook",
+ "tracing",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
 name = "sledgehammer-seh"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=bdca86efd7d8cc0a77ec3f420daec195d078a976#bdca86efd7d8cc0a77ec3f420daec195d078a976"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=13f40947f9d512070eead6a4aa3c8c78de201dab#13f40947f9d512070eead6a4aa3c8c78de201dab"
 dependencies = [
  "cc",
+ "serde_json",
+ "windows-sys",
+ "zip",
 ]
 
 [[package]]

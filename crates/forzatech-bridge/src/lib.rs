@@ -16,6 +16,7 @@ pub mod overlay_imgui;
 pub(crate) static IMGUI_CONTEXT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub mod pe_imports;
 pub mod recon;
+pub mod sh_redirect;
 pub mod vfs;
 
 #[cfg(all(windows, target_arch = "x86_64"))]

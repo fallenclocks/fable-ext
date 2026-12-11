@@ -35,6 +35,11 @@ pub struct BridgeConfig {
     /// Fallback fonts for non-Latin text in the overlay.
     #[serde(default)]
     pub overlay_fonts: OverlayFontConfig,
+    /// Run the swapchain and file-open hooks through Sledgehammer's `sledgehammer-io`
+    /// instead of FableExt's own detours (`[core] runtime = "sledgehammer"`). Same
+    /// callbacks, same order; FableExt's own detours stay compiled in as the default.
+    #[serde(default)]
+    pub sledgehammer_io: bool,
 }
 
 /// `[ui]` overlay font settings (see `overlay_fonts`).
@@ -70,6 +75,7 @@ impl Default for BridgeConfig {
             mods_dir: None,
             build_info: GameBuildInfo::default(),
             overlay_fonts: OverlayFontConfig::default(),
+            sledgehammer_io: false,
         }
     }
 }
