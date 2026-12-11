@@ -72,7 +72,7 @@ gltf = { version = "1.4", default-features = false, features = ["utils", "names"
 base64 = "0.22"
 
 # Windows-only external dependencies (ONLY referenced under [target.'cfg(windows)'.*])
-windows = "0.62"
+windows = "0.101"
 windows-core = "0.62"
 imgui = "0.12"
 minhook = "0.9"
