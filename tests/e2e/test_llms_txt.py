@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-SITE = "https://fable-ext-docs.pages.dev"
+SITE = "https://fablex.dev"
 COMPONENT_TAG = re.compile(r"<(?:Code|Aside|Card|CardGrid|LinkCard|Steps|Tabs|TabItem)\b")
 
 

@@ -400,6 +400,6 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            notes="FableExt binaries are not code-signed (like SKSE, RED4ext and Cyber Engine Tweaks). Check your downloads against \`SHA256SUMS.txt\` before installing: https://fable-ext-docs.pages.dev/getting-started/verifying-downloads/"
+            notes="FableExt binaries are not code-signed (like SKSE, RED4ext and Cyber Engine Tweaks). Check your downloads against \`SHA256SUMS.txt\` before installing: https://fablex.dev/getting-started/verifying-downloads/"
             gh release create "$TAG" dist/* --notes "$notes" --generate-notes --title "FableExt $TAG" "${prerelease_flag[@]}"
           fi

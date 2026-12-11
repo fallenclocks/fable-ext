@@ -13,4 +13,4 @@ A FableExt native plugin in C++.
 Your code is in `src/plugin.cpp`; the FableExt C API is `include/fablex_sdk.h`. `fablex run`
 finds the plugin in `plugins/` or `build/`, so you never copy files while developing.
 
-Docs: https://fable-ext-docs.pages.dev/tutorials/first-cpp-mod/
+Docs: https://fablex.dev/tutorials/first-cpp-mod/

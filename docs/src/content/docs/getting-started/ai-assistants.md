@@ -87,6 +87,6 @@ such as the list of hook points).
 
 ## Giving an assistant the docs
 
-If your assistant can fetch web pages, give it `https://fable-ext-docs.pages.dev/llms-full.txt`.
+If your assistant can fetch web pages, give it `https://fablex.dev/llms-full.txt`.
 It holds every page of these docs, with the tutorial code inlined. Otherwise, paste the page
 you are working from.
