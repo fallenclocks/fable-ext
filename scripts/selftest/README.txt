@@ -127,6 +127,9 @@ Run-SelfTest-RDR2.cmd and Run-OverlayCheck-RDR2.cmd run the same checks in RDR2
 - RDR2 is slow to close. Between launches the self-test waits until RDR2.exe and
   Steam's PlayRDR2.exe have exited (up to 5 minutes), then 30 seconds more. Don't
   start the game yourself in between.
+- At the end of each run the self-test asks RDR2 to close, and RDR2 asks whether you
+  want to quit. Confirming is fine but not needed: after 60 seconds the game is closed
+  anyway.
 - Set the game to DirectX 12: Settings > Graphics > Advanced Settings > Graphics API >
   DirectX 12. The self-test refuses to start on Vulkan.
 - No other mods: Backlot (version.dll and the Backlot folder), ScriptHookRDR2
