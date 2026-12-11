@@ -530,7 +530,7 @@ impl SelfTestConfig {
     #[must_use]
     pub fn parse(raw: &str) -> Self {
         let mut cfg = Self::disabled();
-        let Ok(val) = toml::from_str::<toml::Value>(&raw) else {
+        let Ok(val) = toml::from_str::<toml::Value>(raw) else {
             return cfg;
         };
         if let Some(st) = val.get("selftest") {
