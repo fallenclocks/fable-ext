@@ -118,7 +118,7 @@ The hooks only queue the event; it runs at the start of the next frame, on the f
 
 Save and load need the save file's path. `path_arg` on the ID says which argument holds it:
 
-```json
+```json nocheck
 "game.save_game": {
   "kind": "function",
   "description": "Writes a save file",

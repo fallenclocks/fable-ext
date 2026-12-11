@@ -7,63 +7,60 @@ Practical recipes combining Tier 1 `.patch.json` edits, Tier 2 Lua 5.4 scripts, 
 
 > **Parked for launch:** these domains are not available in-game yet (see [RPG Domains](/reference/rpg-domains/)). The recipes show the planned shape and run against `MockEngineBridge` in tests.
 
-## Recipe 1: Character Meshes & Runtime Morph Weights (`character`)
+Every recipe follows the same pattern: `fablex` is a global, the domain is a table on `fablex.domains` that is `nil` when the game build does not offer it, and the code runs from a lifecycle function such as `on_world_ready`. Check for `nil` instead of listing the domain in `required_domains`.
 
-Override a hero slot `.modelbin` via `assets/` and adjust `Mrph` morph weights from Lua when the `character` domain is available:
+## Recipe 1: Character Meshes & Morph Weights (`character`)
+
+Override a hero slot `.modelbin` via `assets/`, register a wardrobe item and adjust a morph weight from Lua when the `character` domain is available:
 
 ```lua
-local fablex = require("fablex")
+local PLAYER = 0 -- entity handle; real handles come from the game once it is mapped
 
-fablex.on_world_ready(function()
-  local character = fablex.domains.character()
+function on_world_ready()
+  local character = fablex.domains.character
   if not character then return end
 
-  character.set_morph_weight("hero_player", "athletic_build", 0.85)
-  character.register_wardrobe_slot("hero_morph_unlocker:oakvale_coat", {
-    slot = "Torso",
-    model = "Media/Characters/Hero/oakvale_coat.modelbin",
+  character.set_morph_weight(PLAYER, "athletic_build", 0.85)
+  character.register_wardrobe_item({
+    namespaced_id = "hero_morph_unlocker:oakvale_coat",
+    slot = "torso",
+    model_vpath = "Media/Characters/Hero/oakvale_coat.modelbin",
   })
-end)
+end
 ```
 
-## Recipe 2: Dynamic Shop Pricing & Vendor Stock (`economy`)
+## Recipe 2: Dynamic Shop Pricing (`economy`)
 
-Use Tier 1 `.patch.json` for static base prices and Tier 2 `economy` hooks for reputation-scaled discounts:
+Use Tier 1 `.patch.json` for static base prices and the `economy` price hook for reputation-scaled discounts. The handler changes `final_price` on the event:
 
 ```lua
-local fablex = require("fablex")
-
-fablex.on_register(function()
-  local economy = fablex.domains.economy()
+function on_world_ready()
+  local economy = fablex.domains.economy
   if not economy then return end
 
-  economy.on_calculate_item_price(function(ctx)
-    if ctx.settlement == "bowerstone_market" and ctx.reputation >= 50 then
-      return math.floor(ctx.base_price * 0.85)
+  economy.on_price_calc(function(ev)
+    if ev.shop_id == "bowerstone_market" and ev.reputation_modifier >= 0.5 then
+      ev.final_price = math.floor(ev.base_price * 0.85)
     end
-    return ctx.base_price
   end)
-end)
+end
 ```
 
-## Recipe 3: HDR-Safe ImGui Overlay Panel (`ui`)
+## Recipe 3: React to Menus (`ui`)
 
-FableExt's `FableUiBridge` automatically adapts to SDR (`R8G8B8A8_UNORM`), HDR10 (`R10G10B10A2_UNORM`), and scRGB (`R16G16B16A16_FLOAT`) swapchains, filters for `DIRECT` command queues, and gates `WndProc`/RawInput/`XInput` when focused:
+The `ui` domain tells a mod when game menus open and close, and whether the FableExt overlay is on. Lua mods cannot draw their own windows yet; see [Overlay windows](/reference/overlay-windows/).
 
 ```lua
-local fablex = require("fablex")
-
-fablex.on_register(function()
-  local ui = fablex.domains.ui()
+function on_world_ready()
+  local ui = fablex.domains.ui
   if not ui then return end
 
-  ui.register_panel("guild_bounty_tracker:hud", {
-    title = "Guild Bounties",
-    toggle_keybind = "toggle_bounty_hud",
-  }, function(draw)
-    draw.text("Active Bounties: 3")
+  ui.on_menu_event(function(ev)
+    if ev.menu_id == "pause" and ev.kind == "opened" then
+      fablex.log.info("Pause menu opened; overlay on: " .. tostring(ui.is_overlay_enabled()))
+    end
   end)
-end)
+end
 ```
 
 ## Recipe 4: Quest Stage Listeners & Co-Save Persistence (`world` + `npc_social`)
@@ -71,18 +68,17 @@ end)
 Track custom quest milestones inside `<save_slot>.fablex` without altering vanilla save binaries:
 
 ```lua
-local fablex = require("fablex")
-
-fablex.on_register(function()
-  local world = fablex.domains.world()
-  local social = fablex.domains.npc_social()
+function on_world_ready()
+  local world = fablex.domains.world
+  local social = fablex.domains.npc_social
   if not world then return end
 
-  world.on_quest_stage_changed("q_demon_door_oakvale", function(stage)
-    fablex.cosave.set("oakvale_door_stage", stage)
-    if social and stage >= 3 then
-      social.set_settlement_trait("oakvale", "hero_respected", true)
+  world.on_quest_stage(function(ev)
+    if ev.quest_id ~= "q_demon_door_oakvale" then return end
+    fablex.cosave.set("oakvale_door_stage", ev.new_stage)
+    if social and ev.new_stage >= 3 then
+      social.set_settlement_reputation("oakvale", 75)
     end
   end)
-end)
+end
 ```
