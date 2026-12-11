@@ -21,26 +21,44 @@
 //!
 //! This crate forbids `unsafe` and has no OS dependencies. The Windows bridge hands
 //! it a byte view of the mapped game image; tools hand it the EXE file from disk.
+//!
+//! Finding things in the image is Sledgehammer's: PE parsing, signatures, RTTI and the
+//! resolver come from `sledgehammer-scan`, and the patch-day tooling (feature
+//! `patch-tools`, enabled only by `fablex-cli`) from `sledgehammer-discover`. This crate
+//! owns the ID table format, its validation, the installed-table override, field and
+//! hook access for mods, the explorer catalog and the mock world, and FableExt's FX
+//! codes.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-pub mod discover;
 pub mod error;
 pub mod explore;
 pub mod host;
 pub mod installed;
 pub mod mockworld;
+#[cfg(feature = "patch-tools")]
 pub mod patch;
-pub mod pe;
+#[cfg(feature = "patch-tools")]
 pub mod regen;
-pub mod repair;
 pub mod resolver;
-pub mod rtti;
-pub mod rva;
-pub mod sig;
 pub mod table;
 pub mod testing;
+
+/// Finding candidate functions and proposing signatures (from Sledgehammer).
+#[cfg(feature = "patch-tools")]
+pub use sledgehammer_discover::discover;
+/// Patch repair by comparing builds (from Sledgehammer).
+#[cfg(feature = "patch-tools")]
+pub use sledgehammer_discover::repair;
+/// Minimal, bounds-checked PE32+ (x64) image view (from Sledgehammer).
+pub use sledgehammer_scan::pe;
+/// MSVC x64 RTTI class enumeration (from Sledgehammer).
+pub use sledgehammer_scan::rtti;
+/// Relative virtual addresses (from Sledgehammer).
+pub use sledgehammer_scan::rva;
+/// Signature kinds and their resolution (from Sledgehammer).
+pub use sledgehammer_scan::sig;
 
 /// Canonical workspace crate name for `fablex-addrlib`.
 pub const CRATE_NAME: &str = "fablex-addrlib";
@@ -53,8 +71,10 @@ pub use installed::{
     ID_TABLE_FILE,
 };
 pub use mockworld::{MockAddressing, MockWorld};
+#[cfg(feature = "patch-tools")]
 pub use patch::{patch, Accept, ApplyPolicy, PatchOptions, PatchReport, PatchStatus};
 pub use pe::{PeImage, PeLayout, PeSection, RuntimeFunction};
+#[cfg(feature = "patch-tools")]
 pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{
     resolve, CacheFile, Resolution, ResolveFailure, ResolveOptions, Resolved, ResolvedSource,

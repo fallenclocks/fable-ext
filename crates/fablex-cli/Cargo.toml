@@ -19,7 +19,7 @@ fablex-abi.workspace = true
 fablex-sdk.workspace = true
 forzatech-formats.workspace = true
 fablex-bridge-api.workspace = true
-fablex-addrlib.workspace = true
+fablex-addrlib = { workspace = true, features = ["patch-tools"] }
 fablex-scene.workspace = true
 fablex-script.workspace = true
 fablex-character.workspace = true

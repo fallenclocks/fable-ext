@@ -36,40 +36,16 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AddrlibError;
-use crate::rva::Rva;
 use crate::sig::{Signature, MAX_FIELD_OFFSET};
 use fablex_bridge_api::ValueType;
+use sledgehammer_scan::{Anchor, AnchorTable};
 
 /// Current ID table format version.
 pub const ID_TABLE_FORMAT: u32 = 1;
 
-/// What an ID points at. Drives bounds checks after resolution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IdKind {
-    /// Start of a function; must land in an executable section.
-    Function,
-    /// A global variable or other data; must land in any section.
-    Data,
-    /// A vtable; must land in a data section.
-    Vtable,
-    /// A field of a type: the value is a byte offset inside the object, not an RVA.
-    /// Needs a [`FieldSpec`] and `field_disp` signatures.
-    FieldOffset,
-}
-
-impl IdKind {
-    /// Name as written in the table (`function`, `field_offset`, ...).
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Function => "function",
-            Self::Data => "data",
-            Self::Vtable => "vtable",
-            Self::FieldOffset => "field_offset",
-        }
-    }
-}
+/// What an ID points at (`function`, `data`, `vtable`, `field_offset`). Sledgehammer's
+/// [`sledgehammer_scan::TargetKind`], which serializes exactly as this table always has.
+pub use sledgehammer_scan::TargetKind as IdKind;
 
 /// The type and value type of a `field_offset` ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,19 +103,9 @@ pub struct PathArg {
     pub encoding: PathEncoding,
 }
 
-/// RVAs for one exact game build.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BuildEntry {
-    /// Game executable version string.
-    #[serde(default)]
-    pub exe_version: String,
-    /// Steam depot build ID, when known.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub steam_build_id: Option<u64>,
-    /// RVA of each ID on this build. IDs missing here fall back to signatures.
-    pub offsets: BTreeMap<String, Rva>,
-}
+/// RVAs for one exact game build (Sledgehammer's [`sledgehammer_scan::BuildEntry`]:
+/// `exe_version`, optional `steam_build_id`, `offsets`).
+pub use sledgehammer_scan::BuildEntry;
 
 /// The whole ID table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,13 +147,7 @@ pub fn is_valid_id_name(name: &str) -> bool {
 }
 
 /// Returns `true` if `hash` is 64 lowercase hex digits.
-#[must_use]
-pub fn is_valid_sha256(hash: &str) -> bool {
-    hash.len() == 64
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
+pub use sledgehammer_scan::is_valid_sha256;
 
 impl IdTable {
     /// Creates an empty table at `table_version` 1.
@@ -317,6 +277,37 @@ impl IdTable {
             hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
         }
         format!("{hash:016x}")
+    }
+
+    /// The anchors Sledgehammer resolves, regenerates and repairs: each ID's kind and
+    /// signatures, the known builds, and `table_version` as the revision.
+    #[must_use]
+    pub fn anchors(&self) -> AnchorTable {
+        AnchorTable {
+            revision: self.table_version,
+            anchors: self
+                .ids
+                .iter()
+                .map(|(name, e)| (name.clone(), Anchor::new(e.kind, e.signatures.clone())))
+                .collect(),
+            builds: self.builds.clone(),
+        }
+    }
+
+    /// This table with the builds, revision and signatures of `anchors` (a result of
+    /// [`Self::anchors`] after regeneration or repair). Descriptions, path arguments and
+    /// field metadata are kept; anchors this table does not define are ignored.
+    #[must_use]
+    pub fn with_anchors(&self, anchors: &AnchorTable) -> Self {
+        let mut out = self.clone();
+        out.table_version = anchors.revision;
+        out.builds = anchors.builds.clone();
+        for (name, entry) in &mut out.ids {
+            if let Some(a) = anchors.anchors.get(name) {
+                entry.signatures = a.signatures.clone();
+            }
+        }
+        out
     }
 
     /// Returns the most recent known build by Steam build ID (ties and missing IDs

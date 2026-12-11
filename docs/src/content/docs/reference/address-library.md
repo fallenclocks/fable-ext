@@ -9,6 +9,8 @@ Mods never ship raw addresses or their own signature scanner or hook library. Th
 Fable is not out yet. The resolver, hook registry and regeneration pipeline are tested against synthetic PE images and the dummy DX12 host. The real ID table is built after the game ships.
 :::
 
+The scanning, resolution, discovery and patch-day repair underneath come from [Sledgehammer](https://github.com/fallenclocks/sledgehammer) (`sledgehammer-scan` and `sledgehammer-discover`), which can be tried on any game today. The ID table, its format and the FX codes below are FableExt's.
+
 ## Using IDs from a mod
 
 Declare every ID your mod needs in `manifest.json`:

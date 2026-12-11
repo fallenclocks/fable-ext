@@ -121,7 +121,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 -------------------------------------------------------------------------------
 Sledgehammer (sledgehammer-hook, sledgehammer-seh, sledgehammer-gate, sledgehammer-rt,
-sledgehammer-proxy, and the sledgehammer-abi and sledgehammer-io crates they use)
+sledgehammer-proxy, sledgehammer-scan, sledgehammer-discover in fablex-cli only, and the
+sledgehammer-abi and sledgehammer-io crates they use)
 https://github.com/fallenclocks/sledgehammer
 -------------------------------------------------------------------------------
 MIT License

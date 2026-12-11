@@ -400,9 +400,12 @@ dependencies = [
 name = "fablex-addrlib"
 version = "0.1.0"
 dependencies = [
+ "fablex-addrlib",
  "fablex-bridge-api",
  "serde",
  "serde_json",
+ "sledgehammer-discover",
+ "sledgehammer-scan",
  "tempfile",
  "thiserror",
 ]
@@ -1534,12 +1537,22 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "sledgehammer-abi"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=f228593d1516b0fb4c1672ef80362f27507bf119#f228593d1516b0fb4c1672ef80362f27507bf119"
+
+[[package]]
+name = "sledgehammer-discover"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=f228593d1516b0fb4c1672ef80362f27507bf119#f228593d1516b0fb4c1672ef80362f27507bf119"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sledgehammer-scan",
+]
 
 [[package]]
 name = "sledgehammer-gate"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=f228593d1516b0fb4c1672ef80362f27507bf119#f228593d1516b0fb4c1672ef80362f27507bf119"
 dependencies = [
  "sledgehammer-abi",
 ]
@@ -1547,7 +1560,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-hook"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=f228593d1516b0fb4c1672ef80362f27507bf119#f228593d1516b0fb4c1672ef80362f27507bf119"
 dependencies = [
  "minhook",
  "tracing",
@@ -1557,7 +1570,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-io"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=f228593d1516b0fb4c1672ef80362f27507bf119#f228593d1516b0fb4c1672ef80362f27507bf119"
 dependencies = [
  "arc-swap",
  "sledgehammer-hook",
@@ -1569,7 +1582,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-proxy"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=f228593d1516b0fb4c1672ef80362f27507bf119#f228593d1516b0fb4c1672ef80362f27507bf119"
 dependencies = [
  "windows",
 ]
@@ -1577,7 +1590,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-rt"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=f228593d1516b0fb4c1672ef80362f27507bf119#f228593d1516b0fb4c1672ef80362f27507bf119"
 dependencies = [
  "serde",
  "serde_json",
@@ -1588,9 +1601,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sledgehammer-scan"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=f228593d1516b0fb4c1672ef80362f27507bf119#f228593d1516b0fb4c1672ef80362f27507bf119"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "sledgehammer-seh"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=f228593d1516b0fb4c1672ef80362f27507bf119#f228593d1516b0fb4c1672ef80362f27507bf119"
 dependencies = [
  "cc",
  "serde_json",
