@@ -13,8 +13,9 @@
 //! - **Rust**: a block with `impl FablexPlugin` is a whole plugin, and its page must be one of the
 //!   pages `fablex-sdk` compiles as doctests (`docs_pages` in `crates/fablex-sdk/src/lib.rs`).
 //!   In every Rust block, `host.name(...)` and `api.name(...)` must be `fablex-sdk` methods.
-//! - **C / C++** must compile against `sdk-types/fablex_sdk.h` (`-std=c11` and `-std=c++17`,
-//!   syntax only) when a C compiler is on `PATH`.
+//! - **C / C++** must compile against `sdk-types` (syntax only) when a C compiler is on `PATH`:
+//!   a `c` block as both `-std=c11` and `-std=c++17`, a `cpp` block (which may use the C++
+//!   wrapper `fablex.hpp`) as `-std=c++17` only.
 //!
 //! A block that is deliberately partial or pseudo-code opts out with `nocheck` after the
 //! language: ```` ```lua nocheck ````.
@@ -557,7 +558,14 @@ fn c_compilers() -> Option<(&'static str, &'static str)> {
 fn check_c(block: &Block, compilers: (&str, &str), problems: &mut Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     let include = repo_root().join("sdk-types");
-    for (compiler, std, ext) in [(compilers.0, "c11", "c"), (compilers.1, "c++17", "cpp")] {
+    let c11 = (compilers.0, "c11", "c");
+    let cxx17 = (compilers.1, "c++17", "cpp");
+    let modes: &[(&str, &str, &str)] = if block.lang == "cpp" {
+        &[cxx17]
+    } else {
+        &[c11, cxx17]
+    };
+    for &(compiler, std, ext) in modes {
         let src = dir.path().join(format!("block.{ext}"));
         fs::write(&src, &block.code).unwrap();
         let out = std::process::Command::new(compiler)
