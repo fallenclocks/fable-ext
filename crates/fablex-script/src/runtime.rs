@@ -184,6 +184,9 @@ pub(crate) struct HostShared {
     pub deprecation_warned: Mutex<BTreeSet<(String, &'static str)>>,
     /// Overlay window registry behind `fablex.ui` (none until the runtime installs one).
     pub overlay_ui: RwLock<Option<Arc<fablex_bridge_api::OverlayUiRegistry>>>,
+    /// Per-mod cheat settings (damage multiplier, god mode) combined before they reach
+    /// the gameplay bridge; see [`crate::gameplay::GameplayArbiter`].
+    pub gameplay_arbiter: Mutex<crate::gameplay::GameplayArbiter>,
 }
 
 impl HostShared {
@@ -223,6 +226,7 @@ impl HostShared {
             character: crate::character::CharacterRuntime::new(),
             deprecation_warned: Mutex::new(BTreeSet::new()),
             overlay_ui: RwLock::new(None),
+            gameplay_arbiter: Mutex::new(crate::gameplay::GameplayArbiter::default()),
         }
     }
 
@@ -283,6 +287,7 @@ impl HostShared {
         let _ = self.event_bus.detach_mod(&vm.mod_id);
         let _ = self.interop.detach(&vm.mod_id, Some(ProviderKind::Lua));
         crate::lua_windows::detach_windows(vm);
+        crate::gameplay::release_mod(self, &vm.mod_id);
         if let Some(addressing) = self.addressing() {
             addressing.unhook_all(&vm.mod_id);
         }

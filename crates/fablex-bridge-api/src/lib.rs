@@ -24,6 +24,7 @@ pub mod mock_actors;
 pub mod overlay_ui;
 pub mod pattern;
 pub mod types;
+pub mod value_pipeline;
 pub mod vpath;
 pub mod widgets;
 
@@ -72,6 +73,7 @@ pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
     HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, UiPanelHandle,
 };
+pub use value_pipeline::{Contribution, ValuePipeline};
 pub use vpath::VPath;
 pub use widgets::{
     HistoryDirection, InputTextOptions, InputTextResult, KeyChord, KeyChordError, Modifiers,

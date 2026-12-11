@@ -198,7 +198,7 @@ pub(crate) fn install_fablex_bindings(
         "has",
         lua.create_function(move |_, name: String| Ok(host_has.interop.has_capability(&name)))?,
     )?;
-    crate::gameplay::install_gameplay_bindings(lua, &fablex_tbl, host)?;
+    crate::gameplay::install_gameplay_bindings(lua, &fablex_tbl, host, &vm.mod_id)?;
     fablex_tbl.raw_set("ui", crate::lua_windows::build_ui_table(vm, host)?)?;
     install_scheduler_bindings(vm, host, &fablex_tbl)?;
 
