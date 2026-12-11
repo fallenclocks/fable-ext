@@ -36,7 +36,11 @@ Before the first run (one time)
    - Turn OFF the AMD Radeon overlay: AMD Software > Settings (gear) > Preferences >
      In-Game Overlay off.
    - Have at least one save. Not required, but it lets you use -Save later.
-4. The zip: if Windows downloaded it from a browser, right-click the zip > Properties >
+4. The zip: for main, download fable-ext-selftest-win64.zip from the "selftest-latest"
+   pre-release (https://github.com/fallenclocks/fable-ext/releases/tag/selftest-latest;
+   CI replaces it on every push to main). To test a pull request, use the bundle linked
+   in its "Self-test bundle" comment instead.
+   If Windows downloaded it from a browser, right-click the zip > Properties >
    tick "Unblock" > OK, before extracting. Extract the whole zip to a normal folder
    such as Documents\fable-ext-selftest (not inside the game folder).
 
@@ -155,6 +159,25 @@ removes them at the end), run Steam's Verify integrity of game files, remove or 
 the firewall rule, then reconnect. Never start FH6 online with the proxy installed.
 The self-test refuses -KeepInstalled for FH6 for the same reason.
 
+
+The Sledgehammer path (the gate runs, Jan 11-17)
+------------------------------------------------
+FableExt can boot on its own plumbing (today's default) or on Sledgehammer
+(`[core] runtime = "sledgehammer"`). The Sledgehammer gate needs the self-test and the
+overlay check to pass on the Sledgehammer path in each gate game, and on the normal
+path too so the two can be compared. The *-Sledgehammer.cmd files run the same checks
+on the Sledgehammer path:
+  Run-SelfTest-Sledgehammer.cmd        Run-OverlayCheck-Sledgehammer.cmd        Cyberpunk 2077
+  Run-SelfTest-RDR2-Sledgehammer.cmd   Run-OverlayCheck-RDR2-Sledgehammer.cmd   RDR2
+  Run-SelfTest-FH6-Sledgehammer.cmd    Run-OverlayCheck-FH6-Sledgehammer.cmd    FH6 (offline only)
+They install Sledgehammer's proxy (bin\sledgehammer\version.dll) instead of FableExt's
+and write the runtime switch into the scratch config. Setup and clean-up are the same
+as above, including every FH6 precaution. Each scenario adds one check,
+runtime.sledgehammer, which fails if FableExt fell back to its own plumbing (FX-W004),
+and the report names the game as "<game> on the Sledgehammer runtime". From
+PowerShell, add -Runtime sledgehammer to any selftest.ps1 command.
+
+Run Sledgehammer's own standalone self-test (its README) before these.
 
 If something goes wrong
 -----------------------

@@ -72,6 +72,13 @@
 
 .PARAMETER Pr
   Pull request number to post to, when the bundle does not name one.
+
+.PARAMETER Runtime
+  Which plumbing FableExt boots on: fablex (default, today's) or sledgehammer (the
+  Sledgehammer gate). sledgehammer installs bin\sledgehammer\version.dll (Sledgehammer's
+  proxy) and writes `[core] runtime = "sledgehammer"`; every scenario then also checks
+  that FableExt really booted on it (runtime.sledgehammer). The *-Sledgehammer.cmd files
+  pass it.
 #>
 [CmdletBinding()]
 param(
@@ -90,7 +97,9 @@ param(
     [string]$SignKey = $env:FABLEXT_SIGNING_KEY,
     [switch]$NoPost,
     [string]$PostReport = '',
-    [int]$Pr = 0
+    [int]$Pr = 0,
+    [ValidateSet('fablex', 'sledgehammer')]
+    [string]$Runtime = 'fablex'
 )
 
 Set-StrictMode -Version 2.0
@@ -543,7 +552,10 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
     $bin = Join-Path $BundleDir 'bin'
     $mods = $paths.Mods
     New-Item -ItemType Directory -Force -Path (Join-Path $mods '_bin'), (Join-Path $mods '_config'), (Join-Path $mods '_selftest') | Out-Null
-    Copy-Item -LiteralPath (Join-Path $bin 'version.dll') -Destination $paths.Proxy -Force
+    # The Sledgehammer path (`[core] runtime = "sledgehammer"`) also boots through
+    # Sledgehammer's proxy (fablex-proxy-sledgehammer), same install layout.
+    $proxySrc = if ($Runtime -eq 'sledgehammer') { Join-Path $bin 'sledgehammer\version.dll' } else { Join-Path $bin 'version.dll' }
+    Copy-Item -LiteralPath $proxySrc -Destination $paths.Proxy -Force
     $hash = (Get-FileHash -LiteralPath $paths.Proxy -Algorithm SHA256).Hash
     Write-Utf8 $paths.Marker $hash
     if ($scenario -eq 'late-boot') {
@@ -571,6 +583,9 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
     $exeName = Split-Path -Leaf $exePath
     $toml = @"
 # Written by the FableExt self-test. Removed when the run ends.
+[core]
+runtime = "$Runtime"
+
 [boot]
 allowed_exes = ["$exeName"]
 stage1_fallback_seconds = 90
@@ -960,6 +975,17 @@ function Get-ScenarioRows($scenario, $launches, $ctx) {
             }
         }
     }
+    if ($Runtime -eq 'sledgehammer' -and $scenario -ne 'gamepass') {
+        # The run only counts for the Sledgehammer gate if FableExt really booted on it:
+        # FX-I001 names the runtime, FX-W004 means it fell back to its own plumbing.
+        $log = Join-Path $last.Dir 'logs\fablex.jsonl'
+        $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw } else { '' }
+        $onSh = $text -match [regex]::Escape('"runtime":"sledgehammer"')
+        $fellBack = $text -match 'FX-W004'
+        $ok = $onSh -and -not $fellBack
+        $detail = if ($ok) { 'FX-I001 runtime=sledgehammer' } elseif ($fellBack) { 'FX-W004: fell back to the fablex runtime' } elseif ($text) { 'FX-I001 did not name the sledgehammer runtime' } else { 'no runtime log' }
+        $rows += New-Row $scenario 'runtime.sledgehammer' ($(if ($ok) { 'PASS' } else { 'FAIL' })) $detail
+    }
     foreach ($l in $launches) {
         if ($l.Note) { $rows += New-Row $scenario 'launch.note' 'SKIP' $l.Note }
     }
@@ -1142,7 +1168,9 @@ if (@($prof.Todo).Count -gt 0) {
     Write-Host "    The run carries on with safe defaults. Fill these in $($prof.File) (see the day-one checklist)."
 }
 
-foreach ($f in @('bin\version.dll', 'bin\fablex_core.dll', 'bin\fablex-crashwatch.exe', 'bin\fablex.exe', 'mods')) {
+$needFiles = @('bin\version.dll', 'bin\fablex_core.dll', 'bin\fablex-crashwatch.exe', 'bin\fablex.exe', 'mods')
+if ($Runtime -eq 'sledgehammer') { $needFiles += 'bin\sledgehammer\version.dll' }
+foreach ($f in $needFiles) {
     try {
         $present = Test-Path -LiteralPath (Join-Path $BundleDir $f) -ErrorAction Stop
     } catch [System.UnauthorizedAccessException] {
@@ -1297,7 +1325,7 @@ try {
 }
 
 $meta = [pscustomobject]@{
-    Game          = $prof.Name
+    Game          = $(if ($Runtime -eq 'sledgehammer') { "$($prof.Name) on the Sledgehammer runtime" } else { $prof.Name })
     When          = (Get-Date -Format 'yyyy-MM-dd HH:mm')
     BundleVersion = $bundleVersion
     ExeHashShort  = $exeHash.Substring(0, 12)
