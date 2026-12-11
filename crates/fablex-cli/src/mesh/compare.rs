@@ -15,9 +15,9 @@ pub fn compute_bounds(points: &[[f32; 3]]) -> Option<Aabb> {
         max: first,
     };
     for p in points {
-        for i in 0..3 {
-            b.min[i] = b.min[i].min(p[i]);
-            b.max[i] = b.max[i].max(p[i]);
+        for (i, &v) in p.iter().enumerate() {
+            b.min[i] = b.min[i].min(v);
+            b.max[i] = b.max[i].max(v);
         }
     }
     Some(b)

@@ -32,8 +32,8 @@ sys.path.insert(0, str(HERE))  # scenes.py
 import bpy  # noqa: E402
 
 import fablex_mesh_tools  # noqa: E402
-from fablex_mesh_tools import cli, core  # noqa: E402
 import scenes  # noqa: E402
+from fablex_mesh_tools import cli, core  # noqa: E402
 
 #: Lint codes a Blender export cannot produce, and the cargo test that covers each.
 RUST_ONLY = {
@@ -95,7 +95,10 @@ class CliWrapper(unittest.TestCase):
 
     def test_finding_target_parsing(self):
         r = cli.parse_report(
-            {"ok": False, "diagnostics": [{"code": "FX-E221", "severity": "error", "what": "x", "location": "a.glb#Body_LOD0"}]}
+            {
+                "ok": False,
+                "diagnostics": [{"code": "FX-E221", "severity": "error", "what": "x", "location": "a.glb#Body_LOD0"}],
+            }
         )
         self.assertEqual(r.findings[0].target, "Body_LOD0")
         self.assertFalse(r.ok)
@@ -120,9 +123,7 @@ class RoundTrip(unittest.TestCase):
 
         # Extra bone declared automatically for the core (#76).
         declared = json.loads((objs["mod_dir"] / "character" / "extra_bones.json").read_text())
-        self.assertEqual(
-            [(b["id"], b["parent"]) for b in declared["bones"]], [(f"{scenes.MOD_ID}:tail", "pelvis")]
-        )
+        self.assertEqual([(b["id"], b["parent"]) for b in declared["bones"]], [(f"{scenes.MOD_ID}:tail", "pelvis")])
         self.assertEqual(declared["bones"][0]["used_by"], [f"assets/{scenes.TARGET}"])
 
         # The build reads back through fablex.
@@ -148,7 +149,7 @@ class RoundTrip(unittest.TestCase):
                     for bone, w in weights.items():
                         self.assertAlmostEqual(gw[bone], w, delta=2e-3, msg=f"{bone} at {pos}")
                     for key, d in deltas.items():
-                        for a, b in zip(gd[key], d):
+                        for a, b in zip(gd[key], d, strict=True):
                             self.assertAlmostEqual(a, b, delta=2e-4, msg=f"{key} at {pos}")
 
     def test_shipping_the_test_layout_is_flagged(self):
@@ -318,7 +319,7 @@ if __name__ == "__main__":
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else sys.argv[1:]
     code = main(argv)
     sys.stdout.flush()
-    if bpy.app.background and not bpy.app.binary_path.endswith(("python", "python3")):
-        # Inside the Blender program: exit with the result (Blender would exit 0).
+    if Path(bpy.app.binary_path or "python").stem.lower().startswith("blender"):
+        # Inside the Blender program, which would exit 0 whatever happened.
         os._exit(code)
     sys.exit(code)

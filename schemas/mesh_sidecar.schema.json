@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/mesh_sidecar.schema.json",
+  "title": "FableExt mesh sidecar",
+  "description": "`<mesh>.fablex.json` next to a glTF file: what `fablex mesh build` needs that glTF has no place for. Paths are relative to this file. The Blender add-on writes it on export.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema"],
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Sidecar schema version."
+    },
+    "target": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$))[^\\\\:*?\"<>|]+$",
+      "description": "Path under the mod's assets/ folder the built .modelbin is written to, spelled like the game's file when it replaces one."
+    },
+    "family": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Body family this mesh is (a body) or is made for (an outfit): a family id from character/bodies.json, `<mod_id>:<name>`."
+    },
+    "fits": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true,
+      "description": "Further body families an outfit or attachment also fits."
+    },
+    "slot": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Named attachment slot (`<mod_id>:<slot>`) for skinned attachments."
+    },
+    "materials": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "minLength": 1 },
+      "description": "glTF material name to game material path."
+    },
+    "skeleton": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Target skeleton glTF written by `fablex mesh export --skeleton-only` on this machine. Never shipped."
+    },
+    "reference": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Body family reference data (JSON from the mapping run)."
+    },
+    "max_influences": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 255,
+      "description": "Most bone influences per vertex the target allows."
+    }
+  }
+}

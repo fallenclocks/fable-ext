@@ -23,6 +23,13 @@ pub const MESH_INFO_SCHEMA_JSON: &str = include_str!("../../../schemas/mesh_info
 /// Raw source of `schemas/mesh_survey.schema.json`.
 pub const MESH_SURVEY_SCHEMA_JSON: &str = include_str!("../../../schemas/mesh_survey.schema.json");
 
+/// Raw source of `schemas/mesh_sidecar.schema.json`.
+pub const MESH_SIDECAR_SCHEMA_JSON: &str =
+    include_str!("../../../schemas/mesh_sidecar.schema.json");
+
+/// Raw source of `schemas/extra_bones.schema.json`.
+pub const EXTRA_BONES_SCHEMA_JSON: &str = include_str!("../../../schemas/extra_bones.schema.json");
+
 /// Which locked schema contract to validate against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SchemaKind {
@@ -38,6 +45,10 @@ pub enum SchemaKind {
     MeshInfo,
     /// `schemas/mesh_survey.schema.json` (`fablex mesh survey --json` output)
     MeshSurvey,
+    /// `schemas/mesh_sidecar.schema.json` (`<mesh>.fablex.json` next to a glTF)
+    MeshSidecar,
+    /// `schemas/extra_bones.schema.json` (a mod's `character/extra_bones.json`)
+    ExtraBones,
 }
 
 impl SchemaKind {
@@ -51,6 +62,8 @@ impl SchemaKind {
             Self::ConfigUi => CONFIG_UI_SCHEMA_JSON,
             Self::MeshInfo => MESH_INFO_SCHEMA_JSON,
             Self::MeshSurvey => MESH_SURVEY_SCHEMA_JSON,
+            Self::MeshSidecar => MESH_SIDECAR_SCHEMA_JSON,
+            Self::ExtraBones => EXTRA_BONES_SCHEMA_JSON,
         }
     }
 
@@ -64,6 +77,8 @@ impl SchemaKind {
             Self::ConfigUi => "schemas/config_ui.schema.json",
             Self::MeshInfo => "schemas/mesh_info.schema.json",
             Self::MeshSurvey => "schemas/mesh_survey.schema.json",
+            Self::MeshSidecar => "schemas/mesh_sidecar.schema.json",
+            Self::ExtraBones => "schemas/extra_bones.schema.json",
         }
     }
 }
@@ -76,6 +91,8 @@ pub struct SchemaSuite {
     config_ui: Validator,
     mesh_info: Validator,
     mesh_survey: Validator,
+    mesh_sidecar: Validator,
+    extra_bones: Validator,
 }
 
 impl fmt::Debug for SchemaSuite {
@@ -94,6 +111,8 @@ impl SchemaSuite {
             config_ui: compile_one(SchemaKind::ConfigUi)?,
             mesh_info: compile_one(SchemaKind::MeshInfo)?,
             mesh_survey: compile_one(SchemaKind::MeshSurvey)?,
+            mesh_sidecar: compile_one(SchemaKind::MeshSidecar)?,
+            extra_bones: compile_one(SchemaKind::ExtraBones)?,
         })
     }
 
@@ -107,6 +126,8 @@ impl SchemaSuite {
             SchemaKind::ConfigUi => &self.config_ui,
             SchemaKind::MeshInfo => &self.mesh_info,
             SchemaKind::MeshSurvey => &self.mesh_survey,
+            SchemaKind::MeshSidecar => &self.mesh_sidecar,
+            SchemaKind::ExtraBones => &self.extra_bones,
         };
         validator
             .iter_errors(instance)

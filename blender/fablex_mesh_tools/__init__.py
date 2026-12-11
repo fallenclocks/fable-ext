@@ -60,10 +60,14 @@ class FABLEX_SceneSettings(bpy.types.PropertyGroup):
     mesh_name: StringProperty(name="File name", description="Name of the exported glTF (default: scene name)")
     family: StringProperty(name="Body family", description="Body family this mesh is, or is made for")
     skeleton_path: StringProperty(
-        name="Target skeleton", subtype="FILE_PATH", description="Skeleton glTF exported by fablex (Load Skeleton sets it)"
+        name="Target skeleton",
+        subtype="FILE_PATH",
+        description="Skeleton glTF exported by fablex (Load Skeleton sets it)",
     )
     reference_path: StringProperty(name="Reference data", subtype="FILE_PATH", description="Body family reference JSON")
-    max_influences: IntProperty(name="Max bones per vertex", default=0, min=0, max=16, description="0: the game's limit")
+    max_influences: IntProperty(
+        name="Max bones per vertex", default=0, min=0, max=16, description="0: the game's limit"
+    )
     work_dir: StringProperty(name="Export folder", subtype="DIR_PATH", description="Where glTF files are written")
     build_out: StringProperty(name="Build to", subtype="FILE_PATH", description="Output file (default: in the mod)")
     layout: EnumProperty(name="Layout", items=_layout_items)

@@ -7,8 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fablex_cli::schemas::{
-    SchemaKind, SchemaSuite, CONFIG_UI_SCHEMA_JSON, LOAD_ORDER_SCHEMA_JSON, MANIFEST_SCHEMA_JSON,
-    MESH_INFO_SCHEMA_JSON, MESH_SURVEY_SCHEMA_JSON, PATCH_SCHEMA_JSON,
+    SchemaKind, SchemaSuite, CONFIG_UI_SCHEMA_JSON, EXTRA_BONES_SCHEMA_JSON,
+    LOAD_ORDER_SCHEMA_JSON, MANIFEST_SCHEMA_JSON, MESH_INFO_SCHEMA_JSON, MESH_SIDECAR_SCHEMA_JSON,
+    MESH_SURVEY_SCHEMA_JSON, PATCH_SCHEMA_JSON,
 };
 use fablex_scene::{LoadOrderFile, ModManifest, PatchDocument};
 use serde_json::json;
@@ -32,6 +33,8 @@ fn embedded_schemas_match_repo_schema_files_byte_for_byte() {
         ("config_ui.schema.json", CONFIG_UI_SCHEMA_JSON),
         ("mesh_info.schema.json", MESH_INFO_SCHEMA_JSON),
         ("mesh_survey.schema.json", MESH_SURVEY_SCHEMA_JSON),
+        ("mesh_sidecar.schema.json", MESH_SIDECAR_SCHEMA_JSON),
+        ("extra_bones.schema.json", EXTRA_BONES_SCHEMA_JSON),
     ];
     for (name, embedded) in expected {
         let on_disk = fs::read_to_string(schemas_dir.join(name))

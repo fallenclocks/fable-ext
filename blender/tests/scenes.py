@@ -188,9 +188,7 @@ def snapshot(context) -> dict:
             p = obj.matrix_world @ v.co
             k = (round(p.x, 4), round(p.y, 4), round(p.z, 4))
             weights = {names[g.group]: round(g.weight, 3) for g in v.groups if g.weight > 0.0}
-            deltas = {
-                n: tuple(round(c, 4) for c in (kb.data[v.index].co - v.co)) for n, kb in keys.items()
-            }
+            deltas = {n: tuple(round(c, 4) for c in (kb.data[v.index].co - v.co)) for n, kb in keys.items()}
             by_pos[k] = (weights, deltas)
         out["meshes"][obj.name] = {
             "triangles": len(me.loop_triangles),

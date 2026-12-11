@@ -32,11 +32,11 @@ pub fn to_glb(model: &MeshModel, opts: ExportOptions) -> Result<Vec<u8>, String>
     let (doc, bin) = build(model, opts, false)?;
     let mut json_bytes =
         serde_json::to_vec(&doc).map_err(|e| format!("failed to serialize glTF: {e}"))?;
-    while json_bytes.len() % 4 != 0 {
+    while !json_bytes.len().is_multiple_of(4) {
         json_bytes.push(b' ');
     }
     let mut bin = bin;
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     let total = 12 + 8 + json_bytes.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
@@ -77,7 +77,7 @@ struct Builder {
 
 impl Builder {
     fn view(&mut self, bytes: &[u8], target: Option<u32>) -> Result<usize, String> {
-        while self.bin.len() % 4 != 0 {
+        while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
         let mut v = json!({
