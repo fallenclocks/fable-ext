@@ -50,6 +50,8 @@ Validate manifests, load order, `.patch.json` selectors/types, Lua 5.4 syntax, F
 fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict]
 ```
 
+Default key bindings are compared across mods, from manifest `keybinds` and `keybind` settings in `config.ui.toml`. Two actions on the same chord, or a mod default on a key FableExt uses itself (`Grave`, `F9`, `F10`), give an `FX-E115` warning.
+
 Character data in `character/tags.json`, `character/bodies.json` and the player's exclusion list is checked too (`FX-?6xx`). To ask which body rule would win for one actor template, with no game running:
 
 ```bash

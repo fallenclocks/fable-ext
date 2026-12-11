@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use fablex_bridge_api::widgets::key_name;
-use fablex_bridge_api::{KeyChord, WidgetUi};
+use fablex_bridge_api::{reserved_key_uses, KeyChord, KeyUse, WidgetUi};
 use fablex_script::ModSettings;
 use fablex_sdk::config_ui::{Page, Setting, SettingKind};
 use fablex_sdk::{get_dotted, Modifiers};
@@ -43,6 +43,11 @@ struct MenuState {
     capturing: Option<SettingId>,
     status: Option<Status>,
     restart_needed: BTreeSet<String>,
+    /// Every key binding in use this frame (each mod's current `keybind` values plus
+    /// FableExt's own keys), for conflict warnings.
+    key_uses: Vec<KeyUse>,
+    /// Shown after a successful rebind that collides with another binding.
+    conflict_note: Option<String>,
 }
 
 /// The in-game mod settings menu. Draw it with [`SettingsMenu::draw`] from an overlay
@@ -92,6 +97,7 @@ impl SettingsMenu {
         let backend = &*self.backend;
         let mut guard = self.lock();
         let st = &mut *guard;
+        st.key_uses = current_key_uses(&mods);
 
         if mods.is_empty() {
             ui.text_wrapped(
@@ -397,6 +403,13 @@ fn draw_setting(
                 if let Some(chord) = ui.capture_key_chord() {
                     st.capturing = None;
                     commit = chord_to_value(chord);
+                    let others = others_using(&st.key_uses, chord, &m.mod_id, &s.key);
+                    if commit.is_some() && !others.is_empty() {
+                        st.conflict_note = Some(format!(
+                            "{chord} is also used by {}. Both will react to it.",
+                            others.join(", ")
+                        ));
+                    }
                     if commit.is_none() {
                         st.status = Some(Status {
                             text: format!("{chord} cannot be used as a key binding."),
@@ -411,6 +424,13 @@ fn draw_setting(
             } else if ui.button(&format!("{}##{}", keybind_display(&current), s.key)) {
                 st.capturing = Some(id.clone());
                 st.status = None;
+            }
+            if let Some(others) = value_to_chord(&current)
+                .map(|chord| others_using(&st.key_uses, chord, &m.mod_id, &s.key))
+                .filter(|o| !o.is_empty())
+            {
+                ui.same_line();
+                ui.text_colored(YELLOW, &format!("Also used by {}", others.join(", ")));
             }
         }
     }
@@ -447,9 +467,13 @@ fn apply(
             if s.requires_restart {
                 st.restart_needed.insert(m.mod_id.clone());
             }
-            st.status = None;
+            st.status = st
+                .conflict_note
+                .take()
+                .map(|text| Status { text, error: true });
         }
         Err(msg) => {
+            st.conflict_note = None;
             st.status = Some(Status {
                 text: format!("{}: {msg}", s.label),
                 error: true,
@@ -491,4 +515,55 @@ pub fn keybind_display(value: &Value) -> String {
     }
     out.push_str(key);
     out
+}
+
+/// The chord a `{ key, modifiers }` keybind value names, if it parses.
+#[must_use]
+pub fn value_to_chord(value: &Value) -> Option<KeyChord> {
+    let key = value.get("key").and_then(Value::as_str)?;
+    let mods: Modifiers = value
+        .get("modifiers")
+        .cloned()
+        .and_then(|m| serde_json::from_value(m).ok())
+        .unwrap_or_default();
+    let chord = KeyChord::parse(key).ok()?;
+    Some(KeyChord {
+        key: chord.key,
+        modifiers: chord.modifiers | mods,
+    })
+}
+
+/// Every mod's current `keybind` setting values, plus FableExt's own keys.
+fn current_key_uses(mods: &[ModSettings]) -> Vec<KeyUse> {
+    let mut out = reserved_key_uses();
+    for m in mods {
+        for s in m.ui.settings() {
+            if !matches!(s.kind, SettingKind::Keybind) {
+                continue;
+            }
+            if let Some(chord) = get_dotted(&m.values, &s.key).and_then(value_to_chord) {
+                out.push(KeyUse {
+                    owner: m.mod_id.clone(),
+                    action: s.key.clone(),
+                    chord,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Who else uses `chord`, as "mod (setting)" or "FableExt (console)", leaving out the
+/// setting being edited.
+fn others_using(uses: &[KeyUse], chord: KeyChord, mod_id: &str, key: &str) -> Vec<String> {
+    uses.iter()
+        .filter(|u| u.chord == chord && !(u.owner == mod_id && u.action == key))
+        .map(|u| {
+            if u.owner == "fablex" {
+                format!("FableExt ({})", u.action)
+            } else {
+                format!("{} ({})", u.owner, u.action)
+            }
+        })
+        .collect()
 }

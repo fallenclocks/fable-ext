@@ -146,6 +146,15 @@ A setting in the mod's settings menu does not match its default values, so that 
 
 *For the mod's author:* Align each setting's key, type, bounds or options with `config.defaults.toml`.
 
+### `FX-E115`: Two mods use the same key
+
+Two mods (or a mod and FableExt itself) start with the same key binding, so one key press triggers both.
+
+1. Open the mod settings menu (F10) and give one of the two actions a different key.
+2. If a mod has no setting for its key, ask its author to add one.
+
+*For the mod's author:* Pick a less common default key, or add a `keybind` setting in config.ui.toml so players can change it.
+
 ### `FX-E201`: A mod's data patch file is broken
 
 One of the mod's .patch.json files is invalid, so FableExt skipped the mod's patches.

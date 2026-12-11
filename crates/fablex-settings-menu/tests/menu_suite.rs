@@ -229,6 +229,40 @@ fn keybind_capture_stores_the_next_chord() {
 }
 
 #[test]
+fn rebinding_to_a_key_in_use_warns_and_marks_the_row() {
+    let f = fixture();
+    let mut ui = RecordingUi::new();
+    ui.click("Ctrl+F8##keys.toggle");
+    frame(&f, &mut ui);
+    frame(&f, &mut ui);
+    // F10 opens the settings menu itself.
+    ui.press_chord(KeyChord::parse("F10").unwrap());
+    frame(&f, &mut ui);
+    assert_eq!(
+        value(&f, "keys.toggle"),
+        json!({"key": "F10", "modifiers": []})
+    );
+    frame(&f, &mut ui);
+    assert!(
+        ui.drew(
+            "text:F10 is also used by FableExt (the mod settings menu). Both will react to it."
+        ),
+        "{:#?}",
+        ui.log
+    );
+    assert!(ui.drew("text:Also used by FableExt (the mod settings menu)"));
+
+    // A free key clears the warning.
+    ui.click("F10##keys.toggle");
+    frame(&f, &mut ui);
+    ui.press_chord(KeyChord::parse("Shift+K").unwrap());
+    frame(&f, &mut ui);
+    let mut fresh = RecordingUi::new();
+    frame(&f, &mut fresh);
+    assert!(!fresh.drew("text:Also used by FableExt (the mod settings menu)"));
+}
+
+#[test]
 fn text_on_second_page_and_invalid_values_report_an_error() {
     let f = fixture();
     let mut ui = RecordingUi::new();
