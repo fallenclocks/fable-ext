@@ -18,6 +18,7 @@ pub mod domains;
 pub mod error;
 pub mod explorer;
 pub mod gameplay;
+pub mod leases;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 #[cfg(any(test, feature = "mock"))]
@@ -66,9 +67,15 @@ pub use gameplay::{
     GameplayBridge, GameplayIdEntry, GameplayIdKind, InMemoryGameplayBridge, TimeSkip,
     TimeSkipReason, PLACEHOLDER_ITEM_IDS, PLACEHOLDER_STAT_IDS,
 };
+pub use leases::{
+    builtin_lease_kind, HideIntent, LeaseCallback, LeaseEffects, LeaseError, LeaseGrant, LeaseInfo,
+    LeaseKey, LeaseKindInfo, LeasePriority, LeaseReleaseReason, LeaseReleased, LeaseRequest,
+    LeaseScope, LeaseService, LeaseToken, BUILTIN_LEASE_KINDS, CAPABILITY_LEASE_AI_PAUSE,
+    CAPABILITY_LEASE_EQUIPMENT_HIDE,
+};
 #[cfg(any(test, feature = "mock"))]
 pub use mock::{
-    MockCharacterBridge, MockCombatBridge, MockEconomyBridge, MockEngineBridge,
+    MockCharacterBridge, MockCombatBridge, MockEconomyBridge, MockEngineBridge, MockLeaseEffects,
     MockNpcSocialBridge, MockUiBridge, MockWorldBridge, MountedOverride,
 };
 #[cfg(any(test, feature = "mock"))]
@@ -82,6 +89,7 @@ pub use types::{
 pub use value_pipeline::{Contribution, ValuePipeline};
 pub use vpath::VPath;
 pub use widgets::{
-    HistoryDirection, InputTextOptions, InputTextResult, KeyChord, KeyChordError, Modifiers,
-    RecordingUi, UiWindowHandle, WidgetBody, WidgetUi, WindowDrawCallback, WindowSpec,
+    keybind_conflicts, reserved_key_uses, HistoryDirection, InputTextOptions, InputTextResult,
+    KeyChord, KeyChordError, KeyUse, Modifiers, RecordingUi, UiWindowHandle, WidgetBody, WidgetUi,
+    WindowDrawCallback, WindowSpec, RESERVED_DEFAULT_KEYS,
 };

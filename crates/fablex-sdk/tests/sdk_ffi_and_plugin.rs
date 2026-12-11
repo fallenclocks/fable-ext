@@ -188,6 +188,9 @@ impl FakeHostState {
             cosave_actor_set: Some(fake_cosave_actor_set),
             cosave_actor_delete: None,
             resolve_field: Some(fake_resolve_field),
+            lease_acquire: None,
+            lease_release: None,
+            lease_check: None,
         }
     }
 

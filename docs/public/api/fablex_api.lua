@@ -207,8 +207,9 @@ function FablexEvents.off(subscription_id) end
 function FablexEvents.emit(topic, payload) end
 
 ---An actor: a handle (integer, goes stale when the actor unloads), a persistent ID
----(decimal string) or a table with `handle`, `id` or `persistent_id`.
----@alias FablexActorRef integer|string|{handle?: integer, id?: integer|string, persistent_id?: integer|string}
+---(decimal string) or a table with `handle`, `id` or `persistent_id`, such as the facts
+---that `fablex.actors.player`, `get` and `loaded` return.
+---@alias FablexActorRef integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}
 
 ---@class FablexActorFilter
 ---@field templates? string[] the actor's template is one of these
@@ -240,13 +241,14 @@ local FablexActors = {}
 ---@return FablexActorFacts?
 function FablexActors.get(actor) end
 
----The player's handle, or nil before the player exists.
----@return integer?
+---The player's facts (usable wherever an actor is expected), or nil before the player exists.
+---@return FablexActorFacts?
 function FablexActors.player() end
 
----Iterates loaded actors (handles), optionally filtered.
+---Iterates loaded actors, optionally filtered. Each step gives the actor's facts, which
+---can be passed wherever an actor is expected.
 ---@param filter? FablexActorFilter
----@return fun(): integer?
+---@return fun(): FablexActorFacts?
 function FablexActors.loaded(filter) end
 
 ---@class FablexTagInfo
@@ -602,6 +604,38 @@ function FablexAddr.hook(id, callback) end
 ---@return boolean removed
 function FablexAddr.unhook(handle) end
 
+---Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this
+---game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches:
+---never hard-code them.
+---@param id string
+---@return integer? offset
+---@return string? value_type
+---@return string? error
+function FablexAddr.field(id) end
+
+---Reads field `id` of the object at `object` (an address from a hook argument,
+---`deref` or another pointer field). Unreadable memory returns nil and an error.
+---@param object integer
+---@param id string
+---@return (integer|number|boolean)? value
+---@return string? error
+function FablexAddr.read_field(object, id) end
+
+---Writes field `id` of the object at `object`. Only writable data is changed, never code.
+---@param object integer
+---@param id string
+---@param value integer|number|boolean
+---@return true? ok
+---@return string? error
+function FablexAddr.write_field(object, id, value) end
+
+---Reads the pointer stored at a `data` ID, such as a global singleton
+---(`world.player_singleton`).
+---@param id string
+---@return integer? pointer
+---@return string? error
+function FablexAddr.deref(id) end
+
 ---@class FablexInterop
 local FablexInterop = {}
 
@@ -783,7 +817,9 @@ function FablexPlayer.set_max_health(max_health) end
 ---@return number multiplier
 function FablexPlayer.get_damage_multiplier() end
 
----Scales damage the player deals (0 to 1000, 1 is normal).
+---Scales damage the player deals (0 to 1000, 1 is normal). Each mod's multiplier
+---is kept separately and they multiply together (two mods at 2 give 4); 1 removes
+---this mod's share. get_damage_multiplier returns the combined value.
 ---@param multiplier number
 function FablexPlayer.set_damage_multiplier(multiplier) end
 
@@ -791,7 +827,8 @@ function FablexPlayer.set_damage_multiplier(multiplier) end
 ---@return boolean enabled
 function FablexPlayer.get_god_mode() end
 
----Makes the player ignore incoming damage.
+---Makes the player ignore incoming damage. God mode stays on while any mod has
+---it on; false only withdraws this mod's request.
 ---@param enabled boolean
 function FablexPlayer.set_god_mode(enabled) end
 
@@ -844,10 +881,132 @@ function FablexStats.set(stat_id, value) end
 ---@return string[]
 function FablexStats.known_stats() end
 
+---In-game clock. Hours count from midnight at the start of day 1 and only move
+---forward. Until the clock is mapped for the running build, is_available() returns
+---false and the other getters raise an error.
+---@class FablexWorld
+local FablexWorld = {}
+
+---Whether the in-game clock is mapped for the running game build.
+---@return boolean
+function FablexWorld.is_available() end
+
+---Hours since midnight on day 1 (32.5 is 08:30 on day 2).
+---@return number hours
+function FablexWorld.game_time_hours() end
+
+---Current in-game day, starting at 1.
+---@return integer day
+function FablexWorld.game_day() end
+
+---Hour of the current day, 0 up to (not including) 24.
+---@return number hours
+function FablexWorld.time_of_day() end
+
+---@class FablexTimeSkip
+---@field hours number Length of the jump in hours
+---@field from_hours number Clock before the jump
+---@field to_hours number Clock after the jump
+---@field reason "sleep"|"wait"|"fast_travel"|"other"
+
+---Calls `fn` on the next tick after each clock jump (sleeping, waiting, fast travel).
+---Normal passing of time is not reported. Same as fablex.events.on("world.time_skipped", fn);
+---returns the subscription ID for fablex.events.off.
+---@param fn fun(ev: FablexTimeSkip)
+---@return integer subscription_id
+function FablexWorld.on_time_skipped(fn) end
+
 ---@class FablexApi
 ---@field player FablexPlayer
 ---@field inventory FablexInventory
 ---@field stats FablexStats
+---@field world FablexWorld
 fablex.player = FablexPlayer
 fablex.inventory = FablexInventory
 fablex.stats = FablexStats
+fablex.world = FablexWorld
+
+-- Overlay windows for Lua mods (0.x-experimental). Core keeps your widget list and draws it
+-- every frame, so no Lua runs while drawing; clicks and changes reach your callbacks on
+-- your next tick.
+
+---@class FablexUi
+local FablexUi = {}
+
+---Whether the overlay is on, so windows will be shown. Windows created while it is off
+---still work as objects but are never drawn.
+---@return boolean
+function FablexUi.is_available() end
+
+---@class FablexWindowSpec
+---@field id string Short id, unique within your mod (a-z, 0-9, '_', '-')
+---@field title? string Title bar text (default: the id)
+---@field hotkey? string Key that toggles the window, like "F7" or "Ctrl+K"
+---@field open? boolean Open right away (default false)
+---@field capture_input? boolean Keep keyboard, mouse and controller from the game while open (default true)
+---@field size? number[] {width, height} as fractions of the screen (default {0.3, 0.5})
+---@field pos? number[] {x, y} of the top-left corner as fractions of the screen
+
+---@class FablexWidget
+---@field type "label"|"button"|"checkbox"|"slider"|"combo"|"separator"
+---@field id? string Needed for win:get and win:set, and to keep a value across set_widgets calls
+---@field label? string Text next to the control (labels use `text`)
+---@field text? string Text of a label
+---@field tooltip? string Shown while the mouse is over the widget
+---@field disabled? boolean Greyed out and not clickable
+---@field value? boolean|number Checkbox state, slider value, or combo item number (from 1)
+---@field min? number Slider minimum
+---@field max? number Slider maximum
+---@field integer? boolean Slider moves in whole numbers
+---@field items? string[] Combo choices
+---@field on_click? fun() Button callback
+---@field on_change? fun(value: any, item?: string) Checkbox, slider (when released) or combo callback
+
+---A window created with fablex.ui.create_window.
+---@class FablexWindow
+---@field id string
+---@field title string
+---@field hotkey? string The hotkey in effect (nil if none or if another window owns it)
+local FablexWindow = {}
+
+---Replaces the widget list. Widgets that keep their id and type but leave out `value`
+---keep their current value.
+---@param widgets FablexWidget[]
+function FablexWindow:set_widgets(widgets) end
+
+---Current value of the widget with this id (label text, checkbox state, slider value,
+---combo item number), or nil.
+---@param id string
+---@return any
+function FablexWindow:get(id) end
+
+---Sets a widget's value without calling its on_change.
+---@param id string
+---@param value any
+function FablexWindow:set(id, value) end
+
+function FablexWindow:open() end
+
+function FablexWindow:close() end
+
+---@return boolean open
+function FablexWindow:toggle() end
+
+---@return boolean
+function FablexWindow:is_open() end
+
+---Whether the window is registered with the overlay (false when the overlay is off).
+---@return boolean
+function FablexWindow:is_shown() end
+
+---Removes the window. The object does nothing afterwards.
+function FablexWindow:destroy() end
+
+---Creates a window drawn by core from the widget list you give it with set_widgets.
+---@param spec FablexWindowSpec
+---@return FablexWindow
+function FablexUi.create_window(spec) end
+
+---@class FablexApi
+---@field ui FablexUi
+fablex.ui = FablexUi

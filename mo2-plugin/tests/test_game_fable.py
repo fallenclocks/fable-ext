@@ -154,7 +154,46 @@ def test_mod_data_checker_valid_fomod_fixable_and_invalid(
     assert fixed_single is not None
     assert fixed_single.exists("my_mod/manifest.json")
 
-    for bad_paths in ([], ["README.txt"], ["docs/notes.txt"], ["FableExtMods/random/junk.bin"]):
+    # The FableExt runtime zip: version.dll and friends go in the game root by hand, the
+    # FableExtMods/ part installs as a mod.
+    runtime = build_tree(
+        [
+            "version.dll",
+            "INSTALL.txt",
+            "fallback-winhttp/winhttp.dll",
+            "FableExtMods/_bin/fablex_core.dll",
+            "FableExtMods/_bin/fablex.exe",
+            "FableExtMods/_config/fablex.toml",
+            "FableExtMods/Run-FableExt-Doctor.cmd",
+            "FableExtMods/SHA256SUMS.txt",
+        ]
+    )
+    assert checker.dataLooksValid(runtime) == mobase.ModDataChecker.FIXABLE
+    fixed_runtime = checker.fix(runtime)
+    assert fixed_runtime is not None
+    assert checker.dataLooksValid(fixed_runtime) == mobase.ModDataChecker.VALID
+    assert fixed_runtime.exists("_bin/fablex_core.dll")
+    assert fixed_runtime.exists("_config/fablex.toml")
+    assert fixed_runtime.exists("Run-FableExt-Doctor.cmd")
+    assert not fixed_runtime.exists("version.dll")
+    assert not fixed_runtime.exists("INSTALL.txt")
+    assert not fixed_runtime.exists("fallback-winhttp/winhttp.dll")
+
+    # The ID table zip (fablex-ids-<build>.zip).
+    ids = build_tree(["FableExtMods/_bin/fablex-ids.json"])
+    assert checker.dataLooksValid(ids) == mobase.ModDataChecker.FIXABLE
+    fixed_ids = checker.fix(ids)
+    assert fixed_ids is not None
+    assert fixed_ids.exists("_bin/fablex-ids.json")
+    assert checker.dataLooksValid(build_tree(["_bin/fablex-ids.json"])) == mobase.ModDataChecker.VALID
+
+    for bad_paths in (
+        [],
+        ["README.txt"],
+        ["docs/notes.txt"],
+        ["FableExtMods/random/junk.bin"],
+        ["FableExtMods/_runtime/logs/x.log"],
+    ):
         assert (
             checker.dataLooksValid(build_tree(bad_paths)) == mobase.ModDataChecker.INVALID
         )

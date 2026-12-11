@@ -24,13 +24,18 @@ pub struct CapabilityInfo {
 }
 
 /// Capabilities the core provides on every build, engine or not.
-pub const CORE_CAPABILITIES: &[&str] = &["core.interop", "cosave.actor"];
+pub const CORE_CAPABILITIES: &[&str] = &["core.interop", "core.leases", "cosave.actor"];
 
 /// Every documented capability name. The reference page's table is checked against this list.
 pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
     CapabilityInfo {
         name: "core.interop",
         meaning: "Mods can publish and call versioned interfaces (`fablex.interop`).",
+        always: true,
+    },
+    CapabilityInfo {
+        name: "core.leases",
+        meaning: "Mods can take exclusive leases (`fablex.leases`) and are refused with the holder named.",
         always: true,
     },
     CapabilityInfo {
@@ -56,6 +61,16 @@ pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
     CapabilityInfo {
         name: "bodies.assign",
         meaning: "Body assignments take effect on actors in game.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "leases.ai_pause",
+        meaning: "`ai_pause` leases pause the actor's AI in game.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "leases.equipment_hide",
+        meaning: "`equipment_hide` leases hide an equipment slot from drawing in game (inventory unchanged).",
         always: false,
     },
 ];
@@ -187,7 +202,7 @@ mod tests {
         assert!(set.has("bodies.assign"));
         assert_eq!(
             serde_json::to_string(&set).unwrap(),
-            r#"["bodies.assign","core.interop","cosave.actor"]"#
+            r#"["bodies.assign","core.interop","core.leases","cosave.actor"]"#
         );
     }
 }

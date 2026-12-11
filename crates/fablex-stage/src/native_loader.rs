@@ -56,6 +56,8 @@ pub struct NativeHostContext {
     pub domain_available: [bool; 6],
     /// Interop registry and capability flags shared with the Lua script host.
     pub interop: Arc<fablex_script::InteropRegistry>,
+    /// Actor control leases shared with the Lua script host (ABI 0.3).
+    pub leases: Arc<fablex_bridge_api::LeaseService>,
     /// Native interop bookkeeping (which plugin is loading, pending call results).
     pub interop_state: crate::native_interop::NativeInteropState,
 }
@@ -150,6 +152,9 @@ impl NativePluginManager {
             cosave_actor_set: Some(crate::native_interop::host_cosave_actor_set),
             cosave_actor_delete: Some(crate::native_interop::host_cosave_actor_delete),
             resolve_field: Some(crate::addressing::ffi::host_resolve_field),
+            lease_acquire: Some(crate::native_leases::host_lease_acquire),
+            lease_release: Some(crate::native_leases::host_lease_release),
+            lease_check: Some(crate::native_leases::host_lease_check),
         });
         Self {
             plugins: Vec::new(),
@@ -198,12 +203,15 @@ impl NativePluginManager {
         }
     }
 
-    /// Removes the mod's native interfaces so no caller reaches its code any more.
+    /// Removes the mod's native interfaces and ends its leases (undoing their effects, without
+    /// calling it back) so nothing reaches its code any more.
     fn detach_mod_interfaces(&self, mod_id: &str) {
         if let Some(ref ctx) = self.host_ctx {
             let _ = ctx
                 .interop
                 .detach(mod_id, Some(fablex_script::ProviderKind::Native));
+            ctx.leases
+                .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
         }
     }
 
@@ -384,7 +392,8 @@ impl NativePluginManager {
     }
 
     fn unload_one(&self, plugin: LoadedNativePlugin) {
-        // Interfaces go first: `on_unload` may free the handler state they point to.
+        // Interfaces and leases go first: `on_unload` may free the handler state they point to,
+        // and lease callbacks must never run after it.
         self.detach_mod_interfaces(&plugin.mod_id);
         if let Some(on_unload) = plugin.vtable.on_unload {
             let unload_fn = unsafe {
@@ -404,6 +413,17 @@ impl NativePluginManager {
         self.detach_mod_subscriptions(&plugin.mod_id);
         crate::addressing::unhook_mod(&plugin.mod_id);
         drop(plugin);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host_api_for_tests(&self) -> &FablexHostApi {
+        self.host_api.as_deref().expect("host api")
+    }
+
+    /// The unload path's first step (interfaces and leases), for tests without a DLL.
+    #[cfg(test)]
+    pub(crate) fn release_leases_for_tests(&self, mod_id: &str) {
+        self.detach_mod_interfaces(mod_id);
     }
 
     /// Returns the `mod_id`s of loaded plugins, in load order.
@@ -772,6 +792,7 @@ mod interop_tests {
             merged_configs: Mutex::new(Default::default()),
             domain_available: [false; 6],
             interop: Arc::clone(&interop),
+            leases: Arc::new(fablex_bridge_api::LeaseService::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
         });
         (mgr, interop)

@@ -29,6 +29,7 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E112` | `error` | Invalid `fablex_load_order.json` against [`load_order.schema.json`](/schemas/load_order.schema.json). | Regenerate `fablex_load_order.json` via MO2 (`fablex_mo2_sync.py`) or `fablex check`, or remove it to use standalone fallback. |
 | `FX-E113` | `error` | Invalid `config.ui.toml` settings description: TOML syntax error, violation of [`config_ui.schema.json`](/schemas/config_ui.schema.json), or internal inconsistency (duplicate ids or keys, `min` above `max`). | Fix `config.ui.toml` to match the schema; see [Settings description schema](/reference/settings-schema/). |
 | `FX-E114` | `error` | A `config.ui.toml` setting disagrees with `config.defaults.toml` (key missing, wrong type, default outside bounds or not a declared option), or `config.defaults.toml` cannot be read. One diagnostic per offending setting. | Align the setting's key, type, bounds or options with `config.defaults.toml`, or add the missing default. |
+| `FX-E115` | `warning` | Two enabled mods bind the same key chord by default, or a mod's default uses a key FableExt keeps for itself (`Grave` for the console, `F10` for the settings menu, `F9` for the object explorer). Checks manifest `keybinds` and `keybind` settings in `config.ui.toml` (their defaults). Key names are compared after parsing, so `ctrl+f8` and `Ctrl+F8` match. | Change one default, or give players a `keybind` setting so they can rebind it in the settings menu. |
 
 ## `FX-E2xx` — VFS & Patch Conflicts
 

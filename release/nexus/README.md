@@ -1,0 +1,33 @@
+# Nexus Mods page kit
+
+Text to paste into FableExt's Nexus Mods page on release day (issue #66, epic #42). Nexus's description editor takes BBCode, so the long texts are `.bbcode` files: open the editor's source view (the `[BBCode]` toggle) and paste them in.
+
+| Nexus field | Source |
+| :--- | :--- |
+| Name | `FableExt` |
+| Summary (short description) | `The script extender and address library for Fable. Lua and native plugins, game hooks, runtime asset replacement and crash reports. Required by many mods.` |
+| Category | Modders Resources and Tutorials (or Utilities, whichever the Fable page offers) |
+| Adult content | No. Body replacement is described neutrally; adult body mods live on their own pages. |
+| Description tab | [`description.bbcode`](description.bbcode) |
+| Install guide (an Article, linked from the description) | [`install-guide.bbcode`](install-guide.bbcode). Same text as https://fablex.dev/getting-started/install-for-players/ |
+| Requirements | None. |
+| Permissions | Source available (link the repo). Asset use: "You may list FableExt as a requirement without asking"; no re-uploads of the runtime. |
+| Version | The release tag without the `v`, for example `0.1.0`. |
+
+## Files on the page
+
+| Nexus file name | Category | Release asset |
+| :--- | :--- | :--- |
+| FableExt runtime | Main | `fable-ext-v<version>-win64-runtime.zip` |
+| ID table for game build `<build>` | Main | `fablex-ids-<build>.zip` from the `ids-v<n>` release (#35) |
+| SDK and CLI | Optional | `fable-ext-v<version>-win64-sdk-cli.zip` |
+| MO2 plugin | Optional | `fable-ext-v<version>-mo2-plugin.zip` |
+
+Paste the `SHA256SUMS.txt` lines for each file into its Nexus file description.
+
+## Before publishing
+
+- Remove any feature from the "For mod authors" list that doesn't work on the release build, especially mesh and texture replacement (#21, #23).
+- The console and the settings menu need the overlay. If `[ui] overlay_enabled` still ships `false` (the overlay check on Fable didn't pass), change those two lines to say they are opt-in.
+- Screenshots: a banner at launch; real shots on release day (console, settings menu, MO2 check, a starter mod working).
+- Keep personal names out of the page. It is published from the FallenClocks account and signed "The FableExt maintainers".

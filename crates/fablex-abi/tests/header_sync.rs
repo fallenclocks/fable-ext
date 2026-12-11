@@ -455,6 +455,9 @@ int main(void) {
     OFF(FablexHostApi, cosave_actor_set);
     OFF(FablexHostApi, cosave_actor_delete);
     OFF(FablexHostApi, resolve_field);
+    OFF(FablexHostApi, lease_acquire);
+    OFF(FablexHostApi, lease_release);
+    OFF(FablexHostApi, lease_check);
 
     /* FablexPluginVTable */
     SIZE(FablexPluginVTable);
@@ -768,6 +771,18 @@ int main(void) {
             (
                 "off:FablexHostApi.resolve_field",
                 offset_of!(FablexHostApi, resolve_field) as i64,
+            ),
+            (
+                "off:FablexHostApi.lease_acquire",
+                offset_of!(FablexHostApi, lease_acquire) as i64,
+            ),
+            (
+                "off:FablexHostApi.lease_release",
+                offset_of!(FablexHostApi, lease_release) as i64,
+            ),
+            (
+                "off:FablexHostApi.lease_check",
+                offset_of!(FablexHostApi, lease_check) as i64,
             ),
             // FablexPluginVTable
             (
