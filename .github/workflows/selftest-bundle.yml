@@ -95,65 +95,81 @@ jobs:
           cargo build --release --locked -p fablex-proxy
           if ($LASTEXITCODE -ne 0) { throw "fablex-proxy build failed" }
           Copy-Item target/release/fablex_proxy.dll target/release/version.dll -Force
+          # Sledgehammer's proxy for the `[core] runtime = "sledgehammer"` runs (the gate).
+          cargo build --release --locked -p fablex-proxy-sledgehammer
+          if ($LASTEXITCODE -ne 0) { throw "fablex-proxy-sledgehammer build failed" }
           cargo build --release --locked -p fablex-stage -p fablex-cli -p fablex-selftest-native -p dummy-dx12-host
           if ($LASTEXITCODE -ne 0) { throw "release build failed" }
 
-      - name: Run the self-test inside the WARP dummy DX12 host
+      - name: Run the self-test inside the WARP dummy DX12 host (both runtimes)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $root = Join-Path (Get-Location) "_selftest_ci"
-          $mods = Join-Path $root "FableExtMods"
-          New-Item -ItemType Directory -Force -Path "$mods/_bin", "$mods/_config", "$mods/_selftest" | Out-Null
-          Copy-Item target/release/dummy-dx12-host.exe $root -Force
-          Copy-Item target/release/version.dll $root -Force
-          Copy-Item target/release/fablex_core.dll, target/release/fablex-crashwatch.exe "$mods/_bin" -Force
-          Copy-Item tests/selftest/mods/* $mods -Recurse -Force
-          New-Item -ItemType Directory -Force -Path "$mods/fablex_selftest_native/plugins" | Out-Null
-          Copy-Item target/release/fablex_selftest_native.dll "$mods/fablex_selftest_native/plugins" -Force
+          foreach ($runtime in @("fablex", "sledgehammer")) {
+            Write-Host "::group::self-test in the WARP host, runtime $runtime"
+            $root = Join-Path (Get-Location) "_selftest_ci_$runtime"
+            $mods = Join-Path $root "FableExtMods"
+            New-Item -ItemType Directory -Force -Path "$mods/_bin", "$mods/_config", "$mods/_selftest" | Out-Null
+            Copy-Item target/release/dummy-dx12-host.exe $root -Force
+            $proxy = if ($runtime -eq "sledgehammer") { "target/release/fablex_proxy_sledgehammer.dll" } else { "target/release/version.dll" }
+            Copy-Item $proxy (Join-Path $root "version.dll") -Force
+            Copy-Item target/release/fablex_core.dll, target/release/fablex-crashwatch.exe "$mods/_bin" -Force
+            Copy-Item tests/selftest/mods/* $mods -Recurse -Force
+            New-Item -ItemType Directory -Force -Path "$mods/fablex_selftest_native/plugins" | Out-Null
+            Copy-Item target/release/fablex_selftest_native.dll "$mods/fablex_selftest_native/plugins" -Force
 
-          # Local stand-in table for the host EXE: exercises stored-offset and signature resolution
-          # and a real hook install/remove on the host's own code.
-          & target/release/fablex.exe addrlib standin-table --exe "$root/dummy-dx12-host.exe" --out "$mods/_bin/fablex-ids.json"
-          if ($LASTEXITCODE -ne 0) { throw "standin-table failed" }
+            # Local stand-in table for the host EXE: exercises stored-offset and signature resolution
+            # and a real hook install/remove on the host's own code.
+            & target/release/fablex.exe addrlib standin-table --exe "$root/dummy-dx12-host.exe" --out "$mods/_bin/fablex-ids.json"
+            if ($LASTEXITCODE -ne 0) { throw "standin-table failed" }
 
-          @"
-          [boot]
-          allowed_exes = ["dummy-dx12-host.exe"]
-          stage1_fallback_seconds = 0
-          [ui]
-          # The console cases need the overlay: they open the console on the host's own
-          # window and check input capture and release.
-          overlay_enabled = true
-          [dev]
-          hot_reload = true
-          world_ready_after_frames = 600
-          [selftest]
-          enabled = true
+            @"
+            [core]
+            runtime = "$runtime"
+            [boot]
+            allowed_exes = ["dummy-dx12-host.exe"]
+            stage1_fallback_seconds = 0
+            [ui]
+            # The console cases need the overlay: they open the console on the host's own
+            # window and check input capture and release.
+            overlay_enabled = true
+            [dev]
+            hot_reload = true
+            world_ready_after_frames = 600
+            [selftest]
+            enabled = true
           "@ | Set-Content "$mods/_config/fablex.toml" -Encoding utf8
-          @{ nonce = "ci"; scenario = "ci-warp"; budgets = @{ live_frames = 6000; world_ready_frames = 6000; world_case_frames = 3000; hot_reload_frames = 4000; tick_sample_frames = 120 } } |
-            ConvertTo-Json -Depth 4 | Set-Content "$mods/_selftest/plan.json" -Encoding utf8
+            @{ nonce = "ci"; scenario = "ci-warp"; budgets = @{ live_frames = 6000; world_ready_frames = 6000; world_case_frames = 3000; hot_reload_frames = 4000; tick_sample_frames = 120 } } |
+              ConvertTo-Json -Depth 4 | Set-Content "$mods/_selftest/plan.json" -Encoding utf8
 
-          & "$root/dummy-dx12-host.exe" --mode selftest --mods-dir $mods
-          $code = $LASTEXITCODE
-          $results = Get-Content "$mods/_runtime/selftest/results.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
-          $final = @{}
-          foreach ($l in $results) { if ($l.type -eq "case" -and $l.status -ne "started" -and -not $final.ContainsKey($l.id)) { $final[$l.id] = $l } }
-          $final.Values | Sort-Object id | ForEach-Object { "{0,-5} {1,-34} {2}" -f $_.status, $_.id, $_.detail }
-          if ($code -ne 0) { throw "dummy-dx12-host --mode selftest exited with $code" }
+            & "$root/dummy-dx12-host.exe" --mode selftest --mods-dir $mods
+            $code = $LASTEXITCODE
+            $results = Get-Content "$mods/_runtime/selftest/results.jsonl" | ForEach-Object { $_ | ConvertFrom-Json }
+            $final = @{}
+            foreach ($l in $results) { if ($l.type -eq "case" -and $l.status -ne "started" -and -not $final.ContainsKey($l.id)) { $final[$l.id] = $l } }
+            $final.Values | Sort-Object id | ForEach-Object { "{0,-5} {1,-34} {2}" -f $_.status, $_.id, $_.detail }
+            if ($code -ne 0) { throw "dummy-dx12-host --mode selftest ($runtime) exited with $code" }
 
-          # Cases that cannot pass on a WARP host with no game world, and why.
-          # world.hook: the WARP host has no game.world_loaded ID, so world-ready comes from the frame-count stand-in.
-          $allowedSkip = @("domains.contract", "world.hook")
-          $bad = @()
-          foreach ($r in $final.Values) {
-            $canary = ($r.PSObject.Properties["canary"] -and $r.canary)
-            if ($canary) { if ($r.status -ne "FAIL") { $bad += "$($r.id): canary did not fail" }; continue }
-            if ($r.status -eq "PASS") { continue }
-            if ($r.status -eq "SKIP" -and $allowedSkip -contains $r.id) { continue }
-            $bad += "$($r.id): $($r.status) $($r.detail)"
+            # Cases that cannot pass on a WARP host with no game world, and why.
+            # world.hook: the WARP host has no game.world_loaded ID, so world-ready comes from the frame-count stand-in.
+            $allowedSkip = @("domains.contract", "world.hook")
+            $bad = @()
+            foreach ($r in $final.Values) {
+              $canary = ($r.PSObject.Properties["canary"] -and $r.canary)
+              if ($canary) { if ($r.status -ne "FAIL") { $bad += "$($r.id): canary did not fail" }; continue }
+              if ($r.status -eq "PASS") { continue }
+              if ($r.status -eq "SKIP" -and $allowedSkip -contains $r.id) { continue }
+              $bad += "$($r.id): $($r.status) $($r.detail)"
+            }
+            if ($bad.Count -gt 0) { throw ("self-test failures ($runtime):`n" + ($bad -join "`n")) }
+
+            if ($runtime -eq "sledgehammer") {
+              $log = Get-Content "$mods/_runtime/logs/fablex.jsonl" -Raw
+              if ($log -notmatch [regex]::Escape('"runtime":"sledgehammer"')) { throw "the self-test did not boot on the Sledgehammer runtime" }
+              if ($log -match "FX-W004") { throw "the self-test fell back to the fablex runtime (FX-W004)" }
+            }
+            Write-Host "::endgroup::"
           }
-          if ($bad.Count -gt 0) { throw ("self-test failures:`n" + ($bad -join "`n")) }
 
       - name: Check the orchestrator script parses (Windows PowerShell 5.1 and 7) and renders a report
         shell: pwsh
@@ -220,10 +236,13 @@ jobs:
           $b = "_bundle/fable-ext-selftest"
           New-Item -ItemType Directory -Force -Path "$b/bin", "$b/mods" | Out-Null
           Copy-Item target/release/version.dll, target/release/fablex_core.dll, target/release/fablex-crashwatch.exe, target/release/fablex.exe "$b/bin" -Force
+          New-Item -ItemType Directory -Force -Path "$b/bin/sledgehammer" | Out-Null
+          Copy-Item target/release/fablex_proxy_sledgehammer.dll "$b/bin/sledgehammer/version.dll" -Force
           Copy-Item tests/selftest/mods/* "$b/mods" -Recurse -Force
           New-Item -ItemType Directory -Force -Path "$b/mods/fablex_selftest_native/plugins" | Out-Null
           Copy-Item target/release/fablex_selftest_native.dll "$b/mods/fablex_selftest_native/plugins" -Force
           Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/recon.ps1, scripts/selftest/Run-Recon-Fable.cmd, scripts/selftest/Run-ReconDrill.cmd, scripts/selftest/ingame-report.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/Run-SelfTest-Fable.cmd, scripts/selftest/Run-OverlayCheck-Fable.cmd, scripts/selftest/Run-SelfTest-RDR2.cmd, scripts/selftest/Run-OverlayCheck-RDR2.cmd, scripts/selftest/Run-SelfTest-FH6.cmd, scripts/selftest/Run-OverlayCheck-FH6.cmd, scripts/selftest/README.txt $b -Force
+          Copy-Item scripts/selftest/*-Sledgehammer.cmd $b -Force
           New-Item -ItemType Directory -Force -Path "$b/games" | Out-Null
           Copy-Item scripts/selftest/games/*.psd1 "$b/games" -Force
           # sha256sum-format hashes of every binary, relative to the bundle root.
@@ -276,3 +295,59 @@ jobs:
           path: _manifest/
           retention-days: 90
           if-no-files-found: error
+
+  # Artifacts expire, so every push to main also publishes the bundle as the rolling
+  # "selftest-latest" pre-release: a developer self-test build, not a player release.
+  # The tag moves to the new commit each time; BUILD.txt and BUILD.json in the zip name
+  # it, and the in-game test gate still checks reports against that commit's manifest.
+  prerelease:
+    name: Publish the self-test pre-release
+    needs: bundle
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: selftest-prerelease
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: selftest-latest
+      ZIP: fable-ext-selftest-win64.zip
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: fable-ext-selftest-win64
+          path: _dl
+      - name: Zip the bundle
+        run: |
+          set -euo pipefail
+          (cd _dl && zip -r -q "../$ZIP" fable-ext-selftest)
+          sha256sum "$ZIP" > "$ZIP.sha256"
+          cat "$ZIP.sha256"
+      - name: Replace the selftest-latest pre-release
+        run: |
+          set -euo pipefail
+          short="${GITHUB_SHA:0:7}"
+          cat > notes.md <<NOTES
+          **Developer self-test build. Not for players.** This is not a FableExt release.
+          It holds test mods and a test plugin that crash the game on purpose, and it is only
+          meant for running the in-game self-test and overlay check in Cyberpunk 2077,
+          Red Dead Redemption 2 (Story Mode) and Forza Horizon 6 (offline only), on
+          FableExt's own runtime or on Sledgehammer (the \`*-Sledgehammer.cmd\` files).
+
+          Built by CI from \`main\` at ${GITHUB_SHA} and replaced on every push to main.
+          To test a pull request, use the bundle linked on that pull request instead.
+
+          - Download \`${ZIP}\`, unblock it (right-click > Properties > Unblock) and extract it
+            to a normal folder, not the game folder.
+          - Read \`README.txt\` inside before the first run, above all the Forza Horizon 6
+            section: firewall-block the game and stay offline.
+
+          SHA-256: \`$(cut -d' ' -f1 "$ZIP.sha256")\`
+          NOTES
+          gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "$TAG" "$ZIP" "$ZIP.sha256" \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Self-test bundle (developer build, $short)" --notes-file notes.md
