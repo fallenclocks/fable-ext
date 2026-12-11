@@ -1,6 +1,7 @@
 //! Signature kinds that locate an ID on an unknown build, and their resolution.
 //!
-//! Every signature must resolve to exactly one location. Three anchor kinds exist:
+//! Every signature must resolve to exactly one location. Three anchor kinds locate code
+//! and data, and a fourth reads a field offset:
 //!
 //! * [`Signature::Pattern`]: an IDA-style byte pattern that must match once across
 //!   all executable sections.
@@ -10,6 +11,10 @@
 //! * [`Signature::VtableSlot`]: an MSVC RTTI type name (for example `.?AVPlayer@@`),
 //!   followed through its complete object locator to the primary vtable, then to a
 //!   slot index. Survives any change that does not reorder virtual methods.
+//!
+//! * [`Signature::FieldDisp`]: an instruction that reads a field (for example
+//!   `mov eax, [rcx+130h]`), found by a pattern or a string anchor; the field offset is the
+//!   instruction's displacement. Used only by `field_offset` IDs.
 //!
 //! Pattern and string anchors can then move by `offset` bytes and optionally follow a
 //! RIP-relative operand (`call rel32`, `mov rax, [rip+disp32]`, and so on) to reach
@@ -24,6 +29,10 @@ use crate::pe::PeImage;
 use crate::rva::Rva;
 
 const MAX_REPORTED: usize = 8;
+
+/// Highest field offset a `field_offset` ID may resolve to (1 MiB). Real objects are far
+/// smaller; the bound catches a signature that read the wrong bytes.
+pub const MAX_FIELD_OFFSET: u32 = 0x10_0000;
 
 /// Highest vtable slot a signature may name. Real vtables are far smaller; the
 /// bound catches typos before they reach pointer arithmetic.
@@ -74,6 +83,24 @@ pub enum Signature {
         /// Zero-based virtual method index.
         slot: u32,
     },
+    /// The displacement of one instruction that reads or writes a field, found by a unique
+    /// pattern (`pattern`) or the single `lea` of a unique string (`string`), then
+    /// `offset` bytes away. Resolves to a field offset, not an address.
+    FieldDisp {
+        /// IDA-style pattern with the displacement bytes wildcarded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<BytePattern>,
+        /// A unique string whose `lea` is near the instruction (instead of `pattern`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        string: Option<String>,
+        /// Bytes to add to the match (or the `lea`) to reach the instruction.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        offset: i32,
+        /// Offset of the displacement inside the instruction (`8B 81 disp32` is `2`).
+        disp_at: u8,
+        /// Displacement width: `1` (disp8, sign-extended) or `4` (disp32).
+        size: u8,
+    },
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -89,7 +116,20 @@ impl Signature {
             Self::Pattern { pattern, .. } => format!("pattern '{pattern}'"),
             Self::StringRef { string, .. } => format!("string ref \"{string}\""),
             Self::VtableSlot { type_name, slot } => format!("vtable {type_name}[{slot}]"),
+            Self::FieldDisp {
+                pattern, string, ..
+            } => match (pattern, string) {
+                (Some(p), _) => format!("field displacement at pattern '{p}'"),
+                (None, Some(s)) => format!("field displacement near string \"{s}\""),
+                (None, None) => "field displacement (no anchor)".to_owned(),
+            },
         }
+    }
+
+    /// `true` for signatures that resolve to a field offset rather than an RVA.
+    #[must_use]
+    pub const fn is_field(&self) -> bool {
+        matches!(self, Self::FieldDisp { .. })
     }
 
     /// Resolves this signature against `image`, returning the target RVA.
@@ -113,6 +153,24 @@ impl Signature {
                 apply(image, &self.describe(), lea, *offset, *rip)
             }
             Self::VtableSlot { type_name, slot } => resolve_vtable_slot(image, type_name, *slot),
+            Self::FieldDisp {
+                pattern,
+                string,
+                offset,
+                disp_at,
+                size,
+            } => {
+                let what = self.describe();
+                let anchor = match (pattern, string) {
+                    (Some(p), _) => scan_code_unique(image, p)?,
+                    (None, Some(s)) => {
+                        let text = find_unique_string(image, s)?;
+                        find_unique_lea_ref(image, s, text)?
+                    }
+                    (None, None) => return Err(SigError::NotFound { what }),
+                };
+                read_field_disp(image, &what, anchor, *offset, *disp_at, *size)
+            }
         }
     }
 
@@ -126,7 +184,8 @@ impl Signature {
                 find_unique_string(image, string)
                     .and_then(|text| find_unique_lea_ref(image, string, text)),
             ),
-            Self::VtableSlot { .. } => None,
+            // Field offsets are not addresses: patch repair does not move them.
+            Self::VtableSlot { .. } | Self::FieldDisp { .. } => None,
         }
     }
 
@@ -137,7 +196,7 @@ impl Signature {
             Self::Pattern { offset, rip, .. } | Self::StringRef { offset, rip, .. } => {
                 Some((*offset, *rip))
             }
-            Self::VtableSlot { .. } => None,
+            Self::VtableSlot { .. } | Self::FieldDisp { .. } => None,
         }
     }
 
@@ -179,7 +238,74 @@ impl Signature {
                 }
                 Ok(())
             }
+            Self::FieldDisp {
+                pattern,
+                string,
+                disp_at,
+                size,
+                ..
+            } => {
+                match (pattern, string) {
+                    (Some(_), Some(_)) | (None, None) => {
+                        return Err(
+                            "field_disp needs exactly one of 'pattern' or 'string'".to_owned()
+                        )
+                    }
+                    (Some(p), None) if p.len() < 5 => {
+                        return Err(format!(
+                            "pattern '{p}' is shorter than 5 bytes and will not stay unique"
+                        ))
+                    }
+                    (None, Some(s)) if s.len() < 4 || s.contains('\0') => {
+                        return Err(format!(
+                            "string \"{s}\" must be at least 4 bytes with no NUL"
+                        ))
+                    }
+                    _ => {}
+                }
+                if !matches!(size, 1 | 4) {
+                    return Err(format!("field_disp size must be 1 or 4, not {size}"));
+                }
+                if *disp_at == 0 || *disp_at > 14 {
+                    return Err(format!(
+                        "field_disp disp_at {disp_at} is not inside an x64 instruction (1..=14)"
+                    ));
+                }
+                Ok(())
+            }
         }
+    }
+}
+
+/// Reads the field displacement of the instruction at `anchor + offset`.
+fn read_field_disp(
+    image: &PeImage<'_>,
+    what: &str,
+    anchor: Rva,
+    offset: i32,
+    disp_at: u8,
+    size: u8,
+) -> Result<Rva, SigError> {
+    let oob = |rva: i64, expected| SigError::OutOfBounds {
+        what: what.to_owned(),
+        rva: rva as u64,
+        expected,
+    };
+    let at = i64::from(anchor.0) + i64::from(offset) + i64::from(disp_at);
+    let at32 = u32::try_from(at).map_err(|_| oob(at, "the image"))?;
+    if !image.is_code(u64::from(at32)) {
+        return Err(oob(at, "an executable section"));
+    }
+    let bytes = image
+        .read(Rva(at32), usize::from(size))
+        .ok_or_else(|| oob(at, "the image"))?;
+    let value = match size {
+        1 => i64::from(bytes[0] as i8),
+        _ => i64::from(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
+    };
+    match u32::try_from(value) {
+        Ok(v) if v <= MAX_FIELD_OFFSET => Ok(Rva(v)),
+        _ => Err(oob(value, "a field offset (0..=0x100000)")),
     }
 }
 

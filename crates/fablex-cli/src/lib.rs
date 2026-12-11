@@ -126,6 +126,13 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Commands::Explore(args) => match commands::explore::execute(&args) {
+            Ok(code) => code,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
         Commands::Mesh(args) => match commands::mesh::execute(&args) {
             Ok(code) => code,
             Err(err) => {

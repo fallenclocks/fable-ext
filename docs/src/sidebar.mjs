@@ -58,6 +58,7 @@ export const sidebar = [
       { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },
       { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
       { label: 'Address Library & Hooks', slug: 'reference/address-library' },
+      { label: 'Game Object Explorer', slug: 'reference/explorer' },
       { label: 'Licensing', slug: 'reference/licensing' },
     ],
   },

@@ -922,6 +922,7 @@ $script:Catalogue = @{
     'console.window' = 'Console window registered and its toggle key hooked'
     'console.lua' = 'Console runs a Lua line typed into it'
     'console.capture' = 'Opening the console takes game input; closing gives it back'
+    'explorer.index' = 'Explorer indexed the game''s types and reads game memory'
     'world.ready' = 'World-ready event fired'
     'world.hook' = 'World-ready came from the game''s world-loaded hook (skips until the ID exists)'
     'cosave.disk_roundtrip' = 'Co-save written next to a save and read back'

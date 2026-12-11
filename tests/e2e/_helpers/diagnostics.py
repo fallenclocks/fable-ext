@@ -51,6 +51,7 @@ LOCKED_FX_ERROR_CODES: tuple[str, ...] = (
     "FX-E302",
     "FX-E303",
     "FX-E304",
+    "FX-E305",
     "FX-E310",
     "FX-E312",
     # FX-E4xx (Runtime Sandbox, SEH & Rollback)

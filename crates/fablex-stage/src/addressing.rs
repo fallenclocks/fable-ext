@@ -16,10 +16,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use fablex_addrlib::{
-    resolve, Addressing, HookError, IdTable, PathArg, PeImage, Resolution, ResolveOptions,
-    ScriptedHookFn,
+    resolve, Addressing, FieldRef, FieldSpec, HookError, IdKind, IdTable, PathArg, PeImage,
+    Resolution, ResolveOptions, ScriptedHookFn,
 };
-use fablex_bridge_api::GameBuildInfo;
+use fablex_bridge_api::{GameBuildInfo, MemoryAccess};
 use fablex_scene::required_ids::{apply_required_ids, RequiredIdsOutcome};
 use fablex_scene::ResolvedMod;
 
@@ -255,6 +255,12 @@ pub struct AddressingHost {
     hooks: Mutex<HookState>,
     /// IDs the table defines, with their `path_arg`.
     id_meta: BTreeMap<String, Option<PathArg>>,
+    /// `field_offset` IDs the table defines.
+    field_meta: BTreeMap<String, FieldSpec>,
+    /// The loaded ID table (for the explorer).
+    table: Option<Arc<IdTable>>,
+    /// Checked game memory for field accessors.
+    memory: Option<Arc<dyn MemoryAccess>>,
 }
 
 impl std::fmt::Debug for AddressingHost {
@@ -353,6 +359,7 @@ impl AddressingHost {
             .as_ref()
             .map(|t| t.ids.iter().map(|(k, v)| (k.clone(), v.path_arg)).collect())
             .unwrap_or_default();
+        let field_meta = table.as_ref().map(field_meta_of).unwrap_or_default();
         (
             Self {
                 resolution,
@@ -366,6 +373,9 @@ impl AddressingHost {
                     ..HookState::default()
                 }),
                 id_meta,
+                field_meta,
+                table: table.map(Arc::new),
+                memory: None,
             },
             log,
         )
@@ -391,7 +401,42 @@ impl AddressingHost {
                 ..HookState::default()
             }),
             id_meta: BTreeMap::new(),
+            field_meta: BTreeMap::new(),
+            table: None,
+            memory: None,
         }
+    }
+
+    /// Records the ID table for hosts built with [`Self::from_parts`] (tests, the mock).
+    #[must_use]
+    pub fn with_table(mut self, table: IdTable) -> Self {
+        self.id_meta = table
+            .ids
+            .iter()
+            .map(|(k, v)| (k.clone(), v.path_arg))
+            .collect();
+        self.field_meta = field_meta_of(&table);
+        self.table = Some(Arc::new(table));
+        self
+    }
+
+    /// Gives field accessors checked access to game memory.
+    #[must_use]
+    pub fn with_memory(mut self, memory: Arc<dyn MemoryAccess>) -> Self {
+        self.memory = Some(memory);
+        self
+    }
+
+    /// The loaded ID table, if any.
+    #[must_use]
+    pub fn table(&self) -> Option<Arc<IdTable>> {
+        self.table.clone()
+    }
+
+    /// Load base of the game image.
+    #[must_use]
+    pub const fn load_base(&self) -> u64 {
+        self.load_base
     }
 
     /// Records ID definitions for hosts built with [`Self::from_parts`] (tests).
@@ -426,7 +471,7 @@ impl AddressingHost {
             || "no address library loaded".to_owned(),
             Resolution::build_label,
         );
-        apply_required_ids(mods, |id| self.resolve_id(id).map(|_| ()), &label)
+        apply_required_ids(mods, |id| self.is_resolved(id), &label)
     }
 
     /// How `id` resolved on this build: `table`, `cache` or `scan`, or why it failed.
@@ -527,11 +572,25 @@ impl AddressingHost {
     }
 }
 
+fn field_meta_of(table: &IdTable) -> BTreeMap<String, FieldSpec> {
+    table
+        .ids
+        .iter()
+        .filter(|(_, e)| e.kind == IdKind::FieldOffset)
+        .filter_map(|(k, e)| Some((k.clone(), e.field.clone()?)))
+        .collect()
+}
+
 impl Addressing for AddressingHost {
     fn resolve_id(&self, id: &str) -> Result<u64, String> {
         let Some(res) = &self.resolution else {
             return Err("address library not loaded".to_owned());
         };
+        if self.field_meta.contains_key(id) {
+            return Err(format!(
+                "'{id}' is a field offset, not an address: read it with read_field/write_field"
+            ));
+        }
         if let Some(addr) = res.address(id, self.load_base) {
             return Ok(addr);
         }
@@ -539,6 +598,33 @@ impl Addressing for AddressingHost {
             || format!("ID '{id}' is not defined in the ID table"),
             |f| f.summary(),
         ))
+    }
+
+    fn field(&self, id: &str) -> Result<FieldRef, String> {
+        let Some(spec) = self.field_meta.get(id) else {
+            return Err(if self.id_meta.contains_key(id) {
+                format!("'{id}' is not a field_offset ID")
+            } else {
+                format!("ID '{id}' is not defined in the ID table")
+            });
+        };
+        let Some(res) = &self.resolution else {
+            return Err("address library not loaded".to_owned());
+        };
+        match res.rva(id) {
+            Some(offset) => Ok(FieldRef {
+                offset: offset.0,
+                value_type: spec.value_type,
+            }),
+            None => Err(res.failed.get(id).map_or_else(
+                || format!("field ID '{id}' did not resolve"),
+                fablex_addrlib::ResolveFailure::summary,
+            )),
+        }
+    }
+
+    fn memory(&self) -> Option<Arc<dyn MemoryAccess>> {
+        self.memory.clone()
     }
 
     fn build_info(&self) -> serde_json::Value {
@@ -695,6 +781,7 @@ pub fn boot_for_runtime(
         platform_backend(),
     );
     log.extend(hash_log);
+    let host = host.with_memory(Arc::new(crate::memory::ProcessMemory));
     (Arc::new(host), log)
 }
 
@@ -806,6 +893,63 @@ pub(crate) mod ffi {
                     mod_id = mod_str,
                     id = id_str,
                     "FX-E302: resolve_id failed: {why}"
+                );
+                FablexStatus::ErrNotFound
+            }
+        }
+    }
+
+    /// `FABLEX_VALUE_*` code of a value type.
+    pub(crate) const fn value_type_code(t: fablex_bridge_api::ValueType) -> u32 {
+        use fablex_bridge_api::ValueType as V;
+        match t {
+            V::I8 => fablex_abi::FABLEX_VALUE_I8,
+            V::U8 => fablex_abi::FABLEX_VALUE_U8,
+            V::I16 => fablex_abi::FABLEX_VALUE_I16,
+            V::U16 => fablex_abi::FABLEX_VALUE_U16,
+            V::I32 => fablex_abi::FABLEX_VALUE_I32,
+            V::U32 => fablex_abi::FABLEX_VALUE_U32,
+            V::I64 => fablex_abi::FABLEX_VALUE_I64,
+            V::U64 => fablex_abi::FABLEX_VALUE_U64,
+            V::F32 => fablex_abi::FABLEX_VALUE_F32,
+            V::F64 => fablex_abi::FABLEX_VALUE_F64,
+            V::Bool => fablex_abi::FABLEX_VALUE_BOOL,
+            V::Ptr => fablex_abi::FABLEX_VALUE_PTR,
+        }
+    }
+
+    pub(crate) unsafe extern "C" fn host_resolve_field(
+        _host_ctx: *mut c_void,
+        mod_id: FablexStr,
+        id: FablexStr,
+        out_offset: *mut u32,
+        out_value_type: *mut u32,
+    ) -> FablexStatus {
+        let (Ok(mod_str), Ok(id_str)) = (unsafe { mod_id.as_str() }, unsafe { id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if out_offset.is_null() {
+            return FablexStatus::ErrInvalidArg;
+        }
+        let Some(host) = active() else {
+            return FablexStatus::ErrNotFound;
+        };
+        match host.field(id_str) {
+            Ok(field) => {
+                // SAFETY: Checked non-null above; `out_value_type` may be NULL.
+                unsafe {
+                    *out_offset = field.offset;
+                    if !out_value_type.is_null() {
+                        *out_value_type = value_type_code(field.value_type);
+                    }
+                }
+                FablexStatus::Ok
+            }
+            Err(why) => {
+                warn!(
+                    mod_id = mod_str,
+                    id = id_str,
+                    "FX-E302: resolve_field failed: {why}"
                 );
                 FablexStatus::ErrNotFound
             }
@@ -1167,6 +1311,119 @@ mod tests {
             host.hook_native("m", 0x10, 0x20),
             Err(HookError::InvalidTarget(_))
         ));
+    }
+
+    fn field_mod(id: &str, requires: &[&str]) -> ResolvedMod {
+        let manifest = serde_json::json!({
+            "schema_version": 1,
+            "mod_id": id,
+            "name": id,
+            "version": "1.0.0",
+            "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
+            "requires_ids": requires,
+        });
+        ResolvedMod {
+            mod_id: id.to_owned(),
+            priority: 0,
+            manifest: fablex_scene::ModManifest::from_json_value(manifest, Some(id), None).unwrap(),
+            mod_dir: None,
+            real_path: None,
+            source_mod_name: None,
+        }
+    }
+
+    fn boot_mock(world: &fablex_addrlib::MockWorld, table: &IdTable) -> AddressingHost {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("_bin")).unwrap();
+        std::fs::write(
+            dir.path().join(ID_TABLE_RELATIVE_PATH),
+            table.to_json().unwrap(),
+        )
+        .unwrap();
+        let mapped = world.image_mapped();
+        AddressingHost::boot(
+            AddressingBoot {
+                mods_dir: dir.path(),
+                build: GameBuildInfo::default(),
+                image: Some((&mapped, world.load_base())),
+            },
+            Box::new(UnsupportedBackend),
+        )
+        .0
+    }
+
+    #[test]
+    fn field_ids_follow_the_build_and_gate_required_ids() {
+        use fablex_addrlib::MockWorld;
+        for shift in [0, 0x30] {
+            let world = MockWorld::new(0, shift);
+            let host = boot_mock(&world, &MockWorld::table());
+            let f = host.field("character.health").unwrap();
+            assert_eq!(f.offset, 0x130 + shift);
+            assert_eq!(f.value_type, fablex_bridge_api::ValueType::F32);
+            assert!(host
+                .resolve_id("character.health")
+                .unwrap_err()
+                .contains("field offset"));
+            assert!(host
+                .field("character.apply_damage")
+                .unwrap_err()
+                .contains("not a field"));
+            assert!(host.field("nope.nope").unwrap_err().contains("not defined"));
+            let kept = host.filter_required_ids(vec![field_mod("cheats", &["character.health"])]);
+            assert!(kept.disabled.is_empty(), "{:?}", kept.diagnostics);
+        }
+
+        // A build where the health signature no longer matches disables only the mod that needs it.
+        let mut table = MockWorld::table();
+        let sig =
+            r#"{ "kind": "field_disp", "pattern": "11 22 33 44 55 66", "disp_at": 2, "size": 4 }"#;
+        table.ids.get_mut("character.health").unwrap().signatures =
+            vec![serde_json::from_str(sig).unwrap()];
+        let host = boot_mock(&MockWorld::new(0, 0), &table);
+        let out = host.filter_required_ids(vec![
+            field_mod("cheats", &["character.health"]),
+            field_mod("gold", &["player.gold"]),
+        ]);
+        assert_eq!(out.disabled, ["cheats"]);
+        assert_eq!(out.kept.len(), 1);
+        assert!(
+            out.diagnostics[0].to_string().contains("FX-E304"),
+            "{}",
+            out.diagnostics[0]
+        );
+    }
+
+    #[test]
+    fn native_resolve_field_reports_offset_and_type() {
+        use fablex_abi::{FablexStatus, FablexStr};
+        let world = fablex_addrlib::MockWorld::new(0, 0x10);
+        let host = Arc::new(boot_mock(&world, &fablex_addrlib::MockWorld::table()));
+        set_active(Some(Arc::clone(&host)));
+        let (mut off, mut ty) = (0u32, 0u32);
+        let st = unsafe {
+            ffi::host_resolve_field(
+                core::ptr::null_mut(),
+                FablexStr::from_str("m"),
+                FablexStr::from_str("player.gold"),
+                &mut off,
+                &mut ty,
+            )
+        };
+        let miss = unsafe {
+            ffi::host_resolve_field(
+                core::ptr::null_mut(),
+                FablexStr::from_str("m"),
+                FablexStr::from_str("character.apply_damage"),
+                &mut off,
+                core::ptr::null_mut(),
+            )
+        };
+        set_active(None);
+        assert_eq!(st, FablexStatus::Ok);
+        assert_eq!(off, 0x1B0);
+        assert_eq!(ty, fablex_abi::FABLEX_VALUE_I32);
+        assert_eq!(miss, FablexStatus::ErrNotFound);
     }
 
     #[test]

@@ -206,7 +206,7 @@ Read-only survey of a game install for release day: file types with their four-b
 fablex addrlib validate <table>
 fablex addrlib scan  --table <table> --exe <game.exe> [--json]
 fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--exe-version <v>] [--write] [--report-md <file>] [--report-json <file>]
-fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> | --rtti <class> | --self-check [N]) [--json]
+fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> [--field <offset>] | --rtti <class> | --self-check [N]) [--json]
 fablex addrlib standin-table --exe <game.exe> --out <table>
 fablex addrlib sample --out <dir> [--variant 0|1|2]
 fablex addrlib patch --table <table> --exe <new.exe> [--old-exe <old.exe>] [--apply high|none] [--accept ID=#N|ID=0xRVA] [--write] [--report-json <file>] [--report-md <file>]
@@ -224,12 +224,25 @@ fablex addrlib sample --pair --out <dir>
 | `--grep <text>` | Strings in the EXE's data sections that contain `text` (case-insensitive), each `lea` that references them and the function it is in (from the exception directory). `--limit` caps the list. |
 | `--string <text>` | The same for one exact string. When exactly one function uses it, proposes signatures for that function. |
 | `--rva <hex>` | Proposes signatures for the function containing that address. Add `--anchor <string>` (repeatable) for strings used inside it. |
+| `--rva <hex> --field <offset>` | For a field ID: `--rva` is an instruction that reads the field and `--field` its offset (both hex). Proposes a `field_disp` signature with the displacement wildcarded, checked to resolve back to the offset. With `--emit-id`, also give `--owner <type>` and `--type <f32, i32, ptr, ...>`. |
 | `--rtti <class>` | The primary vtable of an MSVC RTTI class (`Player`, `ns::Player` or `.?AVPlayer@@`) and its slots (`--slots`). |
 | `--self-check [N]` | Proves the pipeline on this EXE: each of N sample functions must get at least one signature that resolves back to it, and at least 80% must get a byte pattern (a few functions have bytes that repeat elsewhere, such as identical template copies). Exit 2 if not. |
 
 Proposals are a `string_ref` for each anchor string that is unique and used once, then the shortest unique byte pattern (12 to 128 bytes, with call, jump and RIP-relative operands wildcarded), at the function start or, when the start is a duplicate, inside the body with an offset back. Each proposal is resolved against the EXE before it is printed. `--emit-id <id> --into <table>` writes them into a local ID table (created if missing; `--description` sets the text), ready for `regen`.
 
 The output holds RVAs, the game's own strings and short byte patterns: keep it on your PC, and put only reviewed signatures into the ID table pull request.
+
+## `fablex explore`
+
+```bash
+fablex explore --mock types [filter]
+fablex explore --mock type <name>
+fablex explore --mock ids [filter]
+fablex explore --mock inspect <0xaddr | data id>
+fablex explore --exe <game.exe> [--table <fablex-ids.json>] types | type <name> | ids [filter]
+```
+
+The [Game Object Explorer](/reference/explorer/) from the command line, with `--json` for scripts. `--mock` uses the built-in mock game, including live objects. `--exe` reads RTTI types from the EXE on disk (never runs it) and resolves the table's IDs against it; addresses are shown at the EXE's preferred base, and `inspect` needs a running game. Like `addrlib find`, the output holds the game's own names: keep it on your PC.
 
 ## `fablex doctor`
 

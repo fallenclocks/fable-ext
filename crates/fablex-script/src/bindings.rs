@@ -1717,6 +1717,14 @@ fn declared_id(vm: &ModVmHandle, id: &str) -> LuaResult<()> {
     }
 }
 
+fn field_value_to_lua(v: fablex_bridge_api::FieldValue) -> Value {
+    match v {
+        fablex_bridge_api::FieldValue::Int(i) => Value::Integer(i),
+        fablex_bridge_api::FieldValue::Float(f) => Value::Number(f),
+        fablex_bridge_api::FieldValue::Bool(b) => Value::Boolean(b),
+    }
+}
+
 fn addressing_of(host: &HostShared) -> LuaResult<Arc<dyn fablex_addrlib::Addressing>> {
     host.addressing().ok_or_else(|| {
         LuaError::RuntimeError("the address library is not available in this runtime".to_owned())
@@ -1815,6 +1823,102 @@ fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<
                 .hook_scripted(&vm_ref.mod_id, target, callback)
                 .map_err(|e| LuaError::RuntimeError(format!("cannot hook '{id}': {e}")))?;
             Ok(handle)
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_c = Arc::clone(host);
+    tbl.raw_set(
+        "field",
+        lua.create_function(move |_, id: String| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            declared_id(&vm_ref, &id)?;
+            match addressing_of(&host_c)?.field(&id) {
+                Ok(f) => Ok((
+                    Some(i64::from(f.offset)),
+                    Some(f.value_type.as_str().to_owned()),
+                    None,
+                )),
+                Err(why) => Ok((None, None, Some(why))),
+            }
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_c = Arc::clone(host);
+    tbl.raw_set(
+        "read_field",
+        lua.create_function(move |_, (object, id): (i64, String)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            declared_id(&vm_ref, &id)?;
+            let addressing = addressing_of(&host_c)?;
+            match fablex_addrlib::read_field(addressing.as_ref(), object as u64, &id) {
+                Ok(v) => Ok((Some(field_value_to_lua(v)), None)),
+                Err(why) => Ok((None, Some(why))),
+            }
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_c = Arc::clone(host);
+    tbl.raw_set(
+        "write_field",
+        lua.create_function(move |_, (object, id, value): (i64, String, Value)| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            declared_id(&vm_ref, &id)?;
+            let value = match value {
+                Value::Integer(i) => fablex_bridge_api::FieldValue::Int(i),
+                Value::Number(n) => fablex_bridge_api::FieldValue::Float(n),
+                Value::Boolean(b) => fablex_bridge_api::FieldValue::Bool(b),
+                other => {
+                    return Ok((
+                        None,
+                        Some(format!(
+                            "write_field: value must be a number or boolean, not {}",
+                            other.type_name()
+                        )),
+                    ))
+                }
+            };
+            let addressing = addressing_of(&host_c)?;
+            match fablex_addrlib::write_field(addressing.as_ref(), object as u64, &id, value) {
+                Ok(()) => Ok((Some(true), None)),
+                Err(why) => Ok((None, Some(why))),
+            }
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_c = Arc::clone(host);
+    tbl.raw_set(
+        "deref",
+        lua.create_function(move |_, id: String| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            declared_id(&vm_ref, &id)?;
+            let addressing = addressing_of(&host_c)?;
+            let at = match addressing.resolve_id(&id) {
+                Ok(a) => a,
+                Err(why) => return Ok((None, Some(why))),
+            };
+            let Some(memory) = addressing.memory() else {
+                return Ok((
+                    None,
+                    Some("game memory is not accessible in this runtime".to_owned()),
+                ));
+            };
+            let mut b = [0u8; 8];
+            match memory.read(at, &mut b) {
+                Ok(()) => Ok((Some(i64::from_le_bytes(b)), None)),
+                Err(why) => Ok((None, Some(why))),
+            }
         })?,
     )?;
 
