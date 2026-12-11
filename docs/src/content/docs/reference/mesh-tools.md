@@ -1,12 +1,12 @@
 ---
 title: Mesh tools (fablex mesh)
-description: Inspect .modelbin files, survey a game folder safely, compare surveys across patches, and lint meshes before you ship them.
+description: Inspect .modelbin files, survey a game folder safely, compare surveys across patches, lint meshes, and compile glTF into .modelbin.
 ---
 
-`fablex mesh` is the command-line side of the mesh authoring pipeline. It answers "what is in this `.modelbin`" without Blender, gathers format statistics from a game install without copying anything out of it, and checks meshes for the mistakes that usually only show up in game.
+`fablex mesh` is the command-line side of the mesh authoring pipeline. It answers "what is in this `.modelbin`" without Blender, gathers format statistics from a game install without copying anything out of it, checks meshes for the mistakes that usually only show up in game, and compiles glTF into `.modelbin` and back. The [Blender add-on](/reference/blender-addon/) runs these same commands.
 
 :::note[Decoders come later]
-Today the tools read the `'Grub'` bundle that wraps every `.modelbin`: its version, the blob table, blob versions and the metadata on each blob. Meshes, skeletons and morph targets are read by per-version decoders, which are added once the format is confirmed on real files. Until a decoder exists for a file's version, `mesh info` says `not_decoded` and the mesh lint rules have nothing to check. Nothing is guessed.
+Today the tools read the `'Grub'` bundle that wraps every `.modelbin`: its version, the blob table, blob versions and the metadata on each blob. Meshes, skeletons and morph targets are read by per-version decoders, which are added once the format is confirmed on real files. Until a decoder exists for a file's version, `mesh info` says `not_decoded` and the mesh lint rules have nothing to check. Nothing is guessed. The one decoder and writer that exist are for `synthetic-v1`, a test layout the game cannot load, so the whole pipeline can be tested now.
 :::
 
 ## `fablex mesh info`
@@ -72,7 +72,7 @@ fablex mesh check ./FableExtMods --json
 fablex mesh check body.modelbin --reference base_body.json --family base_body
 ```
 
-Runs the mesh lint rules on one file, one mod (a folder with `manifest.json`) or a whole mods folder. `fablex check` runs the same rules on every mod, so authors and CI get them without a second command. Findings use the usual diagnostic format and codes [`FX-E220` to `FX-E233`](/reference/error-codes/):
+Runs the mesh lint rules on one file (`.modelbin`, `.glb` or `.gltf`), one mod (a folder with `manifest.json`) or a whole mods folder. `fablex check` runs the same rules on every mod, so authors and CI get them without a second command. Findings use the usual diagnostic format and codes [`FX-E220` to `FX-E236`](/reference/error-codes/). For a glTF file the location ends in `#<object>` (or `#<bone>`), the name of the object to fix:
 
 | Rule | Code |
 | :--- | :--- |
@@ -90,6 +90,11 @@ Runs the mesh lint rules on one file, one mod (a folder with `manifest.json`) or
 | Non-finite values, bad indices, mismatched buffers | `FX-E231` |
 | Bad bounding box | `FX-E232` |
 | Path differing from another only by letter case | `FX-E233` |
+| Extra bone that cannot be declared | `FX-E234` |
+| glTF file breaking the [conventions](/architecture/gltf-conventions/) | `FX-E235` |
+| Shipped mesh in the `synthetic-v1` test layout | `FX-E236` |
+
+For glTF files, `--sidecar`, `--skeleton` and `--mod` say where the sidecar, the target skeleton and the mod are (by default the sidecar is `<name>.fablex.json` next to the file, and the skeleton comes from it). Without a target skeleton, bones are not checked against the character and a note says so.
 
 `--reference` takes body family reference data (generated on your machine from the game's own body; the format will be documented with that step):
 
@@ -103,3 +108,41 @@ Runs the mesh lint rules on one file, one mod (a folder with `manifest.json`) or
 ```
 
 The rules are written against an engine-neutral mesh model, so each one is tested on synthetic meshes today and starts working on real files as soon as a decoder for their version lands.
+
+## `fablex mesh build`
+
+```bash
+fablex mesh build body.glb --mod ./FableExtMods/my_body_mod
+fablex mesh build body.glb --out body.modelbin --layout synthetic-v1
+fablex mesh build body.glb --mod ./FableExtMods/my_body_mod --json
+```
+
+Compiles a glTF file and its sidecar (see [glTF conventions](/architecture/gltf-conventions/)) into a `.modelbin`:
+
+1. Runs every check above. On an error (or a warning with `--strict`) nothing is written.
+2. Plans extra bones against the target skeleton, renames them to `<mod_id>:<bone>` and maps material names to game materials.
+3. Writes the bytes with the chosen layout (`--layout`; by default the game's layout), decodes them again and compares every value with the input. A mismatch is an error, so a writer bug cannot reach a mod.
+4. With `--mod`, writes to `<mod>/assets/<sidecar target>` (or `--out`) and merges the extra bone declarations into `<mod>/character/extra_bones.json`: new bones are added, changed rest poses updated, and bones no mesh uses any more removed. The file is sorted, so rebuilding changes nothing when nothing changed.
+
+`--json` prints `{ "check": <fablex check envelope>, "build": { output, layout, loads_in_game, bytes, parts, bones, morph_targets, extra_bones, ... } }`, with `build` set to `null` when nothing was written.
+
+:::note[No game layout yet]
+Until the game's layout is mapped, `build` without `--layout` stops with a message, and `--layout synthetic-v1` writes a test file the game cannot load. `fablex mesh layouts` lists what exists.
+:::
+
+## `fablex mesh export`
+
+```bash
+fablex mesh export body.modelbin -o body.glb
+fablex mesh export body.modelbin -o skeleton.glb --skeleton-only
+```
+
+Writes a decodable `.modelbin` as glTF (`.glb`, or text `.gltf` with the data embedded), following the same conventions `build` reads, so `export` then `build` gives the same values back. `--skeleton-only` writes just the bones and their rest pose: the target skeleton to rig a new mesh to. Files exported from the game stay on your machine; never ship or share them.
+
+## `fablex mesh sample`
+
+```bash
+fablex mesh sample ./practice
+```
+
+Writes `sample_body.modelbin` (a made-up 20-bone character with a skinned torso, two LODs and one morph target, in the test layout) and `sample_body.reference.json` (its body family reference data). Use it to try `export`, the Blender add-on and `build` before the game is out.

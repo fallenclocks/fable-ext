@@ -203,6 +203,96 @@ jobs:
       - name: Build and run every example and every fablex new template in the mock game
         run: python scripts/onboarding/check_examples.py
 
+  blender-addon:
+    name: Blender Add-on (${{ matrix.os }}, Blender ${{ matrix.blender }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+        # The oldest supported series (blender_manifest.toml) and the newest release.
+        blender:
+          - "4.5"
+          - "5.3"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: blender
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build fablex
+        run: cargo build -p fablex-cli
+
+      - name: Lint the add-on with ruff
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install --upgrade ruff
+          ruff check blender scripts/blender
+          ruff format --check blender scripts/blender
+
+      - name: Resolve the newest Blender ${{ matrix.blender }} build
+        id: blender-name
+        shell: bash
+        run: echo "file=$(python scripts/blender/fetch_blender.py ${{ matrix.blender }} --name-only)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the Blender download
+        uses: actions/cache@v4
+        with:
+          path: ~/blender
+          key: blender-${{ steps.blender-name.outputs.file }}
+
+      - name: Install Blender's runtime libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+
+      - name: Download Blender ${{ matrix.blender }}
+        id: blender
+        shell: bash
+        run: python scripts/blender/fetch_blender.py ${{ matrix.blender }} --dest ~/blender
+
+      - name: Validate the extension manifest
+        shell: bash
+        run: '"${{ steps.blender.outputs.exe }}" --factory-startup --command extension validate blender/fablex_mesh_tools'
+
+      - name: Run the add-on tests in headless Blender
+        shell: bash
+        run: |
+          fablex=target/debug/fablex
+          if [ "$RUNNER_OS" = "Windows" ]; then fablex=target/debug/fablex.exe; fi
+          "${{ steps.blender.outputs.exe }}" --background --factory-startup --python-exit-code 1 \
+            --python blender/tests/run_tests.py -- --fablex "$fablex"
+
+      - name: Package the add-on
+        if: runner.os == 'Linux' && matrix.blender == '5.3'
+        run: |
+          mkdir -p dist
+          "${{ steps.blender.outputs.exe }}" --factory-startup --command extension build \
+            --source-dir blender/fablex_mesh_tools --output-dir dist
+
+      - name: Upload the add-on package
+        if: runner.os == 'Linux' && matrix.blender == '5.3'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fablex-mesh-tools-blender-addon
+          path: dist/*.zip
+          if-no-files-found: error
+
   python-mo2-and-e2e:
     name: Python MO2 Plugin & E2E Tests
     runs-on: ubuntu-latest

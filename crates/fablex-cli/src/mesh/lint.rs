@@ -30,6 +30,9 @@ pub struct LintContext<'a> {
     pub location: &'a str,
     /// Bone names the target skeleton has. Defaults to the model's own skeleton.
     pub target_skeleton: Option<&'a [String]>,
+    /// Extra bone ids (`<mod_id>:<bone>`) declared by this mod or others, accepted on top of
+    /// the target skeleton.
+    pub extra_bones: Option<&'a BTreeSet<String>>,
     /// Body family the author declared for this mesh (from its sidecar data file).
     pub declared_family: Option<&'a str>,
     /// Reference data for the declared family (from the mapping run).
@@ -46,6 +49,7 @@ impl<'a> LintContext<'a> {
             mod_id,
             location,
             target_skeleton: None,
+            extra_bones: None,
             declared_family: None,
             reference_body: None,
             default_max_influences: DEFAULT_MAX_INFLUENCES,
@@ -162,7 +166,8 @@ impl MeshRule for UnknownBone {
                         }
                         Some(name) => {
                             if let Some(t) = &target {
-                                if !t.contains(name) {
+                                let declared = ctx.extra_bones.is_some_and(|e| e.contains(*name));
+                                if !t.contains(name) && !declared {
                                     missing.insert(name);
                                     first_vertex.get_or_insert(v);
                                 }

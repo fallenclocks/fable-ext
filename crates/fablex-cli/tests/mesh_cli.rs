@@ -225,10 +225,7 @@ fn decoded_info_shape_matches_schema() {
             ..MeshPart::default()
         }],
         skeleton: Some(Skeleton {
-            bones: vec![Bone {
-                name: "root".into(),
-                parent: None,
-            }],
+            bones: vec![Bone::new("root", None)],
         }),
         materials: vec![MaterialBinding {
             name: "paint".into(),

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/extra_bones.schema.json",
+  "title": "FableExt extra bone declarations",
+  "description": "A mod's `character/extra_bones.json`: bones its meshes are rigged to that the character's skeleton lacks. The core merges every mod's declarations into the runtime skeleton. Written by `fablex mesh build --mod`; authors do not edit it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "bones"],
+  "properties": {
+    "schema": {
+      "const": 1,
+      "description": "Schema version."
+    },
+    "bones": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/bone" },
+      "description": "Declarations, sorted by id."
+    }
+  },
+  "$defs": {
+    "bone": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "parent", "rest"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{1,63}:[A-Za-z0-9_.-]{1,64}$",
+          "description": "`<mod_id>:<bone>`; a mod declares bones under its own id only."
+        },
+        "parent": {
+          "type": "string",
+          "minLength": 1,
+          "description": "A bone of the target skeleton, or another declared id."
+        },
+        "rest": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["translation", "rotation", "scale"],
+          "description": "Rest pose relative to the parent, in glTF space (right-handed, +Y up, metres).",
+          "properties": {
+            "translation": { "$ref": "#/$defs/vec3" },
+            "rotation": {
+              "type": "array",
+              "items": { "type": "number" },
+              "minItems": 4,
+              "maxItems": 4,
+              "description": "Unit quaternion [x, y, z, w]."
+            },
+            "scale": { "$ref": "#/$defs/vec3" }
+          }
+        },
+        "used_by": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Mod-relative paths of the built meshes that use this bone."
+        }
+      }
+    },
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    }
+  }
+}

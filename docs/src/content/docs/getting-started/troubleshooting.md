@@ -357,6 +357,33 @@ Two file paths differ only in capital letters. Windows treats them as one file, 
 
 *For the mod's author:* Spell the path exactly like the game's own file.
 
+### `FX-E234`: A mod's mesh uses a bone nobody adds to the character
+
+The mesh is rigged to an extra bone that cannot be added to the skeleton, so parts of it would not move.
+
+1. If the mesh looks wrong in game, check the mod's Nexus page for an update or disable the mod.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Parent every extra bone to a bone of the target skeleton and use plain names; fablex declares it on build.
+
+### `FX-E235`: A mesh file does not follow the export conventions
+
+The glTF file has something the mesh compiler cannot turn into a game mesh as it is.
+
+1. This only appears while building a mod. Ask the mod's author if you see it.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Follow the glTF conventions page (triangles, _LOD names, applied transforms, materials).
+
+### `FX-E236`: A mod ships a test mesh the game cannot load
+
+The mesh was built in FableExt's synthetic test layout, which exists only for testing the tools.
+
+1. Disable the mod and check its Nexus page for a fixed version.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Rebuild the mesh with a game layout (fablex mesh build without --layout synthetic-v1).
+
 ### `FX-E302`: FableExt could not find part of the game on this version
 
 The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.
