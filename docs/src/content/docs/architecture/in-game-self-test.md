@@ -13,7 +13,7 @@ The self-test verifies what FableExt claims inside a real game process: boot, th
 | Test mods | `tests/selftest/mods/` | A Lua mod, a native Tier 3 plugin, a mod that requires a missing address-library ID, and a deliberately broken mod. They report on the `fablex.selftest.result` event topic. |
 | Stand-in ID table | `fablex addrlib standin-table` | Made on the tester's PC from the game EXE: the entry point as one stored-offset ID and one signature-only ID. Never committed. |
 | Orchestrator | `scripts/selftest/selftest.ps1` | Checks the PC, installs a scratch copy next to the game EXE, launches, watches, closes, retries once after a crash, removes everything and writes the report. |
-| Game profiles | `scripts/selftest/games/<game>.psd1` | Everything game-specific: EXE path, Steam app ID, launch arguments, other mod tools to refuse, the Game Pass package, crash reporter behavior and watchdog timeouts. `cyberpunk` is confirmed; `fable` holds `TODO` values for day one (see the [Fable Day-One Checklist](/architecture/fable-day-one/)). `tests/selftest/profiles.ps1` checks them in CI. |
+| Game profiles | `scripts/selftest/games/<game>.psd1` | Everything game-specific: EXE path, Steam app ID, launch arguments, other mod tools to refuse, the Game Pass package, crash reporter behavior and watchdog timeouts. `cyberpunk` is confirmed; `fable` holds `TODO` values for day one (see the [Fable Day-One Checklist](/architecture/fable-day-one/)); `rdr2` and `fh6` are the other Sledgehammer gate games, with `TODO` values for their first run. `tests/selftest/profiles.ps1` checks them in CI. |
 | Bundle | `Self-test bundle` workflow | Builds the binaries and test mods into a downloadable zip after running the same self-test in the WARP dummy DX12 host. Runs on every push to `main`, on manual runs, and on pull requests that change an in-game test path (`.github/ingame-test/required-paths.txt`) or the bundle's own scripts and test mods; other pull requests skip it. |
 
 ## Results format
@@ -48,12 +48,41 @@ The runner appends flushed JSON lines to `FableExtMods/_runtime/selftest/results
 
 ## Safety rules the orchestrator enforces
 
+* Profiles with `RequireFirewallBlock` (Forza Horizon 6) are offline only. The run stops unless Windows Firewall is on for every active network profile and an enabled outbound `Block` rule covers the game EXE (and each `FirewallBlockAlso` path) for all protocols, addresses and interfaces on those profiles. A firewall it cannot read counts as no rule. There is no override, and `-KeepInstalled` is refused for these games so the proxy never stays behind for an online launch. FH6's anti-cheat is not one the runtime's safety gate recognises, so the firewall rule is the gate there.
+* `SettingsChecks` in a profile stop the run when a game setting the test depends on is wrong (RDR2: the Graphics API must be DirectX 12, read from `system.xml`). A missing settings file is a warning.
+* `RefuseScenarios` in a profile stops a scenario that does not apply (`gamepass` on RDR2, which has no Store copy on PC, and on FH6, where it is not worth the account risk).
 * Steam must be running (override: `-SkipOfflineCheck`). Offline mode is read from `loginusers.vdf`; that file can lag behind the client, so an unconfirmed offline state is a warning, not a stop.
 * No other mod framework may be installed in the game folder (Cyber Engine Tweaks, RED4ext, ReShade, redscript, archive mods): they hook DX12 or the loader and make results meaningless (override: `-AllowOtherMods`).
 * It never overwrites a `version.dll` or `FableExtMods` folder it did not create, and removes its own files when the run ends (`-KeepInstalled` keeps them).
 * It closes the game with `WM_CLOSE` and kills only the process it launched.
 * Results, logs, crash dumps and the stand-in table stay under `local/selftest/` on the PC. `summary.txt` holds only case IDs, statuses, counts and short reasons, with paths removed, so it is safe to paste into an issue.
 
+## Checks per game
+
+The Sledgehammer gate runs the self-test and the overlay check in Cyberpunk 2077, Red Dead Redemption 2 and Forza Horizon 6, then Fable from Early Access. Every case runs in every game; what differs is which results are expected. "Expected PASS" for RDR2 and FH6 is what the case should do there, not a result anyone has seen yet.
+
+| Checks | Cyberpunk 2077 | RDR2 | FH6 | Fable |
+| :--- | :--- | :--- | :--- | :--- |
+| `setup.recon_imports_version_dll` | PASS | PASS or SKIP (backlot's `version.dll` proxy loads in RDR2) | PASS or SKIP | PASS or SKIP |
+| `boot.stage0`, `boot.build_identity`, `boot.broken_mod_isolated` | PASS | Expected PASS | Expected PASS | Expected PASS |
+| `boot.safety_armed` | PASS | Expected PASS (Story Mode; the gate does not know Rockstar's online anti-cheat, so the run stays offline) | Arms, because the gate does not recognise Playground's anti-cheat. The firewall rule is the real gate | Expected PASS |
+| `addr.*`, `lua.addr`, `native.resolve_unknown`, `native.resolve_id` | PASS | Expected PASS (stand-in table made from the EXE) | Expected PASS (stand-in table) | Stand-in until the Fable ID table exists |
+| `native.hook_roundtrip`, `native.hook_outside_exe_refused` | PASS | Expected PASS. Risk: RDR2's code protection may notice a hook on its entry point | Expected PASS. Risk: FH6's anti-tamper may notice it | Expected PASS |
+| `frame.*` | PASS | Expected PASS on DirectX 12 only (the profile refuses Vulkan) | Expected PASS | Expected PASS |
+| `mods.*`, `hotreload.lua`, `lua.*` (but `lua.addr`), `native.handshake`, `native.build_info`, `native.tick`, canaries | PASS (canaries FAIL) | Expected PASS | Expected PASS | Expected PASS |
+| `console.*` | SKIP outside the overlay scenario, PASS in it | Same | Same | Same |
+| `explorer.index` | PASS | PASS, or SKIP if the EXE has no MSVC RTTI | Expected PASS (ForzaTech has RTTI) | Expected PASS |
+| `world.ready`, `lua.world_ready`, `cosave.disk_roundtrip` | PASS (frame-count stand-in) | Expected PASS (frame-count stand-in) | Expected PASS (frame-count stand-in) | PASS from the real hook once IDs exist |
+| `world.hook` | SKIP (no `game.world_loaded` ID) | SKIP | SKIP | PASS once `game.world_loaded` is in the ID table |
+| `domains.contract` | SKIP (mock-backed domains) | SKIP | SKIP | SKIP until the Fable bridge is real |
+| `late_boot.fallback_thread` | PASS | Expected PASS (the switch is a file, so the Rockstar launcher does not drop it) | Expected PASS | Expected PASS |
+| `crash.*` | PASS (`CrashMayHang`) | Expected PASS (`CrashMayHang` until confirmed) | Expected PASS (`CrashMayHang` until confirmed) | Expected PASS |
+| `overlay.*` frame generation questions, `console.fg_on` | Asked | SKIP: RDR2 has no frame generation | Asked | Asked |
+| `overlay.visible_fg_off`, `overlay.no_flicker_fg_off`, other `console.*` questions | Asked | Asked | Asked | Asked |
+| `gamepass.*` | Run on its own when owned on Game Pass | Refused (no Store copy) | Refused (account risk) | Run on its own |
+
+A gate run passes when every case is PASS, a canary FAILs, or the case is SKIP for a reason listed above.
+
 ## Running it
 
-See `README.txt` in the bundle. Pick the game with `-Game` (`Run-SelfTest.cmd` is Cyberpunk 2077, `Run-SelfTest-Fable.cmd` is Fable). A profile that still has `TODO` values lists them before the run starts; when its `ExeRel` is unknown the script tries the profile's candidates, then the only game-like EXE in the install folder, and otherwise asks for `-ExeRel`. In short: download the `fable-ext-selftest-win64` artifact from the **Self-test bundle** workflow run, unblock and extract the zip, switch Steam to offline mode, make sure the game folder has no other mods, and double-click `Run-SelfTest.cmd`.
+See `README.txt` in the bundle. Pick the game with `-Game` (`Run-SelfTest.cmd` is Cyberpunk 2077, `Run-SelfTest-RDR2.cmd` is RDR2, `Run-SelfTest-FH6.cmd` is Forza Horizon 6, `Run-SelfTest-Fable.cmd` is Fable). A profile that still has `TODO` values lists them before the run starts; when its `ExeRel` is unknown the script tries the profile's candidates, then the only game-like EXE in the install folder, and otherwise asks for `-ExeRel`. In short: download the `fable-ext-selftest-win64` artifact from the **Self-test bundle** workflow run, unblock and extract the zip, switch Steam to offline mode, make sure the game folder has no other mods, and double-click `Run-SelfTest.cmd`.

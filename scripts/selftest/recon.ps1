@@ -34,7 +34,7 @@
                        fine for the ID table pull request once a person has checked them.
 
 .PARAMETER Game
-  Game profile in the games folder: fable (default) or cyberpunk (the drill).
+  Game profile in the games folder: fable (default), cyberpunk (the drill), rdr2 or fh6.
 
 .PARAMETER GameDir
   Install folder. Found from Steam when omitted.

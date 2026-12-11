@@ -112,6 +112,80 @@ Set-ProfileExe $fb 'Game\Fable.exe'
 $found = Find-OtherMods $fb $d
 Check 'fable: proxy DLL next to a nested EXE is found' ((@($found).Count -eq 1) -and (@($found)[0] -like 'dxgi.dll*'))
 
+# RDR2: the Sledgehammer gate game on RAGE. Known values from backlot's live runs.
+Check 'profiles: rdr2 and fh6 exist' (($names -contains 'rdr2') -and ($names -contains 'fh6'))
+$rd = Import-GameProfile 'rdr2'
+Check 'rdr2 app id 1174180' ($rd.SteamAppId -eq '1174180')
+Check 'rdr2 EXE is RDR2.exe' ($rd.ExeRel -eq 'RDR2.exe')
+Check 'rdr2 has no frame generation' (-not $rd.HasFrameGen)
+Check 'rdr2 refuses the gamepass scenario' ($null -ne (Get-ScenarioRefusal $rd @('gamepass')))
+Check 'rdr2 runs the default scenarios' ($null -eq (Get-ScenarioRefusal $rd @('full', 'late-boot', 'crash', 'overlay')))
+Check 'rdr2 does not need the firewall rule' (-not $rd.RequireFirewallBlock)
+Check 'rdr2 checks the DX12 setting' (@($rd.SettingsChecks).Count -eq 1)
+$d = New-Fake @('RDR2.exe', 'lml\stream\some.ytd', 'ScriptHookRDR2.dll', 'Backlot\.keep')
+Set-ProfileExe $rd $rd.ExeRel
+$found = Find-OtherMods $rd $d
+Check 'rdr2: LML, ScriptHook and Backlot found' (@($found).Count -eq 3)
+$found = Find-OtherMods $rd (New-Fake @('RDR2.exe', 'x64\data.rpf', 'PlayRDR2.exe'))
+Check 'rdr2: clean install has no other mods' (@($found).Count -eq 0)
+
+# The DX12 check reads the game's system.xml.
+$xmlDir = New-Fake @('settings\placeholder')
+$chk = Import-GameProfile 'rdr2'
+$chk.SettingsChecks = @(@{ File = (Join-Path $xmlDir 'system.xml'); MustMatch = $rd.SettingsChecks[0].MustMatch; Message = 'm' })
+Check 'settings: missing file is reported, not failed' (@(Test-SettingsChecks $chk)[0].Status -eq 'missing')
+Set-Content -LiteralPath (Join-Path $xmlDir 'system.xml') -Value "<rage__fwuiSystemSettingsCollection>`n  <API>kSettingAPI_Vulkan</API>`n</rage__fwuiSystemSettingsCollection>"
+Check 'settings: Vulkan is refused' (@(Test-SettingsChecks $chk)[0].Status -eq 'wrong')
+Set-Content -LiteralPath (Join-Path $xmlDir 'system.xml') -Value "<rage__fwuiSystemSettingsCollection>`n  <API>kSettingAPI_DX12</API>`n</rage__fwuiSystemSettingsCollection>"
+Check 'settings: DX12 passes' (@(Test-SettingsChecks $chk)[0].Status -eq 'ok')
+Check 'settings: {Documents} is expanded' (-not ((Expand-ProfilePath '{Documents}\x') -like '*{Documents}*'))
+
+# FH6: offline only, behind the firewall rule.
+$fh = Import-GameProfile 'fh6'
+Check 'fh6 app id 2483190' ($fh.SteamAppId -eq '2483190')
+Check 'fh6 requires the firewall rule' ([bool]$fh.RequireFirewallBlock)
+Check 'fh6 refuses the gamepass scenario' ($null -ne (Get-ScenarioRefusal $fh @('full', 'gamepass')))
+Check 'fh6 lists what to confirm' (@($fh.Todo).Count -gt 0)
+$d = New-Fake @('ForzaHorizon6.exe', 'CrashReporter.exe')
+$r = Resolve-GameExe $fh $d $fh.ExeRel
+Check 'fh6 TODO ExeRel uses ForzaHorizon6.exe' ($r.Rel -eq 'ForzaHorizon6.exe')
+Check 'profiles without the key need no firewall rule' ((-not $cp.RequireFirewallBlock) -and (-not $fb.RequireFirewallBlock))
+
+# Firewall gate: pure decision on rules read from Windows Firewall.
+$exe = 'C:\Games\Steam\steamapps\common\ForzaHorizon6\ForzaHorizon6.exe'
+function New-Rule([hashtable]$over) {
+    $r = @{ Name = 'block'; Enabled = $true; Direction = 'Outbound'; Action = 'Block'; Program = $exe; Profiles = @('Any')
+        Protocol = 'Any'; RemoteAddress = 'Any'; LocalAddress = 'Any'; InterfaceType = 'Any'; Service = 'Any' }
+    foreach ($k in $over.Keys) { $r[$k] = $over[$k] }
+    return $r
+}
+function New-FwState($rules, [string[]]$active = @('Private'), [bool]$on = $true) {
+    return @{ Available = $true; Error = ''; Rules = @($rules); ActiveProfiles = $active
+        ProfileEnabled = @{ Domain = $on; Private = $on; Public = $on } }
+}
+$onWin = [System.IO.Path]::DirectorySeparatorChar -eq '\'
+Check 'firewall: matching block rule passes' ((Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{}))).Ok)
+Check 'firewall: no rules fails' (-not (Test-FirewallBlock @($exe) (New-FwState @())).Ok)
+Check 'firewall: unreadable firewall fails' (-not (Test-FirewallBlock @($exe) @{ Available = $false; Error = 'x'; Rules = @(); ActiveProfiles = @(); ProfileEnabled = @{} }).Ok)
+Check 'firewall: firewall off fails' (-not (Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{}) @('Private') $false)).Ok)
+Check 'firewall: disabled rule fails' (-not (Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ Enabled = $false }))).Ok)
+Check 'firewall: allow rule fails' (-not (Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ Action = 'Allow' }))).Ok)
+Check 'firewall: inbound-only rule fails' (-not (Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ Direction = 'Inbound' }))).Ok)
+Check 'firewall: rule for another EXE fails' (-not (Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ Program = 'C:\Other\Game.exe' }))).Ok)
+Check 'firewall: port-limited rule fails' (-not (Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ Protocol = 'TCP' }))).Ok)
+Check 'firewall: address-limited rule fails' (-not (Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ RemoteAddress = @('10.0.0.0/8') }))).Ok)
+Check 'firewall: rule missing the active profile fails' (-not (Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ Profiles = @('Public') }) @('Private'))).Ok)
+Check 'firewall: rule naming the active profile passes' ((Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ Profiles = @('Private', 'Public') }) @('Private'))).Ok)
+Check 'firewall: no active network needs every profile' (-not (Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ Profiles = @('Private') }) @())).Ok)
+Check 'firewall: every listed EXE needs a rule' (-not (Test-FirewallBlock @($exe, 'C:\Games\x\Launcher.exe') (New-FwState @(New-Rule @{}))).Ok)
+if ($onWin) {
+    Check 'firewall: program path matches case-insensitively' ((Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ Program = $exe.ToUpper() }))).Ok)
+    $env:FABLEX_FW_TEST = 'C:\Games'
+    Check 'firewall: environment variables in the rule path expand' ((Test-FirewallBlock @($exe) (New-FwState @(New-Rule @{ Program = '%FABLEX_FW_TEST%\Steam\steamapps\common\ForzaHorizon6\ForzaHorizon6.exe' }))).Ok)
+    Remove-Item Env:FABLEX_FW_TEST
+}
+Check 'firewall: fix text names the EXE' ((Get-FirewallFixText $fh @($exe)) -like "*-Program `"$exe`"*")
+
 # Store discovery needs Windows; elsewhere it must quietly find nothing.
 if ($env:OS -eq 'Windows_NT') {
     $fbNoStore = Import-GameProfile 'fable'
