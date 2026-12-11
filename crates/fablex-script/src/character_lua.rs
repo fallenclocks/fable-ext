@@ -429,6 +429,7 @@ pub(crate) fn build_bodies_table(
                 Some(_) if live => {
                     let mut logs = Vec::new();
                     h.character.reapply(h.engine_bridge.as_ref(), &h.cosave, id, &mut logs);
+                    h.sync_morph_base(id);
                     for (m, level, msg) in logs {
                         h.record_log(&m, level, msg);
                     }
@@ -468,6 +469,7 @@ pub(crate) fn build_bodies_table(
                     let mut logs = Vec::new();
                     h.character
                         .reapply(h.engine_bridge.as_ref(), &h.cosave, id, &mut logs);
+                    h.sync_morph_base(id);
                     for (m, level, msg) in logs {
                         h.record_log(&m, level, msg);
                     }

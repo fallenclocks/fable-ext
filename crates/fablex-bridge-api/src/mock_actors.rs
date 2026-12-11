@@ -135,6 +135,11 @@ struct State {
     events: Vec<ActorEvent>,
     next_id: u64,
     bodies: BTreeMap<PersistentActorId, VPath>,
+    /// Morph weights the core sent, per actor (cleared by a model rebuild or unload, like a
+    /// real engine resets them).
+    morphs: BTreeMap<PersistentActorId, BTreeMap<String, f32>>,
+    /// Number of `set_morph_weights` calls.
+    morph_calls: u64,
     player: Option<PersistentActorId>,
     enumerate: bool,
 }
@@ -208,6 +213,7 @@ impl State {
             slot.generation = slot.generation.wrapping_add(1);
         }
         self.bodies.remove(&id);
+        self.morphs.remove(&id);
         true
     }
 
@@ -370,6 +376,7 @@ impl MockActorWorld {
         let Some(id) = s.resolve(handle) else {
             return false;
         };
+        s.morphs.remove(&id);
         s.push(ActorEventKind::ModelReady, id);
         true
     }
@@ -439,6 +446,22 @@ impl MockActorWorld {
         let s = self.read();
         let id = s.resolve(handle)?;
         s.bodies.get(&id).cloned()
+    }
+
+    /// Morph weights the core set on this actor with [`ActorWorld::set_morph_weights`] since
+    /// its last model build.
+    #[must_use]
+    pub fn morph_weights(&self, handle: ActorHandle) -> BTreeMap<String, f32> {
+        let s = self.read();
+        s.resolve(handle)
+            .and_then(|id| s.morphs.get(&id).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Number of [`ActorWorld::set_morph_weights`] calls so far.
+    #[must_use]
+    pub fn morph_calls(&self) -> u64 {
+        self.read().morph_calls
     }
 
     /// Number of queued events not yet drained.
@@ -523,6 +546,22 @@ impl ActorWorld for MockActorWorld {
             None => {
                 s.bodies.remove(&id);
             }
+        }
+        Ok(())
+    }
+
+    fn set_morph_weights(&self, handle: ActorHandle, weights: &[(String, f32)]) -> BridgeResult<()> {
+        let mut s = self.write();
+        let Some(id) = s.resolve(handle) else {
+            return Err(crate::error::BridgeError::UnknownHandle {
+                kind: "actor",
+                handle: handle.to_raw(),
+            });
+        };
+        s.morph_calls += 1;
+        let entry = s.morphs.entry(id).or_default();
+        for (channel, w) in weights {
+            entry.insert(channel.clone(), *w);
         }
         Ok(())
     }

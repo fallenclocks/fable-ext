@@ -84,6 +84,7 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `actors.enumerate` | The bridge can list live actors (used to clean up per-actor data). |
 | `actors.events` | Actor spawn and despawn events are delivered. |
 | `bodies.assign` | The bridge can assign body meshes to actors. |
+| `morphs.apply` | [Morph channel](/cookbook/smooth-body-morphing/) values change actors' bodies in game. |
 | `leases.ai_pause` | `ai_pause` leases pause the actor's AI in game. |
 | `leases.equipment_hide` | `equipment_hide` leases hide an equipment slot from drawing in game (inventory unchanged). |
 

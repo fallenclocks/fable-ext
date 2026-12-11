@@ -37,6 +37,10 @@ pub const CHARACTER_TAGS_SCHEMA_JSON: &str =
 pub const CHARACTER_BODIES_SCHEMA_JSON: &str =
     include_str!("../../../schemas/character_bodies.schema.json");
 
+/// Raw source of `schemas/character_morphs.schema.json`.
+pub const CHARACTER_MORPHS_SCHEMA_JSON: &str =
+    include_str!("../../../schemas/character_morphs.schema.json");
+
 /// Raw source of `schemas/character_exclusions.schema.json`.
 pub const CHARACTER_EXCLUSIONS_SCHEMA_JSON: &str =
     include_str!("../../../schemas/character_exclusions.schema.json");
@@ -64,6 +68,8 @@ pub enum SchemaKind {
     CharacterTags,
     /// `schemas/character_bodies.schema.json` (`character/bodies.json` in a mod)
     CharacterBodies,
+    /// `schemas/character_morphs.schema.json` (`character/morphs.json` in a mod)
+    CharacterMorphs,
     /// `schemas/character_exclusions.schema.json` (the player's character exclusion list)
     CharacterExclusions,
 }
@@ -83,6 +89,7 @@ impl SchemaKind {
             Self::ExtraBones => EXTRA_BONES_SCHEMA_JSON,
             Self::CharacterTags => CHARACTER_TAGS_SCHEMA_JSON,
             Self::CharacterBodies => CHARACTER_BODIES_SCHEMA_JSON,
+            Self::CharacterMorphs => CHARACTER_MORPHS_SCHEMA_JSON,
             Self::CharacterExclusions => CHARACTER_EXCLUSIONS_SCHEMA_JSON,
         }
     }
@@ -101,6 +108,7 @@ impl SchemaKind {
             Self::ExtraBones => "schemas/extra_bones.schema.json",
             Self::CharacterTags => "schemas/character_tags.schema.json",
             Self::CharacterBodies => "schemas/character_bodies.schema.json",
+            Self::CharacterMorphs => "schemas/character_morphs.schema.json",
             Self::CharacterExclusions => "schemas/character_exclusions.schema.json",
         }
     }
@@ -118,6 +126,7 @@ pub struct SchemaSuite {
     extra_bones: Validator,
     character_tags: Validator,
     character_bodies: Validator,
+    character_morphs: Validator,
     character_exclusions: Validator,
 }
 
@@ -141,6 +150,7 @@ impl SchemaSuite {
             extra_bones: compile_one(SchemaKind::ExtraBones)?,
             character_tags: compile_one(SchemaKind::CharacterTags)?,
             character_bodies: compile_one(SchemaKind::CharacterBodies)?,
+            character_morphs: compile_one(SchemaKind::CharacterMorphs)?,
             character_exclusions: compile_one(SchemaKind::CharacterExclusions)?,
         })
     }
@@ -159,6 +169,7 @@ impl SchemaSuite {
             SchemaKind::ExtraBones => &self.extra_bones,
             SchemaKind::CharacterTags => &self.character_tags,
             SchemaKind::CharacterBodies => &self.character_bodies,
+            SchemaKind::CharacterMorphs => &self.character_morphs,
             SchemaKind::CharacterExclusions => &self.character_exclusions,
         };
         validator

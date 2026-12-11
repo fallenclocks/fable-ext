@@ -12,6 +12,8 @@
 //!   variant cap.
 //! - [`data`]: loading and checking every mod's `character/*.json`, and the built
 //!   [`CharacterData`] the runtime and `fablex check` share.
+//! - [`morphs`]: declared morph channels, per-mod contributions, smooth transitions and the
+//!   composed values sent to the engine.
 //! - [`pending`]: writes to actors that are not loaded, replayed at their next
 //!   `actor.model_ready`.
 //!
@@ -28,6 +30,7 @@ pub mod condition;
 pub mod data;
 pub mod exclusions;
 pub mod ids;
+pub mod morphs;
 pub mod pending;
 pub mod rules;
 pub mod stable;
@@ -45,6 +48,10 @@ pub use data::{
     ActorContext, CharacterData, CharacterModInput, DefinedTag, MeshBoneSource, NoMeshBones,
 };
 pub use exclusions::{ExclusionList, EXCLUSIONS_FILE};
+pub use morphs::{
+    ActorMorphs, Contribution, MorphChannel, MorphChannelDef, MorphCurve, MorphRegistry,
+    MorphWrite, MorphsFile, MORPHS_FILE, MORPH_SLUG,
+};
 pub use pending::PendingActorWrites;
 pub use rules::{Decision, DecisionSource, Loser, Rule, RuleSet, RuleSpec, Specificity};
 pub use tags::{TagId, TagInterner, TagSet, TagsFile, TAGS_FILE};

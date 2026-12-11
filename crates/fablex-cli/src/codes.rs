@@ -325,12 +325,12 @@ pub const CATALOG: &[CodeHelp] = &[
     // Runtime status lines.
     // FX-?6xx: character registries (tags, rules, body packages, exclusion list).
     help!("FX-E601", Author, "A mod's character data file is broken",
-        "One of the mod's character files (character/tags.json or character/bodies.json), or your character exclusion list, has a mistake. That whole file is ignored, so the bodies or tags it adds do not appear.",
+        "One of the mod's character files (character/tags.json, character/bodies.json or character/morphs.json), or your character exclusion list, has a mistake. That whole file is ignored, so the bodies or tags it adds do not appear.",
         ["Check the mod's Nexus page for an update.",
          "If the message names FableExtMods/_user/character_exclusions.json, fix or delete that file; nothing is excluded until it reads cleanly.",
          REPORT],
-        "Validate the file against `schemas/character_tags.schema.json` or `schemas/character_bodies.schema.json`; IDs you declare must be `<your mod_id>:<name>`."),
-    help!("FX-E602", Player, "A mod refers to a body, family, tag or file that is not there",
+        "Validate the file against `schemas/character_tags.schema.json`, `schemas/character_bodies.schema.json` or `schemas/character_morphs.schema.json`; IDs you declare must be `<your mod_id>:<name>`."),
+    help!("FX-E602", Player, "A mod refers to a body, family, tag, morph channel or file that is not there",
         "A mod's character data names something no installed mod provides, or a file it does not ship. The part that refers to it is left out; the rest of the mod works.",
         ["If the message names another mod's family or package, install that mod (it is usually listed as a requirement on the Nexus page).",
          "Otherwise reinstall the mod; a file may be missing from the download.",

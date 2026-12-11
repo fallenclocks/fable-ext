@@ -194,6 +194,10 @@ pub(crate) fn install_fablex_bindings(
         "bodies",
         crate::character_lua::build_bodies_table(vm, host, lua)?,
     )?;
+    fablex_tbl.raw_set(
+        "morphs",
+        crate::morphs_lua::build_morphs_table(vm, host, lua)?,
+    )?;
     let host_has = Arc::clone(host);
     fablex_tbl.raw_set(
         "has",

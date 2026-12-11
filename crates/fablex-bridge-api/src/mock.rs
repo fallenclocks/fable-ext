@@ -1048,11 +1048,12 @@ impl MockEngineBridge {
     }
 
     /// Capabilities the mock actor world switches on ([`Self::with_mock_actors`]).
-    pub const ACTOR_CAPABILITIES: [&'static str; 4] = [
+    pub const ACTOR_CAPABILITIES: [&'static str; 5] = [
         "actors.identity",
         "actors.enumerate",
         "actors.events",
         "bodies.assign",
+        "morphs.apply",
     ];
 
     /// Attaches a scriptable [`crate::MockActorWorld`] and reports the actor capabilities

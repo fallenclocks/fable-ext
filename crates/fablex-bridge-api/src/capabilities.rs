@@ -64,6 +64,11 @@ pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
         always: false,
     },
     CapabilityInfo {
+        name: "morphs.apply",
+        meaning: "Morph channel values (`fablex.morphs`) change actors' bodies in game.",
+        always: false,
+    },
+    CapabilityInfo {
         name: "leases.ai_pause",
         meaning: "`ai_pause` leases pause the actor's AI in game.",
         always: false,

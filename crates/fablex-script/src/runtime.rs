@@ -181,6 +181,8 @@ pub(crate) struct HostShared {
     pub frame_costs: Mutex<HashMap<String, Duration>>,
     /// Character data layer (actor events, tags, body packages).
     pub character: crate::character::CharacterRuntime,
+    /// Morph channels (`fablex.morphs`), shared with native plugins.
+    pub morphs: Arc<crate::morphs::MorphHost>,
     /// `(mod_id, function path)` pairs that already logged `FX-E404` this session, so a
     /// hot reload does not repeat the warning.
     pub deprecation_warned: Mutex<BTreeSet<(String, &'static str)>>,
@@ -211,6 +213,10 @@ impl HostShared {
         interop.set_capabilities(&engine_bridge.capabilities());
         let leases = Arc::new(fablex_bridge_api::LeaseService::new());
         leases.set_capabilities(&engine_bridge.capabilities());
+        let morphs = Arc::new(crate::morphs::MorphHost::new(
+            Arc::clone(&engine_bridge),
+            Arc::clone(&cosave),
+        ));
         Self {
             engine_bridge,
             multiplexer,
@@ -229,10 +235,24 @@ impl HostShared {
             soft_overruns: Mutex::new(Vec::new()),
             frame_costs: Mutex::new(HashMap::new()),
             character: crate::character::CharacterRuntime::new(),
+            morphs,
             deprecation_warned: Mutex::new(BTreeSet::new()),
             overlay_ui: RwLock::new(None),
             gameplay_arbiter: Mutex::new(crate::gameplay::GameplayArbiter::default()),
         }
+    }
+
+    /// Points the actor's morph base at its body package's `shape_defaults`.
+    pub fn sync_morph_base(&self, id: fablex_bridge_api::PersistentActorId) {
+        let package = self
+            .character
+            .actor_state(id)
+            .and_then(|s| s.body.value.clone());
+        let base = package
+            .as_deref()
+            .map(|p| self.character.data().package_morph_defaults(p))
+            .unwrap_or_default();
+        self.morphs.set_base(id, package, base);
     }
 
     /// The overlay window registry, if the runtime installed one.

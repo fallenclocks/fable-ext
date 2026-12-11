@@ -183,6 +183,13 @@ impl ScriptHost {
         &self.shared.leases
     }
 
+    /// Returns the morph channel runtime (`fablex.morphs`). Native plugins write through the
+    /// same one, so their values compose with Lua mods'.
+    #[must_use]
+    pub fn morphs(&self) -> &Arc<crate::morphs::MorphHost> {
+        &self.shared.morphs
+    }
+
     /// Returns the interop registry (`fablex.interop`, capability flags). Native plugins
     /// register and call interfaces through the same registry.
     #[must_use]
@@ -282,6 +289,10 @@ impl ScriptHost {
         };
         diags.extend(self.shared.character.load(&inputs, exclusions));
         let data = self.shared.character.data();
+        self.shared.morphs.load(
+            data.morphs().clone(),
+            inputs.iter().map(|m| m.mod_id.clone()).collect(),
+        );
         let mounts: Vec<(fablex_bridge_api::VPath, fablex_bridge_api::OverrideSource)> = data
             .bodies()
             .vfs_mounts()
@@ -344,12 +355,23 @@ impl ScriptHost {
     /// directly. Lua delivery happens in [`Self::run_frame`].
     pub fn pump_actor_events(&self) {
         let mut unloaded = Vec::new();
+        let mut model_ready = Vec::new();
         for (m, level, msg) in self.shared.character.pump(
             self.shared.engine_bridge.as_ref(),
             &self.shared.cosave,
             &mut unloaded,
+            &mut model_ready,
         ) {
             self.shared.record_log(&m, level, msg);
+        }
+        // A rebuilt model starts from the engine's defaults: send its morphs again, on top of
+        // its (possibly new) body package's shape defaults.
+        for id in model_ready {
+            self.shared.sync_morph_base(id);
+            self.shared.morphs.on_model_ready(id);
+        }
+        for id in &unloaded {
+            self.shared.morphs.on_unloaded(*id);
         }
         // An actor that left the world takes its leases with it (holders are told: despawn).
         for id in unloaded {
@@ -371,6 +393,7 @@ impl ScriptHost {
                 "leases".to_owned(),
                 serde_json::to_value(leases).unwrap_or(JsonValue::Null),
             );
+            m.insert("morphs".to_owned(), self.shared.morphs.explain(facts.id));
         }
         Some(out)
     }
@@ -401,6 +424,10 @@ impl ScriptHost {
                             serde_json::to_value(leases).unwrap_or(JsonValue::Null),
                         );
                     }
+                    let morphs = self.shared.morphs.explain(id);
+                    if morphs.as_object().is_some_and(|o| !o.is_empty()) {
+                        m.insert("morphs".to_owned(), morphs);
+                    }
                 }
             }
         }
@@ -415,6 +442,7 @@ impl ScriptHost {
             .leases
             .release_all(fablex_bridge_api::LeaseReleaseReason::SaveLoad);
         self.shared.character.reset_actors();
+        self.shared.morphs.reset();
     }
 
     /// Registers and boots a single in-memory mod VM from inline Lua source code.
@@ -803,6 +831,10 @@ impl ScriptHost {
 
         // Actor events: core work now, Lua delivery within the frame budget.
         self.pump_actor_events();
+        // Morph transitions advance on frame time; changed actors go to the engine.
+        for msg in self.shared.morphs.tick(dt_seconds) {
+            self.shared.record_log("fablex-morphs", "warn", msg);
+        }
         with_frame_mode(|| {
             self.announce_time_skips();
             report.actor_events_delivered =

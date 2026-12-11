@@ -327,7 +327,58 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Removes this mod's assignment. Returns true if there was one.\n\
          ---@param actor FablexActorRef\n\
          ---@return boolean\n\
-         function FablexBodies.clear(actor) end\n"
+         function FablexBodies.clear(actor) end\n\n\
+         ---@class FablexMorphChannelInfo\n\
+         ---@field id string `<mod_id>:<name>`\n\
+         ---@field mod string declaring mod\n\
+         ---@field min number\n\
+         ---@field max number\n\
+         ---@field default number\n\
+         ---@field description string\n\n\
+         ---@class FablexMorphOptions\n\
+         ---@field over? number seconds to reach the value (default 0: at once; at most 3600)\n\
+         ---@field curve? \"smooth\"|\"linear\" transition curve (default \"smooth\")\n\
+         ---@field save? boolean keep it in this mod's per-actor co-save (default true)\n\n\
+         ---@class FablexMorphs\n\
+         local FablexMorphs = {{}}\n\n\
+         ---Sets this mod's value on a morph channel of an actor. Every mod's value is added to the\n\
+         ---channel default and the body's shape defaults, then clamped to the channel range.\n\
+         ---Returns \"applied\", \"pending\" (the actor is not loaded; applied when its model is\n\
+         ---ready) or \"not_applied_yet\" (no `morphs.apply` capability yet; kept and saved), or\n\
+         ---nil and an error (`FX-E602` for an undeclared channel).\n\
+         ---@param actor FablexActorRef\n\
+         ---@param channel string `<mod_id>:<name>` declared in some mod's character/morphs.json\n\
+         ---@param value number\n\
+         ---@param opts? FablexMorphOptions\n\
+         ---@return \"applied\"|\"pending\"|\"not_applied_yet\"|nil status\n\
+         ---@return string? error\n\
+         function FablexMorphs.set(actor, channel, value, opts) end\n\n\
+         ---This mod's own target on the channel (what it last set), or nil.\n\
+         ---@param actor FablexActorRef\n\
+         ---@param channel string\n\
+         ---@return number?\n\
+         ---@return string? error\n\
+         function FablexMorphs.get(actor, channel) end\n\n\
+         ---The channel's composed value now: every mod, the body and the default, clamped.\n\
+         ---@param actor FablexActorRef\n\
+         ---@param channel string\n\
+         ---@return number?\n\
+         ---@return string? error\n\
+         function FablexMorphs.value(actor, channel) end\n\n\
+         ---Removes this mod's value on one channel, or on every channel when `channel` is nil,\n\
+         ---saved values included. Returns true if there was any.\n\
+         ---@param actor FablexActorRef\n\
+         ---@param channel? string\n\
+         ---@return boolean?\n\
+         ---@return string? error\n\
+         function FablexMorphs.clear(actor, channel) end\n\n\
+         ---Every channel declared by an installed mod.\n\
+         ---@return FablexMorphChannelInfo[]\n\
+         function FablexMorphs.channels() end\n\n\
+         ---Per channel: the value, the default, the body's share and each mod's contribution.\n\
+         ---@param actor FablexActorRef\n\
+         ---@return table<string, table>\n\
+         function FablexMorphs.explain(actor) end\n"
     )
     .expect("in-memory write");
 
@@ -767,6 +818,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field actors FablexActors\n\
          ---@field tags FablexTags\n\
          ---@field bodies FablexBodies\n\
+         ---@field morphs FablexMorphs\n\
          ---@field leases FablexLeases\n\
          fablex = {{}}\n\
          fablex.log = FablexLog\n\
@@ -781,6 +833,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          fablex.actors = FablexActors\n\
          fablex.tags = FablexTags\n\
          fablex.bodies = FablexBodies\n\
+         fablex.morphs = FablexMorphs\n\
          fablex.leases = FablexLeases\n\n\
          ---True when the running engine bridge offers capability `name`\n\
          ---(for example \"core.interop\", \"cosave.actor\", \"actors.identity\").\n\

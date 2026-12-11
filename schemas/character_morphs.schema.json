@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/character_morphs.schema.json",
+  "title": "FableExt morph channels",
+  "description": "`character/morphs.json` in a mod: the morph channels it declares. Any mod may write its own value to a declared channel on any actor; the core adds the channel default, the body package's `shape_defaults` and every mod's value, then clamps to `min`..`max`. Meshes carry a morph target (shape key) named like the channel, or map one to it in their sidecar.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "channels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{1,63}:[a-z0-9_.-]{1,128}$",
+            "description": "Channel ID, `<mod_id>:<name>`, in the mod's own namespace."
+          },
+          "min": {
+            "type": "number",
+            "default": 0,
+            "description": "Lowest composed value."
+          },
+          "max": {
+            "type": "number",
+            "default": 1,
+            "description": "Highest composed value. Must be above `min`."
+          },
+          "default": {
+            "type": "number",
+            "default": 0,
+            "description": "Value before any mod writes, within `min`..`max`."
+          },
+          "description": {
+            "type": "string",
+            "description": "What the channel does, for other authors."
+          }
+        }
+      }
+    }
+  }
+}
