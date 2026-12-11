@@ -339,6 +339,40 @@ impl<'a> HostApi<'a> {
         Ok(address)
     }
 
+    /// Resolves a `field_offset` ID (for example `character.health`) to the field's offset
+    /// and type on the running build. Declare the ID in `requires_ids` so the mod is
+    /// disabled cleanly (`FX-E304`) on a build where it does not resolve.
+    ///
+    /// Returns [`SdkError::HostStatus`] with `ErrNotFound` when the ID is unknown, is not a
+    /// field, or did not resolve on this game build.
+    #[allow(unsafe_code)]
+    pub fn resolve_field(&self, id: &'static str) -> Result<crate::FieldOffset, SdkError> {
+        let Some(f) = self.raw.resolve_field else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "resolve_field",
+            });
+        };
+        let mut offset = 0u32;
+        let mut value_type = 0u32;
+        // SAFETY: Validated host vtable; borrowed strings and outputs outlive the call.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id.unwrap_or("")),
+                FablexStr::from_str(id),
+                &mut offset,
+                &mut value_type,
+            )
+        };
+        check_host_status("resolve_field", status)?;
+        Ok(crate::FieldOffset {
+            id,
+            offset,
+            value_type,
+        })
+    }
+
     /// Returns the running game build as JSON text (`steam_build_id`, `exe_version`,
     /// `exe_sha256`, `table_version`, `known_build`, ...).
     #[allow(unsafe_code)]

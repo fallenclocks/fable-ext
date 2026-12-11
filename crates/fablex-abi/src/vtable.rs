@@ -274,6 +274,22 @@ pub struct FablexHostApi {
             key: FablexStr,
         ) -> FablexStatus,
     >,
+    /// Resolves a `field_offset` ID (for example `character.health`) to the field's byte
+    /// offset inside the object on the running game build, and its value type
+    /// (`FABLEX_VALUE_*`; `out_value_type` may be `NULL`). Read the field at
+    /// `object + offset`; never hard-code offsets, they move between game patches.
+    ///
+    /// `FablexStatus::ErrNotFound` if the ID is unknown, not a field, or did not resolve.
+    /// Appended after `cosave_actor_delete`: check `struct_size` before use.
+    pub resolve_field: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            id: FablexStr,
+            out_offset: *mut u32,
+            out_value_type: *mut u32,
+        ) -> FablexStatus,
+    >,
     /// Takes an exclusive lease for `mod_id` on `(kind, actor_id, key)` and writes its token
     /// to `*out_token` (appended in 0.2; check `struct_size`).
     ///
@@ -356,6 +372,7 @@ impl FablexHostApi {
             cosave_actor_get: None,
             cosave_actor_set: None,
             cosave_actor_delete: None,
+            resolve_field: None,
             lease_acquire: None,
             lease_release: None,
             lease_check: None,

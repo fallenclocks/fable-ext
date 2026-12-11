@@ -13,7 +13,7 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
   - `FablexStr { ptr: *const u8, len: usize }` and `FablexBytes { ptr: *const u8, len: usize }`
   - `FablexVec3 { x: f32, y: f32, z: f32 }`
   - `FablexStatus` (`FablexStatus_Ok = 0`, negative error codes)
-  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended without a minor bump; check `struct_size`) `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/))
+  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended, no version bump: check `struct_size`) `resolve_field(host_ctx, mod_id, id, out_offset, out_value_type)` with `FABLEX_VALUE_*` type codes, then `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/))
   - `FablexPluginVTable`: `struct_size`, `abi_major`, `abi_minor`, `plugin_ctx`, `mod_id`, `on_register`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_unload`
 
 ## Safe Rust SDK (`fablex-sdk`)

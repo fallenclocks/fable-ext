@@ -22,5 +22,5 @@ The shape of these functions is stable from launch; see the [stability policy](/
 | [fablex.player](/reference/lua/player/) | 9 |
 | [fablex.inventory](/reference/lua/inventory/) | 5 |
 | [fablex.stats](/reference/lua/stats/) | 4 |
-| [fablex.addr](/reference/lua/addr/) | 4 |
+| [fablex.addr](/reference/lua/addr/) | 8 |
 | [fablex.domains (parked)](/reference/lua/domains/) | 29 |

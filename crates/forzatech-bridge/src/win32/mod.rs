@@ -1,5 +1,6 @@
 //! Windows x64 runtime module coordinator for `forzatech-bridge`.
 
+pub(crate) mod clipboard;
 pub(crate) mod dx12_overlay;
 pub(crate) mod hooks;
 pub(crate) mod input;

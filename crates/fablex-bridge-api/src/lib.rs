@@ -16,6 +16,7 @@ pub mod capabilities;
 pub mod contract;
 pub mod domains;
 pub mod error;
+pub mod explorer;
 pub mod gameplay;
 pub mod leases;
 #[cfg(any(test, feature = "mock"))]
@@ -55,6 +56,11 @@ pub use domains::{
 pub use error::{
     BridgeError, BridgeResult, ERROR_CODE_DEVICE_REMOVED, ERROR_CODE_OVERLAY_DISABLED,
     ERROR_CODE_SIGNATURE_AMBIGUOUS, ERROR_CODE_SIGNATURE_UNRESOLVED,
+};
+pub use explorer::{
+    parse_address, undecorate_type_name, Explorer, ExplorerId, ExplorerIdKind, FieldReading,
+    FieldValue, InstanceRef, KnownField, MemoryAccess, ObjectView, TypeDetail, TypeSummary,
+    ValueType, VtableSlot, WordReading, MAX_INSPECT_BYTES,
 };
 pub use fablex_abi::FablexDomainId;
 pub use gameplay::{

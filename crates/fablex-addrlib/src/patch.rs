@@ -605,6 +605,7 @@ pub fn drill_table(image: &PeImage<'_>, samples: usize) -> IdTable {
                 description: "Patch-day rehearsal sample".to_owned(),
                 signatures: proposals.into_iter().map(|p| p.signature).collect(),
                 path_arg: None,
+                field: None,
             },
         );
     }
@@ -686,6 +687,7 @@ pub fn drill(old: &PeImage<'_>, new: &PeImage<'_>, samples: usize) -> DrillRepor
                     rip: None,
                 }],
                 path_arg: None,
+                field: None,
             },
         );
         old_offsets.insert(id.clone(), Rva(*f));

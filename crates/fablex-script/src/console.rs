@@ -12,7 +12,10 @@
 //! |---|---|
 //! | `help` | list commands |
 //! | `mods` | loaded mods, status, quarantined list |
-//! | `ids [filter]` | resolved IDs from the configured [`IdSource`] |
+//! | `ids [filter]` | address library IDs: kind, state, value (explorer, else [`IdSource`]) |
+//! | `types [filter]` | RTTI types from the configured [`Explorer`] |
+//! | `type <name>` | one type: bases, vtable slots, known fields and IDs, live instances |
+//! | `inspect <0xaddr or data id>` | read-only view of one live object |
 //! | `actor list` | loaded actors |
 //! | `actor explain player\|<handle>` | which mod and rule set the actor's body, with losers |
 //! | `clear` | clear the visible buffer |
@@ -46,6 +49,7 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use fablex_bridge_api::Explorer;
 use fablex_scene::{Diagnostic, Severity};
 use serde_json::Value as JsonValue;
 
@@ -260,6 +264,7 @@ pub struct ConsoleView {
 pub struct Console {
     host: Arc<ScriptHost>,
     ids: Option<Arc<dyn IdSource>>,
+    explorer: Option<Arc<dyn Explorer>>,
     lines: VecDeque<ConsoleLine>,
     capacity: usize,
     dropped: u64,
@@ -302,6 +307,7 @@ impl Console {
         Self {
             host,
             ids: None,
+            explorer: None,
             lines: VecDeque::new(),
             capacity: line_capacity.max(1),
             dropped: 0,
@@ -321,6 +327,14 @@ impl Console {
     #[must_use]
     pub fn with_id_source(mut self, ids: Arc<dyn IdSource>) -> Self {
         self.ids = Some(ids);
+        self
+    }
+
+    /// Sets the explorer behind `types`, `type`, `inspect` (and `ids`, which then shows
+    /// each ID's kind and source).
+    #[must_use]
+    pub fn with_explorer(mut self, explorer: Arc<dyn Explorer>) -> Self {
+        self.explorer = Some(explorer);
         self
     }
 
@@ -504,6 +518,9 @@ impl Console {
             "mods" => self.cmd_mods(),
             "perf" => self.cmd_perf(),
             "ids" => self.cmd_ids(rest),
+            "types" => self.cmd_types(rest),
+            "type" => self.cmd_type(rest),
+            "inspect" => self.cmd_inspect(rest),
             "actor" => self.cmd_actor(rest),
             "clear" => {
                 self.lines.clear();
@@ -538,7 +555,10 @@ impl Console {
     fn cmd_help(&mut self) {
         self.out("help                  show this help");
         self.out("mods                  list loaded mods and quarantine state");
-        self.out("ids [filter]          list resolved IDs");
+        self.out("ids [filter]          list address library IDs and their state");
+        self.out("types [filter]        list game types found through RTTI");
+        self.out("type <name>           show a type's bases, vtable, fields, IDs, instances");
+        self.out("inspect <0xaddr|id>   show a live object (read-only)");
         self.out("perf                  show each Lua mod's time per frame, slowest first");
         self.out("actor list            list loaded actors (handle, template)");
         self.out("actor explain <who>   say which mod and rule set an actor's body and more (who: player or a handle)");
@@ -705,7 +725,88 @@ impl Console {
         }
     }
 
+    fn out_lines(&mut self, lines: Vec<String>) {
+        let total = lines.len();
+        for l in lines.iter().take(MAX_PRINT_LINES) {
+            self.out(l);
+        }
+        if total > MAX_PRINT_LINES {
+            self.out(&format!(
+                "... {} more (narrow it with a filter)",
+                total - MAX_PRINT_LINES
+            ));
+        }
+    }
+
+    fn explorer_or_error(&mut self) -> Option<Arc<dyn Explorer>> {
+        let ex = self.explorer.clone();
+        if ex.is_none() {
+            self.out_error("the object explorer is not available in this runtime");
+        }
+        ex
+    }
+
+    fn cmd_types(&mut self, filter: &str) {
+        let Some(ex) = self.explorer_or_error() else {
+            return;
+        };
+        let types = ex.types(filter);
+        if types.is_empty() {
+            self.out(if ex.indexing() {
+                "still indexing the game's types; try again in a moment"
+            } else {
+                "no matching types"
+            });
+            return;
+        }
+        self.out(&format!("{} types ({})", types.len(), ex.source_label()));
+        self.out_lines(crate::explorer_text::type_lines(&types));
+    }
+
+    fn cmd_type(&mut self, name: &str) {
+        if name.trim().is_empty() {
+            self.out_error("usage: type <name>   (see `types` for names)");
+            return;
+        }
+        let Some(ex) = self.explorer_or_error() else {
+            return;
+        };
+        match ex.type_detail(name) {
+            Some(d) => {
+                let instances = ex.instances(&d.summary.name);
+                self.out_lines(crate::explorer_text::type_detail_lines(&d, &instances));
+            }
+            None if ex.indexing() => {
+                self.out("still indexing the game's types; try again in a moment");
+            }
+            None => self.out_error(&format!("no type named '{}'", name.trim())),
+        }
+    }
+
+    fn cmd_inspect(&mut self, target: &str) {
+        if target.trim().is_empty() {
+            self.out_error("usage: inspect <0xaddress | data id such as world.player_singleton>");
+            return;
+        }
+        let Some(ex) = self.explorer_or_error() else {
+            return;
+        };
+        match ex.inspect(target) {
+            Ok(v) => self.out_lines(crate::explorer_text::object_lines(&v)),
+            Err(e) => self.out_error(&e),
+        }
+    }
+
     fn cmd_ids(&mut self, filter: &str) {
+        if let Some(ex) = self.explorer.clone() {
+            let ids = ex.ids(filter);
+            if ids.is_empty() {
+                self.out("no matching ids");
+            } else {
+                self.out_lines(crate::explorer_text::id_lines(&ids));
+            }
+            return;
+        }
         let Some(src) = self.ids.clone() else {
             self.out_error("no ID source available");
             return;
@@ -1070,6 +1171,53 @@ mod tests {
         assert_eq!(t.last().unwrap(), "npc.smith  resolved  0xBEEF");
         c.submit("ids zzz");
         assert_eq!(texts(&mut c).last().unwrap(), "no matching ids");
+    }
+
+    #[test]
+    fn explorer_commands_on_the_mock_game() {
+        let world = Arc::new(fablex_addrlib::MockWorld::new(0, 0));
+        let ex = Arc::new(fablex_addrlib::mock_explorer(world));
+        let mut c = console().with_explorer(ex);
+        c.submit("types char");
+        let t = texts(&mut c).join("\n");
+        assert!(t.contains("2 types (mock game)"), "{t}");
+        assert!(
+            t.contains("game::PlayerCharacter  3 slots  5 fields  vtable 0x"),
+            "{t}"
+        );
+        c.submit("type game::PlayerCharacter");
+        let t = texts(&mut c).join("\n");
+        assert!(t.contains("bases: game::Character -> game::Actor"), "{t}");
+        assert!(
+            t.contains("+0x130  f32  character.health  (from game::Character)"),
+            "{t}"
+        );
+        assert!(t.contains("character.apply_damage"), "{t}");
+        assert!(t.contains("instance 0x200000000 (via mock)"), "{t}");
+        c.submit("inspect world.player_singleton");
+        let t = texts(&mut c).join("\n");
+        assert!(t.contains("0x200000000  game::PlayerCharacter"), "{t}");
+        assert!(t.contains("+0x1A0  player.gold = 250"), "{t}");
+        assert!(t.contains("vtable of game::PlayerCharacter"), "{t}");
+        c.submit("ids gold");
+        assert_eq!(
+            texts(&mut c).last().unwrap(),
+            "player.gold  field i32  resolved  +0x1A0  (scan)"
+        );
+        c.submit("type Nope");
+        assert!(texts(&mut c)
+            .last()
+            .unwrap()
+            .contains("no type named 'Nope'"));
+        c.submit("inspect");
+        assert!(texts(&mut c).last().unwrap().starts_with("usage: inspect"));
+    }
+
+    #[test]
+    fn explorer_commands_without_explorer_say_so() {
+        let mut c = console();
+        c.submit("types");
+        assert!(texts(&mut c).last().unwrap().contains("not available"));
     }
 
     #[test]

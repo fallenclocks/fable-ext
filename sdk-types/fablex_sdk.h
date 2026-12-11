@@ -70,6 +70,66 @@ extern "C" {
 #define FABLEX_DOMAIN_WORLD 6
 
 /**
+ * `resolve_field` value type: signed 8-bit integer.
+ */
+#define FABLEX_VALUE_I8 1
+
+/**
+ * `resolve_field` value type: unsigned 8-bit integer.
+ */
+#define FABLEX_VALUE_U8 2
+
+/**
+ * `resolve_field` value type: signed 16-bit integer.
+ */
+#define FABLEX_VALUE_I16 3
+
+/**
+ * `resolve_field` value type: unsigned 16-bit integer.
+ */
+#define FABLEX_VALUE_U16 4
+
+/**
+ * `resolve_field` value type: signed 32-bit integer.
+ */
+#define FABLEX_VALUE_I32 5
+
+/**
+ * `resolve_field` value type: unsigned 32-bit integer.
+ */
+#define FABLEX_VALUE_U32 6
+
+/**
+ * `resolve_field` value type: signed 64-bit integer.
+ */
+#define FABLEX_VALUE_I64 7
+
+/**
+ * `resolve_field` value type: unsigned 64-bit integer.
+ */
+#define FABLEX_VALUE_U64 8
+
+/**
+ * `resolve_field` value type: 32-bit float.
+ */
+#define FABLEX_VALUE_F32 9
+
+/**
+ * `resolve_field` value type: 64-bit float.
+ */
+#define FABLEX_VALUE_F64 10
+
+/**
+ * `resolve_field` value type: one-byte boolean.
+ */
+#define FABLEX_VALUE_BOOL 11
+
+/**
+ * `resolve_field` value type: 64-bit pointer.
+ */
+#define FABLEX_VALUE_PTR 12
+
+/**
  * Status code returned by FableExt C ABI host and plugin functions.
  */
 enum FablexStatus
@@ -652,6 +712,20 @@ typedef struct FablexHostApi {
                                       struct FablexStr mod_id,
                                       uint64_t actor_id,
                                       struct FablexStr key);
+  /**
+   * Resolves a `field_offset` ID (for example `character.health`) to the field's byte
+   * offset inside the object on the running game build, and its value type
+   * (`FABLEX_VALUE_*`; `out_value_type` may be `NULL`). Read the field at
+   * `object + offset`; never hard-code offsets, they move between game patches.
+   *
+   * `FablexStatus::ErrNotFound` if the ID is unknown, not a field, or did not resolve.
+   * Appended after `cosave_actor_delete`: check `struct_size` before use.
+   */
+  FablexStatus (*resolve_field)(void *host_ctx,
+                                struct FablexStr mod_id,
+                                struct FablexStr id,
+                                uint32_t *out_offset,
+                                uint32_t *out_value_type);
   /**
    * Takes an exclusive lease for `mod_id` on `(kind, actor_id, key)` and writes its token
    * to `*out_token` (appended in 0.2; check `struct_size`).

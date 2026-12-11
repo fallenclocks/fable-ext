@@ -192,6 +192,11 @@ pub struct FablexUserFlags {
     pub console_enabled: bool,
     /// `ui.console_hotkey` as written (parsed with `KeyChord::parse`; default `Grave`).
     pub console_hotkey: Option<String>,
+    /// `ui.explorer_enabled` (default `true`): register the object explorer window when the
+    /// overlay is on.
+    pub explorer_enabled: bool,
+    /// `ui.explorer_hotkey` as written (default `F9`).
+    pub explorer_hotkey: Option<String>,
     /// `dev.game_build_override`: pretend to be this game build for `game_build_range`
     /// checks (for testing mods against a future build). Not for players.
     pub game_build_override: Option<String>,
@@ -211,6 +216,8 @@ impl FablexUserFlags {
         let mut game_build_override = None;
         let mut console_enabled = true;
         let mut console_hotkey = None;
+        let mut explorer_enabled = true;
+        let mut explorer_hotkey = None;
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
         if let Ok(raw) = fs::read_to_string(&cfg_path) {
             if let Ok(val) = raw.parse::<toml::Value>() {
@@ -240,6 +247,16 @@ impl FablexUserFlags {
                     .and_then(|t| t.get("console_hotkey"))
                     .and_then(toml::Value::as_str)
                     .map(str::to_owned);
+                if let Some(flag) = ui
+                    .and_then(|t| t.get("explorer_enabled"))
+                    .and_then(toml::Value::as_bool)
+                {
+                    explorer_enabled = flag;
+                }
+                explorer_hotkey = ui
+                    .and_then(|t| t.get("explorer_hotkey"))
+                    .and_then(toml::Value::as_str)
+                    .map(str::to_owned);
                 game_build_override = val
                     .get("dev")
                     .and_then(|t| t.get("game_build_override"))
@@ -254,9 +271,51 @@ impl FablexUserFlags {
             recon_enabled,
             console_enabled,
             console_hotkey,
+            explorer_enabled,
+            explorer_hotkey,
             game_build_override,
         }
     }
+}
+
+/// Registers the object explorer window and logs its toggle key (`FX-I051`) or why it is
+/// unavailable (`FX-W051`).
+fn register_explorer_window(
+    mods_dir: &Path,
+    cw: Option<&CrashWatchSession>,
+    bridge: &ForzaTechBridge,
+    flags: &FablexUserFlags,
+) {
+    let (hotkey, warning) = crate::explorer_window::parse_hotkey(flags.explorer_hotkey.as_deref());
+    if let Some(why) = warning {
+        emit_log(
+            mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-W051",
+                "level": "warn",
+                "component": "fablex-explorer",
+                "message": format!("ui.explorer_hotkey is not a valid key: {why}"),
+            })
+            .to_string(),
+        );
+    }
+    let line = match crate::explorer_window::register(bridge.overlay_ui(), hotkey) {
+        Ok(_) => serde_json::json!({
+            "code": "FX-I051",
+            "level": "info",
+            "component": "fablex-explorer",
+            "message": format!("Object explorer ready: press {hotkey} to open it"),
+            "hotkey": hotkey.to_string(),
+        }),
+        Err(err) => serde_json::json!({
+            "code": "FX-W051",
+            "level": "warn",
+            "component": "fablex-explorer",
+            "message": format!("Object explorer unavailable: {err}"),
+        }),
+    };
+    emit_log(mods_dir, cw, &line.to_string());
 }
 
 /// Registers the in-game console window and logs its toggle key (`FX-I050`) or why it is
@@ -438,6 +497,9 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
 
     if flags.overlay_enabled && flags.console_enabled {
         register_console_window(&mods_dir, cw, &bridge, &flags);
+    }
+    if flags.overlay_enabled && flags.explorer_enabled {
+        register_explorer_window(&mods_dir, cw, &bridge, &flags);
     }
 
     // Discovery, manifest/schema checks, load-order solver, VFS + patch dry-run.
@@ -736,10 +798,15 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         slow_mod: std::time::Duration::from_micros(rt.boot_cfg.lua_slow_mod_us),
         throttle_slow_mods: rt.boot_cfg.lua_throttle_slow_mods,
     });
-    crate::console_window::attach(
-        fablex_script::Console::new(Arc::clone(&script_host))
-            .with_id_source(Arc::new(crate::console_window::AddressingIds)),
-    );
+    let mut console = fablex_script::Console::new(Arc::clone(&script_host))
+        .with_id_source(Arc::new(crate::console_window::AddressingIds));
+    if let Some(host) = crate::addressing::active() {
+        let explorer: Arc<dyn fablex_bridge_api::Explorer> =
+            Arc::new(crate::explorer_window::GameExplorer::for_game(host));
+        crate::explorer_window::attach(Arc::clone(&explorer));
+        console = console.with_explorer(explorer);
+    }
+    crate::console_window::attach(console);
     // The self-test listens before any plugin or script loads, so boot-time reports count.
     crate::selftest::attach_event_bus(script_host.event_bus());
 
@@ -1211,6 +1278,7 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
             frame: rt.frames_ticked,
         },
     );
+    crate::explorer_window::selftest_step(rt.frames_ticked);
     let deferred = crate::selftest::tick(&facts);
     if crate::selftest::wants_contract() {
         // The real bridge: domains it has not implemented against the game report SKIP.
@@ -1652,6 +1720,7 @@ pub fn shutdown_runtime() -> FablexStatus {
             let _ = tx.rollback("runtime shutdown cleanup", std::iter::empty::<String>());
         }
         crate::console_window::detach();
+        crate::explorer_window::detach();
         rt.bridge.shutdown();
     }
     FablexStatus::Ok

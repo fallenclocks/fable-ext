@@ -454,6 +454,7 @@ int main(void) {
     OFF(FablexHostApi, cosave_actor_get);
     OFF(FablexHostApi, cosave_actor_set);
     OFF(FablexHostApi, cosave_actor_delete);
+    OFF(FablexHostApi, resolve_field);
     OFF(FablexHostApi, lease_acquire);
     OFF(FablexHostApi, lease_release);
     OFF(FablexHostApi, lease_check);
@@ -766,6 +767,10 @@ int main(void) {
             (
                 "off:FablexHostApi.cosave_actor_delete",
                 offset_of!(FablexHostApi, cosave_actor_delete) as i64,
+            ),
+            (
+                "off:FablexHostApi.resolve_field",
+                offset_of!(FablexHostApi, resolve_field) as i64,
             ),
             (
                 "off:FablexHostApi.lease_acquire",

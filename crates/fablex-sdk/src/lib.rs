@@ -14,6 +14,7 @@ pub mod cosave;
 pub mod domains;
 pub mod error;
 mod ffi;
+pub mod field;
 mod fs_util;
 pub mod host;
 pub mod interop;
@@ -59,6 +60,7 @@ pub use fablex_abi::{
     FablexVec3,
 };
 pub use ffi::MAX_HOST_BUFFER_BYTES;
+pub use field::{FieldOffset, FieldScalar};
 pub use host::{HostActorCoSave, HostApi, HostCoSave, KeptHost};
 pub use interop::InterfaceHandler;
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};

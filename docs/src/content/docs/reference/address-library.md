@@ -58,6 +58,32 @@ let (original, handle) = unsafe { host.hook_install(target, my_detour as *const 
 
 Your detour must have exactly the target's signature. Call `original` (cast to that signature) to run the game's code. Hooks are removed automatically before your DLL unloads.
 
+### Fields (`field_offset` IDs)
+
+Function IDs keep hooks alive across patches, but a plugin still breaks when a struct layout changes. A **field ID** names one field of one type, such as `character.health`, and resolves to its byte offset on the running build. Read and write through it; never hard-code an offset. Raw offsets are unsupported: they are the classic way a plugin "loads fine" after a patch and then corrupts memory.
+
+Declare field IDs in `requires_ids` like any other ID, so a build where one does not resolve disables only your mod (`FX-E304`).
+
+```lua
+-- requires_ids: ["world.player_singleton", "character.health", "player.gold"]
+local player = assert(fablex.addr.deref("world.player_singleton"))  -- pointer stored at a data ID
+local hp = fablex.addr.read_field(player, "character.health")       -- number (f32)
+fablex.addr.write_field(player, "player.gold", 9999)
+local offset, value_type = fablex.addr.field("character.health")    -- 0x130, "f32" (for display)
+```
+
+`read_field` and `write_field` return `nil, error` instead of crashing when the object pointer is bad: memory is read through a checked reader, and writes go only to writable data pages, never to code or read-only data. A value that does not fit the field's type (`1.5` into an `i32`, `300` into a `u8`) is refused.
+
+Native plugins call `resolve_field` (appended after `cosave_actor_delete`; check `struct_size`), which returns the offset and a `FABLEX_VALUE_*` type code. With the Rust SDK:
+
+```rust
+let health = host.resolve_field("character.health")?;      // resolve once, keep it
+let hp: f32 = unsafe { health.read(player_ptr)? };          // checks the type matches
+unsafe { health.write(player_ptr, hp.max(50.0))? };
+```
+
+`fablex check` warns (`FX-E305`) when a mod with native plugins uses IDs in an area where the table has field IDs (for example `character.apply_damage` while `character.health` exists) but declares no field IDs: that plugin most likely reads fields at fixed offsets.
+
 ### Conflicts
 
 One mod owns a given target at a time. A second mod that hooks the same function gets `ErrConflict` (Lua: an error naming the owning mod), and the conflict is logged so mod managers can surface it.
@@ -103,6 +129,22 @@ Signature kinds:
 | `pattern` | A unique IDA-style byte pattern in code, optional `offset` and RIP-relative `rip: { disp_at, insn_len }` follow | Small code changes |
 | `string_ref` | The single `lea reg, [rip+X]` that references a unique string | Recompiles that keep the string |
 | `vtable_slot` | Slot `N` of an MSVC RTTI type's primary vtable (`.?AVPlayer@@`) | Anything that keeps the virtual method order |
+| `field_disp` | `field_offset` IDs only: the displacement of one instruction that reads the field (`mov eax, [rcx+130h]`), found by a `pattern` (displacement wildcarded) or a `string` anchor, then `offset` bytes away; `disp_at` is where the displacement sits in the instruction and `size` is `1` or `4` | Field moves, as long as the reading code keeps its shape |
+
+A field ID looks like this. Its stored per-build value is the offset, not an RVA, and must be at most `0x100000`:
+
+```json nocheck
+"character.health": {
+  "kind": "field_offset",
+  "description": "Current health of any character",
+  "field": { "owner": ".?AVCharacter@game@@", "type": "f32" },
+  "signatures": [
+    { "kind": "field_disp", "pattern": "48 83 EC 28 F3 0F 10 81 ?? ?? ?? ??", "offset": 4, "disp_at": 4, "size": 4 }
+  ]
+}
+```
+
+`owner` is a decorated RTTI name or a readable one for types without RTTI. `type` is one of `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, `bool`, `ptr`. To propose the signature, find an instruction that reads the field in a disassembler or the [explorer](/reference/explorer/), then run `fablex addrlib find --exe <game.exe> --rva <instruction RVA> --field <offset> --emit-id character.health --owner game::Character --type f32 --into candidates.json`. The regeneration job re-finds the offset on every new build like any other ID.
 
 ## Lifecycle IDs
 
