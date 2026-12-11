@@ -76,6 +76,7 @@ show that the game reacts the same way; test in game before you publish.
 | The C API and C++ wrapper | `include/fablex_sdk.h` and `include/fablex.hpp` in a C++ mod |
 | Error codes | `fablex explain --all --json` |
 | These docs as one text file | [/llms-full.txt](/llms-full.txt) (index: [/llms.txt](/llms.txt)) |
+| One page as Markdown | Add `.md` to the page address, for example `https://fablex.dev/reference/cli.md` |
 
 All of them are generated from the code, and CI fails if they drift, so they always match the
 FableExt version they came with.

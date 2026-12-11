@@ -18,6 +18,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          # The IndexNow step diffs against the previous main commit.
+          fetch-depth: 0
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v7
@@ -54,3 +57,10 @@ jobs:
           fi
           # Publishes ./dist via [assets] in docs/wrangler.toml
           npx --yes wrangler@4 deploy
+
+      - name: Tell Bing and other IndexNow engines which pages changed
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 25
+        working-directory: docs
+        run: node scripts/indexnow.mjs "${{ github.sha }}" "${{ github.event_name == 'push' && github.event.before || '--all' }}"
