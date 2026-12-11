@@ -207,8 +207,9 @@ function FablexEvents.off(subscription_id) end
 function FablexEvents.emit(topic, payload) end
 
 ---An actor: a handle (integer, goes stale when the actor unloads), a persistent ID
----(decimal string) or a table with `handle`, `id` or `persistent_id`.
----@alias FablexActorRef integer|string|{handle?: integer, id?: integer|string, persistent_id?: integer|string}
+---(decimal string) or a table with `handle`, `id` or `persistent_id`, such as the facts
+---that `fablex.actors.player`, `get` and `loaded` return.
+---@alias FablexActorRef integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}
 
 ---@class FablexActorFilter
 ---@field templates? string[] the actor's template is one of these
@@ -240,13 +241,14 @@ local FablexActors = {}
 ---@return FablexActorFacts?
 function FablexActors.get(actor) end
 
----The player's handle, or nil before the player exists.
----@return integer?
+---The player's facts (usable wherever an actor is expected), or nil before the player exists.
+---@return FablexActorFacts?
 function FablexActors.player() end
 
----Iterates loaded actors (handles), optionally filtered.
+---Iterates loaded actors, optionally filtered. Each step gives the actor's facts, which
+---can be passed wherever an actor is expected.
 ---@param filter? FablexActorFilter
----@return fun(): integer?
+---@return fun(): FablexActorFacts?
 function FablexActors.loaded(filter) end
 
 ---@class FablexTagInfo
@@ -602,6 +604,38 @@ function FablexAddr.hook(id, callback) end
 ---@return boolean removed
 function FablexAddr.unhook(handle) end
 
+---Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this
+---game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches:
+---never hard-code them.
+---@param id string
+---@return integer? offset
+---@return string? value_type
+---@return string? error
+function FablexAddr.field(id) end
+
+---Reads field `id` of the object at `object` (an address from a hook argument,
+---`deref` or another pointer field). Unreadable memory returns nil and an error.
+---@param object integer
+---@param id string
+---@return (integer|number|boolean)? value
+---@return string? error
+function FablexAddr.read_field(object, id) end
+
+---Writes field `id` of the object at `object`. Only writable data is changed, never code.
+---@param object integer
+---@param id string
+---@param value integer|number|boolean
+---@return true? ok
+---@return string? error
+function FablexAddr.write_field(object, id, value) end
+
+---Reads the pointer stored at a `data` ID, such as a global singleton
+---(`world.player_singleton`).
+---@param id string
+---@return integer? pointer
+---@return string? error
+function FablexAddr.deref(id) end
+
 ---@class FablexInterop
 local FablexInterop = {}
 
@@ -783,7 +817,9 @@ function FablexPlayer.set_max_health(max_health) end
 ---@return number multiplier
 function FablexPlayer.get_damage_multiplier() end
 
----Scales damage the player deals (0 to 1000, 1 is normal).
+---Scales damage the player deals (0 to 1000, 1 is normal). Each mod's multiplier
+---is kept separately and they multiply together (two mods at 2 give 4); 1 removes
+---this mod's share. get_damage_multiplier returns the combined value.
 ---@param multiplier number
 function FablexPlayer.set_damage_multiplier(multiplier) end
 
@@ -791,7 +827,8 @@ function FablexPlayer.set_damage_multiplier(multiplier) end
 ---@return boolean enabled
 function FablexPlayer.get_god_mode() end
 
----Makes the player ignore incoming damage.
+---Makes the player ignore incoming damage. God mode stays on while any mod has
+---it on; false only withdraws this mod's request.
 ---@param enabled boolean
 function FablexPlayer.set_god_mode(enabled) end
 

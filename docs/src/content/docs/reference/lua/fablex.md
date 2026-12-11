@@ -61,12 +61,12 @@ end
 ## `fablex.actors.player`
 
 ```text
-fablex.actors.player() -> integer?
+fablex.actors.player() -> FablexActorFacts?
 ```
 
-The player's handle, or nil before the player exists.
+The player's facts (usable wherever an actor is expected), or nil before the player exists.
 
-**Returns:** `integer?`
+**Returns:** `FablexActorFacts?`
 
 ```lua
 local player = fablex.actors.player()
@@ -78,16 +78,16 @@ end
 ## `fablex.actors.loaded`
 
 ```text
-fablex.actors.loaded(filter?) -> fun(): integer?
+fablex.actors.loaded(filter?) -> fun(): FablexActorFacts?
 ```
 
-Iterates loaded actors (handles), optionally filtered.
+Iterates loaded actors, optionally filtered. Each step gives the actor's facts, which can be passed wherever an actor is expected.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
 | `filter` | `FablexActorFilter` | optional |
 
-**Returns:** `fun(): integer?`
+**Returns:** `fun(): FablexActorFacts?`
 
 ```lua
 local count = 0
@@ -1002,4 +1002,4 @@ Methods: [`FablexWindow:set_widgets`](#fablexwindowset_widgets), [`FablexWindow:
 
 ### `FablexActorRef`
 
-`integer\|string\|{handle?: integer, id?: integer\|string, persistent_id?: integer\|string}`
+`integer\|string\|FablexActorFacts\|{handle?: integer, id?: integer\|string, persistent_id?: integer\|string}`
