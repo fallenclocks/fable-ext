@@ -219,7 +219,7 @@ pub(crate) fn build_interop_table(
                 })?,
             )?;
             meta.raw_set("__metatable", false)?;
-            proxy.set_metatable(Some(meta));
+            proxy.set_metatable(Some(meta))?;
             Ok(MultiValue::from_vec(vec![Value::Table(proxy)]))
         })?,
     )?;

@@ -521,7 +521,7 @@ mod tests {
 
     fn run(lua: &Lua) -> String {
         lua.load(CASES).exec().unwrap();
-        let s: mlua::String = lua.load(HARNESS).eval().unwrap();
+        let s: mlua::LuaString = lua.load(HARNESS).eval().unwrap();
         String::from_utf8_lossy(&s.as_bytes()).into_owned()
     }
 
