@@ -57,6 +57,15 @@ LOCKED_FX_ERROR_CODES: tuple[str, ...] = (
     "FX-E405",
     "FX-E406",
     "FX-E407",
+    # FX-?6xx (Character Registries; the letter is the default severity)
+    "FX-E601",
+    "FX-E602",
+    "FX-E603",
+    "FX-W604",
+    "FX-W610",
+    "FX-E611",
+    "FX-W612",
+    "FX-I613",
 )
 
 SPEC_LOCKED_CODES: frozenset[str] = frozenset(
@@ -90,7 +99,7 @@ MANDATORY_DIAG_FIELDS: tuple[str, ...] = (
 
 VALID_SEVERITIES: frozenset[str] = frozenset({"error", "warning", "info"})
 
-_CODE_RE = re.compile(r"\AFX-E[1-4][0-9]{2}\Z")
+_CODE_RE = re.compile(r"\AFX-(?:E[1-4][0-9]{2}|[EWI]6[0-9]{2})\Z")
 
 
 def _is_exact_int(value: Any) -> bool:
@@ -109,7 +118,7 @@ def validate_diagnostic(diag: Mapping[str, Any]) -> list[str]:
 
     code = diag.get("code")
     if not isinstance(code, str) or not _CODE_RE.match(code):
-        errors.append(f"Invalid diagnostic code {code!r} (expected ^FX-E[1-4][0-9]{{2}}$)")
+        errors.append(f"Invalid diagnostic code {code!r} (expected ^FX-E[1-4][0-9]{{2}}$ or ^FX-[EWI]6[0-9]{{2}}$)")
 
     severity = diag.get("severity")
     if not isinstance(severity, str) or severity not in VALID_SEVERITIES:

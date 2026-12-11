@@ -324,7 +324,7 @@
     {
       "path": "fablex.events.on",
       "signature": "fablex.events.on(topic, handler)",
-      "description": "Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM.",
+      "description": "Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM. For `actor.*` topics pass a filter first, so actors you do not care about cost nothing: `fablex.events.on(\"actor.model_ready\", { templates = { \"guard\" } }, fn)`.",
       "params": [
         {
           "name": "topic",
@@ -370,7 +370,7 @@
     {
       "path": "fablex.events.emit",
       "signature": "fablex.events.emit(topic, payload)",
-      "description": "Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`\"my_mod.something\"`) so topics from different mods do not collide.",
+      "description": "Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`\"my_mod.something\"`) so topics from different mods do not collide. `actor.*` topics are sent by the core only.",
       "params": [
         {
           "name": "topic",
@@ -389,6 +389,228 @@
         {
           "type": "integer",
           "name": "delivered_count",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.actors.get",
+      "signature": "fablex.actors.get(actor)",
+      "description": "Read-only facts about a loaded actor, or nil when it is not loaded.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActorFacts?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.actors.player",
+      "signature": "fablex.actors.player()",
+      "description": "The player's handle, or nil before the player exists.",
+      "params": [],
+      "returns": [
+        {
+          "type": "integer?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.actors.loaded",
+      "signature": "fablex.actors.loaded(filter)",
+      "description": "Iterates loaded actors (handles), optionally filtered.",
+      "params": [
+        {
+          "name": "filter",
+          "type": "FablexActorFilter",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "fun(): integer?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.of",
+      "signature": "fablex.tags.of(actor)",
+      "description": "Every tag the actor carries, built-in `core:` tags included.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.has",
+      "signature": "fablex.tags.has(actor, tag)",
+      "description": "",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "tag",
+          "type": "string",
+          "optional": false,
+          "description": "`<mod_id>:<name>`"
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.item",
+      "signature": "fablex.tags.item(item_id)",
+      "description": "Tags attached to an item ID.",
+      "params": [
+        {
+          "name": "item_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "string[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.tags.defined",
+      "signature": "fablex.tags.defined()",
+      "description": "Every tag any loaded mod defines.",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexTagInfo[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.list",
+      "signature": "fablex.bodies.list()",
+      "description": "Every registered body package.",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexBodyPackageInfo[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.get",
+      "signature": "fablex.bodies.get(actor)",
+      "description": "Which body the actor has and why, or nil when it is not loaded.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexBodyDecision?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.assign",
+      "signature": "fablex.bodies.assign(actor, package, opts)",
+      "description": "Assigns a body package to one actor, stored in this mod's per-actor co-save. Returns \"applied\", \"pending\" (applied when the actor's model is ready) or \"not_applied_yet\" (this game build has no `bodies.assign` capability yet), or nil and an `FX-E602`, `FX-I613` or `FX-E611` message.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "package",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "opts",
+          "type": "{exclusive?: boolean}",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "\"applied\"|\"pending\"|\"not_applied_yet\"|nil",
+          "name": "status",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.bodies.clear",
+      "signature": "fablex.bodies.clear(actor)",
+      "description": "Removes this mod's assignment. Returns true if there was one.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
           "description": ""
         }
       ]
@@ -1872,6 +2094,252 @@
       "fields": []
     },
     {
+      "name": "FablexActorFilter",
+      "description": "",
+      "fields": [
+        {
+          "name": "templates",
+          "type": "string[]",
+          "optional": true,
+          "description": "the actor's template is one of these"
+        },
+        {
+          "name": "tags",
+          "type": "string[]",
+          "optional": true,
+          "description": "same as tags_any"
+        },
+        {
+          "name": "tags_any",
+          "type": "string[]",
+          "optional": true,
+          "description": "the actor carries at least one of these tags"
+        },
+        {
+          "name": "tags_all",
+          "type": "string[]",
+          "optional": true,
+          "description": "the actor carries every one of these tags"
+        }
+      ]
+    },
+    {
+      "name": "FablexActorEvent",
+      "description": "",
+      "fields": [
+        {
+          "name": "actor",
+          "type": "integer",
+          "optional": false,
+          "description": "handle"
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "persistent actor ID"
+        },
+        {
+          "name": "template",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexActorFacts",
+      "description": "",
+      "fields": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "persistent actor ID"
+        },
+        {
+          "name": "persistent_id",
+          "type": "string",
+          "optional": false,
+          "description": "same as id"
+        },
+        {
+          "name": "template",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "body_type",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "species",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "faction",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "age_class",
+          "type": "\"adult\"|\"child\"|\"unknown\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "area",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexActors",
+      "path": "fablex.actors",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexTagInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "tag",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "mod",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexTags",
+      "path": "fablex.tags",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexBodyPackageInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "family",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "mod",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "mesh",
+          "type": "string",
+          "optional": false,
+          "description": "virtual path the package is served at"
+        }
+      ]
+    },
+    {
+      "name": "FablexBodyDecision",
+      "description": "",
+      "fields": [
+        {
+          "name": "registry",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "string",
+          "optional": true,
+          "description": "package ID, nil for the vanilla body"
+        },
+        {
+          "name": "source",
+          "type": "\"excluded\"|\"explicit\"|\"rule\"|\"vanilla\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "source_mod",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "rule_id",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "reason",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "code",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "losers",
+          "type": "table[]",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexBodies",
+      "path": "fablex.bodies",
+      "description": "",
+      "fields": []
+    },
+    {
       "name": "FablexHookContext",
       "description": "",
       "fields": [
@@ -2355,6 +2823,24 @@
           "type": "FablexInterop",
           "optional": false,
           "description": ""
+        },
+        {
+          "name": "actors",
+          "type": "FablexActors",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "tags",
+          "type": "FablexTags",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "bodies",
+          "type": "FablexBodies",
+          "optional": false,
+          "description": ""
         }
       ]
     },
@@ -2479,6 +2965,11 @@
         "opened",
         "closed"
       ]
+    },
+    {
+      "name": "FablexActorRef",
+      "type": "integer|string|{handle?: integer, id?: integer|string, persistent_id?: integer|string}",
+      "values": []
     }
   ]
 }

@@ -121,6 +121,8 @@ pub struct FrameReport {
     pub mods_deferred: usize,
     /// Mods skipped this frame because they are throttled.
     pub mods_throttled: usize,
+    /// Actor events delivered to Lua this frame (the rest wait for the next frame).
+    pub actor_events_delivered: usize,
     /// Events to log.
     pub events: Vec<FrameEvent>,
 }
