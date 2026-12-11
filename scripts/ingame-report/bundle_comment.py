@@ -6,6 +6,10 @@ from the default branch's copy of this file. It reads the bundle run and its art
 through the GitHub API and keeps ONE comment per pull request up to date: it is edited in
 place on every new push, never posted again.
 
+Pull requests that do not need the bundle (no in-game test or bundle paths changed, the
+same check the workflow's first job makes) get no comment; one that already has the
+comment from an earlier push gets it edited to say the bundle is not needed any more.
+
 Security: nothing from the pull request reaches a shell or this comment except numbers
 and commit SHAs from GitHub's own API. The run ID comes from the workflow_run event.
 The comment never contains the in-game report marker, so the in-game test gate ignores it.
@@ -22,7 +26,14 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify_report import DOCS_URL_PATH, GitHub, prs_for_head
+from verify_report import (
+    DOCS_URL_PATH,
+    GitHub,
+    bundle_files,
+    load_patterns,
+    pr_files,
+    prs_for_head,
+)
 
 STICKY_MARKER = "<!-- fablex-selftest-bundle-link -->"
 BUNDLE_ARTIFACT = "fable-ext-selftest-win64"
@@ -84,6 +95,17 @@ def render(run: dict[str, Any], artifact: dict[str, Any] | None, server: str, re
     return "\n".join(lines) + "\n"
 
 
+def render_not_needed(run: dict[str, Any], server: str, repo: str) -> str:
+    sha = run["head_sha"]
+    docs = f"{server}/{repo}/{DOCS_URL_PATH}"
+    return (
+        f"{STICKY_MARKER}\n### Self-test bundle\n\n"
+        f"Not built for commit `{_short(sha)}`: this pull request no longer changes any in-game test path, "
+        f"so no in-game test report is needed. [About in-game test reports]({docs})\n\n"
+        f"<!-- run {run['id']} attempt {run.get('run_attempt', 1)} commit {sha} not-needed -->\n"
+    )
+
+
 def find_artifact(gh: GitHub, run_id: int) -> dict[str, Any] | None:
     got = gh.try_get(f"actions/runs/{run_id}/artifacts?per_page=100") or {}
     for art in got.get("artifacts", []):
@@ -121,8 +143,14 @@ def run(gh: GitHub, run_id: int, server: str) -> list[str]:
     # Only pull requests whose head is still this commit: an older build finishing late
     # never replaces the link to a newer one.
     out = []
+    patterns = load_patterns()
     for number in prs_for_head(gh, r["head_sha"]):
-        out.append(f"#{number}: {upsert(gh, number, body)}")
+        if bundle_files(pr_files(gh, number), patterns):
+            out.append(f"#{number}: {upsert(gh, number, body)}")
+        elif find_sticky(gh, number) is not None:
+            out.append(f"#{number}: {upsert(gh, number, render_not_needed(r, server, gh.repo))}")
+        else:
+            out.append(f"#{number}: bundle not needed; no comment")
     return out or [f"no open pull request has head {r['head_sha']}; nothing to do"]
 
 

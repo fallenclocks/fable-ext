@@ -3,7 +3,8 @@ name: Self-test bundle link
 # Keeps one comment on each pull request with a direct download link to the self-test
 # bundle built for the PR's latest commit. The comment is edited in place on every new
 # push (it says "building" while the bundle builds), so testers never hunt through the
-# checks for the artifact and nobody gets a new notification per push.
+# checks for the artifact and nobody gets a new notification per push. Pull requests that
+# do not need the bundle (see selftest-bundle.yml) get no comment.
 #
 # Security: workflow_run runs this file from the default branch, for fork pull requests
 # too, with a token that can write comments. It never checks out or runs pull request
@@ -40,6 +41,7 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
           sparse-checkout: |
+            .github/ingame-test
             scripts/ingame-report
 
       - name: Post or update the bundle comment
