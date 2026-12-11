@@ -13,7 +13,7 @@ use std::fmt;
 
 /// The Sledgehammer git revision this build pins. Kept equal to the `rev` of the
 /// `sledgehammer-*` entries in the workspace `Cargo.toml` (a test checks).
-pub const SLEDGEHAMMER_REV: &str = "13f40947f9d512070eead6a4aa3c8c78de201dab";
+pub const SLEDGEHAMMER_REV: &str = "8c4053ca8cbb0a78996f315f8c6800060366dfa0";
 
 /// A runtime choice for `[core] runtime`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -71,24 +71,29 @@ pub enum SledgehammerPart {
     /// Swapchain (`Present`, resize, color space, `ExitProcess`) and file-open
     /// (`CreateFileW`, DirectStorage) hooks, through `sledgehammer-io`.
     Io,
+    /// Boot: the staged boot (Stage 0 / Stage 1, the Stage 1 fallback timer) and the
+    /// single-player safety gate, through `sledgehammer-rt` and `sledgehammer-gate`
+    /// (`crate::sledgehammer_boot`).
+    Boot,
 }
 
 impl SledgehammerPart {
     /// Every part, in a stable order.
-    pub const ALL: &'static [Self] = &[Self::Io];
+    pub const ALL: &'static [Self] = &[Self::Io, Self::Boot];
 
     /// The part's name in logs.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Io => "io",
+            Self::Boot => "boot",
         }
     }
 }
 
 /// The parts wired onto Sledgehammer in this build. Selecting `sledgehammer` moves these;
 /// the parts not listed keep running on FableExt's own code.
-pub const SLEDGEHAMMER_WIRED: &[SledgehammerPart] = &[SledgehammerPart::Io];
+pub const SLEDGEHAMMER_WIRED: &[SledgehammerPart] = &[SledgehammerPart::Io, SledgehammerPart::Boot];
 
 impl fmt::Display for CoreRuntime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -226,7 +231,8 @@ mod tests {
         assert_eq!(sel.active, CoreRuntime::Sledgehammer);
         assert_eq!(sel.fallback, None);
         assert!(sel.active.runs_on_sledgehammer(SledgehammerPart::Io));
-        assert_eq!(sel.sledgehammer_parts(), vec!["io"]);
+        assert!(sel.active.runs_on_sledgehammer(SledgehammerPart::Boot));
+        assert_eq!(sel.sledgehammer_parts(), vec!["io", "boot"]);
         let all = sel.sledgehammer_parts().len() + sel.fablex_parts().len();
         assert_eq!(all, SledgehammerPart::ALL.len());
     }

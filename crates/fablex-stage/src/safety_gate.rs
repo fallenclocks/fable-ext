@@ -235,26 +235,86 @@ fn refused_mode(recon_enabled: bool) -> SafetyMode {
     }
 }
 
+/// `FX-E501`: the kill switch is on.
+#[must_use]
+pub fn kill_switch_reason(src: &KillSwitchSource) -> SafetyReason {
+    let how = match src {
+        KillSwitchSource::Config => {
+            "`[safety] kill_switch = true` in FableExtMods/_config/fablex.toml"
+        }
+        KillSwitchSource::File => "FableExtMods/_config/DISABLE_FABLEX exists",
+        KillSwitchSource::Env => "environment variable FABLEX_DISABLE=1",
+    };
+    SafetyReason {
+        code: FX_E501_KILL_SWITCH.into(),
+        forces: SafetyMode::Disabled,
+        what: "Kill switch is on.".into(),
+        why: how.into(),
+        fix: "Remove the kill switch to enable fable-ext again.".into(),
+    }
+}
+
+/// `FX-E503`: an anti-cheat module is loaded (`loaded` lists them).
+#[must_use]
+pub fn anti_cheat_reason(loaded: &str) -> SafetyReason {
+    SafetyReason {
+        code: FX_E503_ANTI_CHEAT.into(),
+        forces: SafetyMode::Disabled,
+        what: "An anti-cheat module is loaded; fable-ext never runs alongside anti-cheat.".into(),
+        why: format!("loaded: {loaded}"),
+        fix: "Launch the game in its offline / single-player mode without anti-cheat. \
+              fable-ext is single-player only."
+            .into(),
+    }
+}
+
+/// `FX-W503`: anti-cheat files ship with the game but no module is loaded.
+#[must_use]
+pub fn anti_cheat_files_reason(files: &str) -> SafetyReason {
+    SafetyReason {
+        code: FX_W503_ANTI_CHEAT_FILES.into(),
+        forces: SafetyMode::Armed,
+        what: "Anti-cheat files ship with this game, but no anti-cheat module is loaded.".into(),
+        why: format!("found next to the game EXE: {files}"),
+        fix: "Nothing to do. fable-ext checks again on the first frame and disarms if \
+              anti-cheat starts."
+            .into(),
+    }
+}
+
+/// `FX-E502`: a Microsoft Store / GDK build (`hits` says what matched).
+#[must_use]
+pub fn store_build_reason(hits: &str, forces: SafetyMode) -> SafetyReason {
+    SafetyReason {
+        code: FX_E502_STORE_BUILD.into(),
+        forces,
+        what: "This looks like the Microsoft Store / Game Pass (GDK) build, which fable-ext \
+               does not support."
+            .into(),
+        why: hits.into(),
+        fix: "Use the Steam build of the game.".into(),
+    }
+}
+
+/// `FX-E504`: an online session (`why` says how it was detected).
+#[must_use]
+pub fn online_reason(why: &str, forces: SafetyMode) -> SafetyReason {
+    SafetyReason {
+        code: FX_E504_ONLINE_SESSION.into(),
+        forces,
+        what: "An online session is active; fable-ext is single-player only.".into(),
+        why: why.into(),
+        fix: "Play offline. fable-ext stays disarmed until the game restarts offline.".into(),
+    }
+}
+
 /// Pure gate decision.
 #[must_use]
 pub fn evaluate(inputs: &SafetyInputs) -> SafetyVerdict {
     let mut reasons = Vec::new();
 
     if let Some(src) = &inputs.kill_switch {
-        let how = match src {
-            KillSwitchSource::Config => {
-                "`[safety] kill_switch = true` in FableExtMods/_config/fablex.toml"
-            }
-            KillSwitchSource::File => "FableExtMods/_config/DISABLE_FABLEX exists",
-            KillSwitchSource::Env => "environment variable FABLEX_DISABLE=1",
-        };
-        reasons.push(SafetyReason {
-            code: FX_E501_KILL_SWITCH.into(),
-            forces: SafetyMode::Disabled,
-            what: "Kill switch is on.".into(),
-            why: how.into(),
-            fix: "Remove the kill switch to enable fable-ext again.".into(),
-        });
+        reasons.push(kill_switch_reason(src));
     }
 
     let ac_loaded: Vec<&str> = inputs
@@ -268,30 +328,9 @@ pub fn evaluate(inputs: &SafetyInputs) -> SafetyVerdict {
         })
         .collect();
     if !ac_loaded.is_empty() {
-        reasons.push(SafetyReason {
-            code: FX_E503_ANTI_CHEAT.into(),
-            forces: SafetyMode::Disabled,
-            what: "An anti-cheat module is loaded; fable-ext never runs alongside anti-cheat."
-                .into(),
-            why: format!("loaded: {}", ac_loaded.join(", ")),
-            fix: "Launch the game in its offline / single-player mode without anti-cheat. \
-                  fable-ext is single-player only."
-                .into(),
-        });
+        reasons.push(anti_cheat_reason(&ac_loaded.join(", ")));
     } else if !inputs.anti_cheat_files.is_empty() {
-        reasons.push(SafetyReason {
-            code: FX_W503_ANTI_CHEAT_FILES.into(),
-            forces: SafetyMode::Armed,
-            what: "Anti-cheat files ship with this game, but no anti-cheat module is loaded."
-                .into(),
-            why: format!(
-                "found next to the game EXE: {}",
-                inputs.anti_cheat_files.join(", ")
-            ),
-            fix: "Nothing to do. fable-ext checks again on the first frame and disarms if \
-                  anti-cheat starts."
-                .into(),
-        });
+        reasons.push(anti_cheat_files_reason(&inputs.anti_cheat_files.join(", ")));
     }
 
     let path_lower = inputs
@@ -315,25 +354,17 @@ pub fn evaluate(inputs: &SafetyInputs) -> SafetyVerdict {
         store_hits.push(format!("{m} next to the game EXE"));
     }
     if !store_hits.is_empty() && !inputs.config.allow_store_build {
-        reasons.push(SafetyReason {
-            code: FX_E502_STORE_BUILD.into(),
-            forces: refused_mode(inputs.recon_enabled),
-            what: "This looks like the Microsoft Store / Game Pass (GDK) build, which fable-ext \
-                   does not support."
-                .into(),
-            why: store_hits.join("; "),
-            fix: "Use the Steam build of the game.".into(),
-        });
+        reasons.push(store_build_reason(
+            &store_hits.join("; "),
+            refused_mode(inputs.recon_enabled),
+        ));
     }
 
     if inputs.online == OnlineState::Online {
-        reasons.push(SafetyReason {
-            code: FX_E504_ONLINE_SESSION.into(),
-            forces: refused_mode(inputs.recon_enabled),
-            what: "An online session is active; fable-ext is single-player only.".into(),
-            why: "the game reports an online session".into(),
-            fix: "Play offline. fable-ext stays disarmed until the game restarts offline.".into(),
-        });
+        reasons.push(online_reason(
+            "the game reports an online session",
+            refused_mode(inputs.recon_enabled),
+        ));
     }
 
     reasons.sort_by_key(|r| std::cmp::Reverse(r.forces));

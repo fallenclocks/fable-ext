@@ -576,6 +576,14 @@ FableExt turned off one mod (and mods that need it) because of another problem. 
 
 *For the mod's author:* Fix the cause code listed with the disabled mod.
 
+### `FX-E408`: FableExt stopped after an internal error
+
+Something inside FableExt itself failed while the game started or ran, so FableExt switched off for this session. No mods run until you restart the game. Only seen with `runtime = "sledgehammer"` under `[core]`.
+
+1. Restart the game.
+2. Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml to go back to FableExt's own runtime.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
 ### `FX-E501`: FableExt is switched off by its kill switch
 
 Someone (maybe you, maybe a troubleshooting guide) turned FableExt off. No mods load.
@@ -603,7 +611,7 @@ The game ships anti-cheat files, but they were not loaded this session, so Fable
 
 ### `FX-E504`: The game is online, so FableExt switched itself off
 
-FableExt is single-player only. This code is reserved: FableExt cannot detect online sessions yet, so it does not switch itself off online. Do not use FableExt online.
+FableExt is single-player only. With `runtime = "sledgehammer"` under `[core]` it switches itself off when the game was started with an online option (such as `-online`). It cannot detect an online session started from inside the game yet, so do not use FableExt online.
 
 1. Restart the game and play offline.
 
@@ -764,7 +772,7 @@ Scripts will not run. This usually means another overlay or graphics wrapper got
 
 ### `FX-W004`: The runtime setting was not used
 
-`[core] runtime` in FableExtMods/_config/fablex.toml asked for a runtime this build can't run on, or has a value that isn't "fablex" or "sledgehammer". FableExt runs on its own plumbing ("fablex"), the default, and mods work as usual.
+`[core] runtime` in FableExtMods/_config/fablex.toml has a value that isn't "fablex" or "sledgehammer". FableExt runs on its own plumbing ("fablex"), the default, and mods work as usual.
 
 1. Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml, or set it to "fablex".
 

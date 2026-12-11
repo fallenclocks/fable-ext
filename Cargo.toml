@@ -11,6 +11,7 @@ members = [
     "crates/fablex-script",
     "crates/forzatech-bridge",
     "crates/fablex-proxy",
+    "crates/fablex-proxy-sledgehammer",
     "crates/fablex-stage",
     "crates/fablex-bxml",
     "crates/fablex-cli",
@@ -39,6 +40,7 @@ fablex-character = { path = "crates/fablex-character" }
 fablex-script = { path = "crates/fablex-script" }
 forzatech-bridge = { path = "crates/forzatech-bridge" }
 fablex-proxy = { path = "crates/fablex-proxy" }
+fablex-proxy-sledgehammer = { path = "crates/fablex-proxy-sledgehammer" }
 fablex-stage = { path = "crates/fablex-stage" }
 fablex-bxml = { path = "crates/fablex-bxml" }
 fablex-cli = { path = "crates/fablex-cli" }
@@ -80,9 +82,12 @@ minhook = "0.9"
 # Sledgehammer, the shared runtime behind the `[core] runtime` switch, pinned to an exact
 # revision. Bump the rev here and `SLEDGEHAMMER_REV` in
 # crates/fablex-stage/src/core_runtime.rs together (a test checks they match).
-sledgehammer-hook = { git = "https://github.com/fallenclocks/sledgehammer", rev = "13f40947f9d512070eead6a4aa3c8c78de201dab" }
-sledgehammer-seh = { git = "https://github.com/fallenclocks/sledgehammer", rev = "13f40947f9d512070eead6a4aa3c8c78de201dab" }
-sledgehammer-io = { git = "https://github.com/fallenclocks/sledgehammer", rev = "13f40947f9d512070eead6a4aa3c8c78de201dab" }
+sledgehammer-hook = { git = "https://github.com/fallenclocks/sledgehammer", rev = "8c4053ca8cbb0a78996f315f8c6800060366dfa0" }
+sledgehammer-seh = { git = "https://github.com/fallenclocks/sledgehammer", rev = "8c4053ca8cbb0a78996f315f8c6800060366dfa0" }
+sledgehammer-gate = { git = "https://github.com/fallenclocks/sledgehammer", rev = "8c4053ca8cbb0a78996f315f8c6800060366dfa0" }
+sledgehammer-rt = { git = "https://github.com/fallenclocks/sledgehammer", rev = "8c4053ca8cbb0a78996f315f8c6800060366dfa0" }
+sledgehammer-proxy = { git = "https://github.com/fallenclocks/sledgehammer", rev = "8c4053ca8cbb0a78996f315f8c6800060366dfa0" }
+sledgehammer-io = { git = "https://github.com/fallenclocks/sledgehammer", rev = "8c4053ca8cbb0a78996f315f8c6800060366dfa0" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
