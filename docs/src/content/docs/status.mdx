@@ -1,0 +1,24 @@
+---
+title: Status
+description: Which Fable versions FableExt supports right now, whether a game update is being worked on, and current notices.
+---
+
+import SupportedBuilds from '../../components/SupportedBuilds.astro';
+import LiveGithub from '../../components/LiveGithub.astro';
+import Notices from '../../components/Notices.astro';
+
+## Supported game versions
+
+<SupportedBuilds />
+
+If your game version is not listed, FableExt still starts: it searches for what it needs and switches off only the mods it cannot support yet. See [When Fable updates](/getting-started/game-updates/) for what happens and how to hold off a Steam update.
+
+## Game updates
+
+<LiveGithub view="status" />
+
+This part updates by itself: when a Fable patch comes out, FableExt's patch-day tooling opens a pull request with the new ID table, and it shows up here until the table is published.
+
+## Notices
+
+<Notices />
