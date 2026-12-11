@@ -16,7 +16,7 @@ These keep their shape from the first public release (0.1.0) on, even though Fab
 
 | Surface | What stays the same |
 | :--- | :--- |
-| Lua API (`fablex.*`) | Every function's name, arguments and return types, and the lifecycle globals (`on_init`, `on_tick`, ...). New functions and new optional arguments can be added. |
+| Lua API (`fablex.*`, except `fablex.ui` and `fablex.domains`, see below) | Every function's name, arguments and return types, and the lifecycle globals (`on_init`, `on_tick`, ...). New functions and new optional arguments can be added. |
 | `manifest.json` (`schema_version: 1`) | Every field and its meaning. New optional fields can be added. A manifest that is valid today stays valid. |
 | Patch files (`*.patch.json`) | Every operation, selector rule and field. New operations can be added. |
 | Settings files (`config.defaults.toml`, `config.ui.toml`) | Every field and its meaning. |
@@ -28,7 +28,8 @@ Nothing on this list is removed or changed without a deprecation first (see belo
 
 | Surface | Why it is not frozen yet |
 | :--- | :--- |
-| Native plugin ABI (`fablex_sdk.h`, `abi_version`) | It stays `0.x` until the real game is mapped. While it is `0.x` a native plugin must be built for the host's exact minor version (`FX-E108`). New host functions are only ever appended to the end of the table, and every release note says whether the minor changed. The Rust SDK marks old functions with `#[deprecated]` so the compiler warns. |
+| Native plugin ABI (`fablex_sdk.h`, `abi_version`) | It stays `0.x` until the [day-one runbook](/architecture/fable-day-one/) is done and the first game patch has been handled (expected about a month after launch). While it is `0.x` a native plugin must be built for the host's exact minor version (`FX-E108`). New host functions are only ever appended to the end of the table, and every release note says whether the minor changed. The Rust SDK marks old functions with `#[deprecated]` so the compiler warns. |
+| Lua overlay windows (`fablex.ui`) | Stable once the [day-one runbook](/architecture/fable-day-one/) has been run on the real game, because window input and drawing can only be checked there. Until then names and arguments may still change, with release notes. |
 | RPG domains (`fablex.domains.*`, `required_domains`) | Parked until the game is mapped; see [RPG Domains](/reference/rpg-domains/). |
 | Capability names beyond `core.interop`, `core.leases` and `cosave.actor` | They turn on as the game is mapped; see [capability flags](/reference/abi-sdk-lua/#capability-flags). |
 | Item, stat and address IDs | They name things in the game, so they come from the game build. See below. |

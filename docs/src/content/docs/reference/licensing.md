@@ -34,7 +34,7 @@ FableExt's dependencies all use permissive licenses (MIT, Apache-2.0, BSD, ISC, 
 
 FableExt is an unofficial fan project. It is not affiliated with, endorsed by or sponsored by Microsoft, Xbox Game Studios or Playground Games. *Fable* is a trademark of the Microsoft group of companies.
 
-Neither of FableExt's licenses covers Fable itself. The repository holds no game code, binaries, assets or keys, and FableExt grants no rights to them. Mods that include or change game assets fall under Microsoft's [Game Content Usage Rules](https://www.xbox.com/en-US/developers/rules), which allow personal, non-commercial use: don't sell mods or put them behind a paywall.
+Neither of FableExt's licenses covers Fable itself. The repository holds no game code, binaries, assets or keys, and FableExt grants no rights to them. The ID tables hold only names, offsets and short search patterns that locate the game's functions at runtime. Mods that include or change game assets fall under Microsoft's [Game Content Usage Rules](https://www.xbox.com/en-US/developers/rules), which allow personal, non-commercial use: don't sell mods or put them behind a paywall.
 
 ### Text for mod pages
 

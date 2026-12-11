@@ -156,7 +156,7 @@ static PAGES: &[PageSpec] = &[
         label: "fablex.ui",
         title: "fablex.ui",
         prefix: "fablex.ui.",
-        intro: "Overlay windows for Lua mods. `create_window` returns a window object whose methods are listed below. This is not the parked `fablex.domains.ui`. See [Overlay windows](/reference/overlay-windows/#lua-mod-windows).",
+        intro: "Overlay windows for Lua mods. `create_window` returns a window object whose methods are listed below. This is not the parked `fablex.domains.ui`. Experimental until the day-one runbook has run on the real game (see the [stability policy](/reference/stability/)). See [Overlay windows](/reference/overlay-windows/#lua-mod-windows).",
     },
     PageSpec {
         file: "leases",
@@ -445,7 +445,7 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
     let mut index = format!(
         "---\ntitle: Lua API reference\ndescription: Every function a Lua mod can call, one page per fablex table, generated from the LuaLS stubs.\n---\n\n{GENERATED_NOTE}\n\n\
          Every function a Lua mod can call, generated from the same stubs your editor uses for autocomplete (`.fablex/types/fablex_api.lua` in a scaffolded mod). Every example on these pages runs in the mock game in CI.\n\n\
-         The shape of these functions is stable from launch; see the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.\n\n\
+         The shape of these functions is stable from launch, except `fablex.ui` and `fablex.domains`; see the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.\n\n\
          | Page | Functions |\n| :--- | :--- |\n"
     );
     for spec in PAGES {

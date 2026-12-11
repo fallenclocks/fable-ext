@@ -7,7 +7,7 @@ description: Every function a Lua mod can call, one page per fablex table, gener
 
 Every function a Lua mod can call, generated from the same stubs your editor uses for autocomplete (`.fablex/types/fablex_api.lua` in a scaffolded mod). Every example on these pages runs in the mock game in CI.
 
-The shape of these functions is stable from launch; see the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.
+The shape of these functions is stable from launch, except `fablex.ui` and `fablex.domains`; see the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.
 
 | Page | Functions |
 | :--- | :--- |

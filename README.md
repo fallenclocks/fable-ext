@@ -2,7 +2,7 @@
 
 **FableExt** is a modular, clean-room modding framework, SDK, CLI toolchain, and Mod Organizer 2 integration suite built for *Fable* (Playground Games / ForzaTech) on PC.
 
-> **Unofficial.** FableExt is a fan-made project. It is not affiliated with, endorsed by or sponsored by Microsoft, Xbox Game Studios or Playground Games. *Fable* is a trademark of the Microsoft group of companies. FableExt contains no game code or game assets.
+> **Unofficial.** FableExt is a fan-made project. It is not affiliated with, endorsed by or sponsored by Microsoft, Xbox Game Studios or Playground Games. *Fable* is a trademark of the Microsoft group of companies. FableExt contains no game code or game assets. Its ID tables hold only names, offsets and short search patterns that locate the game's functions at runtime.
 
 **Docs:** [fablex.dev](https://fablex.dev) has tutorials for Lua, Rust and C++, the player install guide and the full reference.
 

@@ -18,8 +18,8 @@ extern "C" {
 /**
  * Major version of the FableExt Tier 3 C ABI.
  *
- * `0` means unstable: the ABI stays `0.x` until about a month after the game launches, and
- * may still change incompatibly. It becomes `1` once frozen.
+ * `0` means unstable: the ABI stays `0.x` until the day-one runbook is done and the first game
+ * patch has been handled (expected about a month after launch), and may still change incompatibly. It becomes `1` once frozen.
  */
 #define FABLEX_ABI_MAJOR 0
 

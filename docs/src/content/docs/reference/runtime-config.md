@@ -58,7 +58,7 @@ pause_menu = "auto"       # "auto" | "overlay" | "off"; see reference/settings-m
 [safety]
 kill_switch = false       # true = FX-E501, fable-ext stays off (also: an empty
                           # _config/DISABLE_FABLEX file, or FABLEX_DISABLE=1)
-allow_store_build = false # Store/Game Pass builds are refused (FX-E502)
+allow_store_build = false # Store/Game Pass builds are refused (FX-E502). Not supported: setting this to true is for maintainers' tests only
 
 [lua]
 # Shared Lua time per frame, across all Lua mods. Once a frame's Lua work passes it, the
