@@ -252,7 +252,9 @@ jobs:
       - name: Resolve the newest Blender ${{ matrix.blender }} build
         id: blender-name
         shell: bash
-        run: echo "file=$(python scripts/blender/fetch_blender.py ${{ matrix.blender }} --name-only)" >> "$GITHUB_OUTPUT"
+        run: |
+          file=$(python scripts/blender/fetch_blender.py ${{ matrix.blender }} --name-only)
+          echo "file=$file" >> "$GITHUB_OUTPUT"
 
       - name: Cache the Blender download
         uses: actions/cache@v6
@@ -269,7 +271,7 @@ jobs:
       - name: Download Blender ${{ matrix.blender }}
         id: blender
         shell: bash
-        run: python scripts/blender/fetch_blender.py ${{ matrix.blender }} --dest ~/blender
+        run: python scripts/blender/fetch_blender.py ${{ matrix.blender }} --dest ~/blender --name "${{ steps.blender-name.outputs.file }}"
 
       - name: Validate the extension manifest
         shell: bash
