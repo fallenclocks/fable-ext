@@ -239,14 +239,9 @@ mod tests {
         (guard, ctx, report, size)
     }
 
-    /// A font that every CI image has: DejaVu on Linux, Segoe UI on Windows.
+    /// Segoe UI ships with every Windows, CI runners included.
     fn western_font() -> Option<PathBuf> {
-        [
-            PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-            system_fonts_dir().join("segoeui.ttf"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
+        Some(system_fonts_dir().join("segoeui.ttf")).filter(|p| p.is_file())
     }
 
     #[test]
@@ -260,7 +255,7 @@ mod tests {
     #[test]
     fn a_fallback_font_adds_cyrillic_and_greek() {
         let Some(path) = western_font() else {
-            eprintln!("no DejaVu Sans or Segoe UI here; skipped");
+            eprintln!("no Segoe UI here; skipped");
             return;
         };
         let (_guard, mut ctx, report, size) = built(&[FallbackFont {
