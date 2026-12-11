@@ -448,7 +448,7 @@
     {
       "path": "fablex.domains.character.set_slot_mesh",
       "signature": "fablex.domains.character.set_slot_mesh(entity, slot, model_vpath)",
-      "description": "",
+      "description": "Shows `model_vpath` in an equipment slot of `entity`, replacing the slot's current mesh.",
       "params": [
         {
           "name": "entity",
@@ -474,7 +474,7 @@
     {
       "path": "fablex.domains.character.clear_slot_mesh",
       "signature": "fablex.domains.character.clear_slot_mesh(entity, slot)",
-      "description": "",
+      "description": "Removes a mesh set with `set_slot_mesh`, so the slot shows the game's own mesh again.",
       "params": [
         {
           "name": "entity",
@@ -494,7 +494,7 @@
     {
       "path": "fablex.domains.character.get_slot_mesh",
       "signature": "fablex.domains.character.get_slot_mesh(entity, slot)",
-      "description": "",
+      "description": "The mesh path set on a slot with `set_slot_mesh`, or nil.",
       "params": [
         {
           "name": "entity",
@@ -520,7 +520,7 @@
     {
       "path": "fablex.domains.character.set_morph_weight",
       "signature": "fablex.domains.character.set_morph_weight(entity, morph_id, weight)",
-      "description": "",
+      "description": "Sets a body morph weight on `entity`.",
       "params": [
         {
           "name": "entity",
@@ -546,7 +546,7 @@
     {
       "path": "fablex.domains.character.get_morph_weight",
       "signature": "fablex.domains.character.get_morph_weight(entity, morph_id)",
-      "description": "",
+      "description": "Reads a body morph weight of `entity`.",
       "params": [
         {
           "name": "entity",
@@ -572,7 +572,7 @@
     {
       "path": "fablex.domains.character.register_wardrobe_item",
       "signature": "fablex.domains.character.register_wardrobe_item(item)",
-      "description": "",
+      "description": "Adds an item to the wardrobe list other mods and menus can pick from.",
       "params": [
         {
           "name": "item",
@@ -586,7 +586,7 @@
     {
       "path": "fablex.domains.character.list_wardrobe",
       "signature": "fablex.domains.character.list_wardrobe()",
-      "description": "",
+      "description": "Every wardrobe item registered this session, by any mod.",
       "params": [],
       "returns": [
         {
@@ -599,7 +599,7 @@
     {
       "path": "fablex.domains.ui.is_overlay_enabled",
       "signature": "fablex.domains.ui.is_overlay_enabled()",
-      "description": "",
+      "description": "Whether the FableExt overlay is on (`ui.overlay_enabled` in the runtime config).",
       "params": [],
       "returns": [
         {
@@ -612,7 +612,7 @@
     {
       "path": "fablex.domains.ui.set_input_capture",
       "signature": "fablex.domains.ui.set_input_capture(state)",
-      "description": "",
+      "description": "Asks the overlay to take keyboard, mouse or gamepad input away from the game.",
       "params": [
         {
           "name": "state",
@@ -626,7 +626,7 @@
     {
       "path": "fablex.domains.ui.get_input_capture",
       "signature": "fablex.domains.ui.get_input_capture()",
-      "description": "",
+      "description": "Which input the overlay currently takes from the game.",
       "params": [],
       "returns": [
         {
@@ -639,7 +639,7 @@
     {
       "path": "fablex.domains.ui.on_menu_event",
       "signature": "fablex.domains.ui.on_menu_event(callback)",
-      "description": "",
+      "description": "Calls `callback` when a game menu opens or closes.",
       "params": [
         {
           "name": "callback",
@@ -659,7 +659,7 @@
     {
       "path": "fablex.domains.economy.on_price_calc",
       "signature": "fablex.domains.economy.on_price_calc(callback, priority)",
-      "description": "",
+      "description": "Calls `callback` when a shop prices an item. Change `ev.final_price` to change the price.",
       "params": [
         {
           "name": "callback",
@@ -685,7 +685,7 @@
     {
       "path": "fablex.domains.npc_social.set_memory_flag",
       "signature": "fablex.domains.npc_social.set_memory_flag(npc_id, flag, value)",
-      "description": "",
+      "description": "Stores a number an NPC remembers about the player under `flag`.",
       "params": [
         {
           "name": "npc_id",
@@ -711,7 +711,7 @@
     {
       "path": "fablex.domains.npc_social.get_memory_flag",
       "signature": "fablex.domains.npc_social.get_memory_flag(npc_id, flag)",
-      "description": "",
+      "description": "Reads a flag set with `set_memory_flag`, or nil.",
       "params": [
         {
           "name": "npc_id",
@@ -737,7 +737,7 @@
     {
       "path": "fablex.domains.npc_social.set_settlement_reputation",
       "signature": "fablex.domains.npc_social.set_settlement_reputation(settlement_id, reputation)",
-      "description": "",
+      "description": "Sets the player's reputation in a settlement.",
       "params": [
         {
           "name": "settlement_id",
@@ -757,7 +757,7 @@
     {
       "path": "fablex.domains.npc_social.get_settlement_reputation",
       "signature": "fablex.domains.npc_social.get_settlement_reputation(settlement_id)",
-      "description": "",
+      "description": "The player's reputation in a settlement.",
       "params": [
         {
           "name": "settlement_id",
@@ -777,7 +777,7 @@
     {
       "path": "fablex.domains.npc_social.on_relationship_change",
       "signature": "fablex.domains.npc_social.on_relationship_change(callback, priority)",
-      "description": "",
+      "description": "Calls `callback` when an NPC's opinion of the player changes.",
       "params": [
         {
           "name": "callback",
@@ -803,7 +803,7 @@
     {
       "path": "fablex.domains.combat.override_weapon_stat",
       "signature": "fablex.domains.combat.override_weapon_stat(weapon_id, stat_name, value)",
-      "description": "",
+      "description": "Overrides one stat of a weapon type for this session.",
       "params": [
         {
           "name": "weapon_id",
@@ -829,7 +829,7 @@
     {
       "path": "fablex.domains.combat.get_weapon_stat_override",
       "signature": "fablex.domains.combat.get_weapon_stat_override(weapon_id, stat_name)",
-      "description": "",
+      "description": "The value set with `override_weapon_stat`, or nil.",
       "params": [
         {
           "name": "weapon_id",
@@ -855,7 +855,7 @@
     {
       "path": "fablex.domains.combat.on_damage",
       "signature": "fablex.domains.combat.on_damage(callback, priority)",
-      "description": "",
+      "description": "Calls `callback` before damage is applied. Change `ev.final_damage` to change it.",
       "params": [
         {
           "name": "callback",
@@ -881,7 +881,7 @@
     {
       "path": "fablex.domains.world.set_quest_stage",
       "signature": "fablex.domains.world.set_quest_stage(quest_id, stage)",
-      "description": "",
+      "description": "Moves a quest to `stage`.",
       "params": [
         {
           "name": "quest_id",
@@ -901,7 +901,7 @@
     {
       "path": "fablex.domains.world.get_quest_stage",
       "signature": "fablex.domains.world.get_quest_stage(quest_id)",
-      "description": "",
+      "description": "A quest's current stage, or nil if the quest is unknown.",
       "params": [
         {
           "name": "quest_id",
@@ -921,7 +921,7 @@
     {
       "path": "fablex.domains.world.set_time_of_day",
       "signature": "fablex.domains.world.set_time_of_day(hours)",
-      "description": "",
+      "description": "Sets the time of day, in hours.",
       "params": [
         {
           "name": "hours",
@@ -935,7 +935,7 @@
     {
       "path": "fablex.domains.world.get_time_of_day",
       "signature": "fablex.domains.world.get_time_of_day()",
-      "description": "",
+      "description": "The time of day in hours, or nil when the game does not report one.",
       "params": [],
       "returns": [
         {
@@ -948,7 +948,7 @@
     {
       "path": "fablex.domains.world.set_weather_override",
       "signature": "fablex.domains.world.set_weather_override(weather_id)",
-      "description": "",
+      "description": "Forces a weather; nil gives control back to the game.",
       "params": [
         {
           "name": "weather_id",
@@ -962,7 +962,7 @@
     {
       "path": "fablex.domains.world.get_weather_override",
       "signature": "fablex.domains.world.get_weather_override()",
-      "description": "",
+      "description": "The weather set with `set_weather_override`, or nil.",
       "params": [],
       "returns": [
         {
@@ -975,7 +975,7 @@
     {
       "path": "fablex.domains.world.mount_audio_override",
       "signature": "fablex.domains.world.mount_audio_override(cue_vpath, override_vpath)",
-      "description": "",
+      "description": "Plays `override_vpath` wherever the game plays the sound cue `cue_vpath`.",
       "params": [
         {
           "name": "cue_vpath",
@@ -1001,7 +1001,7 @@
     {
       "path": "fablex.domains.world.on_quest_stage",
       "signature": "fablex.domains.world.on_quest_stage(callback, priority)",
-      "description": "",
+      "description": "Calls `callback` when any quest changes stage.",
       "params": [
         {
           "name": "callback",
@@ -1027,7 +1027,7 @@
     {
       "path": "fablex.domains.world.on_demon_door",
       "signature": "fablex.domains.world.on_demon_door(callback, priority)",
-      "description": "",
+      "description": "Calls `callback` when the player opens or fails to open a demon door.",
       "params": [
         {
           "name": "callback",
@@ -1078,7 +1078,7 @@
     {
       "path": "fablex.addr.build_info",
       "signature": "fablex.addr.build_info()",
-      "description": "",
+      "description": "The running game build and how many of the ID table's IDs resolved on it.",
       "params": [],
       "returns": [
         {
@@ -1117,7 +1117,7 @@
     {
       "path": "fablex.addr.unhook",
       "signature": "fablex.addr.unhook(handle)",
-      "description": "",
+      "description": "Removes a hook made with `fablex.addr.hook`. Returns true if it was installed.",
       "params": [
         {
           "name": "handle",
@@ -1416,7 +1416,7 @@
     {
       "path": "fablex.player.get_health",
       "signature": "fablex.player.get_health()",
-      "description": "",
+      "description": "The player's current health.",
       "params": [],
       "returns": [
         {
@@ -1449,7 +1449,7 @@
     {
       "path": "fablex.player.get_max_health",
       "signature": "fablex.player.get_max_health()",
-      "description": "",
+      "description": "The player's maximum health.",
       "params": [],
       "returns": [
         {
@@ -1476,7 +1476,7 @@
     {
       "path": "fablex.player.get_damage_multiplier",
       "signature": "fablex.player.get_damage_multiplier()",
-      "description": "",
+      "description": "The multiplier set with `set_damage_multiplier` (1 is normal).",
       "params": [],
       "returns": [
         {
@@ -1503,7 +1503,7 @@
     {
       "path": "fablex.player.get_god_mode",
       "signature": "fablex.player.get_god_mode()",
-      "description": "",
+      "description": "Whether god mode is on.",
       "params": [],
       "returns": [
         {
@@ -1595,7 +1595,7 @@
     {
       "path": "fablex.inventory.get_count",
       "signature": "fablex.inventory.get_count(item_id)",
-      "description": "",
+      "description": "How many of an item the player carries.",
       "params": [
         {
           "name": "item_id",
@@ -1641,7 +1641,7 @@
     {
       "path": "fablex.stats.get",
       "signature": "fablex.stats.get(stat_id)",
-      "description": "",
+      "description": "Reads a player stat.",
       "params": [
         {
           "name": "stat_id",

@@ -1,0 +1,650 @@
+# Errors and examples for the generated Lua API reference (docs/src/content/docs/reference/lua/).
+#
+# Signatures, descriptions and argument types come from the LuaLS stubs; this file adds what the
+# stubs do not hold. Keys are function paths (`fablex.config.get`) or method paths
+# (`FablexActorCoSave:get`). Every function needs an `example`; each example runs as a mod's
+# script in the mock game (all RPG domains and gameplay functions on) unless `run = false`.
+# Regenerate the pages after editing:
+#   FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs
+
+[lifecycle]
+example = '''
+function on_init()
+  fablex.log.info("every mod's scripts have loaded")
+end
+
+function on_world_ready()
+  fablex.log.info("the world is ready")
+end
+
+function on_tick(dt_seconds)
+  -- runs every frame; keep it cheap
+end
+'''
+
+# fablex (globals) -----------------------------------------------------------------------------
+
+["fablex.has"]
+example = '''
+if fablex.has("actors.identity") then
+  fablex.log.info("actors keep their IDs across saves")
+end
+'''
+
+["fablex.after"]
+errors = "Raises an error if `seconds` is negative, not a number or above 31536000, or if the mod already has too many pending timers and tasks."
+example = '''
+fablex.after(5, function()
+  fablex.log.info("five seconds of game time have passed")
+end)
+'''
+
+["fablex.every"]
+errors = "Same as `fablex.after`."
+example = '''
+local id = fablex.every(1, function()
+  fablex.log.debug("one second tick")
+end)
+'''
+
+["fablex.task"]
+errors = "Raises an error if the mod already has too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`)."
+example = '''
+fablex.task(function()
+  for i = 1, 3 do
+    fablex.log.info("step " .. i)
+    fablex.yield() -- continue next frame
+  end
+end)
+'''
+
+["fablex.cancel"]
+example = '''
+local id = fablex.every(1, function() end)
+fablex.cancel(id)
+'''
+
+["fablex.yield"]
+errors = "Raises an error when called outside a `fablex.task`."
+example = '''
+fablex.task(function()
+  fablex.log.info("this frame")
+  fablex.yield()
+  fablex.log.info("next frame")
+end)
+'''
+
+["fablex.wait"]
+errors = "Raises an error when called outside a `fablex.task`, or with `seconds` out of range."
+example = '''
+fablex.task(function()
+  fablex.wait(2)
+  fablex.log.info("two seconds later")
+end)
+'''
+
+["fablex.now"]
+example = '''
+local started = fablex.now()
+fablex.after(1, function()
+  fablex.log.info(string.format("%.1f s elapsed", fablex.now() - started))
+end)
+'''
+
+# fablex.log -----------------------------------------------------------------------------------
+
+["fablex.log.trace"]
+example = 'fablex.log.trace("entering the shop handler")'
+
+["fablex.log.debug"]
+example = 'fablex.log.debug("cache rebuilt")'
+
+["fablex.log.info"]
+example = 'fablex.log.info("mod loaded")'
+
+["fablex.log.warn"]
+example = 'fablex.log.warn("setting out of range; using the default")'
+
+["fablex.log.error"]
+example = 'fablex.log.error("could not find the quest; skipping")'
+
+# fablex.config --------------------------------------------------------------------------------
+
+["fablex.config.get"]
+example = '''
+local scale = fablex.config.get("cheats.damage_scale", 1.0)
+'''
+
+["fablex.config.get_all"]
+example = '''
+for key, value in pairs(fablex.config.get_all()) do
+  fablex.log.debug(key .. " = " .. tostring(value))
+end
+'''
+
+["fablex.config.set"]
+errors = "Raises an error when the value has the wrong type for a key declared in `config.ui.toml`, or when the player's override file cannot be written."
+example = '''
+fablex.config.set("cheats.god_mode", true)
+'''
+
+["fablex.config.reload"]
+errors = "Raises an error when `config.defaults.toml` or the player's override file cannot be read or parsed."
+example = '''
+fablex.config.reload()
+'''
+
+["fablex.config.on_change"]
+example = '''
+fablex.config.on_change("cheats", function(key, value, old_value, source)
+  fablex.log.info(key .. " changed from the " .. source)
+end)
+'''
+
+# fablex.cosave --------------------------------------------------------------------------------
+
+["fablex.cosave.get"]
+example = '''
+local visits = fablex.cosave.get("visits") or 0
+'''
+
+["fablex.cosave.set"]
+errors = "Raises an error for a value that is not JSON-like (a function, a userdata or a table with cycles) or that is nested too deeply."
+example = '''
+local visits = (fablex.cosave.get("visits") or 0) + 1
+fablex.cosave.set("visits", visits)
+'''
+
+["fablex.cosave.delete"]
+example = '''
+fablex.cosave.delete("visits")
+'''
+
+["fablex.cosave.list_keys"]
+example = '''
+for _, key in ipairs(fablex.cosave.list_keys()) do
+  fablex.log.debug("stored: " .. key)
+end
+'''
+
+["fablex.cosave.actor"]
+errors = "Raises an error when `actor` is not a valid persistent ID, or when the `cosave.actor` capability is off."
+example = '''
+local data = fablex.cosave.actor(42)
+data:set("mood", "grateful")
+'''
+
+["FablexActorCoSave:get"]
+example = '''
+local mood = fablex.cosave.actor(42):get("mood")
+'''
+
+["FablexActorCoSave:set"]
+errors = "Raises an error past `cosave.actor_limit_kib` for the actor or `cosave.mod_actor_limit_mib` for the mod (`FX-W420`)."
+example = '''
+fablex.cosave.actor(42):set("met_player", true)
+'''
+
+["FablexActorCoSave:delete"]
+example = '''
+fablex.cosave.actor(42):delete("mood")
+'''
+
+["FablexActorCoSave:keys"]
+example = '''
+local keys = fablex.cosave.actor(42):keys()
+'''
+
+# fablex.events --------------------------------------------------------------------------------
+
+["fablex.events.on"]
+example = '''
+fablex.events.on("bounty_board:claimed", function(payload, topic)
+  fablex.log.info("bounty claimed for " .. tostring(payload.gold) .. " gold")
+end)
+'''
+
+["fablex.events.off"]
+example = '''
+local sub = fablex.events.on("bounty_board:claimed", function() end)
+fablex.events.off(sub)
+'''
+
+["fablex.events.emit"]
+errors = "Raises an error for a payload that is not JSON-like, or when emits nested inside handlers go deeper than 16."
+example = '''
+fablex.events.emit("bounty_board:claimed", { gold = 100 })
+'''
+
+# fablex.hooks ---------------------------------------------------------------------------------
+
+["fablex.hooks.on"]
+errors = "Raises an error for an unknown hook point name."
+example = '''
+fablex.hooks.on("world_ready", function(ctx)
+  fablex.log.info("world ready hook")
+end)
+'''
+
+["fablex.hooks.off"]
+example = '''
+local handle = fablex.hooks.on("tick", function(ctx) end)
+fablex.hooks.off(handle)
+'''
+
+# fablex.mod -----------------------------------------------------------------------------------
+
+["fablex.mod.active_mods"]
+example = '''
+fablex.log.info(#fablex.mod.active_mods() .. " mods loaded")
+'''
+
+["fablex.mod.is_mod_loaded"]
+example = '''
+if fablex.mod.is_mod_loaded("bounty_board") then
+  fablex.log.info("bounty board found; turning on the integration")
+end
+'''
+
+["fablex.mod.has_domain"]
+example = '''
+if fablex.mod.has_domain("world") then
+  fablex.log.info("world domain available")
+end
+'''
+
+# fablex.interop -------------------------------------------------------------------------------
+# The harness loads a mod `example_framework` that provides `example_framework/greetings` 1.0.0
+# with a `hello` method, so these examples have something to call.
+
+["fablex.interop.provide"]
+errors = "Raises an error when called after the mod's scripts have loaded, for an invalid name or version, or when the interface is already provided."
+example = '''
+fablex.interop.provide("weather", "1.0.0", {
+  current = function(args)
+    return { kind = "rain" }
+  end,
+})
+'''
+
+["fablex.interop.call"]
+example = '''
+local result, err = fablex.interop.call("example_framework/greetings", "hello", { name = "Hero" })
+if err then fablex.log.warn(err) end
+'''
+
+["fablex.interop.version"]
+example = '''
+local v = fablex.interop.version("example_framework/greetings")
+'''
+
+["fablex.interop.get"]
+example = '''
+local api, err = fablex.interop.get("example_framework/greetings", "^1.0")
+if api then
+  local reply = api.hello({ name = "Hero" })
+end
+'''
+
+# fablex.player --------------------------------------------------------------------------------
+
+["fablex.player.is_available"]
+example = '''
+if not fablex.player.is_available() then
+  fablex.log.warn("cheats are not available on this game build yet")
+  return
+end
+'''
+
+["fablex.player.get_health"]
+errors = "Raises an error when `is_available()` is false."
+example = '''
+local health = fablex.player.get_health()
+'''
+
+["fablex.player.set_health"]
+errors = "Raises an error when `is_available()` is false, or for health outside 0 to 1e9."
+example = '''
+fablex.player.set_health(fablex.player.get_max_health())
+'''
+
+["fablex.player.get_max_health"]
+errors = "Raises an error when `is_available()` is false."
+example = '''
+local max = fablex.player.get_max_health()
+'''
+
+["fablex.player.set_max_health"]
+errors = "Raises an error when `is_available()` is false, or for a value that is not above 0 and at most 1e9."
+example = '''
+fablex.player.set_max_health(500)
+'''
+
+["fablex.player.get_damage_multiplier"]
+errors = "Raises an error when `is_available()` is false."
+example = '''
+local mult = fablex.player.get_damage_multiplier()
+'''
+
+["fablex.player.set_damage_multiplier"]
+errors = "Raises an error when `is_available()` is false, or for a multiplier outside 0 to 1000."
+example = '''
+fablex.player.set_damage_multiplier(3)
+'''
+
+["fablex.player.get_god_mode"]
+errors = "Raises an error when `is_available()` is false."
+example = '''
+local on = fablex.player.get_god_mode()
+'''
+
+["fablex.player.set_god_mode"]
+errors = "Raises an error when `is_available()` is false."
+example = '''
+fablex.player.set_god_mode(true)
+'''
+
+# fablex.inventory -----------------------------------------------------------------------------
+
+["fablex.inventory.is_available"]
+example = '''
+local ok = fablex.inventory.is_available()
+'''
+
+["fablex.inventory.add_item"]
+errors = "Raises an error when `is_available()` is false, for a malformed item ID, an unknown item, or a count outside 1 to 9999."
+example = '''
+fablex.inventory.add_item("fable:health_potion", 3)
+'''
+
+["fablex.inventory.remove_item"]
+errors = "Same as `add_item`."
+example = '''
+fablex.inventory.remove_item("fable:health_potion")
+'''
+
+["fablex.inventory.get_count"]
+errors = "Raises an error when `is_available()` is false, or for a malformed or unknown item ID."
+example = '''
+local potions = fablex.inventory.get_count("fable:health_potion")
+'''
+
+["fablex.inventory.known_items"]
+errors = "Raises an error when `is_available()` is false."
+example = '''
+for _, id in ipairs(fablex.inventory.known_items()) do
+  fablex.log.debug(id)
+end
+'''
+
+# fablex.stats ---------------------------------------------------------------------------------
+
+["fablex.stats.is_available"]
+example = '''
+local ok = fablex.stats.is_available()
+'''
+
+["fablex.stats.get"]
+errors = "Raises an error when `is_available()` is false, or for a malformed or unknown stat ID."
+example = '''
+local strength = fablex.stats.get("fable:strength")
+'''
+
+["fablex.stats.set"]
+errors = "Raises an error when `is_available()` is false, for a malformed or unknown stat ID, or for a value outside plus or minus 1e9."
+example = '''
+fablex.stats.set("fable:strength", 10)
+'''
+
+["fablex.stats.known_stats"]
+errors = "Raises an error when `is_available()` is false."
+example = '''
+local stats = fablex.stats.known_stats()
+'''
+
+# fablex.addr (needs a real ID table, so the examples do not run in the mock) -------------------
+
+["fablex.addr.resolve_id"]
+errors = "Raises an error for an ID that is not in the mod's `requires_ids`, or when the address library is not available."
+run = false
+example = '''
+local addr, err = fablex.addr.resolve_id("player.get_health")
+if not addr then fablex.log.warn(err) end
+'''
+
+["fablex.addr.build_info"]
+errors = "Raises an error when the address library is not available."
+run = false
+example = '''
+local info = fablex.addr.build_info()
+fablex.log.info("game build " .. info.steam_build_id)
+'''
+
+["fablex.addr.hook"]
+errors = "Raises an error for an ID that is not in the mod's `requires_ids`, an ID that did not resolve on this build, or an ID that is not a function."
+run = false
+example = '''
+fablex.addr.hook("player.get_health", function(args, original)
+  return math.max(original(), 999)
+end)
+'''
+
+["fablex.addr.unhook"]
+run = false
+example = '''
+local handle = fablex.addr.hook("player.get_health", function(args, original) end)
+fablex.addr.unhook(handle)
+'''
+
+# fablex.domains (parked) ----------------------------------------------------------------------
+
+["fablex.domains.character.set_slot_mesh"]
+errors = "Raises an error for an invalid path or slot, or when the game refuses the change."
+example = '''
+local character = fablex.domains.character
+if character then
+  character.set_slot_mesh(0, "torso", "Media/Characters/Hero/coat.modelbin")
+end
+'''
+
+["fablex.domains.character.clear_slot_mesh"]
+example = '''
+local character = fablex.domains.character
+if character then character.clear_slot_mesh(0, "torso") end
+'''
+
+["fablex.domains.character.get_slot_mesh"]
+example = '''
+local character = fablex.domains.character
+local mesh = character and character.get_slot_mesh(0, "torso")
+'''
+
+["fablex.domains.character.set_morph_weight"]
+example = '''
+local character = fablex.domains.character
+if character then character.set_morph_weight(0, "athletic_build", 0.8) end
+'''
+
+["fablex.domains.character.get_morph_weight"]
+example = '''
+local character = fablex.domains.character
+local w = character and character.get_morph_weight(0, "athletic_build")
+'''
+
+["fablex.domains.character.register_wardrobe_item"]
+errors = "Raises an error for an invalid slot, item ID or path."
+example = '''
+local character = fablex.domains.character
+if character then
+  character.register_wardrobe_item({
+    namespaced_id = "my_outfits:oakvale_coat",
+    slot = "torso",
+    model_vpath = "Media/Characters/Hero/oakvale_coat.modelbin",
+  })
+end
+'''
+
+["fablex.domains.character.list_wardrobe"]
+example = '''
+local character = fablex.domains.character
+local items = character and character.list_wardrobe() or {}
+'''
+
+["fablex.domains.ui.is_overlay_enabled"]
+example = '''
+local ui = fablex.domains.ui
+local on = ui and ui.is_overlay_enabled()
+'''
+
+["fablex.domains.ui.set_input_capture"]
+example = '''
+local ui = fablex.domains.ui
+if ui then ui.set_input_capture({ keyboard = true, mouse = true }) end
+'''
+
+["fablex.domains.ui.get_input_capture"]
+example = '''
+local ui = fablex.domains.ui
+local capture = ui and ui.get_input_capture()
+'''
+
+["fablex.domains.ui.on_menu_event"]
+example = '''
+local ui = fablex.domains.ui
+if ui then
+  ui.on_menu_event(function(ev)
+    fablex.log.info(ev.menu_id .. " " .. ev.kind)
+  end)
+end
+'''
+
+["fablex.domains.economy.on_price_calc"]
+example = '''
+local economy = fablex.domains.economy
+if economy then
+  economy.on_price_calc(function(ev)
+    ev.final_price = math.floor(ev.final_price * 0.9)
+  end)
+end
+'''
+
+["fablex.domains.npc_social.set_memory_flag"]
+example = '''
+local social = fablex.domains.npc_social
+if social then social.set_memory_flag("npc_barnum", "saved_by_player", 1) end
+'''
+
+["fablex.domains.npc_social.get_memory_flag"]
+example = '''
+local social = fablex.domains.npc_social
+local saved = social and social.get_memory_flag("npc_barnum", "saved_by_player")
+'''
+
+["fablex.domains.npc_social.set_settlement_reputation"]
+example = '''
+local social = fablex.domains.npc_social
+if social then social.set_settlement_reputation("oakvale", 75) end
+'''
+
+["fablex.domains.npc_social.get_settlement_reputation"]
+example = '''
+local social = fablex.domains.npc_social
+local rep = social and social.get_settlement_reputation("oakvale")
+'''
+
+["fablex.domains.npc_social.on_relationship_change"]
+example = '''
+local social = fablex.domains.npc_social
+if social then
+  social.on_relationship_change(function(ev)
+    fablex.log.info(ev.npc_id .. " affinity now " .. ev.current_affinity)
+  end)
+end
+'''
+
+["fablex.domains.combat.override_weapon_stat"]
+example = '''
+local combat = fablex.domains.combat
+if combat then combat.override_weapon_stat("sword_iron", "damage", 40) end
+'''
+
+["fablex.domains.combat.get_weapon_stat_override"]
+example = '''
+local combat = fablex.domains.combat
+local dmg = combat and combat.get_weapon_stat_override("sword_iron", "damage")
+'''
+
+["fablex.domains.combat.on_damage"]
+example = '''
+local combat = fablex.domains.combat
+if combat then
+  combat.on_damage(function(ev)
+    if ev.is_critical then ev.final_damage = ev.final_damage * 1.5 end
+  end)
+end
+'''
+
+["fablex.domains.world.set_quest_stage"]
+example = '''
+local world = fablex.domains.world
+if world then world.set_quest_stage("q_demon_door_oakvale", 2) end
+'''
+
+["fablex.domains.world.get_quest_stage"]
+example = '''
+local world = fablex.domains.world
+local stage = world and world.get_quest_stage("q_demon_door_oakvale")
+'''
+
+["fablex.domains.world.set_time_of_day"]
+example = '''
+local world = fablex.domains.world
+if world then world.set_time_of_day(21.5) end
+'''
+
+["fablex.domains.world.get_time_of_day"]
+example = '''
+local world = fablex.domains.world
+local hours = world and world.get_time_of_day()
+'''
+
+["fablex.domains.world.set_weather_override"]
+example = '''
+local world = fablex.domains.world
+if world then world.set_weather_override("storm") end
+'''
+
+["fablex.domains.world.get_weather_override"]
+example = '''
+local world = fablex.domains.world
+local weather = world and world.get_weather_override()
+'''
+
+["fablex.domains.world.mount_audio_override"]
+errors = "Raises an error for an invalid path."
+example = '''
+local world = fablex.domains.world
+if world then
+  world.mount_audio_override("Audio/Music/oakvale_day.wem", "Audio/Music/my_theme.wem")
+end
+'''
+
+["fablex.domains.world.on_quest_stage"]
+example = '''
+local world = fablex.domains.world
+if world then
+  world.on_quest_stage(function(ev)
+    fablex.log.info(ev.quest_id .. " -> " .. ev.new_stage)
+  end)
+end
+'''
+
+["fablex.domains.world.on_demon_door"]
+example = '''
+local world = fablex.domains.world
+if world then
+  world.on_demon_door(function(ev)
+    if ev.unlocked then fablex.log.info("opened " .. ev.door_id) end
+  end)
+end
+'''

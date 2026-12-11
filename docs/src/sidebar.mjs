@@ -1,5 +1,7 @@
 // The docs sidebar. Shared by astro.config.mjs and the llms.txt pages, so both list the
 // same pages in the same order.
+import { luaApiSidebar } from './lua-api-sidebar.mjs';
+
 export const sidebar = [
   {
     label: 'Tutorials',
@@ -35,6 +37,7 @@ export const sidebar = [
       { label: 'UI, Shops, Meshes & Quests', slug: 'cookbook/rpg-recipes' },
     ],
   },
+  luaApiSidebar,
   {
     label: 'Reference',
     items: [
