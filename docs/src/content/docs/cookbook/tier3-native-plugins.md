@@ -11,35 +11,45 @@ Read and write game objects through field IDs (`resolve_field`, see [Address Lib
 
 ## Option A: Rust with `fablex-sdk`
 
-Use `fablex-sdk` to get safe wrappers (`HostApi`, `Option<&dyn ...>` domain queries, `CoSaveStore`, layered TOML config) and automatic `std::panic::catch_unwind` FFI protection via `export_fablex_plugin!`:
+Use `fablex-sdk` to get safe wrappers (`HostApi`, domain queries that return `Option`, co-saves, layered TOML config) and automatic `std::panic::catch_unwind` FFI protection via `export_fablex_plugin!`. Only `on_register` receives the host; keep a `KeptHost` there to use it from later callbacks. This example also uses `serde_json` (add it to `Cargo.toml`):
 
 ```rust
-use fablex_sdk::{
-    export_fablex_plugin, FablexPlugin, FablexStatus, HostApi, PluginResult,
-};
+use fablex_sdk::{export_fablex_plugin, FablexLogLevel, FablexPlugin, HostApi, KeptHost, SdkError};
+
+const MOD_ID: &str = "hero-morph-unlocker";
 
 #[derive(Default)]
-struct HeroMorphPlugin;
+struct HeroMorphPlugin {
+    host: Option<KeptHost>,
+}
 
 impl FablexPlugin for HeroMorphPlugin {
-    const MOD_ID: &'static str = "hero_morph_unlocker";
+    fn mod_id(&self) -> &str {
+        MOD_ID
+    }
 
-    fn on_register(&mut self, host: &HostApi) -> PluginResult<()> {
-        host.log_info(Self::MOD_ID, "Registering hero morph plugin")?;
-        if let Some(character) = host.character_domain() {
-            let _ = character; // Query 0.x-experimental Character vtable safely
+    fn on_register(&mut self, host: &HostApi<'_>) -> Result<(), SdkError> {
+        host.log(FablexLogLevel::Info, "Registering hero morph plugin")?;
+        if host.has_capability("bodies.assign") {
+            host.log(FablexLogLevel::Info, "This build can assign body meshes")?;
         }
+        self.host = Some(host.keep()?);
         Ok(())
     }
 
-    fn on_world_ready(&mut self, host: &HostApi) -> PluginResult<()> {
-        let _ = host.emit_event("hero_morph:ready", r#"{"ok":true}"#);
+    fn on_world_ready(&mut self) -> Result<(), SdkError> {
+        if let Some(host) = &self.host {
+            host.api()?
+                .emit_event("hero-morph-unlocker.ready", &serde_json::json!({ "ok": true }))?;
+        }
         Ok(())
     }
 }
 
 export_fablex_plugin!(HeroMorphPlugin);
 ```
+
+The lifecycle callbacks are `on_register(host)`, `on_world_pre_init()`, `on_world_ready()`, `on_tick(dt_seconds)` and `on_unload()`; each one you leave out does nothing. The [Rust tutorial](/tutorials/first-rust-mod/) builds a complete plugin, with config, co-saves and tests, step by step.
 
 ## Option B: C11 / C++17 with `sdk-types/fablex_sdk.h`
 
@@ -49,9 +59,15 @@ Include the generated header [`fablex_sdk.h`](/reference/abi-sdk-lua/#c-abi-head
 #include "fablex_sdk.h"
 #include <stddef.h>
 
-static const FablexHostApi* g_host = NULL;
+#ifdef _WIN32
+#define FABLEX_EXPORT __declspec(dllexport)
+#else
+#define FABLEX_EXPORT __attribute__((visibility("default")))
+#endif
 
-static enum FablexStatus on_register(void* plugin_ctx, const struct FablexHostApi* host) {
+static const struct FablexHostApi* g_host = NULL;
+
+static FablexStatus on_register(void* plugin_ctx, const struct FablexHostApi* host) {
     (void)plugin_ctx;
     if (!host || host->struct_size < sizeof(struct FablexHostApi)) {
         return FablexStatus_ErrAbiMismatch;
@@ -69,7 +85,7 @@ static enum FablexStatus on_register(void* plugin_ctx, const struct FablexHostAp
     return FablexStatus_Ok;
 }
 
-__declspec(dllexport) enum FablexStatus fablex_plugin_entry(
+FABLEX_EXPORT FablexStatus fablex_plugin_entry(
     const struct FablexHostApi* host,
     struct FablexPluginVTable* out_vtable
 ) {

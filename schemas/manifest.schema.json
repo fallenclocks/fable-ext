@@ -199,8 +199,8 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 1024,
-      "pattern": "^(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.\\.[^/\\\\:\\x00-\\x1f\\x7f]+)(?:/(?:[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.[^./\\\\:\\x00-\\x1f\\x7f][^/\\\\:\\x00-\\x1f\\x7f]*|\\.\\.[^/\\\\:\\x00-\\x1f\\x7f]+))*$",
-      "description": "Normalized relative forward-slash virtual path disallowing empty segments, leading/trailing '/', '.', '..', '\\', ':', and control chars."
+      "pattern": "^[^/\\\\:<>\"|?*\\x00-\\x1f\\x7f]*[^./\\\\:<>\"|?*\\x00-\\x1f\\x7f ](?:/[^/\\\\:<>\"|?*\\x00-\\x1f\\x7f]*[^./\\\\:<>\"|?*\\x00-\\x1f\\x7f ])*$",
+      "description": "Normalized relative forward-slash virtual path disallowing empty segments, leading/trailing '/', '.', '..', '\\', ':', control chars, characters Windows forbids in file names, segments ending in '.' or a space. Windows device names (CON, NUL, COM1, ...) are refused by the tools and runtime, not by this pattern, which stays linear-time."
     },
     "modVersionMap": {
       "type": "object",
