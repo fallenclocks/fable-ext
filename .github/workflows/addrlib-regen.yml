@@ -47,7 +47,7 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Validate the committed ID table
@@ -119,7 +119,7 @@ jobs:
       # workflows, so the generated table would never get CI. Set the
       # ADDRLIB_PR_TOKEN secret (fine-grained PAT or GitHub App token with
       # contents + pull-requests write on this repo) to get CI on regen PRs.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           token: ${{ secrets.ADDRLIB_PR_TOKEN || github.token }}
 
