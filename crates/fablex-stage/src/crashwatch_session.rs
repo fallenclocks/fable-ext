@@ -1,0 +1,225 @@
+//! The crashwatch session of the active runtime.
+//!
+//! On `[core] runtime = "fablex"` crash reports come from FableExt's own crashwatch
+//! ([`crate::crash_protocol`]). On `"sledgehammer"` they come from `sledgehammer-seh`'s
+//! crashwatch, set up here the FableExt way:
+//!
+//! - The watcher is the same `fablex-crashwatch.exe`, found next to `fablex_core.dll`,
+//!   in `FableExtMods/_bin/` or next to the game EXE. It tells the two sessions apart by
+//!   the shared-memory name: a Sledgehammer session's starts with
+//!   [`SLEDGEHAMMER_SESSION_NAME`] (see [`is_sledgehammer_shm`]). So the install layout
+//!   is the same on both runtimes.
+//! - Statuses map to FableExt's codes ([`fx_status_label`]): a crash is `FX-E405`, a
+//!   watcher that could not start is `FX-W406`, as on the `fablex` path.
+//! - Snapshots keep their file names: `load_order.json`, `mod_graph.json`,
+//!   `domains.json` and `environment.json`.
+//!
+//! One difference shows in the report: Sledgehammer's `attribution.json` names the
+//! faulting mod in `owner` where FableExt's writes `mod_id`. `fablex doctor` reads both.
+
+use std::path::Path;
+
+use crate::CoreRuntime;
+
+#[cfg(windows)]
+use crate::crash_protocol::win_host::CrashWatchSession;
+
+/// Name of a Sledgehammer crashwatch session started by FableExt. Its kernel objects are
+/// `Local\FableExtShCrashShm_<pid>_<nonce>` and so on, which FableExt's own session
+/// (`Local\FableExtCrashShm_…`) never matches.
+pub const SLEDGEHAMMER_SESSION_NAME: &str = "FableExtSh";
+
+/// The watcher both runtimes spawn.
+pub const WATCHER_EXE: &str = "fablex-crashwatch.exe";
+
+/// Whether a watcher's `--shm` name belongs to a Sledgehammer session.
+#[must_use]
+pub fn is_sledgehammer_shm(shm_name: &str) -> bool {
+    let base = shm_name.rsplit('\\').next().unwrap_or(shm_name);
+    base.strip_prefix(SLEDGEHAMMER_SESSION_NAME)
+        .is_some_and(|rest| rest.starts_with("CrashShm_"))
+}
+
+/// Maps a Sledgehammer [`CrashStatus`](sledgehammer_seh::crashwatch::CrashStatus) to the
+/// code FableExt shows players. Runs on the crash path: returns constants only.
+#[must_use]
+pub fn fx_status_label(status: sledgehammer_seh::crashwatch::CrashStatus) -> &'static str {
+    use sledgehammer_seh::crashwatch::CrashStatus;
+    match status {
+        CrashStatus::WatcherUnavailable => "FX-W406",
+        // FableExt reports every crash as FX-E405, naming the mod when one is known.
+        CrashStatus::None
+        | CrashStatus::GuardedFault
+        | CrashStatus::UnhandledFault
+        | CrashStatus::AttributionCleared => "FX-E405",
+    }
+}
+
+/// Snapshot file names, in slot order.
+pub const SNAPSHOT_NAMES: [&str; 4] = [
+    "load_order.json",
+    "mod_graph.json",
+    "domains.json",
+    "environment.json",
+];
+
+/// A running crashwatch session on either runtime.
+#[derive(Debug)]
+pub(crate) enum CrashWatch {
+    /// FableExt's own crashwatch.
+    #[cfg(windows)]
+    Fablex(CrashWatchSession),
+    /// Sledgehammer's crashwatch.
+    #[cfg(windows)]
+    Sledgehammer(sledgehammer_seh::crashwatch::Session),
+}
+
+impl CrashWatch {
+    /// Starts crashwatch for `runtime`, writing reports into `crash_reports_dir`.
+    /// `None` when the session can't be set up (or off Windows); the game still runs.
+    #[must_use]
+    pub fn start(runtime: CoreRuntime, crash_reports_dir: &Path) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            if !runtime.runs_on_sledgehammer(crate::SledgehammerPart::Crashwatch) {
+                return CrashWatchSession::start(crash_reports_dir).map(Self::Fablex);
+            }
+            match sledgehammer_seh::crashwatch::Session::start(&sledgehammer_config(
+                crash_reports_dir,
+            )) {
+                Ok(session) => Some(Self::Sledgehammer(session)),
+                Err(e) => {
+                    tracing::warn!("crashwatch did not start: {e}");
+                    None
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (runtime, crash_reports_dir);
+            None
+        }
+    }
+
+    /// Replaces the four snapshots that go into every report.
+    pub fn update_snapshots(&self, load_order: &str, mod_graph: &str, domains: &str, env: &str) {
+        match self {
+            #[cfg(windows)]
+            Self::Fablex(s) => s.update_snapshots(load_order, mod_graph, domains, env),
+            #[cfg(windows)]
+            Self::Sledgehammer(s) => {
+                for (slot, (name, contents)) in SNAPSHOT_NAMES
+                    .iter()
+                    .zip([load_order, mod_graph, domains, env])
+                    .enumerate()
+                {
+                    if let Err(e) = s.set_snapshot(slot, name, contents) {
+                        tracing::warn!("crash report snapshot {name} not stored: {e}");
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            _ => {
+                let _ = (load_order, mod_graph, domains, env);
+            }
+        }
+    }
+
+    /// Adds a line to the report's recent log. Allocation-free and lock-free.
+    pub fn push_log(&self, line: &str) {
+        match self {
+            #[cfg(windows)]
+            Self::Fablex(s) => s.push_log(line),
+            #[cfg(windows)]
+            Self::Sledgehammer(s) => s.push_log(line),
+            #[cfg(not(windows))]
+            _ => {
+                let _ = line;
+            }
+        }
+    }
+
+    /// Puts the unhandled-exception filter back on top if the game replaced it.
+    /// Returns `true` when it took the slot back.
+    #[must_use]
+    pub fn reassert_filter(&self) -> bool {
+        match self {
+            #[cfg(windows)]
+            Self::Fablex(s) => s.reassert_filter(),
+            #[cfg(windows)]
+            Self::Sledgehammer(s) => s.reassert_filter(),
+            #[cfg(not(windows))]
+            _ => false,
+        }
+    }
+}
+
+/// Sledgehammer's crashwatch configured the FableExt way (see the module docs).
+#[cfg(windows)]
+fn sledgehammer_config(crash_reports_dir: &Path) -> sledgehammer_seh::crashwatch::Config {
+    let mut config = sledgehammer_seh::crashwatch::Config::new(crash_reports_dir);
+    config.name = SLEDGEHAMMER_SESSION_NAME;
+    config.watcher_exe = WATCHER_EXE;
+    config.status_label = fx_status_label;
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    {
+        config.search_dirs = vec![dir.join("FableExtMods").join("_bin")];
+    }
+    config
+}
+
+#[cfg(test)]
+mod tests {
+    use sledgehammer_seh::crashwatch::{CrashStatus, SNAPSHOT_SLOTS, STATUS_LABEL_BYTES};
+
+    use super::*;
+
+    #[test]
+    fn watcher_tells_sessions_apart() {
+        assert!(is_sledgehammer_shm(r"Local\FableExtShCrashShm_1234_5678"));
+        assert!(is_sledgehammer_shm("FableExtShCrashShm_1_2"));
+        assert!(!is_sledgehammer_shm(r"Local\FableExtCrashShm_1234_5678"));
+        assert!(!is_sledgehammer_shm(r"Local\SledgehammerCrashShm_1_2"));
+        assert!(!is_sledgehammer_shm(r"Local\FableExtShCrashTrig_1_2"));
+        assert!(!is_sledgehammer_shm(""));
+    }
+
+    #[test]
+    fn session_name_is_a_valid_kernel_prefix() {
+        // Sledgehammer keeps only ASCII letters and digits of the name.
+        assert!(SLEDGEHAMMER_SESSION_NAME
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric()));
+    }
+
+    #[test]
+    fn statuses_map_to_fablex_codes() {
+        assert_eq!(fx_status_label(CrashStatus::GuardedFault), "FX-E405");
+        assert_eq!(fx_status_label(CrashStatus::UnhandledFault), "FX-E405");
+        assert_eq!(fx_status_label(CrashStatus::AttributionCleared), "FX-E405");
+        assert_eq!(fx_status_label(CrashStatus::WatcherUnavailable), "FX-W406");
+        for status in [CrashStatus::None, CrashStatus::GuardedFault] {
+            assert!(fx_status_label(status).len() <= STATUS_LABEL_BYTES);
+        }
+    }
+
+    #[test]
+    fn snapshots_fit_sledgehammer_slots() {
+        assert_eq!(SNAPSHOT_NAMES.len(), SNAPSHOT_SLOTS);
+        // Same size limit as FableExt's own snapshots, so `fit_json_array` output fits.
+        assert_eq!(
+            crate::crash_protocol::SNAPSHOT_LIST_BYTES,
+            sledgehammer_seh::crashwatch::SNAPSHOT_BYTES
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn no_session_off_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(CrashWatch::start(CoreRuntime::Sledgehammer, dir.path()).is_none());
+        assert!(CrashWatch::start(CoreRuntime::Fablex, dir.path()).is_none());
+    }
+}

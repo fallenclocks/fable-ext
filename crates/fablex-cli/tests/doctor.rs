@@ -445,6 +445,39 @@ fn crash_report_names_the_mod() {
     assert!(c.codes.contains(&"FX-E405".to_owned()));
 }
 
+/// A report from Sledgehammer's crashwatch (`[core] runtime = "sledgehammer"`) names the
+/// mod in `owner`; an unattributed one says `unknown`, which blames nobody.
+#[test]
+fn sledgehammer_crash_report_names_the_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let dir = game.join("FableExtMods/_runtime/crash_reports");
+    fs::create_dir_all(&dir).unwrap();
+    for (name, json) in [
+        (
+            "crash_report_1.zip",
+            &br#"{"status":"guarded_fault","code":"FX-E405","owner":"bad_dll_mod","site":"on_tick"}"#[..],
+        ),
+        (
+            "crash_report_2.zip",
+            &br#"{"status":"unhandled_fault","code":"FX-E405","owner":"unknown","site":"unhandled"}"#[..],
+        ),
+    ] {
+        let mut zw = zip::ZipWriter::new(fs::File::create(dir.join(name)).unwrap());
+        zw.start_file("attribution.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(json).unwrap();
+        zw.finish().unwrap();
+    }
+    let c = check(&doctor(&game), "crash_reports").clone();
+    assert_eq!(c.status, Status::Warn);
+    let all = text(&c);
+    assert!(all.contains("bad_dll_mod"), "{c:#?}");
+    assert!(all.contains("no mod named"), "{c:#?}");
+    assert!(!all.contains("named: unknown"), "{c:#?}");
+    assert!(c.codes.contains(&"FX-E405".to_owned()));
+}
+
 #[test]
 fn vortex_missing_files_warn() {
     let tmp = tempfile::tempdir().unwrap();

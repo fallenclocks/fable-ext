@@ -1993,7 +1993,12 @@ fn read_attribution(zip_path: &Path) -> (Option<String>, Option<String>) {
             .map(str::to_owned)
             .filter(|x| !x.is_empty())
     };
-    (s("error_code").or_else(|| s("code")), s("mod_id"))
+    // FableExt's own reports name the mod in `mod_id`; Sledgehammer's (on
+    // `[core] runtime = "sledgehammer"`) in `owner`.
+    let owner = s("mod_id")
+        .or_else(|| s("owner"))
+        .filter(|m| m != "unknown");
+    (s("error_code").or_else(|| s("code")), owner)
 }
 
 #[cfg(test)]

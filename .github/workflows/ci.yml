@@ -516,91 +516,106 @@ jobs:
           # Address library + host-owned hooks: a Lua mod and a native plugin hook two
           # functions in the dummy host by stable ID; a mod requiring a missing ID is
           # disabled alone (FX-E304).
-          $addrRun = Join-Path $stageRoot "run_addrlib-hook"
-          $addrMods = Join-Path $addrRun "FableExtMods"
-          New-Item -ItemType Directory -Force -Path "$addrMods/_bin", "$addrMods/_config", "$addrMods/_runtime/logs" | Out-Null
-          Copy-Item "$stageRoot/dummy-dx12-host.exe" "$addrRun/dummy-dx12-host.exe" -Force
-          Copy-Item "$stageRoot/version.dll" "$addrRun/version.dll" -Force
-          Copy-Item "$stageRoot/FableExtMods/_bin/*" "$addrMods/_bin/" -Force
-          # Staged outside the mods folder: the host writes the manifest and copies the DLL in
-          # after the first (empty) proxy boot, so that boot never sees a mod without a manifest.
-          Copy-Item target/debug/addr_hook_test_plugin.dll "$addrRun/ci_addr_native.dll" -Force
-          Push-Location $addrRun
-          try {
-            & "$addrRun/dummy-dx12-host.exe" --mode addrlib-hook --mods-dir $addrMods
-            if ($LASTEXITCODE -ne 0) {
-              Get-Content "$addrMods/_runtime/logs/fablex.jsonl" -ErrorAction SilentlyContinue
-              throw "dummy-dx12-host --mode addrlib-hook failed with exit code $LASTEXITCODE"
-            }
-          } finally {
-            Pop-Location
-          }
-
-          $sehRun = Join-Path $stageRoot "run_seh-crash"
-          $sehMods = Join-Path $sehRun "FableExtMods"
-          New-Item -ItemType Directory -Force -Path "$sehMods/_bin", "$sehMods/_runtime/crash_reports", "$sehMods/_runtime/logs", "$sehMods/ci_faulty_native/plugins" | Out-Null
-          Copy-Item "$stageRoot/dummy-dx12-host.exe" "$sehRun/dummy-dx12-host.exe" -Force
-          Copy-Item "$stageRoot/version.dll" "$sehRun/version.dll" -Force
-          Copy-Item "$stageRoot/FableExtMods/_bin/*" "$sehMods/_bin/" -Force
-
-          $faultyDll = Get-ChildItem target/debug -Filter "*faulty*.dll" | Select-Object -First 1
-          if (-not $faultyDll) { throw "Missing faulty-test-plugin DLL in target/debug" }
-          Copy-Item $faultyDll.FullName "$sehMods/ci_faulty_native/plugins/ci_faulty_native.dll" -Force
-          @'
-          {
-            "schema_version": 1,
-            "mod_id": "ci_faulty_native",
-            "name": "CI Faulty Native Plugin",
-            "version": "0.1.0",
-            "abi_version": "0.2",
-            "tiers": {
-              "plugins": ["plugins/ci_faulty_native.dll"]
+          # Once per runtime: `[core] runtime = "sledgehammer"` installs the same hooks
+          # through sledgehammer-hook.
+          foreach ($runtime in @("fablex", "sledgehammer")) {
+            $addrRun = Join-Path $stageRoot "run_addrlib-hook_$runtime"
+            $addrMods = Join-Path $addrRun "FableExtMods"
+            New-Item -ItemType Directory -Force -Path "$addrMods/_bin", "$addrMods/_config", "$addrMods/_runtime/logs" | Out-Null
+            Copy-Item "$stageRoot/dummy-dx12-host.exe" "$addrRun/dummy-dx12-host.exe" -Force
+            Copy-Item "$stageRoot/version.dll" "$addrRun/version.dll" -Force
+            Copy-Item "$stageRoot/FableExtMods/_bin/*" "$addrMods/_bin/" -Force
+            Set-Content -Encoding UTF8 "$addrMods/_config/fablex.toml" "[core]`nruntime = `"$runtime`"`n"
+            # Staged outside the mods folder: the host writes the manifest and copies the DLL in
+            # after the first (empty) proxy boot, so that boot never sees a mod without a manifest.
+            Copy-Item target/debug/addr_hook_test_plugin.dll "$addrRun/ci_addr_native.dll" -Force
+            Push-Location $addrRun
+            try {
+              & "$addrRun/dummy-dx12-host.exe" --mode addrlib-hook --mods-dir $addrMods
+              if ($LASTEXITCODE -ne 0) {
+                Get-Content "$addrMods/_runtime/logs/fablex.jsonl" -ErrorAction SilentlyContinue
+                throw "dummy-dx12-host --mode addrlib-hook ($runtime) failed with exit code $LASTEXITCODE"
+              }
+            } finally {
+              Pop-Location
             }
           }
-          '@ | Set-Content -Encoding UTF8 "$sehMods/ci_faulty_native/manifest.json"
 
-          Push-Location $sehRun
-          try {
-            $ErrorActionPreference = "Continue"
-            & "$sehRun/dummy-dx12-host.exe" --mode seh-crash --mods-dir $sehMods
-            $sehRc = $LASTEXITCODE
-            $ErrorActionPreference = "Stop"
-          } finally {
-            Pop-Location
-          }
-          if ($sehRc -eq 0) {
-            throw "dummy-dx12-host --mode seh-crash unexpectedly exited 0"
-          }
-          $zips = @(Get-ChildItem "$sehMods/_runtime/crash_reports" -Filter "crash_report_*.zip")
-          if ($zips.Count -eq 0) {
-            throw "Expected crash_report_*.zip after seh-crash (rc=$sehRc)"
-          }
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = [System.IO.Compression.ZipFile]::OpenRead($zips[0].FullName)
-          try {
-            $entryNames = @($zip.Entries | ForEach-Object { $_.Name })
-            foreach ($req in @("crash.dmp", "attribution.json", "load_order.json", "mod_graph.json", "domains.json", "environment.json", "recent_logs.jsonl")) {
-              if ($entryNames -notcontains $req) {
-                throw "Crash bundle $($zips[0].Name) missing required entry '$req' (found: $($entryNames -join ', '))"
+          # Once per runtime: on "sledgehammer" the plugin call runs in sledgehammer-seh's
+          # guard and the report comes from its crashwatch, through the same watcher exe.
+          foreach ($runtime in @("fablex", "sledgehammer")) {
+            $sehRun = Join-Path $stageRoot "run_seh-crash_$runtime"
+            $sehMods = Join-Path $sehRun "FableExtMods"
+            New-Item -ItemType Directory -Force -Path "$sehMods/_bin", "$sehMods/_config", "$sehMods/_runtime/crash_reports", "$sehMods/_runtime/logs", "$sehMods/ci_faulty_native/plugins" | Out-Null
+            Copy-Item "$stageRoot/dummy-dx12-host.exe" "$sehRun/dummy-dx12-host.exe" -Force
+            Copy-Item "$stageRoot/version.dll" "$sehRun/version.dll" -Force
+            Copy-Item "$stageRoot/FableExtMods/_bin/*" "$sehMods/_bin/" -Force
+            Set-Content -Encoding UTF8 "$sehMods/_config/fablex.toml" "[core]`nruntime = `"$runtime`"`n"
+
+            $faultyDll = Get-ChildItem target/debug -Filter "*faulty*.dll" | Select-Object -First 1
+            if (-not $faultyDll) { throw "Missing faulty-test-plugin DLL in target/debug" }
+            Copy-Item $faultyDll.FullName "$sehMods/ci_faulty_native/plugins/ci_faulty_native.dll" -Force
+            @'
+            {
+              "schema_version": 1,
+              "mod_id": "ci_faulty_native",
+              "name": "CI Faulty Native Plugin",
+              "version": "0.1.0",
+              "abi_version": "0.2",
+              "tiers": {
+                "plugins": ["plugins/ci_faulty_native.dll"]
               }
             }
-            $dmpEntry = $zip.GetEntry("crash.dmp")
-            $dmpStream = $dmpEntry.Open()
-            $magic = New-Object byte[] 4
-            [void]$dmpStream.Read($magic, 0, 4)
-            $dmpStream.Dispose()
-            if ([System.Text.Encoding]::ASCII.GetString($magic) -ne "MDMP") {
-              throw "crash.dmp does not start with MDMP magic"
+          '@ | Set-Content -Encoding UTF8 "$sehMods/ci_faulty_native/manifest.json"
+
+            Push-Location $sehRun
+            try {
+              $ErrorActionPreference = "Continue"
+              & "$sehRun/dummy-dx12-host.exe" --mode seh-crash --mods-dir $sehMods
+              $sehRc = $LASTEXITCODE
+              $ErrorActionPreference = "Stop"
+            } finally {
+              Pop-Location
             }
-            $attrStream = $zip.GetEntry("attribution.json").Open()
-            $attrReader = New-Object System.IO.StreamReader($attrStream)
-            $attrText = $attrReader.ReadToEnd()
-            $attrReader.Dispose()
-            if (($attrText -notmatch "ci_faulty_native") -or ($attrText -notmatch "FX-E405")) {
-              throw "attribution.json missing ci_faulty_native or FX-E405: $attrText"
+            if ($sehRc -eq 0) {
+              throw "dummy-dx12-host --mode seh-crash ($runtime) unexpectedly exited 0"
             }
-          } finally {
-            $zip.Dispose()
+            $zips = @(Get-ChildItem "$sehMods/_runtime/crash_reports" -Filter "crash_report_*.zip")
+            if ($zips.Count -eq 0) {
+              throw "Expected crash_report_*.zip after seh-crash (rc=$sehRc)"
+            }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($zips[0].FullName)
+            try {
+              $entryNames = @($zip.Entries | ForEach-Object { $_.Name })
+              foreach ($req in @("crash.dmp", "attribution.json", "load_order.json", "mod_graph.json", "domains.json", "environment.json", "recent_logs.jsonl")) {
+                if ($entryNames -notcontains $req) {
+                  throw "Crash bundle $($zips[0].Name) missing required entry '$req' (found: $($entryNames -join ', '))"
+                }
+              }
+              $dmpEntry = $zip.GetEntry("crash.dmp")
+              $dmpStream = $dmpEntry.Open()
+              $magic = New-Object byte[] 4
+              [void]$dmpStream.Read($magic, 0, 4)
+              $dmpStream.Dispose()
+              if ([System.Text.Encoding]::ASCII.GetString($magic) -ne "MDMP") {
+                throw "crash.dmp does not start with MDMP magic"
+              }
+              $attrStream = $zip.GetEntry("attribution.json").Open()
+              $attrReader = New-Object System.IO.StreamReader($attrStream)
+              $attrText = $attrReader.ReadToEnd()
+              $attrReader.Dispose()
+              if (($attrText -notmatch "ci_faulty_native") -or ($attrText -notmatch "FX-E405")) {
+                throw "attribution.json missing ci_faulty_native or FX-E405: $attrText"
+              }
+              # Sledgehammer's crashwatch names the mod in `owner`, FableExt's in `mod_id`.
+              $ownerKey = if ($runtime -eq "sledgehammer") { '"owner"' } else { '"mod_id"' }
+              if ($attrText -notmatch [regex]::Escape($ownerKey)) {
+                throw "attribution.json ($runtime) has no $ownerKey key: $attrText"
+              }
+            } finally {
+              $zip.Dispose()
+            }
+            Write-Host "Verified live SEH crash bundle ($runtime): $($zips[0].FullName) (rc=$sehRc, entries=$($entryNames.Count))"
           }
-          Write-Host "Verified live SEH crash bundle: $($zips[0].FullName) (rc=$sehRc, entries=$($entryNames.Count))"
           exit 0

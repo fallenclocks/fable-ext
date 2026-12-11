@@ -256,10 +256,25 @@ mod win_crashwatch {
 fn main() {
     #[cfg(windows)]
     {
+        // A session started on `[core] runtime = "sledgehammer"` has Sledgehammer's
+        // shared-memory layout; its watcher is Sledgehammer's, under this file name.
+        if sledgehammer_session() {
+            std::process::exit(sledgehammer_seh::crashwatch::watcher::run(
+                "fablex-crashwatch",
+            ));
+        }
         std::process::exit(win_crashwatch::run());
     }
     #[cfg(not(windows))]
     {
         eprintln!("fablex-crashwatch is a Windows x64 out-of-process minidump watcher");
     }
+}
+
+/// Whether the host passed a Sledgehammer session's `--shm` name.
+#[cfg(windows)]
+fn sledgehammer_session() -> bool {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    args.windows(2)
+        .any(|w| w[0] == "--shm" && fablex_core::crashwatch_session::is_sledgehammer_shm(&w[1]))
 }
