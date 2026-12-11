@@ -9,8 +9,11 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod api_docs;
 pub mod api_json;
 mod bindings;
+mod character;
+mod character_lua;
 pub mod codegen;
 pub mod console;
 pub mod deprecation;
@@ -38,14 +41,18 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_sdk::CRATE_NAME,
     fablex_bridge_api::CRATE_NAME,
     fablex_scene::CRATE_NAME,
+    fablex_character::CRATE_NAME,
     fablex_addrlib::CRATE_NAME,
 ];
 
 pub use api_json::{generate_api_json, lua_api, LuaApi};
+pub use character::CharacterStats;
 pub use codegen::generate_luals_stubs;
 pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
 pub use deprecation::{Deprecation, DEPRECATED_LUA_API};
-pub use events::{EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH};
+pub use events::{
+    ActorFilter, ActorSubject, EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH,
+};
 pub use frame::{FrameEvent, FrameReport, FrameSettings, ModFrameStats};
 pub use host::{ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};

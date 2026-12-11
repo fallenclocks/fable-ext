@@ -27,6 +27,7 @@ EXPECTED_CRATES: frozenset[str] = frozenset(
         "fablex-bxml",
         "fablex-addrlib",
         "fablex-settings-menu",
+        "fablex-character",
     }
 )
 
@@ -37,8 +38,16 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
     "fablex-bridge-api": frozenset({"fablex-abi", "fablex-sdk"}),
     "fablex-addrlib": frozenset({"fablex-bridge-api"}),
     "fablex-scene": frozenset({"fablex-abi", "fablex-sdk", "fablex-bridge-api", "fablex-addrlib"}),
+    "fablex-character": frozenset({"fablex-sdk", "fablex-bridge-api", "fablex-scene"}),
     "fablex-script": frozenset(
-        {"fablex-abi", "fablex-sdk", "fablex-bridge-api", "fablex-scene", "fablex-addrlib"}
+        {
+            "fablex-abi",
+            "fablex-sdk",
+            "fablex-bridge-api",
+            "fablex-scene",
+            "fablex-addrlib",
+            "fablex-character",
+        }
     ),
     "fablex-cli": frozenset(
         {
@@ -47,6 +56,7 @@ ALLOWED_DAG_EDGES: dict[str, frozenset[str]] = {
             "forzatech-formats",
             "fablex-bridge-api",
             "fablex-scene",
+            "fablex-character",
             "fablex-script",
             "fablex-bxml",
             "fablex-addrlib",

@@ -219,6 +219,32 @@ pub struct CheckArgs {
     /// capabilities are always included.
     #[arg(long, value_name = "LIST")]
     pub capabilities: Option<String>,
+    /// What-if for one actor template, with no game running: which body rules match, which
+    /// mod wins and why. Prints that instead of the report (still exits non-zero on errors).
+    #[arg(long, value_name = "TEMPLATE_ID")]
+    pub explain_template: Option<String>,
+    /// With `--explain-template`: an actor fact, `name=value` (body_type, species, faction,
+    /// age_class, area). Repeatable.
+    #[arg(
+        long = "explain-fact",
+        value_name = "NAME=VALUE",
+        requires = "explain_template"
+    )]
+    pub explain_facts: Vec<String>,
+    /// With `--explain-template`: an equipped item, `slot=item_id`. Repeatable.
+    #[arg(
+        long = "explain-wear",
+        value_name = "SLOT=ITEM",
+        requires = "explain_template"
+    )]
+    pub explain_wear: Vec<String>,
+    /// With `--explain-template`: the persistent actor ID, so weighted and `chance` picks
+    /// resolve to the value the game would choose.
+    #[arg(long, value_name = "ID", requires = "explain_template")]
+    pub explain_actor_id: Option<u64>,
+    /// With `--explain-template`: the save's character seed (default 0).
+    #[arg(long, value_name = "SEED", requires = "explain_template")]
+    pub explain_seed: Option<u64>,
 }
 
 /// Arguments for `fablex inspect`.

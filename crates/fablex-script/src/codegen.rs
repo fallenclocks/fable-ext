@@ -208,9 +208,12 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
         "---@class FablexEvents\n\
          local FablexEvents = {{}}\n\n\
          ---Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM.\n\
+         ---For `actor.*` topics pass a filter first, so actors you do not care about cost nothing:\n\
+         ---`fablex.events.on(\"actor.model_ready\", {{ templates = {{ \"guard\" }} }}, fn)`.\n\
          ---@param topic string\n\
          ---@param handler fun(payload: FablexJsonValue, topic: string)\n\
          ---@return integer subscription_id\n\
+         ---@overload fun(topic: string, filter: FablexActorFilter, handler: fun(payload: FablexActorEvent, topic: string)): integer\n\
          function FablexEvents.on(topic, handler) end\n\n\
          ---Removes a subscription made with `fablex.events.on`.\n\
          ---@param subscription_id integer\n\
@@ -218,10 +221,111 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          function FablexEvents.off(subscription_id) end\n\n\
          ---Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a\n\
          ---prefix (`\"my_mod.something\"`) so topics from different mods do not collide.\n\
+         ---`actor.*` topics are sent by the core only.\n\
          ---@param topic string\n\
          ---@param payload? FablexJsonValue\n\
          ---@return integer delivered_count\n\
          function FablexEvents.emit(topic, payload) end\n"
+    )
+    .expect("in-memory write");
+
+    // Character data: actors, tags, bodies
+    writeln!(
+        out,
+        "---An actor: a handle (integer, goes stale when the actor unloads), a persistent ID\n\
+         ---(decimal string) or a table with `handle`, `id` or `persistent_id`.\n\
+         ---@alias FablexActorRef integer|string|{{handle?: integer, id?: integer|string, persistent_id?: integer|string}}\n\n\
+         ---@class FablexActorFilter\n\
+         ---@field templates? string[] the actor's template is one of these\n\
+         ---@field tags? string[] same as tags_any\n\
+         ---@field tags_any? string[] the actor carries at least one of these tags\n\
+         ---@field tags_all? string[] the actor carries every one of these tags\n\n\
+         ---@class FablexActorEvent\n\
+         ---@field actor integer handle\n\
+         ---@field id string persistent actor ID\n\
+         ---@field template string\n\n\
+         ---@class FablexActorFacts\n\
+         ---@field handle integer\n\
+         ---@field id string persistent actor ID\n\
+         ---@field persistent_id string same as id\n\
+         ---@field template string\n\
+         ---@field body_type string\n\
+         ---@field species string\n\
+         ---@field faction string\n\
+         ---@field age_class \"adult\"|\"child\"|\"unknown\"\n\
+         ---@field area string\n\n\
+         ---@class FablexActors\n\
+         local FablexActors = {{}}\n\n\
+         ---Read-only facts about a loaded actor, or nil when it is not loaded.\n\
+         ---@param actor FablexActorRef\n\
+         ---@return FablexActorFacts?\n\
+         function FablexActors.get(actor) end\n\n\
+         ---The player's handle, or nil before the player exists.\n\
+         ---@return integer?\n\
+         function FablexActors.player() end\n\n\
+         ---Iterates loaded actors (handles), optionally filtered.\n\
+         ---@param filter? FablexActorFilter\n\
+         ---@return fun(): integer?\n\
+         function FablexActors.loaded(filter) end\n\n\
+         ---@class FablexTagInfo\n\
+         ---@field tag string\n\
+         ---@field mod string\n\
+         ---@field description string\n\n\
+         ---@class FablexTags\n\
+         local FablexTags = {{}}\n\n\
+         ---Every tag the actor carries, built-in `core:` tags included.\n\
+         ---@param actor FablexActorRef\n\
+         ---@return string[]\n\
+         function FablexTags.of(actor) end\n\n\
+         ---@param actor FablexActorRef\n\
+         ---@param tag string `<mod_id>:<name>`\n\
+         ---@return boolean\n\
+         function FablexTags.has(actor, tag) end\n\n\
+         ---Tags attached to an item ID.\n\
+         ---@param item_id string\n\
+         ---@return string[]\n\
+         function FablexTags.item(item_id) end\n\n\
+         ---Every tag any loaded mod defines.\n\
+         ---@return FablexTagInfo[]\n\
+         function FablexTags.defined() end\n\n\
+         ---@class FablexBodyPackageInfo\n\
+         ---@field id string\n\
+         ---@field family string\n\
+         ---@field mod string\n\
+         ---@field description string\n\
+         ---@field mesh string virtual path the package is served at\n\n\
+         ---@class FablexBodyDecision\n\
+         ---@field registry string\n\
+         ---@field value? string package ID, nil for the vanilla body\n\
+         ---@field source \"excluded\"|\"explicit\"|\"rule\"|\"vanilla\"\n\
+         ---@field source_mod? string\n\
+         ---@field rule_id? string\n\
+         ---@field reason string\n\
+         ---@field code? string\n\
+         ---@field losers table[]\n\n\
+         ---@class FablexBodies\n\
+         local FablexBodies = {{}}\n\n\
+         ---Every registered body package.\n\
+         ---@return FablexBodyPackageInfo[]\n\
+         function FablexBodies.list() end\n\n\
+         ---Which body the actor has and why, or nil when it is not loaded.\n\
+         ---@param actor FablexActorRef\n\
+         ---@return FablexBodyDecision?\n\
+         function FablexBodies.get(actor) end\n\n\
+         ---Assigns a body package to one actor, stored in this mod's per-actor co-save.\n\
+         ---Returns \"applied\", \"pending\" (applied when the actor's model is ready) or\n\
+         ---\"not_applied_yet\" (this game build has no `bodies.assign` capability yet), or\n\
+         ---nil and an `FX-E602`, `FX-I613` or `FX-E611` message.\n\
+         ---@param actor FablexActorRef\n\
+         ---@param package string\n\
+         ---@param opts? {{exclusive?: boolean}}\n\
+         ---@return \"applied\"|\"pending\"|\"not_applied_yet\"|nil status\n\
+         ---@return string? error\n\
+         function FablexBodies.assign(actor, package, opts) end\n\n\
+         ---Removes this mod's assignment. Returns true if there was one.\n\
+         ---@param actor FablexActorRef\n\
+         ---@return boolean\n\
+         function FablexBodies.clear(actor) end\n"
     )
     .expect("in-memory write");
 
@@ -262,27 +366,34 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field material_vpath? string\n\n\
          ---@class FablexCharacterDomain\n\
          local FablexCharacterDomain = {{}}\n\n\
+         ---Shows `model_vpath` in an equipment slot of `entity`, replacing the slot's current mesh.\n\
          ---@param entity integer\n\
          ---@param slot FablexCharacterSlot\n\
          ---@param model_vpath string\n\
          function FablexCharacterDomain.set_slot_mesh(entity, slot, model_vpath) end\n\n\
+         ---Removes a mesh set with `set_slot_mesh`, so the slot shows the game's own mesh again.\n\
          ---@param entity integer\n\
          ---@param slot FablexCharacterSlot\n\
          function FablexCharacterDomain.clear_slot_mesh(entity, slot) end\n\n\
+         ---The mesh path set on a slot with `set_slot_mesh`, or nil.\n\
          ---@param entity integer\n\
          ---@param slot FablexCharacterSlot\n\
          ---@return string?\n\
          function FablexCharacterDomain.get_slot_mesh(entity, slot) end\n\n\
+         ---Sets a body morph weight on `entity`.\n\
          ---@param entity integer\n\
          ---@param morph_id string\n\
          ---@param weight number\n\
          function FablexCharacterDomain.set_morph_weight(entity, morph_id, weight) end\n\n\
+         ---Reads a body morph weight of `entity`.\n\
          ---@param entity integer\n\
          ---@param morph_id string\n\
          ---@return number\n\
          function FablexCharacterDomain.get_morph_weight(entity, morph_id) end\n\n\
+         ---Adds an item to the wardrobe list other mods and menus can pick from.\n\
          ---@param item FablexWardrobeItem\n\
          function FablexCharacterDomain.register_wardrobe_item(item) end\n\n\
+         ---Every wardrobe item registered this session, by any mod.\n\
          ---@return FablexWardrobeItem[]\n\
          function FablexCharacterDomain.list_wardrobe() end\n"
     )
@@ -299,12 +410,16 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field kind FablexMenuEventKind\n\n\
          ---@class FablexUiDomain\n\
          local FablexUiDomain = {{}}\n\n\
+         ---Whether the FableExt overlay is on (`ui.overlay_enabled` in the runtime config).\n\
          ---@return boolean\n\
          function FablexUiDomain.is_overlay_enabled() end\n\n\
+         ---Asks the overlay to take keyboard, mouse or gamepad input away from the game.\n\
          ---@param state FablexInputCaptureState\n\
          function FablexUiDomain.set_input_capture(state) end\n\n\
+         ---Which input the overlay currently takes from the game.\n\
          ---@return FablexInputCaptureState\n\
          function FablexUiDomain.get_input_capture() end\n\n\
+         ---Calls `callback` when a game menu opens or closes.\n\
          ---@param callback fun(ev: FablexMenuEvent)\n\
          ---@return integer handle\n\
          function FablexUiDomain.on_menu_event(callback) end\n"
@@ -322,6 +437,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field reputation_modifier number\n\n\
          ---@class FablexEconomyDomain\n\
          local FablexEconomyDomain = {{}}\n\n\
+         ---Calls `callback` when a shop prices an item. Change `ev.final_price` to change the price.\n\
          ---@param callback fun(ev: FablexPriceCalcEvent): FablexHookControl?\n\
          ---@param priority? integer\n\
          ---@return integer handle\n\
@@ -338,20 +454,25 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field current_affinity number\n\n\
          ---@class FablexNpcSocialDomain\n\
          local FablexNpcSocialDomain = {{}}\n\n\
+         ---Stores a number an NPC remembers about the player under `flag`.\n\
          ---@param npc_id string\n\
          ---@param flag string\n\
          ---@param value integer\n\
          function FablexNpcSocialDomain.set_memory_flag(npc_id, flag, value) end\n\n\
+         ---Reads a flag set with `set_memory_flag`, or nil.\n\
          ---@param npc_id string\n\
          ---@param flag string\n\
          ---@return integer?\n\
          function FablexNpcSocialDomain.get_memory_flag(npc_id, flag) end\n\n\
+         ---Sets the player's reputation in a settlement.\n\
          ---@param settlement_id string\n\
          ---@param reputation number\n\
          function FablexNpcSocialDomain.set_settlement_reputation(settlement_id, reputation) end\n\n\
+         ---The player's reputation in a settlement.\n\
          ---@param settlement_id string\n\
          ---@return number\n\
          function FablexNpcSocialDomain.get_settlement_reputation(settlement_id) end\n\n\
+         ---Calls `callback` when an NPC's opinion of the player changes.\n\
          ---@param callback fun(ev: FablexNpcRelationshipEvent): FablexHookControl?\n\
          ---@param priority? integer\n\
          ---@return integer handle\n\
@@ -370,14 +491,17 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field is_critical boolean\n\n\
          ---@class FablexCombatDomain\n\
          local FablexCombatDomain = {{}}\n\n\
+         ---Overrides one stat of a weapon type for this session.\n\
          ---@param weapon_id string\n\
          ---@param stat_name string\n\
          ---@param value number\n\
          function FablexCombatDomain.override_weapon_stat(weapon_id, stat_name, value) end\n\n\
+         ---The value set with `override_weapon_stat`, or nil.\n\
          ---@param weapon_id string\n\
          ---@param stat_name string\n\
          ---@return number?\n\
          function FablexCombatDomain.get_weapon_stat_override(weapon_id, stat_name) end\n\n\
+         ---Calls `callback` before damage is applied. Change `ev.final_damage` to change it.\n\
          ---@param callback fun(ev: FablexCombatDamageEvent): FablexHookControl?\n\
          ---@param priority? integer\n\
          ---@return integer handle\n\
@@ -397,28 +521,37 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field unlocked boolean\n\n\
          ---@class FablexWorldDomain\n\
          local FablexWorldDomain = {{}}\n\n\
+         ---Moves a quest to `stage`.\n\
          ---@param quest_id string\n\
          ---@param stage integer\n\
          function FablexWorldDomain.set_quest_stage(quest_id, stage) end\n\n\
+         ---A quest's current stage, or nil if the quest is unknown.\n\
          ---@param quest_id string\n\
          ---@return integer?\n\
          function FablexWorldDomain.get_quest_stage(quest_id) end\n\n\
+         ---Sets the time of day, in hours.\n\
          ---@param hours number\n\
          function FablexWorldDomain.set_time_of_day(hours) end\n\n\
+         ---The time of day in hours, or nil when the game does not report one.\n\
          ---@return number?\n\
          function FablexWorldDomain.get_time_of_day() end\n\n\
+         ---Forces a weather; nil gives control back to the game.\n\
          ---@param weather_id? string\n\
          function FablexWorldDomain.set_weather_override(weather_id) end\n\n\
+         ---The weather set with `set_weather_override`, or nil.\n\
          ---@return string?\n\
          function FablexWorldDomain.get_weather_override() end\n\n\
+         ---Plays `override_vpath` wherever the game plays the sound cue `cue_vpath`.\n\
          ---@param cue_vpath string\n\
          ---@param override_vpath string\n\
          ---@return integer handle\n\
          function FablexWorldDomain.mount_audio_override(cue_vpath, override_vpath) end\n\n\
+         ---Calls `callback` when any quest changes stage.\n\
          ---@param callback fun(ev: FablexQuestStageEvent): FablexHookControl?\n\
          ---@param priority? integer\n\
          ---@return integer handle\n\
          function FablexWorldDomain.on_quest_stage(callback, priority) end\n\n\
+         ---Calls `callback` when the player opens or fails to open a demon door.\n\
          ---@param callback fun(ev: FablexDemonDoorEvent): FablexHookControl?\n\
          ---@param priority? integer\n\
          ---@return integer handle\n\
@@ -448,6 +581,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@return integer? address\n\
          ---@return string? error\n\
          function FablexAddr.resolve_id(id) end\n\n\
+         ---The running game build and how many of the ID table's IDs resolved on it.\n\
          ---@return FablexBuildInfo\n\
          function FablexAddr.build_info() end\n\n\
          ---Hooks the function behind `id`. The callback receives the first four\n\
@@ -459,6 +593,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param callback fun(args: integer[], original: fun(a1?: integer, a2?: integer, a3?: integer, a4?: integer): integer): integer?\n\
          ---@return integer handle\n\
          function FablexAddr.hook(id, callback) end\n\n\
+         ---Removes a hook made with `fablex.addr.hook`. Returns true if it was installed.\n\
          ---@param handle integer\n\
          ---@return boolean removed\n\
          function FablexAddr.unhook(handle) end\n\n\
@@ -548,6 +683,9 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field domains FablexDomains\n\
          ---@field addr FablexAddr\n\
          ---@field interop FablexInterop\n\
+         ---@field actors FablexActors\n\
+         ---@field tags FablexTags\n\
+         ---@field bodies FablexBodies\n\
          fablex = {{}}\n\
          fablex.log = FablexLog\n\
          fablex.mod = FablexModInfo\n\
@@ -557,7 +695,10 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          fablex.hooks = FablexHooks\n\
          fablex.domains = FablexDomains\n\
          fablex.addr = FablexAddr\n\
-         fablex.interop = FablexInterop\n\n\
+         fablex.interop = FablexInterop\n\
+         fablex.actors = FablexActors\n\
+         fablex.tags = FablexTags\n\
+         fablex.bodies = FablexBodies\n\n\
          ---True when the running engine bridge offers capability `name`\n\
          ---(for example \"core.interop\", \"cosave.actor\", \"actors.identity\").\n\
          ---@param name string\n\

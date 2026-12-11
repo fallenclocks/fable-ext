@@ -16,6 +16,8 @@
 //! | `types [filter]` | RTTI types from the configured [`Explorer`] |
 //! | `type <name>` | one type: bases, vtable slots, known fields and IDs, live instances |
 //! | `inspect <0xaddr or data id>` | read-only view of one live object |
+//! | `actor list` | loaded actors |
+//! | `actor explain player\|<handle>` | which mod and rule set the actor's body, with losers |
 //! | `clear` | clear the visible buffer |
 //! | `lua <code>` | run Lua in the console VM (same as plain input) |
 //! | `run <mod_id> <code>` | run Lua inside that mod's VM |
@@ -519,6 +521,7 @@ impl Console {
             "types" => self.cmd_types(rest),
             "type" => self.cmd_type(rest),
             "inspect" => self.cmd_inspect(rest),
+            "actor" => self.cmd_actor(rest),
             "clear" => {
                 self.lines.clear();
                 self.dirty = true;
@@ -557,9 +560,61 @@ impl Console {
         self.out("type <name>           show a type's bases, vtable, fields, IDs, instances");
         self.out("inspect <0xaddr|id>   show a live object (read-only)");
         self.out("perf                  show each Lua mod's time per frame, slowest first");
+        self.out("actor list            list loaded actors (handle, template)");
+        self.out("actor explain <who>   say which mod and rule set an actor's body and more (who: player or a handle)");
         self.out("clear                 clear the console");
         self.out("lua <code>            run Lua in the console VM (plain input does too)");
         self.out("run <mod_id> <code>   run Lua inside a mod's VM (errors quarantine that mod)");
+    }
+
+    fn cmd_actor(&mut self, rest: &str) {
+        let (sub, arg) = split_word(rest);
+        let host = Arc::clone(&self.host);
+        let Some(world) = host.engine_bridge().actor_world() else {
+            self.out_error(
+                "actors are not available on this game build yet (capability actors.events)",
+            );
+            return;
+        };
+        match sub {
+            "list" => {
+                let handles = world.loaded();
+                if handles.is_empty() {
+                    self.out("no actors loaded");
+                }
+                for h in handles.into_iter().take(200) {
+                    if let Some(f) = world.facts(h) {
+                        self.out(&format!(
+                            "{:<12} {}  (id {})",
+                            h.to_raw(),
+                            f.template_id,
+                            f.id
+                        ));
+                    }
+                }
+            }
+            "explain" => {
+                let handle = match arg {
+                    "" | "player" => world.player(),
+                    raw => raw
+                        .parse::<u64>()
+                        .ok()
+                        .map(fablex_bridge_api::ActorHandle::from_raw),
+                };
+                let Some(handle) = handle else {
+                    self.out_error("usage: actor explain player|<handle>  (handles: actor list)");
+                    return;
+                };
+                let Some(info) = host.actor_explain(handle) else {
+                    self.out_error(&format!("no loaded actor with handle {}", handle.to_raw()));
+                    return;
+                };
+                for line in explain_lines(&info) {
+                    self.out(&line);
+                }
+            }
+            _ => self.out_error("usage: actor list | actor explain player|<handle>"),
+        }
     }
 
     fn cmd_mods(&mut self) {
@@ -814,6 +869,82 @@ fn split_word(s: &str) -> (&str, &str) {
         Some((w, rest)) => (w, rest.trim_start()),
         None => (s, ""),
     }
+}
+
+/// Human-readable lines for `actor explain` (sections for registries that do not exist yet
+/// are absent).
+#[must_use]
+pub fn explain_lines(info: &JsonValue) -> Vec<String> {
+    let s = |v: &JsonValue| match v {
+        JsonValue::String(s) => s.clone(),
+        JsonValue::Null => String::new(),
+        other => other.to_string(),
+    };
+    let mut out = vec![format!(
+        "actor {} (id {}), template {}",
+        s(&info["handle"]),
+        s(&info["id"]),
+        s(&info["template"])
+    )];
+    let f = &info["facts"];
+    out.push(format!(
+        "  facts: body_type={} species={} faction={} age_class={} area={}",
+        s(&f["body_type"]),
+        s(&f["species"]),
+        s(&f["faction"]),
+        s(&f["age_class"]),
+        s(&f["area"])
+    ));
+    if let Some(tags) = info["tags"].as_array() {
+        let names: Vec<String> = tags.iter().map(s).collect();
+        out.push(format!("  tags: {}", names.join(", ")));
+    }
+    if let Some(eq) = info["equipment"].as_array() {
+        for e in eq {
+            out.push(format!("  wears {} in {}", s(&e["item"]), s(&e["slot"])));
+        }
+    }
+    if !info["excluded_by"].is_null() {
+        out.push(format!(
+            "  excluded by the user's exclusion list ({}) [FX-I613]",
+            s(&info["excluded_by"])
+        ));
+    }
+    let body = &info["body"];
+    if !body.is_null() {
+        let value = body["value"].as_str().unwrap_or("vanilla");
+        let mut line = format!("  body: {value}");
+        if let Some(m) = body["source_mod"].as_str() {
+            line.push_str(&format!("  mod {m}"));
+        }
+        if let Some(r) = body["rule_id"].as_str() {
+            line.push_str(&format!("  rule {r}"));
+        }
+        out.push(line);
+        out.push(format!("    why: {}", s(&body["reason"])));
+        if let Some(code) = body["code"].as_str() {
+            out.push(format!("    code: {code} (fablex explain {code})"));
+        }
+        for l in body["losers"].as_array().into_iter().flatten() {
+            let what = l["rule_id"]
+                .as_str()
+                .map(|r| format!("rule {r}"))
+                .or_else(|| l["value"].as_str().map(|v| format!("assignment {v}")))
+                .unwrap_or_default();
+            out.push(format!(
+                "    lost: {what} ({}) - {}",
+                s(&l["mod_id"]),
+                s(&l["why"])
+            ));
+        }
+    }
+    if info["pending_writes"].as_u64().unwrap_or(0) > 0 {
+        out.push(format!(
+            "  pending writes: {} (applied at the next model build)",
+            s(&info["pending_writes"])
+        ));
+    }
+    out
 }
 
 /// Formats a diagnostic as a single line plus its mapped level.
