@@ -158,13 +158,15 @@ impl HookBackend for SledgehammerHooks {
     }
 }
 
-/// Returns the hook backend for `runtime`: FableExt's own ([`platform_backend`]) or
-/// Sledgehammer's ([`SledgehammerHooks`]).
+/// Returns the hook backend for `runtime`: Sledgehammer's ([`SledgehammerHooks`]) when
+/// `runtime` runs the hooks part on Sledgehammer, otherwise FableExt's own
+/// ([`platform_backend`]).
 #[must_use]
 pub fn platform_backend_for(runtime: crate::CoreRuntime) -> Box<dyn HookBackend> {
-    match runtime {
-        crate::CoreRuntime::Fablex => platform_backend(),
-        crate::CoreRuntime::Sledgehammer => Box::new(SledgehammerHooks::platform()),
+    if runtime.runs_on_sledgehammer(crate::SledgehammerPart::Hooks) {
+        Box::new(SledgehammerHooks::platform())
+    } else {
+        platform_backend()
     }
 }
 

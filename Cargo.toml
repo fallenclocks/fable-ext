@@ -82,6 +82,7 @@ minhook = "0.9"
 # crates/fablex-stage/src/core_runtime.rs together (a test checks they match).
 sledgehammer-hook = { git = "https://github.com/fallenclocks/sledgehammer", rev = "13f40947f9d512070eead6a4aa3c8c78de201dab" }
 sledgehammer-seh = { git = "https://github.com/fallenclocks/sledgehammer", rev = "13f40947f9d512070eead6a4aa3c8c78de201dab" }
+sledgehammer-io = { git = "https://github.com/fallenclocks/sledgehammer", rev = "13f40947f9d512070eead6a4aa3c8c78de201dab" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

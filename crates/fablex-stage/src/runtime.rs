@@ -464,6 +464,8 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     }
 
     let flags = FablexUserFlags::load(&mods_dir);
+    // Hooks, native plugin guards and crashwatch read the runtime from here on.
+    crate::core_runtime::set_active(flags.core_runtime.active);
     let identity = probe_current_process(Some(&mods_dir.join("_runtime").join("cache")));
     let bridge_cfg = BridgeConfig {
         build_info: identity.info.clone(),
@@ -474,11 +476,13 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         dx12_hooks_enabled: true,
         mods_dir: Some(mods_dir.clone()),
         overlay_fonts: flags.overlay_fonts.clone(),
+        sledgehammer_io: flags
+            .core_runtime
+            .active
+            .runs_on_sledgehammer(crate::core_runtime::SledgehammerPart::Io),
     };
     let bridge = Arc::new(ForzaTechBridge::new(bridge_cfg));
 
-    // Hooks, native plugin guards and crashwatch read the runtime from here on.
-    crate::core_runtime::set_active(flags.core_runtime.active);
     let crashwatch = CrashWatch::start(
         flags.core_runtime.active,
         &mods_dir.join("_runtime").join("crash_reports"),
@@ -498,6 +502,8 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
             "exe": exe_name,
             "boot_thread": std::thread::current().name().unwrap_or("unnamed"),
             "runtime": flags.core_runtime.active.as_str(),
+            "sledgehammer_parts": flags.core_runtime.sledgehammer_parts(),
+            "fablex_parts": flags.core_runtime.fablex_parts(),
         })
         .to_string(),
     );

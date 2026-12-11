@@ -34,10 +34,11 @@ recon = false
 [core]
 # Which plumbing (hooks, crash handling, file and swapchain hooks, boot) FableExt runs
 # on: "fablex", its own and the default, or "sledgehammer", the shared runtime, which
-# is still being wired (today it runs function hooks, the native-plugin crash guard
-# and crash reports; the rest stays on FableExt's own code). Leave this out. Any other
-# value logs FX-W004 and FableExt runs on its own plumbing. The FX-I001 line names the
-# runtime in use. Mods see no difference either way.
+# is still being wired. Leave this out. With "sledgehammer", the parts already wired
+# (today: file, swapchain and function hooks, the native-plugin crash guard and crash
+# reports) run on Sledgehammer and the rest on FableExt's own code; the FX-I001 line
+# names the runtime and lists both sets of parts. An unknown
+# value logs FX-W004 and FableExt runs on its own plumbing. Mods see no difference.
 # runtime = "fablex"
 
 [boot]

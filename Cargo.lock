@@ -667,6 +667,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sledgehammer-hook",
+ "sledgehammer-io",
  "tempfile",
  "thiserror",
  "tracing",
@@ -1527,6 +1529,18 @@ source = "git+https://github.com/fallenclocks/sledgehammer?rev=13f40947f9d512070
 dependencies = [
  "minhook",
  "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "sledgehammer-io"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=13f40947f9d512070eead6a4aa3c8c78de201dab#13f40947f9d512070eead6a4aa3c8c78de201dab"
+dependencies = [
+ "arc-swap",
+ "sledgehammer-hook",
+ "tracing",
+ "windows",
  "windows-sys",
 ]
 

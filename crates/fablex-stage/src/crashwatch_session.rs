@@ -81,20 +81,16 @@ impl CrashWatch {
     pub fn start(runtime: CoreRuntime, crash_reports_dir: &Path) -> Option<Self> {
         #[cfg(windows)]
         {
-            match runtime {
-                CoreRuntime::Fablex => {
-                    CrashWatchSession::start(crash_reports_dir).map(Self::Fablex)
-                }
-                CoreRuntime::Sledgehammer => {
-                    match sledgehammer_seh::crashwatch::Session::start(&sledgehammer_config(
-                        crash_reports_dir,
-                    )) {
-                        Ok(session) => Some(Self::Sledgehammer(session)),
-                        Err(e) => {
-                            tracing::warn!("crashwatch did not start: {e}");
-                            None
-                        }
-                    }
+            if !runtime.runs_on_sledgehammer(crate::SledgehammerPart::Crashwatch) {
+                return CrashWatchSession::start(crash_reports_dir).map(Self::Fablex);
+            }
+            match sledgehammer_seh::crashwatch::Session::start(&sledgehammer_config(
+                crash_reports_dir,
+            )) {
+                Ok(session) => Some(Self::Sledgehammer(session)),
+                Err(e) => {
+                    tracing::warn!("crashwatch did not start: {e}");
+                    None
                 }
             }
         }

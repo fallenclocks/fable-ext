@@ -1,17 +1,13 @@
 //! The `[core] runtime` switch: which plumbing (hooks, SEH, crash handling, I/O, boot)
 //! FableExt runs on.
 //!
-//! `fablex` is FableExt's own plumbing, the default. `sledgehammer` selects the shared
-//! Sledgehammer runtime, pinned at [`SLEDGEHAMMER_REV`] in the workspace `Cargo.toml`.
-//! An unknown value logs `FX-W004` and FableExt runs on its own plumbing. FableExt's own
-//! path stays compiled in as the fallback through launch week, and mods see the same
-//! fablex ABI and ID table on both paths.
-//!
-//! On `sledgehammer` these parts run on Sledgehammer today: function hooks
-//! (`sledgehammer-hook`, see [`crate::addressing::platform_backend_for`]), the SEH guard
-//! around native plugin calls (`sledgehammer-seh`) and crash reports (`sledgehammer-seh`
-//! crashwatch, see [`crate::crashwatch_session`]). Everything else still runs on
-//! FableExt's own code on both paths.
+//! `fablex` is FableExt's own plumbing and the default. `sledgehammer` selects the
+//! shared Sledgehammer runtime, pinned at [`SLEDGEHAMMER_REV`] in the workspace
+//! `Cargo.toml`. The Sledgehammer path is wired part by part: the parts in
+//! [`SLEDGEHAMMER_WIRED`] run on Sledgehammer when it is selected, and every other part
+//! keeps running on FableExt's own code (the `FX-I001` boot line lists both). FableExt's
+//! own path stays compiled in as the fallback through launch week, and mods see the
+//! same fablex ABI and ID table on both paths.
 //!
 //! The choice is made once at Stage 0 and published with [`set_active`], so code that
 //! is not handed the runtime (the hook registry, the native plugin loader) reads it with
@@ -57,11 +53,34 @@ impl CoreRuntime {
         }
     }
 
-    /// Whether this build can run on this runtime. Both can; kept so a runtime that a
-    /// build leaves out falls back with `FX-W004`.
+    /// Whether this build can run on this runtime. `sledgehammer` is available as soon
+    /// as one part is wired; the rest run on FableExt's own code.
     #[must_use]
     pub const fn is_available(self) -> bool {
-        matches!(self, Self::Fablex | Self::Sledgehammer)
+        match self {
+            Self::Fablex => true,
+            Self::Sledgehammer => !SLEDGEHAMMER_WIRED.is_empty(),
+        }
+    }
+
+    /// Whether `part` runs on Sledgehammer this session.
+    #[must_use]
+    pub fn runs_on_sledgehammer(self, part: SledgehammerPart) -> bool {
+        self == Self::Sledgehammer && SLEDGEHAMMER_WIRED.contains(&part)
+    }
+
+    const fn to_raw(self) -> u8 {
+        match self {
+            Self::Fablex => 0,
+            Self::Sledgehammer => 1,
+        }
+    }
+
+    const fn from_raw(raw: u8) -> Self {
+        match raw {
+            1 => Self::Sledgehammer,
+            _ => Self::Fablex,
+        }
     }
 }
 
@@ -80,21 +99,50 @@ pub fn active() -> CoreRuntime {
     CoreRuntime::from_raw(ACTIVE.load(Ordering::Acquire))
 }
 
-impl CoreRuntime {
-    const fn to_raw(self) -> u8 {
-        match self {
-            Self::Fablex => 0,
-            Self::Sledgehammer => 1,
-        }
-    }
+/// Whether `part` runs on Sledgehammer in this process ([`active`] runtime).
+#[must_use]
+pub fn active_runs_on_sledgehammer(part: SledgehammerPart) -> bool {
+    active().runs_on_sledgehammer(part)
+}
 
-    const fn from_raw(raw: u8) -> Self {
-        match raw {
-            1 => Self::Sledgehammer,
-            _ => Self::Fablex,
+/// One piece of plumbing the `[core] runtime` switch moves onto Sledgehammer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SledgehammerPart {
+    /// Swapchain (`Present`, resize, color space, `ExitProcess`) and file-open
+    /// (`CreateFileW`, DirectStorage) hooks, through `sledgehammer-io`.
+    Io,
+    /// Function hooks by address (the hook registry), through `sledgehammer-hook`.
+    Hooks,
+    /// The SEH guard around native plugin calls, through `sledgehammer-seh`.
+    Seh,
+    /// Crash dumps and reports, through `sledgehammer-seh`'s crashwatch.
+    Crashwatch,
+}
+
+impl SledgehammerPart {
+    /// Every part, in a stable order.
+    pub const ALL: &'static [Self] = &[Self::Io, Self::Hooks, Self::Seh, Self::Crashwatch];
+
+    /// The part's name in logs.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Io => "io",
+            Self::Hooks => "hooks",
+            Self::Seh => "seh",
+            Self::Crashwatch => "crashwatch",
         }
     }
 }
+
+/// The parts wired onto Sledgehammer in this build. Selecting `sledgehammer` moves these;
+/// the parts not listed keep running on FableExt's own code.
+pub const SLEDGEHAMMER_WIRED: &[SledgehammerPart] = &[
+    SledgehammerPart::Io,
+    SledgehammerPart::Hooks,
+    SledgehammerPart::Seh,
+    SledgehammerPart::Crashwatch,
+];
 
 impl fmt::Display for CoreRuntime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -148,6 +196,26 @@ impl RuntimeSelection {
         } else {
             Self::fallback(RuntimeFallback::Unavailable(requested))
         }
+    }
+
+    /// Names of the parts running on Sledgehammer this session (empty on `fablex`).
+    #[must_use]
+    pub fn sledgehammer_parts(&self) -> Vec<&'static str> {
+        SledgehammerPart::ALL
+            .iter()
+            .filter(|p| self.active.runs_on_sledgehammer(**p))
+            .map(|p| p.as_str())
+            .collect()
+    }
+
+    /// Names of the parts running on FableExt's own code this session.
+    #[must_use]
+    pub fn fablex_parts(&self) -> Vec<&'static str> {
+        SledgehammerPart::ALL
+            .iter()
+            .filter(|p| !self.active.runs_on_sledgehammer(**p))
+            .map(|p| p.as_str())
+            .collect()
     }
 
     fn fallback(reason: RuntimeFallback) -> Self {
@@ -207,11 +275,30 @@ mod tests {
     }
 
     #[test]
-    fn sledgehammer_is_selectable() {
+    fn sledgehammer_runs_the_wired_parts() {
         let sel = select("[core]\nruntime = \"Sledgehammer\"\n");
         assert_eq!(sel.active, CoreRuntime::Sledgehammer);
         assert_eq!(sel.fallback, None);
         assert_eq!(sel.fallback_message(), None);
+        for part in SledgehammerPart::ALL {
+            assert!(sel.active.runs_on_sledgehammer(*part), "{part:?}");
+        }
+        assert_eq!(
+            sel.sledgehammer_parts(),
+            vec!["io", "hooks", "seh", "crashwatch"]
+        );
+        let all = sel.sledgehammer_parts().len() + sel.fablex_parts().len();
+        assert_eq!(all, SledgehammerPart::ALL.len());
+    }
+
+    #[test]
+    fn fablex_runs_every_part_itself() {
+        let sel = select("[core]\nruntime = \"fablex\"\n");
+        for part in SledgehammerPart::ALL {
+            assert!(!sel.active.runs_on_sledgehammer(*part));
+        }
+        assert!(sel.sledgehammer_parts().is_empty());
+        assert_eq!(sel.fablex_parts().len(), SledgehammerPart::ALL.len());
     }
 
     #[test]

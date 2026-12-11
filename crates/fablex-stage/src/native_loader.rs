@@ -461,7 +461,7 @@ const NULL_CALLBACK_STATUS: i32 = -1;
 /// through FableExt's own (`fablex_seh_*`) otherwise.
 #[cfg(windows)]
 fn sledgehammer_guards() -> bool {
-    crate::core_runtime::active() == crate::CoreRuntime::Sledgehammer
+    crate::core_runtime::active_runs_on_sledgehammer(crate::SledgehammerPart::Seh)
 }
 
 fn call_ptr1_guarded(
