@@ -7,8 +7,18 @@ use std::fmt::Write as _;
 ///
 /// Always uses Unix LF (`\n`) line endings so git diff and `luals_sync` remain
 /// completely deterministic across Linux and Windows hosts.
+///
+/// Functions listed in [`crate::deprecation::DEPRECATED_LUA_API`] get a `---@deprecated` tag.
 #[must_use]
 pub fn generate_luals_stubs() -> String {
+    crate::deprecation::mark_stubs(
+        &generate_luals_stubs_unmarked(),
+        crate::deprecation::DEPRECATED_LUA_API,
+    )
+}
+
+/// The stubs before deprecation tags are added.
+pub(crate) fn generate_luals_stubs_unmarked() -> String {
     let mut out = String::with_capacity(16 * 1024);
 
     out.push_str(

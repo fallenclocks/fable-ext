@@ -417,6 +417,15 @@ A script mod was slowing your game down too much, so FableExt stopped it to prot
 
 *For the mod's author:* Spread work across frames with `fablex.task`, or raise `lua_limits` if the cost is justified.
 
+### `FX-E404`: A Lua mod uses an old FableExt function
+
+The mod calls a function that has a newer replacement. It still works; this is a note for the mod's author.
+
+1. Nothing to do. The mod keeps working.
+2. If you want the note gone, check the mod's Nexus page for an update.
+
+*For the mod's author:* Switch to the replacement named in the message. Deprecated functions keep working for at least six months; see the stability policy.
+
 ### `FX-E403`: FableExt could not save or load its extra save data
 
 Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.

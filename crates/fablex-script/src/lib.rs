@@ -15,6 +15,7 @@ mod character;
 mod character_lua;
 pub mod codegen;
 pub mod console;
+pub mod deprecation;
 pub mod events;
 pub mod frame;
 mod gameplay;
@@ -46,6 +47,7 @@ pub use api_json::{generate_api_json, lua_api, LuaApi};
 pub use character::CharacterStats;
 pub use codegen::generate_luals_stubs;
 pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
+pub use deprecation::{Deprecation, DEPRECATED_LUA_API};
 pub use events::{
     ActorFilter, ActorSubject, EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH,
 };

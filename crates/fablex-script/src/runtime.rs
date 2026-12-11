@@ -177,6 +177,9 @@ pub(crate) struct HostShared {
     pub frame_costs: Mutex<HashMap<String, Duration>>,
     /// Character data layer (actor events, tags, body packages).
     pub character: crate::character::CharacterRuntime,
+    /// `(mod_id, function path)` pairs that already logged `FX-E404` this session, so a
+    /// hot reload does not repeat the warning.
+    pub deprecation_warned: Mutex<BTreeSet<(String, &'static str)>>,
 }
 
 impl HostShared {
@@ -214,6 +217,7 @@ impl HostShared {
             soft_overruns: Mutex::new(Vec::new()),
             frame_costs: Mutex::new(HashMap::new()),
             character: crate::character::CharacterRuntime::new(),
+            deprecation_warned: Mutex::new(BTreeSet::new()),
         }
     }
 

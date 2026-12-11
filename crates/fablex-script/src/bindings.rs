@@ -202,6 +202,24 @@ pub(crate) fn install_fablex_bindings(
     install_scheduler_bindings(vm, host, &fablex_tbl)?;
 
     lua.globals().raw_set("fablex", fablex_tbl)?;
+
+    // FX-E404: deprecated functions keep working and warn once per mod per session.
+    let host_dep = Arc::clone(host);
+    let mod_id = vm.mod_id.clone();
+    crate::deprecation::wrap_deprecated_functions(
+        lua,
+        crate::deprecation::DEPRECATED_LUA_API,
+        move |entry| {
+            let first = host_dep
+                .deprecation_warned
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert((mod_id.clone(), entry.path));
+            if first {
+                host_dep.record_log(&mod_id, "warn", entry.message(&mod_id));
+            }
+        },
+    )?;
     Ok(())
 }
 
