@@ -323,7 +323,26 @@ jobs:
       - name: Zip the bundle
         run: |
           set -euo pipefail
-          (cd _dl && zip -r -q "../$ZIP" fable-ext-selftest)
+          # Python's zipfile rather than the zip CLI, which the ubuntu-26.04 image may lack.
+          # The artifact normally holds fable-ext-selftest/; if a download-artifact change
+          # puts the files at the top instead, zip them under that folder name anyway.
+          src=_dl/fable-ext-selftest
+          [ -d "$src" ] || src=_dl
+          find _dl -maxdepth 2 | head -20
+          python3 - "$src" "$ZIP" <<'PY'
+          import os, sys, zipfile
+          src, out = sys.argv[1], sys.argv[2]
+          n = 0
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+              for root, _, files in os.walk(src):
+                  for f in sorted(files):
+                      p = os.path.join(root, f)
+                      z.write(p, os.path.join("fable-ext-selftest", os.path.relpath(p, src)))
+                      n += 1
+          if n == 0:
+              sys.exit(f"no files under {src}")
+          print(f"{out}: {n} files")
+          PY
           sha256sum "$ZIP" > "$ZIP.sha256"
           cat "$ZIP.sha256"
       - name: Replace the selftest-latest pre-release
