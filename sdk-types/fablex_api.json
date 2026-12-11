@@ -1477,6 +1477,136 @@
       ]
     },
     {
+      "path": "fablex.leases.acquire",
+      "signature": "fablex.leases.acquire(spec)",
+      "description": "Takes a lease. Returns the lease, or `nil, refusal` when another mod holds it (the refusal names it) or the kind's effect is not live on this game build. Bad requests raise an error. Leases end on release, quarantine, unload, save load and despawn.",
+      "params": [
+        {
+          "name": "spec",
+          "type": "FablexLeaseSpec",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexLease?",
+          "name": "lease",
+          "description": ""
+        },
+        {
+          "type": "FablexLeaseRefusal?",
+          "name": "refusal",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.leases.release",
+      "signature": "fablex.leases.release(lease)",
+      "description": "Releases one of your leases (the lease or its token).",
+      "params": [
+        {
+          "name": "lease",
+          "type": "FablexLease|integer",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "released",
+          "description": "false if it had already ended"
+        }
+      ]
+    },
+    {
+      "path": "fablex.leases.check",
+      "signature": "fablex.leases.check(kind, actor, key)",
+      "description": "Who holds a lease, or nil when it is free.",
+      "params": [
+        {
+          "name": "kind",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexLeaseInfo?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.leases.register_kind",
+      "signature": "fablex.leases.register_kind(name)",
+      "description": "Registers lease kind `<this mod id>:<name>` so other mods can acquire it too.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": false,
+          "description": "lowercase letters, digits, `_` and `.`"
+        }
+      ],
+      "returns": [
+        {
+          "type": "string",
+          "name": "full_name",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.leases.available",
+      "signature": "fablex.leases.available(kind)",
+      "description": "False for `ai_pause` / `equipment_hide` when their effect is not live on this game build.",
+      "params": [
+        {
+          "name": "kind",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.leases.mine",
+      "signature": "fablex.leases.mine()",
+      "description": "Every lease this mod holds.",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexLeaseInfo[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.has",
       "signature": "fablex.has(name)",
       "description": "True when the running engine bridge offers capability `name` (for example \"core.interop\", \"cosave.actor\", \"actors.identity\").",
@@ -2724,6 +2854,246 @@
       "fields": []
     },
     {
+      "name": "FablexLeaseSpec",
+      "description": "What to lease. `kind` is built-in (`actor_control`, `camera`, `input`, `time_scale`, `ai_pause`, `equipment_hide`) or `<mod_id>:<name>`.",
+      "fields": [
+        {
+          "name": "kind",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": true,
+          "description": "needed by actor kinds; leave out for `camera`, `input`, `time_scale`"
+        },
+        {
+          "name": "key",
+          "type": "string",
+          "optional": true,
+          "description": "sub-key; for `equipment_hide`, the slot name"
+        },
+        {
+          "name": "priority",
+          "type": "\"low\"|\"normal\"|\"high\"",
+          "optional": true,
+          "description": "higher takes the lease from lower (default normal)"
+        },
+        {
+          "name": "tag",
+          "type": "string",
+          "optional": true,
+          "description": "what you are doing, shown to refused mods (at most 64 bytes)"
+        },
+        {
+          "name": "intent",
+          "type": "\"cosmetic\"|\"gameplay\"|\"scene\"",
+          "optional": true,
+          "description": "required by `equipment_hide`"
+        },
+        {
+          "name": "on_release",
+          "type": "fun(ev: FablexLeaseEvent)",
+          "optional": true,
+          "description": "runs when the lease is taken away (not when you release it)"
+        }
+      ]
+    },
+    {
+      "name": "FablexLease",
+      "description": "A held lease. `local l <close> = fablex.leases.acquire{...}` releases it at the end of the block.",
+      "fields": [
+        {
+          "name": "token",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "actor",
+          "type": "string?",
+          "optional": true,
+          "description": "persistent actor ID"
+        },
+        {
+          "name": "key",
+          "type": "string?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "tag",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "priority",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "release",
+          "type": "fun(self: FablexLease): boolean",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "held",
+          "type": "fun(self: FablexLease): boolean",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexLeaseInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "token",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "kind",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "actor",
+          "type": "string?",
+          "optional": true,
+          "description": "persistent actor ID"
+        },
+        {
+          "name": "key",
+          "type": "string?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "holder",
+          "type": "string",
+          "optional": false,
+          "description": "mod ID"
+        },
+        {
+          "name": "tag",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "priority",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "intent",
+          "type": "string?",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "mine",
+          "type": "boolean",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexLeaseRefusal",
+      "description": "",
+      "fields": [
+        {
+          "name": "reason",
+          "type": "\"held\"|\"unsupported\"|\"effect_failed\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "message",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "holder",
+          "type": "string?",
+          "optional": true,
+          "description": "for `held`"
+        },
+        {
+          "name": "tag",
+          "type": "string?",
+          "optional": true,
+          "description": "for `held`"
+        },
+        {
+          "name": "priority",
+          "type": "string?",
+          "optional": true,
+          "description": "for `held`"
+        },
+        {
+          "name": "capability",
+          "type": "string?",
+          "optional": true,
+          "description": "for `unsupported`"
+        }
+      ]
+    },
+    {
+      "name": "FablexLeaseEvent: FablexLeaseInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "reason",
+          "type": "\"preempted\"|\"save_load\"|\"despawn\"|\"takeover\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "by",
+          "type": "string?",
+          "optional": true,
+          "description": "for `preempted`: the mod that took it"
+        },
+        {
+          "name": "by_tag",
+          "type": "string?",
+          "optional": true,
+          "description": "for `preempted`"
+        },
+        {
+          "name": "detail",
+          "type": "string?",
+          "optional": true,
+          "description": "for `takeover`, such as \"cutscene\""
+        }
+      ]
+    },
+    {
+      "name": "FablexLeases",
+      "path": "fablex.leases",
+      "description": "Exclusive leases: one mod at a time drives an actor, the camera, input or game speed.",
+      "fields": []
+    },
+    {
       "name": "FablexDomains",
       "path": "fablex.domains",
       "description": "",
@@ -2839,6 +3209,12 @@
         {
           "name": "bodies",
           "type": "FablexBodies",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "leases",
+          "type": "FablexLeases",
           "optional": false,
           "description": ""
         }

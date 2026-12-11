@@ -497,6 +497,8 @@ pub struct LeaseRegistry {
     /// Mod-named kinds: full name -> owner.
     kinds: BTreeMap<String, String>,
     next_token: u64,
+    /// Bumped on every acquire and release.
+    generation: u64,
 }
 
 impl fmt::Debug for LeaseRegistry {
@@ -698,6 +700,7 @@ impl LeaseRegistry {
 
     fn take(&mut self, key: &LeaseKey, reason: LeaseReleaseReason) -> Option<PendingRelease> {
         let held = self.held.remove(key)?;
+        self.generation += 1;
         self.by_token.remove(&held.info.token);
         Some((
             LeaseReleased {
@@ -859,6 +862,7 @@ impl LeaseService {
                 priority: req.priority,
                 intent: req.intent,
             };
+            reg.generation += 1;
             reg.by_token.insert(token, req.key.clone());
             reg.held.insert(req.key, Held { info, callback });
             LeaseGrant {
@@ -918,6 +922,30 @@ impl LeaseService {
     #[must_use]
     pub fn all(&self) -> Vec<LeaseInfo> {
         self.lock().all()
+    }
+
+    /// Changes with every acquire and release, so a poller can tell when to log again.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.lock().generation
+    }
+
+    /// One line per held lease (`holder kind actor [key] (tag)`), at most `max_bytes` in
+    /// total, for crash bundles and logs. Returns the lines and how many were left out.
+    #[must_use]
+    pub fn summary(&self, max_bytes: usize) -> (Vec<String>, usize) {
+        let all = self.all();
+        let mut out = Vec::new();
+        let mut used = 0usize;
+        for (i, l) in all.iter().enumerate() {
+            let line = format!("{} {}{}", l.holder, l.key, tag_suffix(&l.tag));
+            if used + line.len() + 4 > max_bytes {
+                return (out, all.len() - i);
+            }
+            used += line.len() + 4;
+            out.push(line);
+        }
+        (out, 0)
     }
 
     /// Leases on `actor` (for `actor explain`).

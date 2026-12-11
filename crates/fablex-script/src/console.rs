@@ -843,6 +843,20 @@ pub fn explain_lines(info: &JsonValue) -> Vec<String> {
             s(&info["pending_writes"])
         ));
     }
+    for l in info["leases"].as_array().into_iter().flatten() {
+        let mut line = format!("  lease: {} held by {}", s(&l["kind"]), s(&l["holder"]));
+        if let Some(k) = l["key"].as_str() {
+            line.push_str(&format!(" [{k}]"));
+        }
+        if let Some(t) = l["tag"].as_str().filter(|t| !t.is_empty()) {
+            line.push_str(&format!(" ({t})"));
+        }
+        line.push_str(&format!(", priority {}", s(&l["priority"])));
+        if let Some(i) = l["intent"].as_str() {
+            line.push_str(&format!(", intent {i}"));
+        }
+        out.push(line);
+    }
     out
 }
 

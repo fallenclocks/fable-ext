@@ -18,7 +18,7 @@ use mlua::{
 };
 use serde_json::Value as JsonValue;
 
-use crate::bindings::actor_id_from_lua;
+use crate::character_lua::persistent_id_of;
 use crate::runtime::{HostShared, ModVmHandle};
 use crate::sandbox::json_to_lua;
 
@@ -51,9 +51,8 @@ impl UserData for LuaLease {
     fn add_fields<F: UserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("token", |_, this| Ok(this.info.token.0 as i64));
         fields.add_field_method_get("kind", |_, this| Ok(this.info.key.kind.clone()));
-        fields.add_field_method_get("actor", |lua, this| match this.info.key.actor {
-            Some(a) => json_to_lua(lua, &serde_json::to_value(a).unwrap_or_default()),
-            None => Ok(Value::Nil),
+        fields.add_field_method_get("actor", |_, this| {
+            Ok(this.info.key.actor.map(|a| a.0.to_string()))
         });
         fields.add_field_method_get("key", |_, this| Ok(this.info.key.key.clone()));
         fields.add_field_method_get("tag", |_, this| Ok(this.info.tag.clone()));
@@ -75,22 +74,33 @@ impl UserData for LuaLease {
     }
 }
 
+/// JSON for Lua: the actor as a decimal string, like `FablexActorFacts.id`, so it can be
+/// passed back as an actor reference (an integer would read as a session handle).
+fn lua_json(v: &impl serde::Serialize) -> LuaResult<JsonValue> {
+    let mut json = serde_json::to_value(v).map_err(|e| rt(e.to_string()))?;
+    if let Some(a) = json.get_mut("actor") {
+        let text = match a {
+            JsonValue::Number(n) => n.to_string(),
+            JsonValue::String(s) => s.clone(),
+            _ => return Ok(json),
+        };
+        *a = JsonValue::String(text);
+    }
+    Ok(json)
+}
+
 fn info_to_lua(lua: &mlua::Lua, info: &LeaseInfo, me: &str) -> LuaResult<Value> {
-    let mut json = serde_json::to_value(info).map_err(|e| rt(e.to_string()))?;
+    let mut json = lua_json(info)?;
     if let JsonValue::Object(m) = &mut json {
         m.insert("mine".to_owned(), JsonValue::Bool(info.holder == me));
     }
     json_to_lua(lua, &json)
 }
 
-fn opt_actor(v: Value) -> LuaResult<Option<PersistentActorId>> {
+fn opt_actor(host: &HostShared, v: Value, op: &str) -> LuaResult<Option<PersistentActorId>> {
     match v {
         Value::Nil => Ok(None),
-        other => actor_id_from_lua(&other)
-            .map(|id| Some(PersistentActorId(id)))
-            .map_err(|_| {
-                rt("fablex.leases: actor must be a persistent actor ID (integer or decimal string) or an actor with persistent_id")
-            }),
+        other => persistent_id_of(host, &other, op).map(Some),
     }
 }
 
@@ -120,7 +130,7 @@ fn lua_callback(
             return;
         };
         if ev.reason.notifies_holder() {
-            if let (Some(host), Ok(json)) = (weak_host.upgrade(), serde_json::to_value(ev)) {
+            if let (Some(host), Ok(json)) = (weak_host.upgrade(), lua_json(ev)) {
                 host.invoke_mod_callback(&weak_vm, |v| {
                     if let Some(f) = v.lookup_lua_callback(cb_token) {
                         f.call::<()>(json_to_lua(&v.lua, &json)?)?;
@@ -174,7 +184,7 @@ pub(crate) fn build_leases_table(
                     .ok_or_else(|| rt("script host unloaded"))?;
                 let kind = opt_string(&spec, "kind")?
                     .ok_or_else(|| rt("fablex.leases.acquire: 'kind' is required"))?;
-                let actor = opt_actor(spec.raw_get("actor")?)?;
+                let actor = opt_actor(&host, spec.raw_get("actor")?, "fablex.leases.acquire")?;
                 let key = opt_string(&spec, "key")?;
                 let priority = match opt_string(&spec, "priority")? {
                     None => LeasePriority::Normal,
@@ -266,7 +276,7 @@ pub(crate) fn build_leases_table(
                         .ok_or_else(|| rt("script host unloaded"))?;
                     let key = LeaseKey {
                         kind,
-                        actor: opt_actor(actor)?,
+                        actor: opt_actor(&host, actor, "fablex.leases.check")?,
                         key,
                     };
                     match host.leases.check(&key) {

@@ -86,6 +86,15 @@ fn resolve(
     }
 }
 
+/// The persistent ID behind any actor reference (handle, ID string, or actor table), as
+/// other APIs keyed by persistent ID need it. A handle must be loaded.
+pub(crate) fn persistent_id_of(host: &HostShared, v: &Value, op: &str) -> LuaResult<PersistentActorId> {
+    let r = actor_ref(v, op)?;
+    resolve(host.engine_bridge.actor_world(), r)
+        .map(|(_, id)| id)
+        .ok_or_else(|| err(format!("{op}: that actor handle is not loaded")))
+}
+
 /// Lua table for an actor's facts.
 fn facts_table(lua: &Lua, f: &ActorFacts) -> LuaResult<Table> {
     let t = lua.create_table()?;

@@ -442,6 +442,18 @@ typedef FablexStatus (*FablexInterfaceInvokeFn)(void *invoke_ctx,
                                                 size_t *out_len);
 
 /**
+ * Called when a native plugin's lease ends involuntarily while the plugin lives on:
+ * preempted by a higher priority, a save loaded, the actor despawned, or the core took over.
+ * The core has already removed the lease (and undone its effect), so the callback may acquire
+ * again. Not called for `lease_release`, or when the plugin itself is unloaded.
+ *
+ * `event_json` is UTF-8 JSON: `token`, `kind`, `actor` (when set), `key` (when set),
+ * `holder`, `tag`, `priority`, `reason` (`preempted`, `save_load`, `despawn`, `takeover`),
+ * plus `by`/`by_tag` for `preempted` and `detail` for `takeover`. Valid only for the call.
+ */
+typedef void (*FablexLeaseReleasedFn)(void *user_data, uint64_t token, struct FablexStr event_json);
+
+/**
  * Stable `1.0` host API vtable supplied by `fablex-stage` to Tier 3 native plugins.
  *
  * Consumers MUST validate `struct_size >= sizeof(FablexHostApi)` at offset 0 and
@@ -640,6 +652,52 @@ typedef struct FablexHostApi {
                                       struct FablexStr mod_id,
                                       uint64_t actor_id,
                                       struct FablexStr key);
+  /**
+   * Takes an exclusive lease for `mod_id` on `(kind, actor_id, key)` and writes its token
+   * to `*out_token` (appended in 0.2; check `struct_size`).
+   *
+   * `kind`: built-in (`actor_control`, `camera`, `input`, `time_scale`, `ai_pause`,
+   * `equipment_hide`) or `<mod_id>:<name>` (your own prefix registers it). `actor_id` `0`
+   * means world-wide. `key` may be empty (no sub-key). `priority`: `0` low, `1` normal,
+   * `2` high; higher takes the lease from lower. `tag`: up to 64 bytes, shown to refused
+   * mods. `intent`: empty, or for `equipment_hide` `cosmetic`, `gameplay` or `scene`.
+   * `on_release` / `user_data` may be `NULL`; see [`FablexLeaseReleasedFn`].
+   *
+   * `FablexStatus::ErrConflict`: someone holds it (call `lease_check` for who).
+   * `FablexStatus::ErrDomainUnavailable`: the kind's effect is not live on this build.
+   * `FablexStatus::ErrNotFound`: another mod's kind that nobody registered.
+   * `FablexStatus::ErrInternal`: the engine failed to apply the effect.
+   */
+  FablexStatus (*lease_acquire)(void *host_ctx,
+                                struct FablexStr mod_id,
+                                struct FablexStr kind,
+                                uint64_t actor_id,
+                                struct FablexStr key,
+                                uint32_t priority,
+                                struct FablexStr tag,
+                                struct FablexStr intent,
+                                FablexLeaseReleasedFn on_release,
+                                void *user_data,
+                                uint64_t *out_token);
+  /**
+   * Releases lease `token` held by `mod_id` (appended in 0.2). `FablexStatus::ErrNotFound`
+   * when it is no longer held; `FablexStatus::ErrPermissionDenied` for another mod's token.
+   */
+  FablexStatus (*lease_release)(void *host_ctx, struct FablexStr mod_id, uint64_t token);
+  /**
+   * Writes the holder of `(kind, actor_id, key)` as UTF-8 JSON (`token`, `kind`, `actor`,
+   * `key`, `holder`, `tag`, `priority`, `intent`) into `out_buf`, with two-call buffer sizing
+   * as `cosave_get` (appended in 0.2). `FablexStatus::ErrNotFound` when nobody holds it.
+   * `mod_id` is the caller.
+   */
+  FablexStatus (*lease_check)(void *host_ctx,
+                              struct FablexStr mod_id,
+                              struct FablexStr kind,
+                              uint64_t actor_id,
+                              struct FablexStr key,
+                              uint8_t *out_buf,
+                              size_t buf_cap,
+                              size_t *out_len);
 } FablexHostApi;
 
 /**

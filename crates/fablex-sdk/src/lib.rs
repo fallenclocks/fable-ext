@@ -18,6 +18,7 @@ mod fs_util;
 pub mod host;
 pub mod interop;
 pub mod keybind;
+pub mod leases;
 pub mod plugin;
 
 /// Re-export of the underlying C ABI crate (`fablex-abi`).
@@ -60,6 +61,7 @@ pub use fablex_abi::{
 pub use ffi::MAX_HOST_BUFFER_BYTES;
 pub use host::{HostActorCoSave, HostApi, HostCoSave, KeptHost};
 pub use interop::InterfaceHandler;
+pub use leases::{LeaseEvent, LeaseGuard, LeasePriority, LeaseSpec};
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
 pub use plugin::FablexPlugin;
 
