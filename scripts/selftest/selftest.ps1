@@ -185,6 +185,13 @@ function Import-GameProfile([string]$name) {
         StorePackagePattern = ''; StoreFolderName = ''; StoreExeRel = ''; CrashMayHang = $false
         CrashReporterHint = ''; WorldReadyAfterFrames = 900; FrameGenSetting = "the game's graphics settings"; Todo = @()
         HasFrameGen = $true; SettingsChecks = @(); RefuseScenarios = @{}; RequireFirewallBlock = $false; FirewallBlockAlso = @()
+        # Between launches: other processes of the game to wait for (besides the EXE),
+        # how long WM_CLOSE gets, how long to wait for everything to exit, and a pause
+        # after that so Steam and the game's launcher notice the game has gone.
+        HelperProcesses = @(); CloseSeconds = 30; ExitWaitSeconds = 180; SettleSeconds = 10
+        # 'recommended': Steam must run and offline is recommended. 'online': the game
+        # needs Steam online (RDR2: the Rockstar Games Launcher must validate the copy).
+        SteamMode = 'recommended'
     }
     foreach ($k in $defaults.Keys) { if (-not $p.ContainsKey($k)) { $p[$k] = $defaults[$k] } }
     $p.Key = $name
@@ -692,14 +699,45 @@ function Start-Game($ctx, [string[]]$gameArgs, [datetime]$started) {
 function Stop-LeftoverGame($prof, [string]$exePath, [datetime]$after) {
     # A game this launch started (or that Steam started for it) must not outlive it.
     $p = Find-GameProcess $prof $exePath $after
-    if ($p) { return (Close-Game $p) }
+    if ($p) { return (Close-Game $p ([int]$prof.CloseSeconds)) }
     return $null
 }
 
-function Close-Game($proc) {
+function Get-GameProcesses($prof) {
+    # Every running process of the game: its EXE (whoever started it) and its helpers.
+    $found = @()
+    foreach ($n in (@($prof.ProcessName) + @($prof.HelperProcesses) | Where-Object { $_ })) {
+        $found += @(Get-Process -Name $n -ErrorAction SilentlyContinue)
+    }
+    return $found
+}
+
+function Wait-GameExit($prof, [int]$seconds) {
+    # Waits until no process of the game is left. Returns what is still running after
+    # $seconds ("name (pid N)"), or nothing. Callers wrap it in @().
+    $until = (Get-Date).AddSeconds($seconds)
+    while ($true) {
+        $left = @(Get-GameProcesses $prof)
+        if ($left.Count -eq 0) { return }
+        if ((Get-Date) -ge $until) { return ($left | ForEach-Object { "$($_.ProcessName) (pid $($_.Id))" }) }
+        Start-Sleep -Seconds 2
+    }
+}
+
+function Wait-GameGoneBeforeLaunch($prof) {
+    # A game still shutting down (from the previous launch, or left open) makes Steam
+    # refuse or stall the next launch. Returns what is still running, or nothing.
+    if (@(Get-GameProcesses $prof).Count -eq 0) { return }
+    Write-Host "    waiting for $($prof.Name) to finish closing..."
+    $left = @(Wait-GameExit $prof ([int]$prof.ExitWaitSeconds))
+    if ($left.Count -eq 0 -and [int]$prof.SettleSeconds -gt 0) { Start-Sleep -Seconds ([int]$prof.SettleSeconds) }
+    return $left
+}
+
+function Close-Game($proc, [int]$closeSeconds = 30) {
     if ($null -eq $proc -or $proc.HasExited) { return 'already exited' }
     try { [void]$proc.CloseMainWindow() } catch { }
-    if ($proc.WaitForExit(20000)) { return 'closed (WM_CLOSE)' }
+    if ($proc.WaitForExit($closeSeconds * 1000)) { return 'closed (WM_CLOSE)' }
     # Kill only the process this script launched.
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
     [void]$proc.WaitForExit(10000)
@@ -711,6 +749,16 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $nonce = [guid]::NewGuid().ToString('N')
     $launchDir = Join-Path $ctx.RunDir ("{0}-{1}" -f $scenario, $attempt)
     New-Item -ItemType Directory -Force -Path $launchDir | Out-Null
+    $stillRunning = @(Wait-GameGoneBeforeLaunch $prof)
+    if ($stillRunning.Count -gt 0) {
+        return [pscustomobject]@{
+            Scenario = $scenario; Attempt = $attempt; Nonce = $nonce; Outcome = 'no-start'
+            Note = "not launched: $($prof.Name) was still running after $($prof.ExitWaitSeconds) s ($($stillRunning -join ', '))"
+            Close = ''; Relaunched = $false; TableOk = $false; Lines = @(); LastStarted = $null
+            CrashZips = 0; CrashMod = $null; CrashCheck = $null; Dir = $launchDir
+            Excluded = @($exclude); Dropped = @($dropMods)
+        }
+    }
     $tableOk = Install-Scratch $ctx.Paths $ctx.ExePath $scenario $nonce $exclude $dropMods $ctx.RunDir
     $resultsPath = Join-Path $ctx.Paths.Mods $ResultsRel
 
@@ -800,9 +848,14 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
         if ($firstHeartbeatAt -and ((Get-Date) - $lastHeartbeatChange).TotalSeconds -gt [int]$limits.HangSeconds) { $outcome = 'hang'; break }
     }
 
-    $closeNote = Close-Game $proc
+    $closeNote = Close-Game $proc ([int]$prof.CloseSeconds)
     $left = Stop-LeftoverGame $prof $ctx.ExePath $started
     if ($left) { $closeNote += "; another game process was still running: $left" }
+    # The game's launcher and helpers can take a while longer; the next launch starts
+    # only once they have gone.
+    $still = @(Wait-GameExit $prof ([int]$prof.ExitWaitSeconds))
+    if ($still.Count -gt 0) { $closeNote += "; still running after $($prof.ExitWaitSeconds) s: $($still -join ', ')" }
+    elseif ([int]$prof.SettleSeconds -gt 0) { Start-Sleep -Seconds ([int]$prof.SettleSeconds) }
     if ($scenario -eq 'crash') {
         # The watcher writes the dump and the bundle after the game dies.
         Start-Sleep -Seconds 10
@@ -1243,7 +1296,11 @@ foreach ($c in (Test-SettingsChecks $prof)) {
     if ($c.Status -eq 'wrong') { Stop-WithMessage $c.Message }
     if ($c.Status -eq 'missing') { Write-Warn2 "could not check a game setting ($(Split-Path -Leaf $c.File) not found). $($c.Message)" }
 }
-if (-not $isGamePassRun) {
+if (-not $isGamePassRun -and $prof.SteamMode -eq 'online') {
+    $st = Test-SteamOffline $steamRoot
+    if (-not $st.Running) { Write-Warn2 'Steam is not running; the self-test will start it' }
+    Write-Ok "Steam can stay online for $($prof.Name) (its launcher validates the game online)"
+} elseif (-not $isGamePassRun) {
     $st = Test-SteamOffline $steamRoot
     if (-not $st.Running) {
         if (-not $SkipOfflineCheck) { Stop-WithMessage "Start Steam and switch it to offline mode first (Steam menu > Go Offline)." }
@@ -1302,10 +1359,12 @@ try {
         if ($sc -eq 'overlay' -and $first.Outcome -eq 'done') {
             # Keep the game open for the questions: relaunch interactively.
             Write-Host '    starting the game again for the overlay questions...'
+            [void](Wait-GameGoneBeforeLaunch $prof)
             [void](Install-Scratch $paths $exePath 'overlay' ([guid]::NewGuid().ToString('N')) @() @() $runDir)
             $p = Start-Game $ctx @($prof.Args) (Get-Date)
             $rows += Invoke-OverlayQuestions $ctx
-            [void](Close-Game $p)
+            [void](Close-Game $p ([int]$prof.CloseSeconds))
+            [void](Wait-GameExit $prof ([int]$prof.ExitWaitSeconds))
             Start-Sleep -Seconds 2
             $ilogs = Join-Path $paths.Mods '_runtime\logs'
             if (Test-Path -LiteralPath $ilogs) {
