@@ -64,6 +64,14 @@ impl World {
             cosave: Arc::clone(&cosave),
             ..Default::default()
         }));
+        // Debug builds on slow CI runners can use up the default frame budget and push
+        // delivery to a later frame, or throttle a "slow" mod. These tests check what is
+        // delivered, not timing, so give them room; the budget tests set their own.
+        host.set_frame_settings(FrameSettings {
+            budget: Duration::from_secs(10),
+            slow_mod: Duration::from_secs(10),
+            throttle_slow_mods: false,
+        });
         Self {
             bridge,
             host,
