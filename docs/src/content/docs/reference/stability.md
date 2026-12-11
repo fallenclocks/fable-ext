@@ -54,7 +54,7 @@ FableExt does not change shape because of a game patch. Instead, availability ch
 - **Only mods that need a missing ID are paused.** A mod that lists an ID in `requires_ids` that does not resolve on the new build is disabled with `FX-E304`. Every other mod keeps loading. See [Address Library](/reference/address-library/).
 - **The fix is a new ID table, not a new mod.** Most patches only need a refreshed ID table. Mods do not need to be rebuilt.
 
-A major game update can be different: if the game's engine or compiler changes so much that many IDs cannot be found again, FableExt moves forward with the new game version and says so in the release notes. Authors will be told which IDs are gone and what replaces them.
+A major game update can be different: if the game's engine or compiler changes so much that many IDs cannot be found again, FableExt moves forward with the new game version and says so in the release notes. Authors will be told which IDs are gone and what replaces them. See [Era breaks](/reference/address-library/#era-breaks).
 
 ## Revisit after the first game patch
 

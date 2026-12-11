@@ -11,6 +11,11 @@ builds and runs it on every change, so what you read here works with the current
 
 <CardGrid>
   <LinkCard
+    title="Your first data mod"
+    description="No code: change shop prices with a patch that stacks with other mods, and preview the result."
+    href="/tutorials/first-data-mod/"
+  />
+  <LinkCard
     title="Your first Lua mod"
     description="Recommended for most mods: god mode, a damage boost and potions, set from config. Edit live with hot reload."
     href="/tutorials/first-lua-mod/"
@@ -32,7 +37,7 @@ builds and runs it on every change, so what you read here works with the current
 | You want to | Use |
 | --- | --- |
 | Change gameplay, react to events, add cheats, tweak settings | **Lua**. No compiler, hot reload, and a bug in your script stops only your mod. |
-| Change data files (prices, stats) so they stack with other mods | **Patches** (`fablex new --tier asset`), no code at all. |
+| Change data files (prices, stats) so they stack with other mods | **Patches** (`fablex new --tier asset`), no code at all. See [your first data mod](/tutorials/first-data-mod/). |
 | Hook game functions, do heavy work, or reuse a native library | **Rust** or **C++** native plugins. |
 
 You can mix them: a native plugin and a Lua mod talk to each other through

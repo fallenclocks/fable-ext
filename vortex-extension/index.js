@@ -4,9 +4,10 @@
 
 const fs = require('fs');
 const path = require('path');
-const { selectors, util } = require('vortex-api');
+const { actions, selectors, util } = require('vortex-api');
 const check = require('./lib/check');
 const doctor = require('./lib/doctor');
+const nexus = require('./lib/nexus');
 const { runCheck, runDoctor } = require('./lib/runner');
 
 const MODS_FOLDER = 'FableExtMods'; // same layout as mo2-plugin/game_fable.py
@@ -126,7 +127,27 @@ function main(context) {
     },
   });
 
+  // Update checks: give mods installed without Vortex's Nexus download their Nexus ID from
+  // the manifest's nexus_mod_id, so Vortex's own update check covers them.
+  const fillNexusIds = (api, onlyModId) => {
+    const state = api.getState();
+    const gameId = selectors.activeGameId(state);
+    if (!check.isFableGame(gameId)) return;
+    const mods = util.getSafe(state, ['persistent', 'mods', gameId], {});
+    const staging = selectors.installPathForGame(state, gameId);
+    for (const mod of Object.values(mods)) {
+      if (!mod || !mod.installationPath || (onlyModId && mod.id !== onlyModId)) continue;
+      const info = nexus.stagingNexusInfo(path.join(staging, mod.installationPath), fs);
+      const attrs = nexus.nexusAttributesFor(info, mod.attributes);
+      if (attrs) api.store.dispatch(actions.setModAttributes(gameId, mod.id, attrs));
+    }
+  };
+
   context.once(() => {
+    context.api.events.on('gamemode-activated', () => { try { fillNexusIds(context.api); } catch (_) { /* non-fatal */ } });
+    context.api.events.on('did-install-mod', (_gameId, _archiveId, modId) => {
+      try { fillNexusIds(context.api, modId); } catch (_) { /* non-fatal */ }
+    });
     context.api.events.on('mod-enabled', () => ratingCache.clear());
     context.api.events.on('did-install-mod', () => ratingCache.clear());
     // After every deploy: re-run and notify. did-deploy args: (profileId, newDeployment).

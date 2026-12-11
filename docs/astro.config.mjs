@@ -20,6 +20,7 @@ export default defineConfig({
       ],
       plugins: [starlightLinksValidator()],
       sidebar,
+      customCss: ['./src/styles/custom.css'],
     }),
   ],
 });

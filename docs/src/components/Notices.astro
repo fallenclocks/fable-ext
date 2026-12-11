@@ -1,0 +1,24 @@
+---
+// Hand-written notices for the Status page, from src/data/notices.json (newest first):
+// [{ "date": "2027-02-20", "level": "note" | "tip" | "caution" | "danger", "title": "...", "body": "..." }]
+// Leave the list empty when there is nothing to say.
+import notices from '../data/notices.json';
+
+interface Notice {
+  date: string;
+  level?: 'note' | 'tip' | 'caution' | 'danger';
+  title: string;
+  body: string;
+}
+const list = notices as Notice[];
+---
+{list.length === 0 ? (
+  <p>No notices.</p>
+) : (
+  list.map((n) => (
+    <aside class={`starlight-aside starlight-aside--${n.level ?? 'note'}`}>
+      <p class="starlight-aside__title">{n.title} <small>({n.date})</small></p>
+      <div class="starlight-aside__content"><p>{n.body}</p></div>
+    </aside>
+  ))
+)}

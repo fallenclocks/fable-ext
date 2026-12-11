@@ -14,7 +14,7 @@ Today the real game bridge reports **unavailable**: `is_available()` returns `fa
 ## 1. Scaffold the mod
 
 ```bash
-fablex new friendly_hero --tier script
+fablex new friendly_hero --lang lua
 ```
 
 This creates `manifest.json`, `config.defaults.toml`, `scripts/init.lua` and `.luarc.json`. See [Scaffolding with fablex new](/getting-started/scaffolding/).

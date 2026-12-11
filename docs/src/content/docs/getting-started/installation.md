@@ -12,9 +12,9 @@ Download the archives for your platform from the [GitHub Releases](https://githu
 | Archive | Contents & Target Location |
 | :--- | :--- |
 | `fable-ext-<tag>-win64-runtime.zip` | Runtime shim (`version.dll`), `FableExtMods/_bin/` (`fablex_core.dll`, `fablex-crashwatch.exe`, `fablex.exe` for the doctor), `FableExtMods/Run-FableExt-Doctor.cmd`, default `FableExtMods/_config/fablex.toml`, `fallback-winhttp/winhttp.dll`, and `INSTALL.txt`. Extract into `<SteamGameRoot>/`. |
-| `fable-ext-<tag>-win64-sdk-cli.zip` | Windows `fablex.exe` CLI, `sdk-types/` (`fablex_sdk.h`, `fablex_api.lua`), `schemas/`, and `README.md` for mod authors. |
+| `fable-ext-<tag>-win64-sdk-cli.zip` | Windows `fablex.exe` CLI, `fablex-mock.exe` (the mock game `fablex run` starts), `sdk-types/` (`fablex_sdk.h`, `fablex_api.lua`), `schemas/`, and `README.md` for mod authors. |
 | `fable-ext-<tag>-mo2-plugin.zip` | `fablex/` Mod Organizer 2 plugin suite (`game_fable.py`, `fablex_mo2_sync.py`, `fablex_diagnose.py`). Extract into your MO2 `plugins/` directory. |
-| `fable-ext-<tag>-linux-x64-cli.tar.gz` | Linux x64 `fablex` CLI binary, `sdk-types/`, `schemas/`, and `README.md` for cross-platform mod authoring and validation. |
+| `fable-ext-<tag>-linux-x64-cli.tar.gz` | Linux x64 `fablex` CLI binary (no `fablex-mock` yet: build it from source for `fablex run`, see [The tools](/tutorials/#the-tools)), `sdk-types/`, `schemas/`, and `README.md` for cross-platform mod authoring and validation. |
 
 ### Verifying Checksums (`SHA256SUMS.txt`)
 
@@ -72,6 +72,6 @@ WINEDLLOVERRIDES="winhttp=n,b" %command%
 
 ## Next Steps
 
-- Something not working? [Run the doctor](/getting-started/troubleshooting/): double-click `FableExtMods/Run-FableExt-Doctor.cmd`.
+- Something not working? [Run the doctor](/getting-started/troubleshooting/): double-click `FableExtMods/Run-FableExt-Doctor.cmd`. Or drop the log on [Read a log](/getting-started/read-a-log/).
 - [Scaffold your first mod with `fablex new`](/getting-started/scaffolding/)
 - [Configure Mod Organizer 2 & Nexus packaging](/getting-started/mo2-and-nexus/)

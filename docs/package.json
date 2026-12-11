@@ -7,7 +7,8 @@
     "sync-static": "node scripts/sync-static.mjs",
     "dev": "node scripts/sync-static.mjs && astro dev",
     "build": "node scripts/sync-static.mjs && astro build",
-    "preview": "astro preview"
+    "preview": "astro preview",
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.43.0",

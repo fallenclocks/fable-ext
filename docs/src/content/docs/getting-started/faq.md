@@ -1,0 +1,57 @@
+---
+title: Player FAQ
+description: Steam Cloud and co-saves, achievements, what native mods can do, and what a crash report contains.
+---
+
+Answers marked **To confirm in Early Access** depend on how the game itself behaves, which we can only check once it is out. This page will be updated then.
+
+## Does Steam Cloud sync my mod data?
+
+Mods keep their save data in a **co-save**: a file named `<save>.fablex` next to each game save. FableExt never writes to the game's own save files.
+
+Steam Cloud syncs the files the game tells it to. Whether that includes `.fablex` files depends on the game's cloud rules. **To confirm in Early Access.**
+
+If the co-save does not sync and you play on two PCs:
+
+- The game save moves to the other PC, but the mod data stays behind. On the other PC, mods either start with no data for that save or keep the data from the last time you played there.
+- Nothing breaks and the game save is never damaged. The only loss is mod data, such as a mod's counters or settings for that save.
+- To keep both in step, copy the `.fablex` files along with the saves.
+
+`fablex doctor` warns when a save is newer than its co-save (check `cosave_sync`), which is how this usually shows up. The check needs the game's save folder: set `save_dir` under `[lifecycle]` in `FableExtMods/_config/fablex.toml` (see [Runtime config](/reference/runtime-config/)).
+
+## Do achievements still work with FableExt?
+
+FableExt does not touch Steam or the game's achievement code. It loads through a proxy DLL (`version.dll`) and only adds hooks that mods ask for. Some games turn achievements off by themselves when they detect changed files. **To confirm in Early Access.**
+
+A mod can still make an achievement trivial (for example a cheat mod that gives you gold), but that is up to you.
+
+## Are native mods as safe as Lua mods?
+
+No, and this is the most important thing to know before you install a mod.
+
+- **Lua mods** (scripts in a mod's `scripts/` folder) run in a sandbox. They can't open files outside their own folder, run programs, load DLLs or use the network. They only see what FableExt's API gives them.
+- **Data mods** (patches and replaced assets) contain no code.
+- **Native mods** (DLLs in a mod's `plugins/` folder) run with the same access as the game, which means anything your Windows account can do. FableExt can catch their crashes and blame the right mod, but it can't limit what they do.
+
+Only install native mods from authors you trust, and check the virus scan on the mod's Nexus page. `fablex doctor` lists every installed mod that ships a DLL (check `native_mods`), so you can see what runs with full access. To report a security problem in FableExt itself, see [`SECURITY.md`](https://github.com/fallenclocks/fable-ext/blob/main/SECURITY.md).
+
+## What is in a crash report?
+
+When the game crashes, FableExt writes `FableExtMods/_runtime/crash_reports/crash_report_<time>.zip`. Nothing is uploaded: the file stays on your PC until you choose to share it.
+
+| File | What it holds |
+| :--- | :--- |
+| `crash.dmp` | A Windows minidump: the call stacks and registers of the game's threads, the list of loaded DLLs with their full paths, and the memory of those stacks. |
+| `attribution.json` | Which mod was running when the game crashed, and the error code. |
+| `load_order.json`, `mod_graph.json` | Your installed mods, their versions and dependencies. |
+| `domains.json` | Which game features were available. |
+| `environment.json` | Game build, FableExt ABI version, whether the overlay and recon were on, and the path of your `FableExtMods` folder. |
+| `recent_logs.jsonl` | The last FableExt log lines before the crash. |
+
+Things to know before you share one:
+
+- **Paths can show your Windows user name**, for example `C:\Users\<name>\...` in DLL paths, the mods folder or log lines.
+- **`crash.dmp` contains bits of the game's memory.** It can include whatever the game had in memory, such as your character's name or text on screen.
+- If you would rather not share that, delete `crash.dmp` from the zip. The other files still say which mod crashed, which is enough for most reports.
+
+Share crash reports with the mod's author or in a FableExt issue. Don't post `crash.dmp` publicly unless you are fine with the above.

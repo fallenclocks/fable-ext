@@ -5,12 +5,18 @@ description: Locked Draft 2020-12 JSON Schema contracts for mod manifests, decla
 
 FableExt locks four **JSON Schema Draft 2020-12** input contracts and three output contracts in `schemas/` (served directly from `/schemas/` on this site and verified in CI by `schema_parity` tests).
 
+## Virtual paths
+
+Every path a mod names (patch `target`, `exclusive_paths`, `tiers` entries, load-order files) is a **virtual path**: relative, `/`-separated, at most 1024 characters, and safe to create on Windows. That rules out `\`, `:`, control characters, empty segments, `.` and `..`, the characters `< > " | ? *`, segments that end in `.` or a space (Windows drops those, so another file would be used), and Windows device names such as `CON`, `NUL`, `AUX`, `COM1` or `LPT1`, with or without an extension (`nul.txt`). Non-ASCII names are fine. `fablex check` reports a path that breaks these rules; the runtime refuses it.
+
+When FableExt reads a mod's folder it never follows links or junctions, and a script listed in the manifest must be inside the mod's own folder.
+
 ## 1. Mod Manifest (`manifest.schema.json`)
 
 - **Schema file:** [`manifest.schema.json`](/schemas/manifest.schema.json)
 - **Location in mod:** `<mod_id>/manifest.json`
 - **Required fields:** `schema_version` (`1`), `mod_id` (`^[a-z0-9][a-z0-9_-]{1,63}$`), `name`, `version` (strict SemVer 2.0.0), `abi_version` (`"0.2"`).
-- **Optional fields:** `author`, `description`, `license`, `homepage`, `nexus_mod_id`, `game_build_range`, `dependencies`, `optional_dependencies`, `load_after`, `required_domains` (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`), `requires_ids` (address-library IDs, see [Address Library](/reference/address-library/)), `exclusive_paths`, `tiers` (`assets`, `patches`, `scripts`, `plugins`), `lua_limits` (`max_memory_bytes`, `max_instructions_per_call`, `max_instructions_per_tick`), `keybinds`, `content_rating` (`general` or `mature`, see below), `provides` and `requires_interfaces` (see [Expose an API from your framework](/cookbook/expose-a-framework-api/)), and `required_capabilities` (see [capability flags](/reference/abi-sdk-lua/#capability-flags)).
+- **Optional fields:** `author`, `description`, `license`, `homepage`, `nexus_mod_id` (your Nexus page's number; mod managers use it for [update alerts](/getting-started/mo2-and-nexus/#update-alerts-set-nexus_mod_id)), `game_build_range`, `dependencies`, `optional_dependencies`, `load_after`, `required_domains` (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`), `requires_ids` (address-library IDs, see [Address Library](/reference/address-library/)), `exclusive_paths`, `tiers` (`assets`, `patches`, `scripts`, `plugins`), `lua_limits` (`max_memory_bytes`, `max_instructions_per_call`, `max_instructions_per_tick`), `keybinds`, `content_rating` (`general` or `mature`, see below), `provides` and `requires_interfaces` (see [Expose an API from your framework](/cookbook/expose-a-framework-api/)), and `required_capabilities` (see [capability flags](/reference/abi-sdk-lua/#capability-flags)).
 - **`content_rating`:** `"general"` (the default when absent) or `"mature"`. It is information only: mod managers show it so a collection or profile can see which mods are mature-rated, and `fablex check` reports it. FableExt makes no decision from it and does not filter, hide or block anything, and it does not replace the adult-content tag a mod page needs on its host.
 
 ## 2. Declarative Data Patch (`patch.schema.json`)
@@ -33,7 +39,7 @@ FableExt locks four **JSON Schema Draft 2020-12** input contracts and three outp
 - **Schema file:** [`config_ui.schema.json`](/schemas/config_ui.schema.json)
 - **Location in mod:** `<mod_id>/config.ui.toml` (optional; TOML validated as JSON)
 - **Required fields:** `schema_version` (`1`), `pages` (each with `sections`, each with typed `settings` of type `bool`, `int`, `float`, `enum`, `string` or `keybind`).
-- Violations emit `FX-E113`; disagreement with `config.defaults.toml` emits `FX-E114`. The in-game menu that renders it is not built yet. Full guide: [Settings description schema](/reference/settings-schema/).
+- Violations emit `FX-E113`; disagreement with `config.defaults.toml` emits `FX-E114`. The in-game [mod settings menu](/reference/settings-menu/) renders it. Full guide: [Settings description schema](/reference/settings-schema/).
 
 ## 5. Mesh info report (`mesh_info.schema.json`)
 

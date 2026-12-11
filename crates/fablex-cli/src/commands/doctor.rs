@@ -253,6 +253,10 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
         identity.as_ref().and_then(|i| i.version.as_deref()),
         manager,
     ));
+    checks.push(check_native_mods(&mods_dir, manager));
+    if let Some(c) = config.save_dir.as_deref().and_then(check_cosave_sync) {
+        checks.push(c);
+    }
     checks.push(check_logs(&mods_dir, proxy_ok));
     checks.push(check_crash_reports(&mods_dir));
     if cfg!(target_os = "linux") {
@@ -828,6 +832,8 @@ struct RuntimeConfig {
     allowed_exes: Option<Vec<String>>,
     kill_switch: bool,
     selftest: bool,
+    /// `[lifecycle] save_dir`, `%VAR%` expanded.
+    save_dir: Option<PathBuf>,
 }
 
 impl RuntimeConfig {
@@ -839,7 +845,7 @@ impl RuntimeConfig {
             exists: true,
             ..Self::default()
         };
-        match raw.parse::<toml::Value>() {
+        match toml::from_str::<toml::Value>(&raw) {
             Err(e) => cfg.parse_error = Some(e.to_string().lines().next().unwrap_or("").to_owned()),
             Ok(v) => {
                 cfg.allowed_exes = v
@@ -861,6 +867,11 @@ impl RuntimeConfig {
                     .and_then(|s| s.get("enabled"))
                     .and_then(toml::Value::as_bool)
                     .unwrap_or(false);
+                cfg.save_dir = v
+                    .get("lifecycle")
+                    .and_then(|l| l.get("save_dir"))
+                    .and_then(toml::Value::as_str)
+                    .map(|d| PathBuf::from(expand_env_vars(d)));
             }
         }
         cfg
@@ -1520,6 +1531,174 @@ fn check_mods(mods_dir: &Path, game_version: Option<&str>, manager: ModManager) 
         c = c.code(code);
     }
     c
+}
+
+// ---------------------------------------------------------------------------------------
+// Native mods and co-saves.
+
+/// Expands `%NAME%` from the environment; unknown names are left as they are.
+fn expand_env_vars(raw: &str) -> String {
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) if end > 0 => {
+                let name = &after[..end];
+                match std::env::var(name) {
+                    Ok(v) => out.push_str(&v),
+                    Err(_) => {
+                        out.push('%');
+                        out.push_str(name);
+                        out.push('%');
+                    }
+                }
+                rest = &after[end + 1..];
+            }
+            _ => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// DLLs anywhere in a mod folder (bounded depth), as paths relative to the mod.
+fn native_dlls(mod_dir: &Path) -> Vec<String> {
+    fn walk(base: &Path, dir: &Path, depth: u8, out: &mut Vec<String>) {
+        if depth > 4 || out.len() >= 16 {
+            return;
+        }
+        for p in list_dir(dir) {
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.is_dir() {
+                walk(base, &p, depth + 1, out);
+            } else if meta.is_file() && file_name_lower(&p).ends_with(".dll") {
+                out.push(rel(base, &p));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(mod_dir, mod_dir, 0, &mut out);
+    out.sort();
+    out
+}
+
+/// Lists the mods that ship native DLLs: they run with full trust, unlike Lua mods.
+fn check_native_mods(mods_dir: &Path, manager: ModManager) -> DoctorCheck {
+    if manager == ModManager::Mo2 {
+        return DoctorCheck::new(
+            "native_mods",
+            Status::Info,
+            "Native (DLL) mods are not listed here under MO2 (the mod files only exist inside MO2)",
+        );
+    }
+    let mut native = Vec::new();
+    for dir in list_dir(mods_dir) {
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !dir.is_dir() || is_reserved_mods_entry(&name) {
+            continue;
+        }
+        let dlls = native_dlls(&dir);
+        if !dlls.is_empty() {
+            native.push((read_mod_id(&dir).unwrap_or(name), dlls));
+        }
+    }
+    if native.is_empty() {
+        return DoctorCheck::new(
+            "native_mods",
+            Status::Ok,
+            "No native (DLL) mods installed: every mod runs in FableExt's Lua sandbox or is data only",
+        );
+    }
+    let mut c = DoctorCheck::new(
+        "native_mods",
+        Status::Info,
+        format!(
+            "{} mod(s) run native code with the same access as the game: {}",
+            native.len(),
+            native
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    )
+    .detail("Lua mods run in a sandbox. Native (DLL) mods do not: like any program, they can read and change files your Windows account can.");
+    for (id, dlls) in &native {
+        c = c.detail(format!("{id}: {}", dlls.join(", ")));
+    }
+    c.fix("Only install native mods from authors you trust, and check the Nexus page's virus scan. Remove any you don't recognize.")
+}
+
+/// A co-save written more than this long before its save means the two came from different
+/// sessions (normally the co-save is written right after the game saves).
+const COSAVE_SYNC_SLACK_SECS: u64 = 120;
+
+/// Warns when saves are newer than their `.fablex` co-save, as happens when Steam Cloud
+/// brings a save from another PC without the co-save. `None` when the folder is missing.
+fn check_cosave_sync(save_dir: &Path) -> Option<DoctorCheck> {
+    if !save_dir.is_dir() {
+        return None;
+    }
+    let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut cosaves = 0usize;
+    let mut stale = Vec::new();
+    for cosave in list_dir(save_dir) {
+        let name = cosave
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Some(save_name) = name.strip_suffix(".fablex") else {
+            continue;
+        };
+        let save = save_dir.join(save_name);
+        if !cosave.is_file() || !save.is_file() {
+            continue;
+        }
+        cosaves += 1;
+        let (Some(save_t), Some(cosave_t)) = (mtime(&save), mtime(&cosave)) else {
+            continue;
+        };
+        if save_t
+            .duration_since(cosave_t)
+            .is_ok_and(|d| d.as_secs() > COSAVE_SYNC_SLACK_SECS)
+        {
+            stale.push(save_name.to_owned());
+        }
+    }
+    if stale.is_empty() {
+        return Some(DoctorCheck::new(
+            "cosave_sync",
+            Status::Ok,
+            format!("Co-saves match their saves ({cosaves} checked)"),
+        ));
+    }
+    stale.sort();
+    let mut c = DoctorCheck::new(
+        "cosave_sync",
+        Status::Warn,
+        format!(
+            "{} save(s) are newer than their FableExt co-save, so mod data in them is from an older point",
+            stale.len()
+        ),
+    )
+    .detail("This happens when Steam Cloud brings a save from another PC but not its .fablex co-save, or when the game saved while FableExt was off.");
+    for s in stale.iter().take(8) {
+        c = c.detail(format!("{s} (co-save: {s}.fablex)"));
+    }
+    Some(
+        c.fix("Playing on two PCs? Copy the .fablex files along with the saves; Steam Cloud may not sync them.")
+            .fix("Otherwise load the save and save again: mods carry on from the older data."),
+    )
 }
 
 // ---------------------------------------------------------------------------------------

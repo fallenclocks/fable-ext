@@ -70,6 +70,30 @@ fn examples_check_validates_all_three_starter_mods_cleanly() {
     }
 }
 
+/// `fablex new` tells authors to run `fablex check .` inside the new mod's folder.
+#[test]
+fn check_accepts_a_single_mod_folder() {
+    let tmp = TempDir::new().unwrap();
+    let out = Command::new(fablex_exe())
+        .args(["new", "my-prices", "--tier", "asset"])
+        .current_dir(tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = Command::new(fablex_exe())
+        .args(["check", ".", "--json"])
+        .current_dir(tmp.path().join("my-prices"))
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["ok"], true, "{report:#}");
+    assert_eq!(report["load_order"], serde_json::json!(["my-prices"]));
+}
+
 #[test]
 fn examples_inspect_trace_diff_applies_bxml_economy_rebalance() {
     let root = repo_root();

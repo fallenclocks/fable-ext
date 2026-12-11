@@ -3,6 +3,7 @@
 
 pub mod addressing;
 pub mod boot;
+pub mod cache_prune;
 pub mod console_window;
 pub mod crash_protocol;
 pub mod explorer_window;

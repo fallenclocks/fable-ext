@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question about installing or using mods
+    url: https://fablex.dev/getting-started/help/
+    about: Ask on the Posts tab of FableExt's Nexus Mods page. The help page links it and lists what to include.
+  - name: A mod that uses FableExt is broken
+    url: https://fablex.dev/getting-started/troubleshooting/
+    about: Run the doctor first. If it blames another mod, report it on that mod's Nexus page.
+  - name: Security problem
+    url: https://github.com/fallenclocks/fable-ext/security/advisories/new
+    about: Report it privately. Please don't open a public issue.

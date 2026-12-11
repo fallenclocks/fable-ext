@@ -7,7 +7,7 @@ const path = require('path');
 const zlib = require('zlib');
 
 const root = path.join(__dirname, '..');
-const FILES = ['info.json', 'index.js', 'lib/check.js', 'lib/doctor.js', 'lib/runner.js', 'README.md'];
+const FILES = ['info.json', 'index.js', 'lib/check.js', 'lib/doctor.js', 'lib/runner.js', 'lib/nexus.js', 'README.md'];
 
 const crcTable = Array.from({ length: 256 }, (_, n) => {
   let c = n;

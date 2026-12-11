@@ -360,6 +360,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -376,6 +379,12 @@ jobs:
             LC_ALL=C find . -maxdepth 1 -type f -printf '%f\n' | sort | xargs sha256sum > SHA256SUMS.txt
           )
           cat dist/SHA256SUMS.txt
+
+      - name: Check the release assets (layout, hashes, x64, no game files)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/release/verify_release.py dist --tag "$RELEASE_TAG" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload SHA256SUMS.txt artifact
         uses: actions/upload-artifact@v4

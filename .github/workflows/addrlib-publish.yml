@@ -4,8 +4,9 @@ name: Address library publish
 # needs no new FableExt build: players run `fablex update` (or their mod manager does)
 # and get the new table.
 #
-# Release: tag ids-v<table_version>, assets fablex-ids.json, supported-builds.json and
-# SHA256SUMS.txt. Never marked "latest", so the FableExt binary release stays the
+# Release: tag ids-v<table_version>, assets fablex-ids.json, supported-builds.json,
+# fablex-ids-<newest game build>.zip (the Nexus file: FableExtMods/_bin/fablex-ids.json)
+# and SHA256SUMS.txt. Never marked "latest", so the FableExt binary release stays the
 # repository's latest release.
 #
 # The table holds ID names, RVAs and short signatures only (see
@@ -54,7 +55,21 @@ jobs:
           mkdir -p _ids
           cp "$table" _ids/fablex-ids.json
           "$fx" addrlib manifest --table "$table" --out _ids/supported-builds.json
-          (cd _ids && sha256sum fablex-ids.json supported-builds.json > SHA256SUMS.txt)
+          # Mod-manager and hand-install package for Nexus (#35): extracts into the game
+          # folder (or installs as an MO2/Vortex mod) as FableExtMods/_bin/fablex-ids.json.
+          # Named by the newest game build it covers, so players can match it to their game.
+          build=$(jq -r '[.builds[].steam_build_id | select(. != null) | tonumber] | max // empty' _ids/supported-builds.json)
+          if [[ -z "$build" ]]; then
+            build=$(jq -r '.builds | last | .exe_version' _ids/supported-builds.json)
+          fi
+          build=$(printf '%s' "$build" | tr -c 'A-Za-z0-9._-' '_')
+          pkg="fablex-ids-${build}.zip"
+          mkdir -p _pkg/FableExtMods/_bin
+          cp "$table" _pkg/FableExtMods/_bin/fablex-ids.json
+          (cd _pkg && zip -q -X -r "../_ids/$pkg" FableExtMods)
+          unzip -l "_ids/$pkg"
+          echo "package=$pkg" >> "$GITHUB_OUTPUT"
+          (cd _ids && sha256sum fablex-ids.json supported-builds.json "$pkg" > SHA256SUMS.txt)
           cat _ids/SHA256SUMS.txt
 
       - name: Publish the release
@@ -71,7 +86,7 @@ jobs:
             exit 0
           fi
           {
-            echo "ID table $TAG for FableExt. Players: run \`fablex update\`, or use your mod manager's update action, or download \`fablex-ids.json\` into \`FableExtMods/_bin/\`."
+            echo "ID table $TAG for FableExt. Players: install \`${{ steps.table.outputs.package }}\` like any mod (or extract it into the game folder), or download \`fablex-ids.json\` into \`FableExtMods/_bin/\`."
             echo
             echo "| Steam build | EXE version | IDs | EXE SHA-256 |"
             echo "| --: | :-- | --: | :-- |"

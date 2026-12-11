@@ -29,6 +29,10 @@ import mobase  # type: ignore[import-not-found]
 _LOG = logging.getLogger(__name__)
 
 
+# attribution.json is a few hundred bytes; anything past this is not ours.
+_MAX_ATTRIBUTION_BYTES = 1 << 20
+
+
 @dataclass
 class _DiagnoseProblem:
     short_desc: str
@@ -261,7 +265,9 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
                     None,
                 )
                 if attr_entry is not None:
-                    raw = zf.read(attr_entry).decode("utf-8", errors="replace")
+                    # A hostile or corrupt zip could claim a huge entry: read at most 1 MiB.
+                    with zf.open(attr_entry) as fh:
+                        raw = fh.read(_MAX_ATTRIBUTION_BYTES).decode("utf-8", errors="replace")
                     parsed = json.loads(raw)
                     if isinstance(parsed, dict):
                         attribution = parsed

@@ -75,3 +75,14 @@ pub mod __private {
     pub use crate::plugin::plugin_entry_impl;
     pub use fablex_abi::{FablexHostApi, FablexPluginVTable, FablexStatus};
 }
+
+/// Compiles the Rust examples on the docs pages that show whole plugins, so the pages
+/// cannot drift from the SDK. `docs_code_blocks` in `fablex-cli` fails if a page with an
+/// `impl FablexPlugin` block is missing here.
+#[cfg(doctest)]
+mod docs_pages {
+    #[doc = include_str!("../../../docs/src/content/docs/cookbook/tier3-native-plugins.md")]
+    struct Tier3NativePlugins;
+    #[doc = include_str!("../../../docs/src/content/docs/cookbook/expose-a-framework-api.md")]
+    struct ExposeAFrameworkApi;
+}

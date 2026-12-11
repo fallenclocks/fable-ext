@@ -1,0 +1,75 @@
+---
+title: Install FableExt (players)
+description: The short install guide for players, with Mod Organizer 2, Vortex or by hand, plus Steam Deck, checking the install, fixes and uninstalling.
+---
+
+FableExt is a requirement for other mods. It doesn't change the game by itself: install it once, then install the mods that need it. This page is the same guide as the Install tab on FableExt's Nexus page. Mod authors and anyone who wants every detail should read [Installation & Proton](/getting-started/installation/).
+
+You need two downloads from the Nexus page (or [GitHub releases](https://github.com/fallenclocks/fable-ext/releases)):
+
+| Download | What it is |
+| :--- | :--- |
+| **FableExt runtime** (`fable-ext-<version>-win64-runtime.zip`) | FableExt itself. |
+| **ID table** (`fablex-ids-<game build>.zip`) | Tells FableExt where things are in your version of the game. Pick the one whose game build matches yours, or the newest. After a game patch you usually only need a new ID table, not a new FableExt. |
+
+## Before you start
+
+- You need the **Steam** version of Fable on Windows, Steam Deck or Linux. The Microsoft Store and Game Pass versions are not supported; FableExt detects them and stays off (`FX-E502`).
+- FableExt is for **single player**. It switches itself off in online sessions.
+- Find your game folder: in Steam, right-click Fable, then **Manage > Browse local files**. It's the folder with the game's EXE in it.
+
+## Option A: Mod Organizer 2 (recommended)
+
+1. Optional: install the **FableExt MO2 plugin** (`fable-ext-<version>-mo2-plugin.zip`) by extracting it into MO2's `plugins` folder, then restart MO2. It adds conflict checks and the doctor to MO2.
+2. Create a Fable instance in MO2.
+3. Copy **`version.dll`** from the runtime zip into the **game folder** itself. This is the one file MO2 can't place for you, because it must sit next to the game's EXE.
+4. Install the **runtime zip** in MO2 like any other mod (**Install a new mod from an archive**), and enable it. MO2 keeps the `FableExtMods` part; the extra files at the top of the zip are ignored.
+5. Install the **ID table zip** the same way and enable it.
+6. Launch Fable from MO2.
+
+## Option B: Vortex
+
+1. Download the runtime and the ID table with **Mod Manager Download**, and enable both.
+2. Deploy. If Vortex doesn't put `version.dll` in the game folder, copy it there by hand from the runtime zip.
+3. Launch Fable from Steam or Vortex.
+
+## Option C: by hand
+
+1. Extract the **runtime zip** into the game folder. `version.dll` must end up next to the game's EXE, and a `FableExtMods` folder appears beside it.
+2. Extract the **ID table zip** into the same game folder and let it merge with `FableExtMods`. The table lands at `FableExtMods\_bin\fablex-ids.json`.
+3. Launch Fable.
+
+Don't copy `fallback-winhttp\winhttp.dll` unless the troubleshooting page tells you to. Never have both `version.dll` and `winhttp.dll` from FableExt in the game folder.
+
+## Steam Deck and Linux (Proton)
+
+Install by hand (Option C), then add this to **Steam > Fable > Properties > Launch Options**:
+
+```text
+WINEDLLOVERRIDES="version=n,b" %command%
+```
+
+## Check that it works
+
+- Double-click `FableExtMods\Run-FableExt-Doctor.cmd`. It checks the install and says what to fix. It only reads files.
+- Or start the game once and look in `FableExtMods\_runtime\logs\`: a new log file appears after the game starts.
+- Then start a mod that needs FableExt. If it loads, you're done.
+
+## Checking the download (optional)
+
+FableExt isn't code-signed. Every release lists SHA-256 hashes so you can check that your files match the public build. [Verifying downloads](/getting-started/verifying-downloads/) shows how, and what to do if Windows Defender holds `version.dll` for a moment on first launch.
+
+## If something goes wrong
+
+| What you see | What to do |
+| :--- | :--- |
+| Windows Defender removes `version.dll` | Check the file's SHA-256 against `SHA256SUMS.txt` on the release page, then allow it. See [Verifying downloads](/getting-started/verifying-downloads/). |
+| Mods say an ID is missing after a game update | Download the ID table for your new game build. See [When Fable updates](/getting-started/game-updates/). |
+| The game crashes on start | Delete `version.dll` to play without mods. Then run the doctor and [report the crash](https://github.com/fallenclocks/fable-ext/issues/new/choose) with the newest `crash_report_*.zip` from `FableExtMods\_runtime\crash_reports\`. |
+| The log or doctor shows `FX-E502` | You have the Microsoft Store or Game Pass version, which isn't supported. |
+| You want FableExt off for a while | Create an empty file named `DISABLE_FABLEX` in `FableExtMods\_config\`. Delete it to turn FableExt back on. |
+| Anything else | [Troubleshooting](/getting-started/troubleshooting/) lists every code the doctor can show, and [Getting help](/getting-started/help/) says where to ask. |
+
+## Uninstall
+
+Delete `version.dll` and the `FableExtMods` folder from the game folder (in MO2 or Vortex, also remove the two mods). Your saves are untouched. FableExt's own save data sits in separate `.fablex` files next to your saves; you can delete those too.
