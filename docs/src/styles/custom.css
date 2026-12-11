@@ -1,0 +1,14 @@
+/* Site-wide tweaks on top of Starlight's defaults. */
+
+/* The splash hero has no image, so Starlight's tall padding (up to 10rem) left a
+   large empty band between the hero buttons and the first section. */
+@media (min-width: 50rem) {
+  .hero {
+    padding-block: clamp(2rem, calc(1rem + 4vmin), 4rem);
+  }
+}
+
+/* Cards in a grid fill their row so neighbours share one height. */
+.card-grid > .card {
+  height: 100%;
+}
