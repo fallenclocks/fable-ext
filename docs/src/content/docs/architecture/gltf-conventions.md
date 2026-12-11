@@ -69,7 +69,7 @@ Each glTF material name maps to a game material in the sidecar's `materials` tab
 {
   "schema": 1,
   "target": "characters/hero/body.modelbin",
-  "family": "my_bodies:athletic",
+  "family": "my_bodies:standard",
   "materials": { "Skin": "characters/hero/skin.materialbin" },
   "morphs": { "Muscle": "my_bodies:muscle" },
   "skeleton": "../reference/hero.skeleton.glb",

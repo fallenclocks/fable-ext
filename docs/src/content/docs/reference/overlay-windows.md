@@ -5,6 +5,8 @@ description: How interactive windows (the in-game console, a settings menu) regi
 
 The FableExt overlay can show interactive windows that you click and type into while the game runs. The [in-game console](/reference/console/) is one. A settings menu is another. They all use the same pieces, all `0.x-experimental`:
 
+Writing a Lua mod? Skip to [Lua mod windows](#lua-mod-windows); the rest of this page covers the Rust window API and shared behavior.
+
 - `WindowSpec` describes the window: a global id (`fablex.console`), a title, an optional toggle key, which input it takes while open, and its first-use size and position.
 - `OverlayUiRegistry::register_window(mod_id, spec, draw)` registers it. `set_window_open`, `toggle_window` and `is_window_open` open and close it from code.
 - `draw` is a `WindowDrawCallback`: `Fn(&mut dyn WidgetUi)`, called once per frame while the window is open.
@@ -83,4 +85,4 @@ The input a window's spec asks for is kept from the game while it is open (the c
 - Key and button releases always reach the game, so a key held when the window opened does not stay stuck.
 - If the overlay stops drawing (it was turned off, or the GPU stopped returning frames), open windows close after 3 seconds and the game gets its input back.
 
-Mods that only need to block input without a window can still call `set_input_capture`; the effective capture is the union of that and every open window.
+Lua windows choose this with `capture_input` in the `fablex.ui.create_window` spec (default `true`; set `false` for a window that should leave game input alone). The effective capture is the union of every open window's.

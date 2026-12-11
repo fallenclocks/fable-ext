@@ -42,7 +42,7 @@ Materials map to game materials through a custom property: select the material, 
 - **Transfer Weights from Active**: select the meshes to weight, then the reference body last; copies its bone weights by nearest surface.
 - **Generate LODs**: renames the active mesh `<name>_LOD0` and adds decimated `_LOD1` … copies.
 - **Export and Check**: writes `<name>.glb` and its sidecar, runs `fablex mesh check`, and lists every finding. Click a finding to select the object it belongs to. Each object also keeps its findings in the `fablex_findings` custom property.
-- **Build Mesh**: the same, then `fablex mesh build`. Nothing is written when a check fails. Extra bones are declared in the mod automatically.
+- **Build Mesh**: the same, then `fablex mesh build`. Nothing is written when a check fails. Extra bones are declared in the mod automatically. Build Mesh writes under `assets/`. For a body package, which lives outside `assets/`, build with `fablex mesh build --out bodies/<name>/body.modelbin` instead, or move the result there (see [Mesh tools](/reference/mesh-tools/)).
 
 ## Practise before the game is out
 

@@ -11,11 +11,11 @@ Game updates move the game code that FableExt hooks. FableExt copes with most of
 
 <SupportedBuilds />
 
-FableExt reads this list from its ID table, the small data file that says where game functions are on each version. A new table usually follows a game patch within a day or two. It is published as its own download on FableExt's Nexus page and on [GitHub releases](https://github.com/fallenclocks/fable-ext/releases), and does not require reinstalling FableExt or your mods.
+FableExt reads this list from its ID table, the small data file that says where game functions are on each version. We aim to publish a new table soon after each game patch, but there is no fixed time. It is published as its own download on FableExt's Nexus page and on [GitHub releases](https://github.com/fallenclocks/fable-ext/releases), and does not require reinstalling FableExt or your mods.
 
 ## What happens after a game update
 
-When you start a game version that is not in the list above, FableExt writes one line to its log, `FX-W070`, and shows it in `fablex doctor`:
+When you start a game version that is not in the list above, FableExt writes one line to its log (`fablex.jsonl`, which [Read a log](/getting-started/read-a-log/) can open), `FX-W070`. `fablex doctor` reports the same situation as `FX-E302` or `FX-E304`:
 
 > The game was updated to Steam build ..., which this FableExt ID table does not list yet. FableExt found ... of ... game functions by searching for them. ... Other mods keep working.
 
@@ -44,4 +44,11 @@ Steam may still require an update to play online or after a long time offline. F
 
 ## For mod authors
 
-Use `requires_ids` and `is_available()` so your mod fails narrowly; see the [stability policy](/reference/stability/#when-the-game-updates) for what FableExt promises across game updates.
+Use `requires_ids` and `is_available()` so your mod fails narrowly; see the [stability policy](/reference/stability/#when-the-game-updates) for what FableExt promises across game updates. After a patch:
+
+1. Install the new ID table and run your mod. `FX-E304` names any ID in your `requires_ids` that no longer resolves; the ID table's release notes list retired IDs and their replacements.
+2. If your manifest sets `game_build_range`, widen it once your mod works on the new build (otherwise it is refused with `FX-E103`).
+3. Native plugins don't need a rebuild for a game patch. They do need one if FableExt's ABI minor version changes (`FX-E108`, see the [stability policy](/reference/stability/)).
+4. Fix any `FX-E404` deprecation warnings in your log while you are there.
+
+After a major update that FableExt treats as an [era break](/reference/address-library/#era-breaks), FableExt moves forward with the new game version. Mods built for the old version aren't kept working: their authors update them.

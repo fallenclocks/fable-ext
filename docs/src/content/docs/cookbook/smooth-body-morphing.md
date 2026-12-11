@@ -79,7 +79,7 @@ fablex.every(1, update)
 | `fablex.morphs.channels()` | Every declared channel. |
 | `fablex.morphs.explain(actor)` | Per channel: the value, the default, the body's share and each mod's contribution. |
 
-An actor can be a handle, an actor table from `fablex.actors`, or a persistent ID string. Writes to an actor that is not loaded are kept and applied when it next loads. Actors on the player's [exclusion list](/reference/character-data/#the-players-exclusion-list) are left alone: writes are refused with `FX-I613`. The full reference is [fablex.morphs](/reference/lua/fablex/).
+An actor can be a handle, an actor table from `fablex.actors`, or a persistent ID string. Writes to an actor that is not loaded are kept and applied when it next loads. Actors on the player's [exclusion list](/reference/character-data/#the-players-exclusion-list) are left alone: writes are refused with `FX-I613`. The full reference is [fablex.morphs](/reference/lua/morphs/).
 
 The example mod [`examples/lua-muscle-morph`](https://github.com/fallenclocks/fable-ext/tree/main/examples/lua-muscle-morph) does all of this and runs in the mock game: `fablex run examples/lua-muscle-morph`.
 
@@ -93,6 +93,20 @@ use fablex_sdk::MorphOptions;
 let now = host.morph_get(actor_id, "my_mod:muscle")?.unwrap_or(0.0);
 host.morph_set(actor_id, "my_mod:muscle", now + 0.1, MorphOptions::over(20.0))?;
 ```
+
+```c nocheck
+/* Check host->struct_size reaches morph_set first (see below). */
+const char ch[] = "my_mod:muscle";
+const char me[] = "my_mod";
+struct FablexStr mod_id = { (const uint8_t*)me, sizeof(me) - 1 };
+struct FablexStr channel = { (const uint8_t*)ch, sizeof(ch) - 1 };
+uint32_t status = 0;
+FablexStatus st = host->morph_set(host->host_ctx, mod_id, actor_id, channel,
+                                  0.6f, 20.0f /* seconds */, 0 /* flags */, &status);
+/* status: FABLEX_MORPH_APPLIED, FABLEX_MORPH_PENDING or FABLEX_MORPH_NOT_APPLIED_YET */
+```
+
+`fablex::Host` (the C++ wrapper in `fablex.hpp`) has no morph method yet: call `host.raw()->morph_set(...)` the same way, using `host.raw()->host_ctx`.
 
 In C the host table has `morph_set` (with `FABLEX_MORPH_LINEAR` and `FABLEX_MORPH_NO_SAVE` flags and a `FABLEX_MORPH_*` status out-parameter), `morph_get`, `morph_value` and `morph_clear`. They were added to `FablexHostApi` without an ABI bump: check `struct_size` before use, as for the lease functions.
 

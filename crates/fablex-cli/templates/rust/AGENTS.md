@@ -6,7 +6,7 @@ Code, Codex or Cursor; it is safe to keep or delete.
 
 ## Files
 
-- `manifest.json`: the mod's id, version and plugin file. Keep `"id"` as `__MOD_ID__`.
+- `manifest.json`: the mod's id, version and plugin file. Keep `"mod_id"` as `__MOD_ID__`.
 - `src/lib.rs`: the plugin. It implements `fablex_sdk::FablexPlugin` and ends with
   `export_fablex_plugin!(...)`.
 - `Cargo.toml`: a `cdylib` crate depending on `fablex-sdk`.

@@ -1,12 +1,12 @@
-[quote][b]Unofficial.[/b] FableExt is a fan-made project. It is not affiliated with, endorsed by or sponsored by Microsoft, Xbox Game Studios or Playground Games. [i]Fable[/i] is a trademark of the Microsoft group of companies. FableExt contains no game code or game assets.[/quote]
+[quote][b]Unofficial.[/b] FableExt is a fan-made project. It is not affiliated with, endorsed by or sponsored by Microsoft, Xbox Game Studios or Playground Games. [i]Fable[/i] is a trademark of the Microsoft group of companies. FableExt contains no game code or game assets. Its ID tables hold only names, offsets and short search patterns that locate the game's functions at runtime.[/quote]
 
 [size=4][b]For players[/b][/size]
 FableExt is a requirement for other mods. It doesn't change the game by itself. Install it once, then install the mods that need it.
 
 [list]
-[*]Works with the [b]Steam[/b] version of Fable on Windows. Steam Deck and Proton need one launch option, see the install guide.
+[*]Built for the [b]Steam[/b] version of Fable on Windows. Steam Deck and Linux are untested.
 [*][b]Does not work[/b] with the Microsoft Store or Game Pass version. FableExt detects it and stays off.
-[*][b]Single player only.[/b] FableExt switches itself off in online sessions.
+[*][b]Single player only.[/b] Don't use it online.
 [*]You need two files from the Files tab: the [b]FableExt runtime[/b] and the [b]ID table[/b] for your game build.
 [*]Install with Mod Organizer 2, Vortex, or by hand. [b]Read the install guide first:[/b] [url=https://fablex.dev/getting-started/install-for-players/]Install FableExt[/url].
 [*]After a game update, check [url=https://fablex.dev/getting-started/game-updates/]When Fable updates[/url]. Usually you only need a new ID table, not a new FableExt.
@@ -15,13 +15,13 @@ FableExt is a requirement for other mods. It doesn't change the game by itself. 
 
 [size=4][b]For mod authors[/b][/size]
 [list]
-[*][b]Address library:[/b] stable IDs for game functions and data, regenerated for every game build. Your mod asks for IDs by name and keeps working across patches.
+[*][b]Address library:[/b] stable IDs for game functions and data, regenerated for every game build. Your mod asks for IDs by name and keeps loading across patches.
 [*][b]Hooks:[/b] a safe hook API in Lua and C. If an ID is missing after a patch, only the mods that need it are switched off.
 [*][b]Lua scripting[/b] (main language) and [b]native plugins[/b] through a C ABI, so you can use Rust, C, C++ or anything that speaks C.
 [*][b]Runtime asset replacement:[/b] replace meshes and textures at load time, with no rebuild step and no repacking of game archives.
 [*][b]Co-saves:[/b] store your mod's data next to the player's save.
-[*][b]Mod settings menu[/b] (F10): describe your settings once in [font=Courier New]config.ui.toml[/font] and players get a page of toggles, sliders and key bindings.
-[*][b]In-game console[/b] for testing commands.
+[*][b]Mod settings menu[/b] (F10, opt-in: turn on the overlay): describe your settings once in [font=Courier New]config.ui.toml[/font] and players get a page of toggles, sliders and key bindings.
+[*][b]In-game console[/b] for testing commands (opt-in: turn on the overlay).
 [*][b]Crash reports[/b] that name the mod most likely at fault, plus conflict reports in MO2 and Vortex.
 [*][b]SDK and docs:[/b] [font=Courier New]fablex new[/font] scaffolds a mod in Lua, Rust or C++. Full docs at [url=https://fablex.dev]fablex.dev[/url].
 [/list]
@@ -36,11 +36,11 @@ FableExt is a requirement for other mods. It doesn't change the game by itself. 
 [/list]
 
 [size=4][b]Safety and transparency[/b][/size]
-FableExt loads through a small [font=Courier New]version.dll[/font] next to the game, the same approach used by other script extenders. Antivirus programs sometimes flag this kind of file. FableExt is open source (MPL-2.0 core, MIT SDK), every release is built in public on GitHub Actions, and each release lists SHA-256 hashes so you can check your download matches the source: [url=https://fablex.dev/getting-started/verifying-downloads/]Verifying downloads[/url]. It isn't code-signed yet.
+FableExt loads through a small [font=Courier New]version.dll[/font] next to the game, the same approach used by other script extenders. Antivirus programs sometimes flag this kind of file. FableExt is open source (MPL-2.0 core, MIT SDK), every release is built in public on GitHub Actions, and each release lists SHA-256 hashes so you can check your download matches the published release build: [url=https://fablex.dev/getting-started/verifying-downloads/]Verifying downloads[/url]. It isn't code-signed yet.
 
 [size=4][b]Support[/b][/size]
 [list]
-[*][b]Bugs and crashes:[/b] [url=https://github.com/fallenclocks/fable-ext/issues/new/choose]GitHub Issues[/url]. Attach the doctor report and the newest [font=Courier New]crash_report_*.zip[/font] from [font=Courier New]FableExtMods\_runtime\crash_reports\[/font].
+[*][b]Bugs and crashes:[/b] [url=https://github.com/fallenclocks/fable-ext/issues/new/choose]GitHub Issues[/url]. Attach the doctor report and the newest [font=Courier New]crash_report_*.zip[/font] from [font=Courier New]FableExtMods\_runtime\crash_reports\[/font], after deleting [font=Courier New]crash.dmp[/font] from it.
 [*][b]Questions:[/b] the Posts tab.
 [*][b]A mod that needs FableExt is broken:[/b] report it on that mod's page. The crash report names the mod at fault.
 [*][b]Mod authors:[/b] [url=https://fablex.dev]fablex.dev[/url] and the examples in the repository.

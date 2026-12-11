@@ -30,5 +30,5 @@ In scope, for example:
 Not a vulnerability:
 
 - **Native (DLL) mods can do anything.** A Tier 3 plugin runs with the same access as the game, by design. `fablex doctor` lists the installed mods that ship DLLs. Report a malicious mod to Nexus Mods.
-- Cheating in the game. FableExt is single player only and refuses to run online or with anti-cheat.
+- Cheating in the game. FableExt is single player only. It refuses to run when it finds a known anti-cheat module; it can't detect online sessions yet, so don't use it online.
 - Problems in the game itself, in Steam, or in other mods.

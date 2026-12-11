@@ -9,7 +9,7 @@ All runtime settings live in `FableExtMods/_config/fablex.toml`. Use the file: S
 
 The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starting, but only after Windows has released the loader lock: `DllMain` itself never loads anything (see [Proxy boot](/architecture/vfs-and-directstorage/)). Only safe work happens this early.
 
-1. **Stage 0** (inside the proxy's bootstrap): checks the executable against the allowlist, runs the safety gate (kill switch, Store/GDK build, anti-cheat, online: `FX-E501` to `FX-E504`) and stops before any hook if it refuses, reads config, identifies the game build, resolves mods, disables only the mods that fail checks, materializes the VFS and installs hooks. Logs `FX-I001`.
+1. **Stage 0** (inside the proxy's bootstrap): checks the executable against the allowlist, runs the safety gate (kill switch, Store/GDK build, known anti-cheat modules: `FX-E501` to `FX-E503`; the online check `FX-E504` is reserved until FableExt can detect online sessions) and stops before any hook if it refuses, reads config, identifies the game build, resolves mods, disables only the mods that fail checks, materializes the VFS and installs hooks. Logs `FX-I001`.
 2. **Stage 1** (on the first DX12 Present, on the render thread): re-runs the safety gate (an anti-cheat module may have loaded since Stage 0; a stricter verdict means no mods load this session), opens the co-save store, loads native plugins, then Lua mods, then runs `on_init` and `on_world_pre_init`. Logs `FX-I003`.
 3. **Every frame**: each Present ticks the runtime with the real frame time (clamped to 0.25 s). Scripts never tick from a timer.
 4. **World ready**: fires once when the game reports the world is loaded (`FX-I004`).
@@ -58,7 +58,7 @@ pause_menu = "auto"       # "auto" | "overlay" | "off"; see reference/settings-m
 [safety]
 kill_switch = false       # true = FX-E501, fable-ext stays off (also: an empty
                           # _config/DISABLE_FABLEX file, or FABLEX_DISABLE=1)
-allow_store_build = false # Store/Game Pass builds are refused (FX-E502)
+allow_store_build = false # Store/Game Pass builds are refused (FX-E502). Not supported: setting this to true is for maintainers' tests only
 
 [lua]
 # Shared Lua time per frame, across all Lua mods. Once a frame's Lua work passes it, the

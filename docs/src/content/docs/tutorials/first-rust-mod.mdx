@@ -129,6 +129,16 @@ It checks the mod, copies it (with the DLL from `plugins/`) into the game's `Fab
 and keeps the copy up to date while it runs. Native plugins load when the game starts, so
 after a rebuild restart the game. `fablex dev --stop --game "..."` removes the copy.
 
+<Aside title="Build the DLL on Windows">
+  The game loads a Windows DLL. On Windows, `cargo build --release` produces
+  `first_rust_mod.dll`. On Linux the same command produces a `.so`: fine for `fablex run`
+  and tests, but the game cannot load it, so build the release on Windows.
+</Aside>
+
+Your plugin keeps working across game patches as long as it reaches the game through
+address IDs, but a FableExt release that changes the ABI minor version (`FX-E108`) needs
+a rebuild against the new SDK.
+
 ## 6. Package it
 
 ```bash
@@ -144,5 +154,5 @@ Players install the zip with Mod Organizer 2, Vortex or by hand into `FableExtMo
 - Run it next to the [Lua tutorial mod](/tutorials/first-lua-mod/):
   `fablex run first-rust-mod first-lua-mod`.
 - The [`fablex-sdk` reference](/reference/abi-sdk-lua/) covers events, co-saves, config,
-  and RPG domain clients.
+  interop, leases, morphs and hooks.
 - Browse the [example gallery](/examples/gallery/).

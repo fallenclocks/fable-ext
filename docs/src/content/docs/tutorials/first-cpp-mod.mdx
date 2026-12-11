@@ -54,7 +54,7 @@ fablex run .
   PASS
 ```
 
-`fablex run` found the library in `build/` (Visual Studio puts it in `build/Debug/`, which
+On Windows the library is `first_cpp_mod.dll` and the plugin line names it; the `.so` above is what Linux builds. `fablex run` found the library in `build/` (Visual Studio puts it in `build/Debug/`, which
 works too), loaded it into a mock game and called your callbacks the way the game does.
 
 ## 3. Write the plugin
@@ -97,9 +97,11 @@ How it fits together:
   for flat settings (`config_toml()` gives the whole file), `cosave_get`/`cosave_set` for
   data kept with the save, and `resolve_id` for game code. It stays valid until `on_unload`
   returns.
-- **Safe with any FableExt version:** each `Host` call first checks that the running
-  FableExt has that function, so a mod built with a newer header gets a clean "not found"
-  on an older FableExt instead of a crash. An exception thrown from a callback is caught
+- **Tolerant of older hosts, not of other ABI versions:** each `Host` call first checks
+  that the running FableExt has that function, so a call your FableExt does not offer
+  gets a clean "not found" instead of a crash. This does not make a build portable across
+  ABI versions: while the ABI is `0.x`, a FableExt with a different minor version refuses
+  the plugin (`FX-E108`) and you rebuild against its headers. An exception thrown from a callback is caught
   and reported against your mod; it never reaches the game.
 
 Change `announce_every_seconds` in `FableExtMods/_config/first-cpp-mod.toml` (or pass
@@ -118,6 +120,8 @@ it does, export `fablex_plugin_entry` yourself, check `host->abi_major` and
 `host->struct_size`, fill in `FablexPluginVTable` (callbacks, `mod_id`, and a `plugin_ctx`
 pointer passed back to each callback), and keep the `FablexHostApi` pointer from
 `on_register`. Strings cross as `FablexStr` (pointer and length, UTF-8, no terminator).
+The same two headers are in `sdk-types/` of the SDK zip; add that folder to
+`target_include_directories` in `CMakeLists.txt` if you build outside a scaffolded mod.
 The [ABI reference](/reference/abi-sdk-lua/) has the details.
 
 ## 4. Try it in the game
@@ -144,9 +148,12 @@ fablex pack . --fomod
 
 ## Next steps
 
-- Listen to other mods: `subscribe_event` in `FablexHostApi` takes a topic and a callback,
+- Listen to other mods: `host().subscribe(topic, handler)` takes a topic and a lambda,
   for example `first-rust-mod.milestone` from the [Rust tutorial](/tutorials/first-rust-mod/).
-- Store data in the save with `cosave_get` / `cosave_set`, and read settings with
-  `get_config_toml` (your `config.defaults.toml` merged with the player's overrides).
+- Store data in the save with `host().cosave_get(key)` / `cosave_set(key, bytes)`, and
+  read settings with `config_int`, `config_float`, `config_bool` or `config_toml()` (your
+  `config.defaults.toml` merged with the player's overrides).
+- For leases, morphs, hooks and interop, which the wrapper does not cover, call the C
+  functions through `host().raw()`.
 - The [ABI reference](/reference/abi-sdk-lua/) lists every host function, and the
   [example gallery](/examples/gallery/) has more mods.

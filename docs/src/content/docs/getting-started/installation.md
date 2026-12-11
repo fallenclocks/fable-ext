@@ -1,7 +1,9 @@
 ---
-title: Installation & Proton Setup
-description: How to install FableExt into Fable (Steam) on Windows x64 and Steam Deck / Proton, including safe proxy selection and recon mode.
+title: Installation (full reference)
+description: How to install FableExt into Fable (Steam) on Windows x64, including safe proxy selection and recon mode.
 ---
+
+Most players want the short [Install FableExt](/getting-started/install-for-players/) guide instead. This page is the full reference.
 
 FableExt installs non-destructively alongside the **Steam** release of *Fable* without modifying base game archives or root game executables.
 
@@ -12,7 +14,7 @@ Download the archives for your platform from the [GitHub Releases](https://githu
 | Archive | Contents & Target Location |
 | :--- | :--- |
 | `fable-ext-<tag>-win64-runtime.zip` | Runtime shim (`version.dll`), `FableExtMods/_bin/` (`fablex_core.dll`, `fablex-crashwatch.exe`, `fablex.exe` for the doctor), `FableExtMods/Run-FableExt-Doctor.cmd`, default `FableExtMods/_config/fablex.toml`, `fallback-winhttp/winhttp.dll`, and `INSTALL.txt`. Extract into `<SteamGameRoot>/`. |
-| `fable-ext-<tag>-win64-sdk-cli.zip` | Windows `fablex.exe` CLI, `fablex-mock.exe` (the mock game `fablex run` starts), `sdk-types/` (`fablex_sdk.h`, `fablex_api.lua`), `schemas/`, and `README.md` for mod authors. |
+| `fable-ext-<tag>-win64-sdk-cli.zip` | Windows `fablex.exe` CLI, `fablex-mock.exe` (the mock game `fablex run` starts), `sdk-types/` (`fablex_sdk.h`, the C++ wrapper `fablex.hpp`, `fablex_api.lua`, `fablex_api.json`), `schemas/`, and `README.md` for mod authors. |
 | `fable-ext-<tag>-mo2-plugin.zip` | `fablex/` Mod Organizer 2 plugin suite (`game_fable.py`, `fablex_mo2_sync.py`, `fablex_diagnose.py`). Extract into your MO2 `plugins/` directory. |
 | `fablex_mesh_tools-<version>.zip` | The [Blender add-on](/reference/blender-addon/) for mesh authors, a separate download (GPL-3.0-or-later, versioned with Blender rather than the runtime). Players never need it. Install it from Blender, not into the game. |
 | `fable-ext-<tag>-linux-x64-cli.tar.gz` | Linux x64 `fablex` CLI binary (no `fablex-mock` yet: build it from source for `fablex run`, see [The tools](/tutorials/#the-tools)), `sdk-types/`, `schemas/`, and `README.md` for cross-platform mod authoring and validation. |
@@ -48,13 +50,13 @@ Once installed, your Steam game folder and save directory look like this:
 
 FableExt ships a minimal Win32 proxy DLL (`fablex-proxy`) with **deferred post-loader-lock bootstrap**:
 
-1. **Primary (`version.dll`):** Drop `version.dll` into `<SteamGameRoot>/`. It forwards all 17 System32 Version API exports dynamically from `%SystemRoot%\System32\version.dll` and avoids collisions with Steam Overlay, ReShade, Special K, and DLSS/FSR Frame Generation (`sl.interposer.dll`).
-2. **Fallback (`winhttp.dll`):** If a future update or third-party wrapper conflicts with `version.dll`, build or rename the `proxy-winhttp` variant to `winhttp.dll` (forwarding 53+ WinHTTP exports). Never replace `dxgi.dll` or `dinput8.dll`.
+1. **Primary (`version.dll`):** Drop `version.dll` into `<SteamGameRoot>/`. It forwards all 17 System32 Version API exports dynamically from `%SystemRoot%\System32\version.dll` and is chosen to avoid collisions with Steam Overlay, ReShade, Special K, and DLSS/FSR Frame Generation (`sl.interposer.dll`).
+2. **Fallback (`winhttp.dll`):** If a future update or third-party wrapper conflicts with `version.dll`, delete `version.dll` and move `fallback-winhttp/winhttp.dll` from the runtime zip into the game folder. It forwards every WinHTTP export to the system DLL. Never replace `dxgi.dll` or `dinput8.dll`.
 3. **Optional Chaining:** Place a third-party proxy next to the game as `version_chain.dll` (or `winhttp_chain.dll`) and `fablex-proxy` will chain to it automatically.
 
-## Steam Deck & Proton (`WINEDLLOVERRIDES`)
+## Steam Deck & Proton (untested)
 
-On **SteamOS / Steam Deck** and Linux desktops running Proton, Wine prefers built-in DLLs over local directory DLLs unless explicitly overridden. Add the following to **Steam → Fable → Properties → Launch Options**:
+Steam Deck and Linux are not tested or supported. These settings may work. On **SteamOS / Steam Deck** and Linux desktops running Proton, Wine prefers built-in DLLs over local directory DLLs unless explicitly overridden. Add the following to **Steam → Fable → Properties → Launch Options**:
 
 ```text
 WINEDLLOVERRIDES="version=n,b" %command%

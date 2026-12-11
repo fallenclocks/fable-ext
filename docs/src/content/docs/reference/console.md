@@ -1,6 +1,6 @@
 ---
 title: Console commands
-description: The FableExt in-game console - opening it, its commands (help, mods, perf, ids, clear, lua, run), and how plain input runs Lua in a sandboxed VM.
+description: The FableExt in-game console - opening it, its commands (help, mods, ids, types, type, inspect, perf, actor, reload, clear, lua, run), and how plain input runs Lua in a sandboxed VM.
 ---
 
 The in-game console is a window in the FableExt overlay. It shows `fablex.log.*` output merged with structured `FX-*` diagnostics, filters by level and text, remembers command history, and runs commands and Lua while you play.

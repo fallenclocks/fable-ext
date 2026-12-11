@@ -39,6 +39,8 @@ All maintainer accounts must use two-factor authentication. How someone becomes 
 
 ## Privacy
 
-FableExt does not send anything over the network. The runtime, the CLI and the Mod Organizer 2 and Vortex extensions make no network connections of their own. Logs, crash reports and `fablex doctor` reports stay on your PC until you choose to attach them to a bug report; they contain folder paths (which can include your Windows user name) and file hashes, but no game files or saves.
+FableExt does not send anything over the network. The runtime, the CLI and the Mod Organizer 2 and Vortex extensions make no network connections of their own. Logs, crash reports and `fablex doctor` reports stay on your PC until you choose to attach them to a bug report; they contain folder paths (which can include your Windows user name) and file hashes, but no game files or saves. A crash report also holds `crash.dmp`, which includes parts of the game's memory; see [What is in a crash report?](/getting-started/faq/#what-is-in-a-crash-report).
+
+Two things outside the runtime do use the network. The [Status](/status/) and [Download](/releases/) pages on this site ask the GitHub API for the latest release from your browser. If a mod sets `nexus_mod_id`, the Mod Organizer 2 plugin and Vortex extension pass it to your mod manager, whose own update check contacts Nexus Mods.
 
 If a future feature needs the network (for example downloading a new ID table), it will only run when you ask for it, and this section will say what it contacts.

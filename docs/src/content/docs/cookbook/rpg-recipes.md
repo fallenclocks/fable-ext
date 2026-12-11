@@ -5,22 +5,24 @@ description: Copy-pasteable recipes across character meshes, DX12 UI overlays, e
 
 Practical recipes combining Tier 1 `.patch.json` edits, Tier 2 Lua 5.4 scripts, and the six capability-gated `0.x-experimental` RPG domains (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`).
 
-> **Parked for launch:** these domains are not available in-game yet (see [RPG Domains](/reference/rpg-domains/)). The recipes show the planned shape and run against `MockEngineBridge` in tests.
+:::caution[Parked: not available at launch]
+The RPG domain recipes on this page are parked. These domains are not available in-game (see [RPG Domains](/reference/rpg-domains/)). The recipes show the planned shape and run against `MockEngineBridge` in tests. Shop pricing in particular belongs to a later gameplay framework mod, not to core.
+:::
 
 Every recipe follows the same pattern: `fablex` is a global, the domain is a table on `fablex.domains` that is `nil` when the game build does not offer it, and the code runs from a lifecycle function such as `on_world_ready`. Check for `nil` instead of listing the domain in `required_domains`.
 
 ## Recipe 1: Character Meshes & Morph Weights (`character`)
 
-Override a hero slot `.modelbin` via `assets/`, register a wardrobe item and adjust a morph weight from Lua when the `character` domain is available:
+Override a hero slot `.modelbin` via `assets/` and register a wardrobe item from Lua when the `character` domain is available. For morph weights, use [`fablex.morphs`](/cookbook/smooth-body-morphing/) instead of the domain's `set_morph_weight`: it keeps one value per mod and saves it per actor.
 
 ```lua
-local PLAYER = 0 -- entity handle; real handles come from the game once it is mapped
+local PLAYER = 1 -- EntityHandle::PLAYER; other handles come from the game once it is mapped
 
 function on_world_ready()
   local character = fablex.domains.character
   if not character then return end
 
-  character.set_morph_weight(PLAYER, "athletic_build", 0.85)
+  -- Morph weights: fablex.morphs.set(PLAYER, "<mod_id>:<channel>", 0.85), see the link above.
   character.register_wardrobe_item({
     namespaced_id = "hero_morph_unlocker:oakvale_coat",
     slot = "torso",

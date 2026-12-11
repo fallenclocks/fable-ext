@@ -17,6 +17,13 @@ export const luaApiSidebar = {
     { label: 'fablex.content', slug: 'reference/lua/content' },
     { label: 'fablex.stats', slug: 'reference/lua/stats' },
     { label: 'fablex.addr', slug: 'reference/lua/addr' },
+    { label: 'fablex.world', slug: 'reference/lua/world' },
+    { label: 'fablex.ui', slug: 'reference/lua/ui' },
+    { label: 'fablex.leases', slug: 'reference/lua/leases' },
+    { label: 'fablex.actors', slug: 'reference/lua/actors' },
+    { label: 'fablex.tags', slug: 'reference/lua/tags' },
+    { label: 'fablex.bodies', slug: 'reference/lua/bodies' },
+    { label: 'fablex.morphs', slug: 'reference/lua/morphs' },
     { label: 'fablex.domains (parked)', slug: 'reference/lua/domains' },
   ],
 };

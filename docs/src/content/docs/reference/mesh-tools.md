@@ -122,7 +122,14 @@ Compiles a glTF file and its sidecar (see [glTF conventions](/architecture/gltf-
 1. Runs every check above. On an error (or a warning with `--strict`) nothing is written.
 2. Plans extra bones against the target skeleton, renames them to `<mod_id>:<bone>` and maps material names to game materials.
 3. Writes the bytes with the chosen layout (`--layout`; by default the game's layout), decodes them again and compares every value with the input. A mismatch is an error, so a writer bug cannot reach a mod.
-4. With `--mod`, writes to `<mod>/assets/<sidecar target>` (or `--out`) and merges the extra bone declarations into `<mod>/character/extra_bones.json`: new bones are added, changed rest poses updated, and bones no mesh uses any more removed. The file is sorted, so rebuilding changes nothing when nothing changed.
+4. With `--mod`, writes to `<mod>/assets/<sidecar target>` (or `--out`; `-o` is the short form) and merges the extra bone declarations into `<mod>/character/extra_bones.json`: new bones are added, changed rest poses updated, and bones no mesh uses any more removed. The file is sorted, so rebuilding changes nothing when nothing changed.
+
+Body packages are the exception to `assets/`: their meshes live outside it (see [Character data](/reference/character-data/)). For a body package, build with `--out` so the file lands where `character/bodies.json` points:
+
+```bash
+fablex mesh build body.glb --mod ./FableExtMods/my_body_mod \
+  --out ./FableExtMods/my_body_mod/bodies/athletic/body.modelbin
+```
 
 `--json` prints `{ "check": <fablex check envelope>, "build": { output, layout, loads_in_game, bytes, parts, bones, morph_targets, extra_bones, ... } }`, with `build` set to `null` when nothing was written.
 

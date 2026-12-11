@@ -1,9 +1,9 @@
 ---
 title: Install FableExt (players)
-description: The short install guide for players, with Mod Organizer 2, Vortex or by hand, plus Steam Deck, checking the install, fixes and uninstalling.
+description: The short install guide for players, with Mod Organizer 2, Vortex or by hand, checking the install, fixes and uninstalling.
 ---
 
-FableExt is a requirement for other mods. It doesn't change the game by itself: install it once, then install the mods that need it. This page is the same guide as the Install tab on FableExt's Nexus page. Mod authors and anyone who wants every detail should read [Installation & Proton](/getting-started/installation/).
+FableExt is a requirement for other mods. It doesn't change the game by itself: install it once, then install the mods that need it. FableExt plays the role SKSE and Address Library play for Skyrim ([more on that](/getting-started/coming-from-other-games/)). This page is the same guide as the Install tab on FableExt's Nexus page. Mod authors and anyone who wants every detail should read [Installation & Proton](/getting-started/installation/).
 
 You need two downloads from the Nexus page (or [GitHub releases](https://github.com/fallenclocks/fable-ext/releases)):
 
@@ -14,8 +14,8 @@ You need two downloads from the Nexus page (or [GitHub releases](https://github.
 
 ## Before you start
 
-- You need the **Steam** version of Fable on Windows, Steam Deck or Linux. The Microsoft Store and Game Pass versions are not supported; FableExt detects them and stays off (`FX-E502`).
-- FableExt is for **single player**. It switches itself off in online sessions.
+- You need the **Steam** version of Fable on Windows. The Microsoft Store and Game Pass versions are not supported; FableExt detects them and stays off (`FX-E502`).
+- FableExt is for **single player** only. It can't detect online sessions yet, so don't use it online.
 - Find your game folder: in Steam, right-click Fable, then **Manage > Browse local files**. It's the folder with the game's EXE in it.
 
 ## Option A: Mod Organizer 2 (recommended)
@@ -29,6 +29,8 @@ You need two downloads from the Nexus page (or [GitHub releases](https://github.
 
 ## Option B: Vortex
 
+Vortex needs Fable support before it can manage the game. That support is a Vortex game extension, which Vortex's team or the community usually publishes around a game's release; FableExt doesn't ship it. If Vortex doesn't list Fable yet, use Mod Organizer 2 or install by hand.
+
 1. Download the runtime and the ID table with **Mod Manager Download**, and enable both.
 2. Deploy. If Vortex doesn't put `version.dll` in the game folder, copy it there by hand from the runtime zip.
 3. Launch Fable from Steam or Vortex.
@@ -41,9 +43,9 @@ You need two downloads from the Nexus page (or [GitHub releases](https://github.
 
 Don't copy `fallback-winhttp\winhttp.dll` unless the troubleshooting page tells you to. Never have both `version.dll` and `winhttp.dll` from FableExt in the game folder.
 
-## Steam Deck and Linux (Proton)
+## Steam Deck and Linux (untested)
 
-Install by hand (Option C), then add this to **Steam > Fable > Properties > Launch Options**:
+Not tested and not supported: it may work, but please don't report problems there as FableExt bugs. If you want to try, install by hand (Option C), then add this to **Steam > Fable > Properties > Launch Options**:
 
 ```text
 WINEDLLOVERRIDES="version=n,b" %command%
@@ -53,6 +55,7 @@ WINEDLLOVERRIDES="version=n,b" %command%
 
 - Double-click `FableExtMods\Run-FableExt-Doctor.cmd`. It checks the install and says what to fix. It only reads files.
 - Or start the game once and look in `FableExtMods\_runtime\logs\`: a new log file appears after the game starts.
+- **Mod Organizer 2:** the `FableExtMods` folder is inside MO2's mods folder, not the game folder. With the MO2 plugin installed, problems show in MO2's **Problems** list. Otherwise open the FableExt runtime mod's folder in MO2 (right-click it, **Open in Explorer**) and run the `.cmd` from its `FableExtMods` folder. Logs and crash reports land in MO2's **Overwrite** after you start the game from MO2.
 - Then start a mod that needs FableExt. If it loads, you're done.
 
 ## Checking the download (optional)
@@ -63,9 +66,9 @@ FableExt isn't code-signed. Every release lists SHA-256 hashes so you can check 
 
 | What you see | What to do |
 | :--- | :--- |
-| Windows Defender removes `version.dll` | Check the file's SHA-256 against `SHA256SUMS.txt` on the release page, then allow it. See [Verifying downloads](/getting-started/verifying-downloads/). |
+| Windows Defender removes `version.dll` | Check the file's SHA-256 against `SHA256SUMS.txt` on the release page, then allow it. [Verifying downloads](/getting-started/verifying-downloads/) shows the one command to run. |
 | Mods say an ID is missing after a game update | Download the ID table for your new game build. See [When Fable updates](/getting-started/game-updates/). |
-| The game crashes on start | Delete `version.dll` to play without mods. Then run the doctor and [report the crash](https://github.com/fallenclocks/fable-ext/issues/new/choose) with the newest `crash_report_*.zip` from `FableExtMods\_runtime\crash_reports\`. |
+| The game crashes on start | Delete `version.dll` to play without mods. Then run the doctor and [report the crash](https://github.com/fallenclocks/fable-ext/issues/new/choose) with the newest `crash_report_*.zip` from `FableExtMods\_runtime\crash_reports\`. Delete `crash.dmp` from the zip before you post it publicly ([why](/getting-started/faq/#what-is-in-a-crash-report)). |
 | The log or doctor shows `FX-E502` | You have the Microsoft Store or Game Pass version, which isn't supported. |
 | You want FableExt off for a while | Create an empty file named `DISABLE_FABLEX` in `FableExtMods\_config\`. Delete it to turn FableExt back on. |
 | Anything else | [Troubleshooting](/getting-started/troubleshooting/) lists every code the doctor can show, and [Getting help](/getting-started/help/) says where to ask. |
