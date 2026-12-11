@@ -56,7 +56,7 @@ pub struct NativeHostContext {
     pub domain_available: [bool; 6],
     /// Interop registry and capability flags shared with the Lua script host.
     pub interop: Arc<fablex_script::InteropRegistry>,
-    /// Actor control leases shared with the Lua script host (ABI 0.2).
+    /// Actor control leases shared with the Lua script host (ABI 0.3).
     pub leases: Arc<fablex_bridge_api::LeaseService>,
     /// Morph channels shared with the Lua script host.
     pub morphs: Arc<fablex_script::MorphHost>,
