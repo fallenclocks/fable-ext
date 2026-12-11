@@ -67,6 +67,11 @@ Check 'cyberpunk ExeRel is set' (-not (Test-Todo $cp.ExeRel))
 Check 'cyberpunk keeps --launcher-skip' (@($cp.Args) -contains '--launcher-skip')
 Check 'cyberpunk app id 1091500' ($cp.SteamAppId -eq '1091500')
 Check 'cyberpunk accepts a hang after the crash' ([bool]$cp.CrashMayHang)
+Check 'cyberpunk gets the between-launch defaults' ($cp.SteamMode -eq 'recommended' -and [int]$cp.ExitWaitSeconds -gt 0 -and [int]$cp.CloseSeconds -gt 0)
+$rd = Import-GameProfile 'rdr2'
+Check 'rdr2 runs with Steam online' ($rd.SteamMode -eq 'online')
+Check 'rdr2 waits for PlayRDR2 and settles between launches' ((@($rd.HelperProcesses) -contains 'PlayRDR2') -and [int]$rd.SettleSeconds -ge 10)
+Check 'Wait-GameExit returns at once when nothing runs' (@(Wait-GameExit @{ ProcessName = 'fx-selftest-no-such-process'; HelperProcesses = @() } 0).Count -eq 0)
 
 # Fable: the Steam app ID is known, the rest is marked.
 $fb = Import-GameProfile 'fable'

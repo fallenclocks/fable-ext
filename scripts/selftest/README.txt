@@ -23,7 +23,8 @@ Nothing is uploaded. The report stays in the local\selftest folder next to this 
 
 Before the first run (one time)
 -------------------------------
-1. Steam: open Steam, then Steam menu > Go Offline. Keep Steam open.
+1. Steam: open Steam, then Steam menu > Go Offline. Keep Steam open. (RDR2 is the
+   exception: keep Steam online for it, see its section.)
 2. Mods off: the game folder must have no other mods.
    - In Vortex, switch to an empty profile (Profiles tab > add a new profile > Enable),
      or use Purge (Mods tab > the purge button). Your mod list is kept; it just
@@ -119,8 +120,13 @@ Red Dead Redemption 2
 ---------------------
 Run-SelfTest-RDR2.cmd and Run-OverlayCheck-RDR2.cmd run the same checks in RDR2
 (Story Mode only).
-- Sign in to the Rockstar Games Launcher once, online, before switching Steam offline:
-  Steam starts the launcher first, and the launcher starts RDR2.
+- Keep Steam online. With Steam offline the Rockstar Games Launcher can refuse to start
+  the game ("couldn't validate the game offline") even after an online sign-in. Steam
+  starts the launcher first, and the launcher starts RDR2; sign in to it once
+  beforehand. The self-test never starts Red Dead Online.
+- RDR2 is slow to close. Between launches the self-test waits until RDR2.exe and
+  Steam's PlayRDR2.exe have exited (up to 5 minutes), then 30 seconds more. Don't
+  start the game yourself in between.
 - Set the game to DirectX 12: Settings > Graphics > Advanced Settings > Graphics API >
   DirectX 12. The self-test refuses to start on Vulkan.
 - No other mods: Backlot (version.dll and the Backlot folder), ScriptHookRDR2

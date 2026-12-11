@@ -14,9 +14,20 @@
     ExeCandidates = @()
 
     # Through Steam, the way players start it. The Rockstar Games Launcher opens first
-    # and must be signed in once beforehand (it has its own offline mode after that).
+    # and must be signed in once beforehand.
     LaunchVia     = 'steam'
     Args          = @()
+    # With Steam offline the launcher can fail with "couldn't validate the game offline"
+    # even after an online sign-in, so RDR2 runs with Steam online (Story Mode only;
+    # the self-test never touches Red Dead Online).
+    SteamMode     = 'online'
+
+    # RDR2 takes a while to close, and Steam's PlayRDR2.exe stays until it has. A launch
+    # started before both are gone gets stuck, so wait for them and then settle.
+    HelperProcesses = @('PlayRDR2')
+    CloseSeconds    = 60
+    ExitWaitSeconds = 300
+    SettleSeconds   = 30
     # RDR2 has no launch argument that loads a save.
     SaveArg       = ''
     SaveHint      = 'Documents\Rockstar Games\Red Dead Redemption 2\Profiles'
