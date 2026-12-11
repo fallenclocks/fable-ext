@@ -1,4 +1,27 @@
+# fablex.dev welcomes search engines and AI assistants. The docs are written to be
+# read by both; /llms.txt and /llms-full.txt are plain-text versions for AI tools.
+
 User-agent: *
+Allow: /
+
+# AI crawlers and assistants, named so a stricter default elsewhere can't shadow them.
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: ClaudeBot
+User-agent: Claude-SearchBot
+User-agent: Claude-User
+User-agent: anthropic-ai
+User-agent: PerplexityBot
+User-agent: Perplexity-User
+User-agent: Google-Extended
+User-agent: Applebot
+User-agent: Applebot-Extended
+User-agent: Bingbot
+User-agent: DuckAssistBot
+User-agent: CCBot
+User-agent: meta-externalagent
+User-agent: MistralAI-User
 Allow: /
 
 Sitemap: https://fablex.dev/sitemap-index.xml
