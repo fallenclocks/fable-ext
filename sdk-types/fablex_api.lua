@@ -207,8 +207,9 @@ function FablexEvents.off(subscription_id) end
 function FablexEvents.emit(topic, payload) end
 
 ---An actor: a handle (integer, goes stale when the actor unloads), a persistent ID
----(decimal string) or a table with `handle`, `id` or `persistent_id`.
----@alias FablexActorRef integer|string|{handle?: integer, id?: integer|string, persistent_id?: integer|string}
+---(decimal string) or a table with `handle`, `id` or `persistent_id`, such as the facts
+---that `fablex.actors.player`, `get` and `loaded` return.
+---@alias FablexActorRef integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}
 
 ---@class FablexActorFilter
 ---@field templates? string[] the actor's template is one of these
@@ -240,13 +241,14 @@ local FablexActors = {}
 ---@return FablexActorFacts?
 function FablexActors.get(actor) end
 
----The player's handle, or nil before the player exists.
----@return integer?
+---The player's facts (usable wherever an actor is expected), or nil before the player exists.
+---@return FablexActorFacts?
 function FablexActors.player() end
 
----Iterates loaded actors (handles), optionally filtered.
+---Iterates loaded actors, optionally filtered. Each step gives the actor's facts, which
+---can be passed wherever an actor is expected.
 ---@param filter? FablexActorFilter
----@return fun(): integer?
+---@return fun(): FablexActorFacts?
 function FablexActors.loaded(filter) end
 
 ---@class FablexTagInfo

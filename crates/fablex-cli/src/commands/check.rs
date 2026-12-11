@@ -393,6 +393,17 @@ pub fn run_check_pipeline_with(
         }
     }
 
+    // 4c. Two mods (or a mod and FableExt) binding the same key by default (FX-E115).
+    let mut key_uses = fablex_bridge_api::reserved_key_uses();
+    for resolved in &outcome.resolved_mods {
+        key_uses.extend(mod_default_key_uses(
+            &resolved.mod_id,
+            &resolved.manifest,
+            resolved.mod_dir.as_deref(),
+        ));
+    }
+    diagnostics.extend(keybind_conflict_diagnostics(&key_uses));
+
     // 5. Asset paths that differ only by letter case (FX-E233).
     diagnostics.extend(crate::mesh::lint::case_only_path_collisions(
         &shipped_assets,
@@ -910,6 +921,108 @@ pub fn validate_config_ui(
             .with_location(loc.clone()),
         );
     }
+}
+
+/// A mod's default key bindings: manifest `keybinds`, and `keybind` settings in
+/// `config.ui.toml` with their `config.defaults.toml` value. Unparseable keys are skipped
+/// (the schema checks report those).
+pub fn mod_default_key_uses(
+    mod_id: &str,
+    manifest: &ModManifest,
+    mod_dir: Option<&Path>,
+) -> Vec<fablex_bridge_api::KeyUse> {
+    use fablex_bridge_api::{KeyChord, KeyUse};
+    let mut out = Vec::new();
+    for kb in &manifest.keybinds {
+        if let Ok(chord) = KeyChord::parse(&kb.default_key) {
+            out.push(KeyUse {
+                owner: mod_id.to_owned(),
+                action: kb.id.clone(),
+                chord: KeyChord {
+                    key: chord.key,
+                    modifiers: chord.modifiers | kb.modifiers,
+                },
+            });
+        }
+    }
+    let Some(dir) = mod_dir else {
+        return out;
+    };
+    let path = dir.join(fablex_sdk::CONFIG_UI_FILE_NAME);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return out;
+    };
+    let (Ok(doc), Ok(defaults)) = (
+        fablex_sdk::ConfigUiDocument::from_toml_str(&raw),
+        fablex_sdk::ConfigUiDocument::load_defaults(dir),
+    ) else {
+        return out;
+    };
+    let Some(defaults) = defaults.as_object() else {
+        return out;
+    };
+    for setting in doc.settings() {
+        if !matches!(setting.kind, fablex_sdk::SettingKind::Keybind) {
+            continue;
+        }
+        let Some(value) = fablex_sdk::get_dotted(defaults, &setting.key) else {
+            continue;
+        };
+        let Some(key) = value.get("key").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let mods: fablex_sdk::Modifiers = value
+            .get("modifiers")
+            .cloned()
+            .and_then(|m| serde_json::from_value(m).ok())
+            .unwrap_or_default();
+        if let Ok(chord) = KeyChord::parse(key) {
+            out.push(KeyUse {
+                owner: mod_id.to_owned(),
+                action: setting.key.clone(),
+                chord: KeyChord {
+                    key: chord.key,
+                    modifiers: chord.modifiers | mods,
+                },
+            });
+        }
+    }
+    out
+}
+
+/// One `FX-E115` warning per key chord bound more than once.
+#[must_use]
+pub fn keybind_conflict_diagnostics(uses: &[fablex_bridge_api::KeyUse]) -> Vec<Diagnostic> {
+    fablex_bridge_api::keybind_conflicts(uses)
+        .into_iter()
+        .map(|group| {
+            let chord = group[0].chord;
+            let users: Vec<String> = group
+                .iter()
+                .map(|u| {
+                    if u.owner == "fablex" {
+                        format!("FableExt ({})", u.action)
+                    } else {
+                        format!("{} ({})", u.owner, u.action)
+                    }
+                })
+                .collect();
+            let mut mods: Vec<String> = group
+                .iter()
+                .filter(|u| u.owner != "fablex")
+                .map(|u| u.owner.clone())
+                .collect();
+            mods.dedup();
+            Diagnostic::new(
+                ErrorCode::FxE115,
+                Severity::Warning,
+                format!("{chord} is bound by default by more than one action"),
+                mods,
+                format!("{chord} is the default key for: {}", users.join(", ")),
+                "Rebind one of them in the mod settings menu (F10), or change the mod's default key.",
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]

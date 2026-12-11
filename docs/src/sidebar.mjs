@@ -6,6 +6,7 @@ export const sidebar = [
   {
     label: 'Getting Started (players)',
     items: [
+      { label: 'Install FableExt', slug: 'getting-started/install-for-players' },
       { label: 'Installation & Proton', slug: 'getting-started/installation' },
       { label: 'Troubleshooting', slug: 'getting-started/troubleshooting' },
       { label: 'Player FAQ', slug: 'getting-started/faq' },
@@ -86,6 +87,7 @@ export const sidebar = [
         items: [
           { label: 'Stability & Deprecation Policy', slug: 'reference/stability' },
           { label: 'Licensing', slug: 'reference/licensing' },
+          { label: 'Code Signing Policy', slug: 'reference/code-signing-policy' },
         ],
       },
     ],

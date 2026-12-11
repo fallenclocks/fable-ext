@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Check a FableExt release's assets before they go to players (issue #67).
+
+Usage:
+    python scripts/release/verify_release.py <dir with the release assets> [--tag v0.1.0-rc.1]
+
+Run it on the folder `gh release download <tag>` (or the release workflow's artifacts)
+produced. It checks, without running anything it reads:
+
+- SHA256SUMS.txt lists every archive in the folder, and every hash matches.
+- Each archive's name carries the same tag (and `--tag`, when given).
+- The runtime zip extracts into the game root as players expect: version.dll at the top,
+  fablex_core.dll under FableExtMods/_bin/, no winhttp.dll beside version.dll, and the
+  mock game and developer-only files left out.
+- The SHA256SUMS.txt inside each archive matches the DLLs and EXEs next to it, and lists
+  all of them.
+- Every DLL and EXE is a 64-bit (x64) PE file.
+- No archive holds a game file type (see CLEAN_ROOM.md) or a debug symbol file.
+
+Exit code 0 when everything passes, 1 when a check fails, 2 on bad usage.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import re
+import struct
+import sys
+import tarfile
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ARCHIVE_RE = re.compile(
+    r"^fable-ext-(?P<tag>v[^/]+?)-(?P<kind>win64-runtime\.zip|win64-sdk-cli\.zip|mo2-plugin\.zip|linux-x64-cli\.tar\.gz)$"
+)
+KINDS = {
+    "win64-runtime.zip": "runtime",
+    "win64-sdk-cli.zip": "sdk",
+    "mo2-plugin.zip": "mo2",
+    "linux-x64-cli.tar.gz": "linux",
+}
+
+# Game formats and dumps that must never ship (CLEAN_ROOM.md), plus debug symbols.
+FORBIDDEN_SUFFIXES = (
+    ".pak",
+    ".modelbin",
+    ".swatchbin",
+    ".materialbin",
+    ".shaderbin",
+    ".bxml",
+    ".dmp",
+    ".pdb",
+    ".key",
+    ".pem",
+    ".pfx",
+)
+
+RUNTIME_REQUIRED = (
+    "version.dll",
+    "INSTALL.txt",
+    "fallback-winhttp/winhttp.dll",
+    "FableExtMods/_bin/fablex_core.dll",
+    "FableExtMods/_bin/fablex-crashwatch.exe",
+    "FableExtMods/_bin/fablex.exe",
+    "FableExtMods/_config/fablex.toml",
+    "FableExtMods/Run-FableExt-Doctor.cmd",
+    "FableExtMods/SHA256SUMS.txt",
+    "FableExtMods/licenses/LICENSE-MPL-2.0",
+    "FableExtMods/licenses/LICENSE-MIT",
+    "FableExtMods/licenses/THIRD-PARTY-NOTICES.html",
+)
+# Only these may sit at the top of the runtime zip: it is extracted straight into the
+# game folder, so anything else would land next to the game's EXE.
+RUNTIME_TOP_LEVEL = {"version.dll", "INSTALL.txt", "fallback-winhttp", "FableExtMods"}
+RUNTIME_FORBIDDEN = ("winhttp.dll", "fablex-mock.exe", "FableExtMods/_bin/fablex-mock.exe")
+
+SDK_REQUIRED = (
+    "fablex.exe",
+    "fablex-mock.exe",
+    "SHA256SUMS.txt",
+    "sdk-types/fablex_sdk.h",
+    "sdk-types/fablex_api.lua",
+    "schemas/manifest.schema.json",
+    "README.md",
+    "LICENSE-MIT",
+    "THIRD-PARTY-NOTICES.html",
+)
+MO2_REQUIRED = ("fablex/game_fable.py", "fablex/LICENSE-MPL-2.0")
+LINUX_REQUIRED = ("fablex", "SHA256SUMS.txt", "sdk-types/fablex_sdk.h", "LICENSE-MIT")
+
+IMAGE_FILE_MACHINE_AMD64 = 0x8664
+
+
+@dataclass
+class Report:
+    failures: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+    def fail(self, msg: str) -> None:
+        self.failures.append(msg)
+
+    def ok(self, msg: str) -> None:
+        self.notes.append(msg)
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def parse_sums(text: str, where: str, report: Report) -> dict[str, str]:
+    sums: dict[str, str] = {}
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        m = re.match(r"^([0-9a-fA-F]{64}) [ *](.+)$", line)
+        if not m:
+            report.fail(f"{where}:{n}: not in sha256sum format: {line!r}")
+            continue
+        path = m.group(2).removeprefix("./")
+        sums[path] = m.group(1).lower()
+    return sums
+
+
+def pe_machine(data: bytes) -> int | None:
+    """The PE header's Machine field, or None when the bytes are not a PE file."""
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return None
+    (pe_off,) = struct.unpack_from("<I", data, 0x3C)
+    if pe_off + 6 > len(data) or data[pe_off : pe_off + 4] != b"PE\0\0":
+        return None
+    (machine,) = struct.unpack_from("<H", data, pe_off + 4)
+    return machine
+
+
+def read_archive(path: Path) -> dict[str, bytes]:
+    files: dict[str, bytes] = {}
+    if path.name.endswith(".zip"):
+        with zipfile.ZipFile(path) as zf:
+            for info in zf.infolist():
+                if not info.is_dir():
+                    files[info.filename.replace("\\", "/")] = zf.read(info)
+    else:
+        with tarfile.open(path, "r:gz") as tf:
+            for member in tf.getmembers():
+                if member.isfile():
+                    f = tf.extractfile(member)
+                    assert f is not None
+                    files[member.name.removeprefix("./")] = f.read()
+    return files
+
+
+def check_inner_sums(name: str, files: dict[str, bytes], sums_path: str, base: str, report: Report) -> None:
+    """`sums_path` lists binaries with paths relative to `base` (a folder in the archive)."""
+    if sums_path not in files:
+        report.fail(f"{name}: no {sums_path}")
+        return
+    sums = parse_sums(files[sums_path].decode("utf-8", "replace"), f"{name}/{sums_path}", report)
+    prefix = f"{base}/" if base else ""
+    for rel, digest in sums.items():
+        full = prefix + rel
+        if full not in files:
+            report.fail(f"{name}: {sums_path} lists {rel}, which is not in the archive")
+        elif sha256(files[full]) != digest:
+            report.fail(f"{name}: {rel} does not match its hash in {sums_path}")
+    for full in files:
+        is_binary = full.lower().endswith((".dll", ".exe")) and full.startswith(prefix)
+        if is_binary and full[len(prefix) :] not in sums:
+            report.fail(f"{name}: {full} is missing from {sums_path}")
+
+
+def check_binaries(name: str, files: dict[str, bytes], report: Report) -> None:
+    for path, data in files.items():
+        if path.lower().endswith((".dll", ".exe")):
+            machine = pe_machine(data)
+            if machine is None:
+                report.fail(f"{name}: {path} is not a PE file")
+            elif machine != IMAGE_FILE_MACHINE_AMD64:
+                report.fail(f"{name}: {path} is not x64 (machine 0x{machine:04x})")
+        if path.lower().endswith(FORBIDDEN_SUFFIXES):
+            report.fail(f"{name}: {path} has a forbidden file type (CLEAN_ROOM.md)")
+
+
+def require(name: str, files: dict[str, bytes], required: tuple[str, ...], report: Report) -> None:
+    for req in required:
+        if req not in files:
+            report.fail(f"{name}: missing {req}")
+
+
+def check_runtime(name: str, files: dict[str, bytes], report: Report) -> None:
+    require(name, files, RUNTIME_REQUIRED, report)
+    top = {p.split("/", 1)[0] for p in files}
+    for extra in sorted(top - RUNTIME_TOP_LEVEL):
+        report.fail(f"{name}: unexpected top-level entry {extra!r}; it would land next to the game EXE")
+    for bad in RUNTIME_FORBIDDEN:
+        if bad in files:
+            report.fail(f"{name}: must not contain {bad}")
+    check_inner_sums(name, files, "FableExtMods/SHA256SUMS.txt", "", report)
+    toml = files.get("FableExtMods/_config/fablex.toml", b"").decode("utf-8", "replace")
+    m = re.search(r"(?m)^\s*overlay_enabled\s*=\s*(true|false)", toml)
+    report.ok(f"{name}: shipped overlay_enabled = {m.group(1) if m else 'unset'}")
+    if re.search(r"(?m)^\s*recon\s*=\s*true", toml):
+        report.fail(f"{name}: fablex.toml ships with recon = true")
+
+
+def verify(folder: Path, tag: str | None) -> Report:
+    report = Report()
+    sums_file = folder / "SHA256SUMS.txt"
+    if not sums_file.is_file():
+        report.fail("SHA256SUMS.txt is missing")
+        return report
+    sums = parse_sums(sums_file.read_text("utf-8"), "SHA256SUMS.txt", report)
+
+    archives = sorted(p for p in folder.iterdir() if p.is_file() and ARCHIVE_RE.match(p.name))
+    tags = {ARCHIVE_RE.match(p.name).group("tag") for p in archives}  # type: ignore[union-attr]
+    if tag is not None and tags != {tag}:
+        report.fail(f"archive tags {sorted(tags)} do not match --tag {tag}")
+    elif len(tags) > 1:
+        report.fail(f"archives from more than one tag: {sorted(tags)}")
+
+    kinds = {KINDS[ARCHIVE_RE.match(p.name).group("kind")] for p in archives}  # type: ignore[union-attr]
+    for kind in sorted(set(KINDS.values()) - kinds):
+        report.fail(f"no {kind} archive")
+
+    for listed in sums:
+        if not (folder / listed).is_file():
+            report.fail(f"SHA256SUMS.txt lists {listed}, which is not in the folder")
+    for archive in archives:
+        data = archive.read_bytes()
+        expected = sums.get(archive.name)
+        if expected is None:
+            report.fail(f"{archive.name} is not listed in SHA256SUMS.txt")
+        elif sha256(data) != expected:
+            report.fail(f"{archive.name} does not match SHA256SUMS.txt")
+
+        try:
+            files = read_archive(archive)
+        except (zipfile.BadZipFile, tarfile.TarError, OSError) as e:
+            report.fail(f"{archive.name}: cannot read archive: {e}")
+            continue
+        kind = KINDS[ARCHIVE_RE.match(archive.name).group("kind")]  # type: ignore[union-attr]
+        check_binaries(archive.name, files, report)
+        if kind == "runtime":
+            check_runtime(archive.name, files, report)
+        elif kind == "sdk":
+            require(archive.name, files, SDK_REQUIRED, report)
+            check_inner_sums(archive.name, files, "SHA256SUMS.txt", "", report)
+        elif kind == "mo2":
+            require(archive.name, files, MO2_REQUIRED, report)
+        elif kind == "linux":
+            require(archive.name, files, LINUX_REQUIRED, report)
+            if "fablex" in files and not files["fablex"].startswith(b"\x7fELF"):
+                report.fail(f"{archive.name}: fablex is not an ELF binary")
+        report.ok(f"{archive.name}: {len(files)} files, {len(data)} bytes, sha256 {sha256(data)[:16]}...")
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("folder", type=Path)
+    ap.add_argument("--tag")
+    args = ap.parse_args(argv)
+    if not args.folder.is_dir():
+        print(f"not a folder: {args.folder}", file=sys.stderr)
+        return 2
+    report = verify(args.folder, args.tag)
+    out = io.StringIO()
+    for note in report.notes:
+        print(f"ok    {note}", file=out)
+    for failure in report.failures:
+        print(f"FAIL  {failure}", file=out)
+    verdict = "FAILED" if report.failures else "passed"
+    print(f"Release check {verdict}: {len(report.failures)} problem(s).", file=out)
+    print(out.getvalue(), end="")
+    return 1 if report.failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
