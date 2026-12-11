@@ -23,6 +23,12 @@ pub const MESH_INFO_SCHEMA_JSON: &str = include_str!("../../../schemas/mesh_info
 /// Raw source of `schemas/mesh_survey.schema.json`.
 pub const MESH_SURVEY_SCHEMA_JSON: &str = include_str!("../../../schemas/mesh_survey.schema.json");
 
+/// Raw source of `schemas/mesh_sidecar.schema.json`.
+pub const MESH_SIDECAR_SCHEMA_JSON: &str =
+    include_str!("../../../schemas/mesh_sidecar.schema.json");
+
+/// Raw source of `schemas/extra_bones.schema.json`.
+pub const EXTRA_BONES_SCHEMA_JSON: &str = include_str!("../../../schemas/extra_bones.schema.json");
 /// Raw source of `schemas/character_tags.schema.json`.
 pub const CHARACTER_TAGS_SCHEMA_JSON: &str =
     include_str!("../../../schemas/character_tags.schema.json");
@@ -50,6 +56,10 @@ pub enum SchemaKind {
     MeshInfo,
     /// `schemas/mesh_survey.schema.json` (`fablex mesh survey --json` output)
     MeshSurvey,
+    /// `schemas/mesh_sidecar.schema.json` (`<mesh>.fablex.json` next to a glTF)
+    MeshSidecar,
+    /// `schemas/extra_bones.schema.json` (a mod's `character/extra_bones.json`)
+    ExtraBones,
     /// `schemas/character_tags.schema.json` (`character/tags.json` in a mod)
     CharacterTags,
     /// `schemas/character_bodies.schema.json` (`character/bodies.json` in a mod)
@@ -69,6 +79,8 @@ impl SchemaKind {
             Self::ConfigUi => CONFIG_UI_SCHEMA_JSON,
             Self::MeshInfo => MESH_INFO_SCHEMA_JSON,
             Self::MeshSurvey => MESH_SURVEY_SCHEMA_JSON,
+            Self::MeshSidecar => MESH_SIDECAR_SCHEMA_JSON,
+            Self::ExtraBones => EXTRA_BONES_SCHEMA_JSON,
             Self::CharacterTags => CHARACTER_TAGS_SCHEMA_JSON,
             Self::CharacterBodies => CHARACTER_BODIES_SCHEMA_JSON,
             Self::CharacterExclusions => CHARACTER_EXCLUSIONS_SCHEMA_JSON,
@@ -85,6 +97,8 @@ impl SchemaKind {
             Self::ConfigUi => "schemas/config_ui.schema.json",
             Self::MeshInfo => "schemas/mesh_info.schema.json",
             Self::MeshSurvey => "schemas/mesh_survey.schema.json",
+            Self::MeshSidecar => "schemas/mesh_sidecar.schema.json",
+            Self::ExtraBones => "schemas/extra_bones.schema.json",
             Self::CharacterTags => "schemas/character_tags.schema.json",
             Self::CharacterBodies => "schemas/character_bodies.schema.json",
             Self::CharacterExclusions => "schemas/character_exclusions.schema.json",
@@ -100,6 +114,8 @@ pub struct SchemaSuite {
     config_ui: Validator,
     mesh_info: Validator,
     mesh_survey: Validator,
+    mesh_sidecar: Validator,
+    extra_bones: Validator,
     character_tags: Validator,
     character_bodies: Validator,
     character_exclusions: Validator,
@@ -121,6 +137,8 @@ impl SchemaSuite {
             config_ui: compile_one(SchemaKind::ConfigUi)?,
             mesh_info: compile_one(SchemaKind::MeshInfo)?,
             mesh_survey: compile_one(SchemaKind::MeshSurvey)?,
+            mesh_sidecar: compile_one(SchemaKind::MeshSidecar)?,
+            extra_bones: compile_one(SchemaKind::ExtraBones)?,
             character_tags: compile_one(SchemaKind::CharacterTags)?,
             character_bodies: compile_one(SchemaKind::CharacterBodies)?,
             character_exclusions: compile_one(SchemaKind::CharacterExclusions)?,
@@ -137,6 +155,8 @@ impl SchemaSuite {
             SchemaKind::ConfigUi => &self.config_ui,
             SchemaKind::MeshInfo => &self.mesh_info,
             SchemaKind::MeshSurvey => &self.mesh_survey,
+            SchemaKind::MeshSidecar => &self.mesh_sidecar,
+            SchemaKind::ExtraBones => &self.extra_bones,
             SchemaKind::CharacterTags => &self.character_tags,
             SchemaKind::CharacterBodies => &self.character_bodies,
             SchemaKind::CharacterExclusions => &self.character_exclusions,
