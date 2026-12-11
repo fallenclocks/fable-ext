@@ -1,5 +1,7 @@
 // The docs sidebar. Shared by astro.config.mjs and the llms.txt pages, so both list the
 // same pages in the same order.
+import { luaApiSidebar } from './lua-api-sidebar.mjs';
+
 export const sidebar = [
   {
     label: 'Tutorials',
@@ -35,6 +37,7 @@ export const sidebar = [
       { label: 'UI, Shops, Meshes & Quests', slug: 'cookbook/rpg-recipes' },
     ],
   },
+  luaApiSidebar,
   {
     label: 'Reference',
     items: [
@@ -44,6 +47,7 @@ export const sidebar = [
       { label: 'Mesh tools (fablex mesh)', slug: 'reference/mesh-tools' },
       { label: 'Blender add-on (preview)', slug: 'reference/blender-addon' },
       { label: 'JSON Schemas', slug: 'reference/schemas' },
+      { label: 'Character Data (tags, rules, bodies)', slug: 'reference/character-data' },
       { label: 'Settings Description (config.ui.toml)', slug: 'reference/settings-schema' },
       { label: 'Mod Settings Menu', slug: 'reference/settings-menu' },
       { label: 'In-game Console', slug: 'reference/console' },

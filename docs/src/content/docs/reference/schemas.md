@@ -47,19 +47,37 @@ FableExt locks four **JSON Schema Draft 2020-12** input contracts and three outp
 - **Produced by:** `fablex mesh survey <dir> --json`; compared with `fablex mesh survey-diff`.
 - **Fields:** counts only. Every key is limited by a pattern (4CC tags, version numbers, size buckets, error codes) and every histogram to 257 keys, so the report cannot carry file contents. `paths` appears only with `--paths`. See [Mesh tools](/reference/mesh-tools/).
 
-## 7. Patch-day report (`patch_report.schema.json`)
+## 7. Character tags (`character_tags.schema.json`)
+
+- **Schema file:** [`character_tags.schema.json`](/schemas/character_tags.schema.json)
+- **Location in mod:** `<mod_id>/character/tags.json`
+- **Fields:** `define` (tags in the mod's own `<mod_id>:` namespace, with a description) and `attach` (lists of tags put on `templates`, `items`, `packages` or `animations`). Errors emit `FX-E601` and `FX-E602`. Full guide: [Character data](/reference/character-data/).
+
+## 8. Body packages (`character_bodies.schema.json`)
+
+- **Schema file:** [`character_bodies.schema.json`](/schemas/character_bodies.schema.json)
+- **Location in mod:** `<mod_id>/character/bodies.json`
+- **Fields:** `families` (`id`, `bones`, `uv_layout`, informational `age_class`), `packages` (`id`, `family`, `mesh`, `materials`, `lods`, `shape_defaults`), `fits` (which items or assets fit which families) and `rules` (`id`, `priority`, `when` condition, weighted `pick`, `exclusive`). Errors emit `FX-E601` to `FX-E603`; overlaps emit `FX-W610` and `FX-E611`. Full guide: [Character data](/reference/character-data/).
+
+## 9. Character exclusion list (`character_exclusions.schema.json`)
+
+- **Schema file:** [`character_exclusions.schema.json`](/schemas/character_exclusions.schema.json)
+- **Location at runtime:** `FableExtMods/_user/character_exclusions.json` (the player's file, never shipped by a mod).
+- **Fields:** `actors` (persistent actor IDs), `templates` and `tags`. Anything listed here is left alone by every character mod (`FX-I613`).
+
+## 10. Patch-day report (`patch_report.schema.json`)
 
 - **Schema file:** [`patch_report.schema.json`](/schemas/patch_report.schema.json)
 - **Produced by:** `fablex addrlib patch --report-json <file>`
 - **Fields:** `schema` (`fablex.patch-report/1`), `new_build`, optional `baseline` (with `exe_available`), table versions, `counts` per status, `needs_attention`, and `ids`: per ID its `kind`, `status` (`unchanged`, `moved`, `added`, `repaired`, `suspect`, `needs_review`, `unresolved`), RVAs, failed `checks`, scrubbed `attempts`, and `repair` candidates with scores, evidence in words and proposed signatures. Safe to paste. See the [Patch-Day Runbook](/architecture/patch-day-runbook/).
 
-## 8. Mesh sidecar (`mesh_sidecar.schema.json`)
+## 11. Mesh sidecar (`mesh_sidecar.schema.json`)
 
 - **Schema file:** [`mesh_sidecar.schema.json`](/schemas/mesh_sidecar.schema.json)
 - **Read by:** `fablex mesh check` and `fablex mesh build` on a glTF file (`<name>.fablex.json` next to it). The Blender add-on writes it.
 - **Fields:** `schema` (`1`), optional `target`, `family`, `fits`, `slot`, `materials`, `skeleton`, `reference`, `max_influences`. Unknown fields are refused. See [glTF conventions](/architecture/gltf-conventions/).
 
-## 9. Extra bone declarations (`extra_bones.schema.json`)
+## 12. Extra bone declarations (`extra_bones.schema.json`)
 
 - **Schema file:** [`extra_bones.schema.json`](/schemas/extra_bones.schema.json)
 - **Written by:** `fablex mesh build --mod`, into the mod's `character/extra_bones.json`. Checked by `fablex check` (`FX-E234`).

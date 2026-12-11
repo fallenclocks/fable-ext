@@ -975,6 +975,7 @@ pub struct MockEngineBridge {
     gameplay: Option<InMemoryGameplayBridge>,
     capabilities: RwLock<CapabilitySet>,
     live_actors: RwLock<Option<Vec<PersistentActorId>>>,
+    actors: Option<crate::mock_actors::MockActorWorld>,
 }
 
 impl Default for MockEngineBridge {
@@ -1042,7 +1043,35 @@ impl MockEngineBridge {
             gameplay: None,
             capabilities: RwLock::new(CapabilitySet::new()),
             live_actors: RwLock::new(None),
+            actors: None,
         }
+    }
+
+    /// Capabilities the mock actor world switches on ([`Self::with_mock_actors`]).
+    pub const ACTOR_CAPABILITIES: [&'static str; 4] = [
+        "actors.identity",
+        "actors.enumerate",
+        "actors.events",
+        "bodies.assign",
+    ];
+
+    /// Attaches a scriptable [`crate::MockActorWorld`] and reports the actor capabilities
+    /// ([`Self::ACTOR_CAPABILITIES`]) as live.
+    #[must_use]
+    pub fn with_mock_actors(mut self) -> Self {
+        self.actors = Some(crate::mock_actors::MockActorWorld::new());
+        let mut caps = self.capabilities();
+        for name in Self::ACTOR_CAPABILITIES {
+            caps.insert(name);
+        }
+        self.set_capabilities(caps);
+        self
+    }
+
+    /// The mock actor world, if attached.
+    #[must_use]
+    pub fn mock_actors(&self) -> Option<&crate::mock_actors::MockActorWorld> {
+        self.actors.as_ref()
     }
 
     /// Reports `names` as live engine-side capabilities (see [`EngineBridge::capabilities`]).
@@ -1362,7 +1391,18 @@ impl EngineBridge for MockEngineBridge {
     }
 
     fn live_actor_ids(&self) -> Option<Vec<PersistentActorId>> {
-        read_lock(&self.live_actors).clone()
+        // An explicit list set by a test wins over the mock actor world.
+        read_lock(&self.live_actors).clone().or_else(|| {
+            self.actors
+                .as_ref()
+                .and_then(crate::actors::ActorWorld::live_actor_ids)
+        })
+    }
+
+    fn actor_world(&self) -> Option<&dyn crate::actors::ActorWorld> {
+        self.actors
+            .as_ref()
+            .map(|w| w as &dyn crate::actors::ActorWorld)
     }
 }
 

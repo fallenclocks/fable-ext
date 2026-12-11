@@ -29,6 +29,17 @@ pub const MESH_SIDECAR_SCHEMA_JSON: &str =
 
 /// Raw source of `schemas/extra_bones.schema.json`.
 pub const EXTRA_BONES_SCHEMA_JSON: &str = include_str!("../../../schemas/extra_bones.schema.json");
+/// Raw source of `schemas/character_tags.schema.json`.
+pub const CHARACTER_TAGS_SCHEMA_JSON: &str =
+    include_str!("../../../schemas/character_tags.schema.json");
+
+/// Raw source of `schemas/character_bodies.schema.json`.
+pub const CHARACTER_BODIES_SCHEMA_JSON: &str =
+    include_str!("../../../schemas/character_bodies.schema.json");
+
+/// Raw source of `schemas/character_exclusions.schema.json`.
+pub const CHARACTER_EXCLUSIONS_SCHEMA_JSON: &str =
+    include_str!("../../../schemas/character_exclusions.schema.json");
 
 /// Which locked schema contract to validate against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -49,6 +60,12 @@ pub enum SchemaKind {
     MeshSidecar,
     /// `schemas/extra_bones.schema.json` (a mod's `character/extra_bones.json`)
     ExtraBones,
+    /// `schemas/character_tags.schema.json` (`character/tags.json` in a mod)
+    CharacterTags,
+    /// `schemas/character_bodies.schema.json` (`character/bodies.json` in a mod)
+    CharacterBodies,
+    /// `schemas/character_exclusions.schema.json` (the player's character exclusion list)
+    CharacterExclusions,
 }
 
 impl SchemaKind {
@@ -64,6 +81,9 @@ impl SchemaKind {
             Self::MeshSurvey => MESH_SURVEY_SCHEMA_JSON,
             Self::MeshSidecar => MESH_SIDECAR_SCHEMA_JSON,
             Self::ExtraBones => EXTRA_BONES_SCHEMA_JSON,
+            Self::CharacterTags => CHARACTER_TAGS_SCHEMA_JSON,
+            Self::CharacterBodies => CHARACTER_BODIES_SCHEMA_JSON,
+            Self::CharacterExclusions => CHARACTER_EXCLUSIONS_SCHEMA_JSON,
         }
     }
 
@@ -79,6 +99,9 @@ impl SchemaKind {
             Self::MeshSurvey => "schemas/mesh_survey.schema.json",
             Self::MeshSidecar => "schemas/mesh_sidecar.schema.json",
             Self::ExtraBones => "schemas/extra_bones.schema.json",
+            Self::CharacterTags => "schemas/character_tags.schema.json",
+            Self::CharacterBodies => "schemas/character_bodies.schema.json",
+            Self::CharacterExclusions => "schemas/character_exclusions.schema.json",
         }
     }
 }
@@ -93,6 +116,9 @@ pub struct SchemaSuite {
     mesh_survey: Validator,
     mesh_sidecar: Validator,
     extra_bones: Validator,
+    character_tags: Validator,
+    character_bodies: Validator,
+    character_exclusions: Validator,
 }
 
 impl fmt::Debug for SchemaSuite {
@@ -113,6 +139,9 @@ impl SchemaSuite {
             mesh_survey: compile_one(SchemaKind::MeshSurvey)?,
             mesh_sidecar: compile_one(SchemaKind::MeshSidecar)?,
             extra_bones: compile_one(SchemaKind::ExtraBones)?,
+            character_tags: compile_one(SchemaKind::CharacterTags)?,
+            character_bodies: compile_one(SchemaKind::CharacterBodies)?,
+            character_exclusions: compile_one(SchemaKind::CharacterExclusions)?,
         })
     }
 
@@ -128,6 +157,9 @@ impl SchemaSuite {
             SchemaKind::MeshSurvey => &self.mesh_survey,
             SchemaKind::MeshSidecar => &self.mesh_sidecar,
             SchemaKind::ExtraBones => &self.extra_bones,
+            SchemaKind::CharacterTags => &self.character_tags,
+            SchemaKind::CharacterBodies => &self.character_bodies,
+            SchemaKind::CharacterExclusions => &self.character_exclusions,
         };
         validator
             .iter_errors(instance)

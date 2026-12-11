@@ -22,6 +22,7 @@ fablex-bridge-api.workspace = true
 fablex-addrlib.workspace = true
 fablex-scene.workspace = true
 fablex-script.workspace = true
+fablex-character.workspace = true
 fablex-bxml.workspace = true
 clap.workspace = true
 serde.workspace = true
