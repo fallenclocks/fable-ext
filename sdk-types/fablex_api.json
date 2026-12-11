@@ -1711,7 +1711,7 @@
     {
       "path": "fablex.player.set_damage_multiplier",
       "signature": "fablex.player.set_damage_multiplier(multiplier)",
-      "description": "Scales damage the player deals (0 to 1000, 1 is normal).",
+      "description": "Scales damage the player deals (0 to 1000, 1 is normal). Each mod's multiplier is kept separately and they multiply together (two mods at 2 give 4); 1 removes this mod's share. get_damage_multiplier returns the combined value.",
       "params": [
         {
           "name": "multiplier",
@@ -1738,7 +1738,7 @@
     {
       "path": "fablex.player.set_god_mode",
       "signature": "fablex.player.set_god_mode(enabled)",
-      "description": "Makes the player ignore incoming damage.",
+      "description": "Makes the player ignore incoming damage. God mode stays on while any mod has it on; false only withdraws this mod's request.",
       "params": [
         {
           "name": "enabled",

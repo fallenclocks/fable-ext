@@ -783,7 +783,9 @@ function FablexPlayer.set_max_health(max_health) end
 ---@return number multiplier
 function FablexPlayer.get_damage_multiplier() end
 
----Scales damage the player deals (0 to 1000, 1 is normal).
+---Scales damage the player deals (0 to 1000, 1 is normal). Each mod's multiplier
+---is kept separately and they multiply together (two mods at 2 give 4); 1 removes
+---this mod's share. get_damage_multiplier returns the combined value.
 ---@param multiplier number
 function FablexPlayer.set_damage_multiplier(multiplier) end
 
@@ -791,7 +793,8 @@ function FablexPlayer.set_damage_multiplier(multiplier) end
 ---@return boolean enabled
 function FablexPlayer.get_god_mode() end
 
----Makes the player ignore incoming damage.
+---Makes the player ignore incoming damage. God mode stays on while any mod has
+---it on; false only withdraws this mod's request.
 ---@param enabled boolean
 function FablexPlayer.set_god_mode(enabled) end
 
