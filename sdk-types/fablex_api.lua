@@ -236,33 +236,40 @@ function FablexHooks.off(handle) end
 ---@class FablexCharacterDomain
 local FablexCharacterDomain = {}
 
+---Shows `model_vpath` in an equipment slot of `entity`, replacing the slot's current mesh.
 ---@param entity integer
 ---@param slot FablexCharacterSlot
 ---@param model_vpath string
 function FablexCharacterDomain.set_slot_mesh(entity, slot, model_vpath) end
 
+---Removes a mesh set with `set_slot_mesh`, so the slot shows the game's own mesh again.
 ---@param entity integer
 ---@param slot FablexCharacterSlot
 function FablexCharacterDomain.clear_slot_mesh(entity, slot) end
 
+---The mesh path set on a slot with `set_slot_mesh`, or nil.
 ---@param entity integer
 ---@param slot FablexCharacterSlot
 ---@return string?
 function FablexCharacterDomain.get_slot_mesh(entity, slot) end
 
+---Sets a body morph weight on `entity`.
 ---@param entity integer
 ---@param morph_id string
 ---@param weight number
 function FablexCharacterDomain.set_morph_weight(entity, morph_id, weight) end
 
+---Reads a body morph weight of `entity`.
 ---@param entity integer
 ---@param morph_id string
 ---@return number
 function FablexCharacterDomain.get_morph_weight(entity, morph_id) end
 
+---Adds an item to the wardrobe list other mods and menus can pick from.
 ---@param item FablexWardrobeItem
 function FablexCharacterDomain.register_wardrobe_item(item) end
 
+---Every wardrobe item registered this session, by any mod.
 ---@return FablexWardrobeItem[]
 function FablexCharacterDomain.list_wardrobe() end
 
@@ -278,15 +285,19 @@ function FablexCharacterDomain.list_wardrobe() end
 ---@class FablexUiDomain
 local FablexUiDomain = {}
 
+---Whether the FableExt overlay is on (`ui.overlay_enabled` in the runtime config).
 ---@return boolean
 function FablexUiDomain.is_overlay_enabled() end
 
+---Asks the overlay to take keyboard, mouse or gamepad input away from the game.
 ---@param state FablexInputCaptureState
 function FablexUiDomain.set_input_capture(state) end
 
+---Which input the overlay currently takes from the game.
 ---@return FablexInputCaptureState
 function FablexUiDomain.get_input_capture() end
 
+---Calls `callback` when a game menu opens or closes.
 ---@param callback fun(ev: FablexMenuEvent)
 ---@return integer handle
 function FablexUiDomain.on_menu_event(callback) end
@@ -302,6 +313,7 @@ function FablexUiDomain.on_menu_event(callback) end
 ---@class FablexEconomyDomain
 local FablexEconomyDomain = {}
 
+---Calls `callback` when a shop prices an item. Change `ev.final_price` to change the price.
 ---@param callback fun(ev: FablexPriceCalcEvent): FablexHookControl?
 ---@param priority? integer
 ---@return integer handle
@@ -316,24 +328,29 @@ function FablexEconomyDomain.on_price_calc(callback, priority) end
 ---@class FablexNpcSocialDomain
 local FablexNpcSocialDomain = {}
 
+---Stores a number an NPC remembers about the player under `flag`.
 ---@param npc_id string
 ---@param flag string
 ---@param value integer
 function FablexNpcSocialDomain.set_memory_flag(npc_id, flag, value) end
 
+---Reads a flag set with `set_memory_flag`, or nil.
 ---@param npc_id string
 ---@param flag string
 ---@return integer?
 function FablexNpcSocialDomain.get_memory_flag(npc_id, flag) end
 
+---Sets the player's reputation in a settlement.
 ---@param settlement_id string
 ---@param reputation number
 function FablexNpcSocialDomain.set_settlement_reputation(settlement_id, reputation) end
 
+---The player's reputation in a settlement.
 ---@param settlement_id string
 ---@return number
 function FablexNpcSocialDomain.get_settlement_reputation(settlement_id) end
 
+---Calls `callback` when an NPC's opinion of the player changes.
 ---@param callback fun(ev: FablexNpcRelationshipEvent): FablexHookControl?
 ---@param priority? integer
 ---@return integer handle
@@ -350,16 +367,19 @@ function FablexNpcSocialDomain.on_relationship_change(callback, priority) end
 ---@class FablexCombatDomain
 local FablexCombatDomain = {}
 
+---Overrides one stat of a weapon type for this session.
 ---@param weapon_id string
 ---@param stat_name string
 ---@param value number
 function FablexCombatDomain.override_weapon_stat(weapon_id, stat_name, value) end
 
+---The value set with `override_weapon_stat`, or nil.
 ---@param weapon_id string
 ---@param stat_name string
 ---@return number?
 function FablexCombatDomain.get_weapon_stat_override(weapon_id, stat_name) end
 
+---Calls `callback` before damage is applied. Change `ev.final_damage` to change it.
 ---@param callback fun(ev: FablexCombatDamageEvent): FablexHookControl?
 ---@param priority? integer
 ---@return integer handle
@@ -378,36 +398,45 @@ function FablexCombatDomain.on_damage(callback, priority) end
 ---@class FablexWorldDomain
 local FablexWorldDomain = {}
 
+---Moves a quest to `stage`.
 ---@param quest_id string
 ---@param stage integer
 function FablexWorldDomain.set_quest_stage(quest_id, stage) end
 
+---A quest's current stage, or nil if the quest is unknown.
 ---@param quest_id string
 ---@return integer?
 function FablexWorldDomain.get_quest_stage(quest_id) end
 
+---Sets the time of day, in hours.
 ---@param hours number
 function FablexWorldDomain.set_time_of_day(hours) end
 
+---The time of day in hours, or nil when the game does not report one.
 ---@return number?
 function FablexWorldDomain.get_time_of_day() end
 
+---Forces a weather; nil gives control back to the game.
 ---@param weather_id? string
 function FablexWorldDomain.set_weather_override(weather_id) end
 
+---The weather set with `set_weather_override`, or nil.
 ---@return string?
 function FablexWorldDomain.get_weather_override() end
 
+---Plays `override_vpath` wherever the game plays the sound cue `cue_vpath`.
 ---@param cue_vpath string
 ---@param override_vpath string
 ---@return integer handle
 function FablexWorldDomain.mount_audio_override(cue_vpath, override_vpath) end
 
+---Calls `callback` when any quest changes stage.
 ---@param callback fun(ev: FablexQuestStageEvent): FablexHookControl?
 ---@param priority? integer
 ---@return integer handle
 function FablexWorldDomain.on_quest_stage(callback, priority) end
 
+---Calls `callback` when the player opens or fails to open a demon door.
 ---@param callback fun(ev: FablexDemonDoorEvent): FablexHookControl?
 ---@param priority? integer
 ---@return integer handle
@@ -435,6 +464,7 @@ local FablexAddr = {}
 ---@return string? error
 function FablexAddr.resolve_id(id) end
 
+---The running game build and how many of the ID table's IDs resolved on it.
 ---@return FablexBuildInfo
 function FablexAddr.build_info() end
 
@@ -448,6 +478,7 @@ function FablexAddr.build_info() end
 ---@return integer handle
 function FablexAddr.hook(id, callback) end
 
+---Removes a hook made with `fablex.addr.hook`. Returns true if it was installed.
 ---@param handle integer
 ---@return boolean removed
 function FablexAddr.unhook(handle) end
@@ -606,6 +637,7 @@ local FablexPlayer = {}
 ---@return boolean
 function FablexPlayer.is_available() end
 
+---The player's current health.
 ---@return number health
 function FablexPlayer.get_health() end
 
@@ -614,6 +646,7 @@ function FablexPlayer.get_health() end
 ---@return number applied_health
 function FablexPlayer.set_health(health) end
 
+---The player's maximum health.
 ---@return number max_health
 function FablexPlayer.get_max_health() end
 
@@ -621,6 +654,7 @@ function FablexPlayer.get_max_health() end
 ---@param max_health number
 function FablexPlayer.set_max_health(max_health) end
 
+---The multiplier set with `set_damage_multiplier` (1 is normal).
 ---@return number multiplier
 function FablexPlayer.get_damage_multiplier() end
 
@@ -628,6 +662,7 @@ function FablexPlayer.get_damage_multiplier() end
 ---@param multiplier number
 function FablexPlayer.set_damage_multiplier(multiplier) end
 
+---Whether god mode is on.
 ---@return boolean enabled
 function FablexPlayer.get_god_mode() end
 
@@ -654,6 +689,7 @@ function FablexInventory.add_item(item_id, count) end
 ---@return integer removed
 function FablexInventory.remove_item(item_id, count) end
 
+---How many of an item the player carries.
 ---@param item_id string
 ---@return integer count
 function FablexInventory.get_count(item_id) end
@@ -669,6 +705,7 @@ local FablexStats = {}
 ---@return boolean
 function FablexStats.is_available() end
 
+---Reads a player stat.
 ---@param stat_id string
 ---@return number value
 function FablexStats.get(stat_id) end
