@@ -46,6 +46,9 @@ notify.workspace = true
 libloading.workspace = true
 zip.workspace = true
 sha2.workspace = true
+# The `[core] runtime = "sledgehammer"` path (src/core_runtime.rs). Not wired yet.
+sledgehammer-hook.workspace = true
+sledgehammer-seh.workspace = true
 clap = { workspace = true, optional = true }
 
 [dev-dependencies]

@@ -574,6 +574,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sledgehammer-hook",
+ "sledgehammer-seh",
  "tempfile",
  "thiserror",
  "toml 1.2.3+spec-1.1.0",
@@ -1517,6 +1519,24 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "sledgehammer-hook"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=bdca86efd7d8cc0a77ec3f420daec195d078a976#bdca86efd7d8cc0a77ec3f420daec195d078a976"
+dependencies = [
+ "minhook",
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
+name = "sledgehammer-seh"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=bdca86efd7d8cc0a77ec3f420daec195d078a976#bdca86efd7d8cc0a77ec3f420daec195d078a976"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "smallvec"

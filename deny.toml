@@ -32,3 +32,5 @@ multiple-versions = "allow"
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# Sledgehammer, pinned by exact revision in the workspace Cargo.toml.
+allow-git = ["https://github.com/fallenclocks/sledgehammer"]
