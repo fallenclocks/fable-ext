@@ -1112,7 +1112,7 @@ fn check_id_table(mods_dir: &Path, identity: Option<&ExeIdentity>, no_hash: bool
         "Your game version is newer (or older) than this FableExt knows about",
     )
     .detail("FableExt will search for the game code it needs. Most mods keep working; any that need code it cannot find are switched off, and the log says which.")
-    .fix("Update FableExt to the latest release, especially right after a game update.")
+    .fix("Install the newest ID table for your game version, or update FableExt. See https://fablex.dev/getting-started/game-updates/")
     .code("FX-E302")
     .code("FX-E304");
     if let Some((_, latest)) = table.latest_build() {

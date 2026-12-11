@@ -9,7 +9,7 @@ FableExt is open source under two licenses. The copyright holder is "FableExt co
 
 | License | Covers |
 | :--- | :--- |
-| **MIT** | Everything a mod links against, copies or generates: `crates/fablex-abi`, `crates/fablex-sdk`, `sdk-types/` (`fablex_sdk.h`, `fablex_api.lua`), `schemas/`, `examples/`, these docs and all their code samples, `vortex-extension/`, and the files `fablex new` generates. |
+| **MIT** | Everything a mod links against, copies or generates: `crates/fablex-abi`, `crates/fablex-sdk`, `sdk-types/` (`fablex_sdk.h`, `fablex.hpp`, `fablex_api.lua`, `fablex_api.json`), `schemas/`, `examples/`, these docs and all their code samples, `vortex-extension/`, and the files `fablex new` generates. |
 | **MPL-2.0** | Everything else: the runtime (`version.dll` / `winhttp.dll` proxy, `fablex_core.dll`, `fablex-crashwatch.exe`), the address library, the Lua script host, asset staging, the `fablex` CLI and the Mod Organizer 2 plugin. |
 
 ## What it means for your mod

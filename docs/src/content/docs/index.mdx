@@ -1,9 +1,9 @@
 ---
 title: FableExt
-description: The script extender and address library for Fable on PC. Install it once and mods built on it work, for players and mod authors.
+description: The script extender and address library for Fable on PC. Install it once, then install the mods that need it.
 template: splash
 hero:
-  tagline: The script extender and address library for Fable on PC. Install it once and every mod built on it works, across game patches.
+  tagline: The script extender and address library for Fable on PC. Install it once, and mods built on it keep loading across game patches.
   actions:
     - text: Download
       link: /releases/
@@ -22,7 +22,11 @@ import SupportedBuilds from '../../components/SupportedBuilds.astro';
 
 ## For players
 
-FableExt is the shared base that Fable mods install on, the way Skyrim mods need SKSE. You install it once; mods that need it say so on their Nexus page. It is PC only and single player only.
+FableExt is the shared base that Fable mods install on. It plays the role that SKSE, Address Library and MCM play for Skyrim, or RED4ext and Cyber Engine Tweaks for Cyberpunk 2077. You install it once; mods that need it say so on their Nexus page. It is PC only, Steam only and single player only. [Coming from Skyrim or Cyberpunk modding?](/getting-started/coming-from-other-games/)
+
+:::note[Built before launch]
+Fable's Early Access starts on February 18, 2027. FableExt is being built ahead of it, and nothing here has been tested on the real game yet.
+:::
 
 <CardGrid>
   <Card title="1. Install" icon="download">
@@ -31,7 +35,8 @@ FableExt is the shared base that Fable mods install on, the way Skyrim mods need
   </Card>
   <Card title="2. Add mods" icon="approve-check-circle">
     Install mods that list FableExt as a requirement. If something does not start,
-    double-click `Run-FableExt-Doctor.cmd`; it says what is wrong and how to fix it.
+    run the doctor (`FableExtMods\Run-FableExt-Doctor.cmd`, see the
+    [install guide](/getting-started/install-for-players/#check-that-it-works)); it says what is wrong and how to fix it.
   </Card>
   <Card title="3. After a game patch" icon="warning">
     Most mods keep working. Check the [Status](/status/) page for the supported game version,
@@ -52,22 +57,22 @@ FableExt is the shared base that Fable mods install on, the way Skyrim mods need
 
 ### Make your first mod
 
-Pick a language. Each tutorial goes from nothing to a mod running on your PC in about ten minutes, with no game install needed. The finished code is in the repository's `examples/` folder.
+Pick a language. Each tutorial goes from an empty folder to a working mod, and the finished code is in the repository's `examples/` folder. Test every mod in the game before you publish it.
 
 <CardGrid>
   <LinkCard
     title="Lua"
-    description="Best for most mods: cheats, gameplay tweaks, reacting to what happens in the game. No compiler, and changes show up live."
+    description="Your first Lua mod: a small cheat mod with settings."
     href="/tutorials/first-lua-mod/"
   />
   <LinkCard
     title="Rust"
-    description="A native plugin with the safe Rust SDK, for heavy work or hooking game functions."
+    description="Your first native plugin with the Rust SDK."
     href="/tutorials/first-rust-mod/"
   />
   <LinkCard
     title="C++"
-    description="A native plugin built with CMake against the C header."
+    description="Your first native plugin with CMake and the header-only fablex.hpp wrapper."
     href="/tutorials/first-cpp-mod/"
   />
 </CardGrid>

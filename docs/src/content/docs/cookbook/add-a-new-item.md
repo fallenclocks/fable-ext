@@ -41,7 +41,7 @@ Your `mod_id` becomes the namespace of every item you add, so keep it lowercase.
 
 - The full ID is `flame-sword:flame_sword`.
 - `template` is the item the game copies, so the new sword behaves like an iron sword until a framework changes it.
-- `ext` is for frameworks. `loot/tier` means nothing to core; a loot mod can read it.
+- `ext` is for frameworks. Start each key with your framework's `mod_id`: here `loot` is the `mod_id` of a loot framework, so `loot/tier` is its key. It means nothing to core; the loot mod reads it.
 
 ## 3. Add the new file
 
@@ -80,5 +80,5 @@ fablex run examples/new-item
 To make an ice sword that copies the flame sword, depend on `flame-sword` in your manifest and write `"template": "flame-sword:flame_sword"`. To only tag it for your shop framework, use `extend` instead of a new item:
 
 ```json
-{ "extend": [ { "id": "flame-sword:flame_sword", "ext": { "shop/price": 250 } } ] }
+{ "extend": [ { "id": "flame-sword:flame_sword", "ext": { "shop_prices/price": 250 } } ] }
 ```

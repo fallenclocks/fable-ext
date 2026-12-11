@@ -38,12 +38,13 @@ function on_world_ready()
 
   -- RPG domains are parked for launch, so this is nil on today's builds.
   -- Check before use instead of listing the domain in required_domains.
-  local world = fablex.domains.world
-  if not world then
+  -- (This is the parked world domain, not `fablex.world`, the in-game clock.)
+  local world_domain = fablex.domains.world
+  if not world_domain then
     fablex.log.warn("World domain unavailable on this game build; skipping quest hooks.")
     return
   end
-  world.on_quest_stage(function(ev)
+  world_domain.on_quest_stage(function(ev)
     fablex.log.info(ev.quest_id .. " reached stage " .. tostring(ev.new_stage))
   end)
 end

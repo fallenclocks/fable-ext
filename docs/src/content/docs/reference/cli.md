@@ -17,7 +17,7 @@ fablex new <mod_id> --tier asset [--dir <path>]
 - `<mod_id>`: Must match `^[a-z0-9][a-z0-9_-]{1,63}$`.
 - `--lang lua`: Lua script mod (`scripts/init.lua`, `config.defaults.toml`) with editor autocomplete: the API types are copied to `.fablex/types/fablex_api.lua` and wired up in `.luarc.json`, and `.vscode/extensions.json` recommends the Lua extension.
 - `--lang rust`: native plugin crate (`Cargo.toml`, `src/lib.rs`) depending on `fablex-sdk` from the FableExt git repository. `--sdk-path` points it at a local checkout instead.
-- `--lang cpp`: native plugin with `CMakeLists.txt`, `src/plugin.cpp` and a copy of `include/fablex_sdk.h`.
+- `--lang cpp`: native plugin with `CMakeLists.txt`, `src/plugin.cpp` and copies of `include/fablex_sdk.h` and the C++ wrapper `include/fablex.hpp`.
 - `--tier asset`: patches and asset overrides only (`patches/sample.patch.json`, `assets/`). `--tier script` and `--tier native` still work and mean `--lang lua` and `--lang rust`.
 - `--dir`: Optional parent directory (defaults to current working directory).
 - Lua, Rust and C++ scaffolds also get `AGENTS.md` and `CLAUDE.md`: notes for [AI coding assistants](/getting-started/ai-assistants/). Lua mods get the API as JSON too (`.fablex/types/fablex_api.json`).
@@ -63,8 +63,10 @@ fablex dev [<mod_dir>] --game <game_dir> --stop
 Validate manifests, load order, `.patch.json` selectors/types, Lua 5.4 syntax, ForzaTech asset headers, and simulated `.bxml` conflict merges:
 
 ```bash
-fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict]
+fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict] [--capabilities <list>]
 ```
+
+`--capabilities` takes a comma-separated list of capability flags to treat as present, so each mod's `required_capabilities` can be checked as if the game offered them (`FX-E111` otherwise; the core's own capabilities are always included).
 
 Default key bindings are compared across mods, from manifest `keybinds` and `keybind` settings in `config.ui.toml`. Two actions on the same chord, or a mod default on a key FableExt uses itself (`Grave`, `F9`, `F10`), give an `FX-E115` warning.
 

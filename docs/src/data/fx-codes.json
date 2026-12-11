@@ -64,7 +64,7 @@
     "title": "A mod needs a part of the game FableExt cannot reach on this game version",
     "meaning": "The mod needs game features (such as characters or the UI) that FableExt has not been able to find on this game version yet. Usually this happens right after a game update.",
     "player_steps": [
-      "Update FableExt; new game versions are supported through updates.",
+      "Install the newest ID table for your game version (a separate download on FableExt's Nexus page), or update FableExt.",
       "Until then, disable the mod named in the message.",
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
@@ -520,8 +520,8 @@
     "title": "FableExt could not find part of the game on this version",
     "meaning": "The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.",
     "player_steps": [
-      "Update FableExt to the latest release; game updates are supported through updates.",
-      "If you just updated the game, give the FableExt release a day or two to catch up.",
+      "Install the newest ID table for your game version (a separate download on FableExt's Nexus page), or update FableExt.",
+      "If you just updated the game, a new ID table may not be out yet. See https://fablex.dev/getting-started/game-updates/",
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
     "author_fix": "Nothing to do in your mod; the address library is updated centrally.",
@@ -543,7 +543,7 @@
     "title": "A mod was switched off because your game version is not supported yet",
     "meaning": "The mod needs a piece of game code that FableExt has not found on your game version yet. Only that mod is off; the others keep loading.",
     "player_steps": [
-      "Update FableExt; its ID table is updated after game patches.",
+      "Install the newest ID table for your game version (a separate download on FableExt's Nexus page).",
       "Check the mod's Nexus page for an update.",
       "`fablex doctor` tells you whether your game version is in FableExt's table."
     ],
@@ -709,7 +709,7 @@
   {
     "code": "FX-E504",
     "title": "The game is online, so FableExt switched itself off",
-    "meaning": "FableExt is single-player only and turns itself off in online sessions until you restart the game offline.",
+    "meaning": "FableExt is single-player only. This code is reserved: FableExt cannot detect online sessions yet, so it does not switch itself off online. Do not use FableExt online.",
     "player_steps": [
       "Restart the game and play offline."
     ],

@@ -6,7 +6,7 @@ Code, Codex or Cursor; it is safe to keep or delete.
 
 ## Files
 
-- `manifest.json`: the mod's id, version and plugin file. Keep `"id"` as `__MOD_ID__`.
+- `manifest.json`: the mod's id, version and plugin file. Keep `"mod_id"` as `__MOD_ID__`.
 - `src/plugin.cpp`: the plugin, a class derived from `fablex::Plugin`. `FABLEX_PLUGIN(Class,
   "__MOD_ID__")` exports the entry point FableExt calls.
 - `include/fablex.hpp`: the header-only C++ wrapper (`fablex::Plugin`, `fablex::Host`). Read

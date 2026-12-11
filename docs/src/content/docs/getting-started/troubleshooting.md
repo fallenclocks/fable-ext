@@ -7,8 +7,8 @@ Something not working? Run the **doctor** first. It checks your install and tell
 
 ## Run the doctor
 
-- **Easiest:** open your game folder, go into `FableExtMods`, and double-click **`Run-FableExt-Doctor.cmd`**. A window opens with the report.
-- **Vortex:** with Fable as the active game, click **Run FableExt doctor** in the Mods toolbar. Vortex also runs it after every deploy and shows problems on its Dashboard.
+- **Easiest:** open your game folder, go into `FableExtMods`, and double-click **`Run-FableExt-Doctor.cmd`**. A window opens with the report. With Mod Organizer 2 the `FableExtMods` folder is inside the FableExt mod's folder in MO2 (right-click the mod, **Open in Explorer**).
+- **Vortex:** double-click the `.cmd` file as above. The optional [Vortex diagnostics extension](/getting-started/vortex/) (not part of the launch download) adds a **Run FableExt doctor** button to the Mods toolbar.
 - **Mod Organizer 2:** problems appear in MO2's **Problems** list (the warning triangle). MO2 runs the doctor for you.
 - **Command line:** `fablex doctor`, from the game folder or with `--game-dir "<game folder>"`.
 
@@ -23,7 +23,7 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 | Proxy DLL | FableExt's `version.dll` (or the `winhttp.dll` fallback) sits next to the game's `.exe`; another mod's `version.dll` in its place; both proxies installed at once; an empty file left by an antivirus. |
 | Runtime files | `FableExtMods/_bin/fablex_core.dll` and `fablex-crashwatch.exe` exist, and match `SHA256SUMS.txt` from the same release. |
 | Settings | `_config/fablex.toml` parses, the kill switch is off (`FX-E501`), `boot.allowed_exes` includes the game, test settings are off. |
-| Game version | Your game `.exe` is listed in FableExt's game-code table (`_bin/fablex-ids.json`). If not, update FableExt (`FX-E302`, `FX-E304`). |
+| Game version | Your game `.exe` is listed in FableExt's game-code table (`_bin/fablex-ids.json`). If not, install the ID table for your game version (`FX-E302`, `FX-E304`). |
 | Other wrappers | ReShade, `dxgi.dll`, `dinput8.dll`, `.asi` loaders and anti-cheat files, which are fine but worth knowing about when the game crashes on start. |
 | Mod folders | Mods unpacked one folder too deep, mod files dropped straight into `FableExtMods`, or mods put in the game folder instead of `FableExtMods`. |
 | Mod manager | Files Vortex says it deployed that are now gone, and Mod Organizer 2 mods that only exist when the game is started from MO2. |
@@ -37,7 +37,7 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 
 No doctor handy, or helping someone else? Drop their `fablex.jsonl` or crash report on [Read a log](/getting-started/read-a-log/): it shows the same findings in your browser.
 
-Run `fablex doctor --json > doctor.json` (or copy the text from the window) and attach it, plus the newest `crash_report_*.zip` if there is one ([what is in it](/getting-started/faq/#what-is-in-a-crash-report)), to your bug report on the mod's Nexus page. The report contains folder paths from your PC (which can include your Windows user name) and file hashes, but no game files.
+Run `fablex doctor --json > doctor.json` (or copy the text from the window) and attach it, plus the newest `crash_report_*.zip` if there is one ([what is in it](/getting-started/faq/#what-is-in-a-crash-report)), to your bug report on the mod's Nexus page. Delete `crash.dmp` from the zip before you post it anywhere public. The report contains folder paths from your PC (which can include your Windows user name) and file hashes, but no game files.
 
 ## What the codes mean
 
@@ -98,7 +98,7 @@ The mod needs a newer (or older) FableExt than the one installed. It is turned o
 
 The mod needs game features (such as characters or the UI) that FableExt has not been able to find on this game version yet. Usually this happens right after a game update.
 
-1. Update FableExt; new game versions are supported through updates.
+1. Install the newest ID table for your game version (a separate download on FableExt's Nexus page), or update FableExt.
 2. Until then, disable the mod named in the message.
 3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
@@ -466,8 +466,8 @@ Mods declare new items, but FableExt cannot create items on this game version ye
 
 The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.
 
-1. Update FableExt to the latest release; game updates are supported through updates.
-2. If you just updated the game, give the FableExt release a day or two to catch up.
+1. Install the newest ID table for your game version (a separate download on FableExt's Nexus page), or update FableExt.
+2. If you just updated the game, a new ID table may not be out yet. See https://fablex.dev/getting-started/game-updates/
 3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
 *For the mod's author:* Nothing to do in your mod; the address library is updated centrally.
@@ -483,7 +483,7 @@ FableExt refuses to guess, so it did not use that piece of game code. Mods that 
 
 The mod needs a piece of game code that FableExt has not found on your game version yet. Only that mod is off; the others keep loading.
 
-1. Update FableExt; its ID table is updated after game patches.
+1. Install the newest ID table for your game version (a separate download on FableExt's Nexus page).
 2. Check the mod's Nexus page for an update.
 3. `fablex doctor` tells you whether your game version is in FableExt's table.
 
@@ -603,7 +603,7 @@ The game ships anti-cheat files, but they were not loaded this session, so Fable
 
 ### `FX-E504`: The game is online, so FableExt switched itself off
 
-FableExt is single-player only and turns itself off in online sessions until you restart the game offline.
+FableExt is single-player only. This code is reserved: FableExt cannot detect online sessions yet, so it does not switch itself off online. Do not use FableExt online.
 
 1. Restart the game and play offline.
 

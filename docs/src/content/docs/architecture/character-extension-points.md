@@ -61,7 +61,7 @@ Each row is a problem that established character mod ecosystems still live with,
 | Animation priority numbers that collide between packs | Priority was a bare number in a folder name | Namespaced IDs, explicit priority, reported ties (item 15) |
 | "Why does this NPC look like this?" has no answer | No record of which mod did what | Design rule 7: `actor explain` in the console and crash bundle (item 5) |
 | Every mod ships its own NPC exclusion list | No shared one | One shared exclusion list every registry honors (item 3) |
-| Child-safety checks done by each mod, by matching names | No reliable way to tell an actor's age class | Age class as an engine-derived fact and built-in tag, so one rule line excludes them (item 3) |
+| Child-safety checks done by each mod, by matching names | No reliable way to tell an actor's age class | Age class as an engine-derived fact and built-in tag, so one rule line can require adults (item 3) |
 
 ## Recommended extension points, in priority order
 
@@ -73,8 +73,8 @@ Launch day is five days after first access to the game. The realistic launch set
 
 **1. Versioned interop registry and capability flags (#79). Built.** Let a framework publish its own API for other mods, and let any mod ask what the core supports on this game build.
 - Lua VMs are isolated per mod, and only JSON crosses between them. So `fablex.interop.provide(name, version, handlers)` registers named handlers, and `fablex.interop.call(name, method, args)` is a call with JSON arguments and a JSON result that runs in the provider's VM and counts against the provider's budget. It is not a shared table. Calls to a quarantined or missing provider return an error. Nested calls share the event bus depth limit.
-- Native plugins use `query_interface(name, min_version)` in the C ABI, modelled on `query_domain`, and can serve Lua callers through the same registry.
-- Interface names are `<provider mod_id>/<name>`, so two mods cannot claim the same name. Content mods depend on the framework through the manifest (`dependencies`), and FableExt checks versions at boot.
+- Native plugins use `query_interface(name, version_req)` in the C ABI, where `version_req` is a SemVer requirement such as `^1.2`, modelled on `query_domain`, and can serve Lua callers through the same registry.
+- Interface names are `<provider mod_id>/<name>`, so two mods cannot claim the same name. Content mods depend on the framework through the manifest (`dependencies`), and can also list the interfaces they need in `requires_interfaces` (full name to SemVer requirement). FableExt checks versions at boot.
 - `fablex.has(capability)` reports which engine-side pieces are live.
 - *Built:* `fablex.interop.provide` / `call`, `fablex.has`, and `query_interface` in the C ABI (ABI 0.2). See [Expose a framework API](/cookbook/expose-a-framework-api/).
 
@@ -113,7 +113,7 @@ Launch day is five days after first access to the game. The realistic launch set
 - A byte-level file redirect cannot do this: engines cache a loaded model by its path, so every actor asking for the same path shares the first variant served. Each package is therefore mounted under its own virtual path, and the hook rewrites which path an actor's model build asks for. The choice is read from a lock-free per-actor cache; the hook never evaluates rules or runs Lua.
 - Resolution is per actor, in this order: the user's exclusion list, an explicit assignment (`fablex.bodies.assign(actor, id)` or a user choice), the most specific matching rule, then rule priority, then load order. An overlap between two distribution mods is reported as a warning that names the winner. It is not an error, and neither mod is disabled. A mod may still declare an exclusive claim if it cannot work alongside another.
 - A stored assignment whose package is no longer installed falls back to vanilla and is reported.
-- Distribution draws from a bounded pool of variants per area (configurable), because every distinct body is a separate mesh in memory and breaks batching.
+- Distribution draws from a bounded pool of variants per area, because every distinct body is a separate mesh in memory and breaks batching. The pool exists in the code, but there is no cap and no player-facing setting yet; the default will be chosen once package memory can be measured on the real game.
 - *Current code:* whole-file replacement through the VFS (`VfsOverrideTable`, `exclusive_paths`, `FX-E209`) stays as the simple path for "replace everyone's body". The parked character domain (`FableCharacterBridge::set_slot_mesh_override`) is the closest existing shape and should graduate into this API.
 - *Recon:* whether a character is one mesh or parts; whether outfits are worn over a body or replace sections of it; the model build function; whether the resource cache is keyed by path; whether distant actors use the same model, a LOD chain or a crowd stand-in; whether cutscenes use the same actor instance.
 - *Issues:* extends #23.
@@ -129,10 +129,11 @@ Launch day is five days after first access to the game. The realistic launch set
 
 ### Tier C: after the per-actor basics work
 
-**12. Morph channels and outfit fitting (#74).** Named morph channels on an actor. Each mod writes its own key per channel and the core sums and clamps them, so a body mod, a muscle mod and a weight mod compose instead of fighting.
+**12. Morph channels and outfit fitting (#74). Built (mock).** Named morph channels on an actor. Each mod writes its own key per channel and the core sums and clamps them, so a body mod, a muscle mod and a weight mod compose instead of fighting.
 - **Outfit fitting has a limit that must be stated plainly.** An outfit follows a morph only if the outfit mesh carries the same morph targets. The game's own outfits will not carry targets a mod invents. Three answers, in order of preference: shape through bone offsets (item 10), which every outfit follows; outfits that ship matching targets and declare the family they fit (item 4); and, as research only, transferring body deltas to nearby outfit vertices at load time with a disk cache.
 - Changes are batched per actor and applied from a queue with a per-frame budget, off the main thread where the engine allows, with results cached by (mesh, value set).
-- *Current code:* `get_morph_weight` / `set_morph_weight` in the parked character domain store one value per morph; they need per-mod keys.
+- *Built (mock):* `fablex.morphs` with per-mod keys, saved per actor. See [Smooth body morphing](/cookbook/smooth-body-morphing/). The in-game effect waits for the `morphs.apply` capability. Outfit fitting and the apply queue are not built.
+- *Earlier code:* `get_morph_weight` / `set_morph_weight` in the parked character domain store one value per morph, without per-mod keys.
 - *Recon:* whether `.modelbin` has blend shapes, whether they are applied on the CPU or GPU, how the character creator drives them, whether the game changes the hero's shape itself, and whether clothing shares them.
 - *Issues:* #25.
 
@@ -150,10 +151,11 @@ These depend on engine systems nobody outside the studio has seen. If the game p
 - **Multi-actor animation sets** are a neutral data format in the core: roles, stages, per-role clips, offsets, timing and free-form author tags. Any framework can list and play any installed set, so an animation pack is published once, not once per framework.
 - *Recon:* the animation format, graph or state machine, and where clips are chosen.
 
-**16. Actor control leases (#78).** The generic pieces scene frameworks, emote mods and photo modes all share, each as a lease (design rule 5): pause an actor's AI and the world's reactions to it, align two or more actors to a point with scale taken into account, start a multi-actor set in sync, move or take over the camera, capture input (the UI domain already has `InputCaptureState`), hide the HUD, set a facial expression, play a sound at an actor, and hide and restore equipment.
+**16. Actor control leases (#78). Built (mock).** The generic pieces scene frameworks, emote mods and photo modes all share, each as a lease (design rule 5): pause an actor's AI and the world's reactions to it, align two or more actors to a point with scale taken into account, start a multi-actor set in sync, move or take over the camera, capture input (the UI domain already has `InputCaptureState`), hide the HUD, set a facial expression, play a sound at an actor, and hide and restore equipment.
 - Hiding equipment changes what is drawn, not the inventory. A crash in the middle of a lease cannot lose an item.
 - A second mod asking for a leased actor gets a refusal that names the holder.
 - Leases are never saved. Loading a save starts with none.
+- *Built (mock):* `fablex.leases` (capability `core.leases`) with the kinds `actor_control`, `camera`, `input`, `time_scale`, `ai_pause` and `equipment_hide`. Alignment, multi-actor sets, expressions and sound are not built. See [Actor control leases](/reference/leases/).
 - *Recon:* AI pause, the reaction and witness system, teleport and align functions, camera control, facial animation.
 
 ## Content rating and child characters
@@ -164,9 +166,9 @@ These depend on engine systems nobody outside the studio has seen. If the game p
 
 The core gives authors what they need to meet those rules:
 
-- **Age class is a read-only actor fact** (item 8) and a built-in tag (item 3), so a framework can exclude child actors in one line of a rule, or check before an API call.
+- **Age class is a read-only actor fact** (item 8) and a built-in tag (item 3), so a framework can check it in one line of a rule, or before an API call. The class is `unknown` until the game's age field is mapped, so match positively on `core:age.adult` and treat unknown as excluded; excluding only `core:age.child` lets every unknown actor through.
 - **The shared exclusion list** (item 3) lets a player or a framework keep any actor, template or tag out of every registry.
-- **Framework authors should exclude child-class actors by default** from anything that is not suitable for them, and say so in their own documentation.
+- **Framework authors should include only adult-class actors by default** in anything that is not suitable for children (a positive match on `core:age.adult`, with unknown treated as excluded), and say so in their own documentation.
 
 ## Baseline support for physics and collision
 
@@ -201,7 +203,7 @@ None of the mesh work above is usable until an author can produce a skinned `.mo
 
 ## Rules for mods built on these hooks
 
-FableExt's own Nexus page, docs, examples, test assets and issue tracker stay general-audience. Mods that use these hooks for mature content are welcome as separate mods and must follow the host's rules. On Nexus Mods, as of December 2026:
+FableExt's own Nexus page, docs, examples, test assets and issue tracker stay general-audience. Mods that use these hooks for mature content are welcome as separate mods and must follow the host's rules. A framework with only an API, built mainly for adult mods, should say so plainly: set `content_rating` to `mature` if the framework itself ships mature content, and state in its description what it is meant for. On Nexus Mods, as of December 2026:
 
 - **Publish on your own page and tag it.** Content that is not suitable for all audiences must be tagged as adult. Moderators can add locked adult categories. Since August 2025, UK users must verify their age to see adult-tagged mods and collections that contain them, and EU users will follow as local law requires ([announcement](https://www.nexusmods.com/news/15346), [policy](https://www.nexusmods.com/news/15319)).
 - **Requiring FableExt is fine; the reverse is not.** A mature mod lists FableExt as a requirement. FableExt's page, docs and examples do not link to, bundle, or show mature mods.

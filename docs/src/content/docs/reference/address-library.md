@@ -52,8 +52,25 @@ Script hooks see the first four integer or pointer arguments and return an integ
 `FablexHostApi` exposes `resolve_id`, `get_build_info`, `hook_install` and `hook_remove` (appended after `query_domain`; check `struct_size`). With the Rust SDK:
 
 ```rust
+use std::ffi::c_void;
+
+// Same signature and calling convention as the target (the real one comes from its ID's entry).
+extern "C" fn my_detour(actor: *mut c_void, amount: f32) {
+    // Call the original (kept from hook_install) here, or skip it to block the call.
+}
+
 let target = host.resolve_id("player.apply_damage")?;
 let (original, handle) = unsafe { host.hook_install(target, my_detour as *const c_void)? };
+```
+
+In C, `hook_install` takes the mod ID, the target and the detour, and returns the trampoline and a handle:
+
+```c nocheck
+const void* original = NULL;
+uint64_t handle = 0;
+FablexStatus st = host->hook_install(host->host_ctx, mod_id, target, (const void*)my_detour,
+                                     &original, &handle);
+/* later: host->hook_remove(host->host_ctx, mod_id, handle); */
 ```
 
 Your detour must have exactly the target's signature. Call `original` (cast to that signature) to run the game's code. Hooks are removed automatically before your DLL unloads.
@@ -190,7 +207,7 @@ On the runner, the workflow now runs `scripts/patchday/patch-day.ps1`, which use
 
 ## One build of your plugin, many game builds
 
-A native plugin that reaches the game only through IDs (`resolve_id`, `resolve_field`, hooks by ID) does not need a rebuild when the game updates. After a patch, FableExt ships a new ID table; your same DLL resolves the same IDs to the new addresses and offsets. Two tests in `crates/fablex-stage/src/addressing.rs` hold this in CI: one loads one plugin against two game builds (code moved, a struct grew) with two table versions and checks it finds the right function and field on each; the other drops an ID from the newer table and checks that only the mods requiring it are disabled (`FX-E304`).
+A native plugin that reaches the game only through IDs (`resolve_id`, `resolve_field`, hooks by ID) does not need a rebuild when the game updates. (A FableExt release that bumps the ABI minor version is different: while the ABI is `0.x` the host refuses a plugin built for another minor with `FX-E108`, so you rebuild against the new SDK.) After a patch, FableExt ships a new ID table; your same DLL resolves the same IDs to the new addresses and offsets. Two tests in `crates/fablex-stage/src/addressing.rs` hold this in CI: one loads one plugin against two game builds (code moved, a struct grew) with two table versions and checks it finds the right function and field on each; the other drops an ID from the newer table and checks that only the mods requiring it are disabled (`FX-E304`).
 
 What breaks this: hard-coded addresses or offsets, byte patterns you scan for yourself, and struct layouts you copy into your code. Use IDs and `field_offset` IDs instead, and list every ID you need in `requires_ids` so FableExt disables your mod cleanly instead of letting it run with a missing piece.
 

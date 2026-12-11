@@ -73,7 +73,7 @@ show that the game reacts the same way; test in game before you publish.
 | --- | --- |
 | The Lua API as JSON | `.fablex/types/fablex_api.json` in a Lua mod, `fablex api --json`, or [/api/fablex_api.json](/api/fablex_api.json) |
 | The Lua API as LuaLS stubs | `.fablex/types/fablex_api.lua`, or [/api/fablex_api.lua](/api/fablex_api.lua) |
-| The C API | `include/fablex_sdk.h` in a C++ mod |
+| The C API and C++ wrapper | `include/fablex_sdk.h` and `include/fablex.hpp` in a C++ mod |
 | Error codes | `fablex explain --all --json` |
 | These docs as one text file | [/llms-full.txt](/llms-full.txt) (index: [/llms.txt](/llms.txt)) |
 

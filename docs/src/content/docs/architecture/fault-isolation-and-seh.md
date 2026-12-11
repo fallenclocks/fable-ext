@@ -3,7 +3,7 @@ title: Fault Isolation & SEH Crash Bundles
 description: How FableExt quarantines Tier 2 Lua errors, attributes Tier 3 native SEH hardware faults, rolls back boot failures, and writes out-of-process crash zips.
 ---
 
-FableExt separates recoverable scripting faults from non-recoverable native hardware faults so players always get actionable attribution instead of silent crashes or corrupted saves.
+FableExt separates recoverable scripting faults from non-recoverable native hardware faults so players get actionable attribution instead of silent crashes or corrupted saves.
 
 ## 1. Tier 2 Lua 5.4 Quarantine (`FX-E401`, `FX-E402`)
 
@@ -28,3 +28,5 @@ Every FFI call from `fablex-stage` into a Tier 3 DLL executes through a compact 
   - `attribution.json` (naming the attributed `mod_id` and `FX-E405`)
   - `load_order.json`, `mod_graph.json`, `domains.json`, `environment.json`
   - `recent_logs.jsonl` (last 250 structured log events)
+
+  `crash.dmp` holds parts of the game's memory. See [What is in a crash report?](/getting-started/faq/#what-is-in-a-crash-report) for what players should know before sharing it.

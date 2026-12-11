@@ -22,7 +22,7 @@ Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs,
 | `FX-E102` | `error` | Missing or SemVer-incompatible dependency declared in `dependencies` (or incompatible `optional_dependencies`). | Install the missing dependency or update the SemVer constraint in `manifest.json`. |
 | `FX-E103` | `error` | Active Fable Steam build does not satisfy `game_build_range`. | Update the mod for the active game build or adjust `game_build_range` if verified compatible. |
 | `FX-E104` | `error` | Dependency or `load_after` cycle detected in the mod graph. | Break the cycle between the listed `mods` by removing or relaxing a circular `dependencies` / `load_after` edge. |
-| `FX-E108` | `error` | Unsupported `abi_version` (major mismatch or host minor version older than mod requirement). | Recompile or update the mod for `abi_version: "0.2"` (`FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 2`), or update FableExt. While the ABI is `0.x` the minor must match exactly. |
+| `FX-E108` | `error` | Unsupported `abi_version`: major mismatch, or (while the ABI is `0.x`) a minor version different from the host's. | Recompile or update the mod for `abi_version: "0.2"` (`FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 2`), or update FableExt. While the ABI is `0.x` the minor must match exactly. |
 | `FX-E109` | `error` | One or more `required_domains` (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`) are unavailable or degraded. | Wait for an updated `forzatech-bridge` adapter or make the domain optional at runtime via `query_domain`. |
 | `FX-E110` | `error` | A `requires_interfaces` entry is not met: no active mod provides that interface (the providing mod is missing or disabled, or its manifest does not list the name under `provides`), or the provided version does not satisfy the requirement. | Install or enable the providing mod, or update it to a version whose `provides` entry matches the requirement. |
 | `FX-E111` | `error` | A `required_capabilities` entry is not offered by the running engine bridge (for example `actors.identity` before the actor layer exists). | Update FableExt, or drop the capability from `required_capabilities` and check `fablex.has(name)` at runtime instead. |
@@ -88,10 +88,10 @@ Reported by `fablex check` (`FX-E240` to `FX-W244`) and in the runtime log (`FX-
 
 | Code | Severity | Meaning | How to Fix |
 | :--- | :--- | :--- | :--- |
-| `FX-E302` | `warning` / `error` | Byte-pattern signature failed to resolve on the current Steam build; affected RPG domain is degraded. | Run with `fablex.recon = true` and update the ID table's signatures for the new Steam build (see the address library docs). |
+| `FX-E302` | `warning` / `error` | Byte-pattern signature failed to resolve on the current Steam build, or the ID table does not list this build. Features that need the missing code report unavailable. | Install the ID table for this game build. ID table maintainers: see the [Patch-Day Runbook](/architecture/patch-day-runbook/). |
 | `FX-E303` | `warning` | A byte-pattern signature matched more than once, so FableExt refused to guess an address. The report lists the first matching RVAs. | Lengthen the pattern, add a `string_ref` or `vtable_slot` signature for the ID, or wait for an updated ID table. |
+| `FX-E304` | `warning` | A mod was disabled because an address-library ID listed in its `requires_ids` did not resolve on this game build. Other mods keep loading. | Install the ID table for this game build (`fablex-ids.json`), or wait for the mod author to support it. |
 | `FX-E305` | `warning` | `fablex check`: a mod with native plugins uses IDs in an area (for example `character.*`) where the ID table has `field_offset` IDs, but declares none. It most likely reads struct fields at fixed offsets, which break on game patches. | Read fields with `resolve_field` and list the field IDs in `requires_ids`. |
-| `FX-E304` | `warning` | A mod was disabled because an address-library ID listed in its `requires_ids` did not resolve on this game build. Other mods keep loading. | Update FableExt's ID table (`fablex-ids.json`), or wait for the mod author to support this game build. |
 | `FX-E310` | `warning` / `info` | DX12 ImGui overlay turned off on purpose (safe mode, or explicit `ui.overlay_enabled = false`). The overlay is also off by default without logging this code. | Expected in safe mode; set `ui.overlay_enabled = true` in `_config/fablex.toml` to turn the overlay on. |
 | `FX-E312` | `error` | DX12 device removed or reset (`DXGI_ERROR_DEVICE_REMOVED` / `DXGI_ERROR_DEVICE_RESET`). | Check GPU driver stability, disable conflicting third-party overlays, or enable safe mode (`FX-E310`). |
 
@@ -110,7 +110,7 @@ Reported by `fablex check` (`FX-E240` to `FX-W244`) and in the runtime log (`FX-
 | `FX-E502` | `error` | Microsoft Store / Game Pass (GDK) build detected (package identity, `WindowsApps`/`XboxGames` install path, or `MicrosoftGame.Config` next to the EXE). Refuses to arm; passive recon only if `[fablex] recon = true`. | Use the Steam build. |
 | `FX-E503` | `error` | Anti-cheat module loaded in the game process (EasyAntiCheat, BattlEye, ...). fable-ext disables itself completely, recon included. | Launch the game offline without anti-cheat; fable-ext is single-player only. |
 | `FX-W503` | `warning` | Anti-cheat files ship next to the game EXE but no anti-cheat module is loaded. fable-ext arms and re-checks on the first frame. | Nothing to do. |
-| `FX-E504` | `error` | Online session detected. fable-ext refuses to arm (or disarms) until the game restarts offline. | Play offline; fable-ext is single-player only. |
+| `FX-E504` | `error` | Reserved: online session detected. FableExt can't detect online sessions yet, so this code does not fire today. When it does, FableExt will refuse to arm until the game restarts offline. | Play offline; FableExt is single-player only. |
 
 ## `FX-?6xx` — Character Registries
 

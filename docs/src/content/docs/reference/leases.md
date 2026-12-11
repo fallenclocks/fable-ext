@@ -56,7 +56,11 @@ local lease, refusal = fablex.leases.acquire{
   end,
 }
 if not lease then
-  fablex.log.info(refusal.holder .. " is using this actor (" .. refusal.tag .. ")")
+  if refusal.reason == "held" then
+    fablex.log.info(refusal.holder .. " is using this actor (" .. refusal.tag .. ")")
+  else
+    fablex.log.info(refusal.message)
+  end
   return
 end
 lease:release()
@@ -75,13 +79,28 @@ Hiding a slot for a scene:
 
 ```lua
 if fablex.leases.available("equipment_hide") then
-  local hood <close> = fablex.leases.acquire{
+  local hood, refusal = fablex.leases.acquire{
     kind = "equipment_hide", actor = "4242", key = "head", intent = "scene", tag = "haircut",
   }
+  if hood then
+    -- Do the work here, while the slot is hidden. The block below ends the lease on exit.
+    do
+      local _scope <close> = hood
+      -- ... play the haircut scene
+    end
+  else
+    fablex.log.info("could not hide the head slot: " .. refusal.message)
+  end
 end
 ```
 
+Keep the work inside the scope of the `<close>` variable. A `<close>` variable declared directly in an `if` block ends the lease at that block's `end`, so acquiring and then doing nothing inside the block releases it at once.
+
 `fablex.leases.check(kind, actor, key)` tells who holds a lease without asking for it, and `fablex.leases.mine()` lists yours. See the [Lua reference](/reference/lua/) for every function.
+
+## When someone else holds the lease
+
+There is no `lease.*` event on the bus, so a mod cannot be told when a lease it was refused becomes free. Either poll `fablex.leases.check(kind, actor, key)` (for example once a second from `on_tick`, not every frame), or agree with the other mod on an interop API (see [Expose a framework API](/cookbook/expose-a-framework-api/)) so that one asks the other to hand it over. In a refusal, `holder` and `tag` are set only when the reason is `held`. When the reason is `unsupported` (the engine side is not mapped yet), `holder` is `nil` and `capability` names what is missing, so check the reason before building a message from `refusal.holder`.
 
 ## Rust
 

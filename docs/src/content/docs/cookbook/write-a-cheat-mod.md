@@ -3,7 +3,7 @@ title: "Write a cheat mod"
 description: Build a Tier 2 Lua cheat mod with the gameplay API (player, inventory, stats), a settings description for a toggle and a multiplier, console testing, and safe failure handling.
 ---
 
-This recipe builds a small Tier 2 Lua mod, `friendly_hero`, that can give the player god mode and scale the damage they deal. It uses the launch gameplay API (`fablex.player`, `fablex.inventory`, `fablex.stats`) and ships a settings description so a future in-game menu can show a toggle and a slider.
+This recipe builds a small Tier 2 Lua mod, `friendly_hero`, that can give the player god mode and scale the damage they deal. It uses the launch gameplay API (`fablex.player`, `fablex.inventory`, `fablex.stats`) and ships a settings description, so the opt-in in-game settings menu (F10, needs the overlay on) can show a toggle and a slider.
 
 :::caution[Item and stat IDs are placeholders]
 The ID tables behind `fablex.inventory` and `fablex.stats` are **placeholders** until the real game build has been mapped. Names such as `fable:gold`, `fable:health_potion` or `fable:strength` are generic stand-ins that exist so scripts and tests have something to refer to. A name only survives if the real game has a matching concept; others will be dropped and raise an unknown-ID error. Do not hard-code an ID and assume it exists. Ask the running build what it knows with `fablex.inventory.known_items()` and `fablex.stats.known_stats()`.
@@ -17,7 +17,7 @@ Today the real game bridge reports **unavailable**: `is_available()` returns `fa
 fablex new friendly_hero --lang lua
 ```
 
-This creates `manifest.json`, `config.defaults.toml`, `scripts/init.lua` and `.luarc.json`. See [Scaffolding with fablex new](/getting-started/scaffolding/).
+This creates `manifest.json`, `config.defaults.toml`, `scripts/init.lua`, the editor files (`.luarc.json`, `.fablex/types/`, `.vscode/`) and `AGENTS.md` / `CLAUDE.md` for AI assistants. See [Scaffolding with fablex new](/getting-started/scaffolding/).
 
 ## 2. Manifest
 
@@ -151,8 +151,8 @@ The calls available today:
 | `fablex.player` | `is_available`, `get_health`, `set_health`, `get_max_health`, `set_max_health`, `get_damage_multiplier`, `set_damage_multiplier`, `get_god_mode`, `set_god_mode` |
 | `fablex.inventory` | `is_available`, `add_item`, `remove_item`, `get_count`, `known_items` |
 | `fablex.stats` | `is_available`, `get`, `set`, `known_stats` |
-| `fablex.world` | `is_available`, `game_time_hours`, `game_day`, `time_of_day`, `on_time_skipped` |
-| `fablex.ui` | `is_available`, `create_window` |
+| `fablex.world` | `is_available`, `game_time_hours`, `game_day`, `time_of_day`, `on_time_skipped` (the in-game clock; not the parked `fablex.domains.world`) |
+| `fablex.ui` | `is_available`, `create_window` (overlay windows; not the parked `fablex.domains.ui`) |
 
 Items and stats are named by `<namespace>:<name>` strings (lowercase letters, digits, `_`, `-`; names also allow `.` and `/`; at most 128 bytes). Base-game content uses the `fable` namespace. Arguments are validated before the game is touched: health 0 to 1e9, max health above 0 up to 1e9, damage multiplier 0 to 1000, item count 1 to 9999 per call, stat values within plus or minus 1e9. Invalid arguments raise a Lua error naming the function.
 
@@ -193,9 +193,13 @@ local function refresh()
   }
 end
 
-function on_world_ready()
-  refresh()
-end
+-- A script defines on_world_ready once. Add `refresh()` to the on_world_ready you wrote
+-- above, so it reads:
+--   function on_world_ready()
+--     apply_cheats()
+--     refresh()
+--   end
+-- (Defining a second on_world_ready would silently replace the first.)
 
 -- A night's sleep updates the day counter in the label.
 fablex.world.on_time_skipped(function()
