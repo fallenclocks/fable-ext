@@ -38,6 +38,7 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
   - `fablex.actors.{get,player,loaded}`, `fablex.tags.{of,has,item,defined}` and `fablex.bodies.{list,get,assign,clear}` (see [Character data](/reference/character-data/#lua-api))
   - `fablex.domains.{character,ui,economy,npc_social,combat,world}`: tables, `nil` when the game build does not offer the domain (parked `0.x-experimental`)
   - `fablex.player`, `fablex.inventory`, `fablex.stats` (gameplay API; see [Write a cheat mod](/cookbook/write-a-cheat-mod/). Item and stat IDs are placeholders until the game build is mapped.)
+  - `fablex.world` (in-game clock: `game_time_hours`, `game_day`, `time_of_day`, `on_time_skipped`) and `fablex.ui` (overlay windows for Lua mods; see [Overlay windows](/reference/overlay-windows/#lua-mod-windows)).
   - Frame scheduling: `fablex.after`, `fablex.every`, `fablex.task`, `fablex.wait`, `fablex.yield`, `fablex.cancel`, `fablex.now` (see [Keep frames smooth](/cookbook/tier2-lua-scripting/#keep-frames-smooth))
   - Lifecycle globals a script may define: `on_init`, `on_world_pre_init`, `on_world_ready`, `on_tick(dt)`, `on_reload`, `on_save`, `on_load`, `on_shutdown`. After a hot reload the new scripts get `on_init`, `on_world_pre_init` and `on_world_ready` again (only those already reached), then `on_reload`.
 - The Lua API's shape is stable from launch; deprecated functions are tagged `---@deprecated` in the stubs and warn with `FX-E404` (see the [stability policy](/reference/stability/)).

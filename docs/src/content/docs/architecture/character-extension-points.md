@@ -22,6 +22,7 @@ These rules apply to every extension point below. Most of them exist because ano
 5. **Control is leased.** Anything that takes an actor over (AI lock, hidden equipment, camera, input) is a lease owned by one mod. The core releases it when the mod asks, when the mod is quarantined or unloaded, and when a save is loaded.
 6. **Capabilities, not versions.** Engine-side pieces will arrive one at a time after Early Access. Each one is a named capability (`fablex.has("bodies.assign")`), so a framework can ship early and switch features on as they land.
 7. **Every result is explainable.** For any actor, the core can list which mod and which rule chose its body, morphs, attachments, animations and locks.
+8. **Two unrelated users or it is not core.** A new core addition must serve at least two unrelated kinds of mod (for example, a cheat menu and a survival overhaul, or a body framework and a photo mode). If only one kind of mod would use it, it belongs in a companion framework built on the core's interop registry, not in the core. Reviewers apply this test to every new API, event and registry.
 
 ## What the framework layer needs
 
@@ -70,17 +71,17 @@ Launch day is five days after first access to the game. The realistic launch set
 
 ### Tier A: build now, against the mock
 
-**1. Versioned interop registry and capability flags (#79).** Let a framework publish its own API for other mods, and let any mod ask what the core supports on this game build.
+**1. Versioned interop registry and capability flags (#79). Built.** Let a framework publish its own API for other mods, and let any mod ask what the core supports on this game build.
 - Lua VMs are isolated per mod, and only JSON crosses between them. So `fablex.interop.provide(name, version, handlers)` registers named handlers, and `fablex.interop.call(name, method, args)` is a call with JSON arguments and a JSON result that runs in the provider's VM and counts against the provider's budget. It is not a shared table. Calls to a quarantined or missing provider return an error. Nested calls share the event bus depth limit.
 - Native plugins use `query_interface(name, min_version)` in the C ABI, modelled on `query_domain`, and can serve Lua callers through the same registry.
 - Interface names are `<provider mod_id>/<name>`, so two mods cannot claim the same name. Content mods depend on the framework through the manifest (`dependencies`), and FableExt checks versions at boot.
 - `fablex.has(capability)` reports which engine-side pieces are live.
-- *Current code:* the event bus covers notifications but not calls; `FablexHostApi::query_domain` is the pattern to copy.
+- *Built:* `fablex.interop.provide` / `call`, `fablex.has`, and `query_interface` in the C ABI (ABI 0.2). See [Expose a framework API](/cookbook/expose-a-framework-api/).
 
-**2. Per-actor save data (#71).** Extend co-saves so a mod can store data keyed by `(mod_id, persistent actor ID, slug)`. Body selection, morph values and attachments all need this.
+**2. Per-actor save data (#71). Built.** Extend co-saves so a mod can store data keyed by `(mod_id, persistent actor ID, slug)`. Body selection, morph values and attachments all need this.
 - Cleanup does not depend on catching actor deletion: at save time the core drops entries for actors the save no longer contains. Entries for a mod that is not installed are kept but never applied, and are removed after a configurable number of saves.
 - A per-mod size limit per actor, reported in `fablex check`.
-- *Current code:* `CoSaveStore` (`fablex-sdk/src/cosave.rs`), `fablex.cosave.{get,set,delete}`. Only the actor key and cleanup are new.
+- *Built:* per-actor entries in `CoSaveStore` (`fablex-sdk/src/cosave.rs`) with save-time cleanup, reachable from Lua and the C ABI.
 
 **3. Tags, the shared condition engine and the exclusion list (new issue).** One vocabulary and one rule evaluator, used by body distribution, attachment visibility, material rules and animation replacement, so each framework does not invent its own.
 - **Tags** are namespaced strings (`<mod_id>:<tag>`) that data files attach to actor templates, equipment items, body packages and animations. The core supplies a small set of facts as built-in tags (body type, species, faction, age class, equipment slot covered). The core defines no content vocabulary.

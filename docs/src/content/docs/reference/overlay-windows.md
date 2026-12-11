@@ -13,7 +13,7 @@ The FableExt overlay can show interactive windows that you click and type into w
 These live in `fablex-bridge-api` (`widgets.rs`, `overlay_ui.rs`) and do not expose Dear ImGui, so a window crate does not depend on it. `RecordingUi` draws headlessly for unit tests and can script clicks, typing, slider moves and key presses.
 
 :::note
-Windows are a Rust-level API for FableExt itself and companion crates for now. Native plugins can use the parked `ui` domain's text panels (`register_panel`); Lua mods have no panel or window API yet. A mod-facing window API will come later.
+Lua mods create windows with `fablex.ui.create_window` (see [Lua mod windows](#lua-mod-windows)). The Rust API below is for FableExt itself and companion crates. Native plugins have no window API yet: a native window ABI, CJK glyphs and modal dialogs come after launch.
 :::
 
 ## Example
@@ -32,6 +32,40 @@ registry.register_window("mytool", spec, Arc::new(move |ui: &mut dyn WidgetUi| {
     }
 }))?;
 ```
+
+## Lua mod windows
+
+A Lua mod hands core a list of widgets. Core keeps the list and draws it every frame with `WidgetUi`, so no Lua runs on the render thread. Clicks and value changes are queued and reach the mod's callbacks at the start of its next tick, inside the normal Lua frame budget.
+
+```lua
+local win = fablex.ui.create_window{
+  id = "cheats",          -- a-z, 0-9, '_', '-'; the overlay id is "<mod_id>.cheats"
+  title = "Cheats",
+  hotkey = "F7",          -- optional; same key names as below
+  open = false,           -- optional, default false
+  capture_input = true,   -- optional, default true (keyboard, mouse and controller)
+  size = { 0.3, 0.5 },    -- optional, fractions of the screen
+  pos = { 0.05, 0.2 },    -- optional, top-left corner
+}
+win:set_widgets{
+  { type = "label", id = "status", text = "Ready" },
+  { type = "button", label = "Heal", on_click = function() end },
+  { type = "checkbox", id = "god", label = "God mode", value = false, on_change = function(on) end },
+  { type = "slider", id = "dmg", label = "Damage", min = 0, max = 10, value = 1, integer = false,
+    on_change = function(value) end },
+  { type = "combo", id = "item", label = "Item", items = { "a", "b" }, value = 1,
+    on_change = function(index, item) end },
+  { type = "separator" },
+}
+```
+
+- **Widgets.** `label` (`text`), `button` (`on_click()`), `checkbox` (`on_change(boolean)`), `slider` (`min`, `max`, optional `integer`; `on_change(number)` once, when the slider is released), `combo` (`items`, `value` is the item number from 1; `on_change(index, item)`), `separator`. Every widget may have `id`, `tooltip` and `disabled`.
+- **Values live in core.** A change shows at once and `win:get(id)` returns it before the callback runs. `win:set(id, value)` changes a value (or a label's text) without calling `on_change`. When `set_widgets` is called again, a widget that keeps its `id` and type and leaves out `value` keeps its current value.
+- **Methods.** `set_widgets`, `get`, `set`, `open`, `close`, `toggle`, `is_open`, `is_shown` (registered with the overlay) and `destroy`.
+- **Limits.** 16 windows per mod, 256 widgets per window, 256 combo items, 1024 bytes per text. Widget ids must be unique in a window. A bad list raises an error naming the widget and leaves the previous list in place.
+- **Hotkeys.** A hotkey another window already owns is dropped with a warning in the mod's log; the window still opens with `win:open()`.
+- **Lifetime.** Windows are removed when the mod is unloaded, hot-reloaded or quarantined. With the overlay off, `fablex.ui.is_available()` is `false` and windows are inert objects: the calls work, nothing is drawn.
+- **Mock game.** `fablex run` registers windows and lists them with their hotkeys, but draws nothing. Tests in Rust can draw them with `RecordingUi`.
 
 ## Keys
 

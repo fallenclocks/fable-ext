@@ -11,7 +11,7 @@ The shape of these functions is stable from launch; see the [stability policy](/
 
 | Page | Functions |
 | :--- | :--- |
-| [fablex: timers, tasks & lifecycle](/reference/lua/fablex/) | 19 |
+| [fablex: timers, tasks & lifecycle](/reference/lua/fablex/) | 35 |
 | [fablex.log](/reference/lua/log/) | 5 |
 | [fablex.config](/reference/lua/config/) | 5 |
 | [fablex.cosave](/reference/lua/cosave/) | 9 |

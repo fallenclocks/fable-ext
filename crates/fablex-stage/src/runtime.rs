@@ -790,6 +790,10 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     script_host.set_addressing(
         crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
     );
+    // `fablex.ui` windows for Lua mods; without the overlay they stay inert objects.
+    if rt.flags.overlay_enabled {
+        script_host.set_overlay_ui(Some(Arc::clone(rt.bridge.overlay_ui())));
+    }
     script_host.set_frame_settings(fablex_script::FrameSettings {
         budget: std::time::Duration::from_micros(rt.boot_cfg.lua_frame_budget_us),
         slow_mod: std::time::Duration::from_micros(rt.boot_cfg.lua_slow_mod_us),

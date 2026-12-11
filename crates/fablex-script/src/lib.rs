@@ -25,6 +25,7 @@ pub mod host;
 pub mod interop;
 mod interop_lua;
 mod lua_pattern;
+mod lua_windows;
 pub mod mod_config;
 mod runtime;
 mod sandbox;
@@ -54,8 +55,10 @@ pub use events::{
     ActorFilter, ActorSubject, EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH,
 };
 pub use frame::{FrameEvent, FrameReport, FrameSettings, ModFrameStats};
+pub use gameplay::TIME_SKIPPED_TOPIC;
 pub use host::{ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};
+pub use lua_windows::{MAX_WIDGETS_PER_WINDOW, MAX_WINDOWS_PER_MOD};
 pub use mod_config::{ConfigChangeSource, ConfigSetError, ModSettings, CONFIG_CHANGED_TOPIC};
 pub use runtime::{ModVmStatus, ScriptLogEntry};
 pub use scheduler::MAX_PENDING_PER_MOD;
