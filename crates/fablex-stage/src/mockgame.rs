@@ -45,6 +45,22 @@ macro_rules! say {
 }
 use crate::native_loader::{NativeHostContext, NativePluginManager};
 
+/// Mock clock speed: one real second is one in-game minute.
+pub const MOCK_GAME_HOURS_PER_SECOND: f64 = 1.0 / 60.0;
+/// The mock player sleeps 8 hours this many frames after `on_world_ready`, so
+/// `fablex.world.on_time_skipped` handlers run in every session.
+pub const MOCK_SLEEP_AFTER_FRAMES: u64 = 30;
+
+/// Lists Lua mod windows once the world is ready.
+fn print_windows(overlay: &fablex_bridge_api::OverlayUiRegistry) {
+    for (mod_id, id, key) in overlay.registered_windows() {
+        match key {
+            Some(k) => say!("  window {mod_id}: {id} (toggle with {k}; not drawn in the mock)"),
+            None => say!("  window {mod_id}: {id} (no hotkey; not drawn in the mock)"),
+        }
+    }
+}
+
 /// Options for one mock session.
 #[derive(Debug, Clone)]
 pub struct MockOptions {
@@ -431,11 +447,12 @@ pub fn run(options: &MockOptions) -> MockReport {
         .config_dir
         .clone()
         .or_else(|| default_config_dir(&options.inputs));
-    let bridge: Arc<dyn EngineBridge> = Arc::new(
+    let mock_bridge = Arc::new(
         MockEngineBridge::new()
             .with_all_mock_domains()
             .with_mock_gameplay(),
     );
+    let bridge: Arc<dyn EngineBridge> = Arc::clone(&mock_bridge) as Arc<dyn EngineBridge>;
     let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
     let host = Arc::new(ScriptHost::new(ScriptHostOptions {
         engine_bridge: bridge,
@@ -443,6 +460,9 @@ pub fn run(options: &MockOptions) -> MockReport {
         cosave: Arc::clone(&cosave),
         config_override_dir: config_dir.clone(),
     }));
+    // Lua mod windows register here; nothing draws them, but ids, hotkeys and errors show.
+    let overlay = Arc::new(fablex_bridge_api::OverlayUiRegistry::default());
+    host.set_overlay_ui(Some(Arc::clone(&overlay)));
 
     let width = mods
         .iter()
@@ -566,6 +586,7 @@ pub fn run(options: &MockOptions) -> MockReport {
     };
     if options.world_ready_frame == 0 {
         world_ready(&host, &natives);
+        print_windows(&overlay);
         printer.drain(&host, 0, &mut report);
     }
 
@@ -586,10 +607,23 @@ pub fn run(options: &MockOptions) -> MockReport {
                 }
             }
         }
+        if let Some(g) = mock_bridge.mock_gameplay() {
+            let _ = g.advance_game_time(f64::from(options.dt_seconds) * MOCK_GAME_HOURS_PER_SECOND);
+            if frame == u64::from(options.world_ready_frame) + MOCK_SLEEP_AFTER_FRAMES {
+                if let Ok(now) = g.skip_game_time(8.0, fablex_bridge_api::TimeSkipReason::Sleep) {
+                    say!(
+                        "  mock   [{frame:>4}] the player sleeps 8 hours (day {}, {:05.2} h): world.time_skipped",
+                        (now / 24.0).floor() as i64 + 1,
+                        now.rem_euclid(24.0)
+                    );
+                }
+            }
+        }
         let _ = host.run_frame(options.dt_seconds);
         natives.tick_all(options.dt_seconds);
         if frame == u64::from(options.world_ready_frame) {
             world_ready(&host, &natives);
+            print_windows(&overlay);
         }
         printer.drain(&host, frame, &mut report);
         if options.watch {
@@ -667,6 +701,28 @@ mod tests {
             expect: expect.iter().map(|s| (*s).to_owned()).collect(),
             ..MockOptions::default()
         }
+    }
+
+    #[test]
+    fn mock_clock_sleeps_and_lua_windows_register() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(
+            tmp.path(),
+            "time_demo",
+            r#"
+            local win = fablex.ui.create_window{ id = "menu", title = "Menu", hotkey = "F7" }
+            win:set_widgets{ { type = "button", label = "Heal" } }
+            fablex.log.info("window shown=" .. tostring(win:is_shown()))
+            fablex.world.on_time_skipped(function(ev)
+              fablex.log.info(string.format("slept %.0f h (%s), day %d",
+                ev.hours, ev.reason, fablex.world.game_day()))
+            end)
+            "#,
+        );
+        let mut o = opts(vec![dir], &["window shown=true", "slept 8 h (sleep), day 1"]);
+        o.frames = 40;
+        let report = run(&o);
+        assert!(report.passed(), "{report:?}");
     }
 
     #[test]

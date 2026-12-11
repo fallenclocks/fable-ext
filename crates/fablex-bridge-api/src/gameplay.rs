@@ -311,6 +311,87 @@ pub trait GameplayBridge: Send + Sync {
 
     /// Returns every stat ID the active ID table knows, sorted ascending.
     fn known_stat_ids(&self) -> Vec<String>;
+
+    /// Returns the in-game clock as hours elapsed since the start of day 1 (`0.0` is
+    /// midnight on day 1, `32.5` is 08:30 on day 2). It only moves forward.
+    ///
+    /// The default returns [`BridgeError::GameplayUnavailable`] for builds whose clock is
+    /// not mapped yet.
+    fn game_time_hours(&self) -> BridgeResult<f64> {
+        Err(BridgeError::GameplayUnavailable {
+            feature: "world.time",
+            reason: "the in-game clock is not mapped for this game build yet".to_owned(),
+        })
+    }
+
+    /// Returns the clock jumps (sleep, waiting, fast travel) seen since the last call, oldest
+    /// first, and forgets them. Normal passing of time is never reported here.
+    ///
+    /// The script host calls this once per frame and announces each jump on the
+    /// `world.time_skipped` event. The default reports none.
+    fn take_time_skips(&self) -> Vec<TimeSkip> {
+        Vec::new()
+    }
+}
+
+/// Why the in-game clock jumped (`0.x-experimental`; more reasons may be added).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TimeSkipReason {
+    /// The player slept.
+    Sleep,
+    /// The player waited (a "wait N hours" action).
+    Wait,
+    /// The player fast travelled.
+    FastTravel,
+    /// A script, cutscene or console command moved the clock, or the cause is unknown.
+    Other,
+}
+
+impl TimeSkipReason {
+    /// Stable lowercase name used in events: `sleep`, `wait`, `fast_travel` or `other`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sleep => "sleep",
+            Self::Wait => "wait",
+            Self::FastTravel => "fast_travel",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// One jump of the in-game clock, reported by [`GameplayBridge::take_time_skips`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimeSkip {
+    /// Clock before the jump, in hours since the start of day 1.
+    pub from_hours: f64,
+    /// Clock after the jump.
+    pub to_hours: f64,
+    /// What caused it.
+    pub reason: TimeSkipReason,
+}
+
+impl TimeSkip {
+    /// Length of the jump in hours.
+    #[must_use]
+    pub fn hours(&self) -> f64 {
+        self.to_hours - self.from_hours
+    }
+}
+
+/// Longest single clock change the mock accepts, in hours (one in-game year).
+pub const MAX_TIME_ADVANCE_HOURS: f64 = 24.0 * 365.0;
+
+/// Checks a clock advance: finite, above zero and at most [`MAX_TIME_ADVANCE_HOURS`].
+pub fn validate_time_advance(hours: f64) -> BridgeResult<f64> {
+    if !hours.is_finite() || hours <= 0.0 || hours > MAX_TIME_ADVANCE_HOURS {
+        return Err(BridgeError::InvalidArgument {
+            param: "hours",
+            reason: format!("must be above 0 and at most {MAX_TIME_ADVANCE_HOURS} (got {hours})"),
+        });
+    }
+    Ok(hours)
 }
 
 #[derive(Debug)]
@@ -322,13 +403,16 @@ struct GameplayState {
     /// Keyed by raw engine ID, never by string, to exercise the ID indirection.
     items: BTreeMap<u32, u32>,
     stats: BTreeMap<u32, f64>,
+    game_time_hours: f64,
+    time_skips: Vec<TimeSkip>,
 }
 
 /// Deterministic in-memory [`GameplayBridge`] for tests and headless development.
 ///
 /// It simulates nothing beyond storing values: the player starts at `100 / 100`
 /// health with a `1.0` damage multiplier, god mode off, an empty inventory and all
-/// stats at `0`. State is stored against raw numeric IDs resolved through the ID
+/// stats at `0`. The clock starts at 08:00 on day 1 and moves only when
+/// [`Self::advance_game_time`] or [`Self::skip_game_time`] is called. State is stored against raw numeric IDs resolved through the ID
 /// tables it was built with, exactly as a live implementation would.
 #[derive(Debug)]
 pub struct InMemoryGameplayBridge {
@@ -369,6 +453,8 @@ impl InMemoryGameplayBridge {
                 god_mode: false,
                 items: BTreeMap::new(),
                 stats: BTreeMap::new(),
+                game_time_hours: MOCK_START_HOURS,
+                time_skips: Vec::new(),
             }),
         }
     }
@@ -380,6 +466,34 @@ impl InMemoryGameplayBridge {
             GameplayIdKind::Item => self.item_ids.get(id).copied(),
             GameplayIdKind::Stat => self.stat_ids.get(id).copied(),
         }
+    }
+
+    /// Moves the clock forward as normal play would (no `world.time_skipped` event).
+    pub fn advance_game_time(&self, hours: f64) -> BridgeResult<f64> {
+        let hours = validate_time_advance(hours)?;
+        let mut state = self.lock();
+        state.game_time_hours += hours;
+        Ok(state.game_time_hours)
+    }
+
+    /// Jumps the clock forward as sleeping, waiting or fast travel would, and records the
+    /// jump for [`GameplayBridge::take_time_skips`]. Returns the new clock.
+    pub fn skip_game_time(&self, hours: f64, reason: TimeSkipReason) -> BridgeResult<f64> {
+        let hours = validate_time_advance(hours)?;
+        let mut state = self.lock();
+        let from_hours = state.game_time_hours;
+        state.game_time_hours += hours;
+        let to_hours = state.game_time_hours;
+        // Keep a bounded backlog if nobody drains it.
+        if state.time_skips.len() >= 256 {
+            state.time_skips.remove(0);
+        }
+        state.time_skips.push(TimeSkip {
+            from_hours,
+            to_hours,
+            reason,
+        });
+        Ok(to_hours)
     }
 
     /// Snapshot of held item quantities keyed by raw engine ID (zero rows omitted).
@@ -490,5 +604,47 @@ impl GameplayBridge for InMemoryGameplayBridge {
 
     fn known_stat_ids(&self) -> Vec<String> {
         self.stat_ids.keys().cloned().collect()
+    }
+
+    fn game_time_hours(&self) -> BridgeResult<f64> {
+        Ok(self.lock().game_time_hours)
+    }
+
+    fn take_time_skips(&self) -> Vec<TimeSkip> {
+        std::mem::take(&mut self.lock().time_skips)
+    }
+}
+
+/// Where the mock clock starts: 08:00 on day 1.
+pub const MOCK_START_HOURS: f64 = 8.0;
+
+#[cfg(test)]
+mod time_tests {
+    use super::*;
+
+    #[test]
+    fn clock_advances_and_reports_only_skips() {
+        let g = InMemoryGameplayBridge::new();
+        assert_eq!(g.game_time_hours().unwrap(), MOCK_START_HOURS);
+        g.advance_game_time(1.5).unwrap();
+        assert!(g.take_time_skips().is_empty());
+        let to = g.skip_game_time(8.0, TimeSkipReason::Sleep).unwrap();
+        assert_eq!(to, 17.5);
+        let skips = g.take_time_skips();
+        assert_eq!(skips.len(), 1);
+        assert_eq!(skips[0].from_hours, 9.5);
+        assert_eq!(skips[0].hours(), 8.0);
+        assert_eq!(skips[0].reason.as_str(), "sleep");
+        assert!(g.take_time_skips().is_empty());
+        for bad in [
+            0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            MAX_TIME_ADVANCE_HOURS + 1.0,
+        ] {
+            assert!(g.advance_game_time(bad).is_err());
+            assert!(g.skip_game_time(bad, TimeSkipReason::Wait).is_err());
+        }
     }
 }

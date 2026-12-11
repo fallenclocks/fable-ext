@@ -75,6 +75,8 @@ pub(crate) struct ModVmHandle {
     pub scheduler: Mutex<ModScheduler>,
     /// `true` while the mod's entry scripts run (`fablex.interop.provide` is allowed).
     pub loading: AtomicBool,
+    /// Overlay windows created with `fablex.ui.create_window`.
+    pub ui_windows: Mutex<Vec<Arc<crate::lua_windows::LuaWindow>>>,
 }
 
 impl ModVmHandle {
@@ -178,6 +180,8 @@ pub(crate) struct HostShared {
     /// `(mod_id, function path)` pairs that already logged `FX-E404` this session, so a
     /// hot reload does not repeat the warning.
     pub deprecation_warned: Mutex<BTreeSet<(String, &'static str)>>,
+    /// Overlay window registry behind `fablex.ui` (none until the runtime installs one).
+    pub overlay_ui: RwLock<Option<Arc<fablex_bridge_api::OverlayUiRegistry>>>,
 }
 
 impl HostShared {
@@ -215,7 +219,16 @@ impl HostShared {
             soft_overruns: Mutex::new(Vec::new()),
             frame_costs: Mutex::new(HashMap::new()),
             deprecation_warned: Mutex::new(BTreeSet::new()),
+            overlay_ui: RwLock::new(None),
         }
+    }
+
+    /// The overlay window registry, if the runtime installed one.
+    pub fn overlay_ui(&self) -> Option<Arc<fablex_bridge_api::OverlayUiRegistry>> {
+        self.overlay_ui
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn push_diagnostic(&self, diag: Diagnostic) {
@@ -266,6 +279,7 @@ impl HostShared {
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
         let _ = self.interop.detach(&vm.mod_id, Some(ProviderKind::Lua));
+        crate::lua_windows::detach_windows(vm);
         if let Some(addressing) = self.addressing() {
             addressing.unhook_all(&vm.mod_id);
         }

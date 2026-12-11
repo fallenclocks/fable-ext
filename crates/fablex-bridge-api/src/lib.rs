@@ -49,8 +49,8 @@ pub use error::{
 };
 pub use fablex_abi::FablexDomainId;
 pub use gameplay::{
-    GameplayBridge, GameplayIdEntry, GameplayIdKind, InMemoryGameplayBridge, PLACEHOLDER_ITEM_IDS,
-    PLACEHOLDER_STAT_IDS,
+    GameplayBridge, GameplayIdEntry, GameplayIdKind, InMemoryGameplayBridge, TimeSkip,
+    TimeSkipReason, PLACEHOLDER_ITEM_IDS, PLACEHOLDER_STAT_IDS,
 };
 #[cfg(any(test, feature = "mock"))]
 pub use mock::{
