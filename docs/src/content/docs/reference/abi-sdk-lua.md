@@ -84,10 +84,11 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `actors.enumerate` | The bridge can list live actors (used to clean up per-actor data). |
 | `actors.events` | Actor spawn and despawn events are delivered. |
 | `bodies.assign` | The bridge can assign body meshes to actors. |
+| `content.items` | New items from `content/*.json` are created in game ([New items and files](/reference/new-content/)). |
 | `leases.ai_pause` | `ai_pause` leases pause the actor's AI in game. |
 | `leases.equipment_hide` | `equipment_hide` leases hide an equipment slot from drawing in game (inventory unchanged). |
 
-Only `core.interop`, `core.leases` and `cosave.actor` are on today (the mock game, `fablex run`, also turns on the two `leases.*` effects); the others turn on as the game is mapped. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
+Only `core.interop`, `core.leases` and `cosave.actor` are on today (the mock game, `fablex run`, also turns on `content.items` and the two `leases.*` effects); the others turn on as the game is mapped. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
 
 ## Per-actor co-saves
 

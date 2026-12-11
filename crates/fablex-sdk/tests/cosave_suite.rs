@@ -675,3 +675,19 @@ fn issued_actor_ids_are_stable_and_marked() {
     let mut back = back;
     assert_eq!(back.issue_actor_id(b"spawn:bandit:2"), Some(b));
 }
+
+#[test]
+fn content_id_rows_round_trip_and_replace() {
+    use std::collections::BTreeMap;
+    let mut store = fablex_sdk::CoSaveStore::new();
+    store.set_character_seed(7);
+    let rows = BTreeMap::from([("a:x".to_owned(), 0xF300_0001_u32), ("b:y".to_owned(), 5)]);
+    store.set_content_ids(&rows);
+    let back = fablex_sdk::CoSaveStore::from_bytes(&store.to_bytes().unwrap()).unwrap();
+    assert_eq!(back.content_ids(), rows);
+    let mut back = back;
+    back.set_content_ids(&BTreeMap::from([("c:z".to_owned(), 9)]));
+    assert_eq!(back.content_ids().keys().collect::<Vec<_>>(), ["c:z"]);
+    // The character seed shares the table and is untouched.
+    assert_eq!(back.character_seed(), 7);
+}

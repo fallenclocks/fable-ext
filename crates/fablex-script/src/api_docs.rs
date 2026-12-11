@@ -124,6 +124,13 @@ static PAGES: &[PageSpec] = &[
         intro: "The player's items. Item IDs are `<namespace>:<name>` strings (`fable:health_potion`); base-game IDs are placeholders until the game build is mapped. Call `is_available()` first.",
     },
     PageSpec {
+        file: "content",
+        label: "fablex.content",
+        title: "fablex.content",
+        prefix: "fablex.content.",
+        intro: "New items that mods declare in `content/*.json`, read-only. A framework mod uses `list{ext = ...}` to find the records carrying its keys. See [New items and files](/reference/new-content/).",
+    },
+    PageSpec {
         file: "stats",
         label: "fablex.stats",
         title: "fablex.stats",

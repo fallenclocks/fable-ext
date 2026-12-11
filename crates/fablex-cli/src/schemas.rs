@@ -27,6 +27,9 @@ pub const MESH_SURVEY_SCHEMA_JSON: &str = include_str!("../../../schemas/mesh_su
 pub const MESH_SIDECAR_SCHEMA_JSON: &str =
     include_str!("../../../schemas/mesh_sidecar.schema.json");
 
+/// Raw source of `schemas/content.schema.json`.
+pub const CONTENT_SCHEMA_JSON: &str = include_str!("../../../schemas/content.schema.json");
+
 /// Raw source of `schemas/extra_bones.schema.json`.
 pub const EXTRA_BONES_SCHEMA_JSON: &str = include_str!("../../../schemas/extra_bones.schema.json");
 /// Raw source of `schemas/character_tags.schema.json`.
@@ -66,6 +69,8 @@ pub enum SchemaKind {
     CharacterBodies,
     /// `schemas/character_exclusions.schema.json` (the player's character exclusion list)
     CharacterExclusions,
+    /// `schemas/content.schema.json` (a mod's `content/*.json`)
+    Content,
 }
 
 impl SchemaKind {
@@ -84,6 +89,7 @@ impl SchemaKind {
             Self::CharacterTags => CHARACTER_TAGS_SCHEMA_JSON,
             Self::CharacterBodies => CHARACTER_BODIES_SCHEMA_JSON,
             Self::CharacterExclusions => CHARACTER_EXCLUSIONS_SCHEMA_JSON,
+            Self::Content => CONTENT_SCHEMA_JSON,
         }
     }
 
@@ -102,6 +108,7 @@ impl SchemaKind {
             Self::CharacterTags => "schemas/character_tags.schema.json",
             Self::CharacterBodies => "schemas/character_bodies.schema.json",
             Self::CharacterExclusions => "schemas/character_exclusions.schema.json",
+            Self::Content => "schemas/content.schema.json",
         }
     }
 }
@@ -119,6 +126,7 @@ pub struct SchemaSuite {
     character_tags: Validator,
     character_bodies: Validator,
     character_exclusions: Validator,
+    content: Validator,
 }
 
 impl fmt::Debug for SchemaSuite {
@@ -142,6 +150,7 @@ impl SchemaSuite {
             character_tags: compile_one(SchemaKind::CharacterTags)?,
             character_bodies: compile_one(SchemaKind::CharacterBodies)?,
             character_exclusions: compile_one(SchemaKind::CharacterExclusions)?,
+            content: compile_one(SchemaKind::Content)?,
         })
     }
 
@@ -160,6 +169,7 @@ impl SchemaSuite {
             SchemaKind::CharacterTags => &self.character_tags,
             SchemaKind::CharacterBodies => &self.character_bodies,
             SchemaKind::CharacterExclusions => &self.character_exclusions,
+            SchemaKind::Content => &self.content,
         };
         validator
             .iter_errors(instance)

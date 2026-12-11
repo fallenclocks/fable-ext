@@ -1,0 +1,17 @@
+{
+  "$schema": "https://fable-ext.dev/schemas/content.schema.json",
+  "schema_version": 1,
+  "items": [
+    {
+      "id": "flame_sword",
+      "template": "fable:iron_sword",
+      "name": "Flame Sword",
+      "assets": {
+        "icon": "ui/flame_sword_icon.svg"
+      },
+      "ext": {
+        "loot/tier": 3
+      }
+    }
+  ]
+}

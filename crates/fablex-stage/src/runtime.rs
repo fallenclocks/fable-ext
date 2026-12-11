@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use fablex_abi::{FablexStatus, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_bridge_api::{DomainId, EngineBridge, HookContext, HookPoint, OverrideSource, VPath};
 use fablex_scene::data_doc::DataDocument;
-use fablex_scene::{LoadOrderFile, ResolvedMod, SceneCheckOptions, TransactionLog};
+use fablex_scene::{ErrorCode, LoadOrderFile, ResolvedMod, SceneCheckOptions, TransactionLog};
 use fablex_script::{ScriptHost, ScriptHostOptions};
 use fablex_sdk::{cosave_path_for_save, CoSaveError, CoSaveStore};
 use forzatech_bridge::{
@@ -125,6 +125,10 @@ pub struct StageRuntime {
     boot_cfg: BootConfig,
     resolved_mods: Vec<ResolvedMod>,
     load_order: Vec<String>,
+    /// New content records (`content/*.json`) after engine registration.
+    content: Arc<fablex_scene::ContentRegistry>,
+    /// Content ID ledger (`_runtime/content_ids.json`); `None` when it could not be read.
+    content_ledger: Option<fablex_scene::ContentIdLedger>,
     live: Option<LiveRuntime>,
     frames_ticked: u64,
     /// Lease generation last written to the log (crash bundles carry the recent log).
@@ -679,6 +683,34 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
             report.reverted_steps.len()
         ));
     }
+    // Content problems drop only the record at fault (see isolation), so log them here.
+    for diag in outcome.report.diagnostics.iter().filter(|d| {
+        matches!(
+            d.code,
+            ErrorCode::FxE240
+                | ErrorCode::FxE241
+                | ErrorCode::FxE242
+                | ErrorCode::FxW243
+                | ErrorCode::FxW244
+        )
+    }) {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": diag.code.as_str(),
+                "level": diag.severity.to_string(),
+                "component": "fablex-content",
+                "mods": diag.mods,
+                "message": diag.what,
+                "why": diag.why,
+                "how_to_fix": diag.how_to_fix,
+            })
+            .to_string(),
+        );
+    }
+    let (content, content_ledger) =
+        register_mod_content(&mods_dir, cw, outcome.content, bridge.as_ref());
     crate::addressing::set_active(Some(Arc::clone(&addressing)));
     // Lifecycle hooks (game.world_loaded / save_game / load_game) once their IDs exist.
     let lifecycle = crate::lifecycle::bind(&addressing);
@@ -697,6 +729,8 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         boot_cfg,
         resolved_mods: outcome.resolved_mods,
         load_order: outcome.report.load_order,
+        content: Arc::new(content),
+        content_ledger,
         live: None,
         frames_ticked: 0,
         leases_logged: 0,
@@ -846,6 +880,7 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     if rt.flags.overlay_enabled {
         script_host.set_overlay_ui(Some(Arc::clone(rt.bridge.overlay_ui())));
     }
+    script_host.set_content(Some(Arc::new(rt.content.without_mods(&rt.disabled_mods))));
     script_host.set_frame_settings(fablex_script::FrameSettings {
         budget: std::time::Duration::from_micros(rt.boot_cfg.lua_frame_budget_us),
         slow_mod: std::time::Duration::from_micros(rt.boot_cfg.lua_slow_mod_us),
@@ -1540,6 +1575,20 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
             live_actors.as_ref(),
             rt.boot_cfg.cosave_orphan_keep_saves,
         );
+        // Engine numbers of the new items this save may hold, so another machine (or a
+        // rebuilt ledger) maps them back to the same items on load.
+        if let Some(ledger) = &rt.content_ledger {
+            let mut rows = store.content_ids();
+            rows.extend(
+                ledger.rows_for(
+                    rt.content
+                        .iter()
+                        .filter(|r| rt.content.is_created(&r.id))
+                        .map(|r| r.id.as_str()),
+                ),
+            );
+            store.set_content_ids(&rows);
+        }
         (sweep, store.save_to_file(&sidecar))
     };
     let mut sweep_lines = Vec::new();
@@ -1659,6 +1708,9 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
         }
     };
     rt.log(&line.to_string());
+    for line in reconcile_content_ids(rt, &store.content_ids()) {
+        rt.log(&line);
+    }
     rt.current_save = Some(save_path.to_path_buf());
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
     // Leases are never saved: a loaded save starts with none (holders are told).
@@ -2005,6 +2057,150 @@ fn build_identity_log_line(identity: &BuildIdentity) -> String {
         })
     };
     line.to_string()
+}
+
+/// Gives new content records engine numbers and creates them (`FX-E246` per refused record,
+/// `FX-I247` when the game's item table is not mapped yet). The ledger is written back when
+/// it gained rows; it is never rolled back, so a number once given out stays taken.
+fn register_mod_content(
+    mods_dir: &Path,
+    cw: Option<&CrashWatchSession>,
+    mut content: fablex_scene::ContentRegistry,
+    bridge: &dyn fablex_bridge_api::EngineBridge,
+) -> (
+    fablex_scene::ContentRegistry,
+    Option<fablex_scene::ContentIdLedger>,
+) {
+    let path = mods_dir.join("_runtime").join(fablex_scene::LEDGER_FILE);
+    let mut ledger = match fablex_scene::ContentIdLedger::load(&path) {
+        Ok(l) => l,
+        Err(err) => {
+            // Never overwrite a ledger we could not read: the numbers in it may be in saves.
+            emit_log(
+                mods_dir,
+                cw,
+                &serde_json::json!({
+                    "code": "FX-E246",
+                    "level": "error",
+                    "component": "fablex-content",
+                    "message": format!("New items were not created: the content ID ledger could not be read ({err}). Restore or remove the file to create them again."),
+                    "path": path.to_string_lossy(),
+                })
+                .to_string(),
+            );
+            let empty = fablex_scene::ContentRegistry::default();
+            return (empty, None);
+        }
+    };
+    let outcome = fablex_scene::content::register_content(&mut content, bridge, &mut ledger);
+    if !outcome.engine_available {
+        if !content.is_empty() {
+            emit_log(
+                mods_dir,
+                cw,
+                &serde_json::json!({
+                    "code": "FX-I247",
+                    "level": "info",
+                    "component": "fablex-content",
+                    "message": format!("{} new item(s) declared by mods wait for this game build's item table to be mapped; fablex.content still lists them", content.len()),
+                })
+                .to_string(),
+            );
+        }
+        return (content, Some(ledger));
+    }
+    for failure in &outcome.failed {
+        emit_log(
+            mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-E246",
+                "level": "error",
+                "component": "fablex-content",
+                "mod_id": failure.mod_id,
+                "message": format!("New item '{}' was not created: {}", failure.id, failure.reason),
+            })
+            .to_string(),
+        );
+    }
+    if !outcome.created.is_empty() {
+        emit_log(
+            mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-I030",
+                "level": "info",
+                "component": "fablex-content",
+                "message": format!("Created {} new item(s) from mods", outcome.created.len()),
+            })
+            .to_string(),
+        );
+    }
+    if ledger.is_dirty() {
+        if let Err(err) = ledger.save(&path) {
+            emit_log(
+                mods_dir,
+                cw,
+                &serde_json::json!({
+                    "code": "FX-W245",
+                    "level": "warn",
+                    "component": "fablex-content",
+                    "message": format!("The content ID ledger could not be written ({err}); new items keep their numbers this session and saves still record them"),
+                    "path": path.to_string_lossy(),
+                })
+                .to_string(),
+            );
+        }
+    }
+    (content, Some(ledger))
+}
+
+/// Compares a loaded save's content ID rows with the ledger (`FX-W245` per mismatch) and
+/// imports rows the ledger lacks.
+fn reconcile_content_ids(rt: &mut StageRuntime, saved: &BTreeMap<String, u32>) -> Vec<String> {
+    let Some(ledger) = rt.content_ledger.as_mut() else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = ledger
+        .reconcile(saved)
+        .into_iter()
+        .map(|m| {
+            let msg = match (&m.ledger, &m.taken_by) {
+                (Some(have), _) => format!(
+                    "This save knows new item '{}' as number {:#x}, but this install uses {have:#x}; the item may be missing or wrong in this save",
+                    m.id, m.saved
+                ),
+                (None, Some(other)) => format!(
+                    "This save knows new item '{}' as number {:#x}, which this install already gives to '{other}'; one of them may be wrong in this save",
+                    m.id, m.saved
+                ),
+                (None, None) => format!("Save content ID row for '{}' could not be used", m.id),
+            };
+            serde_json::json!({
+                "code": "FX-W245",
+                "level": "warn",
+                "component": "fablex-content",
+                "message": msg,
+                "content_id": m.id,
+            })
+            .to_string()
+        })
+        .collect();
+    if ledger.is_dirty() {
+        let path = rt.mods_dir.join("_runtime").join(fablex_scene::LEDGER_FILE);
+        if let Err(err) = ledger.save(&path) {
+            lines.push(
+                serde_json::json!({
+                    "code": "FX-W245",
+                    "level": "warn",
+                    "component": "fablex-content",
+                    "message": format!("The content ID ledger could not be written ({err})"),
+                })
+                .to_string(),
+            );
+        }
+    }
+    lines
 }
 
 fn materialize_cache_and_vfs(

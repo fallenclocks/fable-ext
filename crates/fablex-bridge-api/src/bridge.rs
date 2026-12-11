@@ -105,6 +105,12 @@ pub trait EngineBridge: Send + Sync {
         None
     }
 
+    /// Engine surface for registering new mod items, or `None` until the game's item table
+    /// is mapped on this build (capability `content.items`).
+    fn query_content(&self) -> Option<&dyn crate::content::ContentBridge> {
+        None
+    }
+
     /// Engine-side capabilities live on this build (`fablex.has`). The core's own
     /// capabilities ([`CapabilitySet::core`]) are added by the runtime and need not be listed.
     ///

@@ -973,6 +973,7 @@ pub struct MockEngineBridge {
     combat: MockCombatBridge,
     world: MockWorldBridge,
     gameplay: Option<InMemoryGameplayBridge>,
+    content: Option<crate::content::MockContentBridge>,
     capabilities: RwLock<CapabilitySet>,
     live_actors: RwLock<Option<Vec<PersistentActorId>>>,
     actors: Option<crate::mock_actors::MockActorWorld>,
@@ -1041,6 +1042,7 @@ impl MockEngineBridge {
             combat: MockCombatBridge::default(),
             world: MockWorldBridge::default(),
             gameplay: None,
+            content: None,
             capabilities: RwLock::new(CapabilitySet::new()),
             live_actors: RwLock::new(None),
             actors: None,
@@ -1102,6 +1104,24 @@ impl MockEngineBridge {
     pub fn with_mock_gameplay(mut self) -> Self {
         self.gameplay = Some(InMemoryGameplayBridge::new());
         self
+    }
+
+    /// Attaches a [`crate::content::MockContentBridge`] so [`EngineBridge::query_content`]
+    /// returns `Some` and capability `content.items` is reported. New items become known to
+    /// the mock gameplay bridge, so attach that too for `fablex.inventory` to see them.
+    #[must_use]
+    pub fn with_mock_content(mut self) -> Self {
+        self.content = Some(crate::content::MockContentBridge::new());
+        let mut caps = read_lock(&self.capabilities).clone();
+        caps.insert(crate::content::CAPABILITY_CONTENT_ITEMS);
+        self.set_capabilities(caps);
+        self
+    }
+
+    /// Direct typed accessor for the mock content bridge, if attached.
+    #[must_use]
+    pub fn mock_content(&self) -> Option<&crate::content::MockContentBridge> {
+        self.content.as_ref()
     }
 
     /// Direct typed accessor for the in-memory gameplay bridge, if attached.
@@ -1386,6 +1406,12 @@ impl EngineBridge for MockEngineBridge {
         self.gameplay.as_ref().map(|g| g as &dyn GameplayBridge)
     }
 
+    fn query_content(&self) -> Option<&dyn crate::content::ContentBridge> {
+        self.content
+            .as_ref()
+            .map(|_| self as &dyn crate::content::ContentBridge)
+    }
+
     fn capabilities(&self) -> CapabilitySet {
         read_lock(&self.capabilities).clone()
     }
@@ -1521,5 +1547,38 @@ impl crate::leases::LeaseEffects for MockLeaseEffects {
             map.remove(&(actor, slot.to_owned()));
         }
         Ok(())
+    }
+}
+
+impl crate::content::ContentBridge for MockEngineBridge {
+    fn item_id_range(&self) -> crate::content::RawIdRange {
+        crate::content::PLACEHOLDER_CONTENT_RANGE
+    }
+
+    fn item_raw_id(&self, id: &str) -> Option<u32> {
+        self.content
+            .as_ref()
+            .and_then(|c| c.raw_of(id, self.gameplay.as_ref()))
+    }
+
+    fn register_items(&self, items: &[crate::content::ItemRegistration]) -> Vec<BridgeResult<()>> {
+        match &self.content {
+            Some(c) => c.register(items, self.gameplay.as_ref()),
+            None => items
+                .iter()
+                .map(|_| {
+                    Err(BridgeError::GameplayUnavailable {
+                        feature: "content.items",
+                        reason: "the mock has no content bridge attached".to_owned(),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    fn unregister_all_items(&self) {
+        if let Some(c) = &self.content {
+            c.clear(self.gameplay.as_ref());
+        }
     }
 }

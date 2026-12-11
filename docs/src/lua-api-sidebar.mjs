@@ -14,6 +14,7 @@ export const luaApiSidebar = {
     { label: 'fablex.interop', slug: 'reference/lua/interop' },
     { label: 'fablex.player', slug: 'reference/lua/player' },
     { label: 'fablex.inventory', slug: 'reference/lua/inventory' },
+    { label: 'fablex.content', slug: 'reference/lua/content' },
     { label: 'fablex.stats', slug: 'reference/lua/stats' },
     { label: 'fablex.addr', slug: 'reference/lua/addr' },
     { label: 'fablex.domains (parked)', slug: 'reference/lua/domains' },

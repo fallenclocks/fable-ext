@@ -8,6 +8,7 @@
 //!   `patch.schema.json`. A block with `"mod_id"` is a manifest: with `"schema_version"` it must
 //!   pass `manifest.schema.json`; without, it is an excerpt and its keys must be manifest fields
 //!   (and pass the schema once the required fields are filled in).
+//!   A block with `"items"` or `"extend"` is a content file and must pass `content.schema.json`.
 //! - **TOML** must parse. A block with `[[settings]]` or `[[pages]]` must pass `config_ui.schema.json`.
 //! - **Rust**: a block with `impl FablexPlugin` is a whole plugin, and its page must be one of the
 //!   pages `fablex-sdk` compiles as doctests (`docs_pages` in `crates/fablex-sdk/src/lib.rs`).
@@ -420,6 +421,8 @@ fn check_json(block: &Block, schemas: &SchemaSuite, problems: &mut Vec<String>) 
         schemas.validate(SchemaKind::Manifest, &value)
     } else if obj.contains_key("mod_id") {
         schemas.validate(SchemaKind::Manifest, &fill_manifest_excerpt(obj.clone()))
+    } else if obj.contains_key("items") || obj.contains_key("extend") {
+        schemas.validate(SchemaKind::Content, &value)
     } else {
         return;
     };

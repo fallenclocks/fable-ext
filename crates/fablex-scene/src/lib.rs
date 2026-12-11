@@ -10,6 +10,8 @@
 #![deny(missing_docs)]
 
 pub mod check;
+pub mod content;
+pub mod content_ids;
 pub mod data_doc;
 pub mod diagnostics;
 pub mod load_order;
@@ -34,6 +36,11 @@ pub const WORKSPACE_DEPS: &[&str] = &[
 ];
 
 pub use check::{check_mods_dir, SceneCheckOptions, SceneCheckOutcome};
+pub use content::{
+    additive_owner, additive_vpath, ContentKind, ContentRecord, ContentRegistry, ADDITIVE_ROOT,
+    CONTENT_DIR, NEW_ASSETS_DIR,
+};
+pub use content_ids::{AllocError, ContentIdLedger, LedgerMismatch, RawIdRange, LEDGER_FILE};
 pub use data_doc::{
     apply_add, apply_clamp, apply_multiply, attr_map_from_patch_json, coerce_json_value,
     data_node_from_patch_json, is_numeric_or_vec3_json, is_scalar_or_vec3_json, is_valid_ident,

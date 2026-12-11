@@ -417,6 +417,8 @@ struct GameplayState {
 #[derive(Debug)]
 pub struct InMemoryGameplayBridge {
     item_ids: BTreeMap<String, u32>,
+    /// Items added by mods at boot (see [`crate::content`]).
+    mod_item_ids: std::sync::RwLock<BTreeMap<String, u32>>,
     stat_ids: BTreeMap<String, u32>,
     state: Mutex<GameplayState>,
 }
@@ -445,6 +447,7 @@ impl InMemoryGameplayBridge {
         };
         Self {
             item_ids: index(items),
+            mod_item_ids: std::sync::RwLock::new(BTreeMap::new()),
             stat_ids: index(stats),
             state: Mutex::new(GameplayState {
                 health: 100.0,
@@ -463,9 +466,31 @@ impl InMemoryGameplayBridge {
     #[must_use]
     pub fn resolve_raw_id(&self, kind: GameplayIdKind, id: &str) -> Option<u32> {
         match kind {
-            GameplayIdKind::Item => self.item_ids.get(id).copied(),
+            GameplayIdKind::Item => self.item_ids.get(id).copied().or_else(|| {
+                self.mod_item_ids
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(id)
+                    .copied()
+            }),
             GameplayIdKind::Stat => self.stat_ids.get(id).copied(),
         }
+    }
+
+    /// Makes a mod-added item ID known, as the engine does once a new item is registered.
+    pub fn add_item_id(&self, id: &str, raw: u32) {
+        self.mod_item_ids
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_owned(), raw);
+    }
+
+    /// Forgets a mod-added item ID (boot rollback).
+    pub fn remove_item_id(&self, id: &str) {
+        self.mod_item_ids
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
     }
 
     /// Moves the clock forward as normal play would (no `world.time_skipped` event).
@@ -587,7 +612,11 @@ impl GameplayBridge for InMemoryGameplayBridge {
     }
 
     fn known_item_ids(&self) -> Vec<String> {
-        self.item_ids.keys().cloned().collect()
+        let mods = self.mod_item_ids.read().unwrap_or_else(|e| e.into_inner());
+        let mut all: Vec<String> = self.item_ids.keys().chain(mods.keys()).cloned().collect();
+        all.sort();
+        all.dedup();
+        all
     }
 
     fn stat(&self, stat_id: &str) -> BridgeResult<f64> {
