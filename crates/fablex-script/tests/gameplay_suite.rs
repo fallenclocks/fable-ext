@@ -734,3 +734,119 @@ fn luals_stubs_declare_every_gameplay_function_that_exists_at_runtime() {
     }
     assert!(stubs.contains("PLACEHOLDERS"));
 }
+
+#[test]
+fn damage_multipliers_from_two_mods_stack_and_unload_restores() {
+    let (bridge, host) = gameplay_host();
+    host.load_inline_mod(
+        "double_a",
+        "scripts/main.lua",
+        "fablex.player.set_damage_multiplier(2)",
+        None,
+        None,
+    )
+    .unwrap();
+    host.load_inline_mod(
+        "triple_b",
+        "scripts/main.lua",
+        "fablex.player.set_damage_multiplier(3)",
+        None,
+        None,
+    )
+    .unwrap();
+    let g = bridge.mock_gameplay().unwrap();
+    assert_eq!(g.damage_multiplier().unwrap(), 6.0);
+    assert_eq!(
+        eval(&host, "return fablex.player.get_damage_multiplier()"),
+        json!(6.0)
+    );
+
+    // Setting 1 withdraws only this mod's share.
+    eval(&host, "fablex.player.set_damage_multiplier(5)");
+    assert_eq!(g.damage_multiplier().unwrap(), 30.0);
+    eval(&host, "fablex.player.set_damage_multiplier(1)");
+    assert_eq!(g.damage_multiplier().unwrap(), 6.0);
+
+    host.unload_mod("triple_b");
+    assert_eq!(g.damage_multiplier().unwrap(), 2.0);
+    host.unload_mod("double_a");
+    assert_eq!(g.damage_multiplier().unwrap(), 1.0);
+}
+
+#[test]
+fn combined_damage_multiplier_is_capped() {
+    let (bridge, host) = gameplay_host();
+    for m in ["big_a", "big_b"] {
+        host.load_inline_mod(
+            m,
+            "scripts/main.lua",
+            "fablex.player.set_damage_multiplier(1000)",
+            None,
+            None,
+        )
+        .unwrap();
+    }
+    let g = bridge.mock_gameplay().unwrap();
+    assert_eq!(g.damage_multiplier().unwrap(), 1000.0);
+}
+
+#[test]
+fn god_mode_stays_on_while_any_mod_holds_it() {
+    let (bridge, host) = gameplay_host();
+    host.load_inline_mod(
+        "god_a",
+        "scripts/main.lua",
+        "fablex.player.set_god_mode(true)",
+        None,
+        None,
+    )
+    .unwrap();
+    let g = bridge.mock_gameplay().unwrap();
+    // Another mod turning it off only withdraws its own request.
+    eval(&host, "fablex.player.set_god_mode(true)");
+    eval(&host, "fablex.player.set_god_mode(false)");
+    assert!(g.god_mode().unwrap());
+    host.unload_mod("god_a");
+    assert!(!g.god_mode().unwrap());
+}
+
+#[test]
+fn quarantined_mod_releases_its_cheats() {
+    let (bridge, host) = gameplay_host();
+    let diag = host
+        .load_inline_mod(
+            "broken",
+            "scripts/main.lua",
+            r#"
+                fablex.player.set_damage_multiplier(4)
+                fablex.player.set_god_mode(true)
+                error("boom")
+            "#,
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(diag.code, ErrorCode::FxE401);
+    assert!(host.is_quarantined("broken"));
+    let g = bridge.mock_gameplay().unwrap();
+    assert_eq!(g.damage_multiplier().unwrap(), 1.0);
+    assert!(!g.god_mode().unwrap());
+}
+
+#[test]
+fn reload_replaces_a_mods_cheats_instead_of_stacking_them() {
+    let (bridge, host) = gameplay_host();
+    host.load_inline_mod(
+        "reloader2",
+        "scripts/main.lua",
+        "fablex.player.set_damage_multiplier(2)",
+        None,
+        None,
+    )
+    .unwrap();
+    host.reload_mod("reloader2").unwrap();
+    assert_eq!(
+        bridge.mock_gameplay().unwrap().damage_multiplier().unwrap(),
+        2.0
+    );
+}
