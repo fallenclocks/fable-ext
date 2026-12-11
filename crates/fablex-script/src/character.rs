@@ -389,7 +389,12 @@ impl CharacterRuntime {
     }
 
     /// Drains the bridge's actor events, does the core work for each, and queues them for Lua.
-    pub fn pump(&self, bridge: &dyn EngineBridge, cosave: &Mutex<CoSaveStore>) -> Vec<LogLine> {
+    pub fn pump(
+        &self,
+        bridge: &dyn EngineBridge,
+        cosave: &Mutex<CoSaveStore>,
+        unloaded: &mut Vec<PersistentActorId>,
+    ) -> Vec<LogLine> {
         let mut logs = Vec::new();
         let Some(world) = bridge.actor_world() else {
             return logs;
@@ -420,6 +425,7 @@ impl CharacterRuntime {
                     self.refresh_actor(bridge, world, cosave, ev.handle, true, &mut logs);
                 }
                 ActorEventKind::Unloaded => {
+                    unloaded.push(ev.id);
                     let mut inner = self.inner();
                     if let Some(state) = inner.actors.remove(&ev.id) {
                         if let Some((area, pkg)) = state.pool_slot {

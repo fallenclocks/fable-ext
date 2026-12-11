@@ -662,6 +662,85 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
     )
     .expect("in-memory write");
 
+    // Actor control leases
+    writeln!(
+        out,
+        "---What to lease. `kind` is built-in (`actor_control`, `camera`, `input`, `time_scale`,\n\
+         ---`ai_pause`, `equipment_hide`) or `<mod_id>:<name>`.\n\
+         ---@class FablexLeaseSpec\n\
+         ---@field kind string\n\
+         ---@field actor? FablexActorRef needed by actor kinds; leave out for `camera`, `input`, `time_scale`\n\
+         ---@field key? string sub-key; for `equipment_hide`, the slot name\n\
+         ---@field priority? \"low\"|\"normal\"|\"high\" higher takes the lease from lower (default normal)\n\
+         ---@field tag? string what you are doing, shown to refused mods (at most 64 bytes)\n\
+         ---@field intent? \"cosmetic\"|\"gameplay\"|\"scene\" required by `equipment_hide`\n\
+         ---@field on_release? fun(ev: FablexLeaseEvent) runs when the lease is taken away (not when you release it)\n\n\
+         ---A held lease. `local l <close> = fablex.leases.acquire{{...}}` releases it at the end of the block.\n\
+         ---@class FablexLease\n\
+         ---@field token integer\n\
+         ---@field kind string\n\
+         ---@field actor string? persistent actor ID\n\
+         ---@field key string?\n\
+         ---@field tag string\n\
+         ---@field priority string\n\
+         ---@field release fun(self: FablexLease): boolean\n\
+         ---@field held fun(self: FablexLease): boolean\n\n\
+         ---@class FablexLeaseInfo\n\
+         ---@field token integer\n\
+         ---@field kind string\n\
+         ---@field actor string? persistent actor ID\n\
+         ---@field key string?\n\
+         ---@field holder string mod ID\n\
+         ---@field tag string\n\
+         ---@field priority string\n\
+         ---@field intent string?\n\
+         ---@field mine boolean\n\n\
+         ---@class FablexLeaseRefusal\n\
+         ---@field reason \"held\"|\"unsupported\"|\"effect_failed\"\n\
+         ---@field message string\n\
+         ---@field holder string? for `held`\n\
+         ---@field tag string? for `held`\n\
+         ---@field priority string? for `held`\n\
+         ---@field capability string? for `unsupported`\n\n\
+         ---@class FablexLeaseEvent: FablexLeaseInfo\n\
+         ---@field reason \"preempted\"|\"save_load\"|\"despawn\"|\"takeover\"\n\
+         ---@field by string? for `preempted`: the mod that took it\n\
+         ---@field by_tag string? for `preempted`\n\
+         ---@field detail string? for `takeover`, such as \"cutscene\"\n\n\
+         ---Exclusive leases: one mod at a time drives an actor, the camera, input or game speed.\n\
+         ---@class FablexLeases\n\
+         local FablexLeases = {{}}\n\n\
+         ---Takes a lease. Returns the lease, or `nil, refusal` when another mod holds it (the\n\
+         ---refusal names it) or the kind's effect is not live on this game build. Bad requests\n\
+         ---raise an error. Leases end on release, quarantine, unload, save load and despawn.\n\
+         ---@param spec FablexLeaseSpec\n\
+         ---@return FablexLease? lease\n\
+         ---@return FablexLeaseRefusal? refusal\n\
+         function FablexLeases.acquire(spec) end\n\n\
+         ---Releases one of your leases (the lease or its token).\n\
+         ---@param lease FablexLease|integer\n\
+         ---@return boolean released false if it had already ended\n\
+         function FablexLeases.release(lease) end\n\n\
+         ---Who holds a lease, or nil when it is free.\n\
+         ---@param kind string\n\
+         ---@param actor? FablexActorRef\n\
+         ---@param key? string\n\
+         ---@return FablexLeaseInfo?\n\
+         function FablexLeases.check(kind, actor, key) end\n\n\
+         ---Registers lease kind `<this mod id>:<name>` so other mods can acquire it too.\n\
+         ---@param name string lowercase letters, digits, `_` and `.`\n\
+         ---@return string full_name\n\
+         function FablexLeases.register_kind(name) end\n\n\
+         ---False for `ai_pause` / `equipment_hide` when their effect is not live on this game build.\n\
+         ---@param kind string\n\
+         ---@return boolean\n\
+         function FablexLeases.available(kind) end\n\n\
+         ---Every lease this mod holds.\n\
+         ---@return FablexLeaseInfo[]\n\
+         function FablexLeases.mine() end\n"
+    )
+    .expect("in-memory write");
+
     // Domain Container & Root FablexApi Global
     writeln!(
         out,
@@ -686,6 +765,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field actors FablexActors\n\
          ---@field tags FablexTags\n\
          ---@field bodies FablexBodies\n\
+         ---@field leases FablexLeases\n\
          fablex = {{}}\n\
          fablex.log = FablexLog\n\
          fablex.mod = FablexModInfo\n\
@@ -698,7 +778,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          fablex.interop = FablexInterop\n\
          fablex.actors = FablexActors\n\
          fablex.tags = FablexTags\n\
-         fablex.bodies = FablexBodies\n\n\
+         fablex.bodies = FablexBodies\n\
+         fablex.leases = FablexLeases\n\n\
          ---True when the running engine bridge offers capability `name`\n\
          ---(for example \"core.interop\", \"cosave.actor\", \"actors.identity\").\n\
          ---@param name string\n\

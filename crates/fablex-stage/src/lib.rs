@@ -13,6 +13,7 @@ pub mod memory;
 #[cfg(feature = "mockgame")]
 pub mod mockgame;
 pub mod native_interop;
+pub mod native_leases;
 pub mod native_loader;
 pub mod runtime;
 pub mod safety_gate;
