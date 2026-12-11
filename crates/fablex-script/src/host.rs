@@ -210,6 +210,7 @@ impl ScriptHost {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = ids;
         self.declare_interfaces(resolved_mods);
+        self.load_character_data(resolved_mods, tx.as_deref_mut());
 
         for (idx, resolved) in resolved_mods.iter().enumerate() {
             let has_scripts = has_any_entry_scripts(resolved);
@@ -246,6 +247,121 @@ impl ScriptHost {
                 });
             }
         }
+    }
+
+    /// Loads every mod's `character/*.json` (tags, body packages, rules) and the user's
+    /// exclusion list (`<mods dir>/_user/character_exclusions.json`), and serves body package
+    /// files under their synthetic virtual paths in one mount batch. Problems become
+    /// diagnostics; nothing here stops a mod from loading.
+    ///
+    /// Called by [`Self::load_resolved_mods`]; call it directly to load character data alone.
+    pub fn load_character_data(
+        &self,
+        resolved_mods: &[ResolvedMod],
+        tx: Option<&mut TransactionLog>,
+    ) {
+        let inputs = crate::character::mod_inputs(resolved_mods);
+        let mods_dir = inputs
+            .first()
+            .and_then(|m| m.mod_dir.parent().map(Path::to_path_buf));
+        let (exclusions, mut diags) = match &mods_dir {
+            Some(dir) => fablex_character::CharacterData::load_exclusions(dir),
+            None => (fablex_character::ExclusionList::default(), Vec::new()),
+        };
+        diags.extend(self.shared.character.load(&inputs, exclusions));
+        let data = self.shared.character.data();
+        let mounts: Vec<(fablex_bridge_api::VPath, fablex_bridge_api::OverrideSource)> = data
+            .bodies()
+            .vfs_mounts()
+            .into_iter()
+            .map(|(vp, path)| (vp, fablex_bridge_api::OverrideSource::file_path(path)))
+            .collect();
+        if !mounts.is_empty() {
+            match self.shared.engine_bridge.mount_virtual_overrides(mounts) {
+                Ok(handles) => {
+                    if let Some(log) = tx {
+                        let bridge = Arc::clone(&self.shared.engine_bridge);
+                        log.record_custom(
+                            format!("unmount {} body package file(s)", handles.len()),
+                            move || {
+                                bridge
+                                    .unmount_virtual_overrides(&handles)
+                                    .map_err(|e| e.to_string())
+                            },
+                        );
+                    }
+                }
+                Err(e) => self.shared.record_log(
+                    "fablex-character",
+                    "error",
+                    format!("could not serve body package files: {e}"),
+                ),
+            }
+        }
+        for d in diags {
+            self.shared.push_diagnostic(d);
+        }
+    }
+
+    /// Registers a native condition type (`<mod_id>:<name>`) for character rules. Must be
+    /// called before mods load; the function must be pure and fast. Returns `false` if the name
+    /// is invalid or taken.
+    pub fn register_condition(&self, ty: &str, f: fablex_character::CustomConditionFn) -> bool {
+        self.shared.character.register_condition(ty, f)
+    }
+
+    /// Caps the number of distinct body packages per area (`0`: no cap).
+    pub fn set_body_variant_cap(&self, cap: usize) {
+        self.shared.character.set_variant_cap(cap);
+    }
+
+    /// The loaded character data (tags, rules, body packages).
+    #[must_use]
+    pub fn character_data(&self) -> Arc<fablex_character::CharacterData> {
+        self.shared.character.data()
+    }
+
+    /// Counters of the character layer.
+    #[must_use]
+    pub fn character_stats(&self) -> crate::character::CharacterStats {
+        self.shared.character.stats()
+    }
+
+    /// Drains actor events from the engine bridge and does the core work for them (body
+    /// resolution at `actor.model_ready`). [`Self::run_frame`] calls this; tests may call it
+    /// directly. Lua delivery happens in [`Self::run_frame`].
+    pub fn pump_actor_events(&self) {
+        for (m, level, msg) in self
+            .shared
+            .character
+            .pump(self.shared.engine_bridge.as_ref(), &self.shared.cosave)
+        {
+            self.shared.record_log(&m, level, msg);
+        }
+    }
+
+    /// `actor explain` for a loaded actor: facts, tags, equipment, and each registry's
+    /// decision with its mod, rule, reason and losers. `None` when the handle is stale or the
+    /// bridge has no actor world.
+    #[must_use]
+    pub fn actor_explain(&self, handle: fablex_bridge_api::ActorHandle) -> Option<JsonValue> {
+        let world = self.shared.engine_bridge.actor_world()?;
+        self.shared.character.explain(world, handle)
+    }
+
+    /// Decisions for up to `limit` loaded actors, player first, for crash bundles.
+    #[must_use]
+    pub fn character_decisions_json(&self, limit: usize) -> JsonValue {
+        match self.shared.engine_bridge.actor_world() {
+            Some(world) => self.shared.character.decisions_json(world, limit),
+            None => JsonValue::Array(Vec::new()),
+        }
+    }
+
+    /// A save is about to load: forget per-actor decisions and pending writes. Every actor
+    /// reloads after this and is resolved again from the new co-save.
+    pub fn reset_actor_state(&self) {
+        self.shared.character.reset_actors();
     }
 
     /// Registers and boots a single in-memory mod VM from inline Lua source code.
@@ -631,7 +747,13 @@ impl ScriptHost {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
 
+        // Actor events: core work now, Lua delivery within the frame budget.
+        self.pump_actor_events();
         with_frame_mode(|| {
+            report.actor_events_delivered =
+                self.shared
+                    .character
+                    .deliver(&self.shared.event_bus, start, settings.budget);
             let mut ctx = HookContext::tick(dt_seconds);
             self.dispatch_hook(&HookPoint::Tick, &mut ctx);
 

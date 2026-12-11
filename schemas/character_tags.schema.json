@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/character_tags.schema.json",
+  "title": "FableExt character tags",
+  "description": "`character/tags.json` in a mod: tags the mod defines and attaches to templates, items, body packages and animations. Tag names are `<mod_id>:<name>`; a mod defines tags only in its own namespace but may attach any defined tag. `core:` tags are built in.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "define": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tag"
+        ],
+        "properties": {
+          "tag": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{1,63}:[a-z0-9_.-]{1,128}$"
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "attach": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tags"
+        ],
+        "properties": {
+          "tags": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "pattern": "^(?:core|[a-z0-9][a-z0-9_-]{1,63}):[a-z0-9_.-]{1,128}$"
+            }
+          },
+          "templates": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{1,63}:[a-z0-9_.-]{1,128}$"
+            }
+          },
+          "animations": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

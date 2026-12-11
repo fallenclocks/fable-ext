@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::actors::ActorWorld;
 use crate::capabilities::CapabilitySet;
 use crate::domains::{
     FableCharacterBridge, FableCombatBridge, FableEconomyBridge, FableNpcSocialBridge,
@@ -119,6 +120,12 @@ pub trait EngineBridge: Send + Sync {
     /// (the default, and the real game until recon) means nothing is ever dropped: data is
     /// deleted only on positive knowledge that its actor is gone.
     fn live_actor_ids(&self) -> Option<Vec<PersistentActorId>> {
+        self.actor_world().and_then(ActorWorld::live_actor_ids)
+    }
+
+    /// The game's actors (handles, facts, lifecycle events), or `None` until the engine side
+    /// of the actor layer exists on this build (capability `actors.events`).
+    fn actor_world(&self) -> Option<&dyn ActorWorld> {
         None
     }
 }

@@ -53,9 +53,12 @@ pub enum ErrorCategory {
     BridgeAndOverlay,
     /// `FX-E4xx`: Tier 2 Lua sandbox, Tier 3 SEH/FFI faults, and boot rollback.
     RuntimeAndRollback,
+    /// `FX-?6xx`: Character registries (tags, rules, body packages, exclusions).
+    CharacterRegistries,
 }
 
-/// Complete error code catalog (`FX-E101` through `FX-E407`; mesh lint uses `FX-E220`–`FX-E233`).
+/// Complete error code catalog (`FX-E101` through `FX-E407`; mesh lint uses `FX-E220`–`FX-E233`;
+/// the character registry codes `FX-E601` through `FX-I613` carry their default severity in the letter).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ErrorCode {
     /// Invalid `manifest.json` syntax, schema violation, or invalid `mod_id`.
@@ -148,11 +151,27 @@ pub enum ErrorCode {
     FxE406,
     /// Transactional boot rollback reverted staged mounts, callbacks, and VMs.
     FxE407,
+    /// Invalid character data file (`character/*.json` or the exclusion list).
+    FxE601,
+    /// Unknown family, package, tag, file or custom condition reference in character data.
+    FxE602,
+    /// A body mesh uses a bone its family does not declare.
+    FxE603,
+    /// An outfit and a body package whose families do not fit each other were paired.
+    FxW604,
+    /// Two mods' rule sets match the same actors; the winner is named (never disables a mod).
+    FxW610,
+    /// Two exclusive claims on the same actors collide.
+    FxE611,
+    /// A stored body assignment names a package that is not installed; vanilla is used.
+    FxW612,
+    /// An actor is excluded by the user's exclusion list.
+    FxI613,
 }
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 53] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -198,6 +217,14 @@ impl ErrorCode {
         Self::FxE405,
         Self::FxE406,
         Self::FxE407,
+        Self::FxE601,
+        Self::FxE602,
+        Self::FxE603,
+        Self::FxW604,
+        Self::FxW610,
+        Self::FxE611,
+        Self::FxW612,
+        Self::FxI613,
     ];
 
     /// Returns the canonical `"FX-Exxx"` string code.
@@ -249,6 +276,14 @@ impl ErrorCode {
             Self::FxE405 => "FX-E405",
             Self::FxE406 => "FX-E406",
             Self::FxE407 => "FX-E407",
+            Self::FxE601 => "FX-E601",
+            Self::FxE602 => "FX-E602",
+            Self::FxE603 => "FX-E603",
+            Self::FxW604 => "FX-W604",
+            Self::FxW610 => "FX-W610",
+            Self::FxE611 => "FX-E611",
+            Self::FxW612 => "FX-W612",
+            Self::FxI613 => "FX-I613",
         }
     }
 
@@ -299,6 +334,14 @@ impl ErrorCode {
             | Self::FxE405
             | Self::FxE406
             | Self::FxE407 => ErrorCategory::RuntimeAndRollback,
+            Self::FxE601
+            | Self::FxE602
+            | Self::FxE603
+            | Self::FxW604
+            | Self::FxW610
+            | Self::FxE611
+            | Self::FxW612
+            | Self::FxI613 => ErrorCategory::CharacterRegistries,
         }
     }
 
@@ -306,7 +349,8 @@ impl ErrorCode {
     #[must_use]
     pub const fn default_severity(self) -> Severity {
         match self {
-            Self::FxE205 | Self::FxE310 => Severity::Info,
+            Self::FxE205 | Self::FxE310 | Self::FxI613 => Severity::Info,
+            Self::FxW604 | Self::FxW610 | Self::FxW612 => Severity::Warning,
             Self::FxE210
             | Self::FxE216
             | Self::FxE223
@@ -349,7 +393,11 @@ impl ErrorCode {
             | Self::FxE402
             | Self::FxE405
             | Self::FxE406
-            | Self::FxE407 => Severity::Error,
+            | Self::FxE407
+            | Self::FxE601
+            | Self::FxE602
+            | Self::FxE603
+            | Self::FxE611 => Severity::Error,
         }
     }
 
@@ -402,6 +450,14 @@ impl ErrorCode {
             Self::FxE405 => "Tier 3 native SEH hardware fault attributed at FFI boundary",
             Self::FxE406 => "Tier 3 native plugin returned logical FablexStatus error",
             Self::FxE407 => "Transactional boot rollback reverted staged registrations",
+            Self::FxE601 => "Invalid character data file",
+            Self::FxE602 => "Unknown family, package, tag, file or condition in character data",
+            Self::FxE603 => "Body mesh uses a bone its family does not declare",
+            Self::FxW604 => "Outfit and body package families do not fit",
+            Self::FxW610 => "Two mods' rule sets match the same actors; one wins",
+            Self::FxE611 => "Two exclusive claims on the same actors collide",
+            Self::FxW612 => "Stored body assignment names a package that is not installed",
+            Self::FxI613 => "Actor excluded by the user's exclusion list",
         }
     }
 }
@@ -488,6 +544,14 @@ impl FromStr for ErrorCode {
             "FX-E405" => Ok(Self::FxE405),
             "FX-E406" => Ok(Self::FxE406),
             "FX-E407" => Ok(Self::FxE407),
+            "FX-E601" => Ok(Self::FxE601),
+            "FX-E602" => Ok(Self::FxE602),
+            "FX-E603" => Ok(Self::FxE603),
+            "FX-W604" => Ok(Self::FxW604),
+            "FX-W610" => Ok(Self::FxW610),
+            "FX-E611" => Ok(Self::FxE611),
+            "FX-W612" => Ok(Self::FxW612),
+            "FX-I613" => Ok(Self::FxI613),
             other => Err(ParseErrorCodeError {
                 code: other.to_owned(),
             }),
