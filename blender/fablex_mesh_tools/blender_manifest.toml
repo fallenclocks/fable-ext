@@ -1,0 +1,21 @@
+schema_version = "1.0.0"
+
+id = "fablex_mesh_tools"
+version = "0.1.0"
+name = "FableExt Mesh Tools"
+tagline = "Export, check and build FableExt meshes with the fablex CLI"
+maintainer = "FableExt contributors"
+type = "add-on"
+website = "https://github.com/fallenclocks/fable-ext"
+tags = ["Import-Export", "Rigging"]
+
+blender_version_min = "4.5.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+copyright = ["2026 FableExt contributors"]
+
+[permissions]
+files = "Write glTF and sidecar files and run fablex on them"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/.git/", "*.zip"]
