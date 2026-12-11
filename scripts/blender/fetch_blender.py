@@ -14,11 +14,40 @@ import re
 import shutil
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 
 BASE = "https://download.blender.org/release"
+# download.blender.org sometimes answers 403 to Python's default User-Agent from CI
+# runners, so send a plain one and retry transient refusals with backoff.
+USER_AGENT = "Mozilla/5.0 (compatible; fablex-ci-fetch/1.0)"
+RETRY_CODES = {403, 408, 429, 500, 502, 503, 504}
+ATTEMPTS = 6
+
+
+def urlopen(url: str, timeout: int):
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code not in RETRY_CODES or attempt == ATTEMPTS:
+                raise
+            reason = f"HTTP {e.code}"
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if attempt == ATTEMPTS:
+                raise
+            reason = str(e)
+        delay = 5 * 2 ** (attempt - 1)
+        print(
+            f"{url}: {reason}, retrying in {delay}s ({attempt}/{ATTEMPTS})",
+            file=sys.stderr,
+        )
+        time.sleep(delay)
+    raise AssertionError("unreachable")
 
 
 def platform_suffix() -> str:
@@ -32,7 +61,7 @@ def platform_suffix() -> str:
 
 
 def newest(series: str, suffix: str) -> str:
-    with urllib.request.urlopen(f"{BASE}/Blender{series}/", timeout=60) as r:
+    with urlopen(f"{BASE}/Blender{series}/", timeout=60) as r:
         listing = r.read().decode("utf-8", "replace")
     pattern = re.compile(
         rf'href="(blender-{re.escape(series)}\.(\d+)-{re.escape(suffix)})"'
@@ -50,9 +79,14 @@ def main() -> int:
     ap.add_argument(
         "--name-only", action="store_true", help="print the archive name and stop"
     )
+    ap.add_argument(
+        "--name",
+        default="",
+        help="archive name from an earlier --name-only run; skips the listing",
+    )
     args = ap.parse_args()
     suffix = platform_suffix()
-    name = newest(args.series, suffix)
+    name = args.name or newest(args.series, suffix)
     if args.name_only:
         print(name)
         return 0
@@ -62,9 +96,7 @@ def main() -> int:
     if not archive.is_file():
         tmp = archive.with_suffix(archive.suffix + ".part")
         with (
-            urllib.request.urlopen(
-                f"{BASE}/Blender{args.series}/{name}", timeout=600
-            ) as r,
+            urlopen(f"{BASE}/Blender{args.series}/{name}", timeout=600) as r,
             open(tmp, "wb") as f,
         ):
             shutil.copyfileobj(r, f, 1 << 20)
