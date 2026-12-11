@@ -38,6 +38,14 @@
       "additionalProperties": { "type": "string", "minLength": 1 },
       "description": "glTF material name to game material path."
     },
+    "morphs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9_-]{1,63}:[a-z0-9_.-]{1,128}$"
+      },
+      "description": "glTF morph target (Blender shape key) name to the morph channel (`<mod_id>:<name>`, declared in some mod's character/morphs.json) that drives it. Targets already named like a channel need no entry."
+    },
     "skeleton": {
       "type": "string",
       "minLength": 1,

@@ -139,7 +139,7 @@ fn torso(name: &str, lod: u8, segments: usize) -> MeshPart {
         skin: Some(skin),
         max_influences: Some(8),
         morphs: vec![MorphDelta {
-            name: "belly".to_owned(),
+            name: "fablex_sample:belly".to_owned(),
             positions: belly,
             normals: vec![[0.0; 3]; n],
         }],
@@ -159,7 +159,7 @@ pub fn model() -> MeshModel {
             name: "sample/skin.materialbin".to_owned(),
             expected_layout: None,
         }],
-        morph_targets: vec!["belly".to_owned()],
+        morph_targets: vec!["fablex_sample:belly".to_owned()],
     }
 }
 

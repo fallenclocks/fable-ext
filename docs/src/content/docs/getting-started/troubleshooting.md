@@ -384,7 +384,7 @@ The glTF file has something the mesh compiler cannot turn into a game mesh as it
 1. This only appears while building a mod. Ask the mod's author if you see it.
 2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
-*For the mod's author:* Follow the glTF conventions page (triangles, _LOD names, applied transforms, materials).
+*For the mod's author:* Follow the glTF conventions page (triangles, _LOD names, applied transforms, materials, shape keys named after morph channels).
 
 ### `FX-E236`: A mod ships a test mesh the game cannot load
 
@@ -609,15 +609,15 @@ FableExt is single-player only and turns itself off in online sessions until you
 
 ### `FX-E601`: A mod's character data file is broken
 
-One of the mod's character files (character/tags.json or character/bodies.json), or your character exclusion list, has a mistake. That whole file is ignored, so the bodies or tags it adds do not appear.
+One of the mod's character files (character/tags.json, character/bodies.json or character/morphs.json), or your character exclusion list, has a mistake. That whole file is ignored, so the bodies or tags it adds do not appear.
 
 1. Check the mod's Nexus page for an update.
 2. If the message names FableExtMods/_user/character_exclusions.json, fix or delete that file; nothing is excluded until it reads cleanly.
 3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
-*For the mod's author:* Validate the file against `schemas/character_tags.schema.json` or `schemas/character_bodies.schema.json`; IDs you declare must be `<your mod_id>:<name>`.
+*For the mod's author:* Validate the file against `schemas/character_tags.schema.json`, `schemas/character_bodies.schema.json` or `schemas/character_morphs.schema.json`; IDs you declare must be `<your mod_id>:<name>`.
 
-### `FX-E602`: A mod refers to a body, family, tag or file that is not there
+### `FX-E602`: A mod refers to a body, family, tag, morph channel or file that is not there
 
 A mod's character data names something no installed mod provides, or a file it does not ship. The part that refers to it is left out; the rest of the mod works.
 
@@ -838,4 +838,5 @@ The mod's save data per character, or in total, hit FableExt's limit, so that wr
 1. If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib` and `mod_actor_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml.
 
 *For the mod's author:* Store less per actor; keep large shared data in the mod's global co-save.
+
 <!-- END GENERATED -->

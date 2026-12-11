@@ -414,7 +414,7 @@
       "This only appears while building a mod. Ask the mod's author if you see it.",
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
-    "author_fix": "Follow the glTF conventions page (triangles, _LOD names, applied transforms, materials).",
+    "author_fix": "Follow the glTF conventions page (triangles, _LOD names, applied transforms, materials, shape keys named after morph channels).",
     "audience": "author"
   },
   {
@@ -719,18 +719,18 @@
   {
     "code": "FX-E601",
     "title": "A mod's character data file is broken",
-    "meaning": "One of the mod's character files (character/tags.json or character/bodies.json), or your character exclusion list, has a mistake. That whole file is ignored, so the bodies or tags it adds do not appear.",
+    "meaning": "One of the mod's character files (character/tags.json, character/bodies.json or character/morphs.json), or your character exclusion list, has a mistake. That whole file is ignored, so the bodies or tags it adds do not appear.",
     "player_steps": [
       "Check the mod's Nexus page for an update.",
       "If the message names FableExtMods/_user/character_exclusions.json, fix or delete that file; nothing is excluded until it reads cleanly.",
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
-    "author_fix": "Validate the file against `schemas/character_tags.schema.json` or `schemas/character_bodies.schema.json`; IDs you declare must be `<your mod_id>:<name>`.",
+    "author_fix": "Validate the file against `schemas/character_tags.schema.json`, `schemas/character_bodies.schema.json` or `schemas/character_morphs.schema.json`; IDs you declare must be `<your mod_id>:<name>`.",
     "audience": "author"
   },
   {
     "code": "FX-E602",
-    "title": "A mod refers to a body, family, tag or file that is not there",
+    "title": "A mod refers to a body, family, tag, morph channel or file that is not there",
     "meaning": "A mod's character data names something no installed mod provides, or a file it does not ship. The part that refers to it is left out; the rest of the mod works.",
     "player_steps": [
       "If the message names another mod's family or package, install that mod (it is usually listed as a requirement on the Nexus page).",

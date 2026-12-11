@@ -236,6 +236,7 @@ mod tests {
             domain_available: [false; 6],
             interop: Arc::new(InteropRegistry::new()),
             leases: Arc::clone(&leases),
+            morphs: crate::native_morphs::test_morph_host(),
             interop_state: crate::native_interop::NativeInteropState::default(),
         });
         (mgr, leases, fx)

@@ -130,6 +130,32 @@ extern "C" {
 #define FABLEX_VALUE_PTR 12
 
 /**
+ * `morph_set` flag: move along a straight line instead of easing in and out.
+ */
+#define FABLEX_MORPH_LINEAR 1
+
+/**
+ * `morph_set` flag: keep the value for this session only (not in the per-actor co-save).
+ */
+#define FABLEX_MORPH_NO_SAVE 2
+
+/**
+ * `morph_set` result: the actor is loaded and the engine applies it from the next frame.
+ */
+#define FABLEX_MORPH_APPLIED 0
+
+/**
+ * `morph_set` result: the actor is not loaded; the value is applied when its model is ready.
+ */
+#define FABLEX_MORPH_PENDING 1
+
+/**
+ * `morph_set` result: the engine side is not live on this build (`morphs.apply` absent); the
+ * value is kept and saved.
+ */
+#define FABLEX_MORPH_NOT_APPLIED_YET 2
+
+/**
  * Status code returned by FableExt C ABI host and plugin functions.
  */
 enum FablexStatus
@@ -772,6 +798,55 @@ typedef struct FablexHostApi {
                               uint8_t *out_buf,
                               size_t buf_cap,
                               size_t *out_len);
+  /**
+   * Sets `mod_id`'s value on morph channel `channel` (`<mod_id>:<name>`, declared in some
+   * mod's `character/morphs.json`) of actor `actor_id` (a persistent actor ID). The core adds
+   * every mod's value, the channel default and the body's shape defaults, then clamps.
+   *
+   * `over_seconds`: time to reach `value` from the current value (`0` = at once, at most
+   * 3600). `flags`: `FABLEX_MORPH_LINEAR`, `FABLEX_MORPH_NO_SAVE`. `out_status` (may be
+   * `NULL`) receives `FABLEX_MORPH_APPLIED`, `FABLEX_MORPH_PENDING` or
+   * `FABLEX_MORPH_NOT_APPLIED_YET`. Appended in 0.2; check `struct_size`.
+   *
+   * `FablexStatus::ErrNotFound`: no installed mod declares the channel (`FX-E602`).
+   * `FablexStatus::ErrInvalidArg`: a number is out of range. `FablexStatus::ErrQuotaExceeded`:
+   * the per-actor co-save is full. `FablexStatus::ErrPermissionDenied`: the player excluded
+   * the actor from character mods (`FX-I613`).
+   */
+  FablexStatus (*morph_set)(void *host_ctx,
+                            struct FablexStr mod_id,
+                            uint64_t actor_id,
+                            struct FablexStr channel,
+                            float value,
+                            float over_seconds,
+                            uint32_t flags,
+                            uint32_t *out_status);
+  /**
+   * Reads `mod_id`'s own target on `channel` (what it last set) into `*out_value`.
+   * `FablexStatus::ErrNotFound` when it has none or the channel is unknown (appended in 0.2).
+   */
+  FablexStatus (*morph_get)(void *host_ctx,
+                            struct FablexStr mod_id,
+                            uint64_t actor_id,
+                            struct FablexStr channel,
+                            float *out_value);
+  /**
+   * Reads the composed value of `channel` now (every mod, the body, the default) into
+   * `*out_value`. `FablexStatus::ErrNotFound` for an unknown channel (appended in 0.2).
+   */
+  FablexStatus (*morph_value)(void *host_ctx,
+                              struct FablexStr mod_id,
+                              uint64_t actor_id,
+                              struct FablexStr channel,
+                              float *out_value);
+  /**
+   * Removes `mod_id`'s value on `channel`, or on every channel when `channel` is empty,
+   * saved values included. `FablexStatus::ErrNotFound` when it had none (appended in 0.2).
+   */
+  FablexStatus (*morph_clear)(void *host_ctx,
+                              struct FablexStr mod_id,
+                              uint64_t actor_id,
+                              struct FablexStr channel);
 } FablexHostApi;
 
 /**

@@ -315,4 +315,22 @@ pub trait ActorWorld: Send + Sync {
             reason: "per-actor bodies need the engine side (#72)".to_owned(),
         })
     }
+
+    /// Sets composed morph channel weights on a loaded actor: each `(channel, weight)` pair
+    /// is a channel ID (`<mod_id>:<name>`) and its final, clamped value. Only changed channels
+    /// are sent; a model rebuild resets the actor, and the core sends the full set again
+    /// after `actor.model_ready`. Called by the core, never by mods.
+    ///
+    /// Defaults to unsupported: the engine side lands with the `morphs.apply` capability.
+    fn set_morph_weights(
+        &self,
+        handle: ActorHandle,
+        weights: &[(String, f32)],
+    ) -> BridgeResult<()> {
+        let _ = (handle, weights);
+        Err(BridgeError::GameplayUnavailable {
+            feature: "morphs.apply",
+            reason: "runtime morph weights need the engine side (#211)".to_owned(),
+        })
+    }
 }

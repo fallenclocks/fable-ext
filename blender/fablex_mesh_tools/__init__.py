@@ -68,6 +68,13 @@ class FABLEX_SceneSettings(bpy.types.PropertyGroup):
     max_influences: IntProperty(
         name="Max bones per vertex", default=0, min=0, max=16, description="0: the game's limit"
     )
+    morph_namespace: StringProperty(
+        name="Morph channels of",
+        description=(
+            "Mod ID whose morph channels plain shape key names drive (Muscle becomes <mod_id>:muscle). "
+            "Leave empty when shape keys are already named <mod_id>:<name>"
+        ),
+    )
     work_dir: StringProperty(name="Export folder", subtype="DIR_PATH", description="Where glTF files are written")
     build_out: StringProperty(name="Build to", subtype="FILE_PATH", description="Output file (default: in the mod)")
     layout: EnumProperty(name="Layout", items=_layout_items)
@@ -235,7 +242,16 @@ class FABLEX_PT_panel(bpy.types.Panel):
     def draw(self, context):
         s = context.scene.fablex
         col = self.layout.column()
-        for prop in ("mod_dir", "target_path", "family", "skeleton_path", "reference_path", "max_influences", "scope"):
+        for prop in (
+            "mod_dir",
+            "target_path",
+            "family",
+            "skeleton_path",
+            "reference_path",
+            "max_influences",
+            "morph_namespace",
+            "scope",
+        ):
             col.prop(s, prop)
         col.operator(FABLEX_OT_import_skeleton.bl_idname, icon="ARMATURE_DATA")
         row = col.row(align=True)

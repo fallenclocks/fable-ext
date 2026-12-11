@@ -81,7 +81,7 @@ When FableExt reads a mod's folder it never follows links or junctions, and a sc
 
 - **Schema file:** [`mesh_sidecar.schema.json`](/schemas/mesh_sidecar.schema.json)
 - **Read by:** `fablex mesh check` and `fablex mesh build` on a glTF file (`<name>.fablex.json` next to it). The Blender add-on writes it.
-- **Fields:** `schema` (`1`), optional `target`, `family`, `fits`, `slot`, `materials`, `skeleton`, `reference`, `max_influences`. Unknown fields are refused. See [glTF conventions](/architecture/gltf-conventions/).
+- **Fields:** `schema` (`1`), optional `target`, `family`, `fits`, `slot`, `materials`, `morphs`, `skeleton`, `reference`, `max_influences`. Unknown fields are refused. See [glTF conventions](/architecture/gltf-conventions/).
 
 ## 12. Extra bone declarations (`extra_bones.schema.json`)
 
@@ -94,4 +94,10 @@ When FableExt reads a mod's folder it never follows links or junctions, and a sc
 - **Schema file:** [`content.schema.json`](/schemas/content.schema.json)
 - **Read from:** every `*.json` in a mod's `content/` folder. Checked by `fablex check` (`FX-E240` to `FX-W244`).
 - **Fields:** optional `schema_version` (`1`), `items` (each `{ id, template, name?, assets?, ext? }`) and `extend` (each `{ id, ext }` for another mod's record). Unknown fields are refused. See [New items and files](/reference/new-content/).
+
+## 14. Morph channels (`character_morphs.schema.json`)
+
+- **Schema file:** [`character_morphs.schema.json`](/schemas/character_morphs.schema.json)
+- **Location in mod:** `<mod_id>/character/morphs.json`
+- **Fields:** `channels` (`id` in the mod's own namespace, `min`, `max`, `default`, `description`). Any mod may write its own value to a declared channel; values are summed with the default and the body package's `shape_defaults`, then clamped. Errors emit `FX-E601`; writing to an undeclared channel is `FX-E602`. Full guide: [Smooth body morphing](/cookbook/smooth-body-morphing/).
 

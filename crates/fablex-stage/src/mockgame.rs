@@ -504,8 +504,17 @@ pub fn run(options: &MockOptions) -> MockReport {
                 fablex_bridge_api::CAPABILITY_LEASE_AI_PAUSE,
                 fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,
             ])
-            .with_mock_content(),
+            .with_mock_content()
+            .with_mock_actors(),
     );
+    // One player actor, so `fablex.actors.player()`, bodies and morphs have someone to act on.
+    if let Some(world) = mock_bridge.mock_actors() {
+        world.spawn_player(
+            fablex_bridge_api::MockActorSpec::template("hero")
+                .species("human")
+                .body_type("standard"),
+        );
+    }
     let bridge: Arc<dyn EngineBridge> = Arc::clone(&mock_bridge) as Arc<dyn EngineBridge>;
     let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
     let host = Arc::new(ScriptHost::new(ScriptHostOptions {
@@ -576,6 +585,7 @@ pub fn run(options: &MockOptions) -> MockReport {
         domain_available: [true; 6],
         interop: Arc::clone(host.interop()),
         leases: Arc::clone(host.leases()),
+        morphs: Arc::clone(host.morphs()),
         interop_state: crate::native_interop::NativeInteropState::default(),
     });
     // Declared `provides` of every mod, so undeclared interfaces get FX-W110 as in the game.

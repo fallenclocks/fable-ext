@@ -394,6 +394,7 @@ impl CharacterRuntime {
         bridge: &dyn EngineBridge,
         cosave: &Mutex<CoSaveStore>,
         unloaded: &mut Vec<PersistentActorId>,
+        model_ready: &mut Vec<PersistentActorId>,
     ) -> Vec<LogLine> {
         let mut logs = Vec::new();
         let Some(world) = bridge.actor_world() else {
@@ -423,6 +424,7 @@ impl CharacterRuntime {
                         ));
                     }
                     self.refresh_actor(bridge, world, cosave, ev.handle, true, &mut logs);
+                    model_ready.push(ev.id);
                 }
                 ActorEventKind::Unloaded => {
                     unloaded.push(ev.id);

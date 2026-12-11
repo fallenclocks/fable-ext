@@ -29,6 +29,8 @@ mod leases_lua;
 mod lua_pattern;
 mod lua_windows;
 pub mod mod_config;
+pub mod morphs;
+mod morphs_lua;
 mod runtime;
 mod sandbox;
 mod scheduler;
@@ -62,6 +64,9 @@ pub use host::{ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};
 pub use lua_windows::{MAX_WIDGETS_PER_WINDOW, MAX_WINDOWS_PER_MOD};
 pub use mod_config::{ConfigChangeSource, ConfigSetError, ModSettings, CONFIG_CHANGED_TOPIC};
+pub use morphs::{
+    MorphCurve, MorphError, MorphHost, MorphStats, MorphStatus, MorphWrite, MORPHS_CAPABILITY,
+};
 pub use runtime::{ModVmStatus, ScriptLogEntry};
 pub use scheduler::MAX_PENDING_PER_MOD;
 pub use syntax::{check_lua_syntax, check_mod_scripts};

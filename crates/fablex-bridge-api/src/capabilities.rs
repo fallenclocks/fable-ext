@@ -64,6 +64,11 @@ pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
         always: false,
     },
     CapabilityInfo {
+        name: "morphs.apply",
+        meaning: "Morph channel values (`fablex.morphs`) change actors' bodies in game.",
+        always: false,
+    },
+    CapabilityInfo {
         name: "content.items",
         meaning: "New items declared in `content/*.json` are created in game and can be given to the player.",
         always: false,

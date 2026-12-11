@@ -79,6 +79,50 @@ pub fn read_mod_id(mod_dir: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("'{}' has no mod_id", path.display()))
 }
 
+/// Renames morph targets through a sidecar `morphs` map (glTF name to channel ID).
+pub fn rename_morphs(model: &mut MeshModel, map: &std::collections::BTreeMap<String, String>) {
+    if map.is_empty() {
+        return;
+    }
+    let rename = |n: &mut String| {
+        if let Some(to) = map.get(n.as_str()) {
+            n.clone_from(to);
+        }
+    };
+    for n in &mut model.morph_targets {
+        rename(n);
+    }
+    for part in &mut model.meshes {
+        for m in &mut part.morphs {
+            rename(&mut m.name);
+        }
+    }
+}
+
+/// Morph channel IDs declared by `mod_dir` and every other mod next to it.
+#[must_use]
+pub fn declared_morph_channels(mods_dir: &Path, mod_dir: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut dirs: Vec<PathBuf> = vec![mod_dir.to_path_buf()];
+    if let Ok(entries) = fs::read_dir(mods_dir) {
+        dirs.extend(
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.join("manifest.json").is_file()),
+        );
+    }
+    for d in dirs {
+        let Ok(text) = fs::read_to_string(d.join(fablex_character::MORPHS_FILE)) else {
+            continue;
+        };
+        if let Ok(f) = serde_json::from_str::<fablex_character::MorphsFile>(&text) {
+            out.extend(f.channels.into_iter().map(|c| c.id));
+        }
+    }
+    out
+}
+
 /// Bone names of a target skeleton glTF.
 ///
 /// # Errors
@@ -163,6 +207,44 @@ pub fn check_gltf(input: &GltfInput) -> Result<GltfCheck, String> {
         }
     }
 
+    // Morph targets: rename through the sidecar, then check each is driven by a channel.
+    rename_morphs(&mut model, &sidecar.data.morphs);
+    let mut morph_diags = Vec::new();
+    if !model.morph_targets.is_empty() {
+        let channels: Option<BTreeSet<String>> = input
+            .mod_dir
+            .as_deref()
+            .map(|dir| declared_morph_channels(dir.parent().unwrap_or(dir), dir));
+        for target in &model.morph_targets {
+            let linked = match &channels {
+                Some(c) => c.contains(target),
+                None => fablex_character::ids::split_namespaced(target).is_ok(),
+            };
+            if linked {
+                continue;
+            }
+            let why = if channels.is_some() {
+                format!("No installed mod declares a morph channel named '{target}', so nothing will drive this shape in game. It is kept in the mesh.")
+            } else {
+                format!("'{target}' is not named like a morph channel (`<mod_id>:<name>`), so nothing will drive this shape in game. It is kept in the mesh.")
+            };
+            morph_diags.push(mk(
+                ErrorCode::FxE235,
+                Severity::Warning,
+                Some(target),
+                format!("Morph target '{target}' is not linked to a morph channel"),
+                why,
+                "Name the shape key after a channel declared in a mod's character/morphs.json (for example `my_mod:muscle`), or map it in the sidecar's `morphs`.",
+            ));
+        }
+        if channels.is_none() {
+            notes.push(
+                "No mod folder given (--mod), so morph targets were only checked for channel-shaped names, not against declared channels."
+                    .to_owned(),
+            );
+        }
+    }
+
     // Target skeleton.
     let skeleton_path = input
         .skeleton
@@ -243,6 +325,7 @@ pub fn check_gltf(input: &GltfInput) -> Result<GltfCheck, String> {
         ctx.default_max_influences = m;
     }
     diagnostics.extend(lint(&model, &ctx));
+    diagnostics.extend(morph_diags);
 
     Ok(GltfCheck {
         model,

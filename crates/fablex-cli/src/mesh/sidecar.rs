@@ -40,6 +40,10 @@ pub struct MeshSidecar {
     /// glTF material name to game material path.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub materials: BTreeMap<String, String>,
+    /// glTF morph target (shape key) name to the morph channel (`<mod_id>:<name>`) that
+    /// drives it. Targets already named like a channel need no entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub morphs: BTreeMap<String, String>,
     /// Target skeleton: a glTF written by `fablex mesh export --skeleton-only` on this machine.
     /// Relative to the sidecar. Never shipped in a mod.
     #[serde(default, skip_serializing_if = "Option::is_none")]

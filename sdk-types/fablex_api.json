@@ -616,6 +616,175 @@
       ]
     },
     {
+      "path": "fablex.morphs.set",
+      "signature": "fablex.morphs.set(actor, channel, value, opts)",
+      "description": "Sets this mod's value on a morph channel of an actor. Every mod's value is added to the channel default and the body's shape defaults, then clamped to the channel range. Returns \"applied\", \"pending\" (the actor is not loaded; applied when its model is ready) or \"not_applied_yet\" (no `morphs.apply` capability yet; kept and saved), or nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "optional": false,
+          "description": "`<mod_id>:<name>` declared in some mod's character/morphs.json"
+        },
+        {
+          "name": "value",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "opts",
+          "type": "FablexMorphOptions",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "\"applied\"|\"pending\"|\"not_applied_yet\"|nil",
+          "name": "status",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.morphs.get",
+      "signature": "fablex.morphs.get(actor, channel)",
+      "description": "This mod's own target on the channel (what it last set), or nil.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "number?",
+          "name": "",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.morphs.value",
+      "signature": "fablex.morphs.value(actor, channel)",
+      "description": "The channel's composed value now: every mod, the body and the default, clamped.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "number?",
+          "name": "",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.morphs.clear",
+      "signature": "fablex.morphs.clear(actor, channel)",
+      "description": "Removes this mod's value on one channel, or on every channel when `channel` is nil, saved values included. Returns true if there was any.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "channel",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean?",
+          "name": "",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.morphs.channels",
+      "signature": "fablex.morphs.channels()",
+      "description": "Every channel declared by an installed mod.",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexMorphChannelInfo[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.morphs.explain",
+      "signature": "fablex.morphs.explain(actor)",
+      "description": "Per channel: the value, the default, the body's share and each mod's contribution.",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "table<string, table>",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.hooks.on",
       "signature": "fablex.hooks.on(hook_point, callback, priority)",
       "description": "Runs `callback` at a game hook point. Lower `priority` runs first (default 0); equal priorities run in registration order. Return `\"cancel\"` or `\"stop_propagation\"` to change what happens next, or nothing to continue.",
@@ -2777,6 +2946,78 @@
       "fields": []
     },
     {
+      "name": "FablexMorphChannelInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "`<mod_id>:<name>`"
+        },
+        {
+          "name": "mod",
+          "type": "string",
+          "optional": false,
+          "description": "declaring mod"
+        },
+        {
+          "name": "min",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "max",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "default",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "description",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexMorphOptions",
+      "description": "",
+      "fields": [
+        {
+          "name": "over",
+          "type": "number",
+          "optional": true,
+          "description": "seconds to reach the value (default 0: at once; at most 3600)"
+        },
+        {
+          "name": "curve",
+          "type": "\"smooth\"|\"linear\"",
+          "optional": true,
+          "description": "transition curve (default \"smooth\")"
+        },
+        {
+          "name": "save",
+          "type": "boolean",
+          "optional": true,
+          "description": "keep it in this mod's per-actor co-save (default true)"
+        }
+      ]
+    },
+    {
+      "name": "FablexMorphs",
+      "path": "fablex.morphs",
+      "description": "",
+      "fields": []
+    },
+    {
       "name": "FablexHookContext",
       "description": "",
       "fields": [
@@ -3516,6 +3757,12 @@
         {
           "name": "bodies",
           "type": "FablexBodies",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "morphs",
+          "type": "FablexMorphs",
           "optional": false,
           "description": ""
         },

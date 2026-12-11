@@ -1,0 +1,12 @@
+{
+  "$schema": "https://fable-ext.dev/schemas/character_morphs.schema.json",
+  "channels": [
+    {
+      "id": "lua-muscle-morph:muscle",
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "description": "Arm, chest and back muscle. 0 is the game's body, 1 is fully muscular. Body meshes carry a shape key with this name."
+    }
+  ]
+}

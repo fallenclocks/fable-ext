@@ -62,6 +62,16 @@ teaches = ["checking a domain before use", "fablex.events", "world_ready hook"]
 expect = ["(world_ready) settlement=bowerstone"]
 
 [[example]]
+dir = "lua-muscle-morph"
+title = "Muscle Morph"
+language = "Lua"
+level = "Intermediate"
+summary = "The hero grows more muscular as strength rises, changing smoothly over time like the classic Fable games. Declares a morph channel and keeps the value with the save."
+teaches = ["character/morphs.json", "fablex.morphs", "fablex.actors.player", "fablex.stats"]
+tutorial = "/cookbook/smooth-body-morphing/"
+expect = ["Muscle Morph loaded", "Muscle heading to 0.60", "Muscle on screen: 0.60"]
+
+[[example]]
 dir = "hero-morph-unlocker"
 title = "Hero Morph Unlocker"
 language = "Rust"

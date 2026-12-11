@@ -776,6 +776,22 @@ impl MeshRule for BadValues {
                     ));
                 }
             }
+            for m in &part.morphs {
+                let bad_d = bad(&mut m.positions.iter().chain(&m.normals).flatten().copied());
+                if bad_d > 0 {
+                    issues.push(format!(
+                        "morph target '{}' has {bad_d} non-finite offsets",
+                        m.name
+                    ));
+                }
+                if m.positions.len() != n {
+                    issues.push(format!(
+                        "morph target '{}' has {} position offsets for {n} vertices",
+                        m.name,
+                        m.positions.len()
+                    ));
+                }
+            }
             if part.indices.len() % 3 != 0 {
                 issues.push(format!(
                     "{} indices is not a whole number of triangles",
@@ -798,6 +814,29 @@ impl MeshRule for BadValues {
                     format!("Mesh '{}' has invalid values", mesh_label(part)),
                     format!("{}. The game can crash or draw spikes across the screen.", issues.join("; ")),
                     "Re-export the mesh; apply all transforms and remove NaN vertices (Blender: Mesh > Clean Up).",
+                ));
+            }
+            let flat: Vec<&str> = part
+                .morphs
+                .iter()
+                .filter(|m| {
+                    !m.positions.is_empty() && m.positions.iter().flatten().all(|v| *v == 0.0)
+                })
+                .map(|m| m.name.as_str())
+                .collect();
+            if !flat.is_empty() {
+                out.push(diag(
+                    ctx,
+                    self.code(),
+                    Severity::Warning,
+                    Some(mesh_label(part)),
+                    format!(
+                        "Mesh '{}' has morph targets that move nothing: {}",
+                        mesh_label(part),
+                        flat.join(", ")
+                    ),
+                    "Every offset is zero, so driving the channel changes nothing on this mesh.".to_owned(),
+                    "Sculpt the shape key in Blender, or delete it if this part should not follow the channel.",
                 ));
             }
         }

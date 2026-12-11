@@ -323,6 +323,66 @@ function FablexBodies.assign(actor, package, opts) end
 ---@return boolean
 function FablexBodies.clear(actor) end
 
+---@class FablexMorphChannelInfo
+---@field id string `<mod_id>:<name>`
+---@field mod string declaring mod
+---@field min number
+---@field max number
+---@field default number
+---@field description string
+
+---@class FablexMorphOptions
+---@field over? number seconds to reach the value (default 0: at once; at most 3600)
+---@field curve? "smooth"|"linear" transition curve (default "smooth")
+---@field save? boolean keep it in this mod's per-actor co-save (default true)
+
+---@class FablexMorphs
+local FablexMorphs = {}
+
+---Sets this mod's value on a morph channel of an actor. Every mod's value is added to the
+---channel default and the body's shape defaults, then clamped to the channel range.
+---Returns "applied", "pending" (the actor is not loaded; applied when its model is
+---ready) or "not_applied_yet" (no `morphs.apply` capability yet; kept and saved), or
+---nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).
+---@param actor FablexActorRef
+---@param channel string `<mod_id>:<name>` declared in some mod's character/morphs.json
+---@param value number
+---@param opts? FablexMorphOptions
+---@return "applied"|"pending"|"not_applied_yet"|nil status
+---@return string? error
+function FablexMorphs.set(actor, channel, value, opts) end
+
+---This mod's own target on the channel (what it last set), or nil.
+---@param actor FablexActorRef
+---@param channel string
+---@return number?
+---@return string? error
+function FablexMorphs.get(actor, channel) end
+
+---The channel's composed value now: every mod, the body and the default, clamped.
+---@param actor FablexActorRef
+---@param channel string
+---@return number?
+---@return string? error
+function FablexMorphs.value(actor, channel) end
+
+---Removes this mod's value on one channel, or on every channel when `channel` is nil,
+---saved values included. Returns true if there was any.
+---@param actor FablexActorRef
+---@param channel? string
+---@return boolean?
+---@return string? error
+function FablexMorphs.clear(actor, channel) end
+
+---Every channel declared by an installed mod.
+---@return FablexMorphChannelInfo[]
+function FablexMorphs.channels() end
+
+---Per channel: the value, the default, the body's share and each mod's contribution.
+---@param actor FablexActorRef
+---@return table<string, table>
+function FablexMorphs.explain(actor) end
+
 ---@class FablexHookContext
 ---@field hook_point FablexHookPoint
 ---@field dt_seconds number
@@ -776,6 +836,7 @@ local FablexDomains = {}
 ---@field actors FablexActors
 ---@field tags FablexTags
 ---@field bodies FablexBodies
+---@field morphs FablexMorphs
 ---@field leases FablexLeases
 fablex = {}
 fablex.log = FablexLog
@@ -790,6 +851,7 @@ fablex.interop = FablexInterop
 fablex.actors = FablexActors
 fablex.tags = FablexTags
 fablex.bodies = FablexBodies
+fablex.morphs = FablexMorphs
 fablex.leases = FablexLeases
 
 ---True when the running engine bridge offers capability `name`
@@ -1097,3 +1159,43 @@ function FablexUi.create_window(spec) end
 ---@class FablexApi
 ---@field ui FablexUi
 fablex.ui = FablexUi
+
+---New items that mods declare in content/*.json. Records are read-only. Every mod
+---sees every record, so a framework mod can find the ones carrying its ext keys.
+---@class FablexContent
+local FablexContent = {}
+
+---@class FablexContentRecord
+---@field id string Full ID, "<mod_id>:<name>".
+---@field kind string What the record adds ("item").
+---@field mod string Mod that declared it.
+---@field template string Full ID of the item it copies.
+---@field name? string Display name, if set.
+---@field created boolean Whether the game created it (false until the item table is mapped).
+---@field assets table<string, string> Asset role to virtual path.
+---@field ext table<string, any> Framework data, keyed "<framework>/<key>".
+
+---Whether new items are created in the running game build (capability content.items).
+---@return boolean
+function FablexContent.is_available() end
+
+---The record with this full ID, or nil.
+---@param id string
+---@return FablexContentRecord|nil record
+function FablexContent.get(id) end
+
+---Full IDs of loaded records, templates before the records that copy them.
+---Filter keys: kind, mod, ext (records that carry that ext key).
+---@param filter? {kind?: string, mod?: string, ext?: string}
+---@return string[]
+function FablexContent.list(filter) end
+
+---One ext value of a record, or nil.
+---@param id string
+---@param key string
+---@return any
+function FablexContent.ext(id, key) end
+
+---@class FablexApi
+---@field content FablexContent
+fablex.content = FablexContent

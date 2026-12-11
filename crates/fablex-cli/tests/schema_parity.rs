@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use fablex_cli::schemas::{
     SchemaKind, SchemaSuite, CHARACTER_BODIES_SCHEMA_JSON, CHARACTER_EXCLUSIONS_SCHEMA_JSON,
-    CHARACTER_TAGS_SCHEMA_JSON, CONFIG_UI_SCHEMA_JSON, CONTENT_SCHEMA_JSON,
-    EXTRA_BONES_SCHEMA_JSON, LOAD_ORDER_SCHEMA_JSON, MANIFEST_SCHEMA_JSON, MESH_INFO_SCHEMA_JSON,
-    MESH_SIDECAR_SCHEMA_JSON, MESH_SURVEY_SCHEMA_JSON, PATCH_SCHEMA_JSON,
+    CHARACTER_MORPHS_SCHEMA_JSON, CHARACTER_TAGS_SCHEMA_JSON, CONFIG_UI_SCHEMA_JSON,
+    CONTENT_SCHEMA_JSON, EXTRA_BONES_SCHEMA_JSON, LOAD_ORDER_SCHEMA_JSON, MANIFEST_SCHEMA_JSON,
+    MESH_INFO_SCHEMA_JSON, MESH_SIDECAR_SCHEMA_JSON, MESH_SURVEY_SCHEMA_JSON, PATCH_SCHEMA_JSON,
 };
 use fablex_scene::{LoadOrderFile, ModManifest, PatchDocument};
 use serde_json::json;
@@ -39,6 +39,7 @@ fn embedded_schemas_match_repo_schema_files_byte_for_byte() {
         ("content.schema.json", CONTENT_SCHEMA_JSON),
         ("character_tags.schema.json", CHARACTER_TAGS_SCHEMA_JSON),
         ("character_bodies.schema.json", CHARACTER_BODIES_SCHEMA_JSON),
+        ("character_morphs.schema.json", CHARACTER_MORPHS_SCHEMA_JSON),
         (
             "character_exclusions.schema.json",
             CHARACTER_EXCLUSIONS_SCHEMA_JSON,

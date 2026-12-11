@@ -72,6 +72,22 @@ pub const FABLEX_VALUE_BOOL: u32 = 11;
 /// `resolve_field` value type: 64-bit pointer.
 pub const FABLEX_VALUE_PTR: u32 = 12;
 
+/// `morph_set` flag: move along a straight line instead of easing in and out.
+pub const FABLEX_MORPH_LINEAR: u32 = 1;
+
+/// `morph_set` flag: keep the value for this session only (not in the per-actor co-save).
+pub const FABLEX_MORPH_NO_SAVE: u32 = 2;
+
+/// `morph_set` result: the actor is loaded and the engine applies it from the next frame.
+pub const FABLEX_MORPH_APPLIED: u32 = 0;
+
+/// `morph_set` result: the actor is not loaded; the value is applied when its model is ready.
+pub const FABLEX_MORPH_PENDING: u32 = 1;
+
+/// `morph_set` result: the engine side is not live on this build (`morphs.apply` absent); the
+/// value is kept and saved.
+pub const FABLEX_MORPH_NOT_APPLIED_YET: u32 = 2;
+
 /// Exported C symbol name required on Tier 3 native plugin dynamic libraries.
 pub const FABLEX_PLUGIN_ENTRY_SYMBOL: &str = "fablex_plugin_entry";
 

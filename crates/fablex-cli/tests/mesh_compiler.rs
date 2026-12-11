@@ -342,6 +342,7 @@ fn sidecar_schema_matches_the_struct() {
         fits: vec!["other:body".into()],
         slot: Some("mod:tail".into()),
         materials: [("Skin".to_owned(), "a/b.materialbin".to_owned())].into(),
+        morphs: [("Belly".to_owned(), "mod:belly".to_owned())].into(),
         skeleton: Some("s.glb".into()),
         reference: Some("r.json".into()),
         max_influences: Some(4),

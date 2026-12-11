@@ -977,6 +977,47 @@ pub fn explain_lines(info: &JsonValue) -> Vec<String> {
         }
         out.push(line);
     }
+    if let Some(morphs) = info["morphs"].as_object() {
+        for (channel, m) in morphs {
+            let parts: Vec<String> = m["contributions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|c| {
+                    let moving = c["seconds_left"].as_f64().unwrap_or(0.0);
+                    let mut p =
+                        format!("{} {:.3}", s(&c["mod"]), c["value"].as_f64().unwrap_or(0.0));
+                    if moving > 0.0 {
+                        p.push_str(&format!(
+                            " -> {:.3} in {moving:.1} s",
+                            c["target"].as_f64().unwrap_or(0.0)
+                        ));
+                    }
+                    p
+                })
+                .collect();
+            let mut line = format!(
+                "  morph: {channel} = {:.3}",
+                m["value"].as_f64().unwrap_or(0.0)
+            );
+            if let Some(b) = m["body"].as_object() {
+                line.push_str(&format!(
+                    " (body {} {:.3})",
+                    b.get("package").and_then(|v| v.as_str()).unwrap_or("?"),
+                    b.get("value")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0)
+                ));
+            }
+            if !parts.is_empty() {
+                line.push_str(&format!(" from {}", parts.join(", ")));
+            }
+            if m["clamped"].as_bool() == Some(true) {
+                line.push_str(" [clamped]");
+            }
+            out.push(line);
+        }
+    }
     out
 }
 

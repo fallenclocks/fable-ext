@@ -989,3 +989,58 @@ if player and fablex.bodies.clear(player) then
   fablex.log.info("removed this mod's body choice")
 end
 '''
+
+# fablex.morphs --------------------------------------------------------------------------------
+
+["fablex.morphs.set"]
+example = '''
+local player = fablex.actors.player()
+if player then
+  -- Grow 0.1 more muscular over 20 seconds, smoothly.
+  local now = fablex.morphs.get(player, "my_mod:muscle") or 0
+  local status, err = fablex.morphs.set(player, "my_mod:muscle", now + 0.1, { over = 20 })
+  if status == nil then
+    fablex.log.warn(err)
+  end
+end
+'''
+
+["fablex.morphs.get"]
+example = '''
+local player = fablex.actors.player()
+local mine = player and fablex.morphs.get(player, "my_mod:muscle")
+fablex.log.info("this mod's muscle value: " .. tostring(mine))
+'''
+
+["fablex.morphs.value"]
+example = '''
+local player = fablex.actors.player()
+if player then
+  fablex.log.info("muscle on screen: " .. tostring(fablex.morphs.value(player, "my_mod:muscle")))
+end
+'''
+
+["fablex.morphs.clear"]
+example = '''
+local player = fablex.actors.player()
+if player and fablex.morphs.clear(player) then
+  fablex.log.info("removed this mod's morph values")
+end
+'''
+
+["fablex.morphs.channels"]
+example = '''
+for _, ch in ipairs(fablex.morphs.channels()) do
+  fablex.log.info(ch.id .. " (" .. ch.min .. " to " .. ch.max .. ") from " .. ch.mod)
+end
+'''
+
+["fablex.morphs.explain"]
+example = '''
+local player = fablex.actors.player()
+if player then
+  for channel, info in pairs(fablex.morphs.explain(player)) do
+    fablex.log.info(channel .. " = " .. info.value .. " from " .. #info.contributions .. " mod(s)")
+  end
+end
+'''

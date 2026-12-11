@@ -19,6 +19,7 @@ use crate::bodies::{
 use crate::condition::{referenced_tags, Condition, CustomConditions, EvalCtx};
 use crate::exclusions::{ExclusionList, EXCLUSIONS_FILE};
 use crate::ids::{is_own, namespace, split_namespaced, CORE_NAMESPACE};
+use crate::morphs::{MorphRegistry, MorphsFile, MORPHS_FILE};
 use crate::rules::{Decision, Rule};
 use crate::tags::{
     builtin_tags, is_builtin, TagIndex, TagInterner, TagSet, TagTarget, TagsFile, TAGS_FILE,
@@ -85,6 +86,7 @@ pub struct CharacterData {
     defined: BTreeMap<String, DefinedTag>,
     index: TagIndex,
     bodies: BodyRegistry,
+    morphs: MorphRegistry,
     exclusions: ExclusionList,
     custom: CustomConditions,
     load_order: Vec<String>,
@@ -162,6 +164,7 @@ fn schema_for(path: &Path) -> &'static str {
     match path.file_name().and_then(|n| n.to_str()) {
         Some("tags.json") => "character_tags.schema.json",
         Some("bodies.json") => "character_bodies.schema.json",
+        Some("morphs.json") => "character_morphs.schema.json",
         _ => "character_exclusions.schema.json",
     }
 }
@@ -201,8 +204,8 @@ impl CharacterData {
         (list, diags)
     }
 
-    /// Loads and checks every mod's `character/tags.json` and `character/bodies.json`, in load
-    /// order. `bones` reads mesh skeletons for the `FX-E603` check ([`NoMeshBones`] skips it).
+    /// Loads and checks every mod's `character/tags.json`, `character/bodies.json` and
+    /// `character/morphs.json`, in load order. `bones` reads mesh skeletons for the `FX-E603` check ([`NoMeshBones`] skips it).
     #[must_use]
     pub fn load(
         mods: &[CharacterModInput],
@@ -235,7 +238,36 @@ impl CharacterData {
                 read_json::<BodiesFile>(&path, &m.mod_id, &mut diags).map(|f| (i, m, path, f))
             })
             .collect();
-        data.files_loaded = tag_files.len() + body_files.len();
+        let morph_files: Vec<(&CharacterModInput, PathBuf, MorphsFile)> = mods
+            .iter()
+            .filter_map(|m| {
+                let path = m.mod_dir.join(MORPHS_FILE);
+                read_json::<MorphsFile>(&path, &m.mod_id, &mut diags).map(|f| (m, path, f))
+            })
+            .collect();
+        data.files_loaded = tag_files.len() + body_files.len() + morph_files.len();
+
+        // 0. Morph channels.
+        for (m, path, file) in &morph_files {
+            for def in &file.channels {
+                if let Err(why) = data.morphs.check_def(def, &m.mod_id) {
+                    diags.push(diag(
+                        ErrorCode::FxE601,
+                        Severity::Error,
+                        format!("Invalid morph channel in mod '{}'", m.mod_id),
+                        &[&m.mod_id],
+                        why,
+                        format!(
+                            "Declare channels as {}:<name> with min < max and the default inside the range; the channel is left out until then.",
+                            m.mod_id
+                        ),
+                        path,
+                    ));
+                    continue;
+                }
+                data.morphs.insert(def.clone(), &m.mod_id);
+            }
+        }
 
         // 1. Tag definitions.
         for (_, m, path, file) in &tag_files {
@@ -742,7 +774,30 @@ impl CharacterData {
         &self.defined
     }
 
-    /// Body data.
+    /// Declared morph channels.
+    #[must_use]
+    pub fn morphs(&self) -> &MorphRegistry {
+        &self.morphs
+    }
+
+    /// The `shape_defaults` of a body package that name declared morph channels.
+    #[must_use]
+    pub fn package_morph_defaults(&self, package: &str) -> std::collections::BTreeMap<String, f32> {
+        self.bodies
+            .packages
+            .get(package)
+            .map(|p| {
+                p.def
+                    .shape_defaults
+                    .iter()
+                    .filter(|(k, _)| self.morphs.get(k).is_some())
+                    .map(|(k, v)| (k.clone(), *v as f32))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Body packages, families and rules.
     #[must_use]
     pub fn bodies(&self) -> &BodyRegistry {
         &self.bodies
