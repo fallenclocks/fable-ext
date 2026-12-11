@@ -35,6 +35,7 @@ fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame 
 
 - Each input is a mod folder (with `manifest.json`) or a mods folder holding several; the default is the current folder. Several mods run together, so cross-mod events work.
 - The mock engine has every RPG domain and the gameplay functions (`fablex.player`, `fablex.inventory`, `fablex.stats`) enabled, backed by in-memory state. Native plugins see no RPG domains yet, as in the game.
+- The mock clock starts at 08:00 on day 1 and runs one in-game minute per real second. Thirty frames after `on_world_ready` the mock player sleeps 8 hours, so `fablex.world.on_time_skipped` handlers run in every session. Lua windows (`fablex.ui.create_window`) are registered and listed with their hotkeys, but not drawn.
 - A session runs `on_init`, `on_world_pre_init`, then `--frames` frames (default 120 at 60 FPS) with `on_world_ready` on frame `--world-ready-frame` (default 1), then `on_shutdown`. Every `fablex.log` line and native log line is printed with its frame number.
 - `--watch` keeps running at about 60 FPS and hot-reloads a mod when you save a `.lua` file under `scripts/`, its `config.defaults.toml`, or its file in `_config/`. A file with a syntax error is reported with its line and the previous version keeps running.
 - `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A plugin that fails to load or a script that stops on an error also fails the run, which makes `fablex run` a one-line CI test for a mod.

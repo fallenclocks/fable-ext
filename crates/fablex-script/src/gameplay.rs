@@ -348,7 +348,58 @@ fn build_stats_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
     Ok(tbl)
 }
 
-/// Installs `player`, `inventory` and `stats` into the `fablex` table.
+/// Event topic announced once per clock jump (sleep, waiting, fast travel).
+pub const TIME_SKIPPED_TOPIC: &str = "world.time_skipped";
+
+fn build_world_table(lua: &Lua, host: &Arc<HostShared>, events: &Table) -> LuaResult<Table> {
+    let tbl = lua.create_table()?;
+    let h = Arc::clone(host);
+    tbl.raw_set(
+        "is_available",
+        lua.create_function(move |_, ()| {
+            Ok(h.engine_bridge
+                .query_gameplay()
+                .is_some_and(|g| g.game_time_hours().is_ok()))
+        })?,
+    )?;
+
+    const HOURS: &str = "fablex.world.game_time_hours";
+    bind(lua, &tbl, host, HOURS, |_, g, ()| {
+        g.game_time_hours().map_err(bridge_err(HOURS))
+    })?;
+
+    const DAY: &str = "fablex.world.game_day";
+    bind(lua, &tbl, host, DAY, |_, g, ()| {
+        let h = g.game_time_hours().map_err(bridge_err(DAY))?;
+        Ok((h / 24.0).floor() as i64 + 1)
+    })?;
+
+    const TOD: &str = "fablex.world.time_of_day";
+    bind(lua, &tbl, host, TOD, |_, g, ()| {
+        let h = g.game_time_hours().map_err(bridge_err(TOD))?;
+        Ok(h.rem_euclid(24.0))
+    })?;
+
+    let on: mlua::Function = events.raw_get("on")?;
+    let on_skipped: mlua::Function = lua
+        .load(
+            r#"
+local on, topic = ...
+return function(fn)
+  if type(fn) ~= "function" then
+    error("fablex.world.on_time_skipped: expected a function (got " .. type(fn) .. ")", 2)
+  end
+  return on(topic, function(ev) fn(ev) end)
+end
+"#,
+        )
+        .set_name("=fablex.world")
+        .call((on, TIME_SKIPPED_TOPIC))?;
+    tbl.raw_set("on_time_skipped", on_skipped)?;
+    Ok(tbl)
+}
+
+/// Installs `player`, `inventory`, `stats` and `world` into the `fablex` table.
 pub(crate) fn install_gameplay_bindings(
     lua: &Lua,
     fablex_tbl: &Table,
@@ -358,6 +409,8 @@ pub(crate) fn install_gameplay_bindings(
     fablex_tbl.raw_set("player", build_player_table(lua, host, mod_id)?)?;
     fablex_tbl.raw_set("inventory", build_inventory_table(lua, host)?)?;
     fablex_tbl.raw_set("stats", build_stats_table(lua, host)?)?;
+    let events: Table = fablex_tbl.raw_get("events")?;
+    fablex_tbl.raw_set("world", build_world_table(lua, host, &events)?)?;
     Ok(())
 }
 
@@ -460,11 +513,48 @@ function FablexStats.set(stat_id, value) end
 ---@return string[]
 function FablexStats.known_stats() end
 
+---In-game clock. Hours count from midnight at the start of day 1 and only move
+---forward. Until the clock is mapped for the running build, is_available() returns
+---false and the other getters raise an error.
+---@class FablexWorld
+local FablexWorld = {}
+
+---Whether the in-game clock is mapped for the running game build.
+---@return boolean
+function FablexWorld.is_available() end
+
+---Hours since midnight on day 1 (32.5 is 08:30 on day 2).
+---@return number hours
+function FablexWorld.game_time_hours() end
+
+---Current in-game day, starting at 1.
+---@return integer day
+function FablexWorld.game_day() end
+
+---Hour of the current day, 0 up to (not including) 24.
+---@return number hours
+function FablexWorld.time_of_day() end
+
+---@class FablexTimeSkip
+---@field hours number Length of the jump in hours
+---@field from_hours number Clock before the jump
+---@field to_hours number Clock after the jump
+---@field reason "sleep"|"wait"|"fast_travel"|"other"
+
+---Calls `fn` on the next tick after each clock jump (sleeping, waiting, fast travel).
+---Normal passing of time is not reported. Same as fablex.events.on("world.time_skipped", fn);
+---returns the subscription ID for fablex.events.off.
+---@param fn fun(ev: FablexTimeSkip)
+---@return integer subscription_id
+function FablexWorld.on_time_skipped(fn) end
+
 ---@class FablexApi
 ---@field player FablexPlayer
 ---@field inventory FablexInventory
 ---@field stats FablexStats
+---@field world FablexWorld
 fablex.player = FablexPlayer
 fablex.inventory = FablexInventory
 fablex.stats = FablexStats
+fablex.world = FablexWorld
 "#;

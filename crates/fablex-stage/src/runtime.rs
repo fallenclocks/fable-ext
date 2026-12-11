@@ -639,6 +639,28 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         (rerun.outcome, disabled_mods)
     };
 
+    // FX-W070: one plain line for players when the game build is newer than the ID table.
+    if let Some(res) = addressing.resolution() {
+        let steam_build = Some(bridge.build_info().steam_build_id).filter(|b| *b != 0);
+        if let Some(msg) =
+            crate::addressing::game_update_notice(res, steam_build, required.disabled.len())
+        {
+            emit_log(
+                &mods_dir,
+                cw,
+                &serde_json::json!({
+                    "code": "FX-W070",
+                    "level": "warn",
+                    "component": "fablex-addrlib",
+                    "message": msg,
+                    "exe_sha256": res.exe_sha256,
+                    "table_version": res.table_version,
+                })
+                .to_string(),
+            );
+        }
+    }
+
     // Patched cache files and VFS overrides must be live before the game opens any file.
     if let Err(err) = materialize_cache_and_vfs(
         &mods_dir,
@@ -816,6 +838,10 @@ fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     script_host.set_addressing(
         crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
     );
+    // `fablex.ui` windows for Lua mods; without the overlay they stay inert objects.
+    if rt.flags.overlay_enabled {
+        script_host.set_overlay_ui(Some(Arc::clone(rt.bridge.overlay_ui())));
+    }
     script_host.set_frame_settings(fablex_script::FrameSettings {
         budget: std::time::Duration::from_micros(rt.boot_cfg.lua_frame_budget_us),
         slow_mod: std::time::Duration::from_micros(rt.boot_cfg.lua_slow_mod_us),

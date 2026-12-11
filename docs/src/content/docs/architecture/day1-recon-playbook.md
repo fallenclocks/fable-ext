@@ -154,3 +154,18 @@ cargo test --manifest-path examples/hero-morph-unlocker/Cargo.toml
 ### 4. Survey the Game's Types with the Explorer
 
 Press **F9** (or run `types` in the console) and fill in the survey in [Game Object Explorer: release-day survey](/reference/explorer/#release-day-survey): how many RTTI types there are, whether the engine has its own type registry or reflection tables, whether the game database can serve as the data explorer, and which singletons hold the player and world. The self-test case `explorer.index` reports the type count and confirms memory reads work.
+
+## Week One: Gameplay Seams to Map
+
+After the lifecycle IDs (#141), the week-one gameplay recon (#147) also looks for these seams. Each one is a place many unrelated mods want to observe or adjust, so each becomes an address-library ID candidate and, later, a core event or value pipeline. Record classes, vtables and candidate IDs only, under the usual rule: no game code, string dumps or binaries in the repo.
+
+| Seam | What to find | Who needs it |
+| :--- | :--- | :--- |
+| Damage calculation | The function that turns an attack into a final damage number, with attacker, target and damage kind | Damage multipliers, difficulty mods, god mode, combat overhauls |
+| Lethal transition | Where an actor goes from "damaged" to "dying", before death is final | Essential NPCs, bleed-out and revive mods, kill cams |
+| Equip change and its reason | The equip/unequip path, and what caused it (player, script, cutscene, death, swap) | Outfit managers, transmog, body frameworks reapplying after a change |
+| Finisher start | The entry point of finishing moves and paired kills | Animation replacers, finisher toggles, photo modes |
+| Per-instance item IDs | Whether each item in an inventory has its own ID, and where it lives | Item enchant and rename mods, per-item co-save data |
+| Indoors flag | How the game knows the player is inside a building or dungeon | Weather and lighting mods, survival needs, camera mods |
+| Actor list for radius queries | The loaded-actor list or spatial grid near the player | Area effects, NPC overhauls, "who is nearby" queries |
+| Game clock and time skips | The in-game clock, day counter, and the sleep, wait and fast-travel paths that jump it | `fablex.world.game_time_hours()` and `fablex.world.on_time_skipped` (#166) |

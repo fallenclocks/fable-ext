@@ -9,6 +9,7 @@ export const sidebar = [
       { label: 'Installation & Proton', slug: 'getting-started/installation' },
       { label: 'Troubleshooting', slug: 'getting-started/troubleshooting' },
       { label: 'Player FAQ', slug: 'getting-started/faq' },
+      { label: 'When Fable updates', slug: 'getting-started/game-updates' },
       { label: 'Verifying Downloads', slug: 'getting-started/verifying-downloads' },
       { label: 'Vortex Diagnostics (post-launch)', slug: 'getting-started/vortex' },
       { label: 'Getting help', slug: 'getting-started/help' },
