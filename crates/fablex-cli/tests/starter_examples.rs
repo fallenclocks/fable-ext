@@ -79,7 +79,11 @@ fn check_accepts_a_single_mod_folder() {
         .current_dir(tmp.path())
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let out = Command::new(fablex_exe())
         .args(["check", ".", "--json"])
         .current_dir(tmp.path().join("my-prices"))
