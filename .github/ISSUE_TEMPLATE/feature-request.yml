@@ -1,0 +1,38 @@
+name: Feature request
+description: Something FableExt should let mods do, or something that would make modding easier.
+title: "[Request] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        FableExt is the shared base that other mods build on, so requests that help many mods fit best. A feature for players alone usually belongs in a separate mod; if FableExt is missing something that mod would need, that part is a good request.
+
+        Search [open issues](https://github.com/fallenclocks/fable-ext/issues) first, and add a 👍 to an existing request rather than opening a new one.
+  - type: dropdown
+    id: who
+    attributes:
+      label: Who is this for
+      options:
+        - Mod authors (Lua)
+        - Mod authors (native: Rust, C, C++)
+        - Players
+        - Mod manager or tool authors
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you're trying to do
+      description: The mod or task you have in mind, and where FableExt gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help
+      description: An API, a CLI command, a docs page... A sketch of the Lua or C call you'd like is welcome.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds you've tried
