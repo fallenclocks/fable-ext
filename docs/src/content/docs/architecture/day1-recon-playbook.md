@@ -151,6 +151,10 @@ fablex pack examples/hero-morph-unlocker --fomod --out hero-morph-unlocker.zip
 cargo test --manifest-path examples/hero-morph-unlocker/Cargo.toml
 ```
 
+### 4. Survey the Game's Types with the Explorer
+
+Press **F9** (or run `types` in the console) and fill in the survey in [Game Object Explorer: release-day survey](/reference/explorer/#release-day-survey): how many RTTI types there are, whether the engine has its own type registry or reflection tables, whether the game database can serve as the data explorer, and which singletons hold the player and world. The self-test case `explorer.index` reports the type count and confirms memory reads work.
+
 ## Week One: Gameplay Seams to Map
 
 After the lifecycle IDs (#141), the week-one gameplay recon (#147) also looks for these seams. Each one is a place many unrelated mods want to observe or adjust, so each becomes an address-library ID candidate and, later, a core event or value pipeline. Record classes, vtables and candidate IDs only, under the usual rule: no game code, string dumps or binaries in the repo.

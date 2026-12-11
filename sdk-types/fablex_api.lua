@@ -602,6 +602,38 @@ function FablexAddr.hook(id, callback) end
 ---@return boolean removed
 function FablexAddr.unhook(handle) end
 
+---Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this
+---game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches:
+---never hard-code them.
+---@param id string
+---@return integer? offset
+---@return string? value_type
+---@return string? error
+function FablexAddr.field(id) end
+
+---Reads field `id` of the object at `object` (an address from a hook argument,
+---`deref` or another pointer field). Unreadable memory returns nil and an error.
+---@param object integer
+---@param id string
+---@return (integer|number|boolean)? value
+---@return string? error
+function FablexAddr.read_field(object, id) end
+
+---Writes field `id` of the object at `object`. Only writable data is changed, never code.
+---@param object integer
+---@param id string
+---@param value integer|number|boolean
+---@return true? ok
+---@return string? error
+function FablexAddr.write_field(object, id, value) end
+
+---Reads the pointer stored at a `data` ID, such as a global singleton
+---(`world.player_singleton`).
+---@param id string
+---@return integer? pointer
+---@return string? error
+function FablexAddr.deref(id) end
+
 ---@class FablexInterop
 local FablexInterop = {}
 

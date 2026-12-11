@@ -1357,6 +1357,129 @@
       ]
     },
     {
+      "path": "fablex.addr.field",
+      "signature": "fablex.addr.field(id)",
+      "description": "Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches: never hard-code them.",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer?",
+          "name": "offset",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "value_type",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.addr.read_field",
+      "signature": "fablex.addr.read_field(object, id)",
+      "description": "Reads field `id` of the object at `object` (an address from a hook argument, `deref` or another pointer field). Unreadable memory returns nil and an error.",
+      "params": [
+        {
+          "name": "object",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "(integer|number|boolean)?",
+          "name": "value",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.addr.write_field",
+      "signature": "fablex.addr.write_field(object, id, value)",
+      "description": "Writes field `id` of the object at `object`. Only writable data is changed, never code.",
+      "params": [
+        {
+          "name": "object",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "integer|number|boolean",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "true?",
+          "name": "ok",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.addr.deref",
+      "signature": "fablex.addr.deref(id)",
+      "description": "Reads the pointer stored at a `data` ID, such as a global singleton (`world.player_singleton`).",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer?",
+          "name": "pointer",
+          "description": ""
+        },
+        {
+          "type": "string?",
+          "name": "error",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.interop.provide",
       "signature": "fablex.interop.provide(name, version, handlers)",
       "description": "Publishes interface `<this mod id>/<name>`. Only valid while this mod's scripts load. Declare it in the manifest's `provides` table so other mods can require it. Each handler receives one JSON-like argument and returns one JSON-like result.",

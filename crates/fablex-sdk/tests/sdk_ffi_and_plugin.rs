@@ -187,6 +187,7 @@ impl FakeHostState {
             cosave_actor_get: Some(fake_cosave_actor_get),
             cosave_actor_set: Some(fake_cosave_actor_set),
             cosave_actor_delete: None,
+            resolve_field: Some(fake_resolve_field),
         }
     }
 
@@ -292,6 +293,27 @@ unsafe extern "C" fn fake_cosave_actor_set(
     s.actor_cosave
         .insert(k, unsafe { value.as_slice() }.unwrap().to_vec());
     FablexStatus::Ok
+}
+
+unsafe extern "C" fn fake_resolve_field(
+    _ctx: *mut c_void,
+    _mod_id: FablexStr,
+    id: FablexStr,
+    out_offset: *mut u32,
+    out_type: *mut u32,
+) -> FablexStatus {
+    match unsafe { id.as_str() } {
+        Ok("character.health") => {
+            unsafe {
+                *out_offset = 0x130;
+                if !out_type.is_null() {
+                    *out_type = fablex_abi::FABLEX_VALUE_F32;
+                }
+            }
+            FablexStatus::Ok
+        }
+        _ => FablexStatus::ErrNotFound,
+    }
 }
 
 unsafe extern "C" fn fake_resolve_id(
@@ -2120,6 +2142,10 @@ fn host_api_resolve_id_and_missing_optional_pointers() {
         0x1_4000_1234
     );
     assert!(api.resolve_id("nope.missing").is_err());
+    let health = api.resolve_field("character.health").unwrap();
+    assert_eq!(health.offset, 0x130);
+    assert_eq!(health.value_type, fablex_abi::FABLEX_VALUE_F32);
+    assert!(api.resolve_field("player.apply_damage").is_err());
     assert!(matches!(
         api.build_info_json(),
         Err(fablex_sdk::SdkError::MissingFunctionPointer {

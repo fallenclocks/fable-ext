@@ -76,6 +76,8 @@ impl Resolution {
     }
 
     /// Returns the absolute address of `id` for a module loaded at `base`.
+    ///
+    /// For a `field_offset` ID this is meaningless; use [`Self::rva`] (the offset) instead.
     #[must_use]
     pub fn address(&self, id: &str, base: u64) -> Option<u64> {
         self.rva(id).map(|r| r.to_address(base))
@@ -133,6 +135,7 @@ pub(crate) fn check_kind(image: &PeImage<'_>, kind: IdKind, rva: Rva) -> Result<
         IdKind::Function => image.is_code(rva64),
         IdKind::Data => image.section_for(rva64).is_some(),
         IdKind::Vtable => image.section_for(rva64).is_some_and(|s| !s.is_executable()),
+        IdKind::FieldOffset => rva.0 <= crate::sig::MAX_FIELD_OFFSET,
     };
     if ok {
         Ok(())
@@ -141,6 +144,7 @@ pub(crate) fn check_kind(image: &PeImage<'_>, kind: IdKind, rva: Rva) -> Result<
             IdKind::Function => "an executable section",
             IdKind::Data => "any section",
             IdKind::Vtable => "a data section",
+            IdKind::FieldOffset => "the field offset range (0..=0x100000)",
         };
         Err(format!("RVA {rva} is not inside {expected}"))
     }

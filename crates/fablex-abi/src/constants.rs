@@ -36,6 +36,42 @@ pub const FABLEX_DOMAIN_COMBAT: u32 = 5;
 /// Domain identifier for the `0.x-experimental` World domain (`FablexWorldV0`).
 pub const FABLEX_DOMAIN_WORLD: u32 = 6;
 
+/// `resolve_field` value type: signed 8-bit integer.
+pub const FABLEX_VALUE_I8: u32 = 1;
+
+/// `resolve_field` value type: unsigned 8-bit integer.
+pub const FABLEX_VALUE_U8: u32 = 2;
+
+/// `resolve_field` value type: signed 16-bit integer.
+pub const FABLEX_VALUE_I16: u32 = 3;
+
+/// `resolve_field` value type: unsigned 16-bit integer.
+pub const FABLEX_VALUE_U16: u32 = 4;
+
+/// `resolve_field` value type: signed 32-bit integer.
+pub const FABLEX_VALUE_I32: u32 = 5;
+
+/// `resolve_field` value type: unsigned 32-bit integer.
+pub const FABLEX_VALUE_U32: u32 = 6;
+
+/// `resolve_field` value type: signed 64-bit integer.
+pub const FABLEX_VALUE_I64: u32 = 7;
+
+/// `resolve_field` value type: unsigned 64-bit integer.
+pub const FABLEX_VALUE_U64: u32 = 8;
+
+/// `resolve_field` value type: 32-bit float.
+pub const FABLEX_VALUE_F32: u32 = 9;
+
+/// `resolve_field` value type: 64-bit float.
+pub const FABLEX_VALUE_F64: u32 = 10;
+
+/// `resolve_field` value type: one-byte boolean.
+pub const FABLEX_VALUE_BOOL: u32 = 11;
+
+/// `resolve_field` value type: 64-bit pointer.
+pub const FABLEX_VALUE_PTR: u32 = 12;
+
 /// Exported C symbol name required on Tier 3 native plugin dynamic libraries.
 pub const FABLEX_PLUGIN_ENTRY_SYMBOL: &str = "fablex_plugin_entry";
 

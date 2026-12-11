@@ -381,6 +381,18 @@ pub fn run_check_pipeline_with(
         }
     }
 
+    // 4b. Native plugins that probably read struct fields at raw offsets (FX-E305).
+    if let Some(table) = load_id_table(mods_dir) {
+        for resolved in &outcome.resolved_mods {
+            diagnostics.extend(check_field_ids(
+                &resolved.mod_id,
+                &resolved.manifest,
+                &table,
+                resolved.mod_dir.as_deref(),
+            ));
+        }
+    }
+
     // 5. Asset paths that differ only by letter case (FX-E233).
     diagnostics.extend(crate::mesh::lint::case_only_path_collisions(
         &shipped_assets,
@@ -396,6 +408,88 @@ pub fn run_check_pipeline_with(
         CheckReport::from_parts(outcome.report.load_order, diagnostics, strict)
             .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r))),
     )
+}
+
+/// The ID table next to the mods (`<mods_dir>/_bin/fablex-ids.json`), if there is one.
+fn load_id_table(mods_dir: &Path) -> Option<fablex_addrlib::IdTable> {
+    let path = mods_dir.join("_bin").join("fablex-ids.json");
+    fablex_addrlib::IdTable::load(&path).ok()
+}
+
+/// `FX-E305`: a mod with native plugins that uses IDs in an area (the first segment, such
+/// as `character` in `character.apply_damage`) where the table has `field_offset` IDs, but
+/// declares none of them. Such plugins usually read fields at hard-coded offsets, which
+/// break on the next game patch while the address library still says the mod is fine.
+#[must_use]
+pub fn check_field_ids(
+    mod_id: &str,
+    manifest: &fablex_scene::ModManifest,
+    table: &fablex_addrlib::IdTable,
+    mod_dir: Option<&Path>,
+) -> Vec<Diagnostic> {
+    use fablex_addrlib::IdKind;
+    let has_plugins = manifest
+        .tiers
+        .as_ref()
+        .is_some_and(|t| !t.plugins.is_empty());
+    if !has_plugins || manifest.requires_ids.is_empty() {
+        return Vec::new();
+    }
+    let is_field = |id: &str| {
+        table
+            .ids
+            .get(id)
+            .is_some_and(|e| e.kind == IdKind::FieldOffset)
+    };
+    if manifest.requires_ids.iter().any(|id| is_field(id)) {
+        return Vec::new();
+    }
+    let area = |id: &str| id.split('.').next().unwrap_or("").to_owned();
+    let mut areas: Vec<String> = manifest
+        .requires_ids
+        .iter()
+        .map(|id| area(id))
+        .filter(|a| {
+            table
+                .ids
+                .iter()
+                .any(|(id, e)| e.kind == IdKind::FieldOffset && &area(id) == a)
+        })
+        .collect();
+    areas.sort();
+    areas.dedup();
+    if areas.is_empty() {
+        return Vec::new();
+    }
+    let examples: Vec<&str> = table
+        .ids
+        .iter()
+        .filter(|(id, e)| e.kind == IdKind::FieldOffset && areas.contains(&area(id)))
+        .map(|(id, _)| id.as_str())
+        .take(4)
+        .collect();
+    let mut diag = Diagnostic::new(
+        ErrorCode::FxE305,
+        Severity::Warning,
+        format!(
+            "Mod '{mod_id}' has native plugins that use {} IDs but declares no field IDs",
+            areas.join(", ")
+        ),
+        vec![mod_id.to_owned()],
+        format!(
+            "The ID table has field IDs for this area (for example {}). A plugin that reads \
+             these fields at fixed offsets breaks when a game patch moves them, even though \
+             its function IDs still resolve.",
+            examples.join(", ")
+        ),
+        "Read fields with HostApi::resolve_field (C: host->resolve_field) and list the field \
+         IDs in requires_ids. Raw offsets are unsupported."
+            .to_owned(),
+    );
+    if let Some(dir) = mod_dir {
+        diag = diag.with_location(dir.join("manifest.json").display().to_string());
+    }
+    vec![diag]
 }
 
 fn collect_preceding_bxml_bases(
@@ -812,5 +906,47 @@ pub fn validate_config_ui(
             )
             .with_location(loc.clone()),
         );
+    }
+}
+
+#[cfg(test)]
+mod field_id_tests {
+    use super::*;
+
+    fn manifest(plugins: bool, ids: &[&str]) -> fablex_scene::ModManifest {
+        let mut v = serde_json::json!({
+            "schema_version": 1,
+            "mod_id": "mm",
+            "name": "mm",
+            "version": "1.0.0",
+            "abi_version": "0.2",
+            "requires_ids": ids,
+        });
+        if plugins {
+            v["tiers"] = serde_json::json!({ "plugins": ["plugins/m.dll"] });
+        }
+        fablex_scene::ModManifest::from_json_value(v, Some("mm"), None).unwrap()
+    }
+
+    #[test]
+    fn warns_only_for_native_plugins_without_field_ids_in_a_field_area() {
+        let table = fablex_addrlib::MockWorld::table();
+        let warn = check_field_ids(
+            "m",
+            &manifest(true, &["character.apply_damage"]),
+            &table,
+            None,
+        );
+        assert_eq!(warn.len(), 1);
+        assert_eq!(warn[0].code, ErrorCode::FxE305);
+        assert!(warn[0].to_string().contains("character"), "{}", warn[0]);
+        // Declaring a field ID, being Lua-only, or using an area without fields is fine.
+        for m in [
+            manifest(true, &["character.apply_damage", "character.health"]),
+            manifest(false, &["character.apply_damage"]),
+            manifest(true, &["world.player_singleton"]),
+        ] {
+            assert!(check_field_ids("m", &m, &table, None).is_empty());
+        }
     }
 }

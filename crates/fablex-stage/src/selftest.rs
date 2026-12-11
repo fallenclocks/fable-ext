@@ -270,6 +270,13 @@ pub const CATALOGUE: &[CaseDef] = &[
         Gate::Live,
         Source::Runtime,
     ),
+    // Object explorer.
+    case(
+        "explorer.index",
+        "Explorer indexed the game's RTTI types and reads game memory",
+        Gate::Live,
+        Source::Runtime,
+    ),
     // Lua test mod.
     case(
         "lua.boot",

@@ -36,7 +36,10 @@ Lines you type run on the next frame, inside the same per-frame Lua budget as mo
 | `help` | List commands. |
 | `mods` | List loaded mods with `active` or `quarantined` status, then a `quarantined:` summary line. |
 | `perf` | Each Lua mod's per-frame cost, slowest first: average, last and peak milliseconds, runs, runs postponed by the shared budget (`late`), per-tick overruns (`over`), throttle interval (`every`), and pending timers and tasks. The first line shows `[lua]` settings. |
-| `ids [filter]` | List IDs from the address-library layer: name, `resolved` or `unresolved`, and address. The filter is a case-insensitive substring. Prints `no ID source available` when none is configured. |
+| `ids [filter]` | List address library IDs: name, kind (`function`, `data`, `vtable`, `field` with its type), `resolved` or `unresolved`, the address or field offset, and where it came from (`table`, `cache`, `scan`) or why it failed. The filter is a case-insensitive substring. |
+| `types [filter]` | List the game's classes found through RTTI, with vtable slot and field counts. See [Game Object Explorer](/reference/explorer/). |
+| `type <name>` | One class: bases, vtable slots (labelled with the IDs that point at them), known fields, IDs and live instances. |
+| `inspect <0xaddr or data ID>` | Read-only view of a live object: its type, known field values and first words. |
 | `actor list` | List loaded actors (up to 200): handle, template and persistent ID. |
 | `actor explain player` or `actor explain <handle>` | Why the actor looks the way it does: facts, tags, equipment, the body that won with its mod, rule and reason, any code, and every rule that lost. See [Character data](/reference/character-data/#why-does-this-actor-look-like-this). |
 | `clear` | Clear the visible buffer. |

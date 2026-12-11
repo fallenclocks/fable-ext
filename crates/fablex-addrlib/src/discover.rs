@@ -566,7 +566,7 @@ pub fn self_check(image: &PeImage<'_>, samples: usize) -> SelfCheckReport {
                         report.pattern_lengths.push(len);
                     }
                 }
-                Signature::VtableSlot { .. } => {}
+                Signature::VtableSlot { .. } | Signature::FieldDisp { .. } => {}
             }
         }
         if sref {
@@ -758,5 +758,122 @@ mod tests {
         assert_eq!(decorate_type_name("Player"), ".?AVPlayer@@");
         assert_eq!(decorate_type_name("game::Player"), ".?AVPlayer@game@@");
         assert_eq!(decorate_type_name(".?AUFoo@@"), ".?AUFoo@@");
+    }
+}
+
+/// Finds where the displacement `field_offset` sits inside the instruction at `insn`:
+/// returns `(disp_at, size)`, preferring a 32-bit displacement.
+#[must_use]
+pub fn find_field_disp(image: &PeImage<'_>, insn: Rva, field_offset: u32) -> Option<(u8, u8)> {
+    let code = image.read(insn, 15).or_else(|| image.read(insn, 8))?;
+    let disp32 = (1..code.len().saturating_sub(3)).find(|&k| {
+        u32::from_le_bytes([code[k], code[k + 1], code[k + 2], code[k + 3]]) == field_offset
+    });
+    if let Some(k) = disp32 {
+        return Some((k as u8, 4));
+    }
+    if field_offset < 0x80 {
+        // A ModRM byte with mod=01 (disp8) comes right before the displacement.
+        return (2..code.len().min(8))
+            .find(|&k| u32::from(code[k]) == field_offset && code[k - 1] & 0xC0 == 0x40)
+            .map(|k| (k as u8, 1));
+    }
+    None
+}
+
+/// Proposes a `field_disp` signature for the instruction at `insn`, which reads the field
+/// at byte offset `field_offset` (seen in a disassembler or with `fablex addrlib find
+/// --rva`). The pattern wildcards the displacement and moving operands, starts at the
+/// instruction or up to 32 bytes before it, and must resolve back to `field_offset`.
+pub fn propose_field_signature(
+    image: &PeImage<'_>,
+    insn: Rva,
+    field_offset: u32,
+) -> Result<Signature, String> {
+    if !image.is_code(u64::from(insn.0)) {
+        return Err(format!("{insn} is not in an executable section"));
+    }
+    let (disp_at, size) = find_field_disp(image, insn, field_offset).ok_or_else(|| {
+        format!("the instruction at {insn} has no displacement equal to 0x{field_offset:X}")
+    })?;
+    let mut last = String::from("no bytes at the instruction");
+    for back in [0u32, 8, 16, 32] {
+        let Some(start) = insn.0.checked_sub(back) else {
+            break;
+        };
+        if !image.is_code(u64::from(start)) {
+            continue;
+        }
+        for len in PATTERN_LENGTHS {
+            let Some(code) = image.read(Rva(start), len) else {
+                break;
+            };
+            let mut parts: Vec<String> = wildcard_pattern(code)
+                .split(' ')
+                .map(str::to_owned)
+                .collect();
+            let first = (back + u32::from(disp_at)) as usize;
+            for p in parts.iter_mut().skip(first).take(usize::from(size)) {
+                *p = "??".to_owned();
+            }
+            while parts.last().is_some_and(|p| p == "??") {
+                parts.pop();
+            }
+            let concrete = parts.iter().filter(|p| *p != "??").count();
+            if concrete < 8 || parts.len() < first {
+                last = format!("{len}-byte pattern has only {concrete} fixed bytes");
+                continue;
+            }
+            let sig: Signature = match serde_json::from_value(serde_json::json!({
+                "kind": "field_disp",
+                "pattern": parts.join(" "),
+                "offset": back,
+                "disp_at": disp_at,
+                "size": size,
+            })) {
+                Ok(s) => s,
+                Err(e) => {
+                    last = e.to_string();
+                    continue;
+                }
+            };
+            match sig.resolve(image) {
+                Ok(v) if v.0 == field_offset => return Ok(sig),
+                Ok(v) => last = format!("pattern resolved to offset {v}"),
+                Err(e) => last = e.to_string(),
+            }
+        }
+    }
+    Err(format!("no unique field signature: {last}"))
+}
+
+#[cfg(test)]
+mod field_tests {
+    use super::*;
+    use crate::mockworld::MockWorld;
+    use crate::testing::section_rva;
+
+    #[test]
+    fn proposes_signatures_that_survive_a_field_move() {
+        let world = MockWorld::new(0, 0);
+        let bytes = world.image_file();
+        let image = PeImage::from_file_bytes(&bytes).unwrap();
+        // `movss xmm0, [rcx+disp32]` of character.health sits at .text + 0x204.
+        let insn = Rva(section_rva(0) + 0x204);
+        assert_eq!(find_field_disp(&image, insn, 0x130), Some((4, 4)));
+        let sig = propose_field_signature(&image, insn, 0x130).unwrap();
+        assert!(sig.describe().contains("??"), "{}", sig.describe());
+
+        let moved = MockWorld::new(0x10, 0x40);
+        let moved_bytes = moved.image_file();
+        let moved_image = PeImage::from_file_bytes(&moved_bytes).unwrap();
+        assert_eq!(sig.resolve(&moved_image).unwrap().0, 0x170);
+
+        // disp8 form (`mov eax, [rcx+8]` of inventory.count at .text + 0x386).
+        assert_eq!(
+            find_field_disp(&image, Rva(section_rva(0) + 0x386), 8),
+            Some((2, 1))
+        );
+        assert!(propose_field_signature(&image, insn, 0x999).is_err());
     }
 }

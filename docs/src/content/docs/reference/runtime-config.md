@@ -35,6 +35,8 @@ stage1_fallback_seconds = 30
 overlay_enabled = false   # off by default; FX-E310 only when turned off on purpose
 console_enabled = true    # the in-game console window (needs the overlay)
 console_hotkey = "Grave"  # key that opens it: "F1", "Insert", "Ctrl+Shift+K", "~" ...
+explorer_enabled = true   # the game object explorer window (needs the overlay)
+explorer_hotkey = "F9"    # key that opens it
 
 [settings_menu]           # optional mod settings menu; needs the overlay
 enabled = true
