@@ -1462,8 +1462,112 @@ mod tests {
         );
     }
 
+    /// Serializes tests that swap the process-wide active host (`set_active`).
+    static ACTIVE_HOST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// What a native plugin does at load, through the C ABI only: resolve a function ID
+    /// and a field ID. The same compiled code runs against every build below.
+    fn plugin_on_load() -> Result<(u64, u32), fablex_abi::FablexStatus> {
+        use fablex_abi::{FablexStatus, FablexStr};
+        let mut address = 0u64;
+        let (mut offset, mut ty) = (0u32, 0u32);
+        // SAFETY: valid strings and out-pointers for the duration of each call.
+        let st = unsafe {
+            ffi::host_resolve_id(
+                core::ptr::null_mut(),
+                FablexStr::from_str("era_plugin"),
+                FablexStr::from_str("character.apply_damage"),
+                &mut address,
+            )
+        };
+        if st != FablexStatus::Ok {
+            return Err(st);
+        }
+        // SAFETY: as above.
+        let st = unsafe {
+            ffi::host_resolve_field(
+                core::ptr::null_mut(),
+                FablexStr::from_str("era_plugin"),
+                FablexStr::from_str("character.health"),
+                &mut offset,
+                &mut ty,
+            )
+        };
+        if st != FablexStatus::Ok {
+            return Err(st);
+        }
+        Ok((address, offset))
+    }
+
+    /// One native build across ID tables (issue #107): a plugin that only uses IDs keeps
+    /// working on a later game build with a newer table, with no rebuild. The code moved
+    /// and a struct grew between the two builds; the plugin's code is the same.
+    #[test]
+    fn one_plugin_build_works_across_builds_and_id_tables() {
+        use fablex_addrlib::MockWorld;
+        let _lock = ACTIVE_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let old_world = MockWorld::new(0, 0);
+        let new_world = MockWorld::new(0x20, 0x30);
+        let old_table = MockWorld::table();
+        let mut new_table = MockWorld::table();
+        new_table.table_version += 1;
+
+        let mut seen = Vec::new();
+        for (world, table) in [(&old_world, &old_table), (&new_world, &new_table)] {
+            set_active(Some(Arc::new(boot_mock(world, table))));
+            let got = plugin_on_load();
+            set_active(None);
+            let (address, offset) = got.expect("plugin resolves its IDs");
+            // The address points at the real function on this build ...
+            let rva = usize::try_from(address - world.load_base()).unwrap();
+            assert_eq!(
+                &world.image_mapped()[rva..rva + 5],
+                &[0x48, 0x89, 0x6C, 0x24, 0x10],
+                "apply_damage prologue"
+            );
+            // ... and the field offset is this build's.
+            assert_eq!(offset, world.offsets.health);
+            seen.push((address, offset));
+        }
+        assert_eq!(seen[1].0 - seen[0].0, 0x20, "function moved with the code");
+        assert_eq!(seen[1].1 - seen[0].1, 0x30, "field moved with the struct");
+    }
+
+    /// An ID the new table no longer has fails only for the mods that require it; other
+    /// mods, and plugins that do not use it, load as before.
+    #[test]
+    fn id_dropped_from_new_table_disables_only_its_mods() {
+        use fablex_addrlib::MockWorld;
+        let _lock = ACTIVE_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let world = MockWorld::new(0x20, 0x30);
+        let mut table = MockWorld::table();
+        table.table_version += 1;
+        assert!(table.ids.remove("character.health").is_some());
+        let host = Arc::new(boot_mock(&world, &table));
+
+        let out = host.filter_required_ids(vec![
+            field_mod("needs_health", &["character.health"]),
+            field_mod("needs_gold", &["player.gold"]),
+            field_mod("needs_nothing", &[]),
+        ]);
+        assert_eq!(out.disabled, ["needs_health"]);
+        let kept: Vec<_> = out.kept.iter().map(|m| m.mod_id.as_str()).collect();
+        assert_eq!(kept, ["needs_gold", "needs_nothing"]);
+        assert!(out.diagnostics[0].to_string().contains("FX-E304"));
+        assert!(out.diagnostics[0].to_string().contains("character.health"));
+
+        // A plugin that calls resolve for the dropped ID gets a clean "not found", no crash.
+        set_active(Some(Arc::clone(&host)));
+        let got = plugin_on_load();
+        set_active(None);
+        assert_eq!(got, Err(fablex_abi::FablexStatus::ErrNotFound));
+    }
+
     #[test]
     fn native_resolve_field_reports_offset_and_type() {
+        let _lock = ACTIVE_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         use fablex_abi::{FablexStatus, FablexStr};
         let world = fablex_addrlib::MockWorld::new(0, 0x10);
         let host = Arc::new(boot_mock(&world, &fablex_addrlib::MockWorld::table()));
