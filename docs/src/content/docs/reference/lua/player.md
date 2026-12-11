@@ -116,7 +116,7 @@ local mult = fablex.player.get_damage_multiplier()
 fablex.player.set_damage_multiplier(multiplier)
 ```
 
-Scales damage the player deals (0 to 1000, 1 is normal).
+Scales damage the player deals (0 to 1000, 1 is normal). Each mod's multiplier is kept separately and they multiply together (two mods at 2 give 4); 1 removes this mod's share. get_damage_multiplier returns the combined value.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -150,7 +150,7 @@ local on = fablex.player.get_god_mode()
 fablex.player.set_god_mode(enabled)
 ```
 
-Makes the player ignore incoming damage.
+Makes the player ignore incoming damage. God mode stays on while any mod has it on; false only withdraws this mod's request.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

@@ -443,6 +443,11 @@ pub fn run(options: &MockOptions) -> MockReport {
         cosave: Arc::clone(&cosave),
         config_override_dir: config_dir.clone(),
     }));
+    // The mock game's address library: field IDs and `deref` work on its heap
+    // (`fablex explore --mock` shows the same objects). Hooks are refused: no code runs.
+    host.set_addressing(Some(Arc::new(fablex_addrlib::MockAddressing::new(Arc::new(
+        fablex_addrlib::MockWorld::new(0, 0),
+    ))) as Arc<dyn fablex_addrlib::Addressing>));
 
     let width = mods
         .iter()
@@ -696,6 +701,30 @@ mod tests {
             .find(|l| l.message == "potions=3")
             .unwrap();
         assert_eq!(ready.frame, 1, "world ready fires on frame 1 by default");
+    }
+
+    #[test]
+    fn field_ids_work_in_the_mock_game() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(
+            tmp.path(),
+            "gold_demo",
+            r#"
+            function on_world_ready()
+              local player = assert(fablex.addr.deref("world.player_singleton"))
+              local gold = fablex.addr.read_field(player, "player.gold")
+              fablex.addr.write_field(player, "player.gold", gold + 100)
+              fablex.log.info("gold=" .. fablex.addr.read_field(player, "player.gold"))
+            end
+            "#,
+        );
+        let manifest = dir.join("manifest.json");
+        let mut m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+        m["requires_ids"] = serde_json::json!(["world.player_singleton", "player.gold"]);
+        std::fs::write(&manifest, m.to_string()).unwrap();
+        let report = run(&opts(vec![dir], &["gold=350"]));
+        assert!(report.passed(), "{report:?}");
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod codegen;
 pub mod console;
 pub mod deprecation;
 pub mod events;
+pub mod explorer_text;
 pub mod frame;
 mod gameplay;
 pub mod host;

@@ -409,6 +409,13 @@ The mod needs a piece of game code that FableExt has not found on your game vers
 
 *For the mod's author:* List only the IDs you really need in `requires_ids`.
 
+### `FX-E305`: A native plugin probably reads game data at fixed offsets
+
+The plugin uses address IDs in an area where FableExt has field IDs, but declares none. Fixed offsets break when a game patch moves a field, even though the plugin still loads.
+
+1. Read fields with resolve_field (Rust: HostApi::resolve_field) and list the field IDs in requires_ids.
+2. See the address library reference: field offsets.
+
 ### `FX-E310`: The in-game overlay is off on purpose
 
 The overlay (console and settings menu) is off because of safe mode or `ui.overlay_enabled = false`. Mods still work.
@@ -650,6 +657,10 @@ A test setting is on. Players should not see this.
 
 The message names the key that opens it.
 
+### `FX-I051`: The object explorer is ready
+
+The message names the key that opens it.
+
 ### `FX-I060`: FableExt hooked a game save, load or world-loaded function
 
 Normal. Mod save data and world-ready events now come straight from the game.
@@ -676,6 +687,12 @@ Scripts will not run. This usually means another overlay or graphics wrapper got
 The key in `ui.console_hotkey` is not valid or is already used, so the default key (Grave / `~`) is used.
 
 1. Fix `console_hotkey` under `[ui]` in FableExtMods/_config/fablex.toml, for example "F1".
+
+### `FX-W051`: The object explorer hotkey setting is invalid
+
+The key in `ui.explorer_hotkey` is not valid or is already used, so the default key (F9) is used.
+
+1. Fix `explorer_hotkey` under `[ui]` in FableExtMods/_config/fablex.toml, for example "F8".
 
 ### `FX-W060`: Mod save data was skipped for one save
 

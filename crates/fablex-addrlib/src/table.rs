@@ -36,7 +36,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AddrlibError;
 use crate::rva::Rva;
-use crate::sig::Signature;
+use crate::sig::{Signature, MAX_FIELD_OFFSET};
+use fablex_bridge_api::ValueType;
 
 /// Current ID table format version.
 pub const ID_TABLE_FORMAT: u32 = 1;
@@ -51,6 +52,34 @@ pub enum IdKind {
     Data,
     /// A vtable; must land in a data section.
     Vtable,
+    /// A field of a type: the value is a byte offset inside the object, not an RVA.
+    /// Needs a [`FieldSpec`] and `field_disp` signatures.
+    FieldOffset,
+}
+
+impl IdKind {
+    /// Name as written in the table (`function`, `field_offset`, ...).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Function => "function",
+            Self::Data => "data",
+            Self::Vtable => "vtable",
+            Self::FieldOffset => "field_offset",
+        }
+    }
+}
+
+/// The type and value type of a `field_offset` ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldSpec {
+    /// Type that declares the field: a decorated RTTI name (`.?AVPlayerCharacter@@`) or a
+    /// readable one (`PlayerCharacter`) for types without RTTI.
+    pub owner: String,
+    /// Scalar type of the field.
+    #[serde(rename = "type")]
+    pub value_type: ValueType,
 }
 
 /// Definition of one stable ID.
@@ -68,6 +97,9 @@ pub struct IdEntry {
     /// integer argument holds it and how it is encoded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_arg: Option<PathArg>,
+    /// Owner type and value type; required for `field_offset` IDs, refused on others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<FieldSpec>,
 }
 
 /// Highest argument index a [`PathArg`] may name (lifecycle hooks forward eight).
@@ -214,12 +246,42 @@ impl IdTable {
                     ));
                 }
             }
+            let is_field = entry.kind == IdKind::FieldOffset;
+            match (&entry.field, is_field) {
+                (None, true) => {
+                    return bad(format!(
+                        "field_offset ID '{name}' needs \"field\": {{ \"owner\", \"type\" }}"
+                    ))
+                }
+                (Some(_), false) => {
+                    return bad(format!(
+                        "ID '{name}' has a \"field\" block but its kind is not field_offset"
+                    ))
+                }
+                (Some(f), true) if f.owner.trim().is_empty() => {
+                    return bad(format!("field_offset ID '{name}' has an empty owner type"))
+                }
+                _ => {}
+            }
+            if is_field && entry.path_arg.is_some() {
+                return bad(format!("field_offset ID '{name}' cannot have a path_arg"));
+            }
             if entry.signatures.is_empty() {
                 return bad(format!("ID '{name}' needs at least one fallback signature"));
             }
             for (idx, sig) in entry.signatures.iter().enumerate() {
                 if let Err(why) = sig.validate() {
                     return bad(format!("ID '{name}' signature #{idx}: {why}"));
+                }
+                if sig.is_field() != is_field {
+                    return bad(format!(
+                        "ID '{name}' signature #{idx}: {}",
+                        if is_field {
+                            "a field_offset ID only takes field_disp signatures"
+                        } else {
+                            "field_disp signatures belong to field_offset IDs"
+                        }
+                    ));
                 }
             }
         }
@@ -229,9 +291,14 @@ impl IdTable {
                     "build key '{hash}' is not a lowercase SHA-256 hex digest"
                 ));
             }
-            for id in build.offsets.keys() {
-                if !self.ids.contains_key(id) {
+            for (id, value) in &build.offsets {
+                let Some(entry) = self.ids.get(id) else {
                     return bad(format!("build {hash} lists unknown ID '{id}'"));
+                };
+                if entry.kind == IdKind::FieldOffset && value.0 > MAX_FIELD_OFFSET {
+                    return bad(format!(
+                        "build {hash}: field offset {value} of '{id}' is above {MAX_FIELD_OFFSET:#X}"
+                    ));
                 }
             }
         }

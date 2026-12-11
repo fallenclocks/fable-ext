@@ -16,6 +16,7 @@ pub mod capabilities;
 pub mod contract;
 pub mod domains;
 pub mod error;
+pub mod explorer;
 pub mod gameplay;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
@@ -24,6 +25,7 @@ pub mod mock_actors;
 pub mod overlay_ui;
 pub mod pattern;
 pub mod types;
+pub mod value_pipeline;
 pub mod vpath;
 pub mod widgets;
 
@@ -54,6 +56,11 @@ pub use error::{
     BridgeError, BridgeResult, ERROR_CODE_DEVICE_REMOVED, ERROR_CODE_OVERLAY_DISABLED,
     ERROR_CODE_SIGNATURE_AMBIGUOUS, ERROR_CODE_SIGNATURE_UNRESOLVED,
 };
+pub use explorer::{
+    parse_address, undecorate_type_name, Explorer, ExplorerId, ExplorerIdKind, FieldReading,
+    FieldValue, InstanceRef, KnownField, MemoryAccess, ObjectView, TypeDetail, TypeSummary,
+    ValueType, VtableSlot, WordReading, MAX_INSPECT_BYTES,
+};
 pub use fablex_abi::FablexDomainId;
 pub use gameplay::{
     GameplayBridge, GameplayIdEntry, GameplayIdKind, InMemoryGameplayBridge, PLACEHOLDER_ITEM_IDS,
@@ -72,6 +79,7 @@ pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
     HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, UiPanelHandle,
 };
+pub use value_pipeline::{Contribution, ValuePipeline};
 pub use vpath::VPath;
 pub use widgets::{
     HistoryDirection, InputTextOptions, InputTextResult, KeyChord, KeyChordError, Modifiers,

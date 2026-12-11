@@ -5,9 +5,11 @@ pub mod addressing;
 pub mod boot;
 pub mod console_window;
 pub mod crash_protocol;
+pub mod explorer_window;
 pub mod hot_reload;
 pub mod isolation;
 pub mod lifecycle;
+pub mod memory;
 #[cfg(feature = "mockgame")]
 pub mod mockgame;
 pub mod native_interop;

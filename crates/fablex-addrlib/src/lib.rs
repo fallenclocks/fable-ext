@@ -26,12 +26,15 @@
 
 pub mod discover;
 pub mod error;
+pub mod explore;
 pub mod host;
+pub mod mockworld;
 pub mod patch;
 pub mod pe;
 pub mod regen;
 pub mod repair;
 pub mod resolver;
+pub mod rtti;
 pub mod rva;
 pub mod sig;
 pub mod table;
@@ -41,16 +44,19 @@ pub mod testing;
 pub const CRATE_NAME: &str = "fablex-addrlib";
 
 pub use error::{AddrlibError, SigError};
-pub use host::{Addressing, HookError, ScriptedHookFn};
+pub use explore::{mock_explorer, Catalog, CatalogExplorer};
+pub use host::{read_field, write_field, Addressing, FieldRef, HookError, ScriptedHookFn};
+pub use mockworld::{MockAddressing, MockWorld};
 pub use patch::{patch, Accept, ApplyPolicy, PatchOptions, PatchReport, PatchStatus};
 pub use pe::{PeImage, PeLayout, PeSection, RuntimeFunction};
 pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{
     resolve, CacheFile, Resolution, ResolveFailure, ResolveOptions, Resolved, ResolvedSource,
 };
+pub use rtti::{enumerate_classes, RttiClass, RttiVtable};
 pub use rva::Rva;
-pub use sig::{RipOperand, Signature};
+pub use sig::{RipOperand, Signature, MAX_FIELD_OFFSET};
 pub use table::{
-    BuildEntry, IdEntry, IdKind, IdTable, PathArg, PathEncoding, ID_TABLE_FORMAT,
+    BuildEntry, FieldSpec, IdEntry, IdKind, IdTable, PathArg, PathEncoding, ID_TABLE_FORMAT,
     MAX_PATH_ARG_INDEX,
 };

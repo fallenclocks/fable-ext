@@ -87,6 +87,94 @@ local handle = fablex.addr.hook("player.get_health", function(args, original) en
 fablex.addr.unhook(handle)
 ```
 
+## `fablex.addr.field`
+
+```text
+fablex.addr.field(id) -> offset: integer?, value_type: string?, error: string?
+```
+
+Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches: never hard-code them.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `id` | `string` |  |
+
+**Returns:** `integer?` offset, `string?` value_type, `string?` error
+
+**Errors:** Raises an error for an ID that is not in the mod's `requires_ids`, or when the address library is not available. Returns nil and an error for an ID that is not a `field_offset` ID or did not resolve on this build.
+
+```lua
+local offset, value_type = fablex.addr.field("character.health")
+if offset then fablex.log.info(("health at +0x%X (%s)"):format(offset, value_type)) end
+```
+
+## `fablex.addr.read_field`
+
+```text
+fablex.addr.read_field(object, id) -> value: (integer|number|boolean)?, error: string?
+```
+
+Reads field `id` of the object at `object` (an address from a hook argument, `deref` or another pointer field). Unreadable memory returns nil and an error.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `object` | `integer` |  |
+| `id` | `string` |  |
+
+**Returns:** `(integer\|number\|boolean)?` value, `string?` error
+
+**Errors:** Raises an error for an ID that is not in the mod's `requires_ids`. Returns nil and an error for a null or unreadable object.
+
+```lua
+local player = fablex.addr.deref("world.player_singleton")
+local gold, err = fablex.addr.read_field(player, "player.gold")
+if not gold then fablex.log.warn(err) end
+```
+
+## `fablex.addr.write_field`
+
+```text
+fablex.addr.write_field(object, id, value) -> ok: true?, error: string?
+```
+
+Writes field `id` of the object at `object`. Only writable data is changed, never code.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `object` | `integer` |  |
+| `id` | `string` |  |
+| `value` | `integer\|number\|boolean` |  |
+
+**Returns:** `true?` ok, `string?` error
+
+**Errors:** Raises an error for an ID that is not in the mod's `requires_ids`. Returns nil and an error for a value of the wrong type or memory that is not writable data.
+
+```lua
+local player = fablex.addr.deref("world.player_singleton")
+fablex.addr.write_field(player, "character.health", 100.0)
+```
+
+## `fablex.addr.deref`
+
+```text
+fablex.addr.deref(id) -> pointer: integer?, error: string?
+```
+
+Reads the pointer stored at a `data` ID, such as a global singleton (`world.player_singleton`).
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `id` | `string` |  |
+
+**Returns:** `integer?` pointer, `string?` error
+
+**Errors:** Raises an error for an ID that is not in the mod's `requires_ids`. Returns nil and an error when the ID is not a `data` ID or the pointer cannot be read.
+
+```lua
+local player, err = fablex.addr.deref("world.player_singleton")
+if not player then fablex.log.warn(err) end
+```
+
 ## Types
 
 ### `FablexBuildInfo`
