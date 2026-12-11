@@ -1,11 +1,9 @@
 [size=5][b]Install FableExt[/b][/size]
 FableExt is a requirement for other mods. Install it once, then install the mods that need it. The same guide, kept up to date, is at [url=https://fablex.dev/getting-started/install-for-players/]fablex.dev[/url].
 
-You need two downloads from the Files tab:
-[list]
-[*][b]FableExt runtime[/b] ([font=Courier New]fable-ext-<version>-win64-runtime.zip[/font]): FableExt itself.
-[*][b]ID table[/b] ([font=Courier New]fablex-ids-<game build>.zip[/font]): tells FableExt where things are in your version of the game. Pick the one for your game build, or the newest. After a game patch you usually only need a new ID table.
-[/list]
+You need one download from the Files tab: the [b]FableExt runtime[/b] ([font=Courier New]fable-ext-<version>-win64-runtime.zip[/font]). It includes the ID table, the small data file that tells FableExt where things are in your version of the game.
+
+After a game update, a new [b]ID table[/b] ([font=Courier New]fablex-ids-<game build>.zip[/font]) is usually posted here within a day or two. It's optional: install it the same way as FableExt and it overrides the included table. You don't need to remove anything; FableExt always uses the newer table.
 
 [size=4][b]Before you start[/b][/size]
 [list]
@@ -20,13 +18,13 @@ You need two downloads from the Files tab:
 [*]Create a Fable instance in MO2.
 [*]Copy [font=Courier New]version.dll[/font] from the runtime zip into the [b]game folder[/b] itself. MO2 can't place this one file for you.
 [*]Install the runtime zip in MO2 like any other mod and enable it.
-[*]Install the ID table zip the same way and enable it.
 [*]Launch Fable from MO2.
 [/list]
+After a game update, install the new ID table zip the same way and enable it. It doesn't conflict with the runtime.
 
 [size=4][b]Option B: Vortex[/b][/size]
 [list=1]
-[*]Download the runtime and the ID table with [b]Mod Manager Download[/b], and enable both.
+[*]Download the runtime with [b]Mod Manager Download[/b], and enable it. (After a game update, do the same with the new ID table.)
 [*]Deploy. If Vortex doesn't put [font=Courier New]version.dll[/font] in the game folder, copy it there by hand.
 [*]Launch Fable from Steam or Vortex.
 [/list]
@@ -34,9 +32,9 @@ You need two downloads from the Files tab:
 [size=4][b]Option C: by hand[/b][/size]
 [list=1]
 [*]Extract the runtime zip into the game folder. [font=Courier New]version.dll[/font] must sit next to the game's EXE.
-[*]Extract the ID table zip into the same folder and let it merge with [font=Courier New]FableExtMods[/font].
 [*]Launch Fable.
 [/list]
+After a game update, extract the new ID table zip into the same folder and let it merge with [font=Courier New]FableExtMods[/font].
 Don't copy [font=Courier New]fallback-winhttp\winhttp.dll[/font] unless the troubleshooting page tells you to.
 
 [size=4][b]Steam Deck and Linux (Proton)[/b][/size]
@@ -49,11 +47,11 @@ Double-click [font=Courier New]FableExtMods\Run-FableExt-Doctor.cmd[/font]. It c
 [size=4][b]If something goes wrong[/b][/size]
 [list]
 [*][b]Windows Defender removes version.dll:[/b] check its SHA-256 against [font=Courier New]SHA256SUMS.txt[/font] on the release page, then allow it. See [url=https://fablex.dev/getting-started/verifying-downloads/]Verifying downloads[/url].
-[*][b]Mods say an ID is missing after a game update:[/b] download the ID table for your new game build.
+[*][b]Mods say an ID is missing after a game update:[/b] install the new ID table for your game build, or the newest FableExt.
 [*][b]The game crashes on start:[/b] delete [font=Courier New]version.dll[/font] to play without mods, then [url=https://github.com/fallenclocks/fable-ext/issues/new/choose]report it[/url] with the doctor report and the newest [font=Courier New]crash_report_*.zip[/font].
 [*][b]FX-E502 in the log:[/b] you have the Store or Game Pass version, which isn't supported.
 [*][b]Turn FableExt off for a while:[/b] create an empty file named [font=Courier New]DISABLE_FABLEX[/font] in [font=Courier New]FableExtMods\_config\[/font].
 [/list]
 
 [size=4][b]Uninstall[/b][/size]
-Delete [font=Courier New]version.dll[/font] and the [font=Courier New]FableExtMods[/font] folder (in MO2 or Vortex, also remove the two mods). Your saves are untouched; FableExt's own [font=Courier New].fablex[/font] files next to them can be deleted too.
+Delete [font=Courier New]version.dll[/font] and the [font=Courier New]FableExtMods[/font] folder (in MO2 or Vortex, also remove the FableExt mod, and the ID table mod if you installed one). Your saves are untouched; FableExt's own [font=Courier New].fablex[/font] files next to them can be deleted too.

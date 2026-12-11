@@ -23,7 +23,7 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 | Proxy DLL | FableExt's `version.dll` (or the `winhttp.dll` fallback) sits next to the game's `.exe`; another mod's `version.dll` in its place; both proxies installed at once; an empty file left by an antivirus. |
 | Runtime files | `FableExtMods/_bin/fablex_core.dll` and `fablex-crashwatch.exe` exist, and match `SHA256SUMS.txt` from the same release. |
 | Settings | `_config/fablex.toml` parses, the kill switch is off (`FX-E501`), `boot.allowed_exes` includes the game, test settings are off. |
-| Game version | Your game `.exe` is listed in FableExt's game-code table (`_bin/fablex-ids.json`). If not, update FableExt (`FX-E302`, `FX-E304`). |
+| Game version | Your game `.exe` is listed in FableExt's game-code table: the newer of `_bin/fablex-ids.bundled.json` (comes with FableExt) and `_bin/fablex-ids.json` (the separate ID table download). It says which one is in use, and names an older separate table that is being ignored. If your game is not listed, install the newest ID table or update FableExt (`FX-E302`, `FX-E304`). |
 | Other wrappers | ReShade, `dxgi.dll`, `dinput8.dll`, `.asi` loaders and anti-cheat files, which are fine but worth knowing about when the game crashes on start. |
 | Mod folders | Mods unpacked one folder too deep, mod files dropped straight into `FableExtMods`, or mods put in the game folder instead of `FableExtMods`. |
 | Mod manager | Files Vortex says it deployed that are now gone, and Mod Organizer 2 mods that only exist when the game is started from MO2. |

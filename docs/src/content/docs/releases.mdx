@@ -9,7 +9,7 @@ import LiveGithub from '../../components/LiveGithub.astro';
 
 <LiveGithub view="download" />
 
-You need two downloads: FableExt itself and the ID table for your game version. The [install guide](/getting-started/install-for-players/) shows how to install both with Mod Organizer 2, Vortex or by hand. Check the [Status](/status/) page first if Fable was updated recently.
+You need one download: the FableExt runtime, which includes the ID table for the game version it was built for. The [install guide](/getting-started/install-for-players/) shows how to install it with Mod Organizer 2, Vortex or by hand. If Fable was updated recently, check the [Status](/status/) page: you may also want the newest ID table, a small separate file that overrides the included one.
 
 FableExt files are not code-signed, like other script extenders. Each release lists the SHA-256 hash of every file so you can check your download: see [Verifying downloads](/getting-started/verifying-downloads/).
 
@@ -19,4 +19,4 @@ Every release with its changes and files, newest first. The same list is on [Git
 
 <LiveGithub view="releases" />
 
-The game-version data (the ID table) is released separately, so a game patch does not need a new FableExt. See [Status](/status/) for the latest one.
+The game-version data (the ID table) is also released on its own after each game patch, so a patch does not need a new FableExt. A newer standalone table overrides the one included with FableExt, and the next FableExt release includes it. See [Status](/status/) for the latest one.

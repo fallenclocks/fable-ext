@@ -118,6 +118,8 @@ A lifecycle function must take only integer or pointer arguments and return noth
 
 ### Then
 
+Tag the FableExt release **after** the launch table is merged: the runtime zip bundles `data/addrlib/fablex-ids.json` from the tagged commit as `_bin/fablex-ids.bundled.json`, so players need only that one download. Check that `verify_release.py` reports a bundled table revision with at least one game build. The standalone `fablex-ids-<build>.zip` from the `ids-v<n>` release is optional on launch day; it matters after the first patch.
+
 Upload to Nexus once the self-test passes. Then run `scripts\patchday\Run-PatchDay.cmd` once so the launch build's EXE is saved locally as the baseline for the first patch. After each game update, follow the [Patch-Day Runbook](/architecture/patch-day-runbook/) (run `Run-Recon-Fable.cmd -SkipSelfTest` first if the update looks large, to see whether the build changed shape).
 
 ## The drill

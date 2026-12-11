@@ -63,8 +63,9 @@ fn healthy_install(root: &Path) -> PathBuf {
             offsets: Default::default(),
         },
     );
+    // The runtime zip ships the table as fablex-ids.bundled.json.
     write(
-        &mods.join("_bin/fablex-ids.json"),
+        &mods.join("_bin/fablex-ids.bundled.json"),
         table.to_json().unwrap().as_bytes(),
     );
 
@@ -252,6 +253,87 @@ fn unknown_game_build_warns() {
     let tmp = tempfile::tempdir().unwrap();
     let game = healthy_install(tmp.path());
     write(&game.join("Fable.exe"), b"MZ a patched game");
+    let c = check(&doctor(&game), "id_table").clone();
+    assert_eq!(c.status, Status::Warn);
+    assert!(c.codes.contains(&"FX-E304".to_owned()));
+}
+
+fn write_table(path: &Path, version: u32, knows_game: bool) {
+    let mut table = fablex_addrlib::IdTable::new("fable");
+    table.table_version = version;
+    if knows_game {
+        table.builds.insert(
+            sha(GAME_EXE),
+            fablex_addrlib::BuildEntry {
+                exe_version: "1.0.0.0".to_owned(),
+                steam_build_id: Some(1),
+                offsets: Default::default(),
+            },
+        );
+    }
+    write(path, table.to_json().unwrap().as_bytes());
+}
+
+#[test]
+fn newer_separate_table_overrides_the_bundled_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let bin = game.join("FableExtMods/_bin");
+    // The bundled table does not know this build yet; the separate download does.
+    write_table(&bin.join("fablex-ids.bundled.json"), 1, false);
+    write_table(&bin.join("fablex-ids.json"), 2, true);
+    let c = check(&doctor(&game), "id_table").clone();
+    assert_eq!(c.status, Status::Ok, "{}", text(&c));
+    assert!(text(&c).contains("fablex-ids.json (table revision 2, separately installed)"));
+}
+
+#[test]
+fn bundled_table_alone_is_enough() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let c = check(&doctor(&game), "id_table").clone();
+    assert_eq!(c.status, Status::Ok);
+    assert!(text(&c).contains("bundled with FableExt"), "{}", text(&c));
+}
+
+#[test]
+fn stale_separate_table_is_ignored_and_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let bin = game.join("FableExtMods/_bin");
+    write_table(&bin.join("fablex-ids.bundled.json"), 5, true);
+    write_table(&bin.join("fablex-ids.json"), 3, false);
+    let c = check(&doctor(&game), "id_table").clone();
+    assert_eq!(c.status, Status::Ok, "{}", text(&c));
+    assert!(text(&c).contains("revision 3) is ignored"), "{}", text(&c));
+}
+
+#[test]
+fn unknown_build_points_at_the_separate_table() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(&game.join("Fable.exe"), b"MZ a patched game");
+    let c = check(&doctor(&game), "id_table").clone();
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(&c).contains("newest ID table"), "{}", text(&c));
+}
+
+#[test]
+fn damaged_separate_table_warns_but_bundled_still_used() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(&game.join("FableExtMods/_bin/fablex-ids.json"), b"{ broken");
+    let c = check(&doctor(&game), "id_table").clone();
+    assert_eq!(c.status, Status::Warn, "{}", text(&c));
+    assert!(text(&c).contains("damaged and was skipped"));
+    assert!(text(&c).contains("bundled with FableExt"));
+}
+
+#[test]
+fn missing_table_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    std::fs::remove_file(game.join("FableExtMods/_bin/fablex-ids.bundled.json")).unwrap();
     let c = check(&doctor(&game), "id_table").clone();
     assert_eq!(c.status, Status::Warn);
     assert!(c.codes.contains(&"FX-E304".to_owned()));

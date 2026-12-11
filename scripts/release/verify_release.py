@@ -12,6 +12,9 @@ produced. It checks, without running anything it reads:
 - The runtime zip extracts into the game root as players expect: version.dll at the top,
   fablex_core.dll under FableExtMods/_bin/, no winhttp.dll beside version.dll, and the
   mock game and developer-only files left out.
+- The runtime zip bundles the ID table as FableExtMods/_bin/fablex-ids.bundled.json (a
+  valid table, so a fresh install needs one download), and never uses the standalone
+  name fablex-ids.json, which is kept for the separate ID-table download that overrides it.
 - The SHA256SUMS.txt inside each archive matches the DLLs and EXEs next to it, and lists
   all of them.
 - Every DLL and EXE is a 64-bit (x64) PE file.
@@ -27,6 +30,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import json
 import re
 import struct
 import sys
@@ -67,6 +71,7 @@ RUNTIME_REQUIRED = (
     "FableExtMods/_bin/fablex_core.dll",
     "FableExtMods/_bin/fablex-crashwatch.exe",
     "FableExtMods/_bin/fablex.exe",
+    "FableExtMods/_bin/fablex-ids.bundled.json",
     "FableExtMods/_config/fablex.toml",
     "FableExtMods/Run-FableExt-Doctor.cmd",
     "FableExtMods/SHA256SUMS.txt",
@@ -77,7 +82,15 @@ RUNTIME_REQUIRED = (
 # Only these may sit at the top of the runtime zip: it is extracted straight into the
 # game folder, so anything else would land next to the game's EXE.
 RUNTIME_TOP_LEVEL = {"version.dll", "INSTALL.txt", "fallback-winhttp", "FableExtMods"}
-RUNTIME_FORBIDDEN = ("winhttp.dll", "fablex-mock.exe", "FableExtMods/_bin/fablex-mock.exe")
+# The standalone ID-table name is reserved for the separate download, so it can override
+# the bundled table without a file conflict in MO2 or Vortex.
+RUNTIME_FORBIDDEN = (
+    "winhttp.dll",
+    "fablex-mock.exe",
+    "FableExtMods/_bin/fablex-mock.exe",
+    "FableExtMods/_bin/fablex-ids.json",
+)
+BUNDLED_TABLE = "FableExtMods/_bin/fablex-ids.bundled.json"
 
 SDK_REQUIRED = (
     "fablex.exe",
@@ -230,11 +243,36 @@ def check_runtime(name: str, files: dict[str, bytes], report: Report) -> None:
         if bad in files:
             report.fail(f"{name}: must not contain {bad}")
     check_inner_sums(name, files, "FableExtMods/SHA256SUMS.txt", "", report)
+    check_bundled_table(name, files, report)
     toml = files.get("FableExtMods/_config/fablex.toml", b"").decode("utf-8", "replace")
     m = re.search(r"(?m)^\s*overlay_enabled\s*=\s*(true|false)", toml)
     report.ok(f"{name}: shipped overlay_enabled = {m.group(1) if m else 'unset'}")
     if re.search(r"(?m)^\s*recon\s*=\s*true", toml):
         report.fail(f"{name}: fablex.toml ships with recon = true")
+
+
+def check_bundled_table(name: str, files: dict[str, bytes], report: Report) -> None:
+    data = files.get(BUNDLED_TABLE)
+    if data is None:
+        return  # reported by require()
+    try:
+        table = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        report.fail(f"{name}: {BUNDLED_TABLE} is not valid JSON: {e}")
+        return
+    version = table.get("table_version") if isinstance(table, dict) else None
+    if (
+        not isinstance(table, dict)
+        or table.get("game") != "fable"
+        or not isinstance(table.get("ids"), dict)
+        or not isinstance(version, int)
+        or isinstance(version, bool)
+        or version < 1
+    ):
+        report.fail(f"{name}: {BUNDLED_TABLE} is not a FableExt ID table (game, ids, table_version)")
+        return
+    builds = table.get("builds") or {}
+    report.ok(f"{name}: bundled ID table revision {version}, {len(table['ids'])} IDs, {len(builds)} game build(s)")
 
 
 def verify(folder: Path, tag: str | None) -> Report:

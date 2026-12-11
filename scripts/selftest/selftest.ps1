@@ -404,6 +404,8 @@ function Install-Scratch($paths, [string]$exePath, [string]$scenario, [string]$n
 
     # Local-only address-library table for this exact EXE (never leaves this PC).
     $table = Join-Path $mods '_bin\fablex-ids.json'
+    # A table bundled with a release runtime could outrank the stand-in (FableExt uses the newer one).
+    Remove-Item -LiteralPath (Join-Path $mods '_bin\fablex-ids.bundled.json') -Force -ErrorAction SilentlyContinue
     $out = & (Join-Path $bin 'fablex.exe') addrlib standin-table --exe $exePath --out $table 2>&1
     $tableOk = ($LASTEXITCODE -eq 0)
     Add-Content -LiteralPath (Join-Path $runDir 'orchestrator.log') -Value ("standin-table: " + ($out -join ' '))

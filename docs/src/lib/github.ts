@@ -134,7 +134,7 @@ export function describeAsset(name: string): string {
   if (name.endsWith('-mo2-plugin.zip')) return 'Mod Organizer 2 plugin';
   if (name.endsWith('-win64-sdk-cli.zip')) return 'SDK & fablex CLI for mod authors (Windows)';
   if (name.endsWith('-linux-x64-cli.tar.gz')) return 'fablex CLI for mod authors (Linux)';
-  if (/^fablex-ids-.*\.zip$/.test(name)) return 'ID table for players: install it like a mod';
+  if (/^fablex-ids-.*\.zip$/.test(name)) return 'ID table update: optional, overrides the one included with FableExt';
   if (name === 'SHA256SUMS.txt') return 'Checksums of every file above';
   return '';
 }
@@ -198,10 +198,10 @@ export function renderDownload(data: GithubData | null): string {
   const table = data?.idTables[0];
   const tableZip = table?.assets.find((a) => /^fablex-ids-.*\.zip$/.test(a.name));
   const ids = tableZip
-    ? `<p>ID table: <a href="${esc(tableZip.url)}">${esc(tableZip.name)}</a> from ${esc(table!.name)}${
+    ? `<p>The download includes the ID table. Newest ID table on its own (optional, for after a game update): <a href="${esc(tableZip.url)}">${esc(tableZip.name)}</a> from ${esc(table!.name)}${
         tableZip.sha256 ? `<br><span class="fx-muted">SHA-256 <code class="fx-hash">${esc(tableZip.sha256)}</code></span>` : ''
       }</p>`
-    : '<p>ID table: none published yet. It follows the game release.</p>';
+    : '<p>The download includes the ID table; no separate ID table update has been published yet.</p>';
   return `<p><strong>Latest: ${esc(latest.name)}</strong>, released ${esc(formatDate(latest.publishedAt))}.</p>
 <p class="fx-actions">${nexus} ${direct}</p>${hash}${ids}`;
 }

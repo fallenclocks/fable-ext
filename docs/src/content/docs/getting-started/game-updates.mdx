@@ -11,7 +11,7 @@ Game updates move the game code that FableExt hooks. FableExt copes with most of
 
 <SupportedBuilds />
 
-FableExt reads this list from its ID table, the small data file that says where game functions are on each version. A new table usually follows a game patch within a day or two. It is published as its own download on FableExt's Nexus page and on [GitHub releases](https://github.com/fallenclocks/fable-ext/releases), and does not require reinstalling FableExt or your mods.
+FableExt reads this list from its ID table, the small data file that says where game functions are on each version. Every FableExt download includes the table that was current when it was released. A new table usually follows a game patch within a day or two. It is published as its own small download on FableExt's Nexus page and on [GitHub releases](https://github.com/fallenclocks/fable-ext/releases), overrides the table included with FableExt, and does not require reinstalling FableExt or your mods. The next FableExt release includes it too.
 
 ## What happens after a game update
 
@@ -39,7 +39,7 @@ Steam may still require an update to play online or after a long time offline. F
 
 1. Start the game once. If everything works, you are done.
 2. If mods are missing, run `fablex doctor` or look for `FX-W070` and `FX-E304` in `FableExtMods/_runtime/logs/`. They say which mods were switched off.
-3. Check the list above, or FableExt's Nexus page, for a new ID table. Install it the same way you installed FableExt (your mod manager updates it like any other mod).
+3. Check the list above, or FableExt's Nexus page, for a new ID table. Install it the same way you installed FableExt (your mod manager updates it like any other mod). It sits beside the table that came with FableExt, so there is nothing to remove: FableExt uses whichever table is newer, and `fablex doctor` says which one it is using.
 4. If a mod still fails with the new table, check that mod's Nexus page for an update. A few mods need their author to update them after a large patch.
 
 ## For mod authors

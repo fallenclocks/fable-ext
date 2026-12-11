@@ -18,8 +18,8 @@ Text to paste into FableExt's Nexus Mods page on release day (issue #66, epic #4
 
 | Nexus file name | Category | Release asset |
 | :--- | :--- | :--- |
-| FableExt runtime | Main | `fable-ext-v<version>-win64-runtime.zip` |
-| ID table for game build `<build>` | Main | `fablex-ids-<build>.zip` from the `ids-v<n>` release (#35) |
+| FableExt runtime | Main | `fable-ext-v<version>-win64-runtime.zip`. Bundles the ID table as `FableExtMods/_bin/fablex-ids.bundled.json`, so it is the only file players need. |
+| ID table for game build `<build>` | Optional (Update after a game patch) | `fablex-ids-<build>.zip` from the `ids-v<n>` release (#35). Installs `_bin/fablex-ids.json`, which overrides the bundled table when its revision is the same or newer. Upload it after a game patch; until the first patch, the runtime's bundled table is enough. |
 | SDK and CLI | Optional | `fable-ext-v<version>-win64-sdk-cli.zip` |
 | MO2 plugin | Optional | `fable-ext-v<version>-mo2-plugin.zip` |
 | Blender add-on (mod authors) | Optional | `fablex_mesh_tools-<add-on version>.zip`. GPL-3.0-or-later and versioned on its own (it follows Blender, not the runtime), so it is never bundled into the runtime or SDK zips. Re-upload it only when its version changes. |
