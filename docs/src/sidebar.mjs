@@ -1,5 +1,7 @@
 // The docs sidebar. Shared by astro.config.mjs and the llms.txt pages, so both list the
 // same pages in the same order.
+import { luaApiSidebar } from './lua-api-sidebar.mjs';
+
 export const sidebar = [
   {
     label: 'Tutorials',
@@ -17,6 +19,7 @@ export const sidebar = [
       { label: 'Installation & Proton', slug: 'getting-started/installation' },
       { label: 'Troubleshooting (players)', slug: 'getting-started/troubleshooting' },
       { label: 'Player FAQ', slug: 'getting-started/faq' },
+      { label: 'Getting help', slug: 'getting-started/help' },
       { label: 'Verifying Downloads', slug: 'getting-started/verifying-downloads' },
       { label: 'Scaffolding with fablex new', slug: 'getting-started/scaffolding' },
       { label: 'Using AI coding assistants', slug: 'getting-started/ai-assistants' },
@@ -36,6 +39,7 @@ export const sidebar = [
       { label: 'UI, Shops, Meshes & Quests', slug: 'cookbook/rpg-recipes' },
     ],
   },
+  luaApiSidebar,
   {
     label: 'Reference',
     items: [
@@ -44,6 +48,7 @@ export const sidebar = [
       { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
       { label: 'Mesh tools (fablex mesh)', slug: 'reference/mesh-tools' },
       { label: 'JSON Schemas', slug: 'reference/schemas' },
+      { label: 'Character Data (tags, rules, bodies)', slug: 'reference/character-data' },
       { label: 'Settings Description (config.ui.toml)', slug: 'reference/settings-schema' },
       { label: 'Mod Settings Menu', slug: 'reference/settings-menu' },
       { label: 'In-game Console', slug: 'reference/console' },

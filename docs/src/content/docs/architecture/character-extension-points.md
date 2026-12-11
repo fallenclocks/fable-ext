@@ -3,8 +3,8 @@ title: Character Extension Points
 description: The content-neutral hooks and registries FableExt provides so body, morph, animation, physics and scene frameworks can be built on top of it without forking or patching the core.
 ---
 
-:::caution[Proposal: not built yet]
-This page is the plan for epic #82, "Character extension points". Most of what it describes does not exist yet, and every engine-facing detail must be confirmed on the real game during Early Access. Names and signatures will change.
+:::caution[Proposal: partly built]
+This page is the plan for epic #82, "Character extension points". Tier A is built against the mock: interop and capability flags, per-actor co-saves and content rating (epic #95), and the character data layer (epic #96: actor events with filters, shared tags and conditions, the exclusion list, body families, packages and rules, `FX-?6xx` codes and `actor explain`; see [Character data](/reference/character-data/)). Tiers B to D, and every engine-facing detail, must still be confirmed on the real game during Early Access. Names and signatures may change.
 :::
 
 FableExt is a dependency, not a content mod. Large character mod ecosystems in other games are layered: a script extender and address library at the bottom, then shared frameworks (body selection, body morphs, animation replacement, physics, scenes), then thousands of content mods that require those frameworks. FableExt aims to be the bottom layer, and to give the framework layer every hook it needs so no framework has to patch the game or FableExt itself.

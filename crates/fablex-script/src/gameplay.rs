@@ -283,6 +283,7 @@ local FablexPlayer = {}
 ---@return boolean
 function FablexPlayer.is_available() end
 
+---The player's current health.
 ---@return number health
 function FablexPlayer.get_health() end
 
@@ -291,6 +292,7 @@ function FablexPlayer.get_health() end
 ---@return number applied_health
 function FablexPlayer.set_health(health) end
 
+---The player's maximum health.
 ---@return number max_health
 function FablexPlayer.get_max_health() end
 
@@ -298,6 +300,7 @@ function FablexPlayer.get_max_health() end
 ---@param max_health number
 function FablexPlayer.set_max_health(max_health) end
 
+---The multiplier set with `set_damage_multiplier` (1 is normal).
 ---@return number multiplier
 function FablexPlayer.get_damage_multiplier() end
 
@@ -305,6 +308,7 @@ function FablexPlayer.get_damage_multiplier() end
 ---@param multiplier number
 function FablexPlayer.set_damage_multiplier(multiplier) end
 
+---Whether god mode is on.
 ---@return boolean enabled
 function FablexPlayer.get_god_mode() end
 
@@ -331,6 +335,7 @@ function FablexInventory.add_item(item_id, count) end
 ---@return integer removed
 function FablexInventory.remove_item(item_id, count) end
 
+---How many of an item the player carries.
 ---@param item_id string
 ---@return integer count
 function FablexInventory.get_count(item_id) end
@@ -346,6 +351,7 @@ local FablexStats = {}
 ---@return boolean
 function FablexStats.is_available() end
 
+---Reads a player stat.
 ---@param stat_id string
 ---@return number value
 function FablexStats.get(stat_id) end

@@ -47,7 +47,25 @@ FableExt locks four **JSON Schema Draft 2020-12** input contracts and three outp
 - **Produced by:** `fablex mesh survey <dir> --json`; compared with `fablex mesh survey-diff`.
 - **Fields:** counts only. Every key is limited by a pattern (4CC tags, version numbers, size buckets, error codes) and every histogram to 257 keys, so the report cannot carry file contents. `paths` appears only with `--paths`. See [Mesh tools](/reference/mesh-tools/).
 
-## 7. Patch-day report (`patch_report.schema.json`)
+## 7. Character tags (`character_tags.schema.json`)
+
+- **Schema file:** [`character_tags.schema.json`](/schemas/character_tags.schema.json)
+- **Location in mod:** `<mod_id>/character/tags.json`
+- **Fields:** `define` (tags in the mod's own `<mod_id>:` namespace, with a description) and `attach` (lists of tags put on `templates`, `items`, `packages` or `animations`). Errors emit `FX-E601` and `FX-E602`. Full guide: [Character data](/reference/character-data/).
+
+## 8. Body packages (`character_bodies.schema.json`)
+
+- **Schema file:** [`character_bodies.schema.json`](/schemas/character_bodies.schema.json)
+- **Location in mod:** `<mod_id>/character/bodies.json`
+- **Fields:** `families` (`id`, `bones`, `uv_layout`, informational `age_class`), `packages` (`id`, `family`, `mesh`, `materials`, `lods`, `shape_defaults`), `fits` (which items or assets fit which families) and `rules` (`id`, `priority`, `when` condition, weighted `pick`, `exclusive`). Errors emit `FX-E601` to `FX-E603`; overlaps emit `FX-W610` and `FX-E611`. Full guide: [Character data](/reference/character-data/).
+
+## 9. Character exclusion list (`character_exclusions.schema.json`)
+
+- **Schema file:** [`character_exclusions.schema.json`](/schemas/character_exclusions.schema.json)
+- **Location at runtime:** `FableExtMods/_user/character_exclusions.json` (the player's file, never shipped by a mod).
+- **Fields:** `actors` (persistent actor IDs), `templates` and `tags`. Anything listed here is left alone by every character mod (`FX-I613`).
+
+## 10. Patch-day report (`patch_report.schema.json`)
 
 - **Schema file:** [`patch_report.schema.json`](/schemas/patch_report.schema.json)
 - **Produced by:** `fablex addrlib patch --report-json <file>`

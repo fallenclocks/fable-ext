@@ -58,6 +58,7 @@ fn core_crates_have_zero_os_dx12_or_forbidden_deps() {
         "fablex-bridge-api",
         "fablex-addrlib",
         "fablex-scene",
+        "fablex-character",
         "fablex-script",
         "fablex-settings-menu",
         "fablex-cli",
@@ -96,6 +97,7 @@ fn engine_agnostic_crates_do_not_depend_on_forzatech_formats() {
         "fablex-sdk",
         "fablex-bridge-api",
         "fablex-scene",
+        "fablex-character",
         "fablex-script",
         "fablex-proxy",
     ] {
@@ -131,6 +133,10 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
             ]),
         ),
         (
+            "fablex-character",
+            BTreeSet::from(["fablex-sdk", "fablex-bridge-api", "fablex-scene"]),
+        ),
+        (
             "fablex-script",
             BTreeSet::from([
                 "fablex-abi",
@@ -138,6 +144,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-bridge-api",
                 "fablex-addrlib",
                 "fablex-scene",
+                "fablex-character",
             ]),
         ),
         (
@@ -149,6 +156,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-bridge-api",
                 "fablex-addrlib",
                 "fablex-scene",
+                "fablex-character",
                 "fablex-script",
                 "fablex-bxml",
             ]),
@@ -245,6 +253,7 @@ fn cli_runtime_constants_and_forzatech_link_ready() {
         "fablex-bridge-api",
         "fablex-addrlib",
         "fablex-scene",
+        "fablex-character",
         "fablex-script",
         "fablex-bxml",
     ]);

@@ -42,7 +42,6 @@ Run `fablex doctor --json > doctor.json` (or copy the text from the window) and 
 Every FableExt message carries a code such as `FX-E304`. Run `fablex explain FX-E304` for the same text as below. Mod authors: the technical details are in the [error code catalog](/reference/error-codes/).
 
 <!-- BEGIN GENERATED: fablex explain --all --markdown -->
-
 ### `FX-E101`: A mod's manifest.json is broken or missing
 
 FableExt could not read one mod's manifest.json, or the folder name does not match the mod's id. That mod is not loaded.
@@ -496,6 +495,74 @@ FableExt is single-player only and turns itself off in online sessions until you
 
 1. Restart the game and play offline.
 
+### `FX-E601`: A mod's character data file is broken
+
+One of the mod's character files (character/tags.json or character/bodies.json), or your character exclusion list, has a mistake. That whole file is ignored, so the bodies or tags it adds do not appear.
+
+1. Check the mod's Nexus page for an update.
+2. If the message names FableExtMods/_user/character_exclusions.json, fix or delete that file; nothing is excluded until it reads cleanly.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Validate the file against `schemas/character_tags.schema.json` or `schemas/character_bodies.schema.json`; IDs you declare must be `<your mod_id>:<name>`.
+
+### `FX-E602`: A mod refers to a body, family, tag or file that is not there
+
+A mod's character data names something no installed mod provides, or a file it does not ship. The part that refers to it is left out; the rest of the mod works.
+
+1. If the message names another mod's family or package, install that mod (it is usually listed as a requirement on the Nexus page).
+2. Otherwise reinstall the mod; a file may be missing from the download.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Ship every file a package lists, spell IDs exactly, and list the framework that declares your family in `dependencies`.
+
+### `FX-E603`: A body mesh uses bones its body family does not have
+
+A body package is skinned to bones its family does not declare, so outfits made for that family would not follow it. The package is left out.
+
+1. Check the mod's Nexus page for an update.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Skin the mesh only to the family's bones, or ask the family's author to add the bone; `fablex mesh check --family` shows which bones.
+
+### `FX-W604`: An outfit does not fit the body a mod picked
+
+An actor wears an outfit made for a different body family than the body a mod chose, so FableExt keeps the game's own body for that actor instead of showing a broken outfit.
+
+1. Nothing breaks. To get the modded body on that actor, use an outfit made for its body family, or a conversion from the outfit's Nexus page.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Declare the families your outfit really fits in `fits`, or pick packages of a family the outfit fits.
+
+### `FX-W610`: Two mods want to choose the body of the same characters; one wins
+
+Two body distribution mods have rules for the same characters. The winner is named in the message (higher priority, then the more specific rule, then the mod later in your load order). Neither mod is turned off.
+
+1. Nothing to do if the result is what you want.
+2. To let the other mod win, move it lower in your mod manager's load order.
+3. `actor explain` in the in-game console shows which mod and rule chose a character's body.
+
+*For the mod's author:* Target templates or tags as narrowly as you can, and use `priority` only for deliberate overrides.
+
+### `FX-E611`: Two mods both claim the same characters exclusively
+
+Two mods each say they must be the only one choosing these characters' bodies. One claim is refused; the message names both mods.
+
+1. Choose one of the two mods and disable the other, or exclude the shared characters from one of them.
+2. Look on both mods' Nexus pages for a compatibility note.
+3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Claim actors exclusively only when your mod cannot work alongside another; check `fablex.bodies.get` before assigning.
+
+### `FX-W612`: A saved body choice names a body that is no longer installed
+
+Your save remembers a body chosen for a character, but the mod that provided that body is not installed. The character shows the game's own body. Nothing is lost: reinstall the mod and the choice comes back.
+
+1. Reinstall the body mod named in the message, or choose a new body for that character in the framework mod's menu.
+
+### `FX-I613`: A character is on your exclusion list
+
+FableExt keeps every body, tag rule and character mod away from this character because your exclusion list (FableExtMods/_user/character_exclusions.json) names it, its template or one of its tags.
+
 ### `FX-I001`: FableExt started (stage 0)
 
 The proxy DLL loaded FableExt, read its config and checked your mods. If you see this line, the install is working.
@@ -641,5 +708,4 @@ The mod's save data per character, or in total, hit FableExt's limit, so that wr
 1. If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib` and `mod_actor_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml.
 
 *For the mod's author:* Store less per actor; keep large shared data in the mod's global co-save.
-
 <!-- END GENERATED -->

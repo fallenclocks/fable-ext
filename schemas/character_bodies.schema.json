@@ -1,0 +1,293 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/character_bodies.schema.json",
+  "title": "FableExt body packages",
+  "description": "`character/bodies.json` in a mod: body families, body packages, which outfits fit which families, and distribution rules. IDs are `<mod_id>:<name>` in the mod's own namespace; file paths are relative to the mod folder.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "families": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{1,63}:[a-z0-9_.-]{1,128}$"
+          },
+          "bones": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Bones every package of the family must skin to."
+          },
+          "uv_layout": {
+            "type": "string",
+            "description": "Name of the shared UV layout, so textures move between packages."
+          },
+          "age_class": {
+            "enum": [
+              "adult",
+              "child",
+              "unknown"
+            ],
+            "description": "Information only."
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "family",
+          "mesh"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{1,63}:[a-z0-9_.-]{1,128}$"
+          },
+          "family": {
+            "type": "string",
+            "pattern": "^(?:core|[a-z0-9][a-z0-9_-]{1,63}):[a-z0-9_.-]{1,128}$"
+          },
+          "mesh": {
+            "type": "string",
+            "minLength": 1
+          },
+          "materials": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "lods": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "shape_defaults": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "description": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "fits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "families"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "families": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "pattern": "^(?:core|[a-z0-9][a-z0-9_-]{1,63}):[a-z0-9_.-]{1,128}$"
+            }
+          }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "pick"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9_.-]{1,128}$"
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "when": {
+            "$ref": "#/$defs/condition"
+          },
+          "pick": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "value"
+              ],
+              "properties": {
+                "value": {
+                  "type": "string",
+                  "pattern": "^(?:core|[a-z0-9][a-z0-9_-]{1,63}):[a-z0-9_.-]{1,128}$"
+                },
+                "weight": {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                }
+              }
+            }
+          },
+          "exclusive": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "condition": {
+      "description": "A condition: an object with exactly one key.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "all": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/condition"
+          },
+          "description": "Every child matches."
+        },
+        "any": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/condition"
+          },
+          "description": "At least one child matches."
+        },
+        "not": {
+          "$ref": "#/$defs/condition"
+        },
+        "tag": {
+          "type": "string",
+          "pattern": "^(?:core|[a-z0-9][a-z0-9_-]{1,63}):[a-z0-9_.-]{1,128}$",
+          "description": "The actor carries this tag."
+        },
+        "wearing_tag": {
+          "type": "string",
+          "pattern": "^(?:core|[a-z0-9][a-z0-9_-]{1,63}):[a-z0-9_.-]{1,128}$",
+          "description": "An equipped item carries this tag."
+        },
+        "template": {
+          "description": "The actor's template is one of these.",
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          ]
+        },
+        "fact": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "propertyNames": {
+            "enum": [
+              "template",
+              "body_type",
+              "species",
+              "faction",
+              "age_class",
+              "area"
+            ]
+          },
+          "patternProperties": {
+            ".*": {
+              "description": "Accepted values for this fact.",
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              ]
+            }
+          },
+          "description": "Read-only actor facts and the values that match."
+        },
+        "chance": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Stable per actor: the same actor always gets the same answer for the same rule and save."
+        },
+        "custom": {
+          "type": "object",
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{1,63}:[a-z0-9_.-]{1,128}$"
+            },
+            "args": {}
+          },
+          "description": "A condition registered by a native mod."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
