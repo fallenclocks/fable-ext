@@ -33,7 +33,7 @@ FableExt locks four **JSON Schema Draft 2020-12** input contracts and three outp
 - **Schema file:** [`config_ui.schema.json`](/schemas/config_ui.schema.json)
 - **Location in mod:** `<mod_id>/config.ui.toml` (optional; TOML validated as JSON)
 - **Required fields:** `schema_version` (`1`), `pages` (each with `sections`, each with typed `settings` of type `bool`, `int`, `float`, `enum`, `string` or `keybind`).
-- Violations emit `FX-E113`; disagreement with `config.defaults.toml` emits `FX-E114`. The in-game menu that renders it is not built yet. Full guide: [Settings description schema](/reference/settings-schema/).
+- Violations emit `FX-E113`; disagreement with `config.defaults.toml` emits `FX-E114`. The in-game [mod settings menu](/reference/settings-menu/) renders it. Full guide: [Settings description schema](/reference/settings-schema/).
 
 ## 5. Mesh info report (`mesh_info.schema.json`)
 

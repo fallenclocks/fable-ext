@@ -99,8 +99,10 @@ impl FablexPlugin for BodyCore {
     }
 }
 
-// In a consumer, with its own `HostApi`:
-let names = host.call_interface("body_core/bodies", "^1.1", "list", &Value::Null)?;
+// In a consumer, with its own `HostApi` (from `on_register`, or `KeptHost::api()` later):
+fn list_bodies(host: &HostApi<'_>) -> Result<Value, SdkError> {
+    host.call_interface("body_core/bodies", "^1.1", "list", &Value::Null)
+}
 ```
 
 Native mods may only provide interfaces during `on_register`. Interfaces are removed when the mod unloads.
@@ -115,9 +117,9 @@ If you need raw speed between two native frameworks, `provide_interface_with_vta
 
 #define FX_STR(lit) ((struct FablexStr){ (const uint8_t*)(lit), sizeof(lit) - 1 })
 
-static enum FablexStatus bodies_invoke(void* ctx, struct FablexStr method,
-                                       struct FablexStr args_json, uint8_t* out,
-                                       size_t cap, size_t* out_len) {
+static FablexStatus bodies_invoke(void* ctx, struct FablexStr method,
+                                  struct FablexStr args_json, uint8_t* out,
+                                  size_t cap, size_t* out_len) {
     (void)ctx; (void)method; (void)args_json;
     static const char result[] = "[\"default\"]";
     *out_len = sizeof(result) - 1;          /* always report the full size */
@@ -126,10 +128,12 @@ static enum FablexStatus bodies_invoke(void* ctx, struct FablexStr method,
     return FablexStatus_Ok;
 }
 
-/* inside on_register, after checking host->struct_size: */
-if (host->provide_interface) {
-    host->provide_interface(host->host_ctx, FX_STR("body_core"), FX_STR("bodies"),
-                            FX_STR("1.2.0"), bodies_invoke, NULL, NULL);
+/* Call this from on_register, after checking host->struct_size. */
+static void provide_bodies(const struct FablexHostApi* host) {
+    if (host->provide_interface) {
+        host->provide_interface(host->host_ctx, FX_STR("body_core"), FX_STR("bodies"),
+                                FX_STR("1.2.0"), bodies_invoke, NULL, NULL);
+    }
 }
 ```
 

@@ -3,11 +3,11 @@ title: Runtime Boot & Config
 description: How fablex_core boots inside the game, and the keys in FableExtMods/_config/fablex.toml that control it.
 ---
 
-All runtime settings live in `FableExtMods/_config/fablex.toml`. FableExt does not read environment variables for these, because Steam relaunches the game and drops them.
+All runtime settings live in `FableExtMods/_config/fablex.toml`. Use the file: Steam often relaunches the game itself and drops environment variables you set for it. A few environment variables are also read, as overrides for test beds and support: `FABLEX_DISABLE=1` (kill switch, `FX-E501`), `FABLEX_SAFE_MODE=1` (safe mode, same as the `--mode safe-mode` launch option), `FABLEX_RECON=1` (same as `[fablex] recon = true`) and `FABLEX_MODS_DIR` (another `FableExtMods` folder). The file settings work whether or not these reach the game.
 
 ## Two-stage boot
 
-The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starting, under the loader lock. Only safe work happens there.
+The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starting, but only after Windows has released the loader lock: `DllMain` itself never loads anything (see [Proxy boot](/architecture/vfs-and-directstorage/)). Only safe work happens this early.
 
 1. **Stage 0** (inside the proxy's bootstrap): checks the executable against the allowlist, runs the safety gate (kill switch, Store/GDK build, anti-cheat, online: `FX-E501` to `FX-E504`) and stops before any hook if it refuses, reads config, identifies the game build, resolves mods, disables only the mods that fail checks, materializes the VFS and installs hooks. Logs `FX-I001`.
 2. **Stage 1** (on the first DX12 Present, on the render thread): re-runs the safety gate (an anti-cheat module may have loaded since Stage 0; a stricter verdict means no mods load this session), opens the co-save store, loads native plugins, then Lua mods, then runs `on_init` and `on_world_pre_init`. Logs `FX-I003`.
@@ -24,6 +24,11 @@ If no Present arrives within `boot.stage1_fallback_seconds`, Stage 1 runs anyway
 ## Keys
 
 ```toml
+[fablex]
+# Recon mode: log imports, modules, swapchain and asset activity to
+# _runtime/logs/recon_report.json for launch-day triage. Off for players.
+recon = false
+
 [boot]
 # Only boot inside these executables (case-insensitive). Omit to allow any
 # executable except known crash reporters and launchers.
@@ -42,8 +47,8 @@ hotkey = "F10"
 pause_menu = "auto"       # "auto" | "overlay" | "off"; see reference/settings-menu
 
 [safety]
-kill_switch = false       # true = FX-E501, fable-ext stays off (also: FABLEX_DISABLE=1
-                          # or an empty _config/DISABLE_FABLEX file)
+kill_switch = false       # true = FX-E501, fable-ext stays off (also: an empty
+                          # _config/DISABLE_FABLEX file, or FABLEX_DISABLE=1)
 allow_store_build = false # Store/Game Pass builds are refused (FX-E502)
 
 [lua]

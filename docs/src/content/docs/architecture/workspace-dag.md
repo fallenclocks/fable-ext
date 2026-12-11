@@ -28,4 +28,4 @@ FableExt enforces a strict directed acyclic graph (DAG) across its 13 workspace 
 | **T4** | `fablex-bxml` | `fablex-scene`, `forzatech-formats` | Cross-platform (zero `unsafe`) |
 | **T5** | `fablex-settings-menu` | `fablex-sdk`, `fablex-bridge-api`, `fablex-script` | Cross-platform (zero `unsafe`); optional, only `fablex-stage` depends on it |
 | **T5** | `fablex-cli` | `fablex-abi`, `fablex-sdk`, `forzatech-formats`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`, `fablex-bxml` | Cross-platform (zero `unsafe`) |
-| **T5** | `fablex-stage` | `fablex-abi`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`, `forzatech-bridge`, `fablex-bxml`, `fablex-settings-menu` | Windows x64 (`cfg(windows)`) |
+| **T5** | `fablex-stage` | `fablex-abi`, `fablex-sdk`, `fablex-bridge-api`, `fablex-scene`, `fablex-script`, `forzatech-bridge`, `fablex-bxml`, `fablex-settings-menu` | Windows x64 (`cfg(windows)`). Also builds two binaries: `fablex-crashwatch` (the out-of-process crash watcher that writes crash bundles) and `fablex-mock` (the mock game behind `fablex run`, `mockgame` feature). |

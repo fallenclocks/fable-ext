@@ -16,6 +16,7 @@ export const sidebar = [
     items: [
       { label: 'Installation & Proton', slug: 'getting-started/installation' },
       { label: 'Troubleshooting (players)', slug: 'getting-started/troubleshooting' },
+      { label: 'Player FAQ', slug: 'getting-started/faq' },
       { label: 'Verifying Downloads', slug: 'getting-started/verifying-downloads' },
       { label: 'Scaffolding with fablex new', slug: 'getting-started/scaffolding' },
       { label: 'Using AI coding assistants', slug: 'getting-started/ai-assistants' },
