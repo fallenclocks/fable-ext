@@ -231,9 +231,23 @@ def _is_fomod_dir(entry: Any) -> bool:
     return len(list(entry)) > 0
 
 
+# FableExt's own folders inside FableExtMods/. The runtime zip ships _bin/ and _config/,
+# and the ID table zip ships _bin/fablex-ids.json, so both install as ordinary MO2 mods.
+# _runtime/ is written by the game at run time and never comes from an archive.
+_FRAMEWORK_DIRS: frozenset[str] = frozenset({"_bin", "_config"})
+
+
+def _is_framework_dir(entry: Any) -> bool:
+    return (
+        entry.isDir()
+        and str(entry.name()).lower() in _FRAMEWORK_DIRS
+        and len(list(entry)) > 0
+    )
+
+
 def _tree_has_valid_root_layout(tree: Any) -> bool:
     for entry in tree:
-        if _is_fomod_dir(entry) or _is_valid_mod_dir(entry):
+        if _is_fomod_dir(entry) or _is_valid_mod_dir(entry) or _is_framework_dir(entry):
             return True
     return False
 
@@ -295,6 +309,11 @@ class FableModDataChecker(mobase.ModDataChecker):  # type: ignore[misc]
             and fable_ext_dir.isDir()
             and _tree_has_valid_root_layout(fable_ext_dir)
         ):
+            # Files beside FableExtMods/ (the runtime zip's version.dll, INSTALL.txt and
+            # fallback-winhttp/) belong in the game root, which MO2 doesn't manage. Left in,
+            # they would appear inside FableExtMods/, so drop them from the mod.
+            for sibling in [e for e in filetree if e is not fable_ext_dir]:
+                sibling.detach()
             self._unwrap_directory(filetree, fable_ext_dir)
             return filetree
 

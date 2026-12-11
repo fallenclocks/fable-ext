@@ -16,7 +16,7 @@ Only contribute code you wrote yourself or code under a license compatible with 
 
 ## Never commit game material
 
-These rules keep the repository safe from takedowns. CI enforces part of them, and reviewers enforce the rest.
+These rules keep the repository safe from takedowns. CI enforces part of them, and reviewers enforce the rest. The full policy is in [CLEAN_ROOM.md](CLEAN_ROOM.md).
 
 - **No game files.** No game executables, DLLs, archives, databases, extracted assets (models, textures, audio, text), or files produced by the game such as logs, crash dumps or saves.
 - **No keys or decryption code.** FableExt never decrypts protected game files and never ships keys. Assets are read only after the game itself has loaded them.

@@ -1,0 +1,77 @@
+name: Crash or bug in FableExt
+description: The game crashes, FableExt doesn't start, or a FableExt feature misbehaves.
+title: "[Crash] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Two files make most reports solvable in minutes:
+
+        1. **The doctor report.** Double-click `FableExtMods\Run-FableExt-Doctor.cmd` in your game folder, or run `fablex doctor --json > doctor.json`.
+        2. **The newest crash report**, if the game crashed: `FableExtMods\_runtime\crash_reports\crash_report_<time>.zip`.
+
+        Drag both into the boxes below. They contain folder paths from your PC (which can include your Windows user name) and file hashes, but no game files or saves. If you'd rather not post them in public, say so and we'll find another way.
+
+        Is a different mod named as the likely cause in the doctor or crash report? Report it on that mod's Nexus page first.
+  - type: input
+    id: fablex-version
+    attributes:
+      label: FableExt version
+      description: From the Nexus file name, the release zip name, or the first line of the doctor report.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: game-build
+    attributes:
+      label: Game build
+      description: The doctor report prints it ("Steam build ..."). If you don't know, write "unknown".
+      placeholder: "Steam build 12345678"
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: How FableExt is installed
+      options:
+        - Mod Organizer 2
+        - Vortex
+        - By hand (extracted into the game folder)
+        - Steam Deck or Linux (Proton)
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Include any FX- code you saw.
+      placeholder: "Loaded a save in Bowerstone, the game closed with no message. Log shows FX-E304."
+    validations:
+      required: true
+  - type: textarea
+    id: crash-report
+    attributes:
+      label: Crash report zip
+      description: Drag the newest `crash_report_*.zip` here. Leave empty if the game didn't crash.
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Doctor report
+      description: Drag `doctor.json` here, or paste the text from the doctor window.
+    validations:
+      required: true
+  - type: textarea
+    id: mods
+    attributes:
+      label: Mods installed
+      description: The mods in your load order (MO2 and Vortex can copy the list). "None" is a fine answer.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send
+      options:
+        - label: I have the Steam version of Fable (the Microsoft Store and Game Pass versions are not supported).
+          required: true
+        - label: I was playing single player (FableExt switches itself off online).
+          required: true
