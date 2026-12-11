@@ -14,7 +14,9 @@ use fablex_scene::{
     TransactionLog,
 };
 use fablex_sdk::{validate_mod_id, CoSaveStore};
-use mlua::{ChunkMode, Function, MultiValue, ThreadStatus, Value};
+use mlua::chunk::ChunkMode;
+use mlua::thread::ThreadStatus;
+use mlua::{Function, MultiValue, Value};
 use serde_json::Value as JsonValue;
 
 use crate::bindings::{install_fablex_bindings, load_effective_config_map};

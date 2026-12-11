@@ -90,7 +90,7 @@ fn install_scheduler_bindings(
             // Created here rather than through the mod's `coroutine.create`, which the mod
             // can replace: the quota hook must be on every thread the host resumes.
             let thread = lua.create_thread(func)?;
-            install_thread_quota_hook_on_thread(&thread, &vm.quota);
+            install_thread_quota_hook_on_thread(&thread, &vm.quota)?;
             let token = vm.register_lua_value(Value::Thread(thread))?;
             let now = host_task
                 .clock_us
