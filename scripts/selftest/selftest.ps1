@@ -709,29 +709,29 @@ function Get-GameProcesses($prof) {
     foreach ($n in (@($prof.ProcessName) + @($prof.HelperProcesses) | Where-Object { $_ })) {
         $found += @(Get-Process -Name $n -ErrorAction SilentlyContinue)
     }
-    return , $found
+    return $found
 }
 
 function Wait-GameExit($prof, [int]$seconds) {
     # Waits until no process of the game is left. Returns what is still running after
-    # $seconds ("name (pid N)"), or an empty list.
+    # $seconds ("name (pid N)"), or nothing. Callers wrap it in @().
     $until = (Get-Date).AddSeconds($seconds)
     while ($true) {
         $left = @(Get-GameProcesses $prof)
-        if ($left.Count -eq 0) { return , @() }
-        if ((Get-Date) -ge $until) { return , @($left | ForEach-Object { "$($_.ProcessName) (pid $($_.Id))" }) }
+        if ($left.Count -eq 0) { return }
+        if ((Get-Date) -ge $until) { return ($left | ForEach-Object { "$($_.ProcessName) (pid $($_.Id))" }) }
         Start-Sleep -Seconds 2
     }
 }
 
 function Wait-GameGoneBeforeLaunch($prof) {
     # A game still shutting down (from the previous launch, or left open) makes Steam
-    # refuse or stall the next launch. Returns what is still running, or an empty list.
-    if (@(Get-GameProcesses $prof).Count -eq 0) { return , @() }
+    # refuse or stall the next launch. Returns what is still running, or nothing.
+    if (@(Get-GameProcesses $prof).Count -eq 0) { return }
     Write-Host "    waiting for $($prof.Name) to finish closing..."
-    $left = Wait-GameExit $prof ([int]$prof.ExitWaitSeconds)
+    $left = @(Wait-GameExit $prof ([int]$prof.ExitWaitSeconds))
     if ($left.Count -eq 0 -and [int]$prof.SettleSeconds -gt 0) { Start-Sleep -Seconds ([int]$prof.SettleSeconds) }
-    return , $left
+    return $left
 }
 
 function Close-Game($proc, [int]$closeSeconds = 30) {
@@ -749,7 +749,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     $nonce = [guid]::NewGuid().ToString('N')
     $launchDir = Join-Path $ctx.RunDir ("{0}-{1}" -f $scenario, $attempt)
     New-Item -ItemType Directory -Force -Path $launchDir | Out-Null
-    $stillRunning = Wait-GameGoneBeforeLaunch $prof
+    $stillRunning = @(Wait-GameGoneBeforeLaunch $prof)
     if ($stillRunning.Count -gt 0) {
         return [pscustomobject]@{
             Scenario = $scenario; Attempt = $attempt; Nonce = $nonce; Outcome = 'no-start'
@@ -853,7 +853,7 @@ function Invoke-Launch($ctx, [string]$scenario, [string[]]$exclude, [string[]]$d
     if ($left) { $closeNote += "; another game process was still running: $left" }
     # The game's launcher and helpers can take a while longer; the next launch starts
     # only once they have gone.
-    $still = Wait-GameExit $prof ([int]$prof.ExitWaitSeconds)
+    $still = @(Wait-GameExit $prof ([int]$prof.ExitWaitSeconds))
     if ($still.Count -gt 0) { $closeNote += "; still running after $($prof.ExitWaitSeconds) s: $($still -join ', ')" }
     elseif ([int]$prof.SettleSeconds -gt 0) { Start-Sleep -Seconds ([int]$prof.SettleSeconds) }
     if ($scenario -eq 'crash') {
