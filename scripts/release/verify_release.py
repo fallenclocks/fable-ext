@@ -16,6 +16,8 @@ produced. It checks, without running anything it reads:
   all of them.
 - Every DLL and EXE is a 64-bit (x64) PE file.
 - No archive holds a game file type (see CLEAN_ROOM.md) or a debug symbol file.
+- The Blender add-on (GPL) is its own download, `fablex_mesh_tools-<version>.zip`, with
+  its manifest at the zip root and the GPL text, and no other archive bundles it.
 
 Exit code 0 when everything passes, 1 when a check fails, 2 on bad usage.
 """
@@ -90,6 +92,9 @@ SDK_REQUIRED = (
 )
 MO2_REQUIRED = ("fablex/game_fable.py", "fablex/LICENSE-MPL-2.0")
 LINUX_REQUIRED = ("fablex", "SHA256SUMS.txt", "sdk-types/fablex_sdk.h", "LICENSE-MIT")
+
+ADDON_RE = re.compile(r"^fablex_mesh_tools-(?P<version>\d+\.\d+\.\d+)\.zip$")
+ADDON_REQUIRED = ("blender_manifest.toml", "__init__.py", "LICENSE")
 
 IMAGE_FILE_MACHINE_AMD64 = 0x8664
 
@@ -181,6 +186,33 @@ def check_binaries(name: str, files: dict[str, bytes], report: Report) -> None:
                 report.fail(f"{name}: {path} is not x64 (machine 0x{machine:04x})")
         if path.lower().endswith(FORBIDDEN_SUFFIXES):
             report.fail(f"{name}: {path} has a forbidden file type (CLEAN_ROOM.md)")
+        if path.rsplit("/", 1)[-1] == "blender_manifest.toml" and not ADDON_RE.match(name):
+            report.fail(f"{name}: bundles the Blender add-on ({path}); it ships as its own download")
+
+
+def check_addon(path: Path, sums: dict[str, str], report: Report) -> None:
+    data = path.read_bytes()
+    expected = sums.get(path.name)
+    if expected is None:
+        report.fail(f"{path.name} is not listed in SHA256SUMS.txt")
+    elif sha256(data) != expected:
+        report.fail(f"{path.name} does not match SHA256SUMS.txt")
+    try:
+        files = read_archive(path)
+    except (zipfile.BadZipFile, OSError) as e:
+        report.fail(f"{path.name}: cannot read archive: {e}")
+        return
+    require(path.name, files, ADDON_REQUIRED, report)
+    manifest = files.get("blender_manifest.toml", b"").decode("utf-8", "replace")
+    version = ADDON_RE.match(path.name).group("version")  # type: ignore[union-attr]
+    if not re.search(rf'(?m)^version\s*=\s*"{re.escape(version)}"', manifest):
+        report.fail(f"{path.name}: blender_manifest.toml version does not match the file name")
+    if "GPL-3.0-or-later" not in manifest:
+        report.fail(f"{path.name}: blender_manifest.toml does not declare GPL-3.0-or-later")
+    for p in files:
+        if p.lower().endswith((".dll", ".exe")):
+            report.fail(f"{path.name}: the add-on must not contain binaries ({p})")
+    report.ok(f"{path.name}: {len(files)} files, sha256 {sha256(data)[:16]}...")
 
 
 def require(name: str, files: dict[str, bytes], required: tuple[str, ...], report: Report) -> None:
@@ -223,6 +255,12 @@ def verify(folder: Path, tag: str | None) -> Report:
     kinds = {KINDS[ARCHIVE_RE.match(p.name).group("kind")] for p in archives}  # type: ignore[union-attr]
     for kind in sorted(set(KINDS.values()) - kinds):
         report.fail(f"no {kind} archive")
+
+    addons = sorted(p for p in folder.iterdir() if p.is_file() and ADDON_RE.match(p.name))
+    if len(addons) != 1:
+        report.fail(f"expected one Blender add-on zip (fablex_mesh_tools-<version>.zip), found {len(addons)}")
+    for addon in addons:
+        check_addon(addon, sums, report)
 
     for listed in sums:
         if not (folder / listed).is_file():
