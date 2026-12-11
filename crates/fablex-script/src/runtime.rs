@@ -157,6 +157,8 @@ pub(crate) struct HostShared {
     pub multiplexer: Arc<CallbackMultiplexer>,
     pub event_bus: Arc<EventBus>,
     pub interop: Arc<InteropRegistry>,
+    /// Actor control leases, shared with native plugins.
+    pub leases: Arc<fablex_bridge_api::LeaseService>,
     pub cosave: Arc<Mutex<CoSaveStore>>,
     pub config_override_dir: Option<PathBuf>,
     pub active_load_order: RwLock<Vec<String>>,
@@ -198,11 +200,14 @@ impl HostShared {
     ) -> Self {
         let interop = Arc::new(InteropRegistry::new());
         interop.set_capabilities(&engine_bridge.capabilities());
+        let leases = Arc::new(fablex_bridge_api::LeaseService::new());
+        leases.set_capabilities(&engine_bridge.capabilities());
         Self {
             engine_bridge,
             multiplexer,
             event_bus,
             interop,
+            leases,
             cosave,
             config_override_dir,
             active_load_order: RwLock::new(Vec::new()),
@@ -266,6 +271,10 @@ impl HostShared {
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
         let _ = self.interop.detach(&vm.mod_id, Some(ProviderKind::Lua));
+        self.leases.release_mod(
+            &vm.mod_id,
+            fablex_bridge_api::LeaseReleaseReason::Unload,
+        );
         if let Some(addressing) = self.addressing() {
             addressing.unhook_all(&vm.mod_id);
         }
@@ -324,6 +333,12 @@ impl HostShared {
 
         // Temporarily lift memory cap during teardown so Lua registry cleanup cannot fail.
         let _ = vm.lua.set_memory_limit(0);
+        // Leases first, so their effects (paused AI, hidden equipment) are undone and other
+        // mods can take them; the quarantined mod is not called back.
+        self.leases.release_mod(
+            &vm.mod_id,
+            fablex_bridge_api::LeaseReleaseReason::Quarantine,
+        );
         self.detach_vm_external_handles(vm);
 
         if was_alive || first_quarantine {

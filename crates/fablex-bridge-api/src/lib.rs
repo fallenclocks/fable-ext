@@ -16,6 +16,7 @@ pub mod contract;
 pub mod domains;
 pub mod error;
 pub mod gameplay;
+pub mod leases;
 #[cfg(any(test, feature = "mock"))]
 pub mod mock;
 pub mod overlay_ui;
@@ -55,7 +56,13 @@ pub use gameplay::{
 #[cfg(any(test, feature = "mock"))]
 pub use mock::{
     MockCharacterBridge, MockCombatBridge, MockEconomyBridge, MockEngineBridge,
-    MockNpcSocialBridge, MockUiBridge, MockWorldBridge, MountedOverride,
+    MockLeaseEffects, MockNpcSocialBridge, MockUiBridge, MockWorldBridge, MountedOverride,
+};
+pub use leases::{
+    builtin_lease_kind, HideIntent, LeaseCallback, LeaseEffects, LeaseError, LeaseGrant, LeaseInfo,
+    LeaseKey, LeaseKindInfo, LeasePriority, LeaseReleaseReason, LeaseReleased, LeaseRequest,
+    LeaseScope, LeaseService, LeaseToken, BUILTIN_LEASE_KINDS, CAPABILITY_LEASE_AI_PAUSE,
+    CAPABILITY_LEASE_EQUIPMENT_HIDE,
 };
 pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;

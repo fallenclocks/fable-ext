@@ -163,6 +163,14 @@ impl ScriptHost {
         &self.shared.event_bus
     }
 
+    /// Actor control leases (`fablex.leases`), shared with native plugins. The runtime calls
+    /// [`LeaseService::release_all`](fablex_bridge_api::LeaseService::release_all) when a save
+    /// loads and `preempt_all` when the game takes over.
+    #[must_use]
+    pub fn leases(&self) -> &Arc<fablex_bridge_api::LeaseService> {
+        &self.shared.leases
+    }
+
     /// Returns the interop registry (`fablex.interop`, capability flags). Native plugins
     /// register and call interfaces through the same registry.
     #[must_use]
@@ -1050,6 +1058,9 @@ impl ScriptHost {
                 .shared
                 .interop
                 .detach(mod_id, Some(crate::interop::ProviderKind::Lua));
+            self.shared
+                .leases
+                .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
         }
     }
 

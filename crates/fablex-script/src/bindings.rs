@@ -181,6 +181,7 @@ pub(crate) fn install_fablex_bindings(
         "interop",
         crate::interop_lua::build_interop_table(vm, host)?,
     )?;
+    fablex_tbl.raw_set("leases", crate::leases_lua::build_leases_table(vm, host)?)?;
     let host_has = Arc::clone(host);
     fablex_tbl.raw_set(
         "has",
@@ -635,7 +636,7 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
 
 /// Reads a persistent actor ID from Lua: an integer, a decimal string (IDs above 2^53, such
 /// as core-issued ones, travel as strings), or an actor table with a `persistent_id` field.
-fn actor_id_from_lua(v: &Value) -> LuaResult<u64> {
+pub(crate) fn actor_id_from_lua(v: &Value) -> LuaResult<u64> {
     let bad = || {
         LuaError::RuntimeError(
             "cosave.actor: expected a persistent actor ID (integer or decimal string) or an actor with persistent_id"
