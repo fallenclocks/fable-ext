@@ -387,6 +387,25 @@ jobs:
             }
           }
 
+          # The same proxy on Sledgehammer's shared proxy crate (today's install layout).
+          cargo build -p fablex-proxy-sledgehammer --no-default-features --features proxy-winhttp
+          $shWinhttp = (dumpbin /exports target/debug/fablex_proxy_sledgehammer.dll | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for the Sledgehammer winhttp.dll" }
+          foreach ($sym in @("WinHttpOpen", "WinHttpConnect", "WinHttpSendRequest", "WinHttpCloseHandle")) {
+            if ($shWinhttp -notmatch "\b$sym\b") {
+              throw "Missing expected export in the Sledgehammer winhttp.dll: $sym"
+            }
+          }
+          cargo build -p fablex-proxy-sledgehammer
+          Copy-Item target/debug/fablex_proxy_sledgehammer.dll _ci_stage/version_sledgehammer.dll -Force
+          $shVersion = (dumpbin /exports _ci_stage/version_sledgehammer.dll | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for the Sledgehammer version.dll" }
+          foreach ($sym in @("GetFileVersionInfoA", "GetFileVersionInfoW", "GetFileVersionInfoSizeW", "VerQueryValueW")) {
+            if ($shVersion -notmatch "\b$sym\b") {
+              throw "Missing expected export in the Sledgehammer version.dll: $sym"
+            }
+          }
+
       - name: Build fablex-stage, dummy-dx12-host & faulty-test-plugin
         shell: pwsh
         run: |
@@ -458,6 +477,40 @@ jobs:
           } finally {
             Remove-Item Env:FABLEX_PROXY_FORCE_FALLBACK -ErrorAction SilentlyContinue
             Pop-Location
+          }
+
+          # `[core] runtime = "sledgehammer"` through the Sledgehammer proxy: Stage 0 from the
+          # proxy (IAT hook, then the forced fallback thread), Sledgehammer's gate and staged
+          # boot, Stage 1 at the first Present, and the same FableExt log lines.
+          foreach ($shCase in @("iat", "fallback")) {
+            $shRun = Join-Path $stageRoot "run_sledgehammer-$shCase"
+            $shMods = Join-Path $shRun "FableExtMods"
+            New-Item -ItemType Directory -Force -Path "$shMods/_bin", "$shMods/_config", "$shMods/_runtime/crash_reports", "$shMods/_runtime/logs" | Out-Null
+            Copy-Item "$stageRoot/dummy-dx12-host.exe" "$shRun/dummy-dx12-host.exe" -Force
+            Copy-Item "$stageRoot/version_sledgehammer.dll" "$shRun/version.dll" -Force
+            Copy-Item "$stageRoot/FableExtMods/_bin/*" "$shMods/_bin/" -Force
+            Set-Content -Encoding UTF8 "$shMods/_config/fablex.toml" "[core]`nruntime = `"sledgehammer`"`n[ui]`noverlay_enabled = true`n[fablex]`nrecon = true`n"
+            Push-Location $shRun
+            try {
+              if ($shCase -eq "fallback") { $env:FABLEX_PROXY_FORCE_FALLBACK = "1" }
+              & "$shRun/dummy-dx12-host.exe" --mode hdr-resize --mods-dir $shMods
+              if ($LASTEXITCODE -ne 0) {
+                Get-Content "$shMods/_runtime/logs/fablex.jsonl" -ErrorAction SilentlyContinue
+                throw "dummy-dx12-host on the Sledgehammer runtime ($shCase) failed with exit code $LASTEXITCODE"
+              }
+            } finally {
+              Remove-Item Env:FABLEX_PROXY_FORCE_FALLBACK -ErrorAction SilentlyContinue
+              Pop-Location
+            }
+            $shLog = Get-Content "$shMods/_runtime/logs/fablex.jsonl" -Raw
+            foreach ($needle in @('"code":"FX-I001"', '"runtime":"sledgehammer"', '"code":"FX-I003"', '"trigger":"present"')) {
+              if ($shLog -notmatch [regex]::Escape($needle)) {
+                throw "Sledgehammer runtime ($shCase) log missing $needle"
+              }
+            }
+            if ($shLog -match [regex]::Escape('"code":"FX-W004"')) {
+              throw "Sledgehammer runtime ($shCase) fell back to fablex (FX-W004)"
+            }
           }
 
           # Address library + host-owned hooks: a Lua mod and a native plugin hook two

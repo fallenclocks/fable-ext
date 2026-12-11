@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The Sledgehammer git revision this build pins. Kept equal to the `rev` of the
 /// `sledgehammer-*` entries in the workspace `Cargo.toml` (a test checks).
-pub const SLEDGEHAMMER_REV: &str = "13f40947f9d512070eead6a4aa3c8c78de201dab";
+pub const SLEDGEHAMMER_REV: &str = "8c4053ca8cbb0a78996f315f8c6800060366dfa0";
 
 /// A runtime choice for `[core] runtime`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -117,11 +117,21 @@ pub enum SledgehammerPart {
     Seh,
     /// Crash dumps and reports, through `sledgehammer-seh`'s crashwatch.
     Crashwatch,
+    /// Boot: the staged boot (Stage 0 / Stage 1, the Stage 1 fallback timer) and the
+    /// single-player safety gate, through `sledgehammer-rt` and `sledgehammer-gate`
+    /// (`crate::sledgehammer_boot`).
+    Boot,
 }
 
 impl SledgehammerPart {
     /// Every part, in a stable order.
-    pub const ALL: &'static [Self] = &[Self::Io, Self::Hooks, Self::Seh, Self::Crashwatch];
+    pub const ALL: &'static [Self] = &[
+        Self::Io,
+        Self::Hooks,
+        Self::Seh,
+        Self::Crashwatch,
+        Self::Boot,
+    ];
 
     /// The part's name in logs.
     #[must_use]
@@ -131,6 +141,7 @@ impl SledgehammerPart {
             Self::Hooks => "hooks",
             Self::Seh => "seh",
             Self::Crashwatch => "crashwatch",
+            Self::Boot => "boot",
         }
     }
 }
@@ -142,6 +153,7 @@ pub const SLEDGEHAMMER_WIRED: &[SledgehammerPart] = &[
     SledgehammerPart::Hooks,
     SledgehammerPart::Seh,
     SledgehammerPart::Crashwatch,
+    SledgehammerPart::Boot,
 ];
 
 impl fmt::Display for CoreRuntime {
@@ -285,7 +297,7 @@ mod tests {
         }
         assert_eq!(
             sel.sledgehammer_parts(),
-            vec!["io", "hooks", "seh", "crashwatch"]
+            vec!["io", "hooks", "seh", "crashwatch", "boot"]
         );
         let all = sel.sledgehammer_parts().len() + sel.fablex_parts().len();
         assert_eq!(all, SledgehammerPart::ALL.len());

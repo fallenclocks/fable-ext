@@ -1,0 +1,26 @@
+[package]
+name = "fablex-proxy-sledgehammer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FableExt's version.dll / winhttp.dll proxy built on sledgehammer-proxy, with today's install layout (FableExtMods/_bin/fablex_core.dll, fablex_bootstrap)"
+
+[lib]
+name = "fablex_proxy_sledgehammer"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["proxy-version"]
+# Exactly one: which system DLL the proxy stands in for.
+proxy-version = []
+proxy-winhttp = []
+
+[dependencies]
+sledgehammer-proxy.workspace = true
+
+[build-dependencies]
+sledgehammer-proxy.workspace = true
+
+[lints]
+workspace = true
