@@ -157,6 +157,18 @@ impl ScriptHost {
             .unwrap_or_else(|e| e.into_inner()) = addressing;
     }
 
+    /// Installs the overlay window registry behind `fablex.ui` (Lua mod windows).
+    ///
+    /// Call before loading mods. Without one, `fablex.ui.is_available()` is `false` and
+    /// windows are kept as objects but never drawn.
+    pub fn set_overlay_ui(&self, registry: Option<Arc<fablex_bridge_api::OverlayUiRegistry>>) {
+        *self
+            .shared
+            .overlay_ui
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = registry;
+    }
+
     /// Returns the cross-VM [`EventBus`].
     #[must_use]
     pub fn event_bus(&self) -> &Arc<EventBus> {
@@ -523,6 +535,7 @@ impl ScriptHost {
             config_source: crate::mod_config::ModConfigSource::load(spec.mod_dir.as_deref()),
             scheduler: Mutex::new(crate::scheduler::ModScheduler::default()),
             loading: AtomicBool::new(true),
+            ui_windows: Mutex::new(Vec::new()),
         });
 
         if let Err(err) = install_fablex_bindings(&vm, &self.shared) {
@@ -791,6 +804,7 @@ impl ScriptHost {
         // Actor events: core work now, Lua delivery within the frame budget.
         self.pump_actor_events();
         with_frame_mode(|| {
+            self.announce_time_skips();
             report.actor_events_delivered =
                 self.shared
                     .character
@@ -921,12 +935,36 @@ impl ScriptHost {
         report
     }
 
+    /// Announces clock jumps the gameplay bridge saw since the last frame on
+    /// `world.time_skipped`.
+    fn announce_time_skips(&self) {
+        let Some(g) = self.shared.engine_bridge.query_gameplay() else {
+            return;
+        };
+        for skip in g.take_time_skips() {
+            let payload = serde_json::json!({
+                "hours": skip.hours(),
+                "from_hours": skip.from_hours,
+                "to_hours": skip.to_hours,
+                "reason": skip.reason.as_str(),
+            });
+            if let Err(e) = self
+                .shared
+                .event_bus
+                .emit(crate::gameplay::TIME_SKIPPED_TOPIC, &payload)
+            {
+                tracing::warn!(error = %e, "world.time_skipped listeners not run");
+            }
+        }
+    }
+
     fn mod_has_frame_work(&self, vm: &ModVmHandle, now: u64) -> bool {
         if vm
             .scheduler
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .has_due(now)
+            || crate::lua_windows::has_pending_window_events(vm)
         {
             return true;
         }
@@ -1472,6 +1510,7 @@ fn collect_entry_scripts(spec: &RegisteredModSpec) -> Result<Vec<(String, String
 /// Timers are taken one at a time, so if the limit stops the frame early the rest stay
 /// scheduled for the next frame.
 fn run_mod_frame(v: &ModVmHandle, dt: f64, now: u64) -> mlua::Result<()> {
+    crate::lua_windows::deliver_window_events(v)?;
     if let Value::Function(on_tick) = v.lua.globals().get::<Value>("on_tick")? {
         on_tick.call::<()>(dt)?;
     }

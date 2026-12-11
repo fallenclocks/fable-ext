@@ -151,6 +151,8 @@ The calls available today:
 | `fablex.player` | `is_available`, `get_health`, `set_health`, `get_max_health`, `set_max_health`, `get_damage_multiplier`, `set_damage_multiplier`, `get_god_mode`, `set_god_mode` |
 | `fablex.inventory` | `is_available`, `add_item`, `remove_item`, `get_count`, `known_items` |
 | `fablex.stats` | `is_available`, `get`, `set`, `known_stats` |
+| `fablex.world` | `is_available`, `game_time_hours`, `game_day`, `time_of_day`, `on_time_skipped` |
+| `fablex.ui` | `is_available`, `create_window` |
 
 Items and stats are named by `<namespace>:<name>` strings (lowercase letters, digits, `_`, `-`; names also allow `.` and `/`; at most 128 bytes). Base-game content uses the `fable` namespace. Arguments are validated before the game is touched: health 0 to 1e9, max health above 0 up to 1e9, damage multiplier 0 to 1000, item count 1 to 9999 per call, stat values within plus or minus 1e9. Invalid arguments raise a Lua error naming the function.
 
@@ -163,6 +165,45 @@ Damage multiplier and god mode are standing settings, so FableExt keeps each mod
 - **Unload, reload or quarantine:** your mod's share is dropped and the value goes back to what the other mods asked for. A broken cheat mod can't leave the player stuck in god mode.
 
 Health, max health, items and stats are one-off actions, not standing settings: each call changes the game directly, and the last call wins.
+
+### A cheat menu window
+
+The settings menu (F10) already lists your `config.ui.toml` options. For a menu of its own, with buttons that do something right away, create an overlay window. You describe the widgets once; FableExt draws them every frame and calls your functions on your next tick.
+
+```lua
+local win = fablex.ui.create_window{ id = "cheats", title = "Cheats", hotkey = "F7" }
+
+local function refresh()
+  win:set_widgets{
+    { type = "label", id = "status", text = "Day " .. (fablex.world.is_available() and fablex.world.game_day() or "?") },
+    { type = "button", label = "Full health", disabled = not fablex.player.is_available(),
+      on_click = function()
+        fablex.player.set_health(fablex.player.get_max_health())
+      end },
+    { type = "checkbox", id = "god", label = "God mode",
+      on_change = function(on) fablex.player.set_god_mode(on) end },
+    { type = "slider", id = "dmg", label = "Damage", min = 0.5, max = 10, value = 1,
+      tooltip = "Applied when you let go of the slider",
+      on_change = function(v) fablex.player.set_damage_multiplier(v) end },
+    { type = "separator" },
+    { type = "combo", id = "item", label = "Give", items = fablex.inventory.is_available() and fablex.inventory.known_items() or { "(none)" },
+      on_change = function(_, item_id)
+        if fablex.inventory.is_available() then fablex.inventory.add_item(item_id, 1) end
+      end },
+  }
+end
+
+function on_world_ready()
+  refresh()
+end
+
+-- A night's sleep updates the day counter in the label.
+fablex.world.on_time_skipped(function()
+  win:set("status", "Day " .. fablex.world.game_day())
+end)
+```
+
+Widgets that keep their `id` keep their value when you call `set_widgets` again, so `refresh()` can run whenever the list changes. `win:get(id)` reads a value and `win:set(id, value)` changes one without calling `on_change`. With the overlay off, `fablex.ui.is_available()` is false and the window is never drawn, but the calls still work. See [Overlay windows](/reference/overlay-windows/#lua-mod-windows) for every widget field.
 
 ## 5. Test in the console
 

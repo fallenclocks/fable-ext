@@ -460,6 +460,133 @@ example = '''
 local stats = fablex.stats.known_stats()
 '''
 
+# fablex.world ---------------------------------------------------------------------------------
+
+["fablex.world.is_available"]
+example = '''
+if not fablex.world.is_available() then
+  fablex.log.warn("the game clock is not mapped for this build yet")
+end
+'''
+
+["fablex.world.game_time_hours"]
+errors = "Raises an error when `is_available()` is false."
+example = '''
+local started = fablex.world.game_time_hours()
+'''
+
+["fablex.world.game_day"]
+errors = "Raises an error when `is_available()` is false."
+example = '''
+fablex.log.info("day " .. fablex.world.game_day())
+'''
+
+["fablex.world.time_of_day"]
+errors = "Raises an error when `is_available()` is false."
+example = '''
+local hour = fablex.world.time_of_day()
+if hour >= 20 or hour < 6 then
+  fablex.log.info("it is night")
+end
+'''
+
+["fablex.world.on_time_skipped"]
+errors = "Raises an error if `fn` is not a function. Works when the clock is not mapped too; it then never fires."
+example = '''
+fablex.world.on_time_skipped(function(ev)
+  if ev.reason == "sleep" then
+    fablex.player.set_health(fablex.player.get_max_health())
+  end
+end)
+'''
+
+# fablex.ui ------------------------------------------------------------------------------------
+
+["fablex.ui.is_available"]
+example = '''
+if not fablex.ui.is_available() then
+  fablex.log.info("overlay off: the cheat menu is hidden, hotkeys still work")
+end
+'''
+
+["fablex.ui.create_window"]
+errors = "Raises an error for a missing or malformed `id` (a-z, 0-9, `_`, `-`, up to 32 characters), an id this mod already uses, an unknown `hotkey` name, `size`/`pos` outside 0 to 1, or a 17th window. A hotkey another window owns is dropped with a warning, and the window still works."
+example = '''
+local win = fablex.ui.create_window{ id = "cheats", title = "Cheats", hotkey = "F7" }
+'''
+
+["FablexWindow:set_widgets"]
+errors = "Raises an error naming the widget for an unknown `type`, a missing `label`, slider `min` not below `max`, an empty combo, a combo `value` out of range, a repeated `id`, a callback that is not a function, or more than 256 widgets. On error the previous list stays."
+example = '''
+local win = fablex.ui.create_window{ id = "cheats", title = "Cheats" }
+win:set_widgets{
+  { type = "label", id = "status", text = "Ready" },
+  { type = "button", label = "Heal", on_click = function()
+      fablex.player.set_health(fablex.player.get_max_health())
+    end },
+  { type = "checkbox", id = "god", label = "God mode", on_change = function(on)
+      fablex.player.set_god_mode(on)
+    end },
+  { type = "slider", id = "dmg", label = "Damage", min = 0.5, max = 10, value = 1,
+    on_change = function(v) fablex.player.set_damage_multiplier(v) end },
+  { type = "separator" },
+  { type = "combo", id = "item", label = "Item", items = { "fable:health_potion" } },
+}
+'''
+
+["FablexWindow:get"]
+example = '''
+local win = fablex.ui.create_window{ id = "cheats" }
+win:set_widgets{ { type = "checkbox", id = "god", label = "God mode" } }
+local on = win:get("god")
+'''
+
+["FablexWindow:set"]
+errors = "Raises an error for an unknown id, a button or separator, or a value of the wrong type (labels take a string, checkboxes a boolean, sliders and combos a number)."
+example = '''
+local win = fablex.ui.create_window{ id = "cheats" }
+win:set_widgets{ { type = "label", id = "status", text = "" } }
+win:set("status", "Day " .. fablex.world.game_day())
+'''
+
+["FablexWindow:open"]
+example = '''
+local win = fablex.ui.create_window{ id = "welcome", title = "Welcome" }
+win:open()
+'''
+
+["FablexWindow:close"]
+example = '''
+local win = fablex.ui.create_window{ id = "welcome", open = true }
+win:close()
+'''
+
+["FablexWindow:toggle"]
+example = '''
+local win = fablex.ui.create_window{ id = "cheats" }
+local open = win:toggle()
+'''
+
+["FablexWindow:is_open"]
+example = '''
+local win = fablex.ui.create_window{ id = "cheats" }
+if win:is_open() then
+  fablex.log.debug("menu is open")
+end
+'''
+
+["FablexWindow:is_shown"]
+example = '''
+local win = fablex.ui.create_window{ id = "cheats" }
+local shown = win:is_shown()
+'''
+
+["FablexWindow:destroy"]
+example = '''
+local win = fablex.ui.create_window{ id = "tmp" }
+win:destroy()
+'''
+
 # fablex.addr (needs a real ID table, so the examples do not run in the mock) -------------------
 
 ["fablex.addr.resolve_id"]

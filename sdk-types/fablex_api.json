@@ -2165,6 +2165,111 @@
           "description": ""
         }
       ]
+    },
+    {
+      "path": "fablex.world.is_available",
+      "signature": "fablex.world.is_available()",
+      "description": "Whether the in-game clock is mapped for the running game build.",
+      "params": [],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.world.game_time_hours",
+      "signature": "fablex.world.game_time_hours()",
+      "description": "Hours since midnight on day 1 (32.5 is 08:30 on day 2).",
+      "params": [],
+      "returns": [
+        {
+          "type": "number",
+          "name": "hours",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.world.game_day",
+      "signature": "fablex.world.game_day()",
+      "description": "Current in-game day, starting at 1.",
+      "params": [],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "day",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.world.time_of_day",
+      "signature": "fablex.world.time_of_day()",
+      "description": "Hour of the current day, 0 up to (not including) 24.",
+      "params": [],
+      "returns": [
+        {
+          "type": "number",
+          "name": "hours",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.world.on_time_skipped",
+      "signature": "fablex.world.on_time_skipped(fn)",
+      "description": "Calls `fn` on the next tick after each clock jump (sleeping, waiting, fast travel). Normal passing of time is not reported. Same as fablex.events.on(\"world.time_skipped\", fn); returns the subscription ID for fablex.events.off.",
+      "params": [
+        {
+          "name": "fn",
+          "type": "fun(ev: FablexTimeSkip)",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "subscription_id",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.ui.is_available",
+      "signature": "fablex.ui.is_available()",
+      "description": "Whether the overlay is on, so windows will be shown. Windows created while it is off still work as objects but are never drawn.",
+      "params": [],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.ui.create_window",
+      "signature": "fablex.ui.create_window(spec)",
+      "description": "Creates a window drawn by core from the widget list you give it with set_widgets.",
+      "params": [
+        {
+          "name": "spec",
+          "type": "FablexWindowSpec",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexWindow",
+          "name": "",
+          "description": ""
+        }
+      ]
     }
   ],
   "callbacks": [
@@ -3362,6 +3467,42 @@
       "fields": []
     },
     {
+      "name": "FablexWorld",
+      "path": "fablex.world",
+      "description": "In-game clock. Hours count from midnight at the start of day 1 and only move forward. Until the clock is mapped for the running build, is_available() returns false and the other getters raise an error.",
+      "fields": []
+    },
+    {
+      "name": "FablexTimeSkip",
+      "description": "",
+      "fields": [
+        {
+          "name": "hours",
+          "type": "number",
+          "optional": false,
+          "description": "Length of the jump in hours"
+        },
+        {
+          "name": "from_hours",
+          "type": "number",
+          "optional": false,
+          "description": "Clock before the jump"
+        },
+        {
+          "name": "to_hours",
+          "type": "number",
+          "optional": false,
+          "description": "Clock after the jump"
+        },
+        {
+          "name": "reason",
+          "type": "\"sleep\"|\"wait\"|\"fast_travel\"|\"other\"",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
       "name": "FablexApi",
       "description": "",
       "fields": [
@@ -3380,6 +3521,302 @@
         {
           "name": "stats",
           "type": "FablexStats",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "world",
+          "type": "FablexWorld",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexUi",
+      "path": "fablex.ui",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexWindowSpec",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "Short id, unique within your mod (a-z, 0-9, '_', '-')"
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "optional": true,
+          "description": "Title bar text (default: the id)"
+        },
+        {
+          "name": "hotkey",
+          "type": "string",
+          "optional": true,
+          "description": "Key that toggles the window, like \"F7\" or \"Ctrl+K\""
+        },
+        {
+          "name": "open",
+          "type": "boolean",
+          "optional": true,
+          "description": "Open right away (default false)"
+        },
+        {
+          "name": "capture_input",
+          "type": "boolean",
+          "optional": true,
+          "description": "Keep keyboard, mouse and controller from the game while open (default true)"
+        },
+        {
+          "name": "size",
+          "type": "number[]",
+          "optional": true,
+          "description": "{width, height} as fractions of the screen (default {0.3, 0.5})"
+        },
+        {
+          "name": "pos",
+          "type": "number[]",
+          "optional": true,
+          "description": "{x, y} of the top-left corner as fractions of the screen"
+        }
+      ]
+    },
+    {
+      "name": "FablexWidget",
+      "description": "",
+      "fields": [
+        {
+          "name": "type",
+          "type": "\"label\"|\"button\"|\"checkbox\"|\"slider\"|\"combo\"|\"separator\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "id",
+          "type": "string",
+          "optional": true,
+          "description": "Needed for win:get and win:set, and to keep a value across set_widgets calls"
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "optional": true,
+          "description": "Text next to the control (labels use `text`)"
+        },
+        {
+          "name": "text",
+          "type": "string",
+          "optional": true,
+          "description": "Text of a label"
+        },
+        {
+          "name": "tooltip",
+          "type": "string",
+          "optional": true,
+          "description": "Shown while the mouse is over the widget"
+        },
+        {
+          "name": "disabled",
+          "type": "boolean",
+          "optional": true,
+          "description": "Greyed out and not clickable"
+        },
+        {
+          "name": "value",
+          "type": "boolean|number",
+          "optional": true,
+          "description": "Checkbox state, slider value, or combo item number (from 1)"
+        },
+        {
+          "name": "min",
+          "type": "number",
+          "optional": true,
+          "description": "Slider minimum"
+        },
+        {
+          "name": "max",
+          "type": "number",
+          "optional": true,
+          "description": "Slider maximum"
+        },
+        {
+          "name": "integer",
+          "type": "boolean",
+          "optional": true,
+          "description": "Slider moves in whole numbers"
+        },
+        {
+          "name": "items",
+          "type": "string[]",
+          "optional": true,
+          "description": "Combo choices"
+        },
+        {
+          "name": "on_click",
+          "type": "fun()",
+          "optional": true,
+          "description": "Button callback"
+        },
+        {
+          "name": "on_change",
+          "type": "fun(value: any, item?: string)",
+          "optional": true,
+          "description": "Checkbox, slider (when released) or combo callback"
+        }
+      ]
+    },
+    {
+      "name": "FablexWindow",
+      "description": "A window created with fablex.ui.create_window.",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "hotkey",
+          "type": "string",
+          "optional": true,
+          "description": "The hotkey in effect (nil if none or if another window owns it)"
+        }
+      ],
+      "methods": [
+        {
+          "path": "FablexWindow:set_widgets",
+          "signature": "FablexWindow:set_widgets(widgets)",
+          "description": "Replaces the widget list. Widgets that keep their id and type but leave out `value` keep their current value.",
+          "params": [
+            {
+              "name": "widgets",
+              "type": "FablexWidget[]",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": []
+        },
+        {
+          "path": "FablexWindow:get",
+          "signature": "FablexWindow:get(id)",
+          "description": "Current value of the widget with this id (label text, checkbox state, slider value, combo item number), or nil.",
+          "params": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "any",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexWindow:set",
+          "signature": "FablexWindow:set(id, value)",
+          "description": "Sets a widget's value without calling its on_change.",
+          "params": [
+            {
+              "name": "id",
+              "type": "string",
+              "optional": false,
+              "description": ""
+            },
+            {
+              "name": "value",
+              "type": "any",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": []
+        },
+        {
+          "path": "FablexWindow:open",
+          "signature": "FablexWindow:open()",
+          "description": "",
+          "params": [],
+          "returns": []
+        },
+        {
+          "path": "FablexWindow:close",
+          "signature": "FablexWindow:close()",
+          "description": "",
+          "params": [],
+          "returns": []
+        },
+        {
+          "path": "FablexWindow:toggle",
+          "signature": "FablexWindow:toggle()",
+          "description": "",
+          "params": [],
+          "returns": [
+            {
+              "type": "boolean",
+              "name": "open",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexWindow:is_open",
+          "signature": "FablexWindow:is_open()",
+          "description": "",
+          "params": [],
+          "returns": [
+            {
+              "type": "boolean",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexWindow:is_shown",
+          "signature": "FablexWindow:is_shown()",
+          "description": "Whether the window is registered with the overlay (false when the overlay is off).",
+          "params": [],
+          "returns": [
+            {
+              "type": "boolean",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexWindow:destroy",
+          "signature": "FablexWindow:destroy()",
+          "description": "Removes the window. The object does nothing afterwards.",
+          "params": [],
+          "returns": []
+        }
+      ]
+    },
+    {
+      "name": "FablexApi",
+      "description": "",
+      "fields": [
+        {
+          "name": "ui",
+          "type": "FablexUi",
           "optional": false,
           "description": ""
         }

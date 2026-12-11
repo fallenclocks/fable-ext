@@ -64,8 +64,8 @@ pub use explorer::{
 };
 pub use fablex_abi::FablexDomainId;
 pub use gameplay::{
-    GameplayBridge, GameplayIdEntry, GameplayIdKind, InMemoryGameplayBridge, PLACEHOLDER_ITEM_IDS,
-    PLACEHOLDER_STAT_IDS,
+    GameplayBridge, GameplayIdEntry, GameplayIdKind, InMemoryGameplayBridge, TimeSkip,
+    TimeSkipReason, PLACEHOLDER_ITEM_IDS, PLACEHOLDER_STAT_IDS,
 };
 pub use leases::{
     builtin_lease_kind, HideIntent, LeaseCallback, LeaseEffects, LeaseError, LeaseGrant, LeaseInfo,
