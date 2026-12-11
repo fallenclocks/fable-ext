@@ -786,10 +786,13 @@ pub fn collect_files_sorted(root: &Path) -> Vec<PathBuf> {
             continue;
         };
         for entry in entries.flatten() {
+            // Links and junctions are skipped, never followed: they could point outside
+            // the mod, or loop back to a parent folder.
+            let Ok(ft) = entry.file_type() else { continue };
             let p = entry.path();
-            if p.is_dir() {
+            if ft.is_dir() {
                 stack.push(p);
-            } else if p.is_file() {
+            } else if ft.is_file() {
                 out.push(p);
             }
         }

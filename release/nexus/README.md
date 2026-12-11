@@ -22,6 +22,7 @@ Text to paste into FableExt's Nexus Mods page on release day (issue #66, epic #4
 | ID table for game build `<build>` | Main | `fablex-ids-<build>.zip` from the `ids-v<n>` release (#35) |
 | SDK and CLI | Optional | `fable-ext-v<version>-win64-sdk-cli.zip` |
 | MO2 plugin | Optional | `fable-ext-v<version>-mo2-plugin.zip` |
+| Blender add-on (mod authors) | Optional | `fablex_mesh_tools-<add-on version>.zip`. GPL-3.0-or-later and versioned on its own (it follows Blender, not the runtime), so it is never bundled into the runtime or SDK zips. Re-upload it only when its version changes. |
 
 Paste the `SHA256SUMS.txt` lines for each file into its Nexus file description.
 

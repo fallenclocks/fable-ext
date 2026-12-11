@@ -206,6 +206,63 @@ def _atomic_write_json(target_path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
+def _manifest_nexus_info(manifest_path: Path) -> tuple[int, str] | None:
+    """``(nexus_mod_id, version)`` from a manifest, or None when it declares no Nexus ID."""
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    nexus_id = data.get("nexus_mod_id")
+    if isinstance(nexus_id, bool) or not isinstance(nexus_id, int) or nexus_id < 1:
+        return None
+    version = data.get("version")
+    return nexus_id, version if isinstance(version, str) else ""
+
+
+def nexus_info_for_mod_dir(mod_root: Path) -> tuple[int, str] | None:
+    """The Nexus ID (and version) an MO2 mod folder's FableExt manifest declares.
+
+    An MO2 mod can hold several FableExt mods; the first one with a ``nexus_mod_id`` wins.
+    """
+    for _mod_id, mod_dir, _staging in _discover_mod_entries_in_dir(mod_root):
+        info = _manifest_nexus_info(mod_dir / "manifest.json")
+        if info is not None:
+            return info
+    return None
+
+
+def fill_nexus_info(mod: Any, game_nexus_name: str) -> bool:
+    """Give a manually installed MO2 mod its Nexus ID from the manifest's ``nexus_mod_id``.
+
+    MO2's own "Check for updates" needs the Nexus ID, game and installed version in the mod's
+    meta.ini. Mods installed from Nexus already have them; this only fills a mod whose Nexus ID
+    is unset, so it never overrides what MO2 got from Nexus. Returns True when it changed the mod.
+    """
+    if mod is None or not hasattr(mod, "nexusId") or not hasattr(mod, "setNexusID"):
+        return False
+    try:
+        if mod.isSeparator() or mod.isForeign() or mod.isBackup() or mod.isOverwrite():
+            return False
+        if int(mod.nexusId()) > 0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    info = nexus_info_for_mod_dir(Path(mod.absolutePath()))
+    if info is None:
+        return False
+    nexus_id, version = info
+    mod.setNexusID(nexus_id)
+    if game_nexus_name and hasattr(mod, "gameName") and not str(mod.gameName()).strip():
+        mod.setGameName(game_nexus_name)
+    if version and hasattr(mod, "version") and hasattr(mod, "setVersion"):
+        current = mod.version()
+        if not (hasattr(current, "isValid") and current.isValid()):
+            mod.setVersion(mobase.VersionInfo(version))
+    return True
+
+
 class FablexMo2Sync(mobase.IPlugin):  # type: ignore[misc]
     """MO2 ``IPlugin`` writing ``fablex_load_order.json`` into MO2 Overwrite."""
 
@@ -218,6 +275,12 @@ class FablexMo2Sync(mobase.IPlugin):  # type: ignore[misc]
         self._organizer = organizer
         if organizer is not None and hasattr(organizer, "onAboutToRun"):
             organizer.onAboutToRun(self._on_about_to_run)
+        if organizer is not None and hasattr(organizer, "modList"):
+            mod_list = organizer.modList()
+            if hasattr(mod_list, "onModInstalled"):
+                mod_list.onModInstalled(self._on_mod_installed)
+        if organizer is not None and hasattr(organizer, "onUserInterfaceInitialized"):
+            organizer.onUserInterfaceInitialized(lambda _window: self.fill_all_nexus_info())
         return True
 
     def name(self) -> str:
@@ -257,6 +320,12 @@ class FablexMo2Sync(mobase.IPlugin):  # type: ignore[misc]
                 "Include unchecked mods with enabled=false in fablex_load_order.json",
                 False,
             ),
+            mobase.PluginSetting(
+                "fill_nexus_ids",
+                "Give manually installed mods their Nexus ID from manifest.json (nexus_mod_id) "
+                "so MO2's update check covers them",
+                True,
+            ),
         ]
 
     def _get_bool_setting(self, key: str, default: bool) -> bool:
@@ -264,6 +333,42 @@ class FablexMo2Sync(mobase.IPlugin):  # type: ignore[misc]
             return default
         val = self._organizer.pluginSetting(self.name(), key)
         return val if isinstance(val, bool) else default
+
+    def _game_nexus_name(self) -> str:
+        managed = self._organizer.managedGame() if hasattr(self._organizer, "managedGame") else None
+        if managed is not None and hasattr(managed, "gameNexusName"):
+            return str(managed.gameNexusName()).strip()
+        return ""
+
+    def fill_all_nexus_info(self) -> list[str]:
+        """Fill Nexus IDs for every mod that lacks one. Returns the names of mods changed."""
+        if self._organizer is None or not self.isActive():
+            return []
+        if not self._get_bool_setting("fill_nexus_ids", True):
+            return []
+        game = self._game_nexus_name()
+        mod_list = self._organizer.modList()
+        changed: list[str] = []
+        for name in mod_list.allMods():
+            mod = mod_list.getMod(name)
+            try:
+                if fill_nexus_info(mod, game):
+                    changed.append(str(name))
+            except Exception as exc:  # noqa: BLE001 - one odd mod must not break MO2 start
+                _LOG.warning("Could not fill Nexus info for %s: %s", name, exc)
+        if changed:
+            _LOG.info("Filled Nexus IDs from manifest.json for: %s", ", ".join(changed))
+        return changed
+
+    def _on_mod_installed(self, mod: Any) -> None:
+        if self._organizer is None or not self.isActive():
+            return
+        if not self._get_bool_setting("fill_nexus_ids", True):
+            return
+        try:
+            fill_nexus_info(mod, self._game_nexus_name())
+        except Exception as exc:  # noqa: BLE001
+            _LOG.warning("Could not fill Nexus info: %s", exc)
 
     def build_load_order_payload(self) -> dict[str, Any]:
         """Collect MO2 active mod priority order and build a schema-valid payload."""

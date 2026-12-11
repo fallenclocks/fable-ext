@@ -438,6 +438,73 @@ fn cli_json_and_exit_codes() {
     assert_eq!(out.status.code(), Some(1));
 }
 
+#[test]
+fn native_mods_are_listed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let r = doctor(&game);
+    assert_eq!(check(&r, "native_mods").status, Status::Ok);
+
+    let mods = game.join("FableExtMods");
+    write(
+        &mods.join("speed_hack/manifest.json"),
+        manifest("speed_hack").as_bytes(),
+    );
+    write(&mods.join("speed_hack/plugins/speed_hack.dll"), b"MZ");
+    // FableExt's own folders are not mods.
+    write(&mods.join("_bin/other.dll"), b"MZ");
+    let r = doctor(&game);
+    let c = check(&r, "native_mods");
+    assert_eq!(c.status, Status::Info);
+    let t = text(c);
+    assert!(
+        t.contains("speed_hack") && t.contains("plugins/speed_hack.dll"),
+        "{t}"
+    );
+    assert!(!t.contains("other.dll"), "{t}");
+    assert!(!t.contains("hello_mod"), "{t}");
+}
+
+#[test]
+fn cosave_older_than_its_save_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let saves = tmp.path().join("Saves");
+    write(
+        &game.join("FableExtMods/_config/fablex.toml"),
+        format!(
+            "[lifecycle]\nsave_dir = '{}'\n",
+            saves.display().to_string().replace('\\', "/")
+        )
+        .as_bytes(),
+    );
+    // No save folder yet: no check.
+    let r = doctor(&game);
+    assert!(r.checks.iter().all(|c| c.id != "cosave_sync"));
+
+    write(&saves.join("slot1.sav"), b"save");
+    write(&saves.join("slot1.sav.fablex"), b"FXCS");
+    write(&saves.join("slot2.sav"), b"save");
+    write(&saves.join("slot2.sav.fablex"), b"FXCS");
+    let r = doctor(&game);
+    assert_eq!(check(&r, "cosave_sync").status, Status::Ok);
+
+    // slot2's save came from another PC an hour after its co-save.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(saves.join("slot2.sav"))
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let r = doctor(&game);
+    let c = check(&r, "cosave_sync");
+    assert_eq!(c.status, Status::Warn);
+    let t = text(c);
+    assert!(t.contains("slot2.sav") && !t.contains("slot1.sav"), "{t}");
+    assert!(t.contains("Steam Cloud"), "{t}");
+}
+
 fn docs_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/src/content/docs")
 }

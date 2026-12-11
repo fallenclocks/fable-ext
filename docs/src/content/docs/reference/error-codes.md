@@ -7,7 +7,7 @@ Players: [Troubleshooting](/getting-started/troubleshooting/) explains every cod
 
 Every diagnostic emitted by FableExt (`fablex check --json`, runtime JSONL logs, and `mo2-plugin/fablex_diagnose.py`) adheres to a strict six-field structured schema:
 
-- `code`: Identifier matching `^FX-[EWI][1-6][0-9]{2}$`. Codes `FX-E1xx` to `FX-E4xx` always use the `E` form (warnings carry `severity: "warning"`); the character registry codes `FX-?6xx` carry their default severity in the letter
+- `code`: Identifier matching `^FX-[EWI][0-9]{3}$`. Codes checked before or outside the game (`FX-E1xx` to `FX-E5xx`) always use the `E` form, with `severity` saying whether it is an error or a warning; runtime log codes use `FX-W` (warnings) and `FX-I` (info), and the character registry codes `FX-?6xx` carry their default severity in the letter
 - `severity`: `"error"`, `"warning"`, or `"info"`
 - `what`: Concise summary of the failure or conflict
 - `mods`: Array of involved `mod_id` strings

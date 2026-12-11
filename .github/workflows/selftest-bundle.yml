@@ -4,6 +4,13 @@ name: Self-test bundle
 # scripts) as a downloadable artifact, after running the same self-test inside the WARP
 # dummy DX12 host. The bundle holds only files built from this repository: no game
 # files, no game data, nothing produced by a game.
+#
+# When it builds: on a pull request only when the "In-game test gate" could ask for a
+# report, i.e. the PR changes a path on .github/ingame-test/required-paths.txt (same list,
+# same `!` exclusions), or one of the bundle's own inputs (its scripts, test mods, WARP host
+# and this file; see BUNDLE_EXTRA_PATTERNS in scripts/ingame-report/verify_report.py).
+# Always on pushes to main (the docs point testers at main's latest bundle) and on manual
+# runs (workflow_dispatch, for release runs). Other PRs show the bundle job as skipped.
 
 on:
   pull_request:
@@ -19,12 +26,47 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  changes:
+    name: Decide whether the self-test bundle is needed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      needed: ${{ steps.decide.outputs.needed }}
+    steps:
+      - name: Checkout the path lists and checker
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/ingame-test
+            scripts/ingame-report
+
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 scripts/ingame-report/needs_bundle.py --pr "$PR_NUMBER"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+            echo "Bundle needed: $EVENT runs always build."
+          fi
+
   bundle:
     name: Build and verify the self-test bundle (Windows x64)
+    needs: changes
+    if: needs.changes.outputs.needed == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Guard against committed self-test output
         shell: pwsh
@@ -218,7 +260,7 @@ jobs:
           Get-ChildItem $b -Recurse -File | ForEach-Object { $_.FullName.Substring((Resolve-Path $b).Path.Length + 1) }
 
       - name: Upload the bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fable-ext-selftest-win64
           path: _bundle/
@@ -228,7 +270,7 @@ jobs:
       # Small and kept longer than the bundle: the in-game test gate downloads it to check
       # that a report's bundle hash belongs to a bundle built from the report's commit.
       - name: Upload the bundle manifest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: selftest-bundle-manifest
           path: _manifest/

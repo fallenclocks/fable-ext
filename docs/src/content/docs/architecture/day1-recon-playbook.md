@@ -1,6 +1,6 @@
 ---
 title: Day-1 Recon Triage Playbook
-description: Step-by-step launch-day procedure for inspecting Fable's live Steam PE64 imports, DirectStorage/encryption posture, DX12 Streamline/HDR state, and verifying the three starter mods.
+description: Step-by-step launch-day procedure for inspecting Fable's live Steam PE64 imports, DirectStorage/encryption posture, DX12 Streamline/HDR state, and smoke-testing one reference mod per tier.
 ---
 
 When *Fable* launches on Steam (Early Access **Feb 18, 2027** / Public **Feb 23, 2027**), use this repeatable **Recon Mode** runbook to confirm proxy injection, VFS hook strategy, DX12 overlay compatibility, and live `.bxml`/`.slt` asset tooling within minutes.
@@ -21,7 +21,7 @@ Check the emitted `pe_imports` and `triage` fields right away:
 
 ## Step 1: Enable Recon Mode & Launch (Windows + Steam Deck / Proton)
 
-Enable Recon Mode using **either** configuration file or environment variable:
+Enable Recon Mode in the config file. The environment variable also works, but only if it reaches the game process: Steam often relaunches the game and drops it, so prefer the file.
 
 1. **Config file (`FableExtMods/_config/fablex.toml`):**
 
@@ -128,9 +128,9 @@ fablex inspect /path/to/Fable/Media/Packages/Data.zip \
   --write-preview ./previews/Economy.patched.bxml
 ```
 
-### 3. Smoke-Test All Three Reference Starter Mods (`examples/`)
+### 3. Smoke-Test One Reference Mod per Tier (`examples/`)
 
-Validate, diff, and package the three bundled starter mods across Tier 1, Tier 2, and Tier 3:
+Validate, diff, and package one reference mod for each tier (Tier 1 data patches, Tier 2 Lua, Tier 3 native). The [example gallery](/examples/gallery/) lists every example; `python3 scripts/onboarding/check_examples.py` builds and runs all of them against the mock.
 
 ```bash
 # 1. Validate manifests, patch schemas, Lua 5.4 syntax, and ForzaTech binary headers
@@ -142,7 +142,7 @@ fablex inspect examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml \
   --patches examples \
   --diff
 
-# 3. Package all 3 starter mods as MO2 / Nexus FOMOD zips
+# 3. Package them as MO2 / Nexus FOMOD zips
 fablex pack examples/bxml-economy-rebalance --fomod --out bxml-economy-rebalance.zip
 fablex pack examples/lua-npc-inspector --fomod --out lua-npc-inspector.zip
 fablex pack examples/hero-morph-unlocker --fomod --out hero-morph-unlocker.zip

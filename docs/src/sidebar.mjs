@@ -1,32 +1,34 @@
 // The docs sidebar. Shared by astro.config.mjs and the llms.txt pages, so both list the
-// same pages in the same order.
+// same pages in the same order. Players first, then mod authors, then the internals.
 import { luaApiSidebar } from './lua-api-sidebar.mjs';
 
 export const sidebar = [
   {
-    label: 'Tutorials',
+    label: 'Getting Started (players)',
+    items: [
+      { label: 'Install FableExt', slug: 'getting-started/install-for-players' },
+      { label: 'Installation & Proton', slug: 'getting-started/installation' },
+      { label: 'Troubleshooting', slug: 'getting-started/troubleshooting' },
+      { label: 'Read a log', slug: 'getting-started/read-a-log' },
+      { label: 'Player FAQ', slug: 'getting-started/faq' },
+      { label: 'When Fable updates', slug: 'getting-started/game-updates' },
+      { label: 'Verifying Downloads', slug: 'getting-started/verifying-downloads' },
+      { label: 'Vortex Diagnostics (post-launch)', slug: 'getting-started/vortex' },
+      { label: 'Getting help', slug: 'getting-started/help' },
+    ],
+  },
+  {
+    label: 'Make Mods',
     items: [
       { label: 'Start here', slug: 'tutorials' },
+      { label: 'Your first data mod', slug: 'tutorials/first-data-mod' },
       { label: 'Your first Lua mod', slug: 'tutorials/first-lua-mod' },
       { label: 'Your first Rust mod', slug: 'tutorials/first-rust-mod' },
       { label: 'Your first C++ mod', slug: 'tutorials/first-cpp-mod' },
       { label: 'Example gallery', slug: 'examples/gallery' },
-    ],
-  },
-  {
-    label: 'Getting Started',
-    items: [
-      { label: 'Install FableExt (players)', slug: 'getting-started/install-for-players' },
-      { label: 'Installation & Proton', slug: 'getting-started/installation' },
-      { label: 'Troubleshooting (players)', slug: 'getting-started/troubleshooting' },
-      { label: 'Read a log', slug: 'getting-started/read-a-log' },
-      { label: 'When Fable updates', slug: 'getting-started/game-updates' },
-      { label: 'Getting help', slug: 'getting-started/help' },
-      { label: 'Verifying Downloads', slug: 'getting-started/verifying-downloads' },
       { label: 'Scaffolding with fablex new', slug: 'getting-started/scaffolding' },
       { label: 'Using AI coding assistants', slug: 'getting-started/ai-assistants' },
       { label: 'MO2 & Nexus Packaging', slug: 'getting-started/mo2-and-nexus' },
-      { label: 'Vortex Diagnostics (post-launch)', slug: 'getting-started/vortex' },
     ],
   },
   {
@@ -46,26 +48,61 @@ export const sidebar = [
   {
     label: 'Reference',
     items: [
-      { label: 'Stability & Deprecation Policy', slug: 'reference/stability' },
-      { label: 'FX-E* Error Code Catalog', slug: 'reference/error-codes' },
-      { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
-      { label: 'Mesh tools (fablex mesh)', slug: 'reference/mesh-tools' },
-      { label: 'Blender add-on (preview)', slug: 'reference/blender-addon' },
-      { label: 'JSON Schemas', slug: 'reference/schemas' },
-      { label: 'New Items and Files', slug: 'reference/new-content' },
-      { label: 'Character Data (tags, rules, bodies)', slug: 'reference/character-data' },
-      { label: 'Settings Description (config.ui.toml)', slug: 'reference/settings-schema' },
-      { label: 'Mod Settings Menu', slug: 'reference/settings-menu' },
-      { label: 'In-game Console', slug: 'reference/console' },
-      { label: 'Overlay Windows', slug: 'reference/overlay-windows' },
-      { label: 'Binary XML (.bxml) Format', slug: 'reference/bxml-format' },
-      { label: 'ABI, Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
-      { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },
-      { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
-      { label: 'Address Library & Hooks', slug: 'reference/address-library' },
-      { label: 'Game Object Explorer', slug: 'reference/explorer' },
-      { label: 'Licensing', slug: 'reference/licensing' },
-      { label: 'Code Signing Policy', slug: 'reference/code-signing-policy' },
+      {
+        label: 'Mod files',
+        items: [
+          { label: 'JSON Schemas', slug: 'reference/schemas' },
+          { label: 'New Items and Files', slug: 'reference/new-content' },
+          { label: 'Settings Description (config.ui.toml)', slug: 'reference/settings-schema' },
+          { label: 'Character Data (tags, rules, bodies)', slug: 'reference/character-data' },
+          { label: 'Binary XML (.bxml) Format', slug: 'reference/bxml-format' },
+        ],
+      },
+      {
+        label: 'Tools',
+        items: [
+          { label: 'CLI Reference (fablex)', slug: 'reference/cli' },
+          { label: 'FX Error Code Catalog', slug: 'reference/error-codes' },
+          { label: 'Mesh tools (fablex mesh)', slug: 'reference/mesh-tools' },
+          { label: 'Blender add-on (preview)', slug: 'reference/blender-addon' },
+        ],
+      },
+      {
+        label: 'Native SDK & runtime',
+        items: [
+          { label: 'ABI, Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
+          { label: 'Address Library & Hooks', slug: 'reference/address-library' },
+          { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },
+          { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
+        ],
+      },
+      {
+        label: 'In-game UI',
+        items: [
+          { label: 'Mod Settings Menu', slug: 'reference/settings-menu' },
+          { label: 'In-game Console', slug: 'reference/console' },
+          { label: 'Overlay Windows', slug: 'reference/overlay-windows' },
+          { label: 'Game Object Explorer', slug: 'reference/explorer' },
+        ],
+      },
+      {
+        label: 'Policies',
+        items: [
+          { label: 'Stability & Deprecation Policy', slug: 'reference/stability' },
+          { label: 'Licensing', slug: 'reference/licensing' },
+          { label: 'Code Signing Policy', slug: 'reference/code-signing-policy' },
+        ],
+      },
+    ],
+  },
+  {
+    label: 'Launch Runbooks',
+    items: [
+      { label: 'Fable Day-One Checklist', slug: 'architecture/fable-day-one' },
+      { label: 'Day-1 Recon Triage Playbook', slug: 'architecture/day1-recon-playbook' },
+      { label: 'Release-Day Runbook', slug: 'architecture/release-day-runbook' },
+      { label: 'Patch-Day Runbook', slug: 'architecture/patch-day-runbook' },
+      { label: 'In-Game Self-Test', slug: 'architecture/in-game-self-test' },
     ],
   },
   {
@@ -77,11 +114,6 @@ export const sidebar = [
       { label: 'Character Extension Points', slug: 'architecture/character-extension-points' },
       { label: 'glTF Conventions for Meshes (preview)', slug: 'architecture/gltf-conventions' },
       { label: 'Fault Isolation & SEH Crash Bundles', slug: 'architecture/fault-isolation-and-seh' },
-      { label: 'Day-1 Recon Triage Playbook', slug: 'architecture/day1-recon-playbook' },
-      { label: 'In-Game Self-Test', slug: 'architecture/in-game-self-test' },
-      { label: 'Fable Day-One Checklist', slug: 'architecture/fable-day-one' },
-      { label: 'Release-Day Runbook', slug: 'architecture/release-day-runbook' },
-      { label: 'Patch-Day Runbook', slug: 'architecture/patch-day-runbook' },
       { label: 'Pause Menu Integration (plan)', slug: 'architecture/pause-menu-integration' },
     ],
   },

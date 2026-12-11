@@ -1,27 +1,58 @@
 ---
 title: FableExt
-description: Clean-room modding framework, Tier 1/2/3 SDK, CLI toolchain, and Mod Organizer 2 integration suite for Fable on PC.
+description: The script extender and address library for Fable on PC. Install it once and mods built on it work, for players and mod authors.
 template: splash
 hero:
-  tagline: Clean-room, three-tier modding framework, Lua 5.4 runtime, C ABI SDK, and Mod Organizer 2 integration for Fable on PC (Steam).
+  tagline: The script extender and address library for Fable on PC. Install it once and every mod built on it works, across game patches.
   actions:
+    - text: Download
+      link: /releases/
+      icon: right-arrow
+    - text: Status
+      link: /status/
+      variant: minimal
     - text: Make your first mod
       link: /tutorials/
-      icon: right-arrow
-    - text: Install
-      link: /getting-started/install-for-players/
-      variant: minimal
-    - text: FX-E* Error Catalog
-      link: /reference/error-codes/
       icon: open-book
       variant: minimal
 ---
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
+import SupportedBuilds from '../../components/SupportedBuilds.astro';
 
-## Three-Tier Mod Authoring
+## For players
 
-<CardGrid stagger>
+FableExt is the shared base that Fable mods install on, the way Skyrim mods need SKSE. You install it once; mods that need it say so on their Nexus page. It is PC only and single player only.
+
+<CardGrid>
+  <Card title="1. Install" icon="download">
+    [Download FableExt](/releases/) and the ID table for your game version, then follow the
+    [install guide](/getting-started/install-for-players/) for Mod Organizer 2, Vortex or by hand.
+  </Card>
+  <Card title="2. Add mods" icon="approve-check-circle">
+    Install mods that list FableExt as a requirement. If something does not start,
+    double-click `Run-FableExt-Doctor.cmd`; it says what is wrong and how to fix it.
+  </Card>
+  <Card title="3. After a game patch" icon="warning">
+    Most mods keep working. Check the [Status](/status/) page for the supported game version,
+    and see [When Fable updates](/getting-started/game-updates/) for what to do.
+  </Card>
+  <Card title="Need help?" icon="information">
+    Read [Troubleshooting](/getting-started/troubleshooting/), then
+    [Getting help](/getting-started/help/). Files are not code-signed: you can
+    [verify your download](/getting-started/verifying-downloads/).
+  </Card>
+</CardGrid>
+
+### Supported game versions
+
+<SupportedBuilds />
+
+## For mod authors
+
+### Three-tier mod authoring
+
+<CardGrid>
   <Card title="Tier 1 — Assets & Declarative Patches" icon="document">
     Drop virtual asset overrides under <code>assets/</code> or write composable, attribute-keyed
     <code>patches/*.patch.json</code> diffs (validated against{' '}
@@ -44,12 +75,12 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
   </Card>
 </CardGrid>
 
-## Quick Navigation
+### Quick navigation
 
 - **Making your first mod?** Pick [Lua, Rust or C++](/tutorials/) and have it running in ten minutes, no game install needed, then browse the [example gallery](/examples/gallery/).
-- **New to FableExt?** Players: [Install FableExt](/getting-started/install-for-players/). Mod authors: follow [Installation & Proton Setup](/getting-started/installation/), [Scaffolding with `fablex new`](/getting-started/scaffolding/), and [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/).
-- **Writing a mod?** Browse the [Tier 1 Patches & Assets](/cookbook/tier1-patches-and-assets/), [Tier 2 Lua 5.4 Scripting](/cookbook/tier2-lua-scripting/), [Tier 3 Native Plugins](/cookbook/tier3-native-plugins/), and [UI, Shops, Meshes & Quests](/cookbook/rpg-recipes/) cookbooks.
-- **Debugging or integrating?** Check the [FX-E* Error Code Catalog](/reference/error-codes/), [CLI Reference](/reference/cli/), [JSON Schemas](/reference/schemas/), [ABI, Rust SDK & LuaLS API](/reference/abi-sdk-lua/), and [RPG Domains (`0.x-experimental`)](/reference/rpg-domains/).
+- **New to FableExt?** Players: [Install FableExt](/getting-started/install-for-players/). Mod authors: follow [Installation](/getting-started/installation/), [Scaffolding with `fablex new`](/getting-started/scaffolding/), and [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/).
+- **Writing a mod?** Browse the [Tier 1 Patches & Assets](/cookbook/tier1-patches-and-assets/), [Tier 2 Lua 5.4 Scripting](/cookbook/tier2-lua-scripting/), and [Tier 3 Native Plugins](/cookbook/tier3-native-plugins/) cookbooks, or follow a task recipe: [write a cheat mod](/cookbook/write-a-cheat-mod/) or [replace a body mesh](/cookbook/replace-a-body-mesh/).
+- **Debugging or integrating?** Check the [FX-E* Error Code Catalog](/reference/error-codes/), [CLI Reference](/reference/cli/), [JSON Schemas](/reference/schemas/), and [ABI, Rust SDK & LuaLS API](/reference/abi-sdk-lua/).
 - **Understanding internals?** Read [Workspace Crate DAG](/architecture/workspace-dag/), [USVFS & DirectStorage Layering](/architecture/vfs-and-directstorage/), and [Fault Isolation & SEH Crash Bundles](/architecture/fault-isolation-and-seh/).
 
 ---

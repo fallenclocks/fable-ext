@@ -39,7 +39,7 @@ Shows: `fablex.after`, `fablex.every`, `fablex.task`, `fablex.cosave`, `on_save`
 
 Reads NPC relationship and settlement state and reacts to menu events, checking each RPG domain before using it.
 
-Shows: `fablex.domains`, `required_domains`, `fablex.events`, `world_ready hook`.
+Shows: `checking a domain before use`, `fablex.events`, `world_ready hook`.
 
 ## Rust
 
@@ -60,7 +60,7 @@ fablex run examples/first-rust-mod
 
 **Intermediate** · [`examples/hero-morph-unlocker`](https://github.com/fallenclocks/fable-ext/tree/main/examples/hero-morph-unlocker)
 
-Sets hero morph weights and registers a wardrobe item through the Character domain, and degrades cleanly where the domain is missing (as in the mock today).
+Sets hero morph weights and registers a wardrobe item through the Character domain, and keeps working when the game build does not offer that domain (RPG domains are parked for launch).
 
 Shows: `domain queries`, `graceful fallback`, `MockEngineBridge tests`.
 

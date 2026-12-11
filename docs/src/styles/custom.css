@@ -1,0 +1,53 @@
+/* Site-wide tweaks on top of Starlight's defaults. */
+
+/* The splash hero has no image, so Starlight's tall padding (up to 10rem) left a
+   large empty band between the hero buttons and the first section. */
+@media (min-width: 50rem) {
+  .hero {
+    padding-block: clamp(2rem, calc(1rem + 4vmin), 4rem);
+  }
+}
+
+/* Cards in a grid fill their row so neighbours share one height. */
+.card-grid > .card {
+  height: 100%;
+}
+
+/* Download & releases / Status pages (src/lib/github.ts). */
+.fx-muted {
+  color: var(--sl-color-gray-3);
+}
+.fx-hash {
+  font-size: var(--sl-text-xs);
+  word-break: break-all;
+}
+.fx-badge {
+  font-size: var(--sl-text-xs);
+  font-weight: 400;
+  padding: 0.1rem 0.5rem;
+  border-radius: 1rem;
+  background: var(--sl-color-orange-low);
+  color: var(--sl-color-orange-high);
+  vertical-align: middle;
+}
+.fx-button {
+  display: inline-block;
+  padding: 0.5rem 1.25rem;
+  border-radius: 999rem;
+  background: var(--sl-color-text-accent);
+  color: var(--sl-color-black) !important;
+  text-decoration: none;
+  font-weight: 600;
+}
+.fx-release {
+  border-top: 1px solid var(--sl-color-gray-5);
+  padding-top: 1rem;
+}
+.fx-assets td small {
+  color: var(--sl-color-gray-3);
+}
+.fx-notes h1,
+.fx-notes h2,
+.fx-notes h3 {
+  font-size: var(--sl-text-h5);
+}

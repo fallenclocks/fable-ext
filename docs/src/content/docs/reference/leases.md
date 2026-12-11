@@ -112,16 +112,32 @@ fn start_scene(host: &fablex_sdk::HostApi<'_>, npc: u64) -> Result<(), SdkError>
 ## C and C++
 
 ```c
-/* fx_str(s) builds a FablexStr from a C string literal: { (const uint8_t *)s, strlen(s) } */
-uint64_t token = 0;
-FablexStatus st = host->lease_acquire(host->host_ctx, mod_id, fx_str("ai_pause"), npc_id,
-                                      fx_str(""), 1 /* normal */, fx_str("conversation"),
-                                      fx_str(""), on_lease_released, NULL, &token);
-if (st == FablexStatus_ErrConflict) {
-    /* host->lease_check(...) writes the holder as JSON */
+#include "fablex_sdk.h"
+#include <string.h>
+
+/* Builds a FablexStr from a C string. */
+static struct FablexStr fx_str(const char *s) {
+    struct FablexStr out = { (const uint8_t *)s, strlen(s) };
+    return out;
 }
-/* ... */
-host->lease_release(host->host_ctx, mod_id, token);
+
+static void on_lease_released(void *user_data, uint64_t token, struct FablexStr event_json) {
+    /* event_json says why: preempted, save_load, despawn or takeover */
+    (void)user_data; (void)token; (void)event_json;
+}
+
+static void pause_npc(const FablexHostApi *host, struct FablexStr mod_id, uint64_t npc_id) {
+    uint64_t token = 0;
+    FablexStatus st = host->lease_acquire(host->host_ctx, mod_id, fx_str("ai_pause"), npc_id,
+                                          fx_str(""), 1 /* normal */, fx_str("conversation"),
+                                          fx_str(""), on_lease_released, NULL, &token);
+    if (st == FablexStatus_ErrConflict) {
+        /* host->lease_check(...) writes the holder as JSON */
+        return;
+    }
+    /* ... */
+    host->lease_release(host->host_ctx, mod_id, token);
+}
 ```
 
 `lease_acquire` returns `ErrConflict` when someone holds the lease, `ErrDomainUnavailable` when an effect kind is not live on this build, `ErrNotFound` for an unknown mod kind and `ErrInvalidArg` for a malformed request. The release callback receives the token and the event as JSON. These three functions were appended to `FablexHostApi` without a minor version bump: check `struct_size` before using them, as the Rust SDK does.

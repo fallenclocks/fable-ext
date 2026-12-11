@@ -204,6 +204,8 @@ pub struct FablexUserFlags {
     /// `dev.game_build_override`: pretend to be this game build for `game_build_range`
     /// checks (for testing mods against a future build). Not for players.
     pub game_build_override: Option<String>,
+    /// `ui.fallback_fonts` (default `true`) and `ui.fallback_font_path`.
+    pub overlay_fonts: forzatech_bridge::config::OverlayFontConfig,
 }
 
 impl FablexUserFlags {
@@ -220,6 +222,7 @@ impl FablexUserFlags {
         let mut game_build_override = None;
         let mut console_enabled = true;
         let mut console_hotkey = None;
+        let mut overlay_fonts = forzatech_bridge::config::OverlayFontConfig::default();
         let mut explorer_enabled = true;
         let mut explorer_hotkey = None;
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
@@ -252,6 +255,17 @@ impl FablexUserFlags {
                     .and_then(toml::Value::as_str)
                     .map(str::to_owned);
                 if let Some(flag) = ui
+                    .and_then(|t| t.get("fallback_fonts"))
+                    .and_then(toml::Value::as_bool)
+                {
+                    overlay_fonts.fallback_fonts = flag;
+                }
+                overlay_fonts.extra_font = ui
+                    .and_then(|t| t.get("fallback_font_path"))
+                    .and_then(toml::Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(std::path::PathBuf::from);
+                if let Some(flag) = ui
                     .and_then(|t| t.get("explorer_enabled"))
                     .and_then(toml::Value::as_bool)
                 {
@@ -278,6 +292,7 @@ impl FablexUserFlags {
             explorer_enabled,
             explorer_hotkey,
             game_build_override,
+            overlay_fonts,
         }
     }
 }
@@ -448,6 +463,15 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("cache"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("crash_reports"));
+    // Nothing from this session is in the cache yet: clear what earlier sessions left.
+    let pruned = crate::cache_prune::prune_runtime_cache(&mods_dir.join("_runtime").join("cache"));
+    if pruned.files > 0 {
+        info!(
+            "cleared {} stale file(s) ({} KiB) from _runtime/cache",
+            pruned.files,
+            pruned.bytes / 1024
+        );
+    }
 
     let flags = FablexUserFlags::load(&mods_dir);
     let identity = probe_current_process(Some(&mods_dir.join("_runtime").join("cache")));
@@ -459,6 +483,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         vfs_hooks_enabled: true,
         dx12_hooks_enabled: true,
         mods_dir: Some(mods_dir.clone()),
+        overlay_fonts: flags.overlay_fonts.clone(),
     };
     let bridge = Arc::new(ForzaTechBridge::new(bridge_cfg));
 
@@ -789,6 +814,7 @@ fn run_passive_recon(mods_dir: &Path) {
         vfs_hooks_enabled: false,
         dx12_hooks_enabled: false,
         mods_dir: Some(mods_dir.to_path_buf()),
+        ..BridgeConfig::default()
     });
     drop(bridge);
 }

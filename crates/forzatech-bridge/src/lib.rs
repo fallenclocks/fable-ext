@@ -7,7 +7,13 @@ pub mod dxgi_classify;
 pub mod frame;
 pub mod multiplexer;
 #[cfg(windows)]
+pub mod overlay_fonts;
+#[cfg(windows)]
 pub mod overlay_imgui;
+
+/// ImGui allows one context per process: tests that create one hold this lock.
+#[cfg(all(test, windows))]
+pub(crate) static IMGUI_CONTEXT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub mod pe_imports;
 pub mod recon;
 pub mod vfs;

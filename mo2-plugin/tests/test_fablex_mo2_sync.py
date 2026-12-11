@@ -183,3 +183,66 @@ def test_sync_empty_mods_and_validator_rejects_bad_payloads(
     }
     errors = sync_mod.validate_load_order_payload(bad_payload)
     assert len(errors) >= 6
+
+
+def _write_nexus_manifest(mod_root: Path, mod_id: str, nexus_id: Any, version: str = "1.4.2") -> None:
+    payload = {
+        "schema_version": 1,
+        "mod_id": mod_id,
+        "name": mod_id,
+        "version": version,
+        "abi_version": "0.2",
+        "nexus_mod_id": nexus_id,
+    }
+    _write_manifest(mod_root, mod_id, json.dumps(payload))
+
+
+def test_fills_nexus_id_for_manually_installed_mods_only(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    mods_base = tmp_path / "MO2" / "mods"
+    _write_nexus_manifest(mods_base / "Manual", "manual_mod", 4321)
+    _write_nexus_manifest(mods_base / "From Nexus", "nexus_mod", 4321)
+    _write_nexus_manifest(mods_base / "Bad Id", "bad_mod", "4321")
+    _write_manifest(mods_base / "No Id", "plain_mod")
+
+    fake = mo2_env["FakeModInterface"]
+    manual = fake("Manual", mods_base / "Manual")
+    from_nexus = fake("From Nexus", mods_base / "From Nexus")
+    from_nexus.setNexusID(999)
+    from_nexus.setGameName("fable2027")
+    bad = fake("Bad Id", mods_base / "Bad Id")
+    plain = fake("No Id", mods_base / "No Id")
+    sync, _org, _dirs = _setup_sync(mo2_env, tmp_path, mods=[manual, from_nexus, bad, plain])
+
+    assert sync.fill_all_nexus_info() == ["Manual"]
+    assert manual.nexusId() == 4321
+    assert manual.gameName() == "fable2027"
+    assert manual.version().canonicalString() == "1.4.2"
+    # What MO2 got from Nexus is never overwritten.
+    assert from_nexus.nexusId() == 999
+    assert bad.nexusId() == 0
+    assert plain.nexusId() == 0
+    # A second pass changes nothing.
+    assert sync.fill_all_nexus_info() == []
+
+
+def test_fills_nexus_id_on_install_and_respects_setting(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    mods_base = tmp_path / "MO2" / "mods"
+    _write_nexus_manifest(mods_base / "New", "new_mod", 77)
+    fake = mo2_env["FakeModInterface"]
+    sync, org, _dirs = _setup_sync(mo2_env, tmp_path, mods=[])
+    callbacks = org.modList().installed_callbacks
+    assert len(callbacks) == 1
+
+    off = fake("New", mods_base / "New")
+    org.set_setting(sync.name(), "fill_nexus_ids", False)
+    callbacks[0](off)
+    assert off.nexusId() == 0
+
+    org.set_setting(sync.name(), "fill_nexus_ids", True)
+    on = fake("New", mods_base / "New")
+    callbacks[0](on)
+    assert on.nexusId() == 77

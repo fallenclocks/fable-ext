@@ -36,6 +36,7 @@ impl WindowsRuntime {
             }
         }
         dx12_overlay::set_overlay_enabled(config.overlay_enabled);
+        dx12_overlay::set_font_config(config.overlay_fonts.clone());
         input::set_ui_registry(ui);
         dx12_overlay::set_ui_registry(ui);
         let weak_ui = Arc::downgrade(ui);

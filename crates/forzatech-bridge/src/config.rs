@@ -32,6 +32,31 @@ pub struct BridgeConfig {
     pub mods_dir: Option<PathBuf>,
     /// Target executable metadata reported by `EngineBridge::build_info`.
     pub build_info: GameBuildInfo,
+    /// Fallback fonts for non-Latin text in the overlay.
+    #[serde(default)]
+    pub overlay_fonts: OverlayFontConfig,
+}
+
+/// `[ui]` overlay font settings (see `overlay_fonts`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlayFontConfig {
+    /// Merge system fonts for non-Latin scripts into the atlas (`[ui] fallback_fonts`).
+    pub fallback_fonts: bool,
+    /// A font file merged first, for every script (`[ui] fallback_font_path`).
+    pub extra_font: Option<PathBuf>,
+    /// Where system fonts are looked up; `None` means `%WINDIR%\Fonts`.
+    pub fonts_dir: Option<PathBuf>,
+}
+
+impl Default for OverlayFontConfig {
+    fn default() -> Self {
+        Self {
+            fallback_fonts: true,
+            extra_font: None,
+            fonts_dir: None,
+        }
+    }
 }
 
 impl Default for BridgeConfig {
@@ -44,6 +69,7 @@ impl Default for BridgeConfig {
             dx12_hooks_enabled: true,
             mods_dir: None,
             build_info: GameBuildInfo::default(),
+            overlay_fonts: OverlayFontConfig::default(),
         }
     }
 }

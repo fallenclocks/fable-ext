@@ -28,6 +28,8 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 | Mod folders | Mods unpacked one folder too deep, mod files dropped straight into `FableExtMods`, or mods put in the game folder instead of `FableExtMods`. |
 | Mod manager | Files Vortex says it deployed that are now gone, and Mod Organizer 2 mods that only exist when the game is started from MO2. |
 | Mods | The same checks as `fablex check`: missing requirements, conflicts, wrong game version, with plain-language help for each code. |
+| Native mods | Lists the installed mods that ship DLLs. These run with full access to your PC, unlike Lua mods (see the [Player FAQ](/getting-started/faq/#are-native-mods-as-safe-as-lua-mods)). |
+| Co-saves | When `[lifecycle] save_dir` is set: saves that are newer than their `.fablex` co-save, usually from Steam Cloud on another PC (see the [Player FAQ](/getting-started/faq/#does-steam-cloud-sync-my-mod-data)). |
 | Last game start | Reads `_runtime/logs/fablex.jsonl`: how far FableExt got and which problems it logged. No log at all usually means FableExt never loaded. |
 | Crash reports | Recent `crash_report_*.zip` files and which mod each one blames. |
 
@@ -35,8 +37,7 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 
 No doctor handy, or helping someone else? Drop their `fablex.jsonl` or crash report on [Read a log](/getting-started/read-a-log/): it shows the same findings in your browser.
 
-
-Run `fablex doctor --json > doctor.json` (or copy the text from the window) and attach it, plus the newest `crash_report_*.zip` if there is one, to your bug report on the mod's Nexus page. The report contains folder paths from your PC (which can include your Windows user name) and file hashes, but no game files.
+Run `fablex doctor --json > doctor.json` (or copy the text from the window) and attach it, plus the newest `crash_report_*.zip` if there is one ([what is in it](/getting-started/faq/#what-is-in-a-crash-report)), to your bug report on the mod's Nexus page. The report contains folder paths from your PC (which can include your Windows user name) and file hashes, but no game files.
 
 ## What the codes mean
 

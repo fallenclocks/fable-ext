@@ -260,10 +260,13 @@ pub(crate) fn collect_files_sorted(root: &Path) -> Vec<PathBuf> {
             continue;
         };
         for entry in rd.flatten() {
+            // Never follow links or junctions: a mod could point one outside its folder
+            // (or at its own parent, looping forever).
+            let Ok(ft) = entry.file_type() else { continue };
             let p = entry.path();
-            if p.is_dir() {
+            if ft.is_dir() {
                 stack.push(p);
-            } else if p.is_file() {
+            } else if ft.is_file() {
                 out.push(p);
             }
         }
