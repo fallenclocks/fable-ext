@@ -509,8 +509,10 @@ mod tests {
         assert!(second.hash_from_cache);
         assert_eq!(second.info, first.info);
 
-        // Changing the EXE invalidates the cache.
-        fs::write(&exe, fake_pe_with_version(2 << 16, 0, 0x200)).unwrap();
+        // Changing the EXE invalidates the cache. Use a different size: on Windows a rewrite
+        // within the same file-time tick keeps the modified time, so same-size content alone
+        // would look unchanged to the (path, size, mtime) key.
+        fs::write(&exe, fake_pe_with_version(2 << 16, 0, 0x300)).unwrap();
         let third = probe_build_identity(&exe, Some(&cache));
         assert!(!third.hash_from_cache);
         assert_eq!(third.info.exe_version, "2.0.0.0");

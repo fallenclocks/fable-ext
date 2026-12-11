@@ -115,7 +115,21 @@ fablex run . --expect "Milestone: 1 s played"
 `--expect` makes `fablex run` fail unless that line is logged, which turns it into a
 one-line integration test for CI.
 
-## 5. Package it
+## 5. Try it in the game
+
+Build the plugin and put the DLL in `plugins/`, then run `fablex dev` from the mod's folder:
+
+```bash
+cargo build --release
+# copy target/release/first_rust_mod.dll into plugins/, then:
+fablex dev --game "C:/Program Files (x86)/Steam/steamapps/common/Fable"
+```
+
+It checks the mod, copies it (with the DLL from `plugins/`) into the game's `FableExtMods/`
+and keeps the copy up to date while it runs. Native plugins load when the game starts, so
+after a rebuild restart the game. `fablex dev --stop --game "..."` removes the copy.
+
+## 6. Package it
 
 ```bash
 cargo build --release

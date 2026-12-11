@@ -531,6 +531,7 @@ impl Console {
                 return;
             }
             "lua" => self.run_console_lua(rest),
+            "reload" => self.cmd_reload(rest),
             "run" => {
                 let (mod_id, code) = split_word(rest);
                 if mod_id.is_empty() || code.is_empty() {
@@ -562,9 +563,27 @@ impl Console {
         self.out("perf                  show each Lua mod's time per frame, slowest first");
         self.out("actor list            list loaded actors (handle, template)");
         self.out("actor explain <who>   say which mod and rule set an actor's body and more (who: player or a handle)");
+        self.out(
+            "reload <mod_id>       reload a Lua mod from disk (also brings back a quarantined mod)",
+        );
         self.out("clear                 clear the console");
         self.out("lua <code>            run Lua in the console VM (plain input does too)");
         self.out("run <mod_id> <code>   run Lua inside a mod's VM (errors quarantine that mod)");
+    }
+
+    fn cmd_reload(&mut self, rest: &str) {
+        let (mod_id, _) = split_word(rest);
+        if mod_id.is_empty() {
+            self.out_error("usage: reload <mod_id>  (mod ids: mods)");
+            return;
+        }
+        match self.host.reload_mod(mod_id) {
+            Ok(()) => self.out(&format!("reloaded {mod_id}")),
+            Err(d) => {
+                let (_, text) = format_diagnostic(&d);
+                self.out_error(&format!("{}: {text}", d.code));
+            }
+        }
     }
 
     fn cmd_actor(&mut self, rest: &str) {
@@ -1132,6 +1151,25 @@ mod tests {
         assert!(texts(&mut c).last().unwrap().contains("No loaded Lua VM"));
         c.submit("run alpha-mod");
         assert!(texts(&mut c).last().unwrap().contains("usage: run"));
+    }
+
+    #[test]
+    fn reload_command_restarts_a_mod() {
+        let host = Arc::new(ScriptHost::with_mock_bridge());
+        host.load_inline_mod("alpha-mod", "m.lua", "answer = 41", None, None)
+            .unwrap();
+        let mut c = Console::new(Arc::clone(&host));
+        c.submit("run alpha-mod answer = 99");
+        c.submit("run alpha-mod answer");
+        assert_eq!(texts(&mut c).last().unwrap(), "99");
+        c.submit("reload alpha-mod");
+        assert_eq!(texts(&mut c).last().unwrap(), "reloaded alpha-mod");
+        c.submit("run alpha-mod answer");
+        assert_eq!(texts(&mut c).last().unwrap(), "41", "fresh VM after reload");
+        c.submit("reload");
+        assert!(texts(&mut c).last().unwrap().contains("usage: reload"));
+        c.submit("reload nope");
+        assert!(texts(&mut c).join("\n").contains("FX-E401"));
     }
 
     #[test]

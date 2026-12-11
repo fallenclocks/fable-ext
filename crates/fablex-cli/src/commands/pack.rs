@@ -221,7 +221,9 @@ fn collect_package_files(
     Ok(entries)
 }
 
-fn should_exclude_relative(rel: &Path) -> bool {
+/// Files a packaged (or `fablex dev`-deployed) mod leaves out: build output, editor files,
+/// runtime state and archives.
+pub(crate) fn should_exclude_relative(rel: &Path) -> bool {
     // Editor and build folders, and coding-assistant notes, that `fablex new` creates at the
     // top of a mod.
     if let Some(first) = rel.components().next() {

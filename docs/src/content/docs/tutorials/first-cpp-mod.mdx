@@ -93,7 +93,21 @@ How it fits together:
   players don't need a Visual C++ redistributable.
 </Aside>
 
-## 4. Package it
+## 4. Try it in the game
+
+Build the plugin and put the DLL in `plugins/`, then run `fablex dev` from the mod's folder:
+
+```bash
+cmake --build build --config Release
+# copy first_cpp_mod.dll from build/ (or build/Release/) into plugins/, then:
+fablex dev --game "C:/Program Files (x86)/Steam/steamapps/common/Fable"
+```
+
+It checks the mod, copies it (with the DLL from `plugins/`) into the game's `FableExtMods/`
+and keeps the copy up to date while it runs. Native plugins load when the game starts, so
+after a rebuild restart the game. `fablex dev --stop --game "..."` removes the copy.
+
+## 5. Package it
 
 ```bash
 cmake --build build --config Release

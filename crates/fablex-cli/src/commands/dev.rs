@@ -1,0 +1,339 @@
+//! `fablex dev`: the edit-and-see loop in the real game.
+//!
+//! 1. Checks the mod together with everything else in `FableExtMods/`.
+//! 2. Copies it to `FableExtMods/<mod_id>/` (the same files `fablex pack` would ship) and
+//!    marks the copy with `.fablex-dev` so a later run knows it may overwrite it.
+//! 3. Turns on `[dev] hot_reload` in `_config/fablex.toml`, so the game reloads Lua and
+//!    config files when they change.
+//! 4. Watches the mod folder: each save is copied over (the game then hot-reloads it) and
+//!    checked again.
+//!
+//! `--stop` removes the copy and turns hot reload off. Copying (not linking) works the same
+//! on every Windows setup and never lets the game write into the author's source folder.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use fablex_scene::ModManifest;
+
+use crate::cli::DevArgs;
+use crate::commands::check::{collect_files_sorted, print_human_report, run_check_pipeline};
+use crate::commands::pack::should_exclude_relative;
+
+/// File that marks a `FableExtMods/<mod_id>/` folder as a `fablex dev` copy.
+pub const DEV_MARKER: &str = ".fablex-dev";
+
+/// Runs `fablex dev`. `Ok(false)` when the last check found errors (with `--once`).
+pub fn execute(args: &DevArgs) -> Result<bool, String> {
+    let game = match &args.game {
+        Some(g) => g.clone(),
+        None => std::env::var_os("FABLEX_GAME_DIR")
+            .map(PathBuf::from)
+            .ok_or("give the game folder with --game <folder> (or set FABLEX_GAME_DIR)")?,
+    };
+    let mods_dir = game.join("FableExtMods");
+    if !mods_dir.is_dir() {
+        return Err(format!(
+            "{} has no FableExtMods folder: install FableExt into the game first, or check --game",
+            game.display()
+        ));
+    }
+    let manifest = read_manifest(&args.mod_dir)?;
+    let target = mods_dir.join(&manifest.mod_id);
+
+    if args.stop {
+        stop(&target, &mods_dir)?;
+        println!("Removed {} and turned hot reload off.", target.display());
+        return Ok(true);
+    }
+
+    claim_target(&target, &args.mod_dir, args.replace)?;
+    let copied = sync_mod(&args.mod_dir, &target)?;
+    println!(
+        "Copied {} file(s) of '{}' to {}",
+        copied.len(),
+        manifest.mod_id,
+        target.display()
+    );
+    if set_hot_reload(&mods_dir, true)? {
+        println!("Turned on hot reload in FableExtMods/_config/fablex.toml (fablex dev --stop turns it off).");
+    }
+    let ok = check(&mods_dir);
+    if args.once {
+        return Ok(ok);
+    }
+
+    println!(
+        "Watching {} for changes. Start the game (or keep it running): Lua and config changes reload live. Ctrl+C to stop.",
+        args.mod_dir.display()
+    );
+    let interval = Duration::from_millis(args.interval_ms.max(50));
+    let mut last = snapshot(&args.mod_dir);
+    loop {
+        std::thread::sleep(interval);
+        let now = snapshot(&args.mod_dir);
+        if now == last {
+            continue;
+        }
+        last = now;
+        match sync_mod(&args.mod_dir, &target) {
+            Ok(changed) if changed.is_empty() => {}
+            Ok(changed) => {
+                for rel in &changed {
+                    println!("  updated {rel}");
+                }
+                if changed.iter().any(|r| r.ends_with(".dll")) {
+                    println!("  note: native plugins (.dll) load at game start; restart the game to use the new build.");
+                }
+                if changed.iter().any(|r| r == "manifest.json") {
+                    println!("  note: manifest.json changes take effect at the next game start.");
+                }
+                check(&mods_dir);
+            }
+            Err(e) => eprintln!("  error: {e}"),
+        }
+    }
+}
+
+fn read_manifest(mod_dir: &Path) -> Result<ModManifest, String> {
+    let path = mod_dir.join("manifest.json");
+    if !path.is_file() {
+        return Err(format!(
+            "{} has no manifest.json: run fablex dev in your mod's folder, or pass it",
+            mod_dir.display()
+        ));
+    }
+    let fallback = mod_dir
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    ModManifest::from_file(&path, fallback.as_deref())
+        .map_err(|d| format!("{}: {}", d.code, d.what))
+}
+
+fn check(mods_dir: &Path) -> bool {
+    match run_check_pipeline(mods_dir, None, None, false) {
+        Ok(report) => {
+            print_human_report(&report);
+            report.ok
+        }
+        Err(e) => {
+            eprintln!("  check failed to run: {e}");
+            false
+        }
+    }
+}
+
+/// Refuses to overwrite a folder `fablex dev` did not create, unless `replace`.
+fn claim_target(target: &Path, source: &Path, replace: bool) -> Result<(), String> {
+    if let (Ok(a), Ok(b)) = (target.canonicalize(), source.canonicalize()) {
+        if a == b {
+            return Err(
+                "your mod folder is already inside FableExtMods/: edit it there, and turn on hot reload with [dev] hot_reload = true in _config/fablex.toml"
+                    .to_owned(),
+            );
+        }
+    }
+    if target.exists() && !target.join(DEV_MARKER).exists() {
+        if !replace {
+            return Err(format!(
+                "{} already exists and was not made by fablex dev (an installed copy?). Remove it, disable it in your mod manager, or run again with --replace",
+                target.display()
+            ));
+        }
+        fs::remove_dir_all(target).map_err(|e| format!("remove {}: {e}", target.display()))?;
+    }
+    fs::create_dir_all(target).map_err(|e| format!("create {}: {e}", target.display()))?;
+    fs::write(
+        target.join(DEV_MARKER),
+        "Made by `fablex dev`. It overwrites this folder; `fablex dev --stop` removes it.\n",
+    )
+    .map_err(|e| format!("write {DEV_MARKER}: {e}"))
+}
+
+fn stop(target: &Path, mods_dir: &Path) -> Result<(), String> {
+    if target.exists() {
+        if !target.join(DEV_MARKER).exists() {
+            return Err(format!(
+                "{} was not made by fablex dev; leaving it alone",
+                target.display()
+            ));
+        }
+        fs::remove_dir_all(target).map_err(|e| format!("remove {}: {e}", target.display()))?;
+    }
+    set_hot_reload(mods_dir, false)?;
+    Ok(())
+}
+
+/// The files of a mod that get deployed: relative POSIX path -> absolute source path.
+fn mod_files(mod_dir: &Path) -> BTreeMap<String, PathBuf> {
+    collect_files_sorted(mod_dir)
+        .into_iter()
+        .filter_map(|abs| {
+            let rel = abs.strip_prefix(mod_dir).ok()?.to_path_buf();
+            if should_exclude_relative(&rel) || rel.as_os_str() == DEV_MARKER {
+                return None;
+            }
+            let posix = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            Some((posix, abs))
+        })
+        .collect()
+}
+
+type Snapshot = BTreeMap<String, (u64, Option<SystemTime>)>;
+
+fn snapshot(mod_dir: &Path) -> Snapshot {
+    mod_files(mod_dir)
+        .into_iter()
+        .map(|(rel, abs)| {
+            let meta = fs::metadata(&abs).ok();
+            let len = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            (rel, (len, meta.and_then(|m| m.modified().ok())))
+        })
+        .collect()
+}
+
+/// Makes `target` hold exactly the mod's deployable files. Returns the relative paths it
+/// wrote or removed (empty when nothing changed). Files are compared by content, so a save
+/// that changes nothing does not trigger a reload.
+pub fn sync_mod(mod_dir: &Path, target: &Path) -> Result<Vec<String>, String> {
+    let files = mod_files(mod_dir);
+    let mut changed = Vec::new();
+    for (rel, abs) in &files {
+        let dest = target.join(rel);
+        let data = fs::read(abs).map_err(|e| format!("read {}: {e}", abs.display()))?;
+        if fs::read(&dest).ok().as_deref() == Some(data.as_slice()) {
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        // Write next to the file, then rename, so the game never reads half a file.
+        let tmp = dest.with_extension("fablex-dev-tmp");
+        fs::write(&tmp, &data).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        fs::rename(&tmp, &dest).map_err(|e| format!("replace {}: {e}", dest.display()))?;
+        changed.push(rel.clone());
+    }
+    for abs in collect_files_sorted(target) {
+        let Ok(rel) = abs.strip_prefix(target) else {
+            continue;
+        };
+        if rel.as_os_str() == DEV_MARKER {
+            continue;
+        }
+        let posix = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        if !files.contains_key(&posix) {
+            fs::remove_file(&abs).map_err(|e| format!("remove {}: {e}", abs.display()))?;
+            changed.push(posix);
+        }
+    }
+    Ok(changed)
+}
+
+/// Sets `[dev] hot_reload` in `<mods_dir>/_config/fablex.toml`, keeping the rest of the
+/// file (comments included). Returns true when the file changed.
+pub fn set_hot_reload(mods_dir: &Path, on: bool) -> Result<bool, String> {
+    let path = mods_dir.join("_config").join("fablex.toml");
+    let old = fs::read_to_string(&path).unwrap_or_default();
+    let new = with_hot_reload(&old, on);
+    if new == old {
+        return Ok(false);
+    }
+    fs::create_dir_all(path.parent().unwrap_or(mods_dir))
+        .map_err(|e| format!("create _config: {e}"))?;
+    fs::write(&path, new).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok(true)
+}
+
+/// Text edit behind [`set_hot_reload`].
+#[must_use]
+pub fn with_hot_reload(text: &str, on: bool) -> String {
+    let value = if on { "true" } else { "false" };
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let header = |l: &str| l.trim_start().starts_with('[');
+    let dev_at = lines.iter().position(|l| l.trim() == "[dev]");
+    match dev_at {
+        Some(at) => {
+            let end = lines[at + 1..]
+                .iter()
+                .position(|l| header(l))
+                .map_or(lines.len(), |p| at + 1 + p);
+            let key_at = (at + 1..end).find(|&i| {
+                let t = lines[i].trim_start();
+                t.starts_with("hot_reload") && t["hot_reload".len()..].trim_start().starts_with('=')
+            });
+            match key_at {
+                Some(i) => {
+                    let current = lines[i]
+                        .split('=')
+                        .nth(1)
+                        .unwrap_or("")
+                        .split('#')
+                        .next()
+                        .unwrap_or("")
+                        .trim()
+                        .to_owned();
+                    if current == value {
+                        return text.to_owned();
+                    }
+                    lines[i] = format!("hot_reload = {value}");
+                }
+                None if !on => return text.to_owned(),
+                None => lines.insert(at + 1, format!("hot_reload = {value}")),
+            }
+        }
+        None if !on => return text.to_owned(),
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push("[dev]".to_owned());
+            lines.push(format!("hot_reload = {value}"));
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hot_reload_edit_keeps_the_rest_of_the_file() {
+        assert_eq!(with_hot_reload("", true), "[dev]\nhot_reload = true\n");
+        assert_eq!(with_hot_reload("", false), "");
+        let base = "# mine\n[boot]\nallowed_exes = [\"Fable.exe\"]\n";
+        assert_eq!(
+            with_hot_reload(base, true),
+            format!("{base}\n[dev]\nhot_reload = true\n")
+        );
+        let dev = "[dev]\n# comment\nhot_reload = false # off\nworld_ready_after_frames = 5\n[lua]\nhot_reload = 1\n";
+        let on = with_hot_reload(dev, true);
+        assert_eq!(
+            on,
+            "[dev]\n# comment\nhot_reload = true\nworld_ready_after_frames = 5\n[lua]\nhot_reload = 1\n"
+        );
+        assert_eq!(with_hot_reload(&on, true), on, "already on: unchanged");
+        let off = with_hot_reload(&on, false);
+        assert!(off.contains("[dev]\n# comment\nhot_reload = false\n"));
+        assert_eq!(
+            with_hot_reload("[dev]\nworld_ready_after_frames = 5\n", true),
+            "[dev]\nhot_reload = true\nworld_ready_after_frames = 5\n"
+        );
+        // The result parses and says what we set.
+        let parsed: toml::Value = toml::from_str(&on).unwrap();
+        assert_eq!(parsed["dev"]["hot_reload"].as_bool(), Some(true));
+    }
+}

@@ -25,6 +25,9 @@ pub enum Commands {
     New(NewArgs),
     /// Run mods in a headless mock game (no game install needed), optionally hot-reloading.
     Run(RunArgs),
+    /// Work on a mod in the real game: check it, copy it into `FableExtMods/`, turn on hot
+    /// reload, and keep it in sync while you edit.
+    Dev(DevArgs),
     /// Validate mod manifests, load order, patches, Lua 5.4 scripts, and ForzaTech assets.
     Check(CheckArgs),
     /// Inspect ForzaTech binary assets, archives, SQLite `.slt` tables, or `.bxml` patch traces.
@@ -85,6 +88,31 @@ pub struct DoctorArgs {
     /// Print the report as JSON (for Vortex, MO2 and bug reports).
     #[arg(long)]
     pub json: bool,
+}
+
+/// Arguments for `fablex dev`.
+#[derive(Debug, Clone, Args)]
+pub struct DevArgs {
+    /// Your mod's folder (with manifest.json). Default: the current folder.
+    #[arg(value_name = "MOD_DIR", default_value = ".")]
+    pub mod_dir: PathBuf,
+    /// The game folder (the one with the game's .exe and `FableExtMods/`). Default: the
+    /// `FABLEX_GAME_DIR` environment variable.
+    #[arg(long, value_name = "GAME_DIR")]
+    pub game: Option<PathBuf>,
+    /// Copy, check and set up once, then exit instead of watching.
+    #[arg(long)]
+    pub once: bool,
+    /// Remove the copy from `FableExtMods/` and turn hot reload off again.
+    #[arg(long, conflicts_with = "once")]
+    pub stop: bool,
+    /// Replace a copy of this mod in `FableExtMods/` that `fablex dev` did not make
+    /// (for example one installed from Nexus).
+    #[arg(long)]
+    pub replace: bool,
+    /// How often to look for changes, in milliseconds.
+    #[arg(long, default_value_t = 400, value_name = "MS")]
+    pub interval_ms: u64,
 }
 
 /// Arguments for `fablex explain`.
