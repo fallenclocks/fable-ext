@@ -196,6 +196,48 @@ fn print_hits(hits: &[discover::StringHit]) {
     }
 }
 
+/// Writes a `field_offset` ID with signature `sig` into `table_path`.
+fn emit_field_into(
+    table_path: &Path,
+    id: &str,
+    description: &str,
+    owner: &str,
+    value_type: fablex_bridge_api::ValueType,
+    sig: fablex_addrlib::Signature,
+) -> Result<(), String> {
+    if !fablex_addrlib::table::is_valid_id_name(id) {
+        return Err(format!(
+            "'{id}' is not a valid ID name (lowercase dotted, like character.health)"
+        ));
+    }
+    let mut table = if table_path.exists() {
+        load_table(table_path)?
+    } else {
+        IdTable::new("fable")
+    };
+    let previous = table.ids.insert(
+        id.to_owned(),
+        IdEntry {
+            kind: IdKind::FieldOffset,
+            description: description.to_owned(),
+            signatures: vec![sig],
+            path_arg: None,
+            field: Some(fablex_addrlib::FieldSpec {
+                owner: discover::decorate_type_name(owner),
+                value_type,
+            }),
+        },
+    );
+    table.validate().map_err(|e| e.to_string())?;
+    write_text(table_path, &table.to_json().map_err(|e| e.to_string())?)?;
+    println!(
+        "{} field {id} in {}. Run `fablex addrlib regen` on it to record this build's offset.",
+        if previous.is_some() { "replaced" } else { "added" },
+        table_path.display()
+    );
+    Ok(())
+}
+
 /// Writes `proposals` into `table_path` as `id` (creating the table if needed).
 fn emit_into(
     table_path: &Path,
@@ -248,6 +290,9 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         rva,
         rtti,
         self_check,
+        field,
+        owner,
+        field_type,
         anchors,
         limit,
         slots,
@@ -323,6 +368,30 @@ fn find(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
                 "Use {{ \"kind\": \"vtable_slot\", \"type_name\": \"{}\", \"slot\": N }} in the ID table.",
                 listing.type_name
             );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if let (Some(offset), Some(text)) = (field, rva) {
+        let insn = parse_rva(text)?;
+        let offset = parse_rva(offset)?.0;
+        let sig = discover::propose_field_signature(&image, insn, offset)?;
+        if *json {
+            print_json(&serde_json::json!({ "instruction": insn, "offset": Rva(offset), "signature": sig }))?;
+        } else {
+            println!("instruction {insn} reads field +0x{offset:X}");
+            println!("  {}", serde_json::to_string(&sig).map_err(|e| e.to_string())?);
+        }
+        if let (Some(id), Some(path)) = (emit_id, into) {
+            let owner = owner
+                .as_deref()
+                .ok_or("--emit-id with --field needs --owner <type>")?;
+            let ty = field_type
+                .as_deref()
+                .ok_or("--emit-id with --field needs --type <value type>")?;
+            let value_type = fablex_bridge_api::ValueType::parse(ty)
+                .ok_or_else(|| format!("unknown --type '{ty}' (i8..u64, f32, f64, bool, ptr)"))?;
+            emit_field_into(path, id, description, owner, value_type, sig)?;
         }
         return Ok(ExitCode::SUCCESS);
     }

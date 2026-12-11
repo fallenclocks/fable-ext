@@ -39,6 +39,9 @@ pub enum Commands {
     Recon(ReconArgs),
     /// Inspect, survey and lint `.modelbin` meshes.
     Mesh(MeshArgs),
+    /// Browse game types (RTTI), address library IDs and, in the mock game, live objects:
+    /// the same view as the in-game explorer window and console.
+    Explore(ExploreArgs),
     /// For players: check a FableExt install and explain, in plain words, why it is not working.
     Doctor(DoctorArgs),
     /// Explain an `FX-*` code in plain words and say what to do about it.
@@ -381,6 +384,18 @@ pub enum AddrlibCommand {
         /// Prove the discovery pipeline on this EXE with N sample strings.
         #[arg(long, group = "query", value_name = "N", num_args = 0..=1, default_missing_value = "20")]
         self_check: Option<usize>,
+        /// With --rva pointing at an instruction that reads a field: the field's byte
+        /// offset (hex, as the disassembler shows it). Proposes a `field_disp` signature
+        /// for a `field_offset` ID instead of function signatures.
+        #[arg(long, requires = "rva", value_name = "OFFSET")]
+        field: Option<String>,
+        /// Owner type stored with --field --emit-id (`Player`, `ns::Player` or decorated).
+        #[arg(long, requires = "field")]
+        owner: Option<String>,
+        /// Value type stored with --field --emit-id: i8, u8, i16, u16, i32, u32, i64, u64,
+        /// f32, f64, bool or ptr.
+        #[arg(long = "type", requires = "field", value_name = "TYPE")]
+        field_type: Option<String>,
         /// Extra anchor strings for --rva (each must be referenced once, from inside
         /// the function).
         #[arg(long = "anchor")]
@@ -404,6 +419,54 @@ pub enum AddrlibCommand {
         /// Emit JSON instead of text.
         #[arg(long)]
         json: bool,
+    },
+}
+
+/// Arguments for `fablex explore`.
+#[derive(Debug, Clone, Args)]
+pub struct ExploreArgs {
+    /// What to show.
+    #[command(subcommand)]
+    pub command: ExploreCommand,
+    /// Explore the built-in mock game (no game files needed).
+    #[arg(long, global = true, conflicts_with = "exe")]
+    pub mock: bool,
+    /// Game executable to read types from (read locally; never run).
+    #[arg(long, global = true)]
+    pub exe: Option<PathBuf>,
+    /// ID table to show IDs from (default: `fablex-ids.json` next to the EXE, if any).
+    #[arg(long, global = true)]
+    pub table: Option<PathBuf>,
+    /// Emit JSON instead of text.
+    #[arg(long, global = true)]
+    pub json: bool,
+}
+
+/// `fablex explore` views.
+#[derive(Debug, Clone, Subcommand)]
+pub enum ExploreCommand {
+    /// List types whose name contains FILTER.
+    Types {
+        /// Case-insensitive name filter.
+        #[arg(default_value = "")]
+        filter: String,
+    },
+    /// Show one type: bases, vtable slots, known fields and IDs.
+    Type {
+        /// Readable (`ns::Player`) or decorated (`.?AVPlayer@ns@@`) name.
+        name: String,
+    },
+    /// List address library IDs whose name contains FILTER, with their state.
+    Ids {
+        /// Case-insensitive name filter.
+        #[arg(default_value = "")]
+        filter: String,
+    },
+    /// Show a live object (mock game only): an address or a data ID such as
+    /// `world.player_singleton`.
+    Inspect {
+        /// `0x...` address or data ID.
+        target: String,
     },
 }
 

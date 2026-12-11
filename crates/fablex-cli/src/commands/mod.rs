@@ -5,6 +5,7 @@ pub mod check;
 pub mod codegen;
 pub mod doctor;
 pub mod explain;
+pub mod explore;
 pub mod inspect;
 pub mod mesh;
 pub mod new;

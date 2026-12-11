@@ -140,12 +140,29 @@ pub fn object_lines(v: &ObjectView) -> Vec<String> {
             .offset
             .map_or_else(|| "?".to_owned(), |o| format!("+0x{o:X}"));
         let value = match &f.value {
+            Ok(fablex_bridge_api::FieldValue::Int(p))
+                if f.field.value_type == fablex_bridge_api::ValueType::Ptr =>
+            {
+                hex(*p as u64)
+            }
             Ok(val) => val.to_string(),
             Err(e) => format!("<{e}>"),
         };
         out.push(format!("  {off}  {} = {value}", f.field.id));
     }
+    let mut zeros = 0usize;
+    let flush = |out: &mut Vec<String>, zeros: &mut usize| {
+        if *zeros > 0 {
+            out.push(format!("  ...    {} zero word{}", zeros, if *zeros == 1 { "" } else { "s" }));
+            *zeros = 0;
+        }
+    };
     for w in &v.words {
+        if w.raw == 0 && w.offset > 0 {
+            zeros += 1;
+            continue;
+        }
+        flush(&mut out, &mut zeros);
         let hint = if w.hint.is_empty() {
             String::new()
         } else {
@@ -153,5 +170,6 @@ pub fn object_lines(v: &ObjectView) -> Vec<String> {
         };
         out.push(format!("  +0x{:03X}  {:016X}{hint}", w.offset, w.raw));
     }
+    flush(&mut out, &mut zeros);
     out
 }
