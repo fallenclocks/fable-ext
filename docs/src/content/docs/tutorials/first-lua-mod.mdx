@@ -105,9 +105,19 @@ A few things worth noticing in the code:
 
 ## 5. Try it in the game
 
-Copy the `first-lua-mod` folder into `FableExtMods/` next to the game (or install it as a
-mod in Mod Organizer 2), start the game, and load a save. The in-game console (the key
-left of <kbd>1</kbd> by default) shows your mod's log lines.
+From your mod's folder, point `fablex dev` at the game folder and leave it running:
+
+```bash
+fablex dev --game "C:/Program Files (x86)/Steam/steamapps/common/Fable"
+```
+
+It checks the mod, copies it into the game's `FableExtMods/`, turns on hot reload, and
+then copies every file you save. Start the game and load a save. The in-game console (the
+key left of <kbd>1</kbd> by default) shows your mod's log lines, and a saved `.lua` file
+reloads while you play. `reload first-lua-mod` in the console does the same by hand.
+When you are done, `fablex dev --stop --game "..."` removes the copy and turns hot reload
+off. (Using Mod Organizer 2 for the game? Install the mod there instead; MO2 keeps mods
+out of the real `FableExtMods/`.)
 
 ## 6. Check and package it
 

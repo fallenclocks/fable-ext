@@ -42,6 +42,7 @@ Lines you type run on the next frame, inside the same per-frame Lua budget as mo
 | `inspect <0xaddr or data ID>` | Read-only view of a live object: its type, known field values and first words. |
 | `actor list` | List loaded actors (up to 200): handle, template and persistent ID. |
 | `actor explain player` or `actor explain <handle>` | Why the actor looks the way it does: facts, tags, equipment, the body that won with its mod, rule and reason, any code, and every rule that lost, plus any [leases](/reference/leases/) on the actor (holder, kind, slot, tag). See [Character data](/reference/character-data/#why-does-this-actor-look-like-this). |
+| `reload <mod_id>` | Reload a Lua mod from disk with a fresh VM, the same as hot reload does after a save. It also brings back a quarantined mod once you have fixed it. If a script has a syntax error the old version keeps running and the error is shown. |
 | `clear` | Clear the visible buffer. |
 | `lua <code>` | Run Lua in the console VM. |
 | `run <mod_id> <code>` | Run Lua inside that mod's own VM. Usage error if either argument is missing. |

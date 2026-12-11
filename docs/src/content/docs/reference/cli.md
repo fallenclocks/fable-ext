@@ -42,6 +42,22 @@ fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame 
 - `--json` prints one JSON report on stdout when the session ends (`passed`, `errors`, `missing_expectations`, `loaded`, `plugins`, `frames` and every log line) and sends the progress lines to stderr. It does not go with `--watch`.
 - `fablex run` starts `fablex-mock`, which ships next to `fablex` in the SDK download. From a source checkout, build it with `cargo build -p fablex-stage --features mockgame --bin fablex-mock` (or set `FABLEX_MOCK` to its path).
 
+## `fablex dev`
+
+Work on a mod in the real game.
+
+```bash
+fablex dev [<mod_dir>] --game <game_dir> [--once] [--replace] [--interval-ms <ms>]
+fablex dev [<mod_dir>] --game <game_dir> --stop
+```
+
+- Checks the mod together with everything else in `<game_dir>/FableExtMods/`, copies it to `FableExtMods/<mod_id>/`, and sets `[dev] hot_reload = true` in `FableExtMods/_config/fablex.toml` (the rest of that file is kept).
+- Then it watches `<mod_dir>` (default: the current folder): every saved file is copied over, files you delete are removed, and the check runs again. The game hot-reloads Lua and config changes; native plugins (`.dll`) and `manifest.json` take effect at the next game start, and it says so.
+- It copies the same files `fablex pack` ships (no `target/`, `.vscode/`, `AGENTS.md` and so on), and marks the copy with `.fablex-dev`. It refuses to overwrite a `FableExtMods/<mod_id>/` it did not make, such as an installed release of the same mod, unless you pass `--replace`.
+- `--once` sets everything up and exits (exit `1` when the check finds errors). `--stop` removes the copy and turns hot reload off.
+- `--game` defaults to the `FABLEX_GAME_DIR` environment variable.
+- In the game, the console command `reload <mod_id>` reloads a Lua mod by hand.
+
 ## `fablex check`
 
 Validate manifests, load order, `.patch.json` selectors/types, Lua 5.4 syntax, ForzaTech asset headers, and simulated `.bxml` conflict merges:

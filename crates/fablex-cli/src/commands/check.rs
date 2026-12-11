@@ -799,7 +799,7 @@ pub fn collect_files_sorted(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn print_human_report(report: &CheckReport) {
+pub(crate) fn print_human_report(report: &CheckReport) {
     if report.load_order.is_empty() {
         println!("Load order: (none)");
     } else {
