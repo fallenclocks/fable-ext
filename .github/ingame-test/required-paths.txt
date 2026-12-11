@@ -7,6 +7,7 @@
 
 # Proxy DLL (version.dll / winhttp.dll): the first code that runs in the game.
 crates/fablex-proxy/**
+crates/fablex-proxy-sledgehammer/**
 
 # Runtime core: boot stages, safety gate, native loader, SEH guard, crash watcher.
 crates/fablex-stage/src/**

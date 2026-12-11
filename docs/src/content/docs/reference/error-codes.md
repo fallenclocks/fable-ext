@@ -106,11 +106,12 @@ Reported by `fablex check` (`FX-E240` to `FX-W244`) and in the runtime log (`FX-
 | `FX-E405` | `error` | Tier 3 native plugin triggered an SEH hardware fault (e.g. `STATUS_ACCESS_VIOLATION`), attributed at the FFI boundary before fail-fast + crash zip capture. | Inspect `attribution.json` and `crash.dmp` inside `FableExtMods/_runtime/crash_reports/crash_report_*.zip` and disable or fix the attributed DLL. |
 | `FX-E406` | `error` / `warning` | Tier 3 native plugin returned a logical `FablexStatus::Err*` error code. | Check structured logs for the `FablexStatus` code and plugin `mod_id`. |
 | `FX-E407` | `warning` / `error` | Either a transactional boot rollback (preflight or `on_world_pre_init` failure), or a single mod disabled at boot. Disabled-mod entries carry `"disabled": true` and `cause_codes` (for example `FX-E102`, `FX-E209`). Only the culprit and the mods that depend on it are disabled; the rest boot normally. | Fix the cause code listed for the disabled mod. For `FX-E209` the mod latest in load order is the one disabled; reorder or remove one side of the conflict. |
+| `FX-E408` | `error` | `[core] runtime = "sledgehammer"` only: a panic inside one of FableExt's boot stages or its per-frame tick was caught by Sledgehammer's staged boot. FableExt stops for the session (no mods run) and the game keeps going. The log line's `callback` names the stage (`stage0`, `stage1`, `tick`, `disarm`). | Restart the game. Remove `runtime` under `[core]` to go back to FableExt's own runtime, and report the log. |
 | `FX-E501` | `error` | Kill switch engaged (`FABLEX_DISABLE=1`, `FableExtMods/_config/DISABLE_FABLEX`, or `[safety] kill_switch = true`). fable-ext stays disabled for this launch. | Remove the kill switch. |
 | `FX-E502` | `error` | Microsoft Store / Game Pass (GDK) build detected (package identity, `WindowsApps`/`XboxGames` install path, or `MicrosoftGame.Config` next to the EXE). Refuses to arm; passive recon only if `[fablex] recon = true`. | Use the Steam build. |
 | `FX-E503` | `error` | Anti-cheat module loaded in the game process (EasyAntiCheat, BattlEye, ...). fable-ext disables itself completely, recon included. | Launch the game offline without anti-cheat; fable-ext is single-player only. |
 | `FX-W503` | `warning` | Anti-cheat files ship next to the game EXE but no anti-cheat module is loaded. fable-ext arms and re-checks on the first frame. | Nothing to do. |
-| `FX-E504` | `error` | Reserved: online session detected. FableExt can't detect online sessions yet, so this code does not fire today. When it does, FableExt will refuse to arm until the game restarts offline. | Play offline; FableExt is single-player only. |
+| `FX-E504` | `error` | Online session detected. With `[core] runtime = "sledgehammer"`, an online launch option (such as `-online`) also refuses to arm. FableExt can't detect online sessions started inside the game yet, so on its own runtime this code does not fire today. When it does, FableExt refuses to arm until the game restarts offline. | Play offline; FableExt is single-player only. |
 
 ## `FX-?6xx` — Character Registries
 
@@ -151,7 +152,7 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-W001` | `warn` | This executable is not in `boot.allowed_exes` (or is a known crash reporter/launcher); FableExt stays passive. |
 | `FX-W002` | `warn` | No file version in the game executable; `game_build_range` checks are skipped (any hash or Steam build id is still logged). |
 | `FX-W003` | `warn` | No DX12 Present was seen within `boot.stage1_fallback_seconds`; Stage 1 ran without a frame hook and scripts will not tick. |
-| `FX-W004` | `warn` | `[core] runtime` asked for a runtime this build can't run on yet (`sledgehammer`), or has an unknown value; FableExt runs on its own plumbing (`fablex`). |
+| `FX-W004` | `warn` | `[core] runtime` has a value other than `fablex` or `sledgehammer`; FableExt runs on its own plumbing (`fablex`). |
 | `FX-I051` | `info` | The object explorer window is registered; the message names the key that opens it. |
 | `FX-I060` | `info` | A lifecycle hook is installed: the game function named by `game.world_loaded`, `game.save_game` or `game.load_game` now drives `on_world_ready`, co-save writes or co-save loads. |
 | `FX-W060` | `warn` | A lifecycle ID is in the table but could not be hooked, or the game saved or loaded and no save path was known (set `path_arg` on the ID or `lifecycle.save_dir`). The co-save is skipped for that save; the game is not affected. |

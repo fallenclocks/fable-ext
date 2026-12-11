@@ -78,16 +78,16 @@ static BOOT_STAGE: AtomicU8 = AtomicU8::new(0);
 static BOOT_GENERATION: AtomicU64 = AtomicU64::new(0);
 static RUNTIME_CELL: OnceLock<Mutex<Option<StageRuntime>>> = OnceLock::new();
 
-fn runtime_lock() -> &'static Mutex<Option<StageRuntime>> {
+pub(crate) fn runtime_lock() -> &'static Mutex<Option<StageRuntime>> {
     RUNTIME_CELL.get_or_init(|| Mutex::new(None))
 }
 
-fn lock_runtime() -> MutexGuard<'static, Option<StageRuntime>> {
+pub(crate) fn lock_runtime() -> MutexGuard<'static, Option<StageRuntime>> {
     runtime_lock().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Only call while holding the runtime lock.
-fn set_stage(stage: BootStage) {
+pub(crate) fn set_stage(stage: BootStage) {
     BOOT_STAGE.store(stage as u8, Ordering::Release);
 }
 
@@ -168,9 +168,20 @@ impl std::fmt::Debug for StageRuntime {
 }
 
 impl StageRuntime {
-    fn log(&self, line: &str) {
+    /// A gate re-check refused after Stage 0: no mods load this session.
+    pub(crate) fn disarm(&mut self, safety: SafetyVerdict) {
+        self.disarmed = true;
+        self.safety = safety;
+    }
+
+    pub(crate) fn log(&self, line: &str) {
         emit_log(&self.mods_dir, self.crashwatch.as_ref(), line);
     }
+}
+
+/// [`emit_log`] before the runtime (and its crash watcher) exists.
+pub(crate) fn emit_log_plain(mods_dir: &Path, line: &str) {
+    emit_log(mods_dir, None, line);
 }
 
 fn emit_log(mods_dir: &Path, cw: Option<&CrashWatchSession>, line: &str) {
@@ -427,18 +438,21 @@ pub fn bootstrap_runtime_with_dir(explicit_mods_dir: Option<&Path>) -> Result<()
 /// Stage 0: allowlist, logging, build identity, hooks, preflight and VFS mounts.
 ///
 /// Idempotent: returns `Ok` if a runtime already exists.
+///
+/// With `[core] runtime = "sledgehammer"` the stages run through Sledgehammer's staged boot
+/// instead ([`crate::sledgehammer_boot`]); everything after the gate is the same code.
 pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
-    let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .try_init();
+    init_tracing();
+    let mods_dir = resolve_mods_dir(explicit_mods_dir);
+    if crate::sledgehammer_boot::selected(&mods_dir) {
+        return crate::sledgehammer_boot::stage0(mods_dir);
+    }
 
     let mut slot = lock_runtime();
     if slot.is_some() {
         return Ok(());
     }
 
-    let mods_dir = resolve_mods_dir(explicit_mods_dir);
     let boot_cfg = BootConfig::load(&mods_dir);
     let exe_name = current_exe_file_name();
     if let Err(reason) = exe_allowed(&exe_name, &boot_cfg) {
@@ -466,6 +480,65 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
         ));
     }
 
+    stage0_armed(
+        &mut slot,
+        ArmedStage0 {
+            mods_dir,
+            boot_cfg,
+            exe_name,
+            safety,
+            identity: None,
+        },
+    )?;
+    let fallback_secs = slot
+        .as_ref()
+        .map_or(0, |rt| rt.boot_cfg.stage1_fallback_seconds);
+    // Stage and generation change only under the runtime lock, so a Present or fallback
+    // timer that takes the lock next always sees Stage 0 and never races it backwards.
+    let generation = BOOT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    drop(slot);
+    frame::set_frame_callback(Some(Arc::new(on_present_frame)));
+    frame::set_exit_callback(Some(Arc::new(on_process_exit)));
+    if fallback_secs > 0 {
+        spawn_stage1_fallback(generation, Duration::from_secs(fallback_secs));
+    }
+    info!("FableExt Stage 0 complete; waiting for the first Present");
+    Ok(())
+}
+
+pub(crate) fn init_tracing() {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
+}
+
+/// What Stage 0 decided before anything is hooked or written: the executable is allowed
+/// and the safety gate armed (possibly with warnings).
+pub(crate) struct ArmedStage0 {
+    pub(crate) mods_dir: PathBuf,
+    pub(crate) boot_cfg: BootConfig,
+    pub(crate) exe_name: String,
+    /// The gate verdict, armed. Its warnings are logged once logging is up.
+    pub(crate) safety: SafetyVerdict,
+    /// The build identity when the caller already probed it; `None` probes it here.
+    pub(crate) identity: Option<BuildIdentity>,
+}
+
+/// Stage 0 after the executable filter and the safety gate: logging, build identity,
+/// bridge hooks, preflight and VFS mounts. Stores the runtime in `slot` and moves to
+/// [`BootStage::Stage0`]. Frame callbacks and the Stage 1 fallback are the caller's.
+pub(crate) fn stage0_armed(
+    slot: &mut Option<StageRuntime>,
+    armed: ArmedStage0,
+) -> Result<(), String> {
+    let ArmedStage0 {
+        mods_dir,
+        boot_cfg,
+        exe_name,
+        safety,
+        identity,
+    } = armed;
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("cache"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("crash_reports"));
@@ -480,7 +553,8 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
     }
 
     let flags = FablexUserFlags::load(&mods_dir);
-    let identity = probe_current_process(Some(&mods_dir.join("_runtime").join("cache")));
+    let identity = identity
+        .unwrap_or_else(|| probe_current_process(Some(&mods_dir.join("_runtime").join("cache"))));
     let bridge_cfg = BridgeConfig {
         build_info: identity.info.clone(),
         overlay_enabled: flags.overlay_enabled,
@@ -782,19 +856,8 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
             .to_string(),
         );
     }
-    let fallback_secs = rt.boot_cfg.stage1_fallback_seconds;
     *slot = Some(rt);
-    // Stage and generation change only under the runtime lock, so a Present or fallback
-    // timer that takes the lock next always sees Stage 0 and never races it backwards.
-    let generation = BOOT_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     set_stage(BootStage::Stage0);
-    drop(slot);
-    frame::set_frame_callback(Some(Arc::new(on_present_frame)));
-    frame::set_exit_callback(Some(Arc::new(on_process_exit)));
-    if fallback_secs > 0 {
-        spawn_stage1_fallback(generation, Duration::from_secs(fallback_secs));
-    }
-    info!("FableExt Stage 0 complete; waiting for the first Present");
     Ok(())
 }
 
@@ -802,7 +865,7 @@ pub fn boot_stage0(explicit_mods_dir: Option<&Path>) -> Result<(), String> {
 ///
 /// Idempotent. Errors only if Stage 0 has not run.
 /// One JSONL line per safety-gate reason.
-fn safety_log_lines(verdict: &SafetyVerdict, stage: &str) -> Vec<String> {
+pub(crate) fn safety_log_lines(verdict: &SafetyVerdict, stage: &str) -> Vec<String> {
     verdict
         .reasons
         .iter()
@@ -824,7 +887,7 @@ fn safety_log_lines(verdict: &SafetyVerdict, stage: &str) -> Vec<String> {
 
 /// Passive recon for a refused launch (`FX-E502` with `fablex.recon = true`): a bridge
 /// with every hook off only scans the loaded modules and writes the recon log.
-fn run_passive_recon(mods_dir: &Path) {
+pub(crate) fn run_passive_recon(mods_dir: &Path) {
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
     let identity = probe_current_process(None);
     let bridge = ForzaTechBridge::new(BridgeConfig {
@@ -841,6 +904,9 @@ fn run_passive_recon(mods_dir: &Path) {
 }
 
 pub fn boot_stage1() -> Result<(), String> {
+    if let Some(result) = crate::sledgehammer_boot::stage1() {
+        return result;
+    }
     let mut slot = lock_runtime();
     let Some(rt) = slot.as_mut() else {
         return Err("Stage 1 requested before Stage 0".to_owned());
@@ -849,13 +915,19 @@ pub fn boot_stage1() -> Result<(), String> {
     Ok(())
 }
 
-fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
+pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     if rt.live.is_some() || rt.disarmed {
         return;
     }
     // Anti-cheat modules and online sessions can appear after Stage 0: check again before
-    // any native plugin or Lua VM goes live.
-    let recheck = safety_gate::evaluate_current_process(&rt.mods_dir, OnlineState::Unknown);
+    // any native plugin or Lua VM goes live. On the Sledgehammer path its staged boot has
+    // just re-checked (and called `disarm` if it had to).
+    let recheck = if rt.flags.core_runtime.active == crate::core_runtime::CoreRuntime::Sledgehammer
+    {
+        rt.safety.clone()
+    } else {
+        safety_gate::evaluate_current_process(&rt.mods_dir, OnlineState::Unknown)
+    };
     if recheck.requires_disarm_from(&rt.safety) {
         for line in safety_log_lines(&recheck, "stage1") {
             rt.log(&line);
@@ -1135,7 +1207,14 @@ fn on_present_frame(dt_seconds: f32) {
 
 /// Exit callback installed on the bridge's `ExitProcess` hook.
 fn on_process_exit() {
-    // Give a frame in flight up to two seconds to finish, then shut down.
+    if log_process_exit() {
+        let _ = shutdown_runtime();
+    }
+}
+
+/// Logs `FX-I006`. Gives a frame in flight up to two seconds to finish; returns `false`
+/// when the runtime lock stayed busy, so the caller doesn't hang the exit on it.
+pub(crate) fn log_process_exit() -> bool {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match runtime_lock().try_lock() {
@@ -1160,16 +1239,19 @@ fn on_process_exit() {
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(TryLockError::WouldBlock) => return,
+            Err(TryLockError::WouldBlock) => return false,
         }
     }
-    let _ = shutdown_runtime();
+    true
 }
 
 /// Executes one runtime frame: hot reload, Lua tick, native tick, world-ready fallback.
 ///
 /// Runs Stage 1 first if it has not run yet. Returns `ErrNotFound` before Stage 0.
 pub fn tick_runtime(dt_seconds: f32) -> FablexStatus {
+    if let Some(status) = crate::sledgehammer_boot::tick(dt_seconds) {
+        return status;
+    }
     let mut slot = lock_runtime();
     let Some(rt) = slot.as_mut() else {
         return FablexStatus::ErrNotFound;
@@ -1181,7 +1263,7 @@ pub fn tick_runtime(dt_seconds: f32) -> FablexStatus {
     FablexStatus::Ok
 }
 
-fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
+pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     if rt.live.is_none() {
         return;
     }
@@ -1827,6 +1909,13 @@ pub fn frames_ticked() -> u64 {
 /// Shuts down the active runtime: `on_shutdown`, native plugins, Lua VMs, bridge hooks.
 /// Safe to call more than once.
 pub fn shutdown_runtime() -> FablexStatus {
+    crate::sledgehammer_boot::shutdown();
+    shutdown_runtime_locked()
+}
+
+/// [`shutdown_runtime`] without the Sledgehammer staged boot: tears down fable-ext's own
+/// runtime. The staged boot's `shutdown` callback lands here.
+pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
     let mut slot = lock_runtime();
     // Under the lock, so a Stage 1 already running cannot set Running after this.
     BOOT_GENERATION.fetch_add(1, Ordering::AcqRel);

@@ -1,10 +1,11 @@
 //! The `[core] runtime` switch: which plumbing (hooks, SEH, crash handling, I/O, boot)
 //! FableExt runs on.
 //!
-//! `fablex` is FableExt's own plumbing, the default and the only path wired today.
-//! `sledgehammer` selects the shared Sledgehammer runtime, pinned at
-//! [`SLEDGEHAMMER_REV`] in the workspace `Cargo.toml`. Until the Sledgehammer path is
-//! wired, asking for it logs `FX-W004` and FableExt runs on its own plumbing. FableExt's
+//! `fablex` is FableExt's own plumbing, the default. `sledgehammer` selects the shared
+//! Sledgehammer runtime, pinned at [`SLEDGEHAMMER_REV`] in the workspace `Cargo.toml`: the
+//! boot runs through Sledgehammer's staged boot and safety gate
+//! ([`crate::sledgehammer_boot`]). An unknown value logs `FX-W004` and FableExt runs on its
+//! own plumbing. FableExt's
 //! own path stays compiled in as the fallback through launch week, and mods see the
 //! same fablex ABI and ID table on both paths.
 
@@ -12,7 +13,7 @@ use std::fmt;
 
 /// The Sledgehammer git revision this build pins. Kept equal to the `rev` of the
 /// `sledgehammer-*` entries in the workspace `Cargo.toml` (a test checks).
-pub const SLEDGEHAMMER_REV: &str = "bdca86efd7d8cc0a77ec3f420daec195d078a976";
+pub const SLEDGEHAMMER_REV: &str = "8c4053ca8cbb0a78996f315f8c6800060366dfa0";
 
 /// A runtime choice for `[core] runtime`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -47,11 +48,10 @@ impl CoreRuntime {
         }
     }
 
-    /// Whether this build can run on this runtime. Only `fablex` until the
-    /// Sledgehammer path is wired.
+    /// Whether this build can run on this runtime.
     #[must_use]
     pub const fn is_available(self) -> bool {
-        matches!(self, Self::Fablex)
+        matches!(self, Self::Fablex | Self::Sledgehammer)
     }
 }
 
@@ -166,15 +166,11 @@ mod tests {
     }
 
     #[test]
-    fn sledgehammer_falls_back_until_wired() {
+    fn sledgehammer_is_selectable() {
         let sel = select("[core]\nruntime = \"sledgehammer\"\n");
-        assert_eq!(sel.active, CoreRuntime::Fablex);
-        assert_eq!(
-            sel.fallback,
-            Some(RuntimeFallback::Unavailable(CoreRuntime::Sledgehammer))
-        );
-        let msg = sel.fallback_message().expect("message");
-        assert!(msg.contains("not available"), "{msg}");
+        assert_eq!(sel.active, CoreRuntime::Sledgehammer);
+        assert_eq!(sel.fallback, None);
+        assert_eq!(sel.fallback_message(), None);
     }
 
     #[test]

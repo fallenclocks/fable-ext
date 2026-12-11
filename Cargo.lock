@@ -478,6 +478,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fablex-proxy-sledgehammer"
+version = "0.1.0"
+dependencies = [
+ "sledgehammer-proxy",
+]
+
+[[package]]
 name = "fablex-scene"
 version = "0.1.0"
 dependencies = [
@@ -574,7 +581,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sledgehammer-gate",
  "sledgehammer-hook",
+ "sledgehammer-rt",
  "sledgehammer-seh",
  "tempfile",
  "thiserror",
@@ -1521,9 +1530,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "sledgehammer-abi"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+
+[[package]]
+name = "sledgehammer-gate"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+dependencies = [
+ "sledgehammer-abi",
+]
+
+[[package]]
 name = "sledgehammer-hook"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=bdca86efd7d8cc0a77ec3f420daec195d078a976#bdca86efd7d8cc0a77ec3f420daec195d078a976"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
 dependencies = [
  "minhook",
  "tracing",
@@ -1531,11 +1553,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "sledgehammer-io"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+dependencies = [
+ "arc-swap",
+ "sledgehammer-hook",
+ "tracing",
+ "windows",
+ "windows-sys",
+]
+
+[[package]]
+name = "sledgehammer-proxy"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
+name = "sledgehammer-rt"
+version = "0.0.0"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "sledgehammer-abi",
+ "sledgehammer-gate",
+ "sledgehammer-io",
+]
+
+[[package]]
 name = "sledgehammer-seh"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=bdca86efd7d8cc0a77ec3f420daec195d078a976#bdca86efd7d8cc0a77ec3f420daec195d078a976"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=8c4053ca8cbb0a78996f315f8c6800060366dfa0#8c4053ca8cbb0a78996f315f8c6800060366dfa0"
 dependencies = [
  "cc",
+ "serde_json",
+ "windows-sys",
+ "zip",
 ]
 
 [[package]]

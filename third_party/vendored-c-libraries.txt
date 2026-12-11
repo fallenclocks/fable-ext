@@ -120,7 +120,8 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 -------------------------------------------------------------------------------
-Sledgehammer (sledgehammer-hook, sledgehammer-seh)
+Sledgehammer (sledgehammer-hook, sledgehammer-seh, sledgehammer-gate, sledgehammer-rt,
+sledgehammer-proxy, and the sledgehammer-abi and sledgehammer-io crates they use)
 https://github.com/fallenclocks/sledgehammer
 -------------------------------------------------------------------------------
 MIT License

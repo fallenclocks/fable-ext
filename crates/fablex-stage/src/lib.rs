@@ -22,6 +22,7 @@ pub mod runtime;
 pub mod safety_gate;
 pub mod selftest;
 pub mod settings_menu;
+pub mod sledgehammer_boot;
 
 pub use boot::{exe_allowed, BootConfig};
 pub use core_runtime::{CoreRuntime, RuntimeSelection, SLEDGEHAMMER_REV};
@@ -549,6 +550,140 @@ mod tests {
             assert_eq!(boot_stage(), BootStage::NotBooted);
             forzatech_bridge::frame::on_present();
             assert!(active_script_host().is_none());
+        });
+    }
+
+    /// `[core] runtime = "sledgehammer"`: the same stages run through Sledgehammer's
+    /// staged boot and gate, driven by the bridge's Present and ExitProcess callbacks.
+    #[test]
+    fn sledgehammer_runtime_boots_ticks_and_exits() {
+        run_isolated("stage_sh_present", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[core]\nruntime = \"sledgehammer\"\n[boot]\nstage1_fallback_seconds = 0\n",
+            )
+            .unwrap();
+            lua_mod(
+                &mods_dir,
+                "ticker",
+                "TICKS = 0\nPRE = 0\n\
+                 function on_tick(dt) TICKS = TICKS + 1 end\n\
+                 function on_world_pre_init() PRE = PRE + 1 end\n",
+            );
+
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            assert_eq!(
+                sledgehammer_boot::stage(),
+                Some(sledgehammer_rt::BootStage::Stage0)
+            );
+            assert_eq!(boot_stage(), BootStage::Stage0);
+            assert!(active_script_host().is_none(), "Lua must wait for Present");
+            // Idempotent while booted.
+            boot_stage0(Some(&mods_dir)).unwrap();
+
+            forzatech_bridge::frame::on_present();
+            assert_eq!(
+                sledgehammer_boot::stage(),
+                Some(sledgehammer_rt::BootStage::Running)
+            );
+            assert_eq!(boot_stage(), BootStage::Running);
+            let host = active_script_host().expect("Stage 1 ran at first Present");
+            for _ in 0..4 {
+                forzatech_bridge::frame::on_present();
+            }
+            assert_eq!(frames_ticked(), 5);
+            let eval = |expr: &str| host.eval_json_in_mod("ticker", "probe", expr).unwrap();
+            assert_eq!(eval("return TICKS"), serde_json::json!(5));
+            assert_eq!(eval("return PRE"), serde_json::json!(1));
+            assert_eq!(tick_runtime(0.016), fablex_abi::FablexStatus::Ok);
+            assert_eq!(eval("return TICKS"), serde_json::json!(6));
+
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            let first: serde_json::Value =
+                serde_json::from_str(log.lines().find(|l| l.contains("FX-I001")).unwrap()).unwrap();
+            assert_eq!(first["runtime"], "sledgehammer");
+            assert!(!log.contains("FX-W004"), "{log}");
+            assert!(log.contains("\"trigger\":\"present\""), "{log}");
+
+            forzatech_bridge::frame::on_process_exit();
+            assert_eq!(boot_stage(), BootStage::NotBooted);
+            assert_eq!(
+                sledgehammer_boot::stage(),
+                Some(sledgehammer_rt::BootStage::NotBooted)
+            );
+            forzatech_bridge::frame::on_present();
+            assert!(active_script_host().is_none());
+            assert_eq!(tick_runtime(0.016), fablex_abi::FablexStatus::ErrNotFound);
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-I006"), "{log}");
+        });
+    }
+
+    /// Sledgehammer's gate refuses with FableExt's kill switch and logs `FX-E501`.
+    #[test]
+    fn sledgehammer_runtime_honours_the_kill_switch() {
+        run_isolated("stage_sh_kill", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[core]\nruntime = \"sledgehammer\"\n",
+            )
+            .unwrap();
+            fs::write(mods_dir.join("_config/DISABLE_FABLEX"), "").unwrap();
+
+            let _ = shutdown_runtime();
+            let err = boot_stage0(Some(&mods_dir)).unwrap_err();
+            assert!(err.starts_with("FX-E501"), "{err}");
+            assert_eq!(boot_stage(), BootStage::NotBooted);
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-E501"), "{log}");
+            assert!(
+                !log.contains("FX-I001"),
+                "nothing boots past the gate: {log}"
+            );
+
+            // Removing the switch and booting again arms (a shut-down boot is replaced).
+            fs::remove_file(mods_dir.join("_config/DISABLE_FABLEX")).unwrap();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            assert_eq!(boot_stage(), BootStage::Stage0);
+            let _ = shutdown_runtime();
+            assert_eq!(boot_stage(), BootStage::NotBooted);
+        });
+    }
+
+    /// No Present: Sledgehammer's fallback timer runs Stage 1 and FableExt logs `FX-W003`.
+    #[test]
+    fn sledgehammer_runtime_stage1_fallback_timer() {
+        run_isolated("stage_sh_fallback", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[core]\nruntime = \"sledgehammer\"\n[boot]\nstage1_fallback_seconds = 1\n",
+            )
+            .unwrap();
+            lua_mod(&mods_dir, "idle", "X = 1\n");
+
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while boot_stage() != BootStage::Running && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert_eq!(boot_stage(), BootStage::Running);
+            assert!(active_script_host().is_some());
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-W003"), "{log}");
+            assert!(log.contains("\"trigger\":\"fallback-timer\""), "{log}");
+            let _ = shutdown_runtime();
+            assert_eq!(boot_stage(), BootStage::NotBooted);
         });
     }
 

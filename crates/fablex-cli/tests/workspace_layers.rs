@@ -100,6 +100,7 @@ fn engine_agnostic_crates_do_not_depend_on_forzatech_formats() {
         "fablex-character",
         "fablex-script",
         "fablex-proxy",
+        "fablex-proxy-sledgehammer",
     ] {
         let cargo_path = root.join("crates").join(crate_name).join("Cargo.toml");
         let parsed = parse_toml(&cargo_path);
@@ -175,6 +176,8 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
             ]),
         ),
         ("fablex-proxy", BTreeSet::new()),
+        // Same proxy on sledgehammer-proxy (an external git dependency, no internal crates).
+        ("fablex-proxy-sledgehammer", BTreeSet::new()),
         // Optional settings menu: only the runtime depends on it, never a core crate.
         (
             "fablex-settings-menu",
