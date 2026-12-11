@@ -4,6 +4,7 @@ pub(crate) mod clipboard;
 pub(crate) mod dx12_overlay;
 pub(crate) mod hooks;
 pub(crate) mod input;
+pub(crate) mod sh_io;
 pub(crate) mod signatures;
 
 use std::sync::Arc;
@@ -61,7 +62,12 @@ impl WindowsRuntime {
             hooks::Dx12Hooks::PresentOnly
         };
         if config.vfs_hooks_enabled || config.dx12_hooks_enabled {
-            hooks::install_hooks_once(vfs, recon.clone(), config.vfs_hooks_enabled, dx12);
+            if config.sledgehammer_io {
+                // `[core] runtime = "sledgehammer"`: same handlers, Sledgehammer's detours.
+                sh_io::install_once(vfs, recon.clone(), config.vfs_hooks_enabled, dx12);
+            } else {
+                hooks::install_hooks_once(vfs, recon.clone(), config.vfs_hooks_enabled, dx12);
+            }
         }
         Self {
             recon,
@@ -82,7 +88,7 @@ impl WindowsRuntime {
 
     #[must_use]
     pub fn hooks_active(&self) -> bool {
-        hooks::hooks_installed()
+        hooks::hooks_installed() || sh_io::installed()
     }
 
     pub fn shutdown(&self) {

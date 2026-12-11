@@ -87,6 +87,7 @@ sledgehammer-seh = { git = "https://github.com/fallenclocks/sledgehammer", rev =
 sledgehammer-gate = { git = "https://github.com/fallenclocks/sledgehammer", rev = "8c4053ca8cbb0a78996f315f8c6800060366dfa0" }
 sledgehammer-rt = { git = "https://github.com/fallenclocks/sledgehammer", rev = "8c4053ca8cbb0a78996f315f8c6800060366dfa0" }
 sledgehammer-proxy = { git = "https://github.com/fallenclocks/sledgehammer", rev = "8c4053ca8cbb0a78996f315f8c6800060366dfa0" }
+sledgehammer-io = { git = "https://github.com/fallenclocks/sledgehammer", rev = "8c4053ca8cbb0a78996f315f8c6800060366dfa0" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

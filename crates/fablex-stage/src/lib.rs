@@ -25,7 +25,9 @@ pub mod settings_menu;
 pub mod sledgehammer_boot;
 
 pub use boot::{exe_allowed, BootConfig};
-pub use core_runtime::{CoreRuntime, RuntimeSelection, SLEDGEHAMMER_REV};
+pub use core_runtime::{
+    CoreRuntime, RuntimeSelection, SledgehammerPart, SLEDGEHAMMER_REV, SLEDGEHAMMER_WIRED,
+};
 pub use crash_protocol::{
     pack_crash_report_zip, CrashAttribution, CrashBundleData, CrashSharedMemory, CRASH_SHM_MAGIC,
     RING_BUFFER_CAPACITY,

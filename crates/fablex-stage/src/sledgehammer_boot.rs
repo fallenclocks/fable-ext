@@ -36,7 +36,7 @@ use sledgehammer_rt::{
 use tracing::{error, info, warn};
 
 use crate::boot::{BootConfig, BUILTIN_DENIED_EXES};
-use crate::core_runtime::{CoreRuntime, RuntimeSelection};
+use crate::core_runtime::{RuntimeSelection, SledgehammerPart};
 use crate::runtime::{self, ArmedStage0};
 use crate::safety_gate::{
     self, KillSwitchSource, SafetyConfig, SafetyMode, SafetyReason, SafetyVerdict, KILL_SWITCH_ENV,
@@ -73,7 +73,9 @@ pub fn selected(mods_dir: &Path) -> bool {
     let parsed = std::fs::read_to_string(mods_dir.join("_config").join("fablex.toml"))
         .ok()
         .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
-    RuntimeSelection::from_config(parsed.as_ref()).active == CoreRuntime::Sledgehammer
+    RuntimeSelection::from_config(parsed.as_ref())
+        .active
+        .runs_on_sledgehammer(SledgehammerPart::Boot)
 }
 
 /// Current Sledgehammer boot stage, or `None` when this process never booted on it.

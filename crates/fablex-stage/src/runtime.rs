@@ -564,6 +564,10 @@ pub(crate) fn stage0_armed(
         dx12_hooks_enabled: true,
         mods_dir: Some(mods_dir.clone()),
         overlay_fonts: flags.overlay_fonts.clone(),
+        sledgehammer_io: flags
+            .core_runtime
+            .active
+            .runs_on_sledgehammer(crate::core_runtime::SledgehammerPart::Io),
     };
     let bridge = Arc::new(ForzaTechBridge::new(bridge_cfg));
 
@@ -586,6 +590,8 @@ pub(crate) fn stage0_armed(
             "exe": exe_name,
             "boot_thread": std::thread::current().name().unwrap_or("unnamed"),
             "runtime": flags.core_runtime.active.as_str(),
+            "sledgehammer_parts": flags.core_runtime.sledgehammer_parts(),
+            "fablex_parts": flags.core_runtime.fablex_parts(),
         })
         .to_string(),
     );
@@ -922,7 +928,11 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     // Anti-cheat modules and online sessions can appear after Stage 0: check again before
     // any native plugin or Lua VM goes live. On the Sledgehammer path its staged boot has
     // just re-checked (and called `disarm` if it had to).
-    let recheck = if rt.flags.core_runtime.active == crate::core_runtime::CoreRuntime::Sledgehammer
+    let recheck = if rt
+        .flags
+        .core_runtime
+        .active
+        .runs_on_sledgehammer(crate::core_runtime::SledgehammerPart::Boot)
     {
         rt.safety.clone()
     } else {

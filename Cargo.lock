@@ -676,6 +676,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sledgehammer-hook",
+ "sledgehammer-io",
  "tempfile",
  "thiserror",
  "tracing",
