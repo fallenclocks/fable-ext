@@ -530,6 +530,10 @@ impl WidgetUi for ImguiWidgets<'_> {
     fn line_height(&mut self) -> f32 {
         self.ui.text_line_height_with_spacing()
     }
+    fn set_clipboard(&mut self, text: &str) {
+        // Dear ImGui's built-in Win32 clipboard functions (no custom backend is set).
+        self.ui.set_clipboard_text(text);
+    }
 }
 
 fn fxhash(s: &str) -> u64 {

@@ -758,6 +758,7 @@ impl OverlayRenderer {
             font_report.loaded.len(),
             font_report.loaded
         );
+        imgui_ctx.set_clipboard_backend(super::clipboard::Win32Clipboard);
         // The font atlas also holds the white texel ImGui samples for solid fills, so
         // without it every window and every glyph is fully transparent.
         let (font_w, font_h, font_upload, font_upload_pitch) = {

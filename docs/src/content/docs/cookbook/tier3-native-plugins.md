@@ -5,6 +5,10 @@ description: "Author versioned #[repr(C)] DLL plugins using fablex-sdk (Rust) or
 
 Tier 3 is built for high-frequency hooks, custom ImGui overlays, and native data structures. Native plugins ship as `plugins/<name>.dll` and export a single C ABI symbol: `fablex_plugin_entry`.
 
+:::note[Game structs: never hard-code offsets]
+Read and write game objects through field IDs (`resolve_field`, see [Address Library: fields](/reference/address-library/#fields-field_offset-ids)), and list them in `requires_ids`. Raw offsets are unsupported: they silently break on the next game patch. `fablex check` warns about plugins that look like they use them (`FX-E305`). Find types and fields with the [Game Object Explorer](/reference/explorer/).
+:::
+
 ## Option A: Rust with `fablex-sdk`
 
 Use `fablex-sdk` to get safe wrappers (`HostApi`, domain queries that return `Option`, co-saves, layered TOML config) and automatic `std::panic::catch_unwind` FFI protection via `export_fablex_plugin!`. Only `on_register` receives the host; keep a `KeptHost` there to use it from later callbacks. This example also uses `serde_json` (add it to `Cargo.toml`):

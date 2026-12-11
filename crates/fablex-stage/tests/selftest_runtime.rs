@@ -79,7 +79,8 @@ fn run() {
             "lua.boot", "lua.on_init", "lua.events", "lua.config", "lua.cosave_memory",
             "lua.interop", "lua.cosave_actor", "lua.tick", "lua.addr", "lua.error_contained", "canary.lua",
             "world.ready", "lua.world_ready", "cosave.disk_roundtrip", "domains.contract",
-            "hotreload.lua", "console.window", "console.lua", "console.capture"
+            "hotreload.lua", "console.window", "console.lua", "console.capture",
+            "explorer.index"
         ],
         "budgets": { "live_frames": 3000, "world_ready_frames": 3000, "world_case_frames": 3000,
                      "hot_reload_frames": 3000, "tick_sample_frames": 30 }
@@ -144,6 +145,13 @@ fn run() {
             "{id}:\n{dump}"
         );
     }
+    // No game image off Windows (SKIP); on Windows the test EXE is indexed, and a Rust EXE may
+    // have no MSVC RTTI (SKIP) or a few CRT classes (PASS). It must never FAIL.
+    let explorer = final_status(&lines, "explorer.index");
+    assert!(
+        matches!(explorer.as_deref(), Some("SKIP" | "PASS")),
+        "explorer.index: {explorer:?}\n{dump}"
+    );
     // The overlay is off here, so the console cases say so instead of failing.
     for id in ["console.window", "console.lua", "console.capture"] {
         assert_eq!(

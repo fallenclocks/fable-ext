@@ -154,6 +154,16 @@ The calls available today:
 
 Items and stats are named by `<namespace>:<name>` strings (lowercase letters, digits, `_`, `-`; names also allow `.` and `/`; at most 128 bytes). Base-game content uses the `fable` namespace. Arguments are validated before the game is touched: health 0 to 1e9, max health above 0 up to 1e9, damage multiplier 0 to 1000, item count 1 to 9999 per call, stat values within plus or minus 1e9. Invalid arguments raise a Lua error naming the function.
 
+### When two cheat mods change the same thing
+
+Damage multiplier and god mode are standing settings, so FableExt keeps each mod's request separately instead of letting the last call win:
+
+- **Damage multiplier:** each mod's multiplier is multiplied together. If two mods each set `2`, the player deals 4x damage, whichever loaded first. The result is capped at 1000. Setting `1` withdraws your mod's share, and `get_damage_multiplier()` returns the combined value.
+- **God mode:** it stays on while any mod has it on. `set_god_mode(false)` withdraws only your mod's request.
+- **Unload, reload or quarantine:** your mod's share is dropped and the value goes back to what the other mods asked for. A broken cheat mod can't leave the player stuck in god mode.
+
+Health, max health, items and stats are one-off actions, not standing settings: each call changes the game directly, and the last call wins.
+
 ## 5. Test in the console
 
 Turn the overlay on and press the console key in game (the key left of 1 by default; see [Console commands](/reference/console/#opening-the-console)). The console runs Lua in a sandboxed VM and has `mods`, `run` and `lua` commands. Outside the game, `fablex run` drives the same script host against the mock game.

@@ -77,6 +77,7 @@ export const sidebar = [
           { label: 'Mod Settings Menu', slug: 'reference/settings-menu' },
           { label: 'In-game Console', slug: 'reference/console' },
           { label: 'Overlay Windows', slug: 'reference/overlay-windows' },
+          { label: 'Game Object Explorer', slug: 'reference/explorer' },
         ],
       },
       {

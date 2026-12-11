@@ -42,6 +42,8 @@ stage1_fallback_seconds = 30
 overlay_enabled = false   # off by default; FX-E310 only when turned off on purpose
 console_enabled = true    # the in-game console window (needs the overlay)
 console_hotkey = "Grave"  # key that opens it: "F1", "Insert", "Ctrl+Shift+K", "~" ...
+explorer_enabled = true   # the game object explorer window (needs the overlay)
+explorer_hotkey = "F9"    # key that opens it
 # Merge Windows' own fonts for accented Latin, Greek, Cyrillic, Japanese, Chinese and
 # Korean into the overlay, so mod names and settings in those scripts aren't boxes.
 fallback_fonts = true
