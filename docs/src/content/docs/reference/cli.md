@@ -221,6 +221,21 @@ fablex recon <install folder> --assets [--json] [--modelbin-samples 50] [--repor
 
 Read-only survey of a game install for release day: file types with their four-byte magics, `.zip` and `.minizip` archives with entry counts, compression methods (0 store, 8 deflate, 21 Forza LZX, 22 encrypted) and encrypted entries, a parsed sample of `.modelbin` meshes, `.slt` databases, middleware DLLs (DirectStorage, Streamline, upscalers, Steam) and anything that looks like anti-cheat. Archives are read through their central directory only. The report holds paths relative to the install folder and counts, never file contents or absolute paths, so the Markdown summary can go into an issue.
 
+## `fablex observations`
+
+Developer tool for Sledgehammer's offline discovery. It never launches or changes the game.
+
+```bash
+fablex observations export <game folder> --exe <game.exe> --out <exchange.json> [--rules <rules.json>] [--json]
+fablex observations check <exchange.json> [--json]
+```
+
+- `export` reads `.bxml`, `.str` (`FSTR`, `LSBL`, `LSB2`), unencrypted `.slt` schemas and the members of `.zip` packages, identified by structure rather than file name, and writes a `sledgehammer.observations/1` (or `/1.1` when archive members are present) exchange for `sledgehammer-discover index --observations`. The output must be outside the game folder. It holds game keys and text, so keep it private.
+- `--rules` names which BXML tags and attributes carry keys (`{"domain": "quest", "bxml": [{"tag": "Choice", "key": "id", "facts": [{"attr": "action", "predicate": "requests"}]}], "languages": [{"prefix": "loc/en/", "language": "en"}]}`). Rules cannot report native bindings (`routes_to`, `calls`, `reads`, `writes`); `uses_selector` needs a `registry.width` scope such as `quest_vm.u16`.
+- Unsupported input is counted by reason code, never named: `unsupported_format`, `encrypted`, `nested_archive`, `unsupported_compression`, `path_escape`, `too_large`, `byte_budget`, `fact_limit`, `depth_limit`, `field_too_long`, `malformed`. Encrypted members are never decrypted and nested archives are never expanded.
+- The terminal shows counts only, never paths, keys or text.
+- `check` validates an exchange against the pinned schema. Another major version is refused with `unsupported_major`, a newer minor with `unsupported_minor`.
+
 ## `fablex addrlib`
 
 ```bash
