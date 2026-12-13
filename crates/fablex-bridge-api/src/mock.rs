@@ -1,6 +1,8 @@
 //! Deterministic, thread-safe in-memory [`MockEngineBridge`] and six concrete
 //! `Mock*Bridge` RPG domain implementations for headless CI and mod unit testing.
 
+pub mod quest;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
