@@ -20,7 +20,7 @@ use tempfile::TempDir;
 /// `crates/sledgehammer-discover/tests/fixtures/exchange-example.json`.
 const EXAMPLE: &str = include_str!("fixtures/observations/exchange-example.json");
 /// SHA-256 of the example with `\r` removed. Pinned in both repositories; change both together.
-const EXAMPLE_SHA256: &str = "35ed2379bef83c92cc80a782289a44b5f96a7bd65ac6e067e79b29e125c49f14";
+const EXAMPLE_SHA256: &str = "2f16af378f531c244e252b8761d07a14594f9a656b5a95a3a6d5bfe3fec57159";
 
 /// Strings that occur only inside generated inputs. None may reach the terminal.
 const PRIVATE: &[&str] = &[
@@ -78,6 +78,7 @@ fn choice(id: &str, action: &str) -> BxmlNode {
 
 const RULES: &str = r#"{
   "domain": "quest",
+  "domains": [{"prefix": "ui/", "domain": "ui"}],
   "bxml": [
     {"tag": "Choice", "key": "id", "facts": [
       {"attr": "action", "predicate": "requests"},
@@ -135,6 +136,12 @@ fn install(dir: &Path) -> (PathBuf, PathBuf) {
                 BxmlNode::new("Action")
                     .with_attr("id", "action.read_entry")
                     .with_attr("record", "record.entry.7"),
+            )
+            // Not a number that fits the registry width: left out and counted.
+            .with_child(
+                BxmlNode::new("Action")
+                    .with_attr("id", "action.wide")
+                    .with_attr("selector", "0x12345"),
             ),
     );
     let escape = bxml(BxmlNode::new("Action").with_attr("id", "action.escape"));
@@ -221,7 +228,8 @@ fn export_reproduces_the_shared_example_and_prints_only_counts() {
     assert_eq!(report["files"], 5);
     assert_eq!(
         report["reasons"],
-        json!({"encrypted": 1, "nested_archive": 1, "path_escape": 2, "unsupported_format": 1})
+        json!({"bad_selector": 1, "encrypted": 1, "nested_archive": 1, "path_escape": 2,
+               "unsupported_format": 1})
     );
     assert_eq!(report["statuses"]["supported"], 5);
 
@@ -316,6 +324,38 @@ fn check_consumes_the_example_and_rejects_unknown_versions_with_codes() {
         "native_from_content"
     );
     assert_eq!(refuse(&|v| v["extra"] = json!(1)), "malformed");
+    let first = |v: &mut Value, predicate: &str, field: &str, value: Value| {
+        let rows = v["records"].as_array_mut().unwrap();
+        let row = rows
+            .iter_mut()
+            .find(|r| r["predicate"] == predicate)
+            .unwrap();
+        row[field] = value;
+    };
+    assert_eq!(
+        refuse(&|v| first(v, "uses_selector", "object", json!("42"))),
+        "bad_selector"
+    );
+    assert_eq!(
+        refuse(&|v| first(v, "uses_selector", "object", json!("0x12345"))),
+        "bad_selector"
+    );
+    assert_eq!(
+        refuse(&|v| first(v, "requests", "scope", json!("ui"))),
+        "scope_not_domain"
+    );
+    assert_eq!(
+        refuse(&|v| {
+            let row = v["records"][0].clone();
+            let rows = v["records"].as_array_mut().unwrap();
+            for i in 0..65_536 {
+                let mut r = row.clone();
+                r["id"] = json!(format!("x{i}"));
+                rows.push(r);
+            }
+        }),
+        "exchange_too_large"
+    );
 
     let dir = TempDir::new().unwrap();
     let file = dir.path().join("x.json");
@@ -374,4 +414,41 @@ fn rules_that_claim_native_bindings_are_refused() {
     ]);
     assert!(!output.status.success());
     assert!(!out.exists());
+}
+
+#[test]
+fn export_refuses_output_the_importer_would_reject_whole() {
+    use forzatech_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
+    let dir = TempDir::new().unwrap();
+    let (root, exe) = install(dir.path());
+    let table = StrTable {
+        dialect: StrFormatKind::FstrUtf8,
+        version: 1,
+        entries: (0..70_000u64)
+            .map(|i| StrEntry {
+                key_hash: i,
+                key: Some(format!("k{i}")),
+                value: "x".into(),
+            })
+            .collect(),
+    };
+    fs::write(
+        root.join("loc/en/big.str"),
+        table.to_bytes(StrEncoding::Utf8).unwrap(),
+    )
+    .unwrap();
+    let out = dir.path().join("exchange.json");
+    let output = fablex(&[
+        "observations",
+        "export",
+        root.to_str().unwrap(),
+        "--exe",
+        exe.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("fact_limit"));
+    assert!(!out.exists());
+    assert_private(&output);
 }

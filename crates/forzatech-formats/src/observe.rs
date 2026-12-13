@@ -112,6 +112,11 @@ pub struct Extraction {
     /// Normalized member path inside an archive, when the input was a member and its
     /// path was safe. Never set for a [`Reason::PathEscape`] refusal.
     pub member: Option<String>,
+    /// Declaration namespace the facts were read in (see [`Rules::domain_for`]).
+    pub domain: String,
+    /// `uses_selector` values left out because they were not a number that fits the
+    /// scope's width. The rest of the file is still delivered.
+    pub bad_selectors: usize,
     /// Outcome.
     pub status: Status,
     /// Why there are no facts, when not supported.
@@ -156,14 +161,28 @@ pub struct LanguagePrefix {
     pub language: String,
 }
 
+/// Declaration namespace for files under a path prefix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DomainPrefix {
+    /// Slash-separated relative prefix, matched against `locator` or `locator/member`.
+    pub prefix: String,
+    /// Domain such as `quest` or `ui`.
+    pub domain: String,
+}
+
 /// Caller-supplied mapping from structure to meaning. Empty rules still read every
 /// supported file and report string tables and database schemas.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rules {
-    /// Declaration namespace of the content, for example `quest`.
+    /// Default declaration namespace of the content, for example `quest`.
     #[serde(default = "default_domain")]
     pub domain: String,
+    /// Per-path domains, for example base game and DLC packages or UI tables. The
+    /// longest matching prefix wins; unmatched files use `domain`.
+    #[serde(default)]
+    pub domains: Vec<DomainPrefix>,
     /// BXML node rules.
     #[serde(default)]
     pub bxml: Vec<BxmlRule>,
@@ -180,6 +199,7 @@ impl Default for Rules {
     fn default() -> Self {
         Self {
             domain: default_domain(),
+            domains: Vec::new(),
             bxml: Vec::new(),
             languages: Vec::new(),
         }
@@ -207,6 +227,11 @@ impl Rules {
                 if NATIVE_PREDICATES.contains(&fact.predicate.as_str()) {
                     return Err("metadata rules cannot report native bindings");
                 }
+                if matches!(fact.predicate.as_str(), "requests" | "content_only")
+                    && fact.scope.is_some()
+                {
+                    return Err("requests and content_only use the file's domain; leave scope out");
+                }
                 if fact.predicate == "uses_selector"
                     && !fact
                         .scope
@@ -220,12 +245,27 @@ impl Rules {
                 }
             }
         }
+        for d in &self.domains {
+            if blank(&d.prefix) || blank(&d.domain) {
+                return Err("a domain prefix needs a prefix and a domain");
+            }
+        }
         for lang in &self.languages {
             if blank(&lang.prefix) || blank(&lang.language) {
                 return Err("a language prefix needs a prefix and a tag");
             }
         }
         Ok(())
+    }
+
+    /// Domain for an installation-relative path (or `locator/member`).
+    #[must_use]
+    pub fn domain_for(&self, path: &str) -> &str {
+        self.domains
+            .iter()
+            .filter(|d| path.starts_with(&d.prefix))
+            .max_by_key(|d| d.prefix.len())
+            .map_or(self.domain.as_str(), |d| d.domain.as_str())
     }
 
     fn language(&self, path: &str) -> &str {
@@ -259,7 +299,8 @@ impl Default for Limits {
         Self {
             input_bytes: 64 * 1024 * 1024,
             total_bytes: 4 * 1024 * 1024 * 1024,
-            facts: 1_000_000,
+            // Sledgehammer's importer accepts at most 65,536 sources plus records.
+            facts: 65_536,
             depth: 32,
             field_bytes: 4096,
             members: 65_536,
@@ -315,6 +356,8 @@ fn refused(reader: &'static str, member: Option<String>, reason: Reason) -> Extr
     Extraction {
         reader,
         member,
+        domain: String::new(),
+        bad_selectors: 0,
         status: reason.status(),
         reason: Some(reason),
         facts: Vec::new(),
@@ -434,10 +477,15 @@ fn observe_one(
     limits: &Limits,
     budget: &mut Budget,
 ) -> Extraction {
+    let domain = rules.domain_for(path);
+    let mut bad_selectors = 0;
     let (reader, result) = match detect_format(bytes, None) {
-        AssetFormat::Bxml => ("bxml", read_bxml(bytes, rules, limits)),
+        AssetFormat::Bxml => (
+            "bxml",
+            read_bxml(bytes, rules, domain, limits, &mut bad_selectors),
+        ),
         AssetFormat::StrTable => ("str", read_str(bytes, rules.language(path))),
-        AssetFormat::SltSqlite => ("slt", read_slt(bytes, &rules.domain)),
+        AssetFormat::SltSqlite => ("slt", read_slt(bytes, domain)),
         AssetFormat::ZipArchive | AssetFormat::MiniZip if member.is_some() => {
             ("archive", Err(Reason::NestedArchive))
         }
@@ -450,6 +498,8 @@ fn observe_one(
     Extraction {
         reader,
         member,
+        domain: domain.to_owned(),
+        bad_selectors,
         status: Status::Supported,
         reason: None,
         facts,
@@ -480,7 +530,49 @@ fn finish(mut facts: Vec<Fact>, limits: &Limits, budget: &mut Budget) -> Result<
     Ok(facts)
 }
 
-fn read_bxml(bytes: &[u8], rules: &Rules, limits: &Limits) -> Result<Vec<Fact>, Reason> {
+/// Canonical selector text for a registry scope such as `quest_vm.u16`: `0x` and
+/// upper-case hex padded to the width. Accepts `0x` hex or plain decimal input.
+#[must_use]
+pub fn canonical_selector(value: &str, scope: &str) -> Option<String> {
+    let digits = match scope.rsplit_once('.')? {
+        ("", _) => return None,
+        (_, "u8") => 2,
+        (_, "u16") => 4,
+        (_, "u32") => 8,
+        (_, "u64") => 16,
+        _ => return None,
+    };
+    let number = match value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+    {
+        Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            let hex = hex.trim_start_matches('0');
+            if hex.len() > digits {
+                return None;
+            }
+            u64::from_str_radix(if hex.is_empty() { "0" } else { hex }, 16).ok()?
+        }
+        Some(_) => return None,
+        None if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
+            value.parse().ok()?
+        }
+        None => return None,
+    };
+    let bits = digits * 4;
+    if bits < 64 && number >> bits != 0 {
+        return None;
+    }
+    Some(format!("0x{number:0digits$X}"))
+}
+
+fn read_bxml(
+    bytes: &[u8],
+    rules: &Rules,
+    domain: &str,
+    limits: &Limits,
+    bad_selectors: &mut usize,
+) -> Result<Vec<Fact>, Reason> {
     let doc = BxmlDocument::from_bytes(bytes).map_err(|e| reason_for(&e))?;
     let mut facts = Vec::new();
     let mut keys = std::collections::BTreeSet::new();
@@ -495,17 +587,30 @@ fn read_bxml(bytes: &[u8], rules: &Rules, limits: &Limits) -> Result<Vec<Fact>, 
             subject: key.to_owned(),
             predicate: "bxml.ancestry".into(),
             object: ancestry.clone(),
-            scope: rules.domain.clone(),
+            scope: domain.to_owned(),
         });
         for fact in &rule.facts {
-            if let Some(value) = node.attr(&fact.attr) {
-                facts.push(Fact {
-                    subject: key.to_owned(),
-                    predicate: fact.predicate.clone(),
-                    object: value.to_owned(),
-                    scope: fact.scope.clone().unwrap_or_else(|| rules.domain.clone()),
-                });
-            }
+            let Some(value) = node.attr(&fact.attr) else {
+                continue;
+            };
+            let scope = fact.scope.clone().unwrap_or_else(|| domain.to_owned());
+            let object = if fact.predicate == "uses_selector" {
+                match canonical_selector(value, &scope) {
+                    Some(selector) => selector,
+                    None => {
+                        *bad_selectors += 1;
+                        continue;
+                    }
+                }
+            } else {
+                value.to_owned()
+            };
+            facts.push(Fact {
+                subject: key.to_owned(),
+                predicate: fact.predicate.clone(),
+                object,
+                scope,
+            });
         }
     }
     // Recurring IDs: an unmapped attribute whose value is another matched node's key.
@@ -520,7 +625,7 @@ fn read_bxml(bytes: &[u8], rules: &Rules, limits: &Limits) -> Result<Vec<Fact>, 
                     subject: key.to_owned(),
                     predicate: "references".into(),
                     object: attr.value.clone(),
-                    scope: rules.domain.clone(),
+                    scope: domain.to_owned(),
                 });
             }
         }

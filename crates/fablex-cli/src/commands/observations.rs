@@ -17,7 +17,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use forzatech_formats::observe::{
-    observe, Budget, Extraction, Limits, Reason, Rules, Status, NATIVE_PREDICATES, READER_VERSION,
+    canonical_selector, observe, Budget, Extraction, Limits, Reason, Rules, Status,
+    NATIVE_PREDICATES, READER_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -34,6 +35,13 @@ pub const SCHEMA_MINOR: u32 = 1;
 pub const REPORT_SCHEMA: &str = "fablex.observations-report/1";
 
 const MAX_FILES: usize = 1_000_000;
+/// Sledgehammer's importer refuses a document with more sources plus records.
+pub const IMPORTER_ENTRIES: usize = 65_536;
+/// Sledgehammer's importer refuses a document, or its canonical form, past this size.
+pub const IMPORTER_BYTES: usize = 16 * 1024 * 1024;
+/// Sledgehammer's limits on one text field and on path components.
+const FIELD_BYTES: usize = 4096;
+const PATH_DEPTH: usize = 32;
 const MAX_EXCHANGE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// A source occurrence in the exchange.
@@ -126,7 +134,9 @@ fn refuse(code: &'static str) -> ExchangeError {
 }
 
 fn safe_relative(path: &str) -> bool {
-    !path.contains(['\\', ':', '\0'])
+    path.len() <= FIELD_BYTES
+        && path.split('/').count() <= PATH_DEPTH
+        && !path.contains(['\\', ':', '\0'])
         && !path.starts_with('/')
         && !path.split('/').any(|p| matches!(p, "" | "." | ".."))
 }
@@ -155,6 +165,11 @@ pub fn check_exchange(bytes: &[u8]) -> Result<Exchange, ExchangeError> {
         None => return Err(refuse("unsupported_schema")),
     };
     let doc: Exchange = serde_json::from_slice(bytes).map_err(|_| refuse("malformed"))?;
+    if doc.sources.len() + doc.records.len() > IMPORTER_ENTRIES
+        || canonical_estimate(bytes.len(), &doc) > IMPORTER_BYTES
+    {
+        return Err(refuse("exchange_too_large"));
+    }
     if doc.fixture {
         return Err(refuse("fixture"));
     }
@@ -191,9 +206,22 @@ pub fn check_exchange(bytes: &[u8]) -> Result<Exchange, ExchangeError> {
         };
         if [&r.id, &r.subject, &r.predicate, &r.object, &r.scope]
             .iter()
-            .any(|f| f.trim().is_empty())
+            .any(|f| f.trim().is_empty() || f.len() > FIELD_BYTES)
         {
             return Err(refuse("malformed"));
+        }
+        // The importer rejects the whole document for either of these.
+        match r.predicate.as_str() {
+            "uses_selector"
+                if !r.object.starts_with("0x")
+                    || canonical_selector(&r.object, &r.scope).is_none() =>
+            {
+                return Err(refuse("bad_selector"));
+            }
+            "requests" | "content_only" if r.scope != source.domain => {
+                return Err(refuse("scope_not_domain"));
+            }
+            _ => (),
         }
         if source.kind == "content" && NATIVE_PREDICATES.contains(&r.predicate.as_str()) {
             return Err(refuse("native_from_content"));
@@ -203,6 +231,12 @@ pub fn check_exchange(bytes: &[u8]) -> Result<Exchange, ExchangeError> {
         }
     }
     Ok(doc)
+}
+
+/// Upper bound on the importer's canonical form, where every source and record ID
+/// and every source reference becomes a 64-digit key.
+fn canonical_estimate(len: usize, doc: &Exchange) -> usize {
+    len + doc.sources.len() * 64 + doc.records.len() * 128
 }
 
 /// Counts-only summary of an export or check. Safe to print and share.
@@ -277,6 +311,9 @@ pub fn export(options: &ExportOptions<'_>) -> Result<(Exchange, Summary), String
             if let Some(reason) = e.reason {
                 *summary.reasons.entry(code(reason)).or_default() += 1;
             }
+            if e.bad_selectors > 0 {
+                *summary.reasons.entry("bad_selector".into()).or_default() += e.bad_selectors;
+            }
         };
         let len = fs::metadata(path).map(|m| m.len()).unwrap_or(u64::MAX);
         if len > options.limits.input_bytes as u64 {
@@ -307,13 +344,19 @@ pub fn export(options: &ExportOptions<'_>) -> Result<(Exchange, Summary), String
                 sha256: digest.clone(),
                 reader: format!("fablex.{}", e.reader),
                 version: READER_VERSION.into(),
-                domain: options.rules.domain.clone(),
+                domain: e.domain.clone(),
                 member: e.member.clone(),
             };
             let rows = found.entry(source).or_default();
             for f in e.facts {
                 rows.insert((f.subject, f.predicate, f.object, f.scope));
             }
+        }
+    }
+    // A partial export would look complete to the importer. Refuse it instead.
+    for stop in [Reason::ByteBudget, Reason::FactLimit, Reason::Cancelled] {
+        if summary.reasons.contains_key(&code(stop)) {
+            return Err(format!("export incomplete: {}", code(stop)));
         }
     }
     let members = found.keys().any(|s| s.member.is_some());
@@ -340,6 +383,15 @@ pub fn export(options: &ExportOptions<'_>) -> Result<(Exchange, Summary), String
     }
     summary.sources = doc.sources.len();
     summary.records = doc.records.len();
+    let len = to_bytes(&doc)?.len();
+    if summary.sources + summary.records > IMPORTER_ENTRIES
+        || canonical_estimate(len, &doc) > IMPORTER_BYTES
+    {
+        return Err(
+            "export incomplete: exchange_too_large (narrow --rules or export a smaller folder)"
+                .into(),
+        );
+    }
     Ok((doc, summary))
 }
 
@@ -347,6 +399,8 @@ fn refusal(reason: Reason) -> Extraction {
     Extraction {
         reader: "file",
         member: None,
+        domain: String::new(),
+        bad_selectors: 0,
         status: reason.status(),
         reason: Some(reason),
         facts: Vec::new(),

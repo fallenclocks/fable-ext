@@ -2,8 +2,8 @@
 
 use forzatech_formats::archive::{build_synthetic_zip, SyntheticZipEntry};
 use forzatech_formats::observe::{
-    observe, safe_member_path, AttrFact, Budget, BxmlRule, Extraction, Fact, LanguagePrefix,
-    Limits, Reason, Rules, Status,
+    canonical_selector, observe, safe_member_path, AttrFact, Budget, BxmlRule, DomainPrefix,
+    Extraction, Fact, LanguagePrefix, Limits, Reason, Rules, Status,
 };
 use forzatech_formats::str_table::encode_lsb2_fixture;
 use forzatech_formats::{BxmlDocument, BxmlNode, Endianness};
@@ -11,6 +11,10 @@ use forzatech_formats::{BxmlDocument, BxmlNode, Endianness};
 fn rules() -> Rules {
     Rules {
         domain: "quest".into(),
+        domains: vec![DomainPrefix {
+            prefix: "ui/".into(),
+            domain: "ui".into(),
+        }],
         bxml: vec![BxmlRule {
             tag: "Choice".into(),
             key: "id".into(),
@@ -268,4 +272,99 @@ fn rules_cannot_claim_native_bindings() {
     assert!(r.validate().is_err(), "selector without a registry width");
     r.bxml[0].facts[0].scope = Some("quest_vm.u16".into());
     assert!(r.validate().is_ok());
+}
+
+#[test]
+fn selectors_are_canonical_or_left_out_and_domains_follow_paths() {
+    for (value, scope, want) in [
+        ("0x2a", "quest_vm.u16", Some("0x002A")),
+        ("0X002A", "quest_vm.u16", Some("0x002A")),
+        ("42", "quest_vm.u16", Some("0x002A")),
+        ("0x0000FF", "r.u8", Some("0xFF")),
+        ("0xFFFFFFFFFFFFFFFF", "r.u64", Some("0xFFFFFFFFFFFFFFFF")),
+        ("0x12345", "quest_vm.u16", None),
+        ("65536", "quest_vm.u16", None),
+        ("banana", "quest_vm.u16", None),
+        ("0x", "quest_vm.u16", None),
+        ("-1", "quest_vm.u16", None),
+        ("0x2A", "u16", None),
+        ("0x2A", "quest_vm.u12", None),
+    ] {
+        assert_eq!(
+            canonical_selector(value, scope).as_deref(),
+            want,
+            "{value} {scope}"
+        );
+    }
+    let mut r = rules();
+    r.bxml[0].facts.push(AttrFact {
+        attr: "selector".into(),
+        predicate: "uses_selector".into(),
+        scope: Some("quest_vm.u16".into()),
+    });
+    let doc = BxmlDocument::new(
+        BxmlNode::new("Quest")
+            .with_child(
+                BxmlNode::new("Choice")
+                    .with_attr("id", "choice.1")
+                    .with_attr("selector", "42"),
+            )
+            .with_child(
+                BxmlNode::new("Choice")
+                    .with_attr("id", "choice.2")
+                    .with_attr("selector", "0x12345"),
+            ),
+    )
+    .to_bytes()
+    .unwrap();
+    let read = |path: &str| {
+        observe(
+            &doc,
+            path,
+            &r,
+            &Limits::default(),
+            &mut Budget::default(),
+            &|| false,
+        )
+        .remove(0)
+    };
+    let out = read("quest/a.bxml");
+    assert_eq!((out.status, out.bad_selectors), (Status::Supported, 1));
+    assert!(out
+        .facts
+        .contains(&fact("choice.1", "uses_selector", "0x002A", "quest_vm.u16")));
+    assert!(!out
+        .facts
+        .iter()
+        .any(|f| f.subject == "choice.2" && f.predicate == "uses_selector"));
+    assert_eq!(out.domain, "quest");
+    let ui = read("ui/menu.bxml");
+    assert_eq!(ui.domain, "ui");
+    assert!(ui
+        .facts
+        .contains(&fact("choice.1", "bxml.ancestry", "Quest", "ui")));
+    // A request's scope is always the file's domain.
+    let mut bad = rules();
+    bad.bxml[0].facts[0].scope = Some("other".into());
+    assert!(bad.validate().is_err());
+}
+
+#[test]
+fn keyless_strings_use_the_hash_at_the_table_width() {
+    use forzatech_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
+    let table = StrTable {
+        dialect: StrFormatKind::FstrUtf8,
+        version: 1,
+        entries: vec![StrEntry {
+            key_hash: 0x2A,
+            key: None,
+            value: "Go".into(),
+        }],
+    };
+    let bytes = table.to_bytes(StrEncoding::Utf8).unwrap();
+    let out = run(&bytes, "loc/en/a.str");
+    assert_eq!(
+        out[0].facts,
+        vec![fact("str.0x000000000000002A", "display_text", "Go", "en")]
+    );
 }
