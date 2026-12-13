@@ -310,13 +310,48 @@ impl IdTable {
         out
     }
 
-    /// Returns the most recent known build by Steam build ID (ties and missing IDs
-    /// fall back to key order), used as the baseline when diffing a new build.
+    /// Returns the latest build only if its identity is unambiguous.
     #[must_use]
     pub fn latest_build(&self) -> Option<(&str, &BuildEntry)> {
-        self.builds
+        self.select_baseline(None, None).ok().flatten()
+    }
+
+    // Keep in sync with AnchorTable::select_baseline until the Sledgehammer pin
+    // supports explicit predecessors. A missing Steam ID cannot be ordered.
+    pub(crate) fn select_baseline(
+        &self,
+        exclude: Option<&str>,
+        previous: Option<&str>,
+    ) -> Result<Option<(&str, &BuildEntry)>, String> {
+        let history = self
+            .builds
             .iter()
-            .max_by_key(|(_, b)| b.steam_build_id.unwrap_or(0))
-            .map(|(k, b)| (k.as_str(), b))
+            .filter(|(k, _)| Some(k.as_str()) != exclude)
+            .map(|(k, b)| (k.as_str(), b));
+        let latest = history.clone().filter_map(|(_, b)| b.steam_build_id).max();
+        if let Some(sha) = previous {
+            if Some(sha) == exclude {
+                return Err(
+                    "--old-exe matches the target. Supply a different previous build".into(),
+                );
+            }
+            let (key, entry) = self
+                .builds
+                .get_key_value(sha)
+                .ok_or_else(|| format!("--old-exe SHA-256 {sha} is absent from the table"))?;
+            if entry.steam_build_id.is_some() && entry.steam_build_id != latest {
+                return Err(format!(
+                    "--old-exe {sha} is older than the latest prior Steam build"
+                ));
+            }
+            return Ok(Some((key, entry)));
+        }
+        let mut candidates =
+            history.filter(|(_, b)| b.steam_build_id.is_none() || b.steam_build_id == latest);
+        let first = candidates.next();
+        if candidates.next().is_some() {
+            return Err("ambiguous baseline: use addrlib patch --old-exe with the previous build or complete the Steam build IDs".into());
+        }
+        Ok(first)
     }
 }

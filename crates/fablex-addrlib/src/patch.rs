@@ -34,8 +34,8 @@ pub use sledgehammer_discover::patch::{
 /// Schema identifier written into every report.
 pub const PATCH_REPORT_SCHEMA: &str = "fablex.patch-report/1";
 
-/// Runs patch day for `new_image`. `old_image` is the baseline build's EXE, when a
-/// local copy exists. Returns the updated table and the report.
+/// Runs patch day with an unambiguous baseline. Use [`patch_with_baseline`]
+/// when the previous file's SHA-256 is available.
 pub fn patch(
     table: &IdTable,
     build: &NewBuild,
@@ -43,8 +43,50 @@ pub fn patch(
     old_image: Option<&PeImage<'_>>,
     options: &PatchOptions,
 ) -> Result<(IdTable, PatchReport), String> {
-    let (anchors, mut report) =
-        sledgehammer_discover::patch(&table.anchors(), build, new_image, old_image, options)?;
+    patch_with_baseline(table, build, new_image, old_image, None, options)
+}
+
+/// Run patch day against the specific previous EXE. The caller must compute
+/// `previous` from the same file bytes used to parse `old_image`.
+pub fn patch_with_baseline(
+    table: &IdTable,
+    build: &NewBuild,
+    new_image: &PeImage<'_>,
+    old_image: Option<&PeImage<'_>>,
+    previous: Option<&str>,
+    options: &PatchOptions,
+) -> Result<(IdTable, PatchReport), String> {
+    let target = build.exe_sha256.to_ascii_lowercase();
+    let selected = table
+        .select_baseline(Some(&target), previous)?
+        .map(|(sha, _)| sha);
+    let mut input = table.anchors();
+    // f228593d only accepts an ordering via steam_build_id. Encode the
+    // selection in the private comparison copy, keeping every offset and
+    // the target (for idempotent reruns). Never publish these ranks.
+    let override_order = input.baseline(Some(&target)).map(|(sha, _)| sha) != selected;
+    if override_order {
+        for (sha, entry) in &mut input.builds {
+            if *sha != target {
+                entry.steam_build_id = Some(u64::from(Some(sha.as_str()) == selected));
+            }
+        }
+    }
+    let (mut anchors, mut report) =
+        sledgehammer_discover::patch(&input, build, new_image, old_image, options)?;
+    if report.baseline.as_ref().map(|b| b.exe_sha256.as_str()) != selected {
+        return Err("patcher selected a different baseline".into());
+    }
+    if override_order {
+        if let Some(baseline) = &mut report.baseline {
+            baseline.steam_build_id = table.builds[&baseline.exe_sha256].steam_build_id;
+        }
+        for (sha, entry) in &mut anchors.builds {
+            if *sha != target {
+                entry.steam_build_id = table.builds[sha].steam_build_id;
+            }
+        }
+    }
     PATCH_REPORT_SCHEMA.clone_into(&mut report.schema);
     for entry in &mut report.ids {
         entry.attempts = std::mem::take(&mut entry.attempts)
@@ -129,6 +171,52 @@ mod tests {
 
     fn expected(pair: &crate::testing::PatchPair, id: &str) -> Rva {
         Rva(pair.new_rvas.iter().find(|(n, _)| *n == id).unwrap().1)
+    }
+
+    #[test]
+    fn explicit_predecessor_survives_repair_and_retains_full_history() {
+        let pair = patch_pair();
+        let old = PeImage::from_file_bytes(&pair.old).unwrap();
+        let new = PeImage::from_file_bytes(&pair.new).unwrap();
+        let target = build(&pair.new, 200);
+        let previous = sha(&pair.old);
+        let mut table = baseline(&pair);
+        let other = "f".repeat(64);
+        assert!(other > previous);
+        table.builds.insert(
+            other,
+            crate::BuildEntry {
+                steam_build_id: Some(100),
+                ..Default::default()
+            },
+        );
+        let opts = PatchOptions {
+            apply: ApplyPolicy::High,
+            ..Default::default()
+        };
+        assert!(table.latest_build().is_none());
+        assert!(regenerate(&table, &target, &new).is_err());
+        assert!(patch(&table, &target, &new, None, &opts).is_err());
+        let (updated, report) =
+            patch_with_baseline(&table, &target, &new, Some(&old), Some(&previous), &opts).unwrap();
+        assert_eq!(report.count(PatchStatus::Repaired), 3);
+        let baseline = report.baseline.unwrap();
+        assert_eq!(baseline.exe_sha256, previous);
+        assert_eq!(baseline.steam_build_id, Some(100));
+        assert_eq!(updated.builds.len(), 3);
+        for (key, entry) in &table.builds {
+            assert_eq!(&updated.builds[key], entry);
+        }
+        assert_eq!(updated.latest_build().unwrap().0, target.exe_sha256);
+        assert!(patch_with_baseline(
+            &updated,
+            &target,
+            &new,
+            Some(&new),
+            Some(&target.exe_sha256),
+            &opts
+        )
+        .is_err());
     }
 
     #[test]

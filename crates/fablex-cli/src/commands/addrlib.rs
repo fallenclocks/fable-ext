@@ -13,8 +13,9 @@ use fablex_addrlib::testing::{sample_game, sample_table_json};
 use std::collections::BTreeMap;
 
 use fablex_addrlib::{
-    discover, patch, regenerate, resolve, Accept, ApplyPolicy, BuildEntry, IdEntry, IdKind,
-    IdTable, NewBuild, PatchOptions, PeImage, ResolveOptions, ResolvedSource, Rva, Signature,
+    discover, patch::patch_with_baseline, regenerate, resolve, Accept, ApplyPolicy, BuildEntry,
+    IdEntry, IdKind, IdTable, NewBuild, PatchOptions, PeImage, ResolveOptions, ResolvedSource, Rva,
+    Signature,
 };
 use sha2::{Digest, Sha256};
 
@@ -330,6 +331,13 @@ fn patch_cmd(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         unreachable!("patch_cmd() is only called for AddrlibCommand::Patch");
     };
     let t = load_table(table)?;
+    // Reports are written even in a dry run. Reject a report aimed at the input.
+    let source = table.canonicalize().map_err(|e| e.to_string())?;
+    for path in [report_md, report_json].into_iter().flatten() {
+        if path.canonicalize().is_ok_and(|p| p == source) {
+            return Err("choose a report path different from --table".into());
+        }
+    }
     let bytes = read(exe)?;
     let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
     let old_bytes = old_exe.as_deref().map(read).transpose()?;
@@ -343,16 +351,7 @@ fn patch_cmd(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         exe_version: exe_version.clone(),
         steam_build_id: *steam_build_id,
     };
-    if let (Some(old), Some((latest, _))) = (&old_bytes, t.latest_build()) {
-        let old_sha = sha256_hex(old);
-        if old_sha != latest && old_sha != build.exe_sha256 {
-            eprintln!(
-                "warning: --old-exe ({}) is not the table's latest build ({}); repairs compare against the wrong build",
-                &old_sha[..12],
-                &latest[..12.min(latest.len())]
-            );
-        }
-    }
+    let previous = old_bytes.as_deref().map(sha256_hex);
     let options = PatchOptions {
         apply: if apply == "none" {
             ApplyPolicy::None
@@ -364,7 +363,14 @@ fn patch_cmd(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
             .map(|a| parse_accept(a))
             .collect::<Result<_, _>>()?,
     };
-    let (updated, report) = patch(&t, &build, &image, old_image.as_ref(), &options)?;
+    let (updated, report) = patch_with_baseline(
+        &t,
+        &build,
+        &image,
+        old_image.as_ref(),
+        previous.as_deref(),
+        &options,
+    )?;
     let md = report.to_markdown();
     println!("{md}");
     if let Some(path) = report_md {
