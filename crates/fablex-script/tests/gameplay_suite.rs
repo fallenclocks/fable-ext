@@ -534,7 +534,15 @@ struct PartlyMappedBridge {
     gameplay: PlayerOnlyGameplay,
 }
 
-struct PlayerOnlyGameplay(InMemoryGameplayBridge);
+struct PlayerOnlyGameplay {
+    state: InMemoryGameplayBridge,
+    health: HealthAccess,
+}
+
+enum HealthAccess {
+    InMemory,
+    SyntheticReadOnly(Option<f64>),
+}
 
 fn unmapped<T>(feature: &'static str) -> BridgeResult<T> {
     Err(BridgeError::GameplayUnavailable {
@@ -545,22 +553,29 @@ fn unmapped<T>(feature: &'static str) -> BridgeResult<T> {
 
 impl GameplayBridge for PlayerOnlyGameplay {
     fn player_health(&self) -> BridgeResult<f64> {
-        self.0.player_health()
+        match self.health {
+            HealthAccess::InMemory => self.state.player_health(),
+            HealthAccess::SyntheticReadOnly(Some(value)) => Ok(value),
+            HealthAccess::SyntheticReadOnly(None) => unmapped("player.get_health"),
+        }
     }
     fn set_player_health(&self, health: f64) -> BridgeResult<f64> {
-        self.0.set_player_health(health)
+        match self.health {
+            HealthAccess::InMemory => self.state.set_player_health(health),
+            HealthAccess::SyntheticReadOnly(_) => unmapped("player.set_health"),
+        }
     }
     fn player_max_health(&self) -> BridgeResult<f64> {
-        self.0.player_max_health()
+        self.state.player_max_health()
     }
     fn set_player_max_health(&self, max_health: f64) -> BridgeResult<()> {
-        self.0.set_player_max_health(max_health)
+        self.state.set_player_max_health(max_health)
     }
     fn damage_multiplier(&self) -> BridgeResult<f64> {
-        self.0.damage_multiplier()
+        self.state.damage_multiplier()
     }
     fn set_damage_multiplier(&self, multiplier: f64) -> BridgeResult<()> {
-        self.0.set_damage_multiplier(multiplier)
+        self.state.set_damage_multiplier(multiplier)
     }
     fn god_mode(&self) -> BridgeResult<bool> {
         unmapped("player.god_mode")
@@ -627,11 +642,147 @@ impl EngineBridge for PartlyMappedBridge {
     }
 }
 
+// Verify both synthetic bindings before accepting a simulated player snapshot.
+// Only the validated number crosses into gameplay. No fixture code is executed.
+fn synthetic_health_host(shift: usize, missing: Option<&str>, snapshot: Option<f64>) -> ScriptHost {
+    use fablex_addrlib::resolver::scan_id;
+    use fablex_addrlib::testing::{sample_game, sample_table_json};
+    use fablex_addrlib::{IdTable, PeImage};
+    use fablex_bridge_api::gameplay::validate_health;
+
+    let game = sample_game(shift, false, false);
+    let bytes = game.builder.build_file();
+    let image = PeImage::from_file_bytes(&bytes).unwrap();
+    let mut table = IdTable::from_json(sample_table_json()).unwrap();
+    if let Some(id) = missing {
+        assert!(table.ids.remove(id).is_some());
+    }
+    table.validate().unwrap();
+    let verified = ["world.player_singleton", "player.get_health"]
+        .iter()
+        .all(|&id| {
+            scan_id(&image, &table, id)
+                .is_ok_and(|found| game.expected.contains(&(id, found.rva.0)))
+        });
+    let value = snapshot
+        .filter(|_| verified)
+        .and_then(|v| validate_health(v).ok());
+    read_only_host(value)
+}
+
+fn read_only_host(value: Option<f64>) -> ScriptHost {
+    host_with(Arc::new(PartlyMappedBridge {
+        inner: MockEngineBridge::new(),
+        gameplay: PlayerOnlyGameplay {
+            state: InMemoryGameplayBridge::new(),
+            health: HealthAccess::SyntheticReadOnly(value),
+        },
+    }))
+}
+
+const READ_HEALTH: &str = r#"
+        local value = fablex.player.get_health()
+        assert(type(value) == "number")
+        return value
+    "#;
+
+#[test]
+fn synthetic_health_is_read_only_across_builds() {
+    for (shift, health) in [(0, 42.5), (0x40, 75.25), (0x80, 0.0)] {
+        let host = synthetic_health_host(shift, None, Some(health));
+        host.load_inline_mod("cheats", "scripts/main.lua", "", None, None)
+            .unwrap();
+        assert_eq!(eval(&host, READ_HEALTH), json!(health));
+        assert!(lua_error(&host, "fablex.player.set_health(1)").contains("is unavailable"));
+        assert_eq!(eval(&host, READ_HEALTH), json!(health));
+    }
+
+    for (missing, snapshot) in [
+        (Some("world.player_singleton"), Some(42.5)),
+        (Some("player.get_health"), Some(42.5)),
+        (None, None),
+        (None, Some(f64::NAN)),
+    ] {
+        let host = synthetic_health_host(0, missing, snapshot);
+        host.load_inline_mod("cheats", "scripts/main.lua", "", None, None)
+            .unwrap();
+        let diag = host
+            .load_inline_mod("dependent", "scripts/main.lua", READ_HEALTH, None, None)
+            .unwrap_err();
+        assert!(format!("{} {}", diag.what, diag.why)
+            .contains("gameplay feature 'player.get_health' is unavailable"));
+        assert!(host.is_quarantined("dependent"));
+        assert_eq!(
+            eval(&host, "return fablex.player.get_max_health()"),
+            json!(100.0)
+        );
+        assert!(!host.is_quarantined("cheats"));
+    }
+}
+
+// Simulate the reviewed getter's four-byte output on a borrowed live object.
+// None represents an invalid object. Never execute bytes from the preview.
+fn simulated_getter(object: Option<&[u8]>, offset: usize, output: &mut [u8]) -> Option<f64> {
+    let field = object?.get(offset..)?.get(..4)?;
+    let word: &mut [u8; 4] = output.get_mut(..4)?.try_into().ok()?;
+    word.copy_from_slice(field);
+    let health = f32::from_bits(u32::from_le_bytes(*word));
+    fablex_bridge_api::gameplay::validate_health(f64::from(health)).ok()
+}
+
+#[test]
+fn synthetic_health_rejects_invalid_buffers() {
+    let mut output = [0xaa; 4];
+    assert_eq!(simulated_getter(None, 0, &mut output), None);
+    assert_eq!(simulated_getter(Some(&[0; 3]), 0, &mut output), None);
+    assert_eq!(simulated_getter(Some(&[0; 4]), 0, &mut output[..3]), None);
+    assert_eq!(output, [0xaa; 4]);
+}
+
+#[test]
+#[ignore = "requires FABLEX_PATCH_FIXTURES pointing to exported A/B/C previews"]
+fn synthetic_health_from_exported_patch_previews() {
+    use fablex_addrlib::{resolver::scan_id, IdKind, IdTable, PeImage};
+    use fablex_bridge_api::ValueType;
+
+    let root = std::env::var_os("FABLEX_PATCH_FIXTURES")
+        .expect("set FABLEX_PATCH_FIXTURES to the directory containing A, B and C");
+    for (build, expected, health) in [("A", 32, 42.5_f32), ("B", 32, 75.25), ("C", 40, 13.5)] {
+        let dir = std::path::Path::new(&root).join(build);
+        let table = IdTable::load(&dir.join("table.json")).unwrap();
+        let bytes = std::fs::read(dir.join("sample.exe")).unwrap();
+        let image = PeImage::from_file_bytes(&bytes).unwrap();
+        assert_eq!(table.ids["health.get"].kind, IdKind::Function);
+        let field = &table.ids["health.value"];
+        assert_eq!(field.kind, IdKind::FieldOffset);
+        assert_eq!(field.field.as_ref().unwrap().value_type, ValueType::U32);
+        let getter = scan_id(&image, &table, "health.get").unwrap().rva;
+        let offset = scan_id(&image, &table, "health.value").unwrap().rva;
+        // Build B moves the getter into A's former setter slot. C retains it.
+        let text = fablex_addrlib::testing::section_rva(0);
+        assert_eq!(getter.0, text + if build == "A" { 0 } else { 64 });
+        assert_eq!(offset.0 as usize, expected);
+        let mut object = [0_u8; 48];
+        object[expected..expected + 4].copy_from_slice(&health.to_le_bytes());
+        let mut output = [0_u8; 4];
+        let value = simulated_getter(Some(&object), offset.0 as usize, &mut output);
+        assert_eq!(output, health.to_le_bytes());
+        let host = read_only_host(value);
+        host.load_inline_mod("cheats", "scripts/main.lua", "", None, None)
+            .unwrap();
+        assert_eq!(eval(&host, READ_HEALTH), json!(f64::from(health)));
+        assert!(lua_error(&host, "fablex.player.set_health(1)").contains("is unavailable"));
+    }
+}
+
 #[test]
 fn partly_mapped_bridge_surfaces_per_function_unavailable_errors() {
     let host = host_with(Arc::new(PartlyMappedBridge {
         inner: MockEngineBridge::new(),
-        gameplay: PlayerOnlyGameplay(InMemoryGameplayBridge::new()),
+        gameplay: PlayerOnlyGameplay {
+            state: InMemoryGameplayBridge::new(),
+            health: HealthAccess::InMemory,
+        },
     }));
     host.load_inline_mod("cheats", "scripts/main.lua", "", None, None)
         .unwrap();

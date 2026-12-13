@@ -3,6 +3,8 @@
 //! `scan` and `regen` read a game EXE from local disk. Their outputs contain only ID
 //! names, RVAs and signature indices, never bytes from the EXE.
 
+mod preview;
+
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
@@ -51,6 +53,23 @@ fn write_text(path: &Path, text: &str) -> Result<(), String> {
 /// Runs `fablex addrlib`.
 pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
     match &args.command {
+        AddrlibCommand::PreviewReview {
+            table,
+            exe,
+            bundle,
+            selection,
+            review,
+        } => {
+            let candidate = preview::convert(
+                load_table(table)?,
+                &read(exe)?,
+                &read(bundle)?,
+                &read(selection)?,
+                &read(review)?,
+            )?;
+            print_json(&candidate)?;
+            Ok(ExitCode::SUCCESS)
+        }
         AddrlibCommand::Validate { table } => {
             let t = load_table(table)?;
             println!(

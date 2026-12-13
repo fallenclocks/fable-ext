@@ -238,3 +238,13 @@ FableExt's plan for one:
 ## Stand-in tables for testing
 
 `fablex addrlib standin-table --exe <game.exe> --out <FableExtMods>/_bin/fablex-ids.json` writes a table for any x64 game with two IDs at its entry point: `selftest.entry_by_offset` (stored offset for this exact EXE) and `selftest.entry_by_signature` (signature scan only). The in-game self-test uses it on the pre-release stand-in game to exercise both resolution paths and a real hook install and removal. The table contains a short byte pattern copied from that EXE, so it is generated on the tester's PC and must never be committed or uploaded.
+
+## Preview an offline review
+
+The developer command `fablex addrlib preview-review --table baseline.json --exe sample.exe --bundle bundle.json --selection selection.json --review review.json` prints a candidate table to standard output. Keep all five files local and redirect output only to a new scratch file. Run `addrlib validate`, `addrlib scan` and a dry run of `addrlib patch --apply none` before considering a separate release review. The command has no installation or write option.
+
+Use the original selection and decision files byte for byte. The command checks the EXE hash, both input hashes, the project revision, each approval and every signature. It requires a complete review covering all baseline IDs and checks prior offsets against one historical build. It preserves the old build records and increments the table revision once. The signatures are shared by all builds, so retest old builds too. A withheld ID, missing decision, unsupported shape, repeated build or disagreement stops the entire preview.
+
+Only the main EXE is supported. Keep aliases, evidence, contracts, dispatch selectors and content keys in the local review files. The function previews are limited to the synthetic instance getter with an explicit float output and the unsigned 32-bit setter used as a comparison. Neither is installed or callable through this command. The reserved world-load, save and load IDs require independent lifecycle and path evidence outside this format. They remain unavailable.
+
+Hashes check consistency within the provided files. They cannot authenticate a reviewer, reproduce the original project audit or prove a function safe to call. Use trusted local exports and keep candidate tables out of the runtime and release directories.

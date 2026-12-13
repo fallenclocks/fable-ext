@@ -403,6 +403,24 @@ pub struct AddrlibArgs {
 /// `fablex addrlib` actions.
 #[derive(Debug, Clone, Subcommand)]
 pub enum AddrlibCommand {
+    /// Print a local, reviewed EXE table preview as JSON. Never installs or writes a table.
+    PreviewReview {
+        /// Validated baseline ID table.
+        #[arg(long)]
+        table: PathBuf,
+        /// Exact executable reviewed, read only.
+        #[arg(long)]
+        exe: PathBuf,
+        /// Local export-review bundle.
+        #[arg(long)]
+        bundle: PathBuf,
+        /// Original selection, including its exact whitespace.
+        #[arg(long)]
+        selection: PathBuf,
+        /// Original independent decisions for this selection.
+        #[arg(long)]
+        review: PathBuf,
+    },
     /// Validate an ID table file.
     Validate {
         /// Path to `fablex-ids.json`.
