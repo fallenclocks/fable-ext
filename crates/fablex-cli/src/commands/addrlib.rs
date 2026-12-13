@@ -13,9 +13,8 @@ use fablex_addrlib::testing::{sample_game, sample_table_json};
 use std::collections::BTreeMap;
 
 use fablex_addrlib::{
-    discover, patch::patch_with_baseline, regenerate, resolve, Accept, ApplyPolicy, BuildEntry,
-    IdEntry, IdKind, IdTable, NewBuild, PatchOptions, PeImage, ResolveOptions, ResolvedSource, Rva,
-    Signature,
+    discover, patch, regenerate, resolve, Accept, ApplyPolicy, BuildEntry, IdEntry, IdKind,
+    IdTable, NewBuild, PatchOptions, PeImage, ResolveOptions, ResolvedSource, Rva, Signature,
 };
 use sha2::{Digest, Sha256};
 
@@ -351,7 +350,6 @@ fn patch_cmd(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
         exe_version: exe_version.clone(),
         steam_build_id: *steam_build_id,
     };
-    let previous = old_bytes.as_deref().map(sha256_hex);
     let options = PatchOptions {
         apply: if apply == "none" {
             ApplyPolicy::None
@@ -363,14 +361,7 @@ fn patch_cmd(cmd: &AddrlibCommand) -> Result<ExitCode, String> {
             .map(|a| parse_accept(a))
             .collect::<Result<_, _>>()?,
     };
-    let (updated, report) = patch_with_baseline(
-        &t,
-        &build,
-        &image,
-        old_image.as_ref(),
-        previous.as_deref(),
-        &options,
-    )?;
+    let (updated, report) = patch(&t, &build, &image, old_image.as_ref(), &options)?;
     let md = report.to_markdown();
     println!("{md}");
     if let Some(path) = report_md {

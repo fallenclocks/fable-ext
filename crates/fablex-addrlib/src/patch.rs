@@ -34,8 +34,8 @@ pub use sledgehammer_discover::patch::{
 /// Schema identifier written into every report.
 pub const PATCH_REPORT_SCHEMA: &str = "fablex.patch-report/1";
 
-/// Runs patch day with an unambiguous baseline. Use [`patch_with_baseline`]
-/// when the previous file's SHA-256 is available.
+/// Run patch day using the complete previous EXE to identify the baseline.
+/// Without that file, Sledgehammer requires an unambiguous predecessor.
 pub fn patch(
     table: &IdTable,
     build: &NewBuild,
@@ -43,50 +43,8 @@ pub fn patch(
     old_image: Option<&PeImage<'_>>,
     options: &PatchOptions,
 ) -> Result<(IdTable, PatchReport), String> {
-    patch_with_baseline(table, build, new_image, old_image, None, options)
-}
-
-/// Run patch day against the specific previous EXE. The caller must compute
-/// `previous` from the same file bytes used to parse `old_image`.
-pub fn patch_with_baseline(
-    table: &IdTable,
-    build: &NewBuild,
-    new_image: &PeImage<'_>,
-    old_image: Option<&PeImage<'_>>,
-    previous: Option<&str>,
-    options: &PatchOptions,
-) -> Result<(IdTable, PatchReport), String> {
-    let target = build.exe_sha256.to_ascii_lowercase();
-    let selected = table
-        .select_baseline(Some(&target), previous)?
-        .map(|(sha, _)| sha);
-    let mut input = table.anchors();
-    // f228593d only accepts an ordering via steam_build_id. Encode the
-    // selection in the private comparison copy, keeping every offset and
-    // the target (for idempotent reruns). Never publish these ranks.
-    let override_order = input.baseline(Some(&target)).map(|(sha, _)| sha) != selected;
-    if override_order {
-        for (sha, entry) in &mut input.builds {
-            if *sha != target {
-                entry.steam_build_id = Some(u64::from(Some(sha.as_str()) == selected));
-            }
-        }
-    }
-    let (mut anchors, mut report) =
-        sledgehammer_discover::patch(&input, build, new_image, old_image, options)?;
-    if report.baseline.as_ref().map(|b| b.exe_sha256.as_str()) != selected {
-        return Err("patcher selected a different baseline".into());
-    }
-    if override_order {
-        if let Some(baseline) = &mut report.baseline {
-            baseline.steam_build_id = table.builds[&baseline.exe_sha256].steam_build_id;
-        }
-        for (sha, entry) in &mut anchors.builds {
-            if *sha != target {
-                entry.steam_build_id = table.builds[sha].steam_build_id;
-            }
-        }
-    }
+    let (anchors, mut report) =
+        sledgehammer_discover::patch(&table.anchors(), build, new_image, old_image, options)?;
     PATCH_REPORT_SCHEMA.clone_into(&mut report.schema);
     for entry in &mut report.ids {
         entry.attempts = std::mem::take(&mut entry.attempts)
@@ -130,17 +88,8 @@ mod tests {
     use crate::resolver::scan_id;
     use crate::rva::Rva;
     use crate::testing::patch_pair;
+    use sledgehammer_discover::naming::file_sha256 as sha;
     use std::collections::BTreeMap;
-
-    fn sha(bytes: &[u8]) -> String {
-        // Fixture-only stand-in hash: distinct per input, valid hex.
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in bytes {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x0000_0100_0000_01B3);
-        }
-        format!("{h:016x}").repeat(4)
-    }
 
     fn build(bytes: &[u8], steam: u64) -> NewBuild {
         NewBuild {
@@ -197,8 +146,7 @@ mod tests {
         assert!(table.latest_build().is_none());
         assert!(regenerate(&table, &target, &new).is_err());
         assert!(patch(&table, &target, &new, None, &opts).is_err());
-        let (updated, report) =
-            patch_with_baseline(&table, &target, &new, Some(&old), Some(&previous), &opts).unwrap();
+        let (updated, report) = patch(&table, &target, &new, Some(&old), &opts).unwrap();
         assert_eq!(report.count(PatchStatus::Repaired), 3);
         let baseline = report.baseline.unwrap();
         assert_eq!(baseline.exe_sha256, previous);
@@ -208,15 +156,13 @@ mod tests {
             assert_eq!(&updated.builds[key], entry);
         }
         assert_eq!(updated.latest_build().unwrap().0, target.exe_sha256);
-        assert!(patch_with_baseline(
-            &updated,
-            &target,
-            &new,
-            Some(&new),
-            Some(&target.exe_sha256),
-            &opts
-        )
-        .is_err());
+        assert!(patch(&updated, &target, &new, Some(&new), &opts).is_err());
+
+        // Identical sections with a different whole-file digest must be rejected.
+        let mut changed = pair.old.clone();
+        changed.push(0);
+        let unknown = PeImage::from_file_bytes(&changed).unwrap();
+        assert!(patch(&table, &target, &new, Some(&unknown), &opts).is_err());
     }
 
     #[test]
