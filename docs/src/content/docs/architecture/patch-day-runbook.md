@@ -92,6 +92,12 @@ Before Fable ships, rehearse a real patch on two builds of Cyberpunk 2077:
 
 ## Commands
 
+When Steam build IDs are missing or tied and more than one build could be
+the predecessor, pass `--old-exe`. Its SHA-256 must match a table entry other
+than the target. A known older Steam build cannot override a newer prior build.
+For a preview, omit `--write`, use `--apply none` and choose report paths
+separate from the table.
+
 ```text
 fablex addrlib patch --table <t> --exe <new.exe> [--old-exe <old.exe>] [--steam-build-id N] [--exe-version V]
                      [--apply high|none] [--accept ID=#N|ID=0xRVA ...] [--write]

@@ -23,6 +23,7 @@ pub fn regenerate(
     build: &NewBuild,
     image: &PeImage<'_>,
 ) -> Result<(IdTable, DiffReport), String> {
+    table.select_baseline(Some(&build.exe_sha256.to_ascii_lowercase()), None)?;
     let (anchors, mut report) = sledgehammer_discover::regenerate(&table.anchors(), build, image)?;
     for entry in &mut report.entries {
         entry.attempts = std::mem::take(&mut entry.attempts)

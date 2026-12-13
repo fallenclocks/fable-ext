@@ -477,7 +477,7 @@ pub enum AddrlibCommand {
         /// The new build's game executable (read locally, never uploaded).
         #[arg(long)]
         exe: PathBuf,
-        /// The previous build's game executable (read locally, never uploaded).
+        /// Previous EXE matching a prior table digest. Required for ambiguous Steam IDs.
         #[arg(long)]
         old_exe: Option<PathBuf>,
         /// Steam depot build ID of the new build.
