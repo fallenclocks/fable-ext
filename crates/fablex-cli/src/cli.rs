@@ -51,6 +51,49 @@ pub enum Commands {
     Explain(ExplainArgs),
     /// Look up the Lua API: a function's signature, parameters and description.
     Api(ApiArgs),
+    /// Developer tool: export typed metadata observations for Sledgehammer's offline
+    /// discovery, or check an exchange file. Reads the game folder only; prints counts only.
+    Observations(ObservationsArgs),
+}
+
+/// Arguments for `fablex observations`.
+#[derive(Debug, Clone, Args)]
+pub struct ObservationsArgs {
+    /// Observations subcommand.
+    #[command(subcommand)]
+    pub command: ObservationsCommand,
+}
+
+/// `fablex observations` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum ObservationsCommand {
+    /// Read supported `.bxml`, `.str`, `.slt` and `.zip` members under a game folder and
+    /// write a private `sledgehammer.observations/1` exchange outside it.
+    Export {
+        /// The game folder. Never written to.
+        root: PathBuf,
+        /// The selected main `.exe`; its SHA-256 is the exchange's build.
+        #[arg(long, value_name = "PATH")]
+        exe: PathBuf,
+        /// Output file. Must be outside the game folder.
+        #[arg(long, value_name = "FILE")]
+        out: PathBuf,
+        /// JSON rules naming which BXML tags and attributes carry keys, the content
+        /// domain and string-table languages.
+        #[arg(long, value_name = "FILE")]
+        rules: Option<PathBuf>,
+        /// Print the counts-only report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check an exchange file against the pinned schema and print counts.
+    Check {
+        /// Exchange file.
+        file: PathBuf,
+        /// Print the counts-only report as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Which mod manager deploys mods (changes what `fablex doctor` can see on disk).

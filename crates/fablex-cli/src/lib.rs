@@ -18,8 +18,8 @@ use std::process::ExitCode;
 
 pub use cli::{
     AddrlibArgs, AddrlibCommand, ApiArgs, CheckArgs, Cli, CodegenArgs, Commands, DoctorArgs,
-    ExplainArgs, InspectArgs, MeshArgs, MeshCommand, ModManager, ModTier, NewArgs, PackArgs,
-    ReconArgs,
+    ExplainArgs, InspectArgs, MeshArgs, MeshCommand, ModManager, ModTier, NewArgs,
+    ObservationsArgs, ObservationsCommand, PackArgs, ReconArgs,
 };
 
 /// Canonical workspace crate name for `fablex-cli`.
@@ -121,6 +121,13 @@ pub fn run(cli: Cli) -> ExitCode {
             }
         },
         Commands::Api(args) => match commands::api::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Observations(args) => match commands::observations::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
