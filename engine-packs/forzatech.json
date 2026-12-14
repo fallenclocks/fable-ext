@@ -1,0 +1,97 @@
+{
+  "schema": "sledgehammer.engine-pack/1",
+  "id": "forzatech",
+  "version": 1,
+  "maintained_in": "fallenclocks/fable-ext",
+  "recognise": [
+    { "signal": "install_extension", "ext": "modelbin", "min_files": 20, "weight": 2 },
+    { "signal": "install_extension", "ext": "swatchbin", "min_files": 20, "weight": 2 },
+    { "signal": "install_extension", "ext": "materialbin", "min_files": 5, "weight": 1 }
+  ],
+  "min_recognition": 3,
+  "sources": [
+    {
+      "id": "forzatools-formats",
+      "title": "Community format tools for Forza titles: binary XML, bundles, archives",
+      "url": "https://github.com/Nenkai/ForzaTools",
+      "lane": "permissive_code",
+      "license": "MIT",
+      "reviewed": "2026-12-14",
+      "note": "Run its readers beside forzatech-formats on owned files, with the game closed, and compare counts."
+    },
+    {
+      "id": "forzatools-decryption",
+      "title": "The decryption parts of the same project",
+      "url": "https://github.com/Nenkai/ForzaTools",
+      "lane": "forbidden",
+      "license": "MIT",
+      "reviewed": "2026-12-14",
+      "note": "Outside the project's policy. fable-ext serves overrides after the game's own loader and decrypts nothing."
+    },
+    {
+      "id": "forzatechstudio",
+      "title": "Community viewer and editor for ForzaTech file types",
+      "url": "https://github.com/D3FEKT/ForzaTechStudio",
+      "lane": "read_only_code",
+      "license": "unknown",
+      "reviewed": "2026-12-14",
+      "note": "The readme shows an MIT badge. Confirm the licence file before copying anything. It lists which file types exist per title."
+    },
+    {
+      "id": "horizon-enforcement-2026-12",
+      "title": "Report on the first enforcement wave in Forza Horizon 6",
+      "url": "https://www.windowscentral.com/gaming/forza/forza-horizon-6-is-out-swinging-the-ban-hammer-on-cheaters-in-its-first-major-enforcement-wave",
+      "lane": "facts",
+      "license": "none",
+      "reviewed": "2026-12-14",
+      "note": "One week's enforcement action reached about 301,000 players: over 1,000 suspensions and bans, and a warning for the rest."
+    },
+    {
+      "id": "fable-interview-2026-11",
+      "title": "Interview on Fable's technology",
+      "url": "https://gamedev.net/news/7335-youd-be-nuts-to-take-on-all-of-that-in-the-first-project-and-yet-here-we-are/",
+      "lane": "facts",
+      "license": "none",
+      "reviewed": "2026-12-14",
+      "note": "Fable runs on ForzaTech, extended for character performance, quests and cinematics. Expect the gameplay systems to be new."
+    }
+  ],
+  "hashes": [],
+  "recipes": [],
+  "hazards": [
+    {
+      "id": "horizon-discovery-off",
+      "titles": ["fh6"],
+      "effect": "refuse_discovery_probes",
+      "reason": "The publisher polices Horizon games closely. No discovery probe runs in the game, read-only ones included. Reading installed files with the game closed stays allowed.",
+      "origin": "horizon-enforcement-2026-12"
+    },
+    {
+      "id": "horizon-gate-tests-offline",
+      "titles": ["fh6"],
+      "effect": "require_firewall_block",
+      "reason": "Runtime gate tests run only behind an outbound firewall rule, as the self-test profile already demands.",
+      "origin": "own"
+    },
+    {
+      "id": "fable-protection-unknown",
+      "titles": ["fable"],
+      "effect": "warn",
+      "reason": "Nothing public says how the PC build is protected. Run recon mode first and follow the day-one decision trees.",
+      "origin": "own"
+    }
+  ],
+  "titles": [
+    { "id": "fable", "exe": "", "steam_app": 2769570, "role": "target", "note": "Early access 2027-02-18, release 2027-02-23." },
+    { "id": "fh6", "exe": "", "steam_app": 2483190, "role": "gate_only", "note": "Closest relative of the target. Offline gate tests only." }
+  ],
+  "oracles": [
+    {
+      "id": "format-readers",
+      "title": "fh6",
+      "scores": ["format_readers"],
+      "origin": "forzatools-formats",
+      "note": "Differential check of our file readers against the community readers. Counts only."
+    }
+  ]
+}
