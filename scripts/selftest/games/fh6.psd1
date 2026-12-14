@@ -73,6 +73,13 @@
     WorldReadyAfterFrames = 900
     FrameBudgets = @{ live_frames = 2400; world_ready_frames = 3600; world_case_frames = 1800; hot_reload_frames = 1200; tick_sample_frames = 300 }
 
+    # Engine pack (sledgehammer.engine-pack/1) and this game's title in it. Sledgehammer's
+    # harness finds engine-packs/forzatech.json above this folder (repository root, or
+    # beside games/ in the bundle) and applies its hazards for fh6: discovery probes
+    # off (no record scenario), and the firewall rule.
+    EnginePack = 'forzatech.json'
+    PackTitle  = 'fh6'
+
     # Sledgehammer's own self-test harness reads this profile too
     # (Run-SledgehammerHarness-*.cmd pass it with -GameProfile). Keys here override the
     # ones above for that harness only: it counts frames after Stage 1 (LiveFrames),

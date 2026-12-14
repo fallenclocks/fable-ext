@@ -169,6 +169,9 @@ Check 'fh6 app id 2483190' ($fh.SteamAppId -eq '2483190')
 Check 'fh6 requires the firewall rule' ([bool]$fh.RequireFirewallBlock)
 Check 'fh6 refuses the gamepass scenario' ($null -ne (Get-ScenarioRefusal $fh @('full', 'gamepass')))
 Check 'fh6 lists what to confirm' (@($fh.Todo).Count -gt 0)
+Check 'fh6 names the ForzaTech engine pack' ($fh.EnginePack -eq 'forzatech.json' -and $fh.PackTitle -eq 'fh6')
+$ftPack = Get-Content -LiteralPath (Join-Path $repo 'engine-packs/forzatech.json') -Raw | ConvertFrom-Json
+Check 'the ForzaTech pack lists fh6 and refuses discovery probes there' ((@($ftPack.titles | ForEach-Object { $_.id }) -contains 'fh6') -and (@($ftPack.hazards | Where-Object { $_.effect -eq 'refuse_discovery_probes' -and @($_.titles) -contains 'fh6' }).Count -gt 0))
 $d = New-Fake @('ForzaHorizon6.exe', 'CrashReporter.exe')
 $r = Resolve-GameExe $fh $d $fh.ExeRel
 Check 'fh6 TODO ExeRel uses ForzaHorizon6.exe' ($r.Rel -eq 'ForzaHorizon6.exe')
