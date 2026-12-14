@@ -247,6 +247,9 @@ jobs:
           Copy-Item scripts/selftest/Run-SledgehammerHarness-*.cmd $b -Force
           New-Item -ItemType Directory -Force -Path "$b/games" | Out-Null
           Copy-Item scripts/selftest/games/*.psd1 "$b/games" -Force
+          # Engine packs, found by Sledgehammer's harness from a profile's EnginePack.
+          New-Item -ItemType Directory -Force -Path "$b/engine-packs" | Out-Null
+          Copy-Item engine-packs/*.json "$b/engine-packs" -Force
           # sha256sum-format hashes of every binary, relative to the bundle root.
           $root = (Resolve-Path $b).Path
           $sums = Get-ChildItem $root -Recurse -File | Where-Object { @(".dll", ".exe") -contains $_.Extension.ToLower() } | ForEach-Object {
