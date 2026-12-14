@@ -288,6 +288,33 @@ fn newer_separate_table_overrides_the_bundled_one() {
 }
 
 #[test]
+fn separate_table_from_a_newer_fablex_is_used_and_its_skipped_parts_are_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let bin = game.join("FableExtMods/_bin");
+    write_table(&bin.join("fablex-ids.bundled.json"), 1, false);
+    let path = bin.join("fablex-ids.json");
+    write_table(&path, 2, true);
+    // A key a later FableExt might add: this build ignores it and says so.
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    json["from_the_future"] = serde_json::json!(true);
+    write(&path, json.to_string().as_bytes());
+    let c = check(&doctor(&game), "id_table").clone();
+    assert_eq!(c.status, Status::Ok, "{}", text(&c));
+    assert!(
+        text(&c).contains("table revision 2, separately installed"),
+        "{}",
+        text(&c)
+    );
+    assert!(
+        text(&c).contains("ignored keys from a newer table format: from_the_future"),
+        "{}",
+        text(&c)
+    );
+}
+
+#[test]
 fn bundled_table_alone_is_enough() {
     let tmp = tempfile::tempdir().unwrap();
     let game = healthy_install(tmp.path());

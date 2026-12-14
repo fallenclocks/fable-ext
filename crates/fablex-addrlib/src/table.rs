@@ -30,18 +30,48 @@
 //! }
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::error::AddrlibError;
 use crate::sig::{Signature, MAX_FIELD_OFFSET};
 use fablex_bridge_api::ValueType;
-use sledgehammer_scan::{Anchor, AnchorTable};
+use sledgehammer_scan::{Anchor, AnchorTable, Rva};
 
 /// Current ID table format version.
 pub const ID_TABLE_FORMAT: u32 = 1;
+
+/// Highest table feature level this build reads.
+///
+/// A table can carry `"min_reader": <n>` at the top level or on one ID. A build whose
+/// level is below `n` leaves that table or that ID out. Whoever adds a key that changes
+/// what an older build would do with the parts it does understand raises the level in
+/// the same change; keys that are safe to ignore need no level.
+pub const ID_TABLE_READER_LEVEL: u32 = 1;
+
+/// Keys of the table object this build knows.
+const TABLE_KEYS: [&str; 6] = [
+    "format",
+    "game",
+    "table_version",
+    "ids",
+    "builds",
+    "min_reader",
+];
+/// Keys of one ID this build knows.
+const ID_KEYS: [&str; 6] = [
+    "kind",
+    "description",
+    "signatures",
+    "path_arg",
+    "field",
+    "min_reader",
+];
+/// Keys of one build this build knows.
+const BUILD_KEYS: [&str; 3] = ["exe_version", "steam_build_id", "offsets"];
 
 /// What an ID points at (`function`, `data`, `vtable`, `field_offset`). Sledgehammer's
 /// [`sledgehammer_scan::TargetKind`], which serializes exactly as this table always has.
@@ -124,6 +154,85 @@ pub struct IdTable {
     pub builds: BTreeMap<String, BuildEntry>,
 }
 
+/// What [`IdTable::from_json_tolerant`] left out of a table it accepted.
+///
+/// A table from a newer FableExt can hold things this build does not understand. The
+/// tolerant reader leaves out the smallest part that could behave differently because of
+/// them (one signature, one ID, one stored offset, one build) and lists it here, so a
+/// game patch table still reaches a build that shipped before the table grew.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TableReadReport {
+    /// IDs left out, each with the reason.
+    pub skipped_ids: BTreeMap<String, String>,
+    /// Signatures left out, by ID: `#<index in the file>: <reason>`.
+    pub dropped_signatures: BTreeMap<String, Vec<String>>,
+    /// Builds left out, each with the reason.
+    pub skipped_builds: BTreeMap<String, String>,
+    /// Stored offsets left out, by build: `<id>: <reason>`.
+    pub dropped_offsets: BTreeMap<String, Vec<String>>,
+    /// Keys this build does not know and ignored (`<key>`, `ids.*.<key>`, `builds.*.<key>`).
+    pub ignored_keys: BTreeSet<String>,
+}
+
+impl TableReadReport {
+    /// `true` when nothing was left out or ignored.
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        self.skipped_ids.is_empty()
+            && self.dropped_signatures.is_empty()
+            && self.skipped_builds.is_empty()
+            && self.dropped_offsets.is_empty()
+            && self.ignored_keys.is_empty()
+    }
+
+    /// One log line per kind of omission, naming at most eight items each.
+    #[must_use]
+    pub fn log_lines(&self) -> Vec<String> {
+        fn named<'a>(names: impl Iterator<Item = &'a String>) -> String {
+            let all: Vec<&str> = names.map(String::as_str).collect();
+            let shown = all.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+            if all.len() > 8 {
+                format!("{shown} and {} more", all.len() - 8)
+            } else {
+                shown
+            }
+        }
+        let mut out = Vec::new();
+        if !self.skipped_ids.is_empty() {
+            out.push(format!(
+                "{} ID(s) need a newer FableExt and are unavailable: {}",
+                self.skipped_ids.len(),
+                named(self.skipped_ids.keys())
+            ));
+        }
+        if !self.dropped_signatures.is_empty() {
+            out.push(format!(
+                "signatures this build cannot read were left out for: {}",
+                named(self.dropped_signatures.keys())
+            ));
+        }
+        if !self.skipped_builds.is_empty() {
+            out.push(format!(
+                "{} build entry(ies) could not be read and were left out",
+                self.skipped_builds.len()
+            ));
+        }
+        if !self.dropped_offsets.is_empty() {
+            out.push(format!(
+                "stored offsets were left out for {} build(s)",
+                self.dropped_offsets.len()
+            ));
+        }
+        if !self.ignored_keys.is_empty() {
+            out.push(format!(
+                "ignored keys from a newer table format: {}",
+                named(self.ignored_keys.iter())
+            ));
+        }
+        out
+    }
+}
+
 /// Returns `true` if `name` is a valid stable ID: lowercase dotted segments of
 /// `[a-z0-9_]`, at least two segments, the first starting with a letter, at most
 /// 128 bytes (e.g. `player.apply_damage`).
@@ -162,16 +271,144 @@ impl IdTable {
         }
     }
 
-    /// Parses and validates a table from JSON text.
+    /// Parses and validates a table from JSON text, refusing anything this build does
+    /// not know. Tools that write tables use this, so nothing is lost on the way through.
     pub fn from_json(text: &str) -> Result<Self, AddrlibError> {
         let table: Self = serde_json::from_str(text)?;
         table.validate()?;
         Ok(table)
     }
 
-    /// Loads and validates a table from disk.
+    /// Loads and validates a table from disk (strict, see [`Self::from_json`]).
     pub fn load(path: &Path) -> Result<Self, AddrlibError> {
         Self::from_json(&std::fs::read_to_string(path)?)
+    }
+
+    /// Parses a table the way an installed runtime must: parts this build does not
+    /// understand are left out and reported instead of making the whole table unreadable.
+    ///
+    /// The table is still refused when it is not JSON, when `format` differs, when the
+    /// top-level `min_reader` is above [`ID_TABLE_READER_LEVEL`], or when `game`,
+    /// `table_version` or `ids` are missing or malformed. Otherwise:
+    ///
+    /// - an unknown key on the table, an ID or a build is ignored;
+    /// - a signature of an unknown kind, or with a field this build does not know, is
+    ///   left out;
+    /// - an ID is left out when its `kind`, `field` or `path_arg` cannot be read, or its
+    ///   `min_reader` is above this build's level;
+    /// - an ID whose signatures were all left out stays usable on the builds that store
+    ///   an offset for it, and is left out when no build does;
+    /// - a stored offset is left out when its ID is unknown or its value cannot be read.
+    ///
+    /// Never write a table read this way back to disk: what it left out would be lost.
+    pub fn from_json_tolerant(text: &str) -> Result<(Self, TableReadReport), AddrlibError> {
+        let bad = |msg: String| AddrlibError::InvalidTable(msg);
+        let root: Value = serde_json::from_str(text)?;
+        let Value::Object(root) = root else {
+            return Err(bad("the table is not a JSON object".to_owned()));
+        };
+        let mut report = TableReadReport::default();
+
+        let format = root.get("format").and_then(Value::as_u64);
+        if format != Some(u64::from(ID_TABLE_FORMAT)) {
+            return Err(bad(format!(
+                "unsupported format {} (this build reads format {ID_TABLE_FORMAT})",
+                root.get("format")
+                    .map_or_else(|| "(none)".to_owned(), Value::to_string)
+            )));
+        }
+        check_min_reader(&root).map_err(|why| bad(format!("this table {why}")))?;
+        let game = root
+            .get("game")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("\"game\" must be a string".to_owned()))?
+            .to_owned();
+        let table_version = root
+            .get("table_version")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v >= 1)
+            .ok_or_else(|| {
+                bad("\"table_version\" must be a whole number of at least 1".to_owned())
+            })?;
+        let ids_value = root
+            .get("ids")
+            .and_then(Value::as_object)
+            .ok_or_else(|| bad("\"ids\" must be an object".to_owned()))?;
+        note_unknown_keys(&root, &TABLE_KEYS, "", &mut report);
+
+        let mut ids = BTreeMap::new();
+        for (name, value) in ids_value {
+            match read_id_tolerant(name, value, &mut report) {
+                Ok(entry) => {
+                    ids.insert(name.clone(), entry);
+                }
+                Err(why) => {
+                    report.dropped_signatures.remove(name);
+                    report.skipped_ids.insert(name.clone(), why);
+                }
+            }
+        }
+
+        let mut builds = BTreeMap::new();
+        match root.get("builds") {
+            None | Some(Value::Null) => {}
+            Some(Value::Object(map)) => {
+                for (sha, value) in map {
+                    match read_build_tolerant(sha, value, &ids, &mut report) {
+                        Ok(build) => {
+                            builds.insert(sha.clone(), build);
+                        }
+                        Err(why) => {
+                            report.dropped_offsets.remove(sha);
+                            report.skipped_builds.insert(sha.clone(), why);
+                        }
+                    }
+                }
+            }
+            Some(_) => return Err(bad("\"builds\" must be an object".to_owned())),
+        }
+
+        // An ID with no signature left can still be served from a stored offset. With
+        // neither, nothing could ever resolve it.
+        let unlocatable: Vec<String> = ids
+            .iter()
+            .filter(|(name, entry)| {
+                entry.signatures.is_empty()
+                    && !builds
+                        .values()
+                        .any(|b: &BuildEntry| b.offsets.contains_key(*name))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in unlocatable {
+            ids.remove(&name);
+            let unread = report.dropped_signatures.remove(&name).unwrap_or_default();
+            let why = if unread.is_empty() {
+                "no signature and no stored offset".to_owned()
+            } else {
+                format!(
+                    "no signature this build can read ({}) and no stored offset",
+                    unread.join("; ")
+                )
+            };
+            report.skipped_ids.insert(name, why);
+        }
+
+        let table = Self {
+            format: ID_TABLE_FORMAT,
+            game,
+            table_version,
+            ids,
+            builds,
+        };
+        table.validate_rules(true)?;
+        Ok((table, report))
+    }
+
+    /// Loads a table from disk the tolerant way (see [`Self::from_json_tolerant`]).
+    pub fn load_tolerant(path: &Path) -> Result<(Self, TableReadReport), AddrlibError> {
+        Self::from_json_tolerant(&std::fs::read_to_string(path)?)
     }
 
     /// Serializes to pretty JSON with a trailing newline (stable key order).
@@ -183,6 +420,12 @@ impl IdTable {
 
     /// Validates semantic rules that serde cannot express.
     pub fn validate(&self) -> Result<(), AddrlibError> {
+        self.validate_rules(false)
+    }
+
+    /// [`Self::validate`], optionally allowing IDs without signatures (the tolerant
+    /// reader keeps those when a build stores an offset for them).
+    fn validate_rules(&self, allow_offset_only: bool) -> Result<(), AddrlibError> {
         let bad = |msg: String| Err(AddrlibError::InvalidTable(msg));
         if self.format != ID_TABLE_FORMAT {
             return bad(format!(
@@ -227,7 +470,7 @@ impl IdTable {
             if is_field && entry.path_arg.is_some() {
                 return bad(format!("field_offset ID '{name}' cannot have a path_arg"));
             }
-            if entry.signatures.is_empty() {
+            if entry.signatures.is_empty() && !allow_offset_only {
                 return bad(format!("ID '{name}' needs at least one fallback signature"));
             }
             for (idx, sig) in entry.signatures.iter().enumerate() {
@@ -319,4 +562,187 @@ impl IdTable {
             .get_key_value(sha)
             .map(|(key, entry)| (key.as_str(), entry))
     }
+}
+
+/// Records the keys of `obj` that are not in `known`.
+fn note_unknown_keys(
+    obj: &Map<String, Value>,
+    known: &[&str],
+    prefix: &str,
+    report: &mut TableReadReport,
+) {
+    for key in obj.keys() {
+        if !known.contains(&key.as_str()) {
+            report.ignored_keys.insert(format!("{prefix}{key}"));
+        }
+    }
+}
+
+/// `Ok` when `obj` asks for no more than this build's table reader level.
+fn check_min_reader(obj: &Map<String, Value>) -> Result<(), String> {
+    match obj.get("min_reader") {
+        None => Ok(()),
+        Some(value) => match value.as_u64() {
+            Some(level) if level <= u64::from(ID_TABLE_READER_LEVEL) => Ok(()),
+            Some(level) => Err(format!(
+                "needs a newer FableExt (table reader level {level}, this build has level {ID_TABLE_READER_LEVEL})"
+            )),
+            None => Err("has a \"min_reader\" that is not a whole number".to_owned()),
+        },
+    }
+}
+
+/// Reads one ID, leaving out the signatures this build cannot use. `Err` is the reason
+/// the whole ID is left out.
+fn read_id_tolerant(
+    name: &str,
+    value: &Value,
+    report: &mut TableReadReport,
+) -> Result<IdEntry, String> {
+    if !is_valid_id_name(name) {
+        return Err("the name is not lowercase dotted segments".to_owned());
+    }
+    let Value::Object(obj) = value else {
+        return Err("the definition is not a JSON object".to_owned());
+    };
+    check_min_reader(obj)?;
+    let kind: IdKind = match obj.get("kind") {
+        Some(kind) => serde_json::from_value(kind.clone()).map_err(|e| format!("kind: {e}"))?,
+        None => return Err("no \"kind\"".to_owned()),
+    };
+    let is_field = kind == IdKind::FieldOffset;
+    let description = obj
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+
+    // These two blocks say how memory is read, so an unknown key inside one of them
+    // leaves the ID out instead of being ignored.
+    let path_arg: Option<PathArg> = match obj.get("path_arg") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("path_arg: {e}"))?),
+    };
+    if let Some(p) = path_arg {
+        if p.index > MAX_PATH_ARG_INDEX {
+            return Err(format!(
+                "path_arg.index {} is above {MAX_PATH_ARG_INDEX}",
+                p.index
+            ));
+        }
+    }
+    let field: Option<FieldSpec> = match obj.get("field") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("field: {e}"))?),
+    };
+    match (&field, is_field) {
+        (None, true) => return Err("a field_offset ID needs a \"field\" block".to_owned()),
+        (Some(_), false) => {
+            return Err("has a \"field\" block but its kind is not field_offset".to_owned())
+        }
+        (Some(f), true) if f.owner.trim().is_empty() => {
+            return Err("the field has an empty owner type".to_owned())
+        }
+        _ => {}
+    }
+    if is_field && path_arg.is_some() {
+        return Err("a field_offset ID cannot have a path_arg".to_owned());
+    }
+
+    let mut signatures = Vec::new();
+    match obj.get("signatures") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(items)) => {
+            for (idx, item) in items.iter().enumerate() {
+                match read_signature(item, is_field) {
+                    Ok(sig) => signatures.push(sig),
+                    Err(why) => report
+                        .dropped_signatures
+                        .entry(name.to_owned())
+                        .or_default()
+                        .push(format!("#{idx}: {why}")),
+                }
+            }
+        }
+        Some(_) => return Err("\"signatures\" is not an array".to_owned()),
+    }
+
+    note_unknown_keys(obj, &ID_KEYS, "ids.*.", report);
+    Ok(IdEntry {
+        kind,
+        description,
+        signatures,
+        path_arg,
+        field,
+    })
+}
+
+/// Reads one signature. A kind or a field this build does not know is an error: a
+/// signature is used whole or not at all.
+fn read_signature(value: &Value, is_field: bool) -> Result<Signature, String> {
+    let sig: Signature = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+    sig.validate()?;
+    if sig.is_field() != is_field {
+        return Err(if is_field {
+            "a field_offset ID only takes field_disp signatures".to_owned()
+        } else {
+            "field_disp signatures belong to field_offset IDs".to_owned()
+        });
+    }
+    Ok(sig)
+}
+
+/// Reads one build, leaving out the offsets this build cannot use. `Err` is the reason
+/// the whole build is left out.
+fn read_build_tolerant(
+    sha: &str,
+    value: &Value,
+    ids: &BTreeMap<String, IdEntry>,
+    report: &mut TableReadReport,
+) -> Result<BuildEntry, String> {
+    if !is_valid_sha256(sha) {
+        return Err("the key is not a lowercase SHA-256 hex digest".to_owned());
+    }
+    let Value::Object(obj) = value else {
+        return Err("the entry is not a JSON object".to_owned());
+    };
+    let mut offsets = BTreeMap::new();
+    match obj.get("offsets") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) => {
+            for (id, raw) in map {
+                let dropped = match (ids.get(id), serde_json::from_value::<Rva>(raw.clone())) {
+                    // Its ID was left out and already reported.
+                    (None, _) if report.skipped_ids.contains_key(id) => continue,
+                    (None, _) => "the table does not define this ID".to_owned(),
+                    (Some(_), Err(e)) => e.to_string(),
+                    (Some(entry), Ok(rva))
+                        if entry.kind == IdKind::FieldOffset && rva.0 > MAX_FIELD_OFFSET =>
+                    {
+                        format!("field offset {rva} is above {MAX_FIELD_OFFSET:#X}")
+                    }
+                    (Some(_), Ok(rva)) => {
+                        offsets.insert(id.clone(), rva);
+                        continue;
+                    }
+                };
+                report
+                    .dropped_offsets
+                    .entry(sha.to_owned())
+                    .or_default()
+                    .push(format!("{id}: {dropped}"));
+            }
+        }
+        Some(_) => return Err("\"offsets\" is not an object".to_owned()),
+    }
+    note_unknown_keys(obj, &BUILD_KEYS, "builds.*.", report);
+    Ok(BuildEntry {
+        exe_version: obj
+            .get("exe_version")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        steam_build_id: obj.get("steam_build_id").and_then(Value::as_u64),
+        offsets,
+    })
 }

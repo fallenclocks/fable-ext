@@ -1089,6 +1089,12 @@ fn check_id_table(mods_dir: &Path, identity: Option<&ExeIdentity>, no_hash: bool
         source.label()
     );
     let mut extra_details = vec![using];
+    // Parts of a table from a newer FableExt that this build left out.
+    if let Some(chosen) = selection.chosen() {
+        for line in chosen.notes.log_lines() {
+            extra_details.push(format!("_bin/{}: {line}", source.file_name()));
+        }
+    }
     let mut extra_fixes = Vec::new();
     for (cand, older) in selection.superseded() {
         if cand.source == TableSource::Standalone {
