@@ -310,6 +310,7 @@ pub(super) fn convert(
             exe_version: String::new(),
             steam_build_id: None,
             offsets,
+            held: std::collections::BTreeSet::new(),
         },
     );
     table.validate().map_err(|e| e.to_string())?;

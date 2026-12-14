@@ -303,7 +303,11 @@ mod tests {
     fn standalone_that_needs_a_newer_reader_falls_back_to_the_bundle() {
         let d = tempfile::tempdir().unwrap();
         write(d.path(), BUNDLED_ID_TABLE_FILE, 3);
-        std::fs::write(d.path().join(ID_TABLE_FILE), future_table(4, Some(2))).unwrap();
+        std::fs::write(
+            d.path().join(ID_TABLE_FILE),
+            future_table(4, Some(crate::table::ID_TABLE_READER_LEVEL + 1)),
+        )
+        .unwrap();
         let s = select_installed_table(d.path());
         assert_eq!(s.table().unwrap().1, TableSource::Bundled);
         let (_, why) = s.damaged().next().unwrap();

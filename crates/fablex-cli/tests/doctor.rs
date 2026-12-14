@@ -61,6 +61,7 @@ fn healthy_install(root: &Path) -> PathBuf {
             exe_version: "1.0.0.0".to_owned(),
             steam_build_id: Some(1),
             offsets: Default::default(),
+            held: std::collections::BTreeSet::new(),
         },
     );
     // The runtime zip ships the table as fablex-ids.bundled.json.
@@ -268,6 +269,7 @@ fn write_table(path: &Path, version: u32, knows_game: bool) {
                 exe_version: "1.0.0.0".to_owned(),
                 steam_build_id: Some(1),
                 offsets: Default::default(),
+                held: std::collections::BTreeSet::new(),
             },
         );
     }

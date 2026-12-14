@@ -778,6 +778,7 @@ pub fn standin_table(bytes: &[u8]) -> Result<(IdTable, String), String> {
                 exe_version: String::new(),
                 steam_build_id: None,
                 offsets: BTreeMap::from([(STANDIN_OFFSET_ID.to_owned(), Rva(entry))]),
+                held: std::collections::BTreeSet::new(),
             },
         );
         table.validate().map_err(|e| e.to_string())?;
