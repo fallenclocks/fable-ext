@@ -15,6 +15,10 @@
     4. patch    fablex addrlib patch: regenerates every ID, checks each result,
                 repairs broken IDs by comparing the two builds, and applies the
                 repairs it is sure about. Writes patch-report.json / .md.
+       cross    When Sledgehammer's sledgehammer-discover tool is found (-Discover),
+                matches every function of the two builds and carries every registry
+                (match-builds --carry-registries) as a second opinion. Report only:
+                it never changes the table. Its counts go into the pull request.
     5. agent    When IDs still need review and an agent is available, runs it
                 headless with scripts/patchday/AGENT.md. It may only write
                 accept.txt and agent-notes.md in the run folder.
@@ -47,6 +51,11 @@
   auto (default: claude when the claude CLI is on PATH), claude, or none.
 .PARAMETER AgentModel
   Model for the agent (claude --model), e.g. opus. Default: the CLI's own default.
+.PARAMETER Discover
+  Path to sledgehammer-discover(.exe) for the cross-check. Default: the
+  SLEDGEHAMMER_DISCOVER variable, then tools\ in the Sledgehammer self-test bundle
+  (SLEDGEHAMMER_SELFTEST, or sledgehammer-selftest next to this repository). Pass
+  'none' to skip the cross-check.
 .PARAMETER NoPr
   Stop after step 7: leave the updated table in the working tree.
 .PARAMETER Ci
@@ -70,6 +79,7 @@ param(
     [string]$AgentModel = '',
     [int]$AgentMaxTurns = 80,
     [int]$KeepBuilds = 3,
+    [string]$Discover = '',
     [switch]$NoPr,
     [switch]$Ci
 )
@@ -226,6 +236,63 @@ $counts = ($report.counts.PSObject.Properties | ForEach-Object { "$($_.Value) $(
 Write-Ok $counts
 $needs = [int]$report.needs_attention
 
+# 4b. Cross-check ----------------------------------------------------------------------
+# Sledgehammer's whole-binary matcher and registry carry, as a second opinion beside
+# fablex's own repairs. Report only: nothing here changes the table, and the pull
+# request still waits for the maintainer.
+function Find-DiscoverTool {
+    if ($Discover -eq 'none') { return '' }
+    if ($Discover) { return (Resolve-Path -LiteralPath $Discover).Path }
+    $name = 'sledgehammer-discover' + $(if ($OnWindows) { '.exe' } else { '' })
+    $candidates = @()
+    if ($env:SLEDGEHAMMER_DISCOVER) { $candidates += $env:SLEDGEHAMMER_DISCOVER }
+    if ($env:SLEDGEHAMMER_SELFTEST) { $candidates += (Join-Path $env:SLEDGEHAMMER_SELFTEST "tools\$name") }
+    $candidates += (Join-Path (Split-Path $RepoRoot -Parent) "sledgehammer-selftest\tools\$name")
+    foreach ($c in $candidates) { if (Test-Path -LiteralPath $c -PathType Leaf) { return (Resolve-Path -LiteralPath $c).Path } }
+    return ''
+}
+
+# Turns the two reports into Markdown that holds counts only (safe to paste).
+function Format-CrossCheck($match, $carry) {
+    $c = $match.counts
+    $lines = @('### Cross-check (Sledgehammer match-builds, report only)',
+        "- Functions matched: $($c.matched_total) of $($c.old_functions) ($('{0:N2}' -f ($c.match_rate_bps / 100))%): $($c.matched_rtti_slot) by RTTI slot, $($c.matched_registry) by registry, $($c.matched_strings) by strings, $($c.matched_fingerprint) by fingerprint, $($c.matched_callgraph_wave) by call graph; $($c.ambiguous) ambiguous, $($c.unmatched) unmatched.")
+    if ($carry) {
+        $k = $carry.counts
+        $lines += "- Registries carried: $($k.carried) of $($k.registries) ($($k.keys_survive) keep their keys, $($k.keys_rotate) rotate them). Pairs: $($k.pairs_by_key) by key ($($k.pairs_two_witnesses) also seen by the matcher), $($k.pairs_by_function) by handler; $($k.conflicts) held back as conflicts, $($k.unresolved) unresolved."
+        if ([int]$k.conflicts -gt 0) { $lines += '- Key and matcher disagree on some entries: look at registry-carry.json in the run folder before trusting a repair near a registry.' }
+    } else {
+        $lines += '- Registry carry: not available from this sledgehammer-discover (it needs a build with --carry-registries).'
+    }
+    $lines += '- Call-graph matches are about 4% wrong on the test fixture; exact matches have had none. These counts inform the review; they change nothing in the table.'
+    return ($lines -join "`n")
+}
+
+$crossCheck = ''
+$discoverTool = Find-DiscoverTool
+if ($discoverTool -and $oldPath) {
+    Write-Step '4b. Cross-check with Sledgehammer''s matcher (report only)'
+    $matchJson = Join-Path $runDir 'match-report.json'
+    $carryJson = Join-Path $runDir 'registry-carry.json'
+    $argv = @('match-builds', '--old-exe', $oldPath, '--new-exe', $exePath, '--out-report', $matchJson)
+    $help = (& $discoverTool --help 2>&1) -join "`n"
+    $canCarry = $help -match '--carry-registries'
+    if ($canCarry) { $argv += @('--carry-registries', $carryJson) }
+    $out = & $discoverTool @argv 2>&1
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $matchJson)) {
+        Write-Warn2 "sledgehammer-discover match-builds failed ($LASTEXITCODE); no cross-check. $(($out | Select-Object -Last 3) -join ' ')"
+    } else {
+        $match = Get-Content -LiteralPath $matchJson -Raw | ConvertFrom-Json
+        $carry = if ($canCarry -and (Test-Path -LiteralPath $carryJson)) { Get-Content -LiteralPath $carryJson -Raw | ConvertFrom-Json } else { $null }
+        $crossCheck = Format-CrossCheck $match $carry
+        Write-Ok "matched $($match.counts.matched_total)/$($match.counts.old_functions)$(if ($carry) { ", registries carried $($carry.counts.carried)/$($carry.counts.registries)" })"
+    }
+} elseif ($discoverTool) {
+    Write-Ok 'Cross-check skipped: no previous build to compare with.'
+} elseif ($Discover -ne 'none') {
+    Write-Ok 'Cross-check skipped: sledgehammer-discover not found (pass -Discover, or unpack the Sledgehammer self-test bundle next to this repository).'
+}
+
 # 5. Agent -----------------------------------------------------------------------------
 $accepts = @()
 $notesPath = Join-Path $runDir 'agent-notes.md'
@@ -307,6 +374,8 @@ $body = @"
 $(Get-Content -LiteralPath $mdPath -Raw)
 
 $agentNotes
+
+$crossCheck
 
 ### Before merging
 - [ ] Review the signatures in the diff (patterns and strings only, no other game content).

@@ -75,7 +75,10 @@ jobs:
         run: |
           set -euo pipefail
           cargo build -q -p fablex-cli
+          # Sledgehammer's developer tool at the pinned rev, for the cross-check step.
+          cargo build -q -p sledgehammer-discover
           fx="$PWD/target/debug/fablex"
+          shd="$PWD/target/debug/sledgehammer-discover"
           work="$(mktemp -d)"
           "$fx" addrlib sample --pair --out "$work"
           "$fx" addrlib regen --table "$work/fablex-ids.json" --exe "$work/patch_old.exe" --steam-build-id 100 --write
@@ -83,7 +86,7 @@ jobs:
           set +e
           pwsh -NoProfile -File scripts/patchday/patch-day.ps1 -Exe "$work/patch_new.exe" \
             -OldExe "$work/patch_old.exe" -SteamBuildId 200 -Table "$work/fablex-ids.json" \
-            -StoreDir "$work/store" -Fablex "$fx" -Agent none -NoPr -Ci
+            -StoreDir "$work/store" -Fablex "$fx" -Agent none -NoPr -Ci -Discover none
           code=$?
           set -e
           test "$code" -eq 2 || { echo "expected exit 2 (IDs need review), got $code"; exit 1; }
@@ -96,10 +99,14 @@ jobs:
           "$fx" addrlib regen --table "$work/b/fablex-ids.json" --exe "$work/b/patch_old.exe" --steam-build-id 100 --write
           PATH="$PWD/tests/patchday:$PATH" pwsh -NoProfile -File scripts/patchday/patch-day.ps1 \
             -Exe "$work/b/patch_new.exe" -OldExe "$work/b/patch_old.exe" -SteamBuildId 200 \
-            -Table "$work/b/fablex-ids.json" -StoreDir "$work/store" -Fablex "$fx" -Agent claude -NoPr -Ci
+            -Table "$work/b/fablex-ids.json" -StoreDir "$work/store" -Fablex "$fx" -Agent claude -NoPr -Ci \
+            -Discover "$shd"
           run="$(ls -d local/patchday/* | tail -1)"
           jq -e '.needs_attention == 0 and .counts.repaired == 5' "$run/patch-report.json"
           grep -q 'Agent triage' "$run/pr-body.md"
+          # The cross-check ran, reported counts only, and left the repairs alone.
+          jq -e '.schema == "sledgehammer.match-builds/1" and .counts.matched_total > 0' "$run/match-report.json"
+          grep -q 'Cross-check (Sledgehammer match-builds, report only)' "$run/pr-body.md"
           "$fx" addrlib validate "$work/b/fablex-ids.json"
           "$fx" addrlib drill --old-exe "$work/b/patch_old.exe" --new-exe "$work/b/patch_new.exe"
           cat "$run/pr-body.md" >> "$GITHUB_STEP_SUMMARY"
