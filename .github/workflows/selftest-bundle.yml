@@ -243,6 +243,8 @@ jobs:
           Copy-Item target/release/fablex_selftest_native.dll "$b/mods/fablex_selftest_native/plugins" -Force
           Copy-Item scripts/selftest/selftest.ps1, scripts/selftest/recon.ps1, scripts/selftest/Run-Recon-Fable.cmd, scripts/selftest/Run-ReconDrill.cmd, scripts/selftest/ingame-report.ps1, scripts/selftest/Run-SelfTest.cmd, scripts/selftest/Run-OverlayCheck.cmd, scripts/selftest/Run-SelfTest-Fable.cmd, scripts/selftest/Run-OverlayCheck-Fable.cmd, scripts/selftest/Run-SelfTest-RDR2.cmd, scripts/selftest/Run-OverlayCheck-RDR2.cmd, scripts/selftest/Run-SelfTest-FH6.cmd, scripts/selftest/Run-OverlayCheck-FH6.cmd, scripts/selftest/README.txt $b -Force
           Copy-Item scripts/selftest/*-Sledgehammer.cmd $b -Force
+          # Sledgehammer's own harness with this repository's Fable and FH6 profiles.
+          Copy-Item scripts/selftest/Run-SledgehammerHarness-*.cmd $b -Force
           New-Item -ItemType Directory -Force -Path "$b/games" | Out-Null
           Copy-Item scripts/selftest/games/*.psd1 "$b/games" -Force
           # sha256sum-format hashes of every binary, relative to the bundle root.
