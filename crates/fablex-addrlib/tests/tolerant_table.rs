@@ -208,3 +208,50 @@ fn what_the_tolerant_reader_still_refuses() {
     assert!(IdTable::from_json_tolerant("[]").is_err());
     assert!(IdTable::from_json_tolerant("{ not json").is_err());
 }
+
+/// Patch day withheld an ID on a build because its roads disagreed: both readers keep the
+/// hold, a stored offset next to it is never used, and the ID does not resolve on that
+/// build even though its signatures still find a place for it.
+#[test]
+fn a_held_id_never_resolves_on_its_build() {
+    let game = sample_game(0, false, false);
+    let mut t = future_table(&game.expected);
+    t["builds"][SHA_A]["held"] = json!(["world.spawn_item", "player.get_health", "never.defined"]);
+    t["builds"][SHA_A]["offsets"]["world.spawn_item"] = json!("0x100");
+    let (table, report) = IdTable::from_json_tolerant(&t.to_string()).unwrap();
+    let build = &table.builds[SHA_A];
+    assert!(build.held.contains("world.spawn_item"));
+    assert!(!build.offsets.contains_key("world.spawn_item"));
+    assert!(!build.held.contains("never.defined"));
+    assert!(report.dropped_offsets[SHA_A]
+        .iter()
+        .any(|d| d == "world.spawn_item: held on this build"));
+    assert!(!report.ignored_keys.contains("builds.*.held"));
+
+    let bytes = game.builder.build_file();
+    let image = PeImage::from_file_bytes(&bytes).unwrap();
+    let known = resolve(&table, SHA_A, &image, &ResolveOptions::default());
+    assert!(known.rva("world.spawn_item").is_none());
+    assert!(known.failed.contains_key("world.spawn_item"));
+    assert!(known.rva("player.get_health").is_none());
+    assert!(known.rva("player.apply_damage").is_some());
+    // On any other build the hold does not apply.
+    let other = resolve(&table, SHA_B, &image, &ResolveOptions::default());
+    assert!(other.rva("world.spawn_item").is_some());
+
+    // The strict reader round-trips a hold and refuses a contradictory one.
+    let mut strict = sample();
+    strict["builds"] = json!({ SHA_A: { "offsets": {}, "held": ["world.spawn_item"] } });
+    let parsed = IdTable::from_json(&strict.to_string()).unwrap();
+    assert_eq!(
+        IdTable::from_json(&parsed.to_json().unwrap()).unwrap(),
+        parsed
+    );
+    strict["builds"][SHA_A]["offsets"] = json!({ "world.spawn_item": "0x100" });
+    assert!(IdTable::from_json(&strict.to_string()).is_err());
+    // A list this build cannot read leaves out the build, never the hold.
+    t["builds"][SHA_A]["held"] = json!("world.spawn_item");
+    let (table, report) = IdTable::from_json_tolerant(&t.to_string()).unwrap();
+    assert!(!table.builds.contains_key(SHA_A));
+    assert!(report.skipped_builds.contains_key(SHA_A));
+}

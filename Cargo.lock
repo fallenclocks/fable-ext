@@ -17,7 +17,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -1604,12 +1603,12 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "sledgehammer-abi"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=da86138d2af11c24a79bac5d87221858f0330f82#da86138d2af11c24a79bac5d87221858f0330f82"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=45fd2578bb03182865646e547038db49bc921fcb#45fd2578bb03182865646e547038db49bc921fcb"
 
 [[package]]
 name = "sledgehammer-discover"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=da86138d2af11c24a79bac5d87221858f0330f82#da86138d2af11c24a79bac5d87221858f0330f82"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=45fd2578bb03182865646e547038db49bc921fcb#45fd2578bb03182865646e547038db49bc921fcb"
 dependencies = [
  "ctrlc",
  "fs4",
@@ -1625,7 +1624,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-gate"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=da86138d2af11c24a79bac5d87221858f0330f82#da86138d2af11c24a79bac5d87221858f0330f82"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=45fd2578bb03182865646e547038db49bc921fcb#45fd2578bb03182865646e547038db49bc921fcb"
 dependencies = [
  "sledgehammer-abi",
 ]
@@ -1633,7 +1632,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-hook"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=da86138d2af11c24a79bac5d87221858f0330f82#da86138d2af11c24a79bac5d87221858f0330f82"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=45fd2578bb03182865646e547038db49bc921fcb#45fd2578bb03182865646e547038db49bc921fcb"
 dependencies = [
  "minhook",
  "sledgehammer-scan",
@@ -1644,7 +1643,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-io"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=da86138d2af11c24a79bac5d87221858f0330f82#da86138d2af11c24a79bac5d87221858f0330f82"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=45fd2578bb03182865646e547038db49bc921fcb#45fd2578bb03182865646e547038db49bc921fcb"
 dependencies = [
  "arc-swap",
  "sledgehammer-hook",
@@ -1656,7 +1655,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-proxy"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=da86138d2af11c24a79bac5d87221858f0330f82#da86138d2af11c24a79bac5d87221858f0330f82"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=45fd2578bb03182865646e547038db49bc921fcb#45fd2578bb03182865646e547038db49bc921fcb"
 dependencies = [
  "windows",
 ]
@@ -1664,7 +1663,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-rt"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=da86138d2af11c24a79bac5d87221858f0330f82#da86138d2af11c24a79bac5d87221858f0330f82"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=45fd2578bb03182865646e547038db49bc921fcb#45fd2578bb03182865646e547038db49bc921fcb"
 dependencies = [
  "serde",
  "serde_json",
@@ -1680,7 +1679,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-scan"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=da86138d2af11c24a79bac5d87221858f0330f82#da86138d2af11c24a79bac5d87221858f0330f82"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=45fd2578bb03182865646e547038db49bc921fcb#45fd2578bb03182865646e547038db49bc921fcb"
 dependencies = [
  "serde",
  "serde_json",
@@ -1690,7 +1689,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-seh"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=da86138d2af11c24a79bac5d87221858f0330f82#da86138d2af11c24a79bac5d87221858f0330f82"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=45fd2578bb03182865646e547038db49bc921fcb#45fd2578bb03182865646e547038db49bc921fcb"
 dependencies = [
  "cc",
  "serde_json",
@@ -1701,7 +1700,7 @@ dependencies = [
 [[package]]
 name = "sledgehammer-trace"
 version = "0.0.0"
-source = "git+https://github.com/fallenclocks/sledgehammer?rev=da86138d2af11c24a79bac5d87221858f0330f82#da86138d2af11c24a79bac5d87221858f0330f82"
+source = "git+https://github.com/fallenclocks/sledgehammer?rev=45fd2578bb03182865646e547038db49bc921fcb#45fd2578bb03182865646e547038db49bc921fcb"
 dependencies = [
  "serde",
  "serde_json",
@@ -1770,7 +1769,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -50,7 +50,10 @@ pub const ID_TABLE_FORMAT: u32 = 1;
 /// level is below `n` leaves that table or that ID out. Whoever adds a key that changes
 /// what an older build would do with the parts it does understand raises the level in
 /// the same change; keys that are safe to ignore need no level.
-pub const ID_TABLE_READER_LEVEL: u32 = 1;
+pub const ID_TABLE_READER_LEVEL: u32 = 2;
+// Level 2: a build's `held` list (IDs withheld on that build because patch day's
+// independent roads disagreed). A reader that ignored it would resolve a held ID from
+// its signatures, one of which may be the disputed road.
 
 /// Keys of the table object this build knows.
 const TABLE_KEYS: [&str; 6] = [
@@ -71,7 +74,7 @@ const ID_KEYS: [&str; 6] = [
     "min_reader",
 ];
 /// Keys of one build this build knows.
-const BUILD_KEYS: [&str; 3] = ["exe_version", "steam_build_id", "offsets"];
+const BUILD_KEYS: [&str; 4] = ["exe_version", "steam_build_id", "offsets", "held"];
 
 /// What an ID points at (`function`, `data`, `vtable`, `field_offset`). Sledgehammer's
 /// [`sledgehammer_scan::TargetKind`], which serializes exactly as this table always has.
@@ -134,7 +137,8 @@ pub struct PathArg {
 }
 
 /// RVAs for one exact game build (Sledgehammer's [`sledgehammer_scan::BuildEntry`]:
-/// `exe_version`, optional `steam_build_id`, `offsets`).
+/// `exe_version`, optional `steam_build_id`, `offsets`, and `held`: IDs withheld on
+/// this build, which fail to resolve on it under every policy).
 pub use sledgehammer_scan::BuildEntry;
 
 /// The whole ID table.
@@ -395,6 +399,11 @@ impl IdTable {
             report.skipped_ids.insert(name, why);
         }
 
+        // A hold on an ID that was left out has nothing left to hold.
+        for build in builds.values_mut() {
+            build.held.retain(|id| ids.contains_key(id));
+        }
+
         let table = Self {
             format: ID_TABLE_FORMAT,
             game,
@@ -494,6 +503,16 @@ impl IdTable {
                 return bad(format!(
                     "build key '{hash}' is not a lowercase SHA-256 hex digest"
                 ));
+            }
+            for id in &build.held {
+                if !self.ids.contains_key(id) {
+                    return bad(format!("build {hash} holds unknown ID '{id}'"));
+                }
+                if build.offsets.contains_key(id) {
+                    return bad(format!(
+                        "build {hash} both holds '{id}' and stores an offset for it"
+                    ));
+                }
             }
             for (id, value) in &build.offsets {
                 let Some(entry) = self.ids.get(id) else {
@@ -735,6 +754,32 @@ fn read_build_tolerant(
         }
         Some(_) => return Err("\"offsets\" is not an object".to_owned()),
     }
+    // A held ID must never resolve on this build, so a list this build cannot read
+    // leaves out the whole build rather than the hold.
+    let mut held = BTreeSet::new();
+    match obj.get("held") {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(items)) => {
+            for item in items {
+                let Some(id) = item.as_str() else {
+                    return Err("\"held\" holds something that is not an ID name".to_owned());
+                };
+                if !ids.contains_key(id) {
+                    // Unknown or already left out: it cannot resolve here anyway.
+                    continue;
+                }
+                if offsets.remove(id).is_some() {
+                    report
+                        .dropped_offsets
+                        .entry(sha.to_owned())
+                        .or_default()
+                        .push(format!("{id}: held on this build"));
+                }
+                held.insert(id.to_owned());
+            }
+        }
+        Some(_) => return Err("\"held\" is not an array".to_owned()),
+    }
     note_unknown_keys(obj, &BUILD_KEYS, "builds.*.", report);
     Ok(BuildEntry {
         exe_version: obj
@@ -744,5 +789,6 @@ fn read_build_tolerant(
             .to_owned(),
         steam_build_id: obj.get("steam_build_id").and_then(Value::as_u64),
         offsets,
+        held,
     })
 }
