@@ -34,6 +34,13 @@ run folder, the `fablex` command to use and the EXE paths.
   would be written. Candidate numbers in `accept.txt` are 1-based positions in that
   list.
 - `patch-report.md`: the same as a table.
+- `match-report.json` and `registry-carry.json`, when present: a second opinion from
+  Sledgehammer's whole-binary matcher (`sledgehammer.match-builds/1`, one row per old
+  function with `old_rva`, `new_rva` and a `reason`) and its registry carry
+  (`sledgehammer.registry-carry/1`). A candidate whose `function` the matcher pairs
+  with the ID's old function by an `exact_*` reason is stronger
+  evidence; a `call_graph_wave` pair alone is not enough
+  (about 4% of those are wrong). Where the two disagree, leave the ID out.
 - The ID table (`data/addrlib/fablex-ids.json` in the repository): each ID's `kind`
   and `description` tell you what the function or global does.
 
