@@ -18,7 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::table::IdTable;
+use crate::table::{IdTable, TableReadReport};
 
 /// File name of the standalone table in `FableExtMods/_bin/` (the separate download).
 pub const ID_TABLE_FILE: &str = "fablex-ids.json";
@@ -63,6 +63,8 @@ pub struct TableCandidate {
     pub path: PathBuf,
     /// The parsed table, or why it could not be used.
     pub table: Result<IdTable, String>,
+    /// What the reader left out of a table from a newer FableExt (empty when unreadable).
+    pub notes: TableReadReport,
 }
 
 /// The result of [`select_installed_table`].
@@ -118,6 +120,11 @@ impl TableSelection {
                 t.table_version,
                 source.label()
             ));
+            if let Some(c) = self.chosen() {
+                for line in c.notes.log_lines() {
+                    out.push(format!("address library table {}: {line}", path.display()));
+                }
+            }
         }
         for (c, t) in self.superseded() {
             out.push(format!(
@@ -143,10 +150,19 @@ pub fn select_installed_table(bin_dir: &Path) -> TableSelection {
         .into_iter()
         .filter_map(|source| {
             let path = bin_dir.join(source.file_name());
-            path.is_file().then(|| TableCandidate {
-                source,
-                table: IdTable::load(&path).map_err(|e| e.to_string()),
-                path,
+            path.is_file().then(|| {
+                // Tolerant on purpose: a table published after this build shipped must
+                // still be usable for the parts this build understands.
+                let (table, notes) = match IdTable::load_tolerant(&path) {
+                    Ok((table, notes)) => (Ok(table), notes),
+                    Err(e) => (Err(e.to_string()), TableReadReport::default()),
+                };
+                TableCandidate {
+                    source,
+                    table,
+                    notes,
+                    path,
+                }
             })
         })
         .collect();
@@ -237,5 +253,60 @@ mod tests {
         assert_eq!(s.table().unwrap().1, TableSource::Bundled);
         assert_eq!(s.damaged().count(), 1);
         assert!(s.log_lines().iter().any(|l| l.contains("unusable")));
+    }
+
+    /// A table as a later FableExt could publish it after a game patch.
+    fn future_table(version: u32, min_reader: Option<u32>) -> String {
+        let level = min_reader.map_or_else(String::new, |n| format!("\"min_reader\": {n},"));
+        format!(
+            r#"{{
+  "format": 1, {level}
+  "game": "fable",
+  "table_version": {version},
+  "generator": {{ "tool": "fablex 9.9" }},
+  "ids": {{
+    "player.apply_damage": {{
+      "kind": "function",
+      "domain": "cap.player",
+      "signatures": [
+        {{ "kind": "pattern", "pattern": "48 89 5C 24 ?? 57 48 83 EC 20 8B FA" }},
+        {{ "kind": "from_the_future", "anything": [1, 2, 3] }}
+      ]
+    }}
+  }}
+}}"#
+        )
+    }
+
+    #[test]
+    fn newer_standalone_with_parts_from_the_future_still_wins() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), BUNDLED_ID_TABLE_FILE, 3);
+        std::fs::write(d.path().join(ID_TABLE_FILE), future_table(4, None)).unwrap();
+        let s = select_installed_table(d.path());
+        let (t, src, _) = s.table().unwrap();
+        assert_eq!((t.table_version, src), (4, TableSource::Standalone));
+        assert_eq!(t.ids["player.apply_damage"].signatures.len(), 1);
+        assert_eq!(s.damaged().count(), 0);
+        let lines = s.log_lines().join("\n");
+        assert!(
+            lines.contains("signatures this build cannot read"),
+            "{lines}"
+        );
+        assert!(
+            lines.contains("ignored keys from a newer table format"),
+            "{lines}"
+        );
+    }
+
+    #[test]
+    fn standalone_that_needs_a_newer_reader_falls_back_to_the_bundle() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), BUNDLED_ID_TABLE_FILE, 3);
+        std::fs::write(d.path().join(ID_TABLE_FILE), future_table(4, Some(2))).unwrap();
+        let s = select_installed_table(d.path());
+        assert_eq!(s.table().unwrap().1, TableSource::Bundled);
+        let (_, why) = s.damaged().next().unwrap();
+        assert!(why.contains("needs a newer FableExt"), "{why}");
     }
 }

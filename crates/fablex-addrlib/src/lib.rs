@@ -83,6 +83,6 @@ pub use rtti::{enumerate_classes, RttiClass, RttiVtable};
 pub use rva::Rva;
 pub use sig::{RipOperand, Signature, MAX_FIELD_OFFSET};
 pub use table::{
-    BuildEntry, FieldSpec, IdEntry, IdKind, IdTable, PathArg, PathEncoding, ID_TABLE_FORMAT,
-    MAX_PATH_ARG_INDEX,
+    BuildEntry, FieldSpec, IdEntry, IdKind, IdTable, PathArg, PathEncoding, TableReadReport,
+    ID_TABLE_FORMAT, ID_TABLE_READER_LEVEL, MAX_PATH_ARG_INDEX,
 };
