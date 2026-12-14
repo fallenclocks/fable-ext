@@ -188,7 +188,19 @@ runtime.sledgehammer, which fails if FableExt fell back to its own plumbing (FX-
 and the report names the game as "<game> on the Sledgehammer runtime". From
 PowerShell, add -Runtime sledgehammer to any selftest.ps1 command.
 
-Run Sledgehammer's own standalone self-test (its README) before these.
+Run Sledgehammer's own standalone self-test (its README) before these. For Cyberpunk
+2077 and RDR2 that is its own Run-SelfTest*.cmd. Fable and FH6 are FableExt's games, so
+their profiles live here (games\fable.psd1, games\fh6.psd1) and Sledgehammer's harness
+reads them from this folder:
+  Run-SledgehammerHarness-Fable.cmd   Fable
+  Run-SledgehammerHarness-FH6.cmd     FH6 (offline only, same precautions as above)
+They need Sledgehammer's self-test bundle (sledgehammer-selftest-win64.zip from
+https://github.com/fallenclocks/sledgehammer/releases/tag/selftest-latest) extracted
+next to this folder as sledgehammer-selftest, for example
+Documents\sledgehammer-selftest beside Documents\fable-ext-selftest, or the
+SLEDGEHAMMER_SELFTEST environment variable set to where it is. Results go to
+local\sledgehammer-selftest here. The Sledgehammer = @{ ... } entry in a profile holds
+the values only Sledgehammer's harness reads.
 
 If something goes wrong
 -----------------------

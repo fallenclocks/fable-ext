@@ -73,6 +73,17 @@
     WorldReadyAfterFrames = 900
     FrameBudgets = @{ live_frames = 2400; world_ready_frames = 3600; world_case_frames = 1800; hot_reload_frames = 1200; tick_sample_frames = 300 }
 
+    # Sledgehammer's own self-test harness reads this profile too
+    # (Run-SledgehammerHarness-*.cmd pass it with -GameProfile). Keys here override the
+    # ones above for that harness only: it counts frames after Stage 1 (LiveFrames),
+    # faults the crash run on frame FaultAfterFrames, and falls back to Stage 1 after
+    # Stage1FallbackSeconds when no Present hook came from swapchain creation.
+    Sledgehammer = @{
+        LiveFrames            = 1200
+        FaultAfterFrames      = 300
+        Stage1FallbackSeconds = 600
+    }
+
     # TODO(first run): where frame generation is switched on and off in FH6's settings.
     FrameGenSetting = "the game's video settings, frame generation"
 

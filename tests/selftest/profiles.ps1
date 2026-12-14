@@ -79,6 +79,24 @@ Check 'fable app id 2769570' ($fb.SteamAppId -eq '2769570')
 Check 'fable lists what to confirm' (@($fb.Todo).Count -gt 0)
 Check 'fable -Save is not supported yet' (-not $fb.SaveArg)
 
+# Fable and FH6 are this repository's games: Sledgehammer's own harness runs them with
+# these profiles (-GameProfile, Run-SledgehammerHarness-*.cmd). It reads only steam and
+# exe launches, needs its Timeouts, and takes its frame counts from Sledgehammer = @{}.
+foreach ($n in @('fable', 'fh6')) {
+    $raw = Import-PowerShellDataFile -LiteralPath (Join-Path $GamesDir "$n.psd1")
+    $sh = $raw['Sledgehammer']
+    Check "$n has a Sledgehammer table" ($sh -is [hashtable])
+    if ($sh -is [hashtable]) {
+        Check "$n Sledgehammer frames: 0 < FaultAfterFrames < LiveFrames" ([int]$sh.FaultAfterFrames -gt 0 -and [int]$sh.FaultAfterFrames -lt [int]$sh.LiveFrames)
+        Check "$n Sledgehammer Stage1FallbackSeconds is positive" ([int]$sh.Stage1FallbackSeconds -gt 0)
+    }
+    Check "$n launches in a way Sledgehammer's harness knows" (@('steam', 'exe') -contains $raw.LaunchVia)
+    $wrapperName = @{ fable = 'Run-SledgehammerHarness-Fable.cmd'; fh6 = 'Run-SledgehammerHarness-FH6.cmd' }[$n]
+    $wrapper = Join-Path $repo "scripts/selftest/$wrapperName"
+    Check "$n has a Sledgehammer harness wrapper" ((Test-Path -LiteralPath $wrapper) -and ((Get-Content -LiteralPath $wrapper -Raw) -match [regex]::Escape("-GameProfile `"%~dp0games\$n.psd1`"")))
+}
+Check 'fh6 keeps the firewall rule for both harnesses' ([bool](Import-PowerShellDataFile -LiteralPath (Join-Path $GamesDir 'fh6.psd1')).RequireFirewallBlock)
+
 # EXE resolution.
 $d = New-Fake @('bin\x64\Cyberpunk2077.exe')
 Check 'cyberpunk EXE from the profile' ((Resolve-GameExe $cp $d $cp.ExeRel).How -eq 'profile')
