@@ -1,0 +1,37 @@
+# Run directions
+
+`fable.json` is fable-ext's run directions for Fable (`sledgehammer.run-directions/1`): the screens an AI model can tell apart on a screenshot, the input that moves between them, the actions fable-ext wants named, and what a session must never do. With them an AI model runs a discovery session in place of a person who plays and narrates: it sends one listed action at a time, looks at a picture of the game after each, and the recording carries an exact label and time for every action. The file holds no addresses and no game bytes. The format, the checker, the planner and the session tools live in [Sledgehammer](https://github.com/fallenclocks/sledgehammer) (`sledgehammer-discover` and `sledgehammer-mcp`, see its `run-directions/README.md`); a game's directions live with the framework that wants the game explored, so Fable's live here, next to its engine pack.
+
+- **A wish list for now.** Fable is not out (early access 2027-02-18), so nobody has seen its screens or its key bindings. The file has one state written from expectation, one action that sends nothing (`idle`, the control every wish will need) and four wishes with no input: the pause menu opening, closing and running a chosen entry ([pause menu integration](../docs/src/content/docs/architecture/pause-menu-integration.md)) and a change of clothing ([character extension points](../docs/src/content/docs/architecture/character-extension-points.md)). Plans leave a wish out until it has an action, so a session with this file can look and can send nothing.
+- **The EXE name is a guess.** `Fable.exe` is what the profile tries first. The session tools refuse directions for another EXE, so correct `game.exe` once the name is known.
+- **The lifecycle functions are not wishes.** `game.world_loaded`, `game.save_game` and `game.load_game` need a save or a load, which a session never does. They stay with recon and the developer, as the day-one checklist says.
+- **No directions for Forza Horizon 6.** The ForzaTech pack refuses discovery probes in FH6. Sledgehammer refuses to check directions for such a title or to start a session in it, so there is no file for it.
+
+## Day one
+
+1. Set `game.exe` to the EXE's file name.
+2. From pictures of the game, say what marks `world`, and add a state for every screen an action ends in (the pause menu first).
+3. Write the actions with the keys the game shows, and give each wish its action, its negative (`idle`) and the actions easy to confuse with it. An action that chooses something in a menu needs a way back that a picture can confirm.
+4. Raise `version`. CI checks the file and plans a session from it.
+
+A key or a description can be wrong: a trial counts only when the picture after the action shows the screen the directions expect, so the first session shows which ones are.
+
+## Running a session
+
+The developer starts the session, and only the developer can. From fable-ext's self-test bundle, with Sledgehammer's self-test bundle next to it:
+
+```text
+.\Run-SledgehammerHarness-Fable.cmd -Scenario record -AiSession -RecordMinutes 60
+```
+
+When the window says so, load a save, stand somewhere quiet and leave the game in front. The AI model works through `sledgehammer-mcp`, started with the game's EXE and these two files added to its command (the whole command is in the Sledgehammer bundle's README, under "Run the whole discovery pipeline on a game"):
+
+```text
+--directions "<fable-ext>\run-directions\fable.json" --pack "<fable-ext>\engine-packs\forzatech.json"
+```
+
+`<fable-ext>` is a checkout of this repository.
+
+The model then has the seven `session_*` tools and sends nothing of its own making. Press Pause in the game to hold its input, and switch to another window to make it wait. Pictures, the trace and the session's journal stay on that PC.
+
+CI checks every file here with `sledgehammer-discover directions check` and plans it with `directions plan` at a pinned Sledgehammer commit (`.github/workflows/run-directions.yml`). That pin is separate from the crates the mod builds against. A check proves the file is consistent; it cannot prove a key does what the file says in the game.

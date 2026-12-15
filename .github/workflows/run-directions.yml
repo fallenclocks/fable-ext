@@ -1,0 +1,46 @@
+name: Run directions
+
+# Checks run-directions/*.json with Sledgehammer's own checker (sledgehammer-discover
+# directions check) at a pinned commit, against this repository's engine packs, and
+# plans a session from each file, so the directions, the pack and the checker cannot
+# drift apart.
+
+on:
+  push:
+    branches: [main]
+    paths: ["run-directions/**", "engine-packs/**", ".github/workflows/run-directions.yml"]
+  pull_request:
+    paths: ["run-directions/**", "engine-packs/**", ".github/workflows/run-directions.yml"]
+
+env:
+  CARGO_TERM_COLOR: always
+  # Sledgehammer main with the directed session tools (PR 120). This pin is separate
+  # from the crates the mod builds against.
+  SLEDGEHAMMER_REV: b96eff6abee9b073c10fa97f80dff3af90f9dc82
+
+jobs:
+  check:
+    name: directions check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch Sledgehammer at the pinned commit
+        run: |
+          git init -q sledgehammer-src
+          git -C sledgehammer-src fetch -q --depth 1 https://github.com/fallenclocks/sledgehammer "$SLEDGEHAMMER_REV"
+          git -C sledgehammer-src checkout -q FETCH_HEAD
+      - name: Build the checker
+        working-directory: sledgehammer-src
+        run: cargo build --locked --release -p sledgehammer-discover
+      - name: Check every file of run directions
+        run: |
+          packs=()
+          for pack in engine-packs/*.json; do packs+=(--pack "$pack"); done
+          sledgehammer-src/target/release/sledgehammer-discover directions check run-directions/*.json "${packs[@]}"
+      - name: Plan a session from each
+        run: |
+          packs=()
+          for pack in engine-packs/*.json; do packs+=(--pack "$pack"); done
+          for file in run-directions/*.json; do
+            sledgehammer-src/target/release/sledgehammer-discover directions plan "$file" "${packs[@]}" --seed 1
+          done

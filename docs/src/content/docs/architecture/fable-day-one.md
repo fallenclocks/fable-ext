@@ -91,6 +91,7 @@ Only with access to the PC Game Pass / Microsoft Store copy. FableExt must refus
 - [ ] One pull request with the confirmed `games/fable.psd1` values (and an emptier `Todo` list), plus the in-game report from step 5 as a comment.
 - [ ] Update the test game in `CONTRIBUTING.md` and the [In-Game Self-Test](/architecture/in-game-self-test/) page once Fable replaces Cyberpunk 2077, and make `fable` the default `-Game` in `Run-SelfTest.cmd`.
 - [ ] File issues for anything that failed, with the redacted `summary.txt`.
+- [ ] Write the screens and keys seen in step 1 into `run-directions/fable.json` (its README lists the steps), so an AI model can run the discovery sessions with Sledgehammer's session tools.
 
 ## Never commit
 
