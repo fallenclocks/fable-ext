@@ -17,10 +17,17 @@ struct Bundle {
     review_sha256: String,
     candidates: Vec<Candidate>,
     approved: Vec<Decision>,
-    rejected: Vec<Value>,
+    rejected: Vec<Rejection>,
     diff: BTreeMap<String, String>,
     attempted: usize,
     review_only: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rejection {
+    id: String,
+    reason: String,
 }
 
 #[derive(Deserialize)]
@@ -34,7 +41,7 @@ struct Selection {
     previous: Vec<Prior>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Prior {
     id: String,
@@ -54,6 +61,8 @@ struct Review {
 #[derive(Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Decision {
+    #[serde(default, deserialize_with = "reopening_digest")]
+    reopens_parent_sha256: Option<String>,
     id: String,
     contract_revision: u32,
     decision: String,
@@ -98,6 +107,19 @@ struct Proposal {
     fields: Vec<String>,
     #[serde(default)]
     tags: Vec<String>,
+}
+
+// Only an omitted field means no acknowledgement. An explicit null is invalid.
+fn reopening_digest<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<String>, D::Error> {
+    let digest = String::deserialize(input)?;
+    if !is_valid_sha256(&digest) {
+        return Err(serde::de::Error::custom(
+            "expected lowercase SHA-256 in reopens_parent_sha256",
+        ));
+    }
+    Ok(Some(digest))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(src: &[u8]) -> Result<T, String> {
@@ -191,13 +213,45 @@ impl Candidate {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct Reviewed {
+    pub(super) table: IdTable,
+    pub(super) baseline: BTreeMap<String, Option<Rva>>,
+    pub(super) replaced: BTreeMap<String, IdEntry>,
+    pub(super) previous_build: Option<BuildEntry>,
+    pub(super) reopenings: BTreeMap<String, String>,
+    pub(super) contracts: BTreeMap<String, (u32, String)>,
+}
+
 pub(super) fn convert(
-    mut table: IdTable,
+    table: IdTable,
     exe: &[u8],
     bundle: &[u8],
     selection: &[u8],
     review: &[u8],
-) -> Result<IdTable, String> {
+) -> Result<Reviewed, String> {
+    verify(table, exe, bundle, selection, review, false)
+}
+
+pub(super) fn verify(
+    table: IdTable,
+    exe: &[u8],
+    bundle: &[u8],
+    selection: &[u8],
+    review: &[u8],
+    package_mode: bool,
+) -> Result<Reviewed, String> {
+    verify_batches(
+        table,
+        exe,
+        vec![batch(bundle, selection, review)?],
+        package_mode,
+    )
+}
+
+pub(super) struct Batch(Bundle, Selection, Review);
+
+pub(super) fn batch(bundle: &[u8], selection: &[u8], review: &[u8]) -> Result<Batch, String> {
     let b: Bundle = parse(bundle)?;
     let s: Selection = parse(selection)?;
     let r: Review = parse(review)?;
@@ -205,97 +259,183 @@ pub(super) fn convert(
         || s.schema != 1
         || r.schema != 1
         || !b.review_only
-        || b.build != sha256_hex(exe)
         || s.build != b.build
         || !is_valid_sha256(&b.revision)
         || b.revision != s.revision
         || b.selection_sha256 != sha256_hex(selection)
         || r.selection_sha256 != b.selection_sha256
         || b.review_sha256 != sha256_hex(review)
-        || table.game != "fable"
-        || table.builds.contains_key(&b.build)
     {
         return Err(
             "wrong schema, game, build, revision or input digest, or build already listed".into(),
         );
     }
-    if !b.rejected.is_empty()
-        || !(1..=256).contains(&b.attempted)
-        || [
-            s.entries.len(),
-            b.candidates.len(),
-            r.decisions.len(),
-            b.approved.len(),
-            b.diff.len(),
-        ]
-        .iter()
-        .any(|&n| n != b.attempted)
-    {
-        return Err("preview requires a nonempty, complete review with no withheld IDs".into());
+    Ok(Batch(b, s, r))
+}
+
+pub(super) fn verify_batches(
+    mut table: IdTable,
+    exe: &[u8],
+    batches: Vec<Batch>,
+    package_mode: bool,
+) -> Result<Reviewed, String> {
+    let build = sha256_hex(exe);
+    if batches.iter().any(|batch| batch.0.build != build) {
+        return Err("executable input digest does not match reviewed build".into());
     }
+    if table.game != "fable"
+        || (!package_mode && table.builds.contains_key(&build))
+        || batches.is_empty()
+    {
+        return Err("wrong game, empty review or build already listed".into());
+    }
+    let grouped = batches.len() > 1;
     let mut old = BTreeMap::new();
-    for prior in &s.previous {
-        if old.insert(&prior.id, prior).is_some()
-            || prior.contract_revision == 0
-            || table
-                .ids
-                .get(&prior.id)
-                .is_none_or(|e| e.kind != prior.kind)
+    let mut all = BTreeSet::new();
+    for Batch(b, s, r) in &batches {
+        if b.revision != batches[0].0.revision {
+            return Err("inconsistent review revision".into());
+        }
+        let mut local = BTreeSet::new();
+        let selected: BTreeSet<_> = s.entries.iter().map(|c| &c.id).collect();
+        let decisions: BTreeSet<_> = r.decisions.iter().map(|d| &d.id).collect();
+        if (!package_mode && !b.rejected.is_empty())
+            || !(1..=256).contains(&b.attempted)
+            || selected.len() != b.attempted
+            || s.entries.len() != b.attempted
+            || selected.iter().any(|id| !all.insert(*id))
+            || (grouped && decisions != selected)
+            || b.candidates.len() + b.rejected.len() != b.attempted
+            || b.approved.len() != b.candidates.len()
+            || decisions.len() != r.decisions.len()
+            || !decisions.is_subset(&selected)
         {
-            return Err("invalid baseline ID or kind".into());
+            return Err("incomplete or conflicting review identities".into());
+        }
+        for prior in &s.previous {
+            if !local.insert(&prior.id)
+                || old.insert(&prior.id, prior).is_some_and(|p| p != prior)
+                || (!selected.contains(&prior.id)
+                    && b.diff.get(&prior.id).map(String::as_str) != Some("unselected"))
+                || prior.contract_revision == 0
+                || table
+                    .ids
+                    .get(&prior.id)
+                    .is_none_or(|e| e.kind != prior.kind)
+            {
+                return Err("invalid baseline ID or kind".into());
+            }
+        }
+        if b.diff.len() != selected.union(&local).count() {
+            return Err("inconsistent batch diff coverage".into());
         }
     }
     // One historical build must account for the whole prior selection.
-    if old.len() != table.ids.len()
+    if (!package_mode && old.len() != table.ids.len())
         || (!old.is_empty()
             && !table.builds.values().any(|build| {
-                s.previous
-                    .iter()
+                old.values()
                     .all(|p| build.offsets.get(&p.id) == Some(&Rva(p.expected)))
             }))
     {
         return Err("previous selection does not match a baseline build".into());
     }
+    // A missing previous location is provisional until package projection
+    // confirms a matching hold in the exact parent manifest and build.
+    let baseline: BTreeMap<_, _> = table
+        .ids
+        .keys()
+        .map(|id| (id.clone(), old.get(id).map(|p| Rva(p.expected))))
+        .collect();
+    // A withheld baseline declaration has no approved contract or current
+    // location. Package projection must reject it if offered as available.
+    let mut held = BTreeSet::new();
     let image = PeImage::from_file_bytes(exe).map_err(|e| e.to_string())?;
     let mut offsets = BTreeMap::new();
     let mut addresses = BTreeSet::new();
-    for c in &b.candidates {
-        let id = &c.id;
-        let Some(d) = b.approved.iter().find(|d| &d.id == id) else {
-            return Err("missing approval".into());
-        };
-        if !s.entries.contains(c)
-            || !r.decisions.contains(d)
-            || offsets.insert(id.clone(), Rva(c.expected)).is_some()
-            || (c.kind != IdKind::FieldOffset && !addresses.insert(c.expected))
-        {
-            return Err("duplicate, merged or changed candidate or approval".into());
+    let mut replaced = BTreeMap::new();
+    let mut contracts = BTreeMap::new();
+    let mut reopenings = BTreeMap::new();
+    for Batch(b, s, r) in &batches {
+        for decision in &r.decisions {
+            if let Some(pin) = &decision.reopens_parent_sha256 {
+                if !package_mode || !b.approved.contains(decision) {
+                    return Err("unexpected or invalid reopening acknowledgement".into());
+                }
+                reopenings.insert(decision.id.clone(), pin.clone());
+            }
         }
-        let mut entry = c.entry(d, &b.build)?;
-        let change = if let Some(p) = old.remove(id) {
-            let baseline = &table.ids[id];
-            if p.contract_revision > d.contract_revision
-                || baseline.kind != c.kind
-                || baseline.field != entry.field
-                || baseline.path_arg.is_some()
+        for rejected in &b.rejected {
+            let id = &rejected.id;
+            let prior = table.ids.get(id).ok_or("unknown withheld ID")?;
+            old.remove(id);
+            if rejected.reason.trim().is_empty()
+                || b.diff.get(id).map(String::as_str) != Some("withheld")
+                || !s
+                    .entries
+                    .iter()
+                    .any(|c| &c.id == id && c.kind == prior.kind)
+                || b.candidates.iter().any(|c| &c.id == id)
+                || (r.decisions.iter().any(|d| &d.id == id)
+                    == (rejected.reason == "no review decision"))
             {
-                return Err("incompatible baseline contract".into());
+                return Err("inconsistent withheld review".into());
             }
-            entry.description.clone_from(&baseline.description);
-            if p.expected != c.expected {
-                "moved"
-            } else if p.contract_revision != d.contract_revision {
-                "contract_changed"
-            } else {
-                "same_location"
+            if !held.insert(id.clone()) {
+                return Err("duplicate withheld ID".into());
             }
-        } else {
-            "added"
-        };
-        if b.diff.get(id).map(String::as_str) != Some(change) {
-            return Err("inconsistent review diff".into());
         }
-        table.ids.insert(id.clone(), entry);
+        for c in &b.candidates {
+            let id = &c.id;
+            let Some(d) = b.approved.iter().find(|d| &d.id == id) else {
+                return Err("missing approval".into());
+            };
+            if !s.entries.contains(c)
+                || !r.decisions.contains(d)
+                || offsets.insert(id.clone(), Rva(c.expected)).is_some()
+                || (c.kind != IdKind::FieldOffset && !addresses.insert(c.expected))
+            {
+                return Err("duplicate, merged or changed candidate or approval".into());
+            }
+            let mut entry = c.entry(d, &b.build)?;
+            // Match the compact tuple used by the package compiler, including nested
+            // ABI keys when another dependency enables serde_json/preserve_order.
+            let mut contract = serde_json::json!([c.kind, c.owner, c.scalar, d.reviewed]);
+            contract.sort_all_objects();
+            let bytes = serde_json::to_vec(&contract).map_err(|e| e.to_string())?;
+            contracts.insert(id.clone(), (d.contract_revision, sha256_hex(&bytes)));
+            if let Some(baseline) = table.ids.get(id) {
+                if baseline.kind != c.kind
+                    || baseline.field != entry.field
+                    || baseline.path_arg.is_some()
+                {
+                    return Err("incompatible baseline contract".into());
+                }
+                entry.description.clone_from(&baseline.description);
+            }
+            let change = if let Some(p) = old.remove(id) {
+                if p.contract_revision > d.contract_revision {
+                    return Err("baseline revision regressed".into());
+                }
+                if !s.previous.iter().any(|prior| &prior.id == id) {
+                    "added"
+                } else if p.expected != c.expected {
+                    "moved"
+                } else if p.contract_revision != d.contract_revision {
+                    "contract_changed"
+                } else {
+                    "same_location"
+                }
+            } else {
+                "added"
+            };
+            if b.diff.get(id).map(String::as_str) != Some(change) {
+                return Err("inconsistent review diff".into());
+            }
+            if let Some(prior) = table.ids.insert(id.clone(), entry) {
+                replaced.insert(id.clone(), prior);
+            }
+        }
     }
     if !old.is_empty() {
         return Err("missing review for an existing ID".into());
@@ -304,13 +444,13 @@ pub(super) fn convert(
         .table_version
         .checked_add(1)
         .ok_or("table version exhausted")?;
-    table.builds.insert(
-        b.build,
+    let previous_build = table.builds.insert(
+        build,
         BuildEntry {
             exe_version: String::new(),
             steam_build_id: None,
             offsets,
-            held: std::collections::BTreeSet::new(),
+            held,
         },
     );
     table.validate().map_err(|e| e.to_string())?;
@@ -320,7 +460,7 @@ pub(super) fn convert(
         .flat_map(|c| c.vtables)
         .map(|v| v.rva)
         .collect();
-    for c in &b.candidates {
+    for c in batches.iter().flat_map(|batch| &batch.0.candidates) {
         let expected = Rva(c.expected);
         let valid = match c.kind {
             IdKind::Function => image.function_start(c.expected) == Some(expected),
@@ -342,7 +482,14 @@ pub(super) fn convert(
             }
         }
     }
-    Ok(table)
+    Ok(Reviewed {
+        replaced,
+        baseline,
+        reopenings,
+        table,
+        contracts,
+        previous_build,
+    })
 }
 
 #[cfg(test)]
@@ -412,7 +559,7 @@ mod tests {
         let run =
             |t: IdTable, exe: &[u8], s: &[u8], r: &[u8]| convert(t, exe, bundle.as_bytes(), s, r);
         let empty = IdTable::new("fable");
-        let result = run(empty.clone(), &exe, &s, &r).unwrap();
+        let result = run(empty.clone(), &exe, &s, &r).unwrap().table;
         assert_eq!(result.table_version, 2);
         assert_eq!(result.builds[&sha256_hex(&exe)].offsets.len(), 1);
         assert!(run(result, &exe, &s, &r).is_err());

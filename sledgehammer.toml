@@ -1,0 +1,15 @@
+schema = 1
+id = "fable-ext"
+name = "Fable-EXT"
+licenses = ["LICENSE", "LICENSE-MPL-2.0"]
+notice = "Fable-EXT framework metadata is available under MPL-2.0."
+
+[[profiles]]
+id = "fable"
+title = "Fable"
+exe = "Fable.exe"
+theme = "forest"
+provisional = true
+directions = "run-directions/fable.json"
+engine_pack = "engine-packs/forzatech.json"
+diagnostics = "doctor-v1"

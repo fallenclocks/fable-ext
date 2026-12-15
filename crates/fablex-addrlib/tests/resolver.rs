@@ -462,3 +462,74 @@ fn pe_parser_rejects_garbage() {
         "truncated sections"
     );
 }
+
+#[test]
+fn independent_projects_do_not_import_foreign_anchors_or_build_keys() {
+    let mut local = table();
+    let mut existing = fablex_addrlib::BuildEntry::default();
+    existing
+        .offsets
+        .insert("player.apply_damage".into(), Rva(0x1010));
+    local.builds.insert(SHA_B.into(), existing);
+    let mut other = IdTable::new("another-game");
+    let mut build = fablex_addrlib::BuildEntry::default();
+    for key in ["other.menu", "other.score"] {
+        other
+            .ids
+            .insert(key.into(), local.ids["player.apply_damage"].clone());
+    }
+    build.offsets.insert("other.menu".into(), Rva(0x1234));
+    build.held.insert("other.score".into());
+    other.builds.insert(SHA_A.into(), build);
+    other.table_version = 42;
+    other.validate().unwrap();
+    let original = local.anchors();
+    assert_ne!(original.anchors.len(), other.anchors().anchors.len());
+    let projected = local.with_anchors(&other.anchors());
+    projected.validate().unwrap();
+    assert_eq!(projected.ids, local.ids);
+    assert_eq!(projected.anchors().anchors, original.anchors);
+    assert_eq!(projected, local);
+    let mut wrong_kind = original.clone();
+    wrong_kind.revision += 1;
+    wrong_kind
+        .anchors
+        .get_mut("player.apply_damage")
+        .unwrap()
+        .kind = fablex_addrlib::IdKind::Data;
+    assert_eq!(local.with_anchors(&wrong_kind), local);
+    let mut regenerated = original;
+    regenerated.revision += 1;
+    regenerated.builds.insert(SHA_A.into(), Default::default());
+    let updated = local.with_anchors(&regenerated);
+    assert_eq!(updated.table_version, regenerated.revision);
+    assert_eq!(updated.builds, regenerated.builds);
+    assert_eq!(other.ids.len(), 2);
+}
+
+#[test]
+fn strict_reader_accepts_supported_hold_marker_and_rejects_newer_levels() {
+    let mut t = table();
+    let mut build = fablex_addrlib::BuildEntry::default();
+    build.held.insert("player.apply_damage".into());
+    t.builds.insert(SHA_A.into(), build);
+    let mut t = IdTable::from_json(&t.to_json().unwrap()).unwrap();
+    t.builds.insert(SHA_B.into(), Default::default());
+    let mut value: serde_json::Value = serde_json::from_str(&t.to_json().unwrap()).unwrap();
+    assert_eq!(value["min_reader"], 2);
+    assert_eq!(
+        table().to_json().unwrap(),
+        format!("{}\n", serde_json::to_string_pretty(&table()).unwrap())
+    );
+    assert_eq!(IdTable::from_json(&value.to_string()).unwrap(), t);
+    assert_eq!(
+        IdTable::from_json_tolerant(&value.to_string()).unwrap().0,
+        t
+    );
+    for extra in [r#""format":1"#, r#""min_reader":2"#, r#""unknown":true"#] {
+        let bad = format!("{{{extra},{}", &value.to_string()[1..]);
+        assert!(IdTable::from_json(&bad).is_err(), "{extra}");
+    }
+    value["min_reader"] = serde_json::json!(fablex_addrlib::ID_TABLE_READER_LEVEL + 1);
+    assert!(IdTable::from_json(&value.to_string()).is_err());
+}

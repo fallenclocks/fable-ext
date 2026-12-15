@@ -278,7 +278,22 @@ impl IdTable {
     /// Parses and validates a table from JSON text, refusing anything this build does
     /// not know. Tools that write tables use this, so nothing is lost on the way through.
     pub fn from_json(text: &str) -> Result<Self, AddrlibError> {
-        let table: Self = serde_json::from_str(text)?;
+        // Decode the marker alongside the strict table. Keep the original field
+        // stream so duplicate keys cannot disappear in a JSON Value round trip.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            #[serde(default)]
+            min_reader: u32,
+            #[serde(flatten)]
+            table: IdTable,
+        }
+        let Input { min_reader, table } = serde_json::from_str(text)?;
+        if min_reader > ID_TABLE_READER_LEVEL {
+            return Err(AddrlibError::InvalidTable(
+                "table needs a newer FableExt reader".into(),
+            ));
+        }
         table.validate()?;
         Ok(table)
     }
@@ -422,7 +437,20 @@ impl IdTable {
 
     /// Serializes to pretty JSON with a trailing newline (stable key order).
     pub fn to_json(&self) -> Result<String, AddrlibError> {
-        let mut text = serde_json::to_string_pretty(self)?;
+        #[derive(Serialize)]
+        struct WithHolds<'a> {
+            min_reader: u32,
+            #[serde(flatten)]
+            table: &'a IdTable,
+        }
+        let mut text = if self.builds.values().any(|b| !b.held.is_empty()) {
+            serde_json::to_string_pretty(&WithHolds {
+                min_reader: 2,
+                table: self,
+            })?
+        } else {
+            serde_json::to_string_pretty(self)?
+        };
         text.push('\n');
         Ok(text)
     }
@@ -558,12 +586,27 @@ impl IdTable {
 
     /// This table with the builds, revision and signatures of `anchors` (a result of
     /// [`Self::anchors`] after regeneration or repair). Descriptions, path arguments and
-    /// field metadata are kept; anchors this table does not define are ignored.
+    /// field metadata are kept. This internal projection expects this table's own
+    /// results. It cannot authenticate a title from a set of names.
     #[must_use]
     pub fn with_anchors(&self, anchors: &AnchorTable) -> Self {
+        if self.ids.len() != anchors.anchors.len()
+            || self.ids.iter().any(|(key, entry)| {
+                anchors
+                    .anchors
+                    .get(key)
+                    .is_none_or(|a| a.kind != entry.kind)
+            })
+        {
+            return self.clone();
+        }
         let mut out = self.clone();
         out.table_version = anchors.revision;
         out.builds = anchors.builds.clone();
+        for build in out.builds.values_mut() {
+            build.offsets.retain(|key, _| self.ids.contains_key(key));
+            build.held.retain(|key| self.ids.contains_key(key));
+        }
         for (name, entry) in &mut out.ids {
             if let Some(a) = anchors.anchors.get(name) {
                 entry.signatures = a.signatures.clone();

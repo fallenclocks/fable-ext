@@ -3,7 +3,9 @@
 //! `scan` and `regen` read a game EXE from local disk. Their outputs contain only ID
 //! names, RVAs and signature indices, never bytes from the EXE.
 
+mod package;
 mod preview;
+mod review_set;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -26,7 +28,10 @@ pub const EXIT_BROKEN_IDS: u8 = 2;
 /// Lowercase hex SHA-256 of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
+    digest_hex(&Sha256::digest(bytes))
+}
+
+fn digest_hex(digest: &[u8]) -> String {
     let mut out = String::with_capacity(64);
     for b in digest {
         let _ = write!(out, "{b:02x}");
@@ -60,14 +65,52 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             selection,
             review,
         } => {
-            let candidate = preview::convert(
+            let preview::Reviewed {
+                table: candidate, ..
+            } = preview::convert(
                 load_table(table)?,
                 &read(exe)?,
                 &read(bundle)?,
                 &read(selection)?,
                 &read(review)?,
             )?;
-            print_json(&candidate)?;
+            print!("{}", candidate.to_json().map_err(|e| e.to_string())?);
+            Ok(ExitCode::SUCCESS)
+        }
+        AddrlibCommand::PreviewPackage {
+            summary,
+            review_set,
+            bundle,
+            selection,
+            review,
+            table,
+            exe,
+            package,
+            library,
+            manifest_sha256,
+            parent_manifest,
+        } => {
+            let exe = read(exe)?;
+            let baseline = load_table(table)?;
+            let reviewed = match (review_set, bundle, selection, review) {
+                (Some(index), None, None, None) => {
+                    preview::verify_batches(baseline, &exe, review_set::load(index)?, true)?
+                }
+                (None, Some(b), Some(s), Some(r)) => {
+                    preview::verify(baseline, &exe, &read(b)?, &read(s)?, &read(r)?, true)?
+                }
+                _ => return Err("provide a review set or all three single-review files".into()),
+            };
+            let candidate = package::convert(
+                reviewed,
+                &exe,
+                library,
+                manifest_sha256,
+                &read(&package.join("manifest.json"))?,
+                &read(&package.join("table.shrt"))?,
+                parent_manifest.as_deref().map(read).transpose()?.as_deref(),
+            )?;
+            print!("{}", candidate.render(*summary)?);
             Ok(ExitCode::SUCCESS)
         }
         AddrlibCommand::Validate { table } => {

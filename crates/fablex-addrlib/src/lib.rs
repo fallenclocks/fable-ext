@@ -57,6 +57,9 @@ pub use sledgehammer_scan::pe;
 pub use sledgehammer_scan::rtti;
 /// Relative virtual addresses (from Sledgehammer).
 pub use sledgehammer_scan::rva;
+/// Read-only stripped address tables for offline review.
+#[cfg(feature = "patch-tools")]
+pub use sledgehammer_scan::shrt;
 /// Signature kinds and their resolution (from Sledgehammer).
 pub use sledgehammer_scan::sig;
 

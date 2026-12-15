@@ -6,6 +6,8 @@
 
 **Docs:** [fablex.dev](https://fablex.dev) has tutorials for Lua, Rust and C++, the player install guide and the full reference.
 
+For offline discovery, open this folder or [`sledgehammer.toml`](sledgehammer.toml) in Sledgehammer Desktop. The profile pairs the ForzaTech engine pack with the Fable directions. The expected filename `Fable.exe` is provisional. Confirm it against the installed game before indexing. Keep the generated `project.json` in a separate private project folder.
+
 ## Architecture & Strict Crate DAG
 
 FableExt strictly separates cross-platform core logic from Windows x64 / DirectX 12 runtime components and keeps engine binary formats isolated from core scene orchestration:

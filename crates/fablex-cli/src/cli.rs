@@ -421,6 +421,42 @@ pub enum AddrlibCommand {
         #[arg(long)]
         review: PathBuf,
     },
+    /// Cross-check a pinned address package against a reviewed Fable table. Prints JSON only.
+    PreviewPackage {
+        /// Print a location-free advisory report instead of the candidate table.
+        #[arg(long)]
+        summary: bool,
+        /// Private review-set index with adjacent per-selection export bundles.
+        #[arg(long, conflicts_with_all = ["bundle", "selection", "review"])]
+        review_set: Option<PathBuf>,
+        /// Original local export-review bundle.
+        #[arg(long, required_unless_present = "review_set")]
+        bundle: Option<PathBuf>,
+        /// Original selection bytes.
+        #[arg(long, required_unless_present = "review_set")]
+        selection: Option<PathBuf>,
+        /// Independent review decisions for the selection.
+        #[arg(long, required_unless_present = "review_set")]
+        review: Option<PathBuf>,
+        /// Baseline before preview-review, excluding this build.
+        #[arg(long)]
+        table: PathBuf,
+        /// Exact executable reviewed, read only.
+        #[arg(long)]
+        exe: PathBuf,
+        /// Directory containing manifest.json and table.shrt.
+        #[arg(long)]
+        package: PathBuf,
+        /// Trusted library namespace.
+        #[arg(long)]
+        library: String,
+        /// Lowercase SHA-256 of manifest.json obtained independently from the reviewer.
+        #[arg(long)]
+        manifest_sha256: String,
+        /// Previous manifest.json, required after release one.
+        #[arg(long)]
+        parent_manifest: Option<PathBuf>,
+    },
     /// Validate an ID table file.
     Validate {
         /// Path to `fablex-ids.json`.
