@@ -1,0 +1,55 @@
+{
+  "schema": "sledgehammer.run-directions/1",
+  "id": "fable",
+  "version": 1,
+  "maintained_in": "fallenclocks/fable-ext",
+  "game": { "pack": "forzatech", "title": "fable", "exe": "Fable.exe" },
+  "mode": "Single player. Fable is not out yet (early access 2027-02-18), so nobody has seen its screens or its key bindings: these directions list what fable-ext wants named and send no input. The states and the actions are written on day one, each from what a session shows.",
+  "never": [
+    "Never save, load or start a new game, and never change a setting. The developer loads the save before the session starts.",
+    "Never choose an entry in a menu, a shop or a conversation. Until an action for it is listed here, a session only looks.",
+    "If a cutscene, a conversation, a fight or a prompt to take part in something appears, answer unknown and stop. The developer puts the game back."
+  ],
+  "limits": { "max_minutes": 30, "max_actions": 300 },
+  "states": [
+    {
+      "id": "world",
+      "looks_like": "The game world with the hero under the player's control and no menu, map, conversation or prompt over it.",
+      "note": "Written before the game was out. Day one: say what marks this screen on a picture, such as where the health display sits."
+    }
+  ],
+  "start": "world",
+  "actions": [
+    {
+      "id": "idle",
+      "from": "world",
+      "to": "world",
+      "steps": [],
+      "settle_ms": 2500,
+      "note": "The matched negative every wish that starts in the world will need: the same wait with no input."
+    }
+  ],
+  "wishes": [
+    {
+      "id": "ui.pause_menu.open",
+      "domain": "ui",
+      "note": "The pause menu appearing: the event the overlay hint waits for, and the function that fills the menu's list of entries, after which the settings entry is added. Needs the key and a state for the menu."
+    },
+    {
+      "id": "ui.pause_menu.close",
+      "domain": "ui",
+      "note": "The pause menu going away, so the overlay window can close with it. Needs the key that leaves the menu without choosing anything."
+    },
+    {
+      "id": "ui.pause_menu.select",
+      "domain": "ui",
+      "note": "Where a chosen entry's action is run. Choosing an entry changes the game, so this waits for an entry that is safe to choose and to leave again."
+    },
+    {
+      "id": "character.equipment.change",
+      "domain": "character",
+      "note": "The function that runs when the hero puts on or takes off a piece of clothing: body packages and attachments follow it. Changing clothes means choosing in a menu, so it waits until that menu has states."
+    }
+  ],
+  "values": []
+}
