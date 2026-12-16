@@ -248,3 +248,22 @@ Use the original selection and decision files byte for byte. The command checks 
 Only the main EXE is supported. Keep aliases, evidence, contracts, dispatch selectors and content keys in the local review files. The function previews are limited to the synthetic instance getter with an explicit float output and the unsigned 32-bit setter used as a comparison. Neither is installed or callable through this command. The reserved world-load, save and load IDs require independent lifecycle and path evidence outside this format. They remain unavailable.
 
 Hashes check consistency within the provided files. They cannot authenticate a reviewer, reproduce the original project audit or prove a function safe to call. Use trusted local exports and keep candidate tables out of the runtime and release directories.
+
+## Sync from Sledgehammer Desktop (`package-sync-v1`)
+
+`sledgehammer.toml` at the repository root declares the `fable` Desktop profile and a data-only `[profiles.sync]` block targeting `data/addrlib/fablex-ids.json` under the `fablex.core` library namespace.
+
+To enable two-stage sync from Sledgehammer Desktop, place this profile directory under `profiles/fable-ext/` and copy the built `fablex` binary to `checkers/fable-ext.exe` beside `sledgehammer-desktop.exe`. Desktop runs `fablex sync-preview --json` during Stage 1:
+
+```sh
+fablex sync-preview --json \
+  --exe "<game>/Fable.exe" \
+  --baseline data/addrlib/fablex-ids.json \
+  --package "<staged>/dist/package" \
+  --library fablex.core \
+  --manifest-sha256 <64-hex-sha256> \
+  --out-candidate "<staged>/candidate.json"
+```
+
+`sync-preview` verifies the pinned manifest digest, executable hash, `.shrt` payload, optional `--parent-manifest` release chain, and optional `--requirements` contract, writes the validated candidate table strictly to `--out-candidate` (leaving `--baseline` untouched), and prints a `sledgehammer.sync-preview/1` diff summary. For brand-new `function`, `data`, or `vtable` IDs, it synthesizes and verifies fallback signatures directly against `--exe` and holds newly added IDs on historical builds (`min_reader: 2`) so older builds cannot silently fall back to unreviewed signatures. New `field_offset` IDs must be declared in `fablex-ids.json` first with `field.owner`, `field.type`, and a `field_disp` signature. Stage 2 in Sledgehammer Desktop commits only `data/addrlib/fablex-ids.json` to a new local branch (`sledgehammer/r<release>-<manifest8>`) and never pushes or edits `main`.
+
