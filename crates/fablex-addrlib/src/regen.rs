@@ -30,7 +30,7 @@ pub fn regenerate(
             .map(with_fx_code)
             .collect();
     }
-    let updated = table.with_anchors(&anchors);
+    let updated = table.with_anchors(&anchors).map_err(|e| e.to_string())?;
     updated.validate().map_err(|e| e.to_string())?;
     Ok((updated, report))
 }
