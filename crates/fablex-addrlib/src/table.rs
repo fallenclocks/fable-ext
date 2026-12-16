@@ -50,6 +50,10 @@ pub const ID_TABLE_FORMAT: u32 = 1;
 /// level is below `n` leaves that table or that ID out. Whoever adds a key that changes
 /// what an older build would do with the parts it does understand raises the level in
 /// the same change; keys that are safe to ignore need no level.
+///
+/// The writer ([`IdTable::to_json`]) stamps the top-level `min_reader` from
+/// `IdTable::required_reader_level`. Whoever raises this level adds the rule that asks
+/// for it there, in the same change, or tables that need the new level go out unmarked.
 pub const ID_TABLE_READER_LEVEL: u32 = 2;
 // Level 2: a build's `held` list (IDs withheld on that build because patch day's
 // independent roads disagreed). A reader that ignored it would resolve a held ID from
@@ -156,6 +160,22 @@ pub struct IdTable {
     /// Known builds keyed by lowercase hex SHA-256 of the game EXE.
     #[serde(default)]
     pub builds: BTreeMap<String, BuildEntry>,
+}
+
+/// What [`IdTable::from_json`] deserializes: the top-level `min_reader` marker and the
+/// fields of [`IdTable`], with the same serde attributes. Keep the two in step; the full
+/// struct literal in `from_json` fails to compile when a field is missing here.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTable {
+    #[serde(default)]
+    min_reader: u32,
+    format: u32,
+    game: String,
+    table_version: u32,
+    ids: BTreeMap<String, IdEntry>,
+    #[serde(default)]
+    builds: BTreeMap<String, BuildEntry>,
 }
 
 /// What [`IdTable::from_json_tolerant`] left out of a table it accepted.
@@ -278,7 +298,33 @@ impl IdTable {
     /// Parses and validates a table from JSON text, refusing anything this build does
     /// not know. Tools that write tables use this, so nothing is lost on the way through.
     pub fn from_json(text: &str) -> Result<Self, AddrlibError> {
-        let table: Self = serde_json::from_str(text)?;
+        // Read through a mirror of `IdTable` plus the top-level marker. A mirror (and not
+        // `#[serde(flatten)]`) keeps serde's own errors at the line they happened on,
+        // which matters for tables edited by hand.
+        let raw: RawTable = serde_json::from_str(text)?;
+        if raw.min_reader > ID_TABLE_READER_LEVEL {
+            return Err(AddrlibError::InvalidTable(format!(
+                "this table {}",
+                reader_level_error(u64::from(raw.min_reader))
+            )));
+        }
+        // A full struct literal: a field added to `IdTable` fails to compile here until
+        // `RawTable` follows.
+        let RawTable {
+            min_reader: _,
+            format,
+            game,
+            table_version,
+            ids,
+            builds,
+        } = raw;
+        let table = Self {
+            format,
+            game,
+            table_version,
+            ids,
+            builds,
+        };
         table.validate()?;
         Ok(table)
     }
@@ -420,11 +466,36 @@ impl IdTable {
         Self::from_json_tolerant(&std::fs::read_to_string(path)?)
     }
 
-    /// Serializes to pretty JSON with a trailing newline (stable key order).
+    /// Serializes to pretty JSON with a trailing newline (stable key order). A table
+    /// that needs a reader level (see `required_reader_level`) gets a top-level
+    /// `"min_reader"` as its first key; any other table is written without it.
     pub fn to_json(&self) -> Result<String, AddrlibError> {
-        let mut text = serde_json::to_string_pretty(self)?;
+        #[derive(Serialize)]
+        struct Marked<'a> {
+            min_reader: u32,
+            #[serde(flatten)]
+            table: &'a IdTable,
+        }
+        let mut text = match self.required_reader_level() {
+            0 => serde_json::to_string_pretty(self)?,
+            level => serde_json::to_string_pretty(&Marked {
+                min_reader: level,
+                table: self,
+            })?,
+        };
         text.push('\n');
         Ok(text)
+    }
+
+    /// The lowest table reader level that reads this table correctly: 0 when every
+    /// reader does, 2 when a build holds an ID (an older reader would resolve a held ID
+    /// from its signatures). Add the rule for a new level here.
+    fn required_reader_level(&self) -> u32 {
+        if self.builds.values().any(|b| !b.held.is_empty()) {
+            2
+        } else {
+            0
+        }
     }
 
     /// Validates semantic rules that serde cannot express.
@@ -556,11 +627,45 @@ impl IdTable {
         }
     }
 
-    /// This table with the builds, revision and signatures of `anchors` (a result of
+    /// This table with the revision, builds and signatures of `anchors` (a result of
     /// [`Self::anchors`] after regeneration or repair). Descriptions, path arguments and
-    /// field metadata are kept; anchors this table does not define are ignored.
-    #[must_use]
-    pub fn with_anchors(&self, anchors: &AnchorTable) -> Self {
+    /// field metadata are kept.
+    ///
+    /// Refuses with [`AddrlibError::InvalidTable`], applying nothing, when the anchors
+    /// do not belong to this table: an ID has no anchor, an anchor has another kind than
+    /// its ID, an anchor is not an ID of this table, or a build stores an offset or a
+    /// hold for a key this table does not define. A table must not take another
+    /// project's anchors, and a silent no-op would let patch day report success while
+    /// writing nothing.
+    pub fn with_anchors(&self, anchors: &AnchorTable) -> Result<Self, AddrlibError> {
+        let bad = |msg: String| Err(AddrlibError::InvalidTable(msg));
+        for (name, entry) in &self.ids {
+            match anchors.anchors.get(name) {
+                None => return bad(format!("anchors have no anchor for ID \"{name}\"")),
+                Some(a) if a.kind != entry.kind => {
+                    return bad(format!(
+                        "anchor \"{name}\" is a {:?} but the ID is a {:?}",
+                        a.kind, entry.kind
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(name) = anchors.anchors.keys().find(|k| !self.ids.contains_key(*k)) {
+            return bad(format!("anchor \"{name}\" is not an ID of this table"));
+        }
+        for (sha, build) in &anchors.builds {
+            if let Some(key) = build.offsets.keys().find(|k| !self.ids.contains_key(*k)) {
+                return bad(format!(
+                    "build {sha} stores an offset for \"{key}\", which is not an ID of this table"
+                ));
+            }
+            if let Some(key) = build.held.iter().find(|k| !self.ids.contains_key(*k)) {
+                return bad(format!(
+                    "build {sha} holds \"{key}\", which is not an ID of this table"
+                ));
+            }
+        }
         let mut out = self.clone();
         out.table_version = anchors.revision;
         out.builds = anchors.builds.clone();
@@ -569,7 +674,7 @@ impl IdTable {
                 entry.signatures = a.signatures.clone();
             }
         }
-        out
+        Ok(out)
     }
 
     /// Returns the latest build only if its identity is unambiguous.
@@ -597,15 +702,20 @@ fn note_unknown_keys(
     }
 }
 
+/// The refusal for a `min_reader` above this build's level (shared by both readers).
+fn reader_level_error(level: u64) -> String {
+    format!(
+        "needs a newer FableExt (table reader level {level}, this build has level {ID_TABLE_READER_LEVEL})"
+    )
+}
+
 /// `Ok` when `obj` asks for no more than this build's table reader level.
 fn check_min_reader(obj: &Map<String, Value>) -> Result<(), String> {
     match obj.get("min_reader") {
         None => Ok(()),
         Some(value) => match value.as_u64() {
             Some(level) if level <= u64::from(ID_TABLE_READER_LEVEL) => Ok(()),
-            Some(level) => Err(format!(
-                "needs a newer FableExt (table reader level {level}, this build has level {ID_TABLE_READER_LEVEL})"
-            )),
+            Some(level) => Err(reader_level_error(level)),
             None => Err("has a \"min_reader\" that is not a whole number".to_owned()),
         },
     }
