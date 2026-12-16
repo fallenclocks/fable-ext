@@ -16,3 +16,4 @@ pub mod pack;
 pub mod recon;
 pub mod run;
 pub mod survey;
+pub mod sync_preview;

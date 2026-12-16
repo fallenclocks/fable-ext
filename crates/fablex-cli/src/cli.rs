@@ -54,6 +54,41 @@ pub enum Commands {
     /// Developer tool: export typed metadata observations for Sledgehammer's offline
     /// discovery, or check an exchange file. Reads the game folder only; prints counts only.
     Observations(ObservationsArgs),
+    /// Sledgehammer Desktop `package-sync-v1` checker: read-only preview that projects a
+    /// verified address package onto a baseline ID table and writes a staged candidate JSON.
+    SyncPreview(SyncPreviewArgs),
+}
+
+/// Arguments for `fablex sync-preview` (Sledgehammer Desktop `package-sync-v1` protocol).
+#[derive(Debug, Clone, Args)]
+pub struct SyncPreviewArgs {
+    /// Emit pure `sledgehammer.sync-preview/1` JSON on stdout (required).
+    #[arg(long)]
+    pub json: bool,
+    /// Exact game executable matched by the address package (read-only).
+    #[arg(long, value_name = "PATH")]
+    pub exe: PathBuf,
+    /// Existing baseline `fablex-ids.json` inside the framework checkout (never modified).
+    #[arg(long, value_name = "PATH")]
+    pub baseline: PathBuf,
+    /// Directory containing staged `manifest.json` and `table.shrt`.
+    #[arg(long, value_name = "DIR")]
+    pub package: PathBuf,
+    /// Expected package library identifier (for example `fablex.core`).
+    #[arg(long, value_name = "NAME")]
+    pub library: String,
+    /// Expected lowercase SHA-256 hex digest of `<package>/manifest.json`.
+    #[arg(long, value_name = "HEX")]
+    pub manifest_sha256: String,
+    /// Destination path for the generated candidate `fablex-ids.json` (must not overwrite baseline).
+    #[arg(long, value_name = "PATH")]
+    pub out_candidate: PathBuf,
+    /// Previous release's `manifest.json`, required for releases after release 1.
+    #[arg(long, value_name = "PATH")]
+    pub parent_manifest: Option<PathBuf>,
+    /// Optional client feature requirements JSON checked against the package.
+    #[arg(long, value_name = "PATH")]
+    pub requirements: Option<PathBuf>,
 }
 
 /// Arguments for `fablex observations`.
