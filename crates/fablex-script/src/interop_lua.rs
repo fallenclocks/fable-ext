@@ -10,7 +10,7 @@ use std::sync::Arc;
 use mlua::{Error as LuaError, MultiValue, Result as LuaResult, Table, Value};
 use serde_json::Value as JsonValue;
 
-use crate::interop::{InteropError, InteropInvoker, ProviderKind};
+use crate::interop::{ContractInvoker, GatherRule, InteropError, InteropInvoker, ProviderKind};
 use crate::runtime::{HostShared, ModVmHandle};
 use crate::sandbox::{json_to_lua, lua_to_json};
 
@@ -221,6 +221,168 @@ pub(crate) fn build_interop_table(
             meta.raw_set("__metatable", false)?;
             proxy.set_metatable(Some(meta))?;
             Ok(MultiValue::from_vec(vec![Value::Table(proxy)]))
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+/// Lua surface for shared contracts (`fablex.contracts.provide`, `ask`, `list`; `F-74`).
+pub(crate) fn build_contracts_table(
+    vm: &Arc<ModVmHandle>,
+    host: &Arc<HostShared>,
+) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    // fablex.contracts.provide(name, handler) or provide(name, gather_rule, handler)
+    let weak_vm = Arc::downgrade(vm);
+    let weak_host = Arc::downgrade(host);
+    tbl.raw_set(
+        "provide",
+        lua.create_function(move |_, args: MultiValue| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            let Some(host_ref) = weak_host.upgrade() else {
+                return Err(LuaError::RuntimeError("script host unloaded".to_owned()));
+            };
+            let mut it = args.into_iter();
+            let Some(Value::String(name_s)) = it.next() else {
+                return Err(LuaError::RuntimeError(
+                    "fablex.contracts.provide: expected contract name string as first argument"
+                        .to_owned(),
+                ));
+            };
+            let name = name_s.to_str()?.to_owned();
+            let (gather_override, func) = match (it.next(), it.next()) {
+                (Some(Value::Function(f)), None) => (None, f),
+                (Some(Value::String(rule_s)), Some(Value::Function(f))) => {
+                    let rule_str = rule_s.to_str()?.to_owned();
+                    let rule = GatherRule::parse(&rule_str).ok_or_else(|| {
+                        LuaError::RuntimeError(format!(
+                            "fablex.contracts.provide '{name}': unknown gather rule '{rule_str}' (expected any, all, sum, min, max, list, first)"
+                        ))
+                    })?;
+                    (Some(rule), f)
+                }
+                _ => {
+                    return Err(LuaError::RuntimeError(format!(
+                        "fablex.contracts.provide '{name}': expected (name, handler) or (name, gather_rule, handler)"
+                    )));
+                }
+            };
+
+            let token = vm_ref.register_lua_value(Value::Function(func))?;
+            let provider_vm = Arc::downgrade(&vm_ref);
+            let provider_host = Arc::downgrade(&host_ref);
+            let cname = name.clone();
+            let invoker: ContractInvoker = Arc::new(move |query: &JsonValue| {
+                let host = provider_host
+                    .upgrade()
+                    .ok_or_else(|| InteropError::ProviderUnavailable(cname.clone()))?;
+                let res = host.invoke_interop(&provider_vm, &cname, "ask", |v| {
+                    let Ok(f) = v
+                        .lua
+                        .named_registry_value::<Table>("__fablex_callbacks")
+                        .and_then(|t| t.raw_get::<mlua::Function>(token))
+                    else {
+                        return Ok(None);
+                    };
+                    let lua_query = json_to_lua(&v.lua, query)?;
+                    let out: Value = f.call(lua_query)?;
+                    lua_to_json(&out).map(Some)
+                });
+                if let Err(InteropError::Handler { ref message, .. }) = res {
+                    if let Some(vm_live) = provider_vm.upgrade() {
+                        let diag = fablex_scene::Diagnostic::new(
+                            fablex_scene::ErrorCode::FxE401,
+                            fablex_scene::Severity::Error,
+                            format!("contract '{cname}' provider '{}' raised: {message}", vm_live.mod_id),
+                            vec![vm_live.mod_id.clone()],
+                            "Shared contract provider threw an error and took a supervisor strike.",
+                            "Fix the contract handler so it returns a valid value without raising.",
+                        );
+                        host.report_mod_fault(&vm_live, crate::frame::Fault::ScriptError, diag);
+                    }
+                }
+                res
+            });
+            let rule = host_ref
+                .interop
+                .provide_contract(
+                    &vm_ref.mod_id,
+                    &name,
+                    gather_override,
+                    ProviderKind::Lua,
+                    invoker,
+                )
+                .map_err(|e| {
+                    vm_ref.release_lua_value(token);
+                    LuaError::RuntimeError(format!("fablex.contracts.provide: {e}"))
+                })?;
+            Ok(rule.as_str().to_owned())
+        })?,
+    )?;
+
+    // fablex.contracts.ask(name, query?, default_gather_rule?) -> gathered value
+    let caller = vm.mod_id.clone();
+    let weak_host = Arc::downgrade(host);
+    tbl.raw_set(
+        "ask",
+        lua.create_function(
+            move |lua_ref, (name, query, rule): (String, Option<Value>, Option<String>)| {
+                let Some(host_ref) = weak_host.upgrade() else {
+                    return Err(LuaError::RuntimeError("script host unloaded".to_owned()));
+                };
+                let default_rule = match rule {
+                    None => None,
+                    Some(ref r) => Some(GatherRule::parse(r).ok_or_else(|| {
+                        LuaError::RuntimeError(format!(
+                            "fablex.contracts.ask '{name}': unknown gather rule '{r}'"
+                        ))
+                    })?),
+                };
+                let json_query = match query {
+                    None | Some(Value::Nil) => JsonValue::Null,
+                    Some(v) => lua_to_json(&v)?,
+                };
+                let ans = host_ref
+                    .interop
+                    .ask_contract(&caller, &name, &json_query, default_rule, |prov_mod, msg| {
+                        host_ref.record_log(
+                            prov_mod,
+                            "warn",
+                            format!("contract '{name}' provider '{prov_mod}' failed and was skipped: {msg}"),
+                        );
+                    })
+                    .map_err(|e| LuaError::RuntimeError(format!("fablex.contracts.ask: {e}")))?;
+                json_to_lua(lua_ref, &ans)
+            },
+        )?,
+    )?;
+
+    // fablex.contracts.list() -> [{ name, gather, providers }]
+    let weak_host = Arc::downgrade(host);
+    tbl.raw_set(
+        "list",
+        lua.create_function(move |lua_ref, ()| {
+            let out = lua_ref.create_table()?;
+            let Some(host_ref) = weak_host.upgrade() else {
+                return Ok(out);
+            };
+            for (idx, info) in host_ref.interop.list_contracts().into_iter().enumerate() {
+                let row = lua_ref.create_table()?;
+                row.raw_set("name", info.name)?;
+                row.raw_set("gather", info.gather.as_str())?;
+                let provs = lua_ref.create_table()?;
+                for (p_idx, p) in info.providers.into_iter().enumerate() {
+                    provs.raw_set(p_idx + 1, p)?;
+                }
+                row.raw_set("providers", provs)?;
+                out.raw_set(idx + 1, row)?;
+            }
+            Ok(out)
         })?,
     )?;
 

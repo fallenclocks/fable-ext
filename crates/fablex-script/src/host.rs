@@ -257,6 +257,28 @@ impl ScriptHost {
             .store(state.as_u8(), std::sync::atomic::Ordering::Release);
     }
 
+    /// Installs the core toast sink invoked by the `ShowToast` actuator (`F-75`).
+    pub fn set_toast_sink(&self, sink: Option<crate::actuators::ToastSink>) {
+        *self
+            .shared
+            .toast_sink
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = sink;
+    }
+
+    /// Executes an actuator request on behalf of `mod_id` through the single actuator door
+    /// (shared by Lua `fablex.act.*` and native C ABI `FablexHostApi::actuate`; `F-75`).
+    #[must_use]
+    pub fn actuate(
+        &self,
+        mod_id: &str,
+        name: &str,
+        args: &JsonValue,
+    ) -> fablex_bridge_api::ActuatorOutcome {
+        let mod_ix = fablex_bridge_api::breadcrumbs::mod_index(mod_id);
+        crate::actuators::execute_actuator(&self.shared, mod_id, mod_ix, name, args)
+    }
+
     /// Disables the given mods for the active save (e.g. `FX-E409` co-save schema downgrade),
     /// suspending their pipeline handlers and releasing their leases while keeping their state
     /// and parked co-save data intact. Calling again on another save load re-enables mods that

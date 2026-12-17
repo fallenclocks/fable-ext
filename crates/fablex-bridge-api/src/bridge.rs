@@ -140,6 +140,13 @@ pub trait EngineBridge: Send + Sync {
     fn actor_world(&self) -> Option<&dyn ActorWorld> {
         None
     }
+
+    /// Engine-side actuator execution surface (`F-75`), or `None` when no engine-backed
+    /// actuators are wired on this build. Core actuators (`ShowToast`, mod-owned `SetWorldFlag`)
+    /// always work regardless.
+    fn query_actuators(&self) -> Option<&dyn crate::actuators::ActuatorBridge> {
+        None
+    }
 }
 
 /// Capability-gated facade exposing the six `0.x-experimental` Fable RPG domains.

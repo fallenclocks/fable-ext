@@ -220,6 +220,8 @@ pub(crate) struct HostShared {
     /// Supervisor lifecycle events (`ModSuspended`) queued outside `run_frame` to be drained
     /// into the next [`crate::FrameReport`] (`F-43`).
     pub pending_frame_events: Mutex<Vec<FrameEvent>>,
+    /// Core toast sink backing the `ShowToast` actuator (`F-75`, wired to `NoticeQueue` in runtime).
+    pub toast_sink: RwLock<Option<crate::actuators::ToastSink>>,
 }
 
 impl HostShared {
@@ -274,6 +276,7 @@ impl HostShared {
             gameplay_arbiter: Mutex::new(crate::gameplay::GameplayArbiter::default()),
             content: RwLock::new(None),
             pending_frame_events: Mutex::new(Vec::new()),
+            toast_sink: RwLock::new(None),
         }
     }
 

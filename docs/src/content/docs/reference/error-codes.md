@@ -184,3 +184,4 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-W420` | `warn` | A per-actor co-save write was refused because it would go over `cosave.actor_limit_kib` for that actor or `cosave.mod_actor_limit_mib` for the mod. The Lua call raises an error. |
 | `FX-W430` | `warn` | The supervisor temporarily suspended a mod (skipping callbacks/timers/pipelines and releasing leases) after repeated faults within the strike window. |
 | `FX-I430` | `info` | A suspended mod's cooldown ended and the supervisor resumed running it. |
+| `FX-W431` | `warn` | The asset breaker refused a mismatched asset at mount time (`AssetRefused`) or disabled a single suspected file after three consecutive crashes (`_runtime/asset_strikes.json`). |

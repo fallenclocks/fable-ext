@@ -27,6 +27,62 @@
       "steps": [],
       "settle_ms": 2500,
       "note": "The matched negative every wish that starts in the world will need: the same wait with no input."
+    },
+    {
+      "id": "buy_item",
+      "from": "world",
+      "to": "world",
+      "steps": [],
+      "settle_ms": 2500,
+      "note": "Draft before launch (F-73): buy one item from a merchant. Steps are filled in on day one."
+    },
+    {
+      "id": "sell_item",
+      "from": "world",
+      "to": "world",
+      "steps": [],
+      "settle_ms": 2500,
+      "note": "Draft before launch (F-73): sell one item to a merchant. Steps are filled in on day one."
+    },
+    {
+      "id": "take_damage",
+      "from": "world",
+      "to": "world",
+      "steps": [],
+      "settle_ms": 2500,
+      "note": "Draft before launch (F-73): let an enemy land one hit on the hero. Steps are filled in on day one."
+    },
+    {
+      "id": "deal_damage",
+      "from": "world",
+      "to": "world",
+      "steps": [],
+      "settle_ms": 2500,
+      "note": "Draft before launch (F-73): land one melee or ranged hit on an enemy. Steps are filled in on day one."
+    },
+    {
+      "id": "gain_gold",
+      "from": "world",
+      "to": "world",
+      "steps": [],
+      "settle_ms": 2500,
+      "note": "Draft before launch (F-73): pick up or receive gold. Steps are filled in on day one."
+    },
+    {
+      "id": "equip_item",
+      "from": "world",
+      "to": "world",
+      "steps": [],
+      "settle_ms": 2500,
+      "note": "Draft before launch (F-73): equip or swap one garment or weapon. Steps are filled in on day one."
+    },
+    {
+      "id": "open_inventory",
+      "from": "world",
+      "to": "world",
+      "steps": [],
+      "settle_ms": 2500,
+      "note": "Draft before launch (F-73): open the hero inventory screen. Steps are filled in on day one."
     }
   ],
   "wishes": [
@@ -49,6 +105,36 @@
       "id": "character.equipment.change",
       "domain": "character",
       "note": "The function that runs when the hero puts on or takes off a piece of clothing: body packages and attachments follow it. Changing clothes means choosing in a menu, so it waits until that menu has states."
+    },
+    {
+      "id": "economy.buy_item",
+      "domain": "economy",
+      "note": "Draft before launch (F-73): merchant purchase path revealing price calculation and inventory add (action: buy_item, negative: idle)."
+    },
+    {
+      "id": "economy.sell_item",
+      "domain": "economy",
+      "note": "Draft before launch (F-73): merchant sale path revealing sell-price calculation and gold credit (action: sell_item, negative: idle)."
+    },
+    {
+      "id": "combat.take_damage",
+      "domain": "combat",
+      "note": "Draft before launch (F-73): incoming damage application revealing the hero object and health field (action: take_damage, negative: idle)."
+    },
+    {
+      "id": "combat.deal_damage",
+      "domain": "combat",
+      "note": "Draft before launch (F-73): outgoing damage calculation backing the combat.damage seam (action: deal_damage, negative: idle)."
+    },
+    {
+      "id": "economy.gain_gold",
+      "domain": "economy",
+      "note": "Draft before launch (F-73): gold mutation function backing AdjustGold and the canary check (action: gain_gold, negative: idle)."
+    },
+    {
+      "id": "ui.inventory.open",
+      "domain": "ui",
+      "note": "Draft before launch (F-73): inventory screen open handler (action: open_inventory, negative: idle)."
     }
   ],
   "values": []

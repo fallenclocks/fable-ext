@@ -1207,5 +1207,15 @@
     "player_steps": [],
     "author_fix": "",
     "audience": "status"
+  },
+  {
+    "code": "FX-W431",
+    "title": "A mod asset file was refused or disabled as suspected",
+    "meaning": "FableExt skipped mounting one asset file because its content did not match its file extension or because it was served right before three consecutive crashes. The rest of the mod keeps running and the game reads its own copy of that file.",
+    "player_steps": [
+      "Update the mod, or run `fablex doctor --reset-asset-strikes` to try the file again."
+    ],
+    "author_fix": "Re-export the named asset in the expected ForzaTech format and verify it with `fablex check`.",
+    "audience": "author"
   }
 ]

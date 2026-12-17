@@ -538,6 +538,10 @@ pub const CATALOG: &[CodeHelp] = &[
         "The mod's temporary suspension window ended and the supervisor resumed its callbacks and pipeline handlers.",
         [],
         ""),
+    help!("FX-W431", Author, "A mod asset file was refused or disabled as suspected",
+        "FableExt skipped mounting one asset file because its content did not match its file extension or because it was served right before three consecutive crashes. The rest of the mod keeps running and the game reads its own copy of that file.",
+        ["Update the mod, or run `fablex doctor --reset-asset-strikes` to try the file again."],
+        "Re-export the named asset in the expected ForzaTech format and verify it with `fablex check`."),
 ];
 
 /// Looks up a code, case-insensitively (`fx-e304` works).

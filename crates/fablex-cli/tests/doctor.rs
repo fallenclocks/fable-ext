@@ -715,3 +715,54 @@ fn proxy_still_carries_the_marker_strings() {
     assert!(src.contains("pub const BOOT_PATH_ENV: &str = \"FABLEX_PROXY_BOOT\";"));
     assert!(src.contains(".join(\"fablex_core.dll\")"));
 }
+
+#[test]
+fn asset_strikes_report_and_reset_flag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let strikes_path = game.join("FableExtMods/_runtime/asset_strikes.json");
+    write(
+        &strikes_path,
+        br#"{
+          "schema": "fablex.asset-strikes/1",
+          "files": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+              "mod_id": "bad_tex_mod",
+              "vpath": "media/textures/hero.swatchbin",
+              "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "consecutive_crashes": 3,
+              "disabled": true
+            }
+          }
+        }"#,
+    );
+
+    let r = doctor(&game);
+    let c = check(&r, "asset_strikes");
+    assert_eq!(c.status, Status::Warn);
+    assert!(c.codes.contains(&"FX-W431".to_owned()));
+    assert!(text(c).contains("suspected"), "{c:#?}");
+    assert!(text(c).contains("bad_tex_mod"), "{c:#?}");
+
+    // `fablex doctor --reset-asset-strikes` clears the file so the next check has no warning.
+    let exe = env!("CARGO_BIN_EXE_fablex");
+    let out = Command::new(exe)
+        .args(["doctor", "--reset-asset-strikes", "--game-dir"])
+        .arg(&game)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !strikes_path.exists(),
+        "asset_strikes.json should be removed by --reset-asset-strikes"
+    );
+    let r_after = doctor(&game);
+    assert!(
+        !r_after.checks.iter().any(|c| c.id == "asset_strikes"),
+        "expected no asset_strikes warning after reset"
+    );
+}

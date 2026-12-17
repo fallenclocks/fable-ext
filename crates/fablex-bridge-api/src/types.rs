@@ -40,13 +40,31 @@ impl Default for GameBuildInfo {
     }
 }
 
+/// Whether an [`OverrideSource::InMemory`] payload may be materialized to disk when the
+/// active VFS layer only supports loose-file path redirection (`F-71`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpillPolicy {
+    /// Mod-authored bytes that may be spilled to `_runtime/cache/` by the loose-file VFS layer.
+    #[default]
+    Allowed,
+    /// Game-derived or decrypted bytes that must stay strictly in memory (D11): refused by
+    /// the loose-file layer and served only by an in-memory engine mount layer.
+    Never,
+}
+
 /// Backing data source for a mounted virtual asset override.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverrideSource {
     /// Redirects the virtual asset to a file on disk (e.g., loose `assets/` or `_runtime/cache/`).
     FilePath(PathBuf),
     /// Serves pre-materialized bytes directly from memory (compatible with DirectStorage memory source).
-    InMemory(Arc<[u8]>),
+    InMemory {
+        /// Raw override payload bytes.
+        bytes: Arc<[u8]>,
+        /// Whether the loose-file VFS layer may spill these bytes to disk (`F-71`).
+        spill: SpillPolicy,
+    },
 }
 
 impl OverrideSource {
@@ -56,10 +74,34 @@ impl OverrideSource {
         Self::FilePath(path.into())
     }
 
-    /// Constructs a memory-backed [`OverrideSource::InMemory`].
+    /// Constructs a memory-backed [`OverrideSource::InMemory`] with [`SpillPolicy::Allowed`].
     #[must_use]
     pub fn in_memory(bytes: impl Into<Arc<[u8]>>) -> Self {
-        Self::InMemory(bytes.into())
+        Self::InMemory {
+            bytes: bytes.into(),
+            spill: SpillPolicy::Allowed,
+        }
+    }
+
+    /// Constructs a memory-backed [`OverrideSource::InMemory`] with [`SpillPolicy::Never`].
+    ///
+    /// Used for data derived from game assets (decision D11): the loose-file VFS layer
+    /// refuses to spill these bytes to disk.
+    #[must_use]
+    pub fn in_memory_no_spill(bytes: impl Into<Arc<[u8]>>) -> Self {
+        Self::InMemory {
+            bytes: bytes.into(),
+            spill: SpillPolicy::Never,
+        }
+    }
+
+    /// Constructs a memory-backed [`OverrideSource::InMemory`] with an explicit [`SpillPolicy`].
+    #[must_use]
+    pub fn in_memory_with_policy(bytes: impl Into<Arc<[u8]>>, spill: SpillPolicy) -> Self {
+        Self::InMemory {
+            bytes: bytes.into(),
+            spill,
+        }
     }
 }
 

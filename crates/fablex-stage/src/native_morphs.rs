@@ -216,6 +216,7 @@ mod tests {
             pipelines: Arc::new(fablex_scene::PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            actuator: None,
         });
         let api = mgr.host_api_for_tests();
         let set = api.morph_set.expect("morph_set");

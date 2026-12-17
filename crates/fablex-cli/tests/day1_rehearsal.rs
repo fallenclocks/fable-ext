@@ -306,7 +306,7 @@ fn forzatech_pack_directions_and_manifest_rehearsal() {
     assert!(pack.titles.iter().any(|t| t.id == "fable"));
     assert_eq!(
         directions["wishes"].as_array().expect("wishes array").len(),
-        4
+        10
     );
 
     // 3. Verify ForzaTech recognition + hazard gating on synthetic install folders.
@@ -759,4 +759,143 @@ fn forzatech_day1_and_day2_patch_rehearsal_end_to_end() {
         Rva(b1.health_offset)
     );
     assert_ne!(b1.pause_open, b2.pause_open);
+}
+
+fn push_varint(buf: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v != 0 {
+            byte |= 0x80;
+        }
+        buf.push(byte);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn push_zigzag(buf: &mut Vec<u8>, v: i64) {
+    let zz = ((v << 1) ^ (v >> 63)) as u64;
+    push_varint(buf, zz);
+}
+
+fn push_str(buf: &mut Vec<u8>, s: &str) {
+    push_varint(buf, s.len() as u64);
+    buf.extend_from_slice(s.as_bytes());
+}
+
+fn build_synthetic_shtrace(exe_sha256: &str, base_qpc: u64, freq: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"SHTRACE1");
+    push_varint(&mut out, 2); // version
+    push_varint(&mut out, 100); // window_ms
+    push_str(&mut out, exe_sha256);
+
+    // Event 0x03 at t=0: qpc_anchor "<base_qpc>:<freq>"
+    out.push(0x03);
+    push_zigzag(&mut out, 0);
+    push_str(&mut out, "qpc_anchor");
+    push_str(&mut out, &format!("{base_qpc}:{freq}"));
+
+    // 400 windows of 100 ms each (40 seconds total) so 5 trials with 3s baselines fit cleanly.
+    let mut prev_t: i64 = 0;
+    for w in 0..400u64 {
+        let t = (w * 100) as i64;
+        out.push(0x01); // window
+        push_zigzag(&mut out, t - prev_t);
+        prev_t = t;
+        push_varint(&mut out, 10); // samples
+        push_varint(&mut out, 1); // 1 stack hit
+        push_varint(&mut out, 0x1000); // rva delta
+        push_varint(&mut out, 1); // count
+        push_varint(&mut out, 1); // 1 leaf hit
+        push_varint(&mut out, 0x1000);
+        push_varint(&mut out, 1);
+    }
+    out
+}
+
+#[test]
+fn f73_action_marks_import_into_sledgehammer_plan() {
+    use fablex_script::action_marks::{ActionMarkConfig, ActionMarkController, MarkClock};
+    use sledgehammer_discover::marks::{
+        import_marks_to_plan, parse_action_marks, ImportMarksOptions,
+    };
+    use sledgehammer_discover::run_directions::Directions;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    struct StepClock {
+        qpc: AtomicU64,
+        freq: u64,
+    }
+    impl MarkClock for StepClock {
+        fn now_qpc(&self) -> u64 {
+            self.qpc.load(Ordering::Relaxed)
+        }
+        fn qpc_frequency(&self) -> u64 {
+            self.freq
+        }
+    }
+
+    let root = repo_root();
+    let dir_bytes = fs::read(root.join("run-directions/fable.json")).expect("read fable.json");
+    // Real run-directions/fable.json must pass Sledgehammer's own Directions::parse!
+    let directions = Directions::parse(&dir_bytes).expect("Directions::parse fable.json");
+
+    let tmp = TempDir::new().expect("tempdir");
+    let exe_sha = "4b1e7c0a9d2f3e5a6b7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c";
+    let freq = 10_000_000u64;
+    let base_qpc = 900_000_000_000u64;
+    let clock = Arc::new(StepClock {
+        qpc: AtomicU64::new(base_qpc + 5_000_000), // t = 500 ms
+        freq,
+    });
+    let marks_path = tmp.path().join("session.jsonl");
+    let dir_str = std::str::from_utf8(&dir_bytes).expect("utf8 fable.json");
+    let config =
+        ActionMarkConfig::from_directions_json(marks_path.clone(), exe_sha.to_owned(), dir_str)
+            .expect("ActionMarkConfig");
+    let mut ctrl = ActionMarkController::new(config, Arc::clone(&clock) as Arc<dyn MarkClock>);
+
+    // Record 5 full trials of `buy_item` (baseline + action) via ActionMarkController.
+    let mut frame = 100u64;
+    for t in 0..5u64 {
+        let start_ms = 500 + t * 5_000;
+        clock
+            .qpc
+            .store(base_qpc + start_ms * (freq / 1000), Ordering::Relaxed);
+        ctrl.start("buy_item", frame).expect("start buy_item");
+        // Advance 3.1 seconds past baseline window -> transitions to awaiting action end.
+        clock.qpc.store(
+            base_qpc + (start_ms + 3_100) * (freq / 1000),
+            Ordering::Relaxed,
+        );
+        frame += 186;
+        let _ = ctrl.tick(3.1, frame).expect("baseline tick");
+        // Perform action and end trial 500 ms later.
+        clock.qpc.store(
+            base_qpc + (start_ms + 3_600) * (freq / 1000),
+            Ordering::Relaxed,
+        );
+        frame += 30;
+        let _ = ctrl.press_key(frame).expect("end trial");
+    }
+
+    let marks_bytes = fs::read(&marks_path).expect("read marks.jsonl");
+    let parsed = parse_action_marks(&marks_bytes).expect("Sledgehammer parse_action_marks");
+    let trace_bytes = build_synthetic_shtrace(exe_sha, base_qpc, freq);
+
+    let imported = import_marks_to_plan(
+        &parsed,
+        &directions,
+        &trace_bytes,
+        "buy_item",
+        &ImportMarksOptions::default(),
+    )
+    .expect("import_marks_to_plan must accept FableExt marks file");
+    assert!(imported.trace_had_qpc_anchor);
+    assert_eq!(imported.positive_trials, 5);
+    assert_eq!(imported.negative_trials, 5);
 }

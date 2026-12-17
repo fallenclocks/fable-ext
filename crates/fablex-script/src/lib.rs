@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod action_marks;
+pub mod actuators;
 pub mod api_docs;
 pub mod api_json;
 mod bindings;

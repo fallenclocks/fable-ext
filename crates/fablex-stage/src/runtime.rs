@@ -227,6 +227,8 @@ pub struct FablexUserFlags {
     /// `dev.game_build_override`: pretend to be this game build for `game_build_range`
     /// checks (for testing mods against a future build). Not for players.
     pub game_build_override: Option<String>,
+    /// `dev.mark_key`: optional hotkey (no default) driving action-mark trial boundaries (`F-73`).
+    pub mark_key: Option<String>,
     /// `ui.fallback_fonts` (default `true`) and `ui.fallback_font_path`.
     pub overlay_fonts: forzatech_bridge::config::OverlayFontConfig,
     /// `core.runtime`: which plumbing this session runs on (`FX-W004` when the setting
@@ -246,6 +248,7 @@ impl FablexUserFlags {
             .unwrap_or(false);
 
         let mut game_build_override = None;
+        let mut mark_key = None;
         let mut console_enabled = true;
         let mut console_hotkey = None;
         let mut overlay_fonts = forzatech_bridge::config::OverlayFontConfig::default();
@@ -309,6 +312,12 @@ impl FablexUserFlags {
                 .and_then(|t| t.get("game_build_override"))
                 .and_then(toml::Value::as_str)
                 .map(str::to_owned);
+            mark_key = val
+                .get("dev")
+                .and_then(|t| t.get("mark_key"))
+                .and_then(toml::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
         }
 
         Self {
@@ -320,6 +329,7 @@ impl FablexUserFlags {
             explorer_enabled,
             explorer_hotkey,
             game_build_override,
+            mark_key,
             overlay_fonts,
             core_runtime,
         }
@@ -554,8 +564,11 @@ pub(crate) fn stage0_armed(
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("cache"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("crash_reports"));
-    // Nothing from this session is in the cache yet: clear what earlier sessions left.
-    let pruned = crate::cache_prune::prune_runtime_cache(&mods_dir.join("_runtime").join("cache"));
+    // Clear ephemeral cache files and age out content-addressed objects unused >10 boots (F-70).
+    let pruned = crate::cache_prune::prune_runtime_cache_by_age(
+        &mods_dir.join("_runtime").join("cache"),
+        crate::content_cache::MAX_UNUSED_BOOTS,
+    );
     if pruned.files > 0 {
         info!(
             "cleared {} stale file(s) ({} KiB) from _runtime/cache",
@@ -789,12 +802,20 @@ pub(crate) fn stage0_armed(
     fablex_bridge_api::breadcrumbs::set_load_order(&outcome.report.load_order);
 
     // Patched cache files and VFS overrides must be live before the game opens any file.
+    let build_key = identity
+        .info
+        .exe_sha256
+        .as_deref()
+        .unwrap_or(identity.info.exe_version.as_str());
     if let Err(err) = materialize_cache_and_vfs(
         &mods_dir,
         &outcome.patched_documents,
         &outcome.vfs,
+        &outcome.report.load_order,
+        build_key,
         &bridge,
         &mut tx,
+        None,
     ) {
         let report = tx.rollback(err.clone(), outcome.report.load_order.clone());
         bridge.shutdown();
@@ -1011,6 +1032,24 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         );
     }
     script_host.set_content(Some(Arc::new(rt.content.without_mods(&rt.disabled_mods))));
+    {
+        let notices_for_toast = Arc::clone(&rt.notices);
+        script_host.set_toast_sink(Some(Arc::new(move |mod_id, title, message| {
+            let text = if title.is_empty() {
+                message.to_owned()
+            } else {
+                format!("{title}: {message}")
+            };
+            let frame = notices_for_toast.current_frame();
+            notices_for_toast.push(
+                "TOAST",
+                Some(mod_id.to_owned()),
+                crate::notices::NoticeSeverity::Info,
+                text,
+                frame,
+            );
+        })));
+    }
     script_host
         .pipelines()
         .set_pinned_winners(rt.boot_cfg.pipeline_winners.clone());
@@ -1053,6 +1092,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             merged_configs.insert(resolved.mod_id.clone(), merged);
         }
     }
+    let sh_for_act = Arc::clone(&script_host);
     let mut native_plugins = NativePluginManager::new(NativeHostContext {
         event_bus: Arc::clone(script_host.event_bus()),
         cosave: Arc::clone(script_host.cosave()),
@@ -1064,6 +1104,9 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         pipelines: Arc::clone(script_host.pipelines()),
         interop_state: crate::native_interop::NativeInteropState::default(),
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+        actuator: Some(Arc::new(move |mod_id, name, args| {
+            sh_for_act.actuate(mod_id, name, args)
+        })),
     });
     native_plugins.set_supervisor_policy(fablex_script::SupervisorPolicy {
         window_frames: rt.boot_cfg.supervisor.window_frames,
@@ -3278,41 +3321,122 @@ fn reconcile_content_ids(rt: &mut StageRuntime, saved: &BTreeMap<String, u32>) -
     lines
 }
 
+#[allow(clippy::too_many_arguments)]
 fn materialize_cache_and_vfs(
     mods_dir: &Path,
     patched_docs: &BTreeMap<VPath, DataDocument>,
     vfs: &fablex_scene::VfsRegistry,
+    load_order: &[String],
+    build_identity: &str,
     bridge: &Arc<ForzaTechBridge>,
     tx: &mut TransactionLog,
+    notices: Option<&crate::notices::NoticeQueue>,
 ) -> Result<(), String> {
     let cache_dir = mods_dir.join("_runtime").join("cache");
     fs::create_dir_all(&cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
+
+    let mut content_cache = crate::content_cache::ContentCache::open_for_boot(&cache_dir);
+    let fablex_version = env!("CARGO_PKG_VERSION");
 
     // Every override goes into one batch: the bridge rebuilds its redirect index once, so
     // boot time grows linearly with the number of replaced files. Patched documents come
     // first and asset layers after them, so an asset layer for the same path wins.
     let mut mounts: Vec<(VPath, OverrideSource)> = Vec::with_capacity(patched_docs.len());
     for (vpath, doc) in patched_docs {
-        let rel = vpath.as_str().trim_start_matches('/');
-        let out_file = cache_dir.join(rel);
-        if let Some(parent) = out_file.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create cache parent: {e}"))?;
-        }
-        // The cache must hold the real container the game reads, not our JSON model.
-        // TODO(#22): pass the decrypted base document once the runtime read hook exists, so
-        // the output keeps the shipped file's string and attribute order.
-        let serialized = fablex_bxml::data_to_bxml_document(doc)
-            .and_then(|bxml| bxml.to_bytes())
-            .map_err(|e| format!("serialize patched doc '{vpath}' as .bxml: {e}"))?;
-        fs::write(&out_file, &serialized)
-            .map_err(|e| format!("write cache file {}: {e}", out_file.display()))?;
-        tx.record_cache_file(out_file.clone());
-        mounts.push((vpath.clone(), OverrideSource::FilePath(out_file)));
+        let doc_json =
+            serde_json::to_vec(doc).map_err(|e| format!("hash patched doc '{vpath}': {e}"))?;
+        let doc_digest = crate::content_cache::blake3_hex(&doc_json);
+        let key = crate::content_cache::compute_cache_key(
+            crate::content_cache::CachedKind::AuthoredDoc,
+            vpath.as_str(),
+            &[(vpath.as_str().to_owned(), doc_digest)],
+            load_order,
+            fablex_version,
+            build_identity,
+        );
+        // Content-addressed object under `_runtime/cache/objects/` (F-70): verified on read,
+        // rebuilt automatically if corrupted, never stores game-derived decrypted bytes (D11).
+        let (_bytes, obj_path, _hit) = content_cache.get_or_build(
+            &key,
+            vpath.as_str(),
+            crate::content_cache::CachedKind::AuthoredDoc,
+            || {
+                fablex_bxml::data_to_bxml_document(doc)
+                    .and_then(|bxml| bxml.to_bytes())
+                    .map_err(|e| format!("serialize patched doc '{vpath}' as .bxml: {e}"))
+            },
+        )?;
+        mounts.push((vpath.clone(), OverrideSource::FilePath(obj_path)));
     }
+
     let active_layers = vfs.active_overrides();
+    // Digest all VFS override sources through the metadata-backed memo (warm boot reads
+    // file metadata only) and evaluate the F-72 asset breaker before mounting.
+    let mut candidates = Vec::with_capacity(active_layers.len());
+    let mut layer_digests: Vec<Option<String>> = Vec::with_capacity(active_layers.len());
     for layer in &active_layers {
-        mounts.push((layer.vpath.clone(), layer.source.clone()));
+        let digest = match &layer.source {
+            OverrideSource::FilePath(p) => content_cache.memo_mut().digest_file(p).ok(),
+            OverrideSource::InMemory { bytes, .. } => Some(crate::content_cache::blake3_hex(bytes)),
+        };
+        if let Some(ref d) = digest {
+            candidates.push(crate::asset_breaker::AssetCandidate {
+                mod_id: layer.mod_id.clone(),
+                vpath: layer.vpath.as_str().to_owned(),
+                digest: d.clone(),
+            });
+        }
+        layer_digests.push(digest);
     }
+
+    let mut strikes = crate::asset_breaker::AssetStrikes::load(mods_dir);
+    let ingested = strikes.ingest_crash_reports(mods_dir, &candidates, notices);
+    if !ingested.is_empty() || !strikes.files.is_empty() {
+        let _ = strikes.save(mods_dir);
+    }
+
+    let mut mounted_vfs_layers = 0usize;
+    for (layer, digest) in active_layers.iter().zip(layer_digests.iter()) {
+        if let Some(d) = digest.as_deref() {
+            if let Some(entry) = strikes.is_disabled(layer.vpath.as_str(), d) {
+                warn!(
+                    code = "FX-W431",
+                    mod_id = %layer.mod_id,
+                    vpath = %layer.vpath,
+                    crashes = entry.consecutive_crashes,
+                    "Skipping suspected asset disabled by crash strikes; falling back to game file"
+                );
+                continue;
+            }
+        }
+        if let Err(reason) =
+            crate::asset_breaker::validate_override_source(layer.vpath.as_str(), &layer.source)
+        {
+            warn!(
+                code = "FX-W431",
+                mod_id = %layer.mod_id,
+                vpath = %layer.vpath,
+                fault = "asset_refused",
+                "{reason}"
+            );
+            if let Some(q) = notices {
+                q.push(
+                    "FX-W431",
+                    Some(layer.mod_id.clone()),
+                    crate::notices::NoticeSeverity::Warn,
+                    format!(
+                        "Refused mismatched asset '{}' from mod '{}': {reason}",
+                        layer.vpath, layer.mod_id
+                    ),
+                    0,
+                );
+            }
+            continue;
+        }
+        mounts.push((layer.vpath.clone(), layer.source.clone()));
+        mounted_vfs_layers += 1;
+    }
+
     let mount_count = mounts.len();
     let handles = bridge
         .mount_virtual_overrides(mounts)
@@ -3323,10 +3447,15 @@ fn materialize_cache_and_vfs(
         format!("{mount_count} boot overrides"),
     );
 
+    if let Err(err) = content_cache.save() {
+        warn!("failed saving content cache index/memo: {err}");
+    }
+
     let manifest_cache = cache_dir.join("cache_index.json");
     let index_json = serde_json::json!({
         "patched_targets": patched_docs.keys().map(|v| v.as_str()).collect::<Vec<_>>(),
-        "vfs_layers": active_layers.len(),
+        "vfs_layers": mounted_vfs_layers,
+        "boot_seq": content_cache.boot_seq(),
     })
     .to_string();
     fs::write(&manifest_cache, index_json)
@@ -3358,12 +3487,21 @@ fn remount_without_disabled(rt: &mut StageRuntime, old_tx: TransactionLog) -> Tr
         rt.disabled_mods.iter().cloned(),
     );
     let mut tx = TransactionLog::new();
+    let build_key = rt
+        .identity
+        .info
+        .exe_sha256
+        .as_deref()
+        .unwrap_or(rt.identity.info.exe_version.as_str());
     let line = match materialize_cache_and_vfs(
         &rt.mods_dir,
         &isolated.outcome.patched_documents,
         &isolated.outcome.vfs,
+        &isolated.outcome.report.load_order,
+        build_key,
         &rt.bridge,
         &mut tx,
+        Some(&rt.notices),
     ) {
         Ok(()) => serde_json::json!({
             "code": "FX-I005",

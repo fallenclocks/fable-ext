@@ -1129,3 +1129,83 @@ if player then
   end
 end
 '''
+
+# fablex.contracts -----------------------------------------------------------------------------
+
+["fablex.contracts.provide"]
+errors = "Raises an error for an invalid contract name, mismatched gather rule, or non-function handler."
+example = '''
+fablex.contracts.provide("contract.heat_source", function(query)
+  return (query and query.radius or 0) >= 2.0
+end)
+'''
+
+["fablex.contracts.ask"]
+errors = "Raises an error for an invalid contract name or unknown gather rule."
+example = '''
+local warm = fablex.contracts.ask("contract.heat_source", { position = { 0, 0, 0 }, radius = 3.0 })
+fablex.log.info("near heat source: " .. tostring(warm))
+'''
+
+["fablex.contracts.list"]
+example = '''
+for _, info in ipairs(fablex.contracts.list()) do
+  fablex.log.info(info.name .. " (" .. info.gather .. "): " .. #info.providers .. " provider(s)")
+end
+'''
+
+# fablex.act -----------------------------------------------------------------------------------
+
+["fablex.act.call"]
+example = '''
+local out = fablex.act.call("ShowToast", { message = "Hello from actuator door" })
+fablex.log.info("status: " .. out.status .. " (" .. out.persistence .. ")")
+'''
+
+["fablex.act.adjust_gold"]
+example = '''
+local out = fablex.act.adjust_gold(25, "example:reward")
+fablex.log.info("adjust_gold: " .. out.status)
+'''
+
+["fablex.act.spawn_item"]
+example = '''
+local out = fablex.act.spawn_item("fable:health_potion", 1)
+fablex.log.info("spawn_item: " .. out.status)
+'''
+
+["fablex.act.modify_stat"]
+example = '''
+local out = fablex.act.modify_stat("fable:strength", 15.0)
+fablex.log.info("modify_stat: " .. out.status)
+'''
+
+["fablex.act.set_npc_attitude"]
+example = '''
+local out = fablex.act.set_npc_attitude("fable:merchant_01", 25.0)
+fablex.log.info("set_npc_attitude: " .. out.status)
+'''
+
+["fablex.act.show_toast"]
+example = '''
+local out = fablex.act.show_toast("Quest updated", "Journal")
+fablex.log.info("show_toast: " .. out.status)
+'''
+
+["fablex.act.play_stock_emote"]
+example = '''
+local out = fablex.act.play_stock_emote("hero", "fable:emote_wave")
+fablex.log.info("play_stock_emote: " .. out.status)
+'''
+
+["fablex.act.set_world_flag"]
+example = '''
+local out = fablex.act.set_world_flag("example:bridge_repaired", true)
+fablex.log.info("set_world_flag: " .. out.status)
+'''
+
+["fablex.act.register_interact_prompt"]
+example = '''
+local out = fablex.act.register_interact_prompt("fable:notice_board_01", "Read Notices")
+fablex.log.info("register_interact_prompt: " .. out.status)
+'''

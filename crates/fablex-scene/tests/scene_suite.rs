@@ -1117,7 +1117,7 @@ fn vfs_registry_and_check_mods_dir_end_to_end() {
     vfs.mount_asset(
         "asset_mod",
         vpath.clone(),
-        OverrideSource::InMemory(Arc::from(&b"raw"[..])),
+        OverrideSource::in_memory(&b"raw"[..]),
     );
     assert!(vfs
         .diagnostics()
@@ -1307,7 +1307,7 @@ fn transaction_log_lifo_rollback_and_commit() {
 
     let vpath = VPath::new("data/test.bxml").unwrap();
     let ov = bridge
-        .mount_virtual_override(&vpath, OverrideSource::InMemory(Arc::from(&b"v1"[..])))
+        .mount_virtual_override(&vpath, OverrideSource::in_memory(&b"v1"[..]))
         .unwrap();
     let cb = bridge
         .register_callback(HookPoint::Tick, 0, Arc::new(|_| HookControl::Continue))

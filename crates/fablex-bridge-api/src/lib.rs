@@ -11,6 +11,7 @@
 #![deny(missing_docs)]
 
 pub mod actors;
+pub mod actuators;
 pub mod breadcrumbs;
 pub mod bridge;
 pub mod capabilities;
@@ -40,6 +41,11 @@ pub const CRATE_NAME: &str = "fablex-bridge-api";
 pub use actors::{
     ActorEvent, ActorEventKind, ActorFacts, ActorHandle, ActorWorld, AgeClass, EquippedItem,
     ACTOR_TOPIC_PREFIX,
+};
+pub use actuators::{
+    adjust_gold_result, validate_actuator_request, ActuatorBridge, ActuatorKind, ActuatorOutcome,
+    ActuatorRefusalReason, ActuatorRequest, ActuatorStatus, PersistenceClass, MAX_GOLD_DELTA,
+    MAX_TOAST_BYTES,
 };
 pub use bridge::{EngineBridge, FableRpgBridge};
 pub use capabilities::{
@@ -105,7 +111,8 @@ pub use seams::{
 };
 pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
-    HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, UiPanelHandle,
+    HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, SpillPolicy,
+    UiPanelHandle,
 };
 pub use value_pipeline::{
     format_chain, resolve as resolve_value, Contribution, FixedTrace, Op, Phase,

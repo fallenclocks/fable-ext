@@ -240,6 +240,7 @@ mod tests {
             pipelines: Arc::new(fablex_scene::PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            actuator: None,
         });
         (mgr, leases, fx)
     }

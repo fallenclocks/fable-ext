@@ -1,0 +1,20 @@
+{
+  "schema": "fablex.contract-spec/1",
+  "name": "contract.economy.tax",
+  "status": "experimental-draft",
+  "gather": "sum",
+  "neutral": 0.0,
+  "description": "Sums regional tax rate addends contributed by mods for a settlement or region.",
+  "query": {
+    "type": "object",
+    "required": ["region"],
+    "properties": {
+      "region": { "type": "string", "minLength": 1 },
+      "kind": { "type": "string" }
+    }
+  },
+  "answer": {
+    "type": "number",
+    "description": "Fractional tax rate addend (for example 0.05 for +5%)."
+  }
+}

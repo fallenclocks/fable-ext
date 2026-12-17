@@ -232,6 +232,10 @@ pub struct DoctorArgs {
     /// Do not hash the game `.exe` (faster; skips the game version check).
     #[arg(long)]
     pub no_hash: bool,
+    /// Clear `_runtime/asset_strikes.json` so suspected assets disabled after repeated crashes
+    /// are tried again on the next launch (`F-72`).
+    #[arg(long)]
+    pub reset_asset_strikes: bool,
     /// Print the report as JSON (for Vortex, MO2 and bug reports).
     #[arg(long)]
     pub json: bool,

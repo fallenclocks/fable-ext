@@ -31,6 +31,8 @@ pub const CORE_CAPABILITIES: &[&str] = &[
     "cosave.pairing",
     "patch.set_if_default",
     "pipeline.v1",
+    "actuator.show_toast",
+    "actuator.set_world_flag",
 ];
 
 /// Every documented capability name. The reference page's table is checked against this list.
@@ -128,6 +130,46 @@ pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
     CapabilityInfo {
         name: "cosave.isolation",
         meaning: "Mod-range content is stripped before the game writes its save and restored afterwards.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "actuator.adjust_gold",
+        meaning: "The `AdjustGold` actuator is wired on this build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "actuator.spawn_item",
+        meaning: "The `SpawnItem` actuator is wired on this build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "actuator.modify_stat",
+        meaning: "The `ModifyStat` actuator is wired on this build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "actuator.set_npc_attitude",
+        meaning: "The `SetNpcAttitude` actuator is wired on this build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "actuator.show_toast",
+        meaning: "The `ShowToast` actuator delivers core runtime toast notices.",
+        always: true,
+    },
+    CapabilityInfo {
+        name: "actuator.play_stock_emote",
+        meaning: "The `PlayStockEmote` actuator is wired on this build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "actuator.set_world_flag",
+        meaning: "The `SetWorldFlag` actuator stores mod-owned `<mod_id>:<flag>` flags in the co-save.",
+        always: true,
+    },
+    CapabilityInfo {
+        name: "actuator.register_interact_prompt",
+        meaning: "The `RegisterInteractPrompt` actuator is wired on this build.",
         always: false,
     },
 ];
@@ -259,7 +301,7 @@ mod tests {
         assert!(set.has("bodies.assign"));
         assert_eq!(
             serde_json::to_string(&set).unwrap(),
-            r#"["bodies.assign","core.interop","core.leases","cosave.actor","cosave.pairing","patch.set_if_default","pipeline.v1"]"#
+            r#"["actuator.set_world_flag","actuator.show_toast","bodies.assign","core.interop","core.leases","cosave.actor","cosave.pairing","patch.set_if_default","pipeline.v1"]"#
         );
     }
 }

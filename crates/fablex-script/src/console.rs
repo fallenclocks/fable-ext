@@ -48,12 +48,13 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use fablex_bridge_api::Explorer;
 use fablex_scene::{Diagnostic, Severity};
 use serde_json::Value as JsonValue;
 
+use crate::action_marks::ActionMarkController;
 use crate::host::ScriptHost;
 use crate::runtime::ModVmStatus;
 
@@ -266,6 +267,7 @@ pub struct Console {
     host: Arc<ScriptHost>,
     ids: Option<Arc<dyn IdSource>>,
     explorer: Option<Arc<dyn Explorer>>,
+    action_marks: Option<Arc<Mutex<ActionMarkController>>>,
     lines: VecDeque<ConsoleLine>,
     capacity: usize,
     dropped: u64,
@@ -309,6 +311,7 @@ impl Console {
             host,
             ids: None,
             explorer: None,
+            action_marks: None,
             lines: VecDeque::new(),
             capacity: line_capacity.max(1),
             dropped: 0,
@@ -337,6 +340,18 @@ impl Console {
     pub fn with_explorer(mut self, explorer: Arc<dyn Explorer>) -> Self {
         self.explorer = Some(explorer);
         self
+    }
+
+    /// Attaches an [`ActionMarkController`] backing the `mark` command (`F-73`).
+    #[must_use]
+    pub fn with_action_marks(mut self, controller: Arc<Mutex<ActionMarkController>>) -> Self {
+        self.action_marks = Some(controller);
+        self
+    }
+
+    /// Replaces or attaches the [`ActionMarkController`] at runtime.
+    pub fn set_action_marks(&mut self, controller: Option<Arc<Mutex<ActionMarkController>>>) {
+        self.action_marks = controller;
     }
 
     /// Sets the minimum level shown for log and diagnostic lines.
@@ -524,6 +539,7 @@ impl Console {
             "inspect" => self.cmd_inspect(rest),
             "actor" => self.cmd_actor(rest),
             "trace" => self.cmd_trace(rest),
+            "mark" => self.cmd_mark(rest),
             "clear" => {
                 self.lines.clear();
                 self.dirty = true;
@@ -567,11 +583,63 @@ impl Console {
         self.out("actor explain <who>   say which mod and rule set an actor's body and more (who: player or a handle)");
         self.out("trace <seam> [count]  trace a value pipeline seam and print recent evaluations");
         self.out(
+            "mark <action|press|stop|status|list>  record action-mark trials for Sledgehammer",
+        );
+        self.out(
             "reload <mod_id>       reload a Lua mod from disk (also brings back a quarantined mod)",
         );
         self.out("clear                 clear the console");
         self.out("lua <code>            run Lua in the console VM (plain input does too)");
         self.out("run <mod_id> <code>   run Lua inside a mod's VM (errors quarantine that mod)");
+    }
+
+    fn cmd_mark(&mut self, rest: &str) {
+        let Some(ctrl) = self.action_marks.clone() else {
+            self.out_error(
+                "action marks are not enabled in this session (configure run-directions and dev session)",
+            );
+            return;
+        };
+        let (sub, _) = split_word(rest);
+        let frame = u64::from(fablex_bridge_api::breadcrumbs::current_frame());
+        let mut guard = ctrl.lock().unwrap_or_else(|e| e.into_inner());
+        match sub {
+            "" | "status" => {
+                let s = guard.status();
+                drop(guard);
+                self.out(&format!("mark: {s}"));
+            }
+            "list" => {
+                let actions = guard.valid_actions();
+                drop(guard);
+                if actions.is_empty() {
+                    self.out("no markable actions listed in run-directions");
+                } else {
+                    self.out(&format!("markable actions: {}", actions.join(", ")));
+                }
+            }
+            "press" => {
+                let res = guard.press_key(frame);
+                drop(guard);
+                match res {
+                    Ok(msg) => self.out(&msg),
+                    Err(e) => self.out_error(&e),
+                }
+            }
+            "stop" => {
+                let msg = guard.stop();
+                drop(guard);
+                self.out(&msg);
+            }
+            action => {
+                let res = guard.start(action, frame);
+                drop(guard);
+                match res {
+                    Ok(msg) => self.out(&msg),
+                    Err(e) => self.out_error(&e),
+                }
+            }
+        }
     }
 
     fn cmd_trace(&mut self, rest: &str) {

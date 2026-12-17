@@ -98,6 +98,12 @@ impl NoticeQueue {
         guard.active.retain(|n| frame <= n.expires_at_frame);
     }
 
+    /// Returns the most recently reported frame number.
+    #[must_use]
+    pub fn current_frame(&self) -> u64 {
+        self.current_frame.load(Ordering::Acquire)
+    }
+
     /// Pushes a notice with [`DEFAULT_NOTICE_TTL_FRAMES`], logging it unconditionally.
     pub fn push(
         &self,

@@ -77,6 +77,7 @@ export const sidebar = [
         label: 'Native SDK & runtime',
         items: [
           { label: 'ABI, C/C++/Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
+          { label: 'Shared Contracts & Actuators', slug: 'reference/contracts' },
           { label: 'Address Library & Hooks', slug: 'reference/address-library' },
           { label: 'Actor control leases', slug: 'reference/leases' },
           { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },

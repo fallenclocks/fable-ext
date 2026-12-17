@@ -1,0 +1,30 @@
+{
+  "schema": "fablex.contract-spec/1",
+  "name": "contract.reputation.deed",
+  "status": "experimental-draft",
+  "gather": "list",
+  "neutral": [],
+  "description": "Collects reputation and gossip effects emitted for a named deed.",
+  "query": {
+    "type": "object",
+    "required": ["deed"],
+    "properties": {
+      "deed": { "type": "string", "minLength": 1 },
+      "region": { "type": "string" },
+      "magnitude": { "type": "number" }
+    }
+  },
+  "answer": {
+    "type": "array",
+    "items": {
+      "type": "object",
+      "required": ["axis", "delta"],
+      "properties": {
+        "axis": { "type": "string" },
+        "delta": { "type": "number" },
+        "scope": { "type": "string" }
+      }
+    },
+    "description": "List of reputation effects contributed by this mod."
+  }
+}

@@ -48,8 +48,11 @@ extern "C" {
     ) -> i32;
 }
 
+/// Callback invoked by `FablexHostApi::actuate` (`F-75`).
+pub type NativeActuatorFn =
+    Arc<dyn Fn(&str, &str, &serde_json::Value) -> fablex_bridge_api::ActuatorOutcome + Send + Sync>;
+
 /// Shared host state exposed through [`FablexHostApi`] to Tier 3 native plugins.
-#[derive(Debug)]
 pub struct NativeHostContext {
     /// Shared inter-mod event bus.
     pub event_bus: Arc<EventBus>,
@@ -71,6 +74,17 @@ pub struct NativeHostContext {
     pub interop_state: crate::native_interop::NativeInteropState,
     /// Native pipeline handle ownership bookkeeping (`handle -> mod_id`).
     pub pipeline_state: crate::native_pipelines::NativePipelineState,
+    /// Single actuator door shared with Lua's `fablex.act.*` (`F-75`).
+    pub actuator: Option<NativeActuatorFn>,
+}
+
+impl std::fmt::Debug for NativeHostContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeHostContext")
+            .field("domain_available", &self.domain_available)
+            .field("has_actuator", &self.actuator.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// The config TOML a native plugin reads through `get_config_toml`: the mod's
@@ -183,6 +197,7 @@ impl NativePluginManager {
             pipeline_register: Some(crate::native_pipelines::host_pipeline_register),
             pipeline_remove: Some(crate::native_pipelines::host_pipeline_remove),
             pipeline_constant: Some(crate::native_pipelines::host_pipeline_constant),
+            actuate: Some(host_actuate),
         });
         Self {
             plugins: Vec::new(),
@@ -1081,6 +1096,52 @@ unsafe extern "C" fn host_query_domain(
     core::ptr::null()
 }
 
+unsafe extern "C" fn host_actuate(
+    host_ctx: *mut c_void,
+    mod_id: FablexStr,
+    name: FablexStr,
+    args_json: FablexStr,
+    out_buf: *mut u8,
+    buf_cap: usize,
+    out_len: *mut usize,
+) -> FablexStatus {
+    let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+        return FablexStatus::ErrInvalidArg;
+    };
+    let (Ok(mod_str), Ok(name_str), Ok(args_str)) = (
+        unsafe { mod_id.as_str() },
+        unsafe { name.as_str() },
+        unsafe { args_json.as_str() },
+    ) else {
+        return FablexStatus::ErrInvalidArg;
+    };
+    let args: serde_json::Value = if args_str.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        let Ok(parsed) = serde_json::from_str(args_str) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        parsed
+    };
+    let outcome = match &ctx.actuator {
+        Some(f) => f(mod_str, name_str, &args),
+        None => {
+            let persistence = fablex_bridge_api::ActuatorKind::parse(name_str)
+                .map_or(fablex_bridge_api::PersistenceClass::Ephemeral, |k| {
+                    k.default_persistence()
+                });
+            fablex_bridge_api::ActuatorOutcome::unavailable(
+                persistence,
+                format!("actuator '{name_str}' is unavailable in this host context"),
+            )
+        }
+    };
+    let Ok(bytes) = serde_json::to_vec(&outcome) else {
+        return FablexStatus::ErrInternal;
+    };
+    unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+}
+
 pub(crate) unsafe fn copy_bytes_two_call(
     bytes: &[u8],
     out_buf: *mut u8,
@@ -1149,6 +1210,7 @@ mod interop_tests {
             pipelines: Arc::new(fablex_scene::PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            actuator: None,
         });
         (mgr, interop)
     }
@@ -1501,6 +1563,7 @@ mod config_merge_tests {
             pipelines: Arc::new(PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            actuator: None,
         });
         mgr.set_notices(Arc::clone(&notices));
         mgr.set_supervisor_policy(SupervisorPolicy {
@@ -1563,5 +1626,58 @@ mod config_merge_tests {
             notices.history()
         );
         set_active(None);
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn host_actuate_round_trips_through_sdk_host_api() {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        use fablex_bridge_api::{EngineBridge, LeaseService, MockEngineBridge};
+        use fablex_scene::PipelineRegistry;
+        use fablex_script::{ScriptHost, ScriptHostOptions};
+        use fablex_sdk::{CoSaveStore, HostApi};
+
+        use super::{NativeHostContext, NativePluginManager};
+
+        let bridge = Arc::new(MockEngineBridge::new().with_mock_actuators());
+        let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
+        let script_host = Arc::new(ScriptHost::new(ScriptHostOptions {
+            engine_bridge: Arc::clone(&bridge) as Arc<dyn EngineBridge>,
+            multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: Arc::clone(&cosave),
+            config_override_dir: None,
+        }));
+        let sh = Arc::clone(&script_host);
+        let mgr = NativePluginManager::new(NativeHostContext {
+            event_bus: Arc::clone(script_host.event_bus()),
+            cosave: Arc::clone(&cosave),
+            merged_configs: Mutex::new(BTreeMap::new()),
+            domain_available: [false; 6],
+            interop: Arc::clone(script_host.interop()),
+            leases: Arc::new(LeaseService::new()),
+            morphs: crate::native_morphs::test_morph_host(),
+            pipelines: Arc::new(PipelineRegistry::new()),
+            interop_state: crate::native_interop::NativeInteropState::default(),
+            pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            actuator: Some(Arc::new(move |m, n, a| sh.actuate(m, n, a))),
+        });
+
+        let api_ptr: *const fablex_abi::FablexHostApi = mgr.host_api_for_tests();
+        let sdk = unsafe { HostApi::from_raw(api_ptr) }
+            .expect("valid host api")
+            .with_mod_id("native_hero")
+            .expect("valid mod id");
+        let raw_json = sdk
+            .actuate(
+                "AdjustGold",
+                r#"{"amount": 100, "reason": "native_hero:loot"}"#,
+            )
+            .expect("actuate AdjustGold");
+        let parsed: serde_json::Value = serde_json::from_str(&raw_json).expect("outcome JSON");
+        assert_eq!(parsed["status"], "accepted");
+        assert_eq!(parsed["persistence"], "vanilla_state");
+        assert_eq!(parsed["result"]["applied"], 100);
     }
 }

@@ -624,6 +624,50 @@ impl<'a> HostApi<'a> {
         Ok(handle)
     }
 
+    /// Invokes a named actuator (`AdjustGold`, `SpawnItem`, `ModifyStat`, `SetNpcAttitude`,
+    /// `ShowToast`, `PlayStockEmote`, `SetWorldFlag`, `RegisterInteractPrompt`) through the
+    /// host's single actuator door (`F-75`), returning the UTF-8 JSON `ActuatorOutcome`.
+    #[allow(unsafe_code)]
+    pub fn actuate(&self, name: &str, args_json: &str) -> Result<String, SdkError> {
+        let Some(mod_id) = self.mod_id else {
+            return Err(SdkError::InvalidArgument {
+                context: "HostApi::actuate",
+                detail: "HostApi has no bound mod_id; use with_mod_id()".to_owned(),
+            });
+        };
+        if name.trim().is_empty() {
+            return Err(SdkError::InvalidArgument {
+                context: "HostApi::actuate",
+                detail: "actuator name must not be empty".to_owned(),
+            });
+        }
+        let Some(f) = self.raw.actuate else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "actuate",
+            });
+        };
+        let bytes = read_host_bytes("actuate", false, |buf_ptr, buf_cap, out_len| {
+            // SAFETY: Validated host vtable; slices and `out_len` are valid for the call.
+            unsafe {
+                f(
+                    self.raw.host_ctx,
+                    FablexStr::from_str(mod_id),
+                    FablexStr::from_str(name),
+                    FablexStr::from_str(args_json),
+                    buf_ptr,
+                    buf_cap,
+                    out_len,
+                )
+            }
+        })?
+        .unwrap_or_default();
+        String::from_utf8(bytes).map_err(|source| SdkError::InvalidUtf8 {
+            operation: "actuate",
+            source,
+        })
+    }
+
     /// Returns a host-backed co-save handle scoped to the bound `mod_id`.
     ///
     /// Returns [`SdkError::InvalidArgument`] if no `mod_id` is bound to this [`HostApi`].

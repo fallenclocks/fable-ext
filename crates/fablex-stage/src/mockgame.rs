@@ -522,6 +522,7 @@ pub fn run(options: &MockOptions) -> MockReport {
                 fablex_bridge_api::CAPABILITY_LEASE_AI_PAUSE,
                 fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,
             ])
+            .with_mock_actuators()
             .with_mock_content()
             .with_cosave_isolation()
             .with_mock_actors(),
@@ -629,6 +630,7 @@ pub fn run(options: &MockOptions) -> MockReport {
             merged_configs.insert(m.mod_id.clone(), merged);
         }
     }
+    let host_for_act = Arc::clone(&host);
     let mut natives = NativePluginManager::new(NativeHostContext {
         event_bus: Arc::clone(host.event_bus()),
         cosave: Arc::clone(&cosave),
@@ -640,6 +642,9 @@ pub fn run(options: &MockOptions) -> MockReport {
         pipelines: Arc::clone(host.pipelines()),
         interop_state: crate::native_interop::NativeInteropState::default(),
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+        actuator: Some(Arc::new(move |mod_id, name, args| {
+            host_for_act.actuate(mod_id, name, args)
+        })),
     });
     // Declared `provides` and `pipeline_overrides` of every mod, so native plugins can
     // register interfaces and declared strong overrides during `on_register`.

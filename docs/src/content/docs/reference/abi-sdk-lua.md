@@ -20,7 +20,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `FablexStr { ptr: *const u8, len: usize }` and `FablexBytes { ptr: *const u8, len: usize }`
   - `FablexVec3 { x: f32, y: f32, z: f32 }`
   - `FablexStatus` (`FablexStatus_Ok = 0`, negative error codes)
-  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, `resolve_id`, `get_build_info`, `hook_install`, `hook_remove` (see [Address Library](/reference/address-library/)), and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended, no version bump: check `struct_size`) `resolve_field(host_ctx, mod_id, id, out_offset, out_value_type)` with `FABLEX_VALUE_*` type codes, then `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/)), then `morph_set`, `morph_get`, `morph_value`, `morph_clear` ([smooth body morphing](/cookbook/smooth-body-morphing/)), then (new in 0.3, appended at the end) `pipeline_register`, `pipeline_remove`, `pipeline_constant` ([value pipelines](/reference/lua/pipeline/))
+  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, `resolve_id`, `get_build_info`, `hook_install`, `hook_remove` (see [Address Library](/reference/address-library/)), and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended, no version bump: check `struct_size`) `resolve_field(host_ctx, mod_id, id, out_offset, out_value_type)` with `FABLEX_VALUE_*` type codes, then `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/)), then `morph_set`, `morph_get`, `morph_value`, `morph_clear` ([smooth body morphing](/cookbook/smooth-body-morphing/)), then (new in 0.3, appended at the end) `pipeline_register`, `pipeline_remove`, `pipeline_constant` ([value pipelines](/reference/lua/pipeline/)), and (appended, no version bump: check `struct_size`) `actuate(host_ctx, mod_id, name, args_json, out_buf, buf_cap, out_len)` ([Shared Contracts & Actuators](/reference/contracts/))
   - `FablexPluginVTable`: `struct_size`, `abi_major`, `abi_minor`, `plugin_ctx`, `mod_id`, `on_register`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_unload`
 
 ## C++ wrapper (`fablex.hpp`)
@@ -42,6 +42,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `lease_acquire` with a `LeaseSpec`, and `lease_release` ([actor control leases](/reference/leases/))
   - `morph_set` with `MorphOptions` ([smooth body morphing](/cookbook/smooth-body-morphing/))
   - `pipeline_register`, `pipeline_constant_add`, `pipeline_constant_multiply`, `pipeline_constant_override`, `pipeline_constant_clamp`, `pipeline_remove` (value pipelines, ABI 0.3)
+  - `actuate(name, args_json)` ([Shared Contracts & Actuators](/reference/contracts/))
   - `cosave()` and per-actor `cosave().actor(id)`
 - **Layered TOML Config:** Reads immutable `<mod_id>/config.defaults.toml` merged with mutable `FableExtMods/_config/<mod_id>.toml` (atomic temp-file write + rename for MO2 Overwrite safety).
 - **Keybinds:** `KeybindDescriptor` matching `manifest.schema.json` keybind definitions.
@@ -57,7 +58,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `fablex.cosave.{get,set,delete,list_keys,pairing}` and `fablex.cosave.actor(id)`
   - `fablex.pipeline(seam)` (phase-ordered value pipelines: `validate`, `override`, `add`, `multiply`, `clamp`, `post_commit`)
   - `fablex.hooks.{on,off}` and `fablex.mod.{active_mods,is_mod_loaded,has_domain}`
-  - `fablex.interop.{provide,call,get,version}` and `fablex.has(capability)`
+  - `fablex.interop.{provide,call,get,version}`, `fablex.contracts.{provide,ask,list}`, `fablex.act.*` ([Shared Contracts & Actuators](/reference/contracts/)), and `fablex.has(capability)`
   - `fablex.events.{on,off,emit}`, with an optional actor filter for `actor.*` topics
   - `fablex.actors.{get,player,loaded}`, `fablex.tags.{of,has,item,defined}` and `fablex.bodies.{list,get,assign,clear}` (see [Character data](/reference/character-data/#lua-api))
   - `fablex.domains.{character,ui,economy,npc_social,combat,world}`: tables, `nil` when the game build does not offer the domain (parked `0.x-experimental`)
@@ -120,6 +121,14 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `pipeline.combat.damage` | The `combat.damage` value seam is wired on this game build. |
 | `cosave.pairing` | Co-save files are bound by SHA-256 hash to their save file bytes. Always on. |
 | `cosave.isolation` | Mod-range content is stripped before the game writes its save and restored afterwards. |
+| `actuator.adjust_gold` | The `AdjustGold` actuator is wired on this build. |
+| `actuator.spawn_item` | The `SpawnItem` actuator is wired on this build. |
+| `actuator.modify_stat` | The `ModifyStat` actuator is wired on this build. |
+| `actuator.set_npc_attitude` | The `SetNpcAttitude` actuator is wired on this build. |
+| `actuator.show_toast` | The `ShowToast` actuator delivers core runtime toast notices. Always on. |
+| `actuator.play_stock_emote` | The `PlayStockEmote` actuator is wired on this build. |
+| `actuator.set_world_flag` | The `SetWorldFlag` actuator stores mod-owned `<mod_id>:<flag>` flags in the co-save. Always on. |
+| `actuator.register_interact_prompt` | The `RegisterInteractPrompt` actuator is wired on this build. |
 
 Today `core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, and `pipeline.v1` are always on; the remaining engine-backed capabilities turn on as the game is mapped. The mock game (`fablex run`) also turns on `content.items`, `cosave.isolation`, the two `leases.*` effects, and, with one player actor, `actors.*`, `bodies.assign`, and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
 
