@@ -83,4 +83,30 @@ A maintainer can add the **in-game test waived** label when a change on a listed
 
 ## Not affiliated with Microsoft
 
+## Symbolizing a player crash dump (maintainers)
+
+Every release and self-test build publishes a separate `win64-symbols.zip` archive containing the
+line-table PDBs for every shipped DLL and EXE (`version/fablex_proxy.pdb`,
+`fallback-winhttp/fablex_proxy.pdb`, `fablex_core.pdb`, `fablex_crashwatch.pdb`, `fablex.pdb`,
+`fablex_mock.pdb`).
+
+1. Read `fablex_version` and `fablex_commit` from `environment.json`, `last_boot.json`, or the
+   `FX-I001` line in the crash report zip to find the matching release tag or CI run.
+2. Download and extract the matching `fable-ext-<tag>-win64-symbols.zip` to a local folder (for
+   example `C:\symbols\fablex-0.1.0`).
+3. Open `crash.dmp` in WinDbg (`cdb -z crash.dmp -y "C:\symbols\fablex-0.1.0;srv*https://msdl.microsoft.com/download/symbols" -c ".ecxr; kn; q"`).
+   The debugger matches each module's RSDS GUID and age to the extracted PDB and resolves function
+   names and source line numbers inside `fablex_core.dll` and the proxy.
+
+## Publishing the SDK crates (release runbook)
+
+Before tagging `v0.1.0`, check that `fablex-abi` and `fablex-sdk` are available on crates.io and
+publish them in order after the release tag builds cleanly:
+
+```bash
+cargo publish --dry-run -p fablex-abi -p fablex-sdk
+cargo publish -p fablex-abi
+cargo publish -p fablex-sdk
+```
+
 FableExt is an unofficial fan project. Don't use Fable or Xbox logos or artwork in the repository, docs or release pages, and don't describe FableExt as official or endorsed.

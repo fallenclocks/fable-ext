@@ -41,6 +41,41 @@ pub enum UnpairedPolicy {
 /// (`#277`). Consumed and deleted on the very next launch.
 pub const SAFE_MODE_ONCE_FILE: &str = "safe_mode_once";
 
+/// Which host hook drives FableExt's per-frame ticks (`[boot] tick_source`, `#271`).
+///
+/// `Present` is the default until `game.update` exists in the ID table and has passed the
+/// in-game self-test. Mods must never assume which OS thread is the frame thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TickSource {
+    /// Drive ticks from DXGI `Present` (default).
+    #[default]
+    Present,
+    /// Drive ticks from the hooked `game.update` simulation tick when defined in the ID table
+    /// (falls back to `Present` when `game.update` is unavailable).
+    GameUpdate,
+}
+
+impl TickSource {
+    /// Canonical string representation used in `fablex.toml` and logs.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Present => "present",
+            Self::GameUpdate => "game_update",
+        }
+    }
+
+    /// Parses a `[boot] tick_source` string.
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "present" => Some(Self::Present),
+            "game_update" | "game-update" | "game.update" => Some(Self::GameUpdate),
+            _ => None,
+        }
+    }
+}
+
 /// Boot-time mod loading safe mode (`[boot] safe_mode` in `fablex.toml`, `#277`).
 ///
 /// Separate from `FABLEX_SAFE_MODE` / `--mode safe-mode` (which only disables the DX12 overlay).
@@ -146,6 +181,8 @@ pub struct BootConfig {
     pub stage1_fallback_seconds: u64,
     /// `boot.safe_mode`: skip all mods (`no_mods`) or native plugins (`no_native`) for debugging (`#277`).
     pub safe_mode: BootSafeMode,
+    /// `boot.tick_source`: which hook drives FableExt's per-frame ticks (`present` or `game_update`, `#271`).
+    pub tick_source: TickSource,
     /// `dev.world_ready_after_frames`: synthetic world-ready for test beds.
     pub dev_world_ready_after_frames: Option<u64>,
     /// `dev.hot_reload`: watch `scripts/` and `_config/` and reload Lua on change.
@@ -200,6 +237,7 @@ impl Default for BootConfig {
             allowed_exes: None,
             stage1_fallback_seconds: DEFAULT_STAGE1_FALLBACK_SECONDS,
             safe_mode: BootSafeMode::Off,
+            tick_source: TickSource::Present,
             dev_world_ready_after_frames: None,
             dev_hot_reload: false,
             lua_frame_budget_us: DEFAULT_LUA_FRAME_BUDGET_US,
@@ -259,6 +297,11 @@ impl BootConfig {
                     if let Some(parsed) = BootSafeMode::parse_str(s) {
                         cfg.safe_mode = parsed;
                     }
+                }
+            }
+            if let Some(ts) = boot.get("tick_source").and_then(toml::Value::as_str) {
+                if let Some(parsed) = TickSource::parse_str(ts) {
+                    cfg.tick_source = parsed;
                 }
             }
         }
@@ -469,5 +512,22 @@ mod tests {
         );
         assert!(!marker.exists(), "one-shot marker must be deleted on read");
         assert_eq!(consume_safe_mode_once(tmp.path()), None);
+    }
+
+    #[test]
+    fn parses_tick_source_with_present_default() {
+        assert_eq!(BootConfig::default().tick_source, TickSource::Present);
+        assert_eq!(
+            BootConfig::parse("[boot]\ntick_source = \"game_update\"\n").tick_source,
+            TickSource::GameUpdate
+        );
+        assert_eq!(
+            BootConfig::parse("[boot]\ntick_source = \"present\"\n").tick_source,
+            TickSource::Present
+        );
+        assert_eq!(
+            BootConfig::parse("[boot]\ntick_source = \"bogus\"\n").tick_source,
+            TickSource::Present
+        );
     }
 }

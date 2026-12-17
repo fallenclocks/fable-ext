@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.player."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/)).
+
 The player character, for cheat and balance mods. Call `is_available()` first: until the game build is mapped it returns false and every other function raises an error. See [Write a cheat mod](/cookbook/write-a-cheat-mod/).
 
 ## `fablex.player.is_available`

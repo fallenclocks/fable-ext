@@ -38,16 +38,18 @@ local handle = fablex.addr.hook("player.get_health", function(args, original)
   return math.max(real, 999)
 end)
 
--- Halve incoming damage: pass a replacement 2nd argument, return nil to pass
--- the original's result through.
+-- Halve incoming damage: pass a replacement 2nd argument (`f32` per the ID's prototype),
+-- return nil to pass the original's result through.
 fablex.addr.hook("player.apply_damage", function(args, original)
-  original(nil, args[2] // 2)
+  original(nil, args[2] * 0.5)
 end)
 
 fablex.addr.unhook(handle)
 ```
 
-Script hooks see the first four integer or pointer arguments and return an integer. Floating-point arguments are not preserved; use a native plugin for those. If a hook callback errors, the mod is quarantined (`FX-E401`), its hooks are removed, and the game's original function runs.
+Script hooks require the function ID to declare a `prototype` in `fablex-ids.json` (up to 8 arguments from `ptr`, `int`, `f32`, `f64`, `bool`, and a return type from that set or `void`). An ID without a `prototype` — or with more than 8 arguments — is refused by `fablex.addr.hook` so registers are never silently corrupted; use a Tier 3 native plugin for wider or custom calling conventions.
+
+On Windows x64, script hooks run through a dynamic W^X stub pool (no fixed 32-hook limit) and a register- and stack-preserving trampoline that carries integer registers, `xmm0`–`xmm3` floating-point registers, stack arguments 5–8, and integer/float return values according to `prototype`. Multiple Lua mods may hook the same function: callbacks chain in load order (with one overlap warning naming the mods), callback time is always counted toward each mod's frame cost, and calls arriving off FableExt's frame thread pass straight through to the original without touching the Lua VM so worker threads cannot race or deadlock against frame ticks. If a hook callback errors, the mod's fault supervisor suspends or quarantines it (`FX-E401`), its hooks are removed, and the game's original function runs.
 
 ### Native plugins (C ABI / Rust SDK)
 
@@ -103,9 +105,9 @@ unsafe { health.write(player_ptr, hp.max(50.0))? };
 
 `fablex check` warns (`FX-E305`) when a mod with native plugins uses IDs in an area where the table has field IDs (for example `character.apply_damage` while `character.health` exists) but declares no field IDs: that plugin most likely reads fields at fixed offsets.
 
-### Conflicts
+### Conflicts and chaining
 
-One mod owns a given target at a time. A second mod that hooks the same function gets `ErrConflict` (Lua: an error naming the owning mod), and the conflict is logged so mod managers can surface it.
+Native plugins own a target exclusively: a second native hook on the same function (or a script hook colliding with a native hook or core pipeline seam) fails with `ErrConflict` naming the owning mod. Multiple Lua mods **may** hook the same function through `fablex.addr.hook`: their callbacks chain in load order, each receives the arguments passed on by the previous mod, and FableExt logs one overlap warning naming the mods. Unhooking one mod leaves the remaining mods active.
 
 ## The ID table (`fablex-ids.json`)
 
@@ -130,6 +132,7 @@ At startup FableExt uses the **readable table with the highest `table_version`**
   "ids": {
     "player.apply_damage": {
       "kind": "function",
+      "prototype": { "args": ["ptr", "f32"], "return": "void" },
       "signatures": [
         { "kind": "string_ref", "string": "ApplyDamage", "offset": -32 },
         { "kind": "pattern", "pattern": "48 89 5C 24 ?? 57 48 83 EC 20 8B FA" }
@@ -198,11 +201,16 @@ Save and load need the save file's path. `path_arg` on the ID says which argumen
   "kind": "function",
   "description": "Writes a save file",
   "signatures": [ { "kind": "string_ref", "string": "SaveGame: writing %s", "offset": -96 } ],
-  "path_arg": { "index": 1, "encoding": "utf16" }
+  "path_arg": { "index": 1, "encoding": "utf16" },
+  "success_return": "non_zero"
 }
 ```
 
 `index` counts integer arguments from 0 (`rcx`, `rdx`, `r8`, `r9`, then stack arguments up to 7); `encoding` is `utf8` or `utf16`. Without `path_arg`, `[lifecycle] save_dir` in `fablex.toml` names the save folder and the newest file there is used; with neither, the co-save is skipped with `FX-W060`.
+
+Optional `success_return` on `game.save_game` (`"non_zero"`, `"zero"`, or `"bool_true"`) tells FableExt how to tell whether the game's save succeeded from its return value. When absent, every return counts as success. When present and the save returns failure, FableExt closes the save boundary (`sledgehammer_io::save` on the Sledgehammer runtime) with `succeeded = false`, logs a warning, skips `on_save`, and leaves any previous co-save untouched.
+
+An optional fourth reserved ID, `game.update`, lets `[boot] tick_source = "game_update"` drive frame ticks from the game's simulation update instead of DXGI `Present` (falling back to `Present` whenever `game.update` is not defined in the ID table).
 
 A lifecycle function must take only integer or pointer arguments (at most eight) and return nothing or an integer: the hook forwards exactly that. The IDs are found on release day with [`fablex addrlib find`](/reference/cli/#fablex-addrlib), as described in the [Release-Day Runbook](/architecture/release-day-runbook/).
 

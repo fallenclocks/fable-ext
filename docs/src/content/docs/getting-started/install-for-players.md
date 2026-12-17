@@ -23,6 +23,8 @@ After a game update, a new **ID table** (`fablex-ids-<game build>.zip`) is usual
 4. Install the **runtime zip** in MO2 like any other mod (**Install a new mod from an archive**), and enable it. MO2 keeps the `FableExtMods` part; the extra files at the top of the zip are ignored.
 5. Launch Fable from MO2.
 
+**Updating FableExt (MO2):** replace `version.dll` in the game folder and install the new runtime zip in MO2 (replacing the old FableExt mod). Your settings and mods are kept: the runtime zip ships `fablex.example.toml` instead of `fablex.toml`, and the `fablex.toml` created on first launch lives in MO2's **Overwrite** (`_config/fablex.toml`).
+
 After a game update, install the new ID table zip the same way and enable it. It doesn't conflict with the runtime.
 
 ## Option B: Vortex
@@ -33,10 +35,14 @@ Vortex needs Fable support before it can manage the game. That support is a Vort
 2. Deploy. If Vortex doesn't put `version.dll` in the game folder, copy it there by hand from the runtime zip.
 3. Launch Fable from Steam or Vortex.
 
+**Updating FableExt (Vortex):** download the new runtime zip in Vortex and replace/update the existing FableExt mod, then deploy (and update `version.dll` in the game folder if Vortex does not manage root files). Your `FableExtMods/_config/fablex.toml` settings and installed mods are kept because the runtime zip never ships `fablex.toml`.
+
 ## Option C: by hand
 
 1. Extract the **runtime zip** into the game folder. `version.dll` must end up next to the game's EXE, and a `FableExtMods` folder appears beside it.
 2. Launch Fable.
+
+**Updating FableExt (by hand):** extract the new runtime zip over the game folder and overwrite when asked. Your settings (`FableExtMods\_config\fablex.toml`) and mods are kept: the runtime zip ships `fablex.example.toml` instead of `fablex.toml`, and `fablex.toml` is only created on first launch (or by `Run-FableExt-Doctor.cmd`) when missing.
 
 After a game update, extract the new **ID table zip** into the same game folder and let it merge with `FableExtMods`. It lands at `FableExtMods\_bin\fablex-ids.json`, next to the table that came with FableExt (`fablex-ids.bundled.json`), and FableExt uses whichever is newer.
 

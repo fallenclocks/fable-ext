@@ -234,6 +234,13 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
         .clone()
         .unwrap_or_else(|| game_dir.join("FableExtMods"));
 
+    // Create `_config/fablex.toml` once from built-in defaults if missing so the docs'
+    // "edit fablex.toml" steps work even before the first game launch (#288).
+    let created_config = if mods_dir.is_dir() {
+        fablex_scene::ensure_default_fablex_toml(&mods_dir).unwrap_or(false)
+    } else {
+        false
+    };
     let config = RuntimeConfig::load(&mods_dir);
     let exe = find_game_exe(&game_dir, opts.exe.as_deref(), &config);
 
@@ -246,7 +253,12 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
     if let Some(c) = check_release_hashes(&game_dir, &mods_dir) {
         checks.push(c);
     }
-    checks.push(check_config(&mods_dir, &config, exe.as_ref()));
+    checks.push(check_config(
+        &mods_dir,
+        &config,
+        exe.as_ref(),
+        created_config,
+    ));
     let identity = exe.as_ref().map(|e| probe_exe(e, &mods_dir, opts.no_hash));
     checks.push(check_id_table(&mods_dir, identity.as_ref(), opts.no_hash));
     if let Some(c) = check_anti_cheat(&game_dir) {
@@ -903,12 +915,23 @@ impl RuntimeConfig {
     }
 }
 
-fn check_config(mods_dir: &Path, cfg: &RuntimeConfig, exe: Option<&PathBuf>) -> DoctorCheck {
+fn check_config(
+    mods_dir: &Path,
+    cfg: &RuntimeConfig,
+    exe: Option<&PathBuf>,
+    created_config: bool,
+) -> DoctorCheck {
+    let config_path = mods_dir.join("_config").join("fablex.toml");
     let mut c = DoctorCheck::new(
         "config",
         Status::Ok,
-        "Settings file (_config/fablex.toml) is fine",
-    );
+        if created_config {
+            "Created _config/fablex.toml with default settings"
+        } else {
+            "Settings file (_config/fablex.toml) is fine"
+        },
+    )
+    .detail(format!("Settings file: {}", config_path.display()));
     if !cfg.exists {
         c.status = Status::Info;
         c.title = "No _config/fablex.toml; FableExt uses its default settings".to_owned();
@@ -1669,15 +1692,18 @@ fn native_dlls(mod_dir: &Path) -> Vec<String> {
 }
 
 /// Lists the mods that ship native DLLs: they run with full trust, unlike Lua mods.
+/// Inspects every installed mod's trust level (`native`, `game memory access`, or `sandboxed`, `#281`).
 fn check_native_mods(mods_dir: &Path, manager: ModManager) -> DoctorCheck {
     if manager == ModManager::Mo2 {
         return DoctorCheck::new(
             "native_mods",
             Status::Info,
-            "Native (DLL) mods are not listed here under MO2 (the mod files only exist inside MO2)",
+            "Native (DLL) and game-memory-access mods are not listed here under MO2 (the mod files only exist inside MO2)",
         );
     }
     let mut native = Vec::new();
+    let mut game_memory_access = Vec::new();
+    let mut sandboxed = Vec::new();
     for dir in list_dir(mods_dir) {
         let name = dir
             .file_name()
@@ -1686,36 +1712,91 @@ fn check_native_mods(mods_dir: &Path, manager: ModManager) -> DoctorCheck {
         if !dir.is_dir() || is_reserved_mods_entry(&name) {
             continue;
         }
+        let manifest_val = fs::read_to_string(dir.join("manifest.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+        let mod_id = manifest_val
+            .as_ref()
+            .and_then(|v| v.get("mod_id").and_then(serde_json::Value::as_str))
+            .map(str::to_owned)
+            .unwrap_or(name);
         let dlls = native_dlls(&dir);
-        if !dlls.is_empty() {
-            native.push((read_mod_id(&dir).unwrap_or(name), dlls));
+        let manifest_has_plugins = manifest_val
+            .as_ref()
+            .and_then(|v| v.get("tiers"))
+            .and_then(|t| t.get("plugins"))
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|a| !a.is_empty());
+        let requires_ids: Vec<String> = manifest_val
+            .as_ref()
+            .and_then(|v| v.get("requires_ids"))
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if !dlls.is_empty() || manifest_has_plugins {
+            native.push((mod_id, dlls));
+        } else if !requires_ids.is_empty() {
+            game_memory_access.push((mod_id, requires_ids));
+        } else if dir.join("manifest.json").is_file() {
+            sandboxed.push(mod_id);
         }
     }
-    if native.is_empty() {
+    if native.is_empty() && game_memory_access.is_empty() {
         return DoctorCheck::new(
             "native_mods",
             Status::Ok,
-            "No native (DLL) mods installed: every mod runs in FableExt's Lua sandbox or is data only",
+            "No native (DLL) or game-memory-access mods installed: every mod is sandboxed",
         );
     }
-    let mut c = DoctorCheck::new(
-        "native_mods",
-        Status::Info,
-        format!(
-            "{} mod(s) run native code with the same access as the game: {}",
-            native.len(),
-            native
-                .iter()
-                .map(|(id, _)| id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    )
-    .detail("Lua mods run in a sandbox. Native (DLL) mods do not: like any program, they can read and change files your Windows account can.");
-    for (id, dlls) in &native {
-        c = c.detail(format!("{id}: {}", dlls.join(", ")));
+
+    let mut summary_parts = Vec::new();
+    if !native.is_empty() {
+        let names = native
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        summary_parts.push(format!(
+            "{} native mod(s) with the same access as the game: {names}",
+            native.len()
+        ));
     }
-    c.fix("Only install native mods from authors you trust, and check the Nexus page's virus scan. Remove any you don't recognize.")
+    if !game_memory_access.is_empty() {
+        let names = game_memory_access
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        summary_parts.push(format!(
+            "{} Lua mod(s) with game memory access (requires_ids): {names}",
+            game_memory_access.len()
+        ));
+    }
+    let mut c = DoctorCheck::new("native_mods", Status::Info, summary_parts.join("; "))
+        .detail("Trust levels: native (same OS access as the game), game memory access (Lua with requires_ids; files/programs/network stay closed, but can hook functions and write game memory), sandboxed (data-only or Lua without requires_ids).");
+    for (id, dlls) in &native {
+        let suffix = if dlls.is_empty() {
+            "declared in manifest tiers.plugins".to_owned()
+        } else {
+            dlls.join(", ")
+        };
+        c = c.detail(format!("native: {id} ({suffix})"));
+    }
+    for (id, ids) in &game_memory_access {
+        c = c.detail(format!(
+            "game memory access: {id} (requires_ids: {})",
+            ids.join(", ")
+        ));
+    }
+    if !sandboxed.is_empty() {
+        c = c.detail(format!("sandboxed: {}", sandboxed.join(", ")));
+    }
+    c.fix("Only install native mods and game-memory-access mods from authors you trust, and check the Nexus page's virus scan. Remove any you don't recognize.")
 }
 
 /// Inspects every native plugin DLL's PE64 import table for missing dependencies (`#280`).

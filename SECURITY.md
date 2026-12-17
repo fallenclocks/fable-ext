@@ -21,7 +21,7 @@ FableExt is before 1.0. Only the latest release gets security fixes; please upda
 
 In scope, for example:
 
-- A Lua mod that escapes the sandbox: reads or writes files outside its own folder and `_config`, runs programs, loads native code, or reaches the network.
+- A Lua mod that escapes the sandbox: reads or writes files outside its own folder and `_config`, runs programs, loads native code, or reaches the network. Files, programs, DLL loading and the network stay closed to every Lua mod.
 - A mod archive or manifest that makes FableExt, `fablex` or the mod-manager plugins write outside the mod's folder (path traversal, reserved Windows names, links, archive bombs).
 - Malformed co-saves, config files, ID tables or crash bundles that crash or take control of the game or the tools.
 - The proxy DLL (`version.dll` / `winhttp.dll`) loading code from somewhere it should not.
@@ -29,6 +29,7 @@ In scope, for example:
 
 Not a vulnerability:
 
-- **Native (DLL) mods can do anything.** A Tier 3 plugin runs with the same access as the game, by design. `fablex doctor` lists the installed mods that ship DLLs. Report a malicious mod to Nexus Mods.
+- **Native (DLL) mods run with the same access as the game.** A Tier 3 plugin can do anything your Windows account can, by design. `fablex doctor` and `fablex check` label them as **native**. Report a malicious mod to Nexus Mods.
+- **Lua mods with `requires_ids` have game memory access.** A Lua mod that declares address IDs in `requires_ids` can hook game functions and read or write game memory through `fablex.addr` (labeled **game memory access** in `fablex doctor`, `fablex check`, and the MO2 plugin). Files, programs, DLL loading and the network remain closed to it, so a crash or damaged save caused through `fablex.addr` is not a sandbox escape.
 - Cheating in the game. FableExt is single player only. It refuses to run when it finds a known anti-cheat module; it can't detect online sessions yet, so don't use it online.
 - Problems in the game itself, in Steam, or in other mods.

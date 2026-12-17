@@ -977,6 +977,8 @@ pub fn execute(args: &SyncPreviewArgs) -> Result<(), String> {
                         signatures,
                         path_arg: None,
                         field: field_meta,
+                        prototype: None,
+                        success_return: None,
                     },
                 );
                 newly_declared_ids.push(sym.key.clone());

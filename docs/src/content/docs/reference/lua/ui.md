@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.ui."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/)).
+
 Overlay windows for Lua mods. `create_window` returns a window object whose methods are listed below. This is not the parked `fablex.domains.ui`. Experimental until the day-one runbook has run on the real game (see the [stability policy](/reference/stability/)). See [Overlay windows](/reference/overlay-windows/#lua-mod-windows).
 
 ## `fablex.ui.is_available`

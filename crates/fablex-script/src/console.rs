@@ -811,10 +811,19 @@ impl Console {
             self.out("no Lua mod has run per-frame work yet");
             return;
         }
-        self.out("mod                       avg ms   last ms   peak ms   runs  late  over  every  timers  tasks");
+        self.out("mod                       avg ms   last ms   peak ms   runs  late  over  every  timers  tasks   hooks");
         for st in stats {
+            let hook_col = if st.hook_calls > 0 {
+                format!(
+                    "{} ({:.2}ms)",
+                    st.hook_calls,
+                    st.hook_time.as_secs_f64() * 1000.0
+                )
+            } else {
+                "-".to_owned()
+            };
             self.out(&format!(
-                "{:<24} {:>7.3} {:>9.3} {:>9.3} {:>6} {:>5} {:>5} {:>6} {:>7} {:>6}",
+                "{:<24} {:>7.3} {:>9.3} {:>9.3} {:>6} {:>5} {:>5} {:>6} {:>7} {:>6}  {}",
                 st.mod_id,
                 st.avg_ms,
                 st.last.as_secs_f64() * 1000.0,
@@ -824,7 +833,8 @@ impl Console {
                 st.overruns,
                 st.interval,
                 st.timers,
-                st.tasks
+                st.tasks,
+                hook_col
             ));
         }
         self.out("late = runs postponed by the shared budget; over = per-frame instruction overruns; every = runs every N frames");

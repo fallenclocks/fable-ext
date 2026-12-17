@@ -111,11 +111,8 @@ pub(crate) fn stage0(mods_dir: PathBuf) -> Result<(), String> {
     };
     boot.stage0().map_err(|e| boot_error_message(&e))?;
 
-    let weak = Arc::downgrade(&boot);
-    frame::set_frame_callback(Some(Arc::new(move |dt| {
-        if let Some(boot) = weak.upgrade() {
-            boot.on_present(dt);
-        }
+    frame::set_frame_callback(Some(Arc::new(|dt| {
+        let _ = runtime::on_tick_from_source(crate::boot::TickSource::Present, dt);
     })));
     let weak_exit = Arc::downgrade(&boot);
     frame::set_exit_callback(Some(Arc::new(move || {
@@ -137,6 +134,25 @@ pub(crate) fn stage0(mods_dir: PathBuf) -> Result<(), String> {
 pub(crate) fn stage1() -> Option<Result<(), String>> {
     let boot = live_boot()?;
     Some(boot.stage1().map_err(|e| boot_error_message(&e)))
+}
+
+/// One tick from `source` (`Present` or `GameUpdate`, `#271`). `None` when the Sledgehammer
+/// runtime is not booted.
+pub(crate) fn on_source_tick(source: crate::boot::TickSource, dt_seconds: f32) -> Option<bool> {
+    let boot = live_boot()?;
+    match source {
+        crate::boot::TickSource::Present => {
+            boot.on_present(dt_seconds);
+            Some(true)
+        }
+        crate::boot::TickSource::GameUpdate => {
+            if boot.stage() == BootStage::Stage0 {
+                let _ = boot.stage1();
+            }
+            let _ = boot.tick(dt_seconds);
+            Some(true)
+        }
+    }
 }
 
 /// One manual frame. `None` when the Sledgehammer runtime is not booted.

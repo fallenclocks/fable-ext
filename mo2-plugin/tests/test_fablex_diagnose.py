@@ -308,3 +308,42 @@ sys.exit(0)
     assert diag.shortDescription(problems[0]) == "Content rating mature: body_mod"
     assert "information only" in diag.fullDescription(problems[0])
     assert "plain" not in diag.fullDescription(problems[0])
+
+
+def test_diagnose_shows_mod_trust_levels(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    diag, org, dirs = _setup_diag(mo2_env, tmp_path)
+    cli_path = _write_fake_fablex_cli(
+        dirs["fable_ext_mods"] / "_bin" / "fablex",
+        """
+import json, sys
+print(json.dumps({
+    "schema_version": 1,
+    "ok": True,
+    "load_order": ["data_mod", "lua_safe", "lua_addr", "dll_mod"],
+    "diagnostics": [],
+    "summary": {"errors": 0, "warnings": 0, "info": 0},
+    "trust_levels": {
+        "data_mod": "sandboxed",
+        "lua_safe": "sandboxed",
+        "lua_addr": "game_memory_access",
+        "dll_mod": "native"
+    }
+}))
+sys.exit(0)
+""",
+    )
+    org.set_setting(diag.name(), "fablex_cli_path", str(cli_path))
+    org.set_setting(diag.name(), "run_install_doctor", False)
+
+    problems = diag.activeProblems()
+    assert len(problems) == 1
+    short = diag.shortDescription(problems[0])
+    full = diag.fullDescription(problems[0])
+    assert "native: dll_mod" in short
+    assert "game memory access: lua_addr" in short
+    assert "sandboxed: data_mod, lua_safe" in full
+
+    org.set_setting(diag.name(), "show_trust_levels", False)
+    assert diag.activeProblems() == []

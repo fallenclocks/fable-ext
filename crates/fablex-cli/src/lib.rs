@@ -26,6 +26,31 @@ pub use cli::{
 /// Canonical workspace crate name for `fablex-cli`.
 pub const CRATE_NAME: &str = "fablex-cli";
 
+/// Embedded `fablex --version` string including the build commit hash (`#278`).
+pub const CLI_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("FABLEX_GIT_SHA"), ")");
+
+/// Short git commit hash embedded at build time, if available (`#278`).
+#[must_use]
+pub fn build_commit_hash() -> Option<&'static str> {
+    let sha = option_env!("FABLEX_GIT_SHA").unwrap_or("").trim();
+    if sha.is_empty() || sha == "unknown" {
+        None
+    } else {
+        Some(sha)
+    }
+}
+
+/// Release tag embedded at build time (e.g. `"v0.1.0"`), or `None` on development builds (`#282`).
+#[must_use]
+pub fn build_release_tag() -> Option<&'static str> {
+    let tag = option_env!("FABLEX_RELEASE_TAG").unwrap_or("").trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag)
+    }
+}
+
 /// Direct internal workspace dependencies locked for `fablex-cli`.
 pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_abi::CRATE_NAME,

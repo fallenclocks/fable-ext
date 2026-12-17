@@ -112,6 +112,11 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
                 False,
             ),
             mobase.PluginSetting(
+                "show_trust_levels",
+                "List mods that run native DLLs or Lua with game memory access (requires_ids)",
+                True,
+            ),
+            mobase.PluginSetting(
                 "run_install_doctor",
                 "Run 'fablex doctor' to check the FableExt install itself (proxy DLL, runtime files, game version)",
                 True,
@@ -514,6 +519,39 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
                 )
             )
 
+        if self._get_bool_setting("show_trust_levels", True):
+            grouped = self.trust_levels(payload)
+            native_mods = grouped["native"]
+            mem_mods = grouped["game_memory_access"]
+            if native_mods or mem_mods:
+                summary_parts: list[str] = []
+                detail_lines = [
+                    "FableExt mod trust levels (information only):",
+                ]
+                if native_mods:
+                    summary_parts.append(f"native: {', '.join(native_mods)}")
+                    detail_lines.append(
+                        f"- native (same access as the game): {', '.join(native_mods)}"
+                    )
+                if mem_mods:
+                    summary_parts.append(f"game memory access: {', '.join(mem_mods)}")
+                    detail_lines.append(
+                        f"- game memory access (Lua with requires_ids): {', '.join(mem_mods)}"
+                    )
+                if grouped["sandboxed"]:
+                    detail_lines.append(
+                        f"- sandboxed: {', '.join(grouped['sandboxed'])}"
+                    )
+                detail_lines.append(
+                    "Turn off 'show_trust_levels' in the FableExt Diagnostics settings to hide this entry."
+                )
+                problems.append(
+                    _DiagnoseProblem(
+                        short_desc=f"Mod trust levels ({'; '.join(summary_parts)})",
+                        full_desc="\n".join(detail_lines),
+                    )
+                )
+
         if proc.returncode != 0 and not problems:
             problems.append(
                 _DiagnoseProblem(
@@ -590,6 +628,23 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
         if not isinstance(raw, dict):
             return []
         return sorted(str(mod) for mod, rating in raw.items() if rating == "mature")
+
+    @staticmethod
+    def trust_levels(payload: dict[str, Any]) -> dict[str, list[str]]:
+        """Group mods by trust level from ``fablex check --json`` (``native``, ``game_memory_access``, ``sandboxed``)."""
+        grouped: dict[str, list[str]] = {
+            "native": [],
+            "game_memory_access": [],
+            "sandboxed": [],
+        }
+        raw = payload.get("trust_levels")
+        if not isinstance(raw, dict):
+            return grouped
+        for mod, level in sorted(raw.items()):
+            lvl = str(level)
+            if lvl in grouped:
+                grouped[lvl].append(str(mod))
+        return grouped
 
     @staticmethod
     def _format_cli_diagnostic(diag: dict[str, Any]) -> _DiagnoseProblem:

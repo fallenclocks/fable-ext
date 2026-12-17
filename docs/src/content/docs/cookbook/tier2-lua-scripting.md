@@ -70,7 +70,7 @@ Add `bounty_bonus = 50` to `config.defaults.toml` so players can change it in th
 
 ## Keep frames smooth
 
-Lua runs on the game's render thread. Every millisecond your mod spends in a frame is a millisecond the game cannot spend drawing it, so FableExt keeps per-frame Lua cheap:
+Lua runs on the **frame thread** (do not rely on which OS thread that is: today ticks are driven by `Present`, and may move to a `game.update` hook once verified in game). Every millisecond your mod spends in a frame is a millisecond the game cannot spend on that frame, so FableExt keeps per-frame Lua cheap:
 
 | Limit | Default | What happens when it is hit |
 | :--- | :--- | :--- |

@@ -27,13 +27,13 @@ A mod can still make an achievement trivial (for example a cheat mod that gives 
 
 ## Are native mods as safe as Lua mods?
 
-No, and this is the most important thing to know before you install a mod.
+No, and this is the most important thing to know before you install a mod. FableExt uses three trust levels everywhere (`fablex doctor`, `fablex check`, and the MO2 plugin):
 
-- **Lua mods** (scripts in a mod's `scripts/` folder) run in a sandbox. They can't open files outside their own folder, run programs, load DLLs or use the network. They only see what FableExt's API gives them.
-- **Data mods** (patches and replaced assets) contain no code.
-- **Native mods** (DLLs in a mod's `plugins/` folder) run with the same access as the game, which means anything your Windows account can do. FableExt can catch their crashes and blame the right mod, but it can't limit what they do.
+- **Sandboxed** (data mods, and Lua mods without `requires_ids`): data mods contain no code; sandboxed Lua mods only see FableExt's high-level API. They can't open files outside their own folder, run programs, load DLLs, use the network, or touch raw game memory.
+- **Game memory access** (Lua mods that list IDs in `requires_ids`): files, programs, DLL loading and the network stay closed to them, just like sandboxed Lua mods, but they can hook game functions and read or write game memory through `fablex.addr`. A bug in one can crash the game or corrupt a save in memory.
+- **Native** (DLLs in a mod's `plugins/` folder): runs with the same access as the game, which means anything your Windows account can do. FableExt can catch their crashes and blame the right mod, but it can't limit what they do.
 
-Only install native mods from authors you trust, and check the virus scan on the mod's Nexus page. `fablex doctor` lists every installed mod that ships a DLL (check `native_mods`), so you can see what runs with full access. To report a security problem in FableExt itself, see [`SECURITY.md`](https://github.com/fallenclocks/fable-ext/blob/main/SECURITY.md).
+Only install native mods (and mods with game memory access) from authors you trust, and check the virus scan on the mod's Nexus page. `fablex doctor` lists every installed native mod and every Lua mod with game memory access (check `native_mods`), so you can see what runs with extra access. To report a security problem in FableExt itself, see [`SECURITY.md`](https://github.com/fallenclocks/fable-ext/blob/main/SECURITY.md).
 
 ## What is in a crash report?
 

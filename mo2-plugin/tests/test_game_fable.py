@@ -256,3 +256,32 @@ def test_usvfs_steam_launch_guard(
     assert appid_txt.read_text(encoding="utf-8").strip() == game.steamAPPId()
     assert os.environ.get("SteamAppId") == game.steamAPPId()
     assert os.environ.get("SteamGameId") == game.steamAPPId()
+
+
+def test_data_checker_accepts_runtime_zip_with_example_toml_only(mo2_env: dict[str, Any]) -> None:
+    """Issue #288: runtime zip ships _config/fablex.example.toml (no fablex.toml)."""
+    from game_fable import FableModDataChecker
+
+    checker = FableModDataChecker()
+    mobase = mo2_env["mobase"]
+    tree = mo2_env["build_tree"](
+        [
+            "version.dll",
+            "INSTALL.txt",
+            "fallback-winhttp/winhttp.dll",
+            "FableExtMods/_bin/fablex_core.dll",
+            "FableExtMods/_bin/fablex-crashwatch.exe",
+            "FableExtMods/_bin/fablex.exe",
+            "FableExtMods/_bin/fablex-ids.bundled.json",
+            "FableExtMods/_config/fablex.example.toml",
+            "FableExtMods/Run-FableExt-Doctor.cmd",
+            "FableExtMods/Start-FableExt-SafeMode.cmd",
+        ]
+    )
+    assert checker.dataLooksValid(tree) == mobase.ModDataChecker.FIXABLE
+    fixed = checker.fix(tree)
+    assert fixed is not None
+    assert checker.dataLooksValid(fixed) == mobase.ModDataChecker.VALID
+    assert fixed.exists("_config/fablex.example.toml")
+    assert not fixed.exists("_config/fablex.toml")
+    assert not fixed.exists("version.dll")

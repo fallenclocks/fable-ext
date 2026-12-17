@@ -661,6 +661,23 @@ typedef void (*FablexPipelineCallbackFn)(void *user_data,
  * The host keeps this table and `host_ctx` valid and unchanged from `fablex_plugin_entry`
  * until the plugin's `on_unload` returns, so a plugin may store the pointer and call host
  * functions from any later callback.
+ *
+ * # Threading contract
+ *
+ * All plugin lifecycle callbacks (`fablex_plugin_entry`, `on_register`, `on_world_pre_init`,
+ * `on_world_ready`, `on_tick`, `on_unload`), event subscribers, pipeline callbacks, lease
+ * callbacks, timers, and save/load events run on FableExt's **frame thread** (one callback at a
+ * time). Do not rely on which OS thread the frame thread is: today it is driven by DX12
+ * `Present`, and may switch to a `game.update` hook once verified in game.
+ *
+ * Native function hook detours installed via `install_hook` run on **whichever game thread calls
+ * the hooked function**, which may be a worker or simulation thread concurrently with the frame
+ * thread.
+ *
+ * **Calling host functions off the frame thread:** `log` is safe to call from any thread
+ * (non-blocking bounded queue). All other `FablexHostApi` functions MUST be called from the
+ * frame thread only; synchronize worker-thread results back into `on_tick` until a frame-thread
+ * task-queue host function is available.
  */
 typedef struct FablexHostApi {
   /**

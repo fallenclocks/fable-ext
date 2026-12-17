@@ -3,23 +3,27 @@
 //! Loads the ID table (the newer of `FableExtMods/_bin/fablex-ids.json` and the
 //! bundled `fablex-ids.bundled.json`, see [`fablex_addrlib::installed`]), resolves every ID for
 //! the running build, and owns every hook mods install, so plugins never ship their
-//! own scanner or hook library. One mod may own a given target at a time; a second
-//! request is refused with a conflict that names the owner.
+//! own scanner or hook library.
 //!
-//! Script (Lua) hooks go through a fixed pool of `extern "C"` thunks with four
-//! integer/pointer arguments and an integer return, the x64 calling convention's
-//! register arguments. Floating-point arguments and stack arguments are not
-//! preserved for script hooks; native plugins hook with their own exact signature.
+//! Native plugins own their target exclusively; a second request is refused with a
+//! conflict naming the owner. Script (Lua) hooks use a dynamic W^X stub pool and a
+//! register- and stack-preserving Windows x64 trampoline (`#269`, `#270`) that carries
+//! up to eight arguments (`ptr`, `int`, `f32`, `f64`, `bool`) and typed returns, allows
+//! unlimited distinct targets, and chains multiple Lua mods on the same target in load order.
 
 use std::collections::BTreeMap;
+#[cfg(all(windows, target_arch = "x86_64"))]
+use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
+use arc_swap::ArcSwap;
 use fablex_addrlib::{
-    resolve_with_policy, select_installed_table, Addressing, FieldRef, FieldSpec, HookError,
-    IdKind, IdTable, PathArg, PeImage, Resolution, ResolveOptions, ResolvePolicy, ScriptedHookFn,
-    BUNDLED_ID_TABLE_FILE, ID_TABLE_FILE,
+    resolve_with_policy, select_installed_table, Addressing, FieldRef, FieldSpec,
+    FunctionPrototype, HookArgValue, HookError, IdKind, IdTable, PathArg, PeImage, RawCallFrame,
+    Resolution, ResolveOptions, ResolvePolicy, ScriptHookInstall, ScriptedHookFn, SuccessReturn,
+    BUNDLED_ID_TABLE_FILE, ID_TABLE_FILE, MAX_SCRIPT_HOOK_ARGS,
 };
 
 /// Maximum scoped worker threads used by startup signature scans inside the game's first
@@ -31,9 +35,6 @@ use fablex_scene::ResolvedMod;
 
 /// Path of the standalone ID table relative to `FableExtMods/`.
 pub const ID_TABLE_RELATIVE_PATH: &str = "_bin/fablex-ids.json";
-
-/// Number of script hook thunks (concurrent Lua hooks per process).
-pub const SCRIPT_HOOK_SLOTS: usize = 32;
 
 /// Platform hook engine.
 ///
@@ -174,130 +175,390 @@ pub fn platform_backend_for(runtime: crate::CoreRuntime) -> Box<dyn HookBackend>
     }
 }
 
-/// One script hook thunk bound to one target for the rest of the process.
-struct SlotState {
-    target: u64,
-    original: usize,
-    callback: RwLock<Option<ScriptedHookFn>>,
-}
-
-type ThunkFn = extern "C" fn(u64, u64, u64, u64) -> u64;
-
-static SLOTS: [OnceLock<SlotState>; SCRIPT_HOOK_SLOTS] =
-    [const { OnceLock::new() }; SCRIPT_HOOK_SLOTS];
-
-/// Serializes slot allocation.
-static SLOT_ALLOC: Mutex<()> = Mutex::new(());
-
-extern "C" fn thunk<const N: usize>(a: u64, b: u64, c: u64, d: u64) -> u64 {
-    dispatch(N, [a, b, c, d])
-}
-
-const THUNKS: [ThunkFn; SCRIPT_HOOK_SLOTS] = [
-    thunk::<0>,
-    thunk::<1>,
-    thunk::<2>,
-    thunk::<3>,
-    thunk::<4>,
-    thunk::<5>,
-    thunk::<6>,
-    thunk::<7>,
-    thunk::<8>,
-    thunk::<9>,
-    thunk::<10>,
-    thunk::<11>,
-    thunk::<12>,
-    thunk::<13>,
-    thunk::<14>,
-    thunk::<15>,
-    thunk::<16>,
-    thunk::<17>,
-    thunk::<18>,
-    thunk::<19>,
-    thunk::<20>,
-    thunk::<21>,
-    thunk::<22>,
-    thunk::<23>,
-    thunk::<24>,
-    thunk::<25>,
-    thunk::<26>,
-    thunk::<27>,
-    thunk::<28>,
-    thunk::<29>,
-    thunk::<30>,
-    thunk::<31>,
-];
-
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[allow(unsafe_code)]
-fn dispatch(slot: usize, args: [u64; 4]) -> u64 {
-    let Some(state) = SLOTS[slot].get() else {
-        return 0;
-    };
-    // SAFETY: `original` is the trampoline returned by the backend for a target whose
-    // script hook is declared as four integer arguments and an integer return.
-    let original: ThunkFn = unsafe { core::mem::transmute::<usize, ThunkFn>(state.original) };
-    // Remember the original's result so a callback that panics after calling it does
-    // not run the original (and its side effects) a second time.
-    let last = std::cell::Cell::new(None::<u64>);
-    let call_original = |a: [u64; 4]| {
-        let value = original(a[0], a[1], a[2], a[3]);
-        last.set(Some(value));
-        value
-    };
-    let callback = state
-        .callback
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let Some(callback) = callback else {
-        return call_original(args);
-    };
-    match catch_unwind(AssertUnwindSafe(|| callback(args, &call_original))) {
-        Ok(value) => value,
-        Err(_) => last.get().unwrap_or_else(|| call_original(args)),
+mod x64_thunk {
+    use core::arch::global_asm;
+    use fablex_addrlib::RawCallFrame;
+
+    // Compile-time layout guards matching the offsets in the assembly below.
+    const _: () = assert!(core::mem::size_of::<RawCallFrame>() == 0x70);
+    const _: () = assert!(core::mem::offset_of!(RawCallFrame, ints) == 0x00);
+    const _: () = assert!(core::mem::offset_of!(RawCallFrame, floats) == 0x40);
+    const _: () = assert!(core::mem::offset_of!(RawCallFrame, ret_int) == 0x60);
+    const _: () = assert!(core::mem::offset_of!(RawCallFrame, ret_float) == 0x68);
+
+    extern "C" {
+        pub(super) fn fablex_script_hook_entry();
+        pub(super) fn fablex_call_original_with_frame(original: usize, frame: *mut RawCallFrame);
+    }
+
+    global_asm!(
+        ".globl fablex_script_hook_entry",
+        ".seh_proc fablex_script_hook_entry",
+        "fablex_script_hook_entry:",
+        "    sub rsp, 0x98",
+        "    .seh_stackalloc 0x98",
+        "    .seh_endprologue",
+        "    mov qword ptr [rsp + 0x20], rcx",
+        "    mov qword ptr [rsp + 0x28], rdx",
+        "    mov qword ptr [rsp + 0x30], r8",
+        "    mov qword ptr [rsp + 0x38], r9",
+        "    mov rax, qword ptr [rsp + 0xC0]",
+        "    mov qword ptr [rsp + 0x40], rax",
+        "    mov rax, qword ptr [rsp + 0xC8]",
+        "    mov qword ptr [rsp + 0x48], rax",
+        "    mov rax, qword ptr [rsp + 0xD0]",
+        "    mov qword ptr [rsp + 0x50], rax",
+        "    mov rax, qword ptr [rsp + 0xD8]",
+        "    mov qword ptr [rsp + 0x58], rax",
+        "    movq qword ptr [rsp + 0x60], xmm0",
+        "    movq qword ptr [rsp + 0x68], xmm1",
+        "    movq qword ptr [rsp + 0x70], xmm2",
+        "    movq qword ptr [rsp + 0x78], xmm3",
+        "    xor eax, eax",
+        "    mov qword ptr [rsp + 0x80], rax",
+        "    mov qword ptr [rsp + 0x88], rax",
+        "    mov rcx, r10",
+        "    lea rdx, [rsp + 0x20]",
+        "    call {dispatch}",
+        "    mov rax, qword ptr [rsp + 0x80]",
+        "    movq xmm0, qword ptr [rsp + 0x88]",
+        "    add rsp, 0x98",
+        "    ret",
+        ".seh_endproc",
+        "",
+        ".globl fablex_call_original_with_frame",
+        ".seh_proc fablex_call_original_with_frame",
+        "fablex_call_original_with_frame:",
+        "    push rbx",
+        "    .seh_pushreg rbx",
+        "    sub rsp, 0x40",
+        "    .seh_stackalloc 0x40",
+        "    .seh_endprologue",
+        "    mov r10, rcx",
+        "    mov rbx, rdx",
+        "    mov rax, qword ptr [rbx + 0x20]",
+        "    mov qword ptr [rsp + 0x20], rax",
+        "    mov rax, qword ptr [rbx + 0x28]",
+        "    mov qword ptr [rsp + 0x28], rax",
+        "    mov rax, qword ptr [rbx + 0x30]",
+        "    mov qword ptr [rsp + 0x30], rax",
+        "    mov rax, qword ptr [rbx + 0x38]",
+        "    mov qword ptr [rsp + 0x38], rax",
+        "    mov rcx, qword ptr [rbx + 0x00]",
+        "    mov rdx, qword ptr [rbx + 0x08]",
+        "    mov r8,  qword ptr [rbx + 0x10]",
+        "    mov r9,  qword ptr [rbx + 0x18]",
+        "    movq xmm0, qword ptr [rbx + 0x40]",
+        "    movq xmm1, qword ptr [rbx + 0x48]",
+        "    movq xmm2, qword ptr [rbx + 0x50]",
+        "    movq xmm3, qword ptr [rbx + 0x58]",
+        "    call r10",
+        "    mov qword ptr [rbx + 0x60], rax",
+        "    movq qword ptr [rbx + 0x68], xmm0",
+        "    add rsp, 0x40",
+        "    pop rbx",
+        "    ret",
+        ".seh_endproc",
+        dispatch = sym super::fablex_script_hook_dispatch,
+    );
+
+    /// Allocates one 4 KiB W^X page containing 128 x64 stubs (`movabs r10, slot_id; movabs r11, entry; jmp r11`).
+    pub(super) fn allocate_stub_page(first_slot_id: usize) -> Result<Vec<(usize, usize)>, String> {
+        use windows::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+        use windows::Win32::System::Memory::{
+            VirtualAlloc, VirtualProtect, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ,
+            PAGE_PROTECTION_FLAGS, PAGE_READWRITE,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+
+        const PAGE_SIZE: usize = 4096;
+        const STUB_STRIDE: usize = 32;
+        const STUBS_PER_PAGE: usize = PAGE_SIZE / STUB_STRIDE; // 128
+
+        // SAFETY: Allocates one private 4 KiB RW page for stub generation before flipping to RX.
+        let base =
+            unsafe { VirtualAlloc(None, PAGE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+        if base.is_null() {
+            return Err("VirtualAlloc failed for script hook stub pool".to_owned());
+        }
+        let entry_addr = (fablex_script_hook_entry as *const () as usize) as u64;
+        let mut stubs = Vec::with_capacity(STUBS_PER_PAGE);
+        for i in 0..STUBS_PER_PAGE {
+            let slot_id = first_slot_id + i;
+            let offset = i * STUB_STRIDE;
+            let mut code = [0xCCu8; STUB_STRIDE];
+            // movabs r10, slot_id
+            code[0] = 0x49;
+            code[1] = 0xBA;
+            code[2..10].copy_from_slice(&(slot_id as u64).to_le_bytes());
+            // movabs r11, entry_addr
+            code[10] = 0x49;
+            code[11] = 0xBB;
+            code[12..20].copy_from_slice(&entry_addr.to_le_bytes());
+            // jmp r11
+            code[20] = 0x41;
+            code[21] = 0xFF;
+            code[22] = 0xE3;
+            // SAFETY: `offset + STUB_STRIDE <= PAGE_SIZE` inside freshly allocated `base`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    code.as_ptr(),
+                    (base as *mut u8).add(offset),
+                    STUB_STRIDE,
+                );
+            }
+            stubs.push((slot_id, base as usize + offset));
+        }
+        let mut old_protect = PAGE_PROTECTION_FLAGS(0);
+        // SAFETY: Flipping the freshly populated page from RW to RX (W^X).
+        unsafe { VirtualProtect(base, PAGE_SIZE, PAGE_EXECUTE_READ, &mut old_protect) }
+            .map_err(|e| format!("VirtualProtect(PAGE_EXECUTE_READ) failed: {e}"))?;
+        // SAFETY: Flush instruction cache for the newly executable stub page.
+        let _ = unsafe { FlushInstructionCache(GetCurrentProcess(), Some(base), PAGE_SIZE) };
+        Ok(stubs)
     }
 }
 
-/// Finds the slot already bound to `target`, or binds a free one.
+/// One script callback in a target's load-ordered hook chain (`#270`).
+#[derive(Clone)]
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+struct ScriptChainEntry {
+    handle: u64,
+    mod_id: String,
+    load_order_index: usize,
+    callback: ScriptedHookFn,
+}
+
+impl std::fmt::Debug for ScriptChainEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptChainEntry")
+            .field("handle", &self.handle)
+            .field("mod_id", &self.mod_id)
+            .field("load_order_index", &self.load_order_index)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Lock-free snapshot read on every hooked call (`#270`).
+#[derive(Clone)]
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+struct SlotSnapshot {
+    prototype: FunctionPrototype,
+    entries: Vec<ScriptChainEntry>,
+}
+
+/// One dynamic script hook slot permanently associated with a hooked target so in-flight
+/// game threads always see a valid trampoline even after unhooking.
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+struct SlotState {
+    original: usize,
+    snapshot: ArcSwap<SlotSnapshot>,
+}
+
+#[derive(Default)]
+struct SlotPool {
+    slots: Vec<Arc<SlotState>>,
+    by_target: BTreeMap<u64, usize>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    free_stubs: VecDeque<(usize, usize)>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    next_stub_slot_id: usize,
+}
+
+impl SlotPool {
+    fn pop_stub(&mut self) -> Result<(usize, usize), HookError> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            if self.free_stubs.is_empty() {
+                let page = x64_thunk::allocate_stub_page(self.next_stub_slot_id)
+                    .map_err(HookError::Backend)?;
+                self.next_stub_slot_id += page.len();
+                self.free_stubs.extend(page);
+            }
+            Ok(self.free_stubs.pop_front().expect("stub page non-empty"))
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        {
+            let slot_id = self.slots.len();
+            Ok((slot_id, 0xF000_0000usize.wrapping_add(slot_id)))
+        }
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn return_unused_stub(&mut self, stub: (usize, usize)) {
+        self.free_stubs.push_front(stub);
+    }
+
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    fn return_unused_stub(&mut self, _stub: (usize, usize)) {}
+}
+
+/// Lock-free slot table read by `fablex_script_hook_dispatch` on the hot path.
+static SLOT_TABLE: OnceLock<ArcSwap<Vec<Arc<SlotState>>>> = OnceLock::new();
+/// Serializes dynamic slot allocation and `SLOT_TABLE` publication.
+static SLOT_POOL: OnceLock<Mutex<SlotPool>> = OnceLock::new();
+
+fn slot_table() -> &'static ArcSwap<Vec<Arc<SlotState>>> {
+    SLOT_TABLE.get_or_init(|| ArcSwap::from_pointee(Vec::new()))
+}
+
+fn slot_pool() -> &'static Mutex<SlotPool> {
+    SLOT_POOL.get_or_init(|| Mutex::new(SlotPool::default()))
+}
+
+fn slot_state(slot: usize) -> Option<Arc<SlotState>> {
+    slot_table().load().get(slot).cloned()
+}
+
+fn slot_pool_has_target(target: u64) -> bool {
+    slot_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .by_target
+        .contains_key(&target)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(unsafe_code)]
+extern "C" fn fablex_script_hook_dispatch(slot: usize, frame: *mut RawCallFrame) {
+    if frame.is_null() {
+        return;
+    }
+    // SAFETY: `fablex_script_hook_entry` passes a valid stack-allocated `RawCallFrame`.
+    let frame_ref = unsafe { &mut *frame };
+    dispatch_slot_with_frame(slot, frame_ref, &|original, call_frame| {
+        // SAFETY: `original` is the backend's trampoline and `call_frame` is valid for the call.
+        unsafe { x64_thunk::fablex_call_original_with_frame(original, call_frame) };
+    });
+}
+
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+fn dispatch_slot_with_frame(
+    slot: usize,
+    frame: &mut RawCallFrame,
+    call_original: &dyn Fn(usize, &mut RawCallFrame),
+) {
+    let Some(state) = slot_state(slot) else {
+        return;
+    };
+    let snap = state.snapshot.load_full();
+    if snap.entries.is_empty() {
+        call_original(state.original, frame);
+        return;
+    }
+    let proto = &snap.prototype;
+    let initial_args = frame.decode_args(proto);
+    let base_frame = *frame;
+    let final_ret = run_script_chain(
+        0,
+        &initial_args,
+        &snap.entries,
+        proto,
+        &base_frame,
+        state.original,
+        call_original,
+    );
+    frame.encode_return(proto, final_ret);
+}
+
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
+fn run_script_chain(
+    idx: usize,
+    args: &[HookArgValue],
+    entries: &[ScriptChainEntry],
+    proto: &FunctionPrototype,
+    base_frame: &RawCallFrame,
+    original: usize,
+    call_original: &dyn Fn(usize, &mut RawCallFrame),
+) -> HookArgValue {
+    if idx >= entries.len() {
+        let mut call_frame = *base_frame;
+        call_frame.encode_args(proto, args);
+        call_original(original, &mut call_frame);
+        return call_frame.decode_return(proto);
+    }
+    // Remember the downstream result so a callback that panics after calling `original`
+    // does not run downstream mods or the game function (and its side effects) a second time.
+    let step_result = std::cell::Cell::new(None::<HookArgValue>);
+    let next = |next_args: &[HookArgValue]| {
+        let val = run_script_chain(
+            idx + 1,
+            next_args,
+            entries,
+            proto,
+            base_frame,
+            original,
+            call_original,
+        );
+        step_result.set(Some(val));
+        val
+    };
+    match catch_unwind(AssertUnwindSafe(|| (entries[idx].callback)(args, &next))) {
+        Ok(val) => val,
+        Err(_) => step_result.get().unwrap_or_else(|| next(args)),
+    }
+}
+
+/// Finds the dynamic slot already bound to `target`, or allocates a new W^X stub and binds it.
 fn bind_slot(
     target: u64,
+    prototype: &FunctionPrototype,
     backend: &dyn HookBackend,
-) -> Result<(usize, &'static SlotState), HookError> {
-    let _guard = SLOT_ALLOC.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((idx, state)) = SLOTS
-        .iter()
-        .enumerate()
-        .find_map(|(i, s)| s.get().filter(|st| st.target == target).map(|st| (i, st)))
-    {
-        return Ok((idx, state));
+) -> Result<(usize, Arc<SlotState>), HookError> {
+    let mut pool = slot_pool().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&idx) = pool.by_target.get(&target) {
+        return Ok((idx, Arc::clone(&pool.slots[idx])));
     }
-    let idx = SLOTS
-        .iter()
-        .position(|s| s.get().is_none())
-        .ok_or(HookError::NoCapacity(SCRIPT_HOOK_SLOTS))?;
-    let original = backend
-        .create(target as usize, THUNKS[idx] as usize)
-        .map_err(HookError::Backend)?;
-    let state = SLOTS[idx].get_or_init(|| SlotState {
-        target,
+    let (slot_id, stub_addr) = pool.pop_stub()?;
+    debug_assert_eq!(slot_id, pool.slots.len());
+    let original = match backend.create(target as usize, stub_addr) {
+        Ok(orig) => orig,
+        Err(err) => {
+            pool.return_unused_stub((slot_id, stub_addr));
+            return Err(HookError::Backend(err));
+        }
+    };
+    let state = Arc::new(SlotState {
         original,
-        callback: RwLock::new(None),
+        snapshot: ArcSwap::from_pointee(SlotSnapshot {
+            prototype: prototype.clone(),
+            entries: Vec::new(),
+        }),
     });
-    Ok((idx, state))
+    pool.slots.push(Arc::clone(&state));
+    pool.by_target.insert(target, slot_id);
+    slot_table().store(Arc::new(pool.slots.clone()));
+    Ok((slot_id, state))
+}
+
+#[derive(Debug, Clone)]
+enum HookKind {
+    Native,
+    Script { slot: usize },
 }
 
 #[derive(Debug, Clone)]
 struct HookRecord {
     mod_id: String,
     target: u64,
-    slot: Option<usize>,
+    kind: HookKind,
+}
+
+#[derive(Debug)]
+struct ScriptTargetState {
+    slot: usize,
+    prototype: FunctionPrototype,
+    entries: Vec<ScriptChainEntry>,
 }
 
 #[derive(Debug, Default)]
 struct HookState {
     next_handle: u64,
     by_handle: BTreeMap<u64, HookRecord>,
-    by_target: BTreeMap<u64, u64>,
+    native_by_target: BTreeMap<u64, u64>,
+    script_by_target: BTreeMap<u64, ScriptTargetState>,
     /// Targets reserved by core for value pipeline seams (`target -> seam_id`).
     reserved_seams: BTreeMap<u64, String>,
 }
@@ -317,6 +578,10 @@ pub struct AddressingHost {
     hooks: Mutex<HookState>,
     /// IDs the table defines, with their `path_arg`.
     id_meta: BTreeMap<String, Option<PathArg>>,
+    /// Function prototypes declared on IDs (`#269`).
+    prototypes: BTreeMap<String, FunctionPrototype>,
+    /// Optional return-value success checks declared on lifecycle IDs (`#273`).
+    success_returns: BTreeMap<String, SuccessReturn>,
     /// `field_offset` IDs the table defines.
     field_meta: BTreeMap<String, FieldSpec>,
     /// The loaded ID table (for the explorer).
@@ -436,6 +701,24 @@ impl AddressingHost {
             .as_ref()
             .map(|t| t.ids.iter().map(|(k, v)| (k.clone(), v.path_arg)).collect())
             .unwrap_or_default();
+        let prototypes = table
+            .as_ref()
+            .map(|t| {
+                t.ids
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.prototype.clone()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let success_returns = table
+            .as_ref()
+            .map(|t| {
+                t.ids
+                    .iter()
+                    .filter_map(|(k, v)| Some((k.clone(), v.success_return?)))
+                    .collect()
+            })
+            .unwrap_or_default();
         let field_meta = table.as_ref().map(field_meta_of).unwrap_or_default();
         (
             Self {
@@ -450,6 +733,8 @@ impl AddressingHost {
                     ..HookState::default()
                 }),
                 id_meta,
+                prototypes,
+                success_returns,
                 field_meta,
                 table: table.map(Arc::new),
                 memory: None,
@@ -478,6 +763,8 @@ impl AddressingHost {
                 ..HookState::default()
             }),
             id_meta: BTreeMap::new(),
+            prototypes: BTreeMap::new(),
+            success_returns: BTreeMap::new(),
             field_meta: BTreeMap::new(),
             table: None,
             memory: None,
@@ -491,6 +778,16 @@ impl AddressingHost {
             .ids
             .iter()
             .map(|(k, v)| (k.clone(), v.path_arg))
+            .collect();
+        self.prototypes = table
+            .ids
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.prototype.clone()?)))
+            .collect();
+        self.success_returns = table
+            .ids
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.success_return?)))
             .collect();
         self.field_meta = field_meta_of(&table);
         self.table = Some(Arc::new(table));
@@ -533,6 +830,19 @@ impl AddressingHost {
     #[must_use]
     pub fn path_arg(&self, id: &str) -> Option<PathArg> {
         self.id_meta.get(id).copied().flatten()
+    }
+
+    /// The `success_return` rule of `id`, if the table gives one (`#273`).
+    #[must_use]
+    pub fn success_return(&self, id: &str) -> Option<SuccessReturn> {
+        self.success_returns.get(id).copied()
+    }
+
+    /// Records `success_return` rules for hosts built with [`Self::from_parts`] (tests).
+    #[must_use]
+    pub fn with_success_returns(mut self, rules: BTreeMap<String, SuccessReturn>) -> Self {
+        self.success_returns = rules;
+        self
     }
 
     /// The resolution, if a table and image were available.
@@ -593,56 +903,51 @@ impl AddressingHost {
         Ok(())
     }
 
-    fn register(
-        &self,
-        mod_id: &str,
-        target: u64,
-        install: impl FnOnce(&mut HookState) -> Result<Option<usize>, HookError>,
-    ) -> Result<u64, HookError> {
-        self.validate_target(target)?;
-        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(seam) = state.reserved_seams.get(&target) {
-            return Err(HookError::Conflict {
-                target,
-                owner: format!(
-                    "fablex core (pipeline seam '{seam}'; use fablex.pipeline(\"{seam}\"))"
-                ),
-            });
-        }
-        if let Some(handle) = state.by_target.get(&target) {
-            let owner = state.by_handle[handle].mod_id.clone();
-            return Err(HookError::Conflict { target, owner });
-        }
-        let slot = install(&mut state)?;
-        let handle = state.next_handle;
-        state.next_handle += 1;
-        state.by_handle.insert(
-            handle,
-            HookRecord {
-                mod_id: mod_id.to_owned(),
-                target,
-                slot,
-            },
-        );
-        state.by_target.insert(target, handle);
-        Ok(handle)
-    }
-
     fn remove_locked(&self, state: &mut HookState, handle: u64) -> Result<(), HookError> {
         let Some(record) = state.by_handle.get(&handle).cloned() else {
             return Err(HookError::UnknownHandle(handle));
         };
-        self.backend
-            .disable(record.target as usize)
-            .map_err(HookError::Backend)?;
-        if let Some(slot) = record.slot {
-            if let Some(st) = SLOTS[slot].get() {
-                *st.callback.write().unwrap_or_else(|e| e.into_inner()) = None;
+        match record.kind {
+            HookKind::Native => {
+                self.backend
+                    .disable(record.target as usize)
+                    .map_err(HookError::Backend)?;
+                state.by_handle.remove(&handle);
+                state.native_by_target.remove(&record.target);
+            }
+            HookKind::Script { slot } => {
+                let mut emptied = false;
+                if let Some(chain) = state.script_by_target.get_mut(&record.target) {
+                    chain.entries.retain(|e| e.handle != handle);
+                    let snap = SlotSnapshot {
+                        prototype: chain.prototype.clone(),
+                        entries: chain.entries.clone(),
+                    };
+                    if let Some(st) = slot_state(slot) {
+                        st.snapshot.store(Arc::new(snap));
+                    }
+                    emptied = chain.entries.is_empty();
+                }
+                if emptied {
+                    self.backend
+                        .disable(record.target as usize)
+                        .map_err(HookError::Backend)?;
+                    state.script_by_target.remove(&record.target);
+                }
+                state.by_handle.remove(&handle);
             }
         }
-        state.by_handle.remove(&handle);
-        state.by_target.remove(&record.target);
         Ok(())
+    }
+
+    /// Number of targets currently carrying at least one active script hook.
+    #[must_use]
+    pub fn active_script_targets(&self) -> usize {
+        self.hooks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .script_by_target
+            .len()
     }
 
     /// Lists `(mod_id, target)` for every active hook.
@@ -735,6 +1040,10 @@ impl Addressing for AddressingHost {
         info
     }
 
+    fn prototype(&self, id: &str) -> Option<FunctionPrototype> {
+        self.prototypes.get(id).cloned()
+    }
+
     fn hook_native(
         &self,
         mod_id: &str,
@@ -744,23 +1053,41 @@ impl Addressing for AddressingHost {
         if detour == 0 {
             return Err(HookError::InvalidTarget("null detour".to_owned()));
         }
-        if SLOTS
-            .iter()
-            .any(|s| s.get().is_some_and(|st| st.target == target))
-        {
+        self.validate_target(target)?;
+        let mut guard = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *guard;
+        if let Some(seam) = state.reserved_seams.get(&target) {
+            return Err(HookError::Conflict {
+                target,
+                owner: format!(
+                    "fablex core (pipeline seam '{seam}'; use fablex.pipeline(\"{seam}\"))"
+                ),
+            });
+        }
+        if let Some(handle) = state.native_by_target.get(&target) {
+            let owner = state.by_handle[handle].mod_id.clone();
+            return Err(HookError::Conflict { target, owner });
+        }
+        if let Some(chain) = state.script_by_target.get(&target) {
+            let owner = chain
+                .entries
+                .first()
+                .map_or_else(|| "script".to_owned(), |e| e.mod_id.clone());
+            return Err(HookError::Conflict { target, owner });
+        }
+        if slot_pool_has_target(target) {
             return Err(HookError::Backend(format!(
                 "{target:#X} was hooked by a script earlier in this session; restart the game to hook it natively"
             )));
         }
-        let mut original = 0usize;
-        let handle = self.register(mod_id, target, |_| {
+        let original = {
             let mut created = NATIVE_CREATED.lock().unwrap_or_else(|e| e.into_inner());
-            original = match created.get(&target) {
+            match created.get(&target) {
                 Some(&(prev_detour, trampoline)) if prev_detour == detour => trampoline,
                 Some(_) => {
                     return Err(HookError::Backend(format!(
                         "{target:#X} was hooked with a different detour earlier in this session; restart the game to change it"
-                    )))
+                    )));
                 }
                 None => {
                     let trampoline = self
@@ -770,12 +1097,22 @@ impl Addressing for AddressingHost {
                     created.insert(target, (detour, trampoline));
                     trampoline
                 }
-            };
-            self.backend
-                .enable(target as usize)
-                .map_err(HookError::Backend)?;
-            Ok(None)
-        })?;
+            }
+        };
+        self.backend
+            .enable(target as usize)
+            .map_err(HookError::Backend)?;
+        let handle = state.next_handle;
+        state.next_handle += 1;
+        state.by_handle.insert(
+            handle,
+            HookRecord {
+                mod_id: mod_id.to_owned(),
+                target,
+                kind: HookKind::Native,
+            },
+        );
+        state.native_by_target.insert(target, handle);
         Ok((handle, original))
     }
 
@@ -783,39 +1120,142 @@ impl Addressing for AddressingHost {
         &self,
         mod_id: &str,
         target: u64,
+        load_order_index: usize,
+        prototype: FunctionPrototype,
         callback: ScriptedHookFn,
-    ) -> Result<u64, HookError> {
-        self.register(mod_id, target, |_| {
-            if NATIVE_CREATED
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains_key(&target)
-            {
-                return Err(HookError::Backend(format!(
-                    "{target:#X} was hooked natively earlier in this session; restart the game to hook it from a script"
+    ) -> Result<ScriptHookInstall, HookError> {
+        if prototype.args.len() > MAX_SCRIPT_HOOK_ARGS {
+            return Err(HookError::UnsupportedPrototype(format!(
+                "function takes {} arguments; Lua hooks support at most {MAX_SCRIPT_HOOK_ARGS} (use a Tier 3 native plugin)",
+                prototype.args.len()
+            )));
+        }
+        self.validate_target(target)?;
+        let mut guard = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *guard;
+        if let Some(seam) = state.reserved_seams.get(&target) {
+            return Err(HookError::Conflict {
+                target,
+                owner: format!(
+                    "fablex core (pipeline seam '{seam}'; use fablex.pipeline(\"{seam}\"))"
+                ),
+            });
+        }
+        if let Some(handle) = state.native_by_target.get(&target) {
+            let owner = state.by_handle[handle].mod_id.clone();
+            return Err(HookError::Conflict { target, owner });
+        }
+        if NATIVE_CREATED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&target)
+        {
+            return Err(HookError::Backend(format!(
+                "{target:#X} was hooked natively earlier in this session; restart the game to hook it from a script"
+            )));
+        }
+
+        if let Some(chain) = state.script_by_target.get_mut(&target) {
+            if chain.prototype != prototype {
+                return Err(HookError::UnsupportedPrototype(format!(
+                    "target {target:#X} is already hooked with prototype {:?}, cannot re-hook with {:?}",
+                    chain.prototype, prototype
                 )));
             }
-            let (slot, st) = bind_slot(target, self.backend.as_ref())?;
-            // Publish the callback before enabling, so the first redirected call finds it.
-            *st.callback.write().unwrap_or_else(|e| e.into_inner()) = Some(callback);
-            if let Err(e) = self.backend.enable(target as usize) {
-                *st.callback.write().unwrap_or_else(|e| e.into_inner()) = None;
-                return Err(HookError::Backend(e));
+            let mut existing_owners: Vec<String> = Vec::new();
+            for entry in &chain.entries {
+                if !existing_owners.contains(&entry.mod_id) {
+                    existing_owners.push(entry.mod_id.clone());
+                }
             }
-            Ok(Some(slot))
+            let handle = state.next_handle;
+            state.next_handle += 1;
+            let slot = chain.slot;
+            chain.entries.push(ScriptChainEntry {
+                handle,
+                mod_id: mod_id.to_owned(),
+                load_order_index,
+                callback,
+            });
+            chain
+                .entries
+                .sort_by_key(|e| (e.load_order_index, e.handle));
+            let snap = SlotSnapshot {
+                prototype: chain.prototype.clone(),
+                entries: chain.entries.clone(),
+            };
+            if let Some(st) = slot_state(slot) {
+                st.snapshot.store(Arc::new(snap));
+            }
+            state.by_handle.insert(
+                handle,
+                HookRecord {
+                    mod_id: mod_id.to_owned(),
+                    target,
+                    kind: HookKind::Script { slot },
+                },
+            );
+            return Ok(ScriptHookInstall {
+                handle,
+                existing_owners,
+            });
+        }
+
+        let (slot, st) = bind_slot(target, &prototype, self.backend.as_ref())?;
+        let handle = state.next_handle;
+        state.next_handle += 1;
+        let entry = ScriptChainEntry {
+            handle,
+            mod_id: mod_id.to_owned(),
+            load_order_index,
+            callback,
+        };
+        // Publish the chain before enabling, so the first redirected call finds it.
+        st.snapshot.store(Arc::new(SlotSnapshot {
+            prototype: prototype.clone(),
+            entries: vec![entry.clone()],
+        }));
+        if let Err(e) = self.backend.enable(target as usize) {
+            st.snapshot.store(Arc::new(SlotSnapshot {
+                prototype,
+                entries: Vec::new(),
+            }));
+            return Err(HookError::Backend(e));
+        }
+        state.script_by_target.insert(
+            target,
+            ScriptTargetState {
+                slot,
+                prototype,
+                entries: vec![entry],
+            },
+        );
+        state.by_handle.insert(
+            handle,
+            HookRecord {
+                mod_id: mod_id.to_owned(),
+                target,
+                kind: HookKind::Script { slot },
+            },
+        );
+        Ok(ScriptHookInstall {
+            handle,
+            existing_owners: Vec::new(),
         })
     }
 
     fn unhook(&self, mod_id: &str, handle: u64) -> Result<(), HookError> {
-        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *guard;
         match state.by_handle.get(&handle) {
-            Some(r) if r.mod_id == mod_id => self.remove_locked(&mut state, handle),
+            Some(r) if r.mod_id == mod_id => self.remove_locked(state, handle),
             _ => Err(HookError::UnknownHandle(handle)),
         }
     }
 
     fn unhook_all(&self, mod_id: &str) {
-        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *guard;
         let handles: Vec<u64> = state
             .by_handle
             .iter()
@@ -823,17 +1263,19 @@ impl Addressing for AddressingHost {
             .map(|(h, _)| *h)
             .collect();
         for h in handles {
-            let _ = self.remove_locked(&mut state, h);
+            let _ = self.remove_locked(state, h);
         }
     }
 
     fn reserve_seam_target(&self, target: u64, seam: &str) {
-        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *guard;
         state.reserved_seams.insert(target, seam.to_owned());
     }
 
     fn unreserve_seam_target(&self, target: u64) {
-        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *guard;
         state.reserved_seams.remove(&target);
     }
 
@@ -846,10 +1288,11 @@ impl Addressing for AddressingHost {
 impl AddressingHost {
     /// Removes every hook of every mod (shutdown, failed bootstrap).
     pub fn remove_all_hooks(&self) {
-        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *guard;
         let handles: Vec<u64> = state.by_handle.keys().copied().collect();
         for h in handles {
-            let _ = self.remove_locked(&mut state, h);
+            let _ = self.remove_locked(state, h);
         }
     }
 }
@@ -1005,7 +1448,9 @@ pub(crate) mod ffi {
         match err {
             HookError::Conflict { .. } => FablexStatus::ErrConflict,
             HookError::UnknownHandle(_) | HookError::Unresolved(_) => FablexStatus::ErrNotFound,
-            HookError::InvalidTarget(_) => FablexStatus::ErrInvalidArg,
+            HookError::InvalidTarget(_) | HookError::UnsupportedPrototype(_) => {
+                FablexStatus::ErrInvalidArg
+            }
             HookError::NoCapacity(_) => FablexStatus::ErrQuotaExceeded,
             HookError::Backend(_) => FablexStatus::ErrInternal,
         }
@@ -1248,10 +1693,49 @@ mod tests {
                 .is_some_and(|d| d.1)
         }
 
-        fn detour_for(&self, target: usize) -> Option<ThunkFn> {
-            let (detour, _) = *self.detours.lock().unwrap().get(&target)?;
-            // SAFETY: Recorded detours are script thunks with the `ThunkFn` signature.
-            Some(unsafe { core::mem::transmute::<usize, ThunkFn>(detour) })
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        fn raw_detour(&self, target: usize) -> Option<usize> {
+            self.detours.lock().unwrap().get(&target).map(|(d, _)| *d)
+        }
+
+        fn call_four_ints(&self, target: usize, a: u64, b: u64, c: u64, d: u64) -> u64 {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            {
+                type Fn4 = extern "C" fn(u64, u64, u64, u64) -> u64;
+                let detour = self.raw_detour(target).expect("detour recorded");
+                // SAFETY: `detour` is a live W^X x64 stub pointing to `fablex_script_hook_entry`.
+                let f: Fn4 = unsafe { core::mem::transmute::<usize, Fn4>(detour) };
+                f(a, b, c, d)
+            }
+            #[cfg(not(all(windows, target_arch = "x86_64")))]
+            {
+                type Fn4 = extern "C" fn(u64, u64, u64, u64) -> u64;
+                let (detour, _) = *self.detours.lock().unwrap().get(&target).expect("detour");
+                let slot = detour.wrapping_sub(0xF000_0000);
+                let mut frame = RawCallFrame::default();
+                frame.ints[0] = a;
+                frame.ints[1] = b;
+                frame.ints[2] = c;
+                frame.ints[3] = d;
+                dispatch_slot_with_frame(slot, &mut frame, &|orig, cf| {
+                    // SAFETY: Test targets have the `Fn4` signature.
+                    let f: Fn4 = unsafe { core::mem::transmute::<usize, Fn4>(orig) };
+                    cf.ret_int = f(cf.ints[0], cf.ints[1], cf.ints[2], cf.ints[3]);
+                });
+                frame.ret_int
+            }
+        }
+    }
+
+    fn four_ints() -> FunctionPrototype {
+        FunctionPrototype::four_ints()
+    }
+
+    fn int_arg(args: &[HookArgValue], idx: usize) -> i64 {
+        match args.get(idx).copied() {
+            Some(HookArgValue::Int(i)) => i,
+            Some(HookArgValue::Ptr(p)) => p as i64,
+            _ => 0,
         }
     }
 
@@ -1286,6 +1770,8 @@ mod tests {
         host.hook_scripted(
             "panicky",
             target,
+            0,
+            four_ints(),
             Arc::new(|args, original| {
                 let _ = original(args);
                 panic!("callback fault after the original ran");
@@ -1293,8 +1779,7 @@ mod tests {
         )
         .unwrap();
         let before = GAME_CALLS.load(std::sync::atomic::Ordering::SeqCst);
-        let detour = backend.detour_for(target as usize).unwrap();
-        assert_eq!(detour(41, 0, 0, 0), 42);
+        assert_eq!(backend.call_four_ints(target as usize, 41, 0, 0, 0), 42);
         assert_eq!(
             GAME_CALLS.load(std::sync::atomic::Ordering::SeqCst) - before,
             1,
@@ -1308,8 +1793,14 @@ mod tests {
         let backend = Arc::new(RecordingBackend::default());
         let host = Arc::new(host_with(Arc::clone(&backend)));
         let target = game_sub as *const () as usize as u64;
-        host.hook_scripted("lua_mod", target, Arc::new(|a, o| o(a) + 5))
-            .unwrap();
+        host.hook_scripted(
+            "lua_mod",
+            target,
+            0,
+            four_ints(),
+            Arc::new(|a, o| HookArgValue::Int(o(a).as_raw_u64() as i64 + 5)),
+        )
+        .unwrap();
         // Something else (a script host, a stray callback) still holds the host, so
         // Drop would not run: shutdown must unpatch explicitly.
         let _still_held = Arc::clone(&host);
@@ -1355,11 +1846,19 @@ mod tests {
         let backend = SledgehammerHooks::new(Box::new(ShRecording(Arc::clone(&recording))));
         let host = AddressingHost::from_parts(None, 0, GameBuildInfo::default(), Box::new(backend));
         let target = game_xor as *const () as usize as u64;
-        host.hook_scripted("sh_mod", target, Arc::new(|a, o| o(a) + 1))
-            .unwrap();
+        host.hook_scripted(
+            "sh_mod",
+            target,
+            0,
+            four_ints(),
+            Arc::new(|a, o| HookArgValue::Int(o(a).as_raw_u64() as i64 + 1)),
+        )
+        .unwrap();
         assert!(recording.enabled(target as usize));
-        let detour = recording.detour_for(target as usize).unwrap();
-        assert_eq!(detour(0b1100, 0b1010, 0, 0), 0b0110 + 1);
+        assert_eq!(
+            recording.call_four_ints(target as usize, 0b1100, 0b1010, 0, 0),
+            0b0110 + 1
+        );
         host.unhook_all("sh_mod");
         assert!(!recording.enabled(target as usize));
     }
@@ -1392,56 +1891,91 @@ mod tests {
     }
 
     #[test]
-    fn scripted_hook_runs_callback_and_original() {
+    fn scripted_hook_chains_in_load_order_and_unhooks_cleanly() {
         let backend = Arc::new(RecordingBackend::default());
         let host = host_with(Arc::clone(&backend));
         let target = game_add as *const () as usize as u64;
-        let handle = host
+
+        // Higher load_order_index installs first, lower installs second: lower must still run first.
+        let second = host
             .hook_scripted(
-                "cheat_menu",
+                "second_mod",
                 target,
+                5,
+                four_ints(),
                 Arc::new(|args, original| {
-                    // Double the first argument, then add 1000 to the result.
-                    original([args[0] * 2, args[1], args[2], args[3]]) + 1000
+                    let a = int_arg(args, 0) + 10;
+                    let mut next = args.to_vec();
+                    next[0] = HookArgValue::Int(a);
+                    HookArgValue::Int(original(&next).as_raw_u64() as i64 + 100)
                 }),
             )
             .unwrap();
-        let detour = backend.detour_for(target as usize).unwrap();
-        assert_eq!(detour(3, 4, 0, 0), 3 * 2 + 4 + 1000);
+        assert!(second.existing_owners.is_empty());
 
-        // Conflicts name the owner and leave the first hook in place.
-        let err = host
-            .hook_scripted("other_mod", target, Arc::new(|a, o| o(a)))
-            .unwrap_err();
-        assert_eq!(
-            err,
-            HookError::Conflict {
+        let first = host
+            .hook_scripted(
+                "first_mod",
                 target,
-                owner: "cheat_menu".into()
-            }
-        );
+                1,
+                four_ints(),
+                Arc::new(|args, original| {
+                    // Runs before second_mod: doubles arg 0, then adds 1000 to return.
+                    let a = int_arg(args, 0) * 2;
+                    let mut next = args.to_vec();
+                    next[0] = HookArgValue::Int(a);
+                    HookArgValue::Int(original(&next).as_raw_u64() as i64 + 1000)
+                }),
+            )
+            .unwrap();
+        assert_eq!(first.existing_owners, vec!["second_mod".to_owned()]);
+
+        // Call flow: a=3 -> first_mod doubles to 6 -> second_mod adds 10 to 16
+        // -> game_add(16, 4) = 20 -> second_mod +100 = 120 -> first_mod +1000 = 1120.
+        assert_eq!(backend.call_four_ints(target as usize, 3, 4, 0, 0), 1120);
+
+        // Wrong mod cannot unhook another mod's handle.
         assert_eq!(
-            host.unhook("other_mod", handle),
-            Err(HookError::UnknownHandle(handle))
+            host.unhook("other_mod", first.handle),
+            Err(HookError::UnknownHandle(first.handle))
         );
 
-        host.unhook("cheat_menu", handle).unwrap();
+        // Unhooking first_mod leaves second_mod active and working!
+        host.unhook("first_mod", first.handle).unwrap();
+        assert!(backend.enabled(target as usize));
+        // a=3 -> second_mod adds 10 -> 13 + 4 = 17 -> +100 = 117.
+        assert_eq!(backend.call_four_ints(target as usize, 3, 4, 0, 0), 117);
+
+        // Unhooking the last script mod disables the detour.
+        host.unhook("second_mod", second.handle).unwrap();
         assert!(!backend.enabled(target as usize));
         assert!(host.active_hooks().is_empty());
+        assert_eq!(host.active_script_targets(), 0);
         // A thread still holding the detour runs the original unchanged.
-        assert_eq!(detour(3, 4, 0, 0), 7);
+        assert_eq!(backend.call_four_ints(target as usize, 3, 4, 0, 0), 7);
 
         // Re-hooking (e.g. after hot reload) reuses the same thunk and detour.
-        host.hook_scripted("other_mod", target, Arc::new(|a, o| o(a) + 1))
-            .unwrap();
+        host.hook_scripted(
+            "other_mod",
+            target,
+            0,
+            four_ints(),
+            Arc::new(|a, o| HookArgValue::Int(o(a).as_raw_u64() as i64 + 1)),
+        )
+        .unwrap();
         assert!(backend.enabled(target as usize));
-        assert_eq!(backend.detour_for(target as usize).unwrap()(3, 4, 0, 0), 8);
-        // Natively hooking a target that a script used is refused.
+        assert_eq!(backend.call_four_ints(target as usize, 3, 4, 0, 0), 8);
+        // Natively hooking a target that a script owns is refused with Conflict.
+        assert!(matches!(
+            host.hook_native("plugin", target, 0x1234),
+            Err(HookError::Conflict { .. })
+        ));
+        host.unhook_all("other_mod");
+        // Natively hooking a target that a script used earlier is still refused.
         assert!(matches!(
             host.hook_native("plugin", target, 0x1234),
             Err(HookError::Backend(_))
         ));
-        host.unhook_all("other_mod");
     }
 
     #[test]
@@ -1449,12 +1983,183 @@ mod tests {
         let backend = Arc::new(RecordingBackend::default());
         let host = host_with(Arc::clone(&backend));
         let target = game_mul as *const () as usize as u64;
-        host.hook_scripted("buggy", target, Arc::new(|_, _| panic!("script bug")))
-            .unwrap();
-        let detour = backend.detour_for(target as usize).unwrap();
-        assert_eq!(detour(6, 7, 0, 0), 42);
+        host.hook_scripted(
+            "buggy",
+            target,
+            0,
+            four_ints(),
+            Arc::new(|_, _| panic!("script bug")),
+        )
+        .unwrap();
+        assert_eq!(backend.call_four_ints(target as usize, 6, 7, 0, 0), 42);
         host.unhook_all("buggy");
         assert!(host.active_hooks().is_empty());
+    }
+
+    #[test]
+    fn more_than_32_script_hooks_and_repeated_cycles_exhaust_nothing() {
+        let backend = Arc::new(RecordingBackend::default());
+        let host = host_with(Arc::clone(&backend));
+        // Install 150 concurrent hooks (exceeding both the old 32-slot limit and a 128-stub page).
+        let mut handles = Vec::new();
+        for i in 0..150u64 {
+            let target = 0x2_0000_0000 + i * 0x10;
+            let inst = host
+                .hook_scripted(
+                    "many_mod",
+                    target,
+                    0,
+                    four_ints(),
+                    Arc::new(|args, orig| orig(args)),
+                )
+                .expect("installing > 32 hooks must succeed");
+            handles.push(inst.handle);
+        }
+        assert_eq!(host.active_script_targets(), 150);
+        for h in handles {
+            host.unhook("many_mod", h).unwrap();
+        }
+        assert_eq!(host.active_script_targets(), 0);
+        assert!(host.active_hooks().is_empty());
+
+        // 100 install/remove cycles on overlapping targets exhaust nothing and reuse slots.
+        for cycle in 0..100u64 {
+            let target = 0x2_0000_0000 + (cycle % 40) * 0x10;
+            let inst = host
+                .hook_scripted(
+                    "cycle_mod",
+                    target,
+                    0,
+                    four_ints(),
+                    Arc::new(|args, orig| orig(args)),
+                )
+                .expect("repeated hook/unhook cycles must succeed");
+            host.unhook("cycle_mod", inst.handle).unwrap();
+        }
+        assert_eq!(host.active_script_targets(), 0);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn x64_register_preserving_thunk_handles_floats_six_args_and_f64_return() {
+        use fablex_addrlib::{ParamType, ReturnType};
+
+        extern "C" fn damage_ptr_f32(actor: u64, amount: f32) -> f32 {
+            // Mix both actor low bits and amount so corruption of either register is detected.
+            amount + (actor & 0xFF) as f32
+        }
+        extern "C" fn sum_six_ints(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+            a + b * 10 + c * 100 + d * 1_000 + e * 10_000 + f * 100_000
+        }
+        extern "C" fn scale_f64(actor: u64, mult: f64) -> f64 {
+            (actor as f64) * mult
+        }
+
+        let backend = Arc::new(RecordingBackend::default());
+        let host = host_with(Arc::clone(&backend));
+
+        // 1. (ptr, f32) -> f32: pass-through AND script modification.
+        let t_dmg = damage_ptr_f32 as *const () as usize as u64;
+        let p_dmg = FunctionPrototype {
+            args: vec![ParamType::Ptr, ParamType::F32],
+            ret: ReturnType::F32,
+        };
+        let h_pass = host
+            .hook_scripted(
+                "pass_mod",
+                t_dmg,
+                0,
+                p_dmg.clone(),
+                Arc::new(|args, orig| orig(args)),
+            )
+            .unwrap()
+            .handle;
+        let dmg_fn: extern "C" fn(u64, f32) -> f32 =
+            unsafe { core::mem::transmute(backend.raw_detour(t_dmg as usize).unwrap()) };
+        assert!((dmg_fn(0x1234_0005, 42.5) - 47.5).abs() < 1e-5);
+        host.unhook("pass_mod", h_pass).unwrap();
+
+        let h_half = host
+            .hook_scripted(
+                "half_dmg",
+                t_dmg,
+                0,
+                p_dmg,
+                Arc::new(|args, orig| {
+                    let HookArgValue::F32(amt) = args[1] else {
+                        panic!("expected f32 arg[1], got {:?}", args[1]);
+                    };
+                    orig(&[args[0], HookArgValue::F32(amt * 0.5)])
+                }),
+            )
+            .unwrap()
+            .handle;
+        let dmg_fn: extern "C" fn(u64, f32) -> f32 =
+            unsafe { core::mem::transmute(backend.raw_detour(t_dmg as usize).unwrap()) };
+        // 50.0 * 0.5 + 5.0 = 30.0
+        assert!((dmg_fn(0xABCD_0005, 50.0) - 30.0).abs() < 1e-5);
+        host.unhook("half_dmg", h_half).unwrap();
+
+        // 2. Six integer arguments (4 registers + 2 stack arguments).
+        let t_six = sum_six_ints as *const () as usize as u64;
+        let p_six = FunctionPrototype {
+            args: vec![ParamType::Int; 6],
+            ret: ReturnType::Int,
+        };
+        let h_six = host
+            .hook_scripted(
+                "six_mod",
+                t_six,
+                0,
+                p_six,
+                Arc::new(|args, orig| {
+                    // Add 1 to the 5th arg and 2 to the 6th arg (both on the stack!).
+                    let mut next = args.to_vec();
+                    let HookArgValue::Int(e) = next[4] else {
+                        panic!("expected int arg[4]");
+                    };
+                    let HookArgValue::Int(f) = next[5] else {
+                        panic!("expected int arg[5]");
+                    };
+                    next[4] = HookArgValue::Int(e + 1);
+                    next[5] = HookArgValue::Int(f + 2);
+                    orig(&next)
+                }),
+            )
+            .unwrap()
+            .handle;
+        let six_fn: extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64 =
+            unsafe { core::mem::transmute(backend.raw_detour(t_six as usize).unwrap()) };
+        // (1, 2, 3, 4, 5+1, 6+2) -> 864321
+        assert_eq!(six_fn(1, 2, 3, 4, 5, 6), 864_321);
+        host.unhook("six_mod", h_six).unwrap();
+
+        // 3. (ptr, f64) -> f64 return (pass-through + modified return).
+        let t_f64 = scale_f64 as *const () as usize as u64;
+        let p_f64 = FunctionPrototype {
+            args: vec![ParamType::Ptr, ParamType::F64],
+            ret: ReturnType::F64,
+        };
+        let h_f64 = host
+            .hook_scripted(
+                "f64_mod",
+                t_f64,
+                0,
+                p_f64,
+                Arc::new(|args, orig| {
+                    let HookArgValue::F64(val) = orig(args) else {
+                        panic!("expected f64 return");
+                    };
+                    HookArgValue::F64(val + 0.75)
+                }),
+            )
+            .unwrap()
+            .handle;
+        let f64_fn: extern "C" fn(u64, f64) -> f64 =
+            unsafe { core::mem::transmute(backend.raw_detour(t_f64 as usize).unwrap()) };
+        // 10 * 2.5 + 0.75 = 25.75
+        assert!((f64_fn(10, 2.5) - 25.75).abs() < 1e-9);
+        host.unhook("f64_mod", h_f64).unwrap();
     }
 
     #[test]
@@ -1855,7 +2560,13 @@ mod tests {
 
         // Scripted hook also returns HookError::Conflict naming the seam.
         let serr = host
-            .hook_scripted("bad_lua", target, Arc::new(|args, orig| orig(args)))
+            .hook_scripted(
+                "bad_lua",
+                target,
+                0,
+                four_ints(),
+                Arc::new(|args, orig| orig(args)),
+            )
             .expect_err("reserved seam target must refuse scripted hook");
         assert!(matches!(serr, HookError::Conflict { .. }), "{serr:?}");
         assert!(serr.to_string().contains("combat.damage"), "{serr}");

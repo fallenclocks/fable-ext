@@ -28,12 +28,14 @@
 //! takes no floating-point arguments and returns nothing or an integer/pointer: the
 //! same rule as script hooks, documented with the IDs.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Instant;
 
-use fablex_addrlib::{Addressing as _, PathArg, PathEncoding};
+use fablex_addrlib::{Addressing as _, PathArg, PathEncoding, SuccessReturn};
 
 use crate::addressing::AddressingHost;
 
@@ -43,6 +45,8 @@ pub const ID_WORLD_LOADED: &str = "game.world_loaded";
 pub const ID_SAVE_GAME: &str = "game.save_game";
 /// ID of the function that reads a save file.
 pub const ID_LOAD_GAME: &str = "game.load_game";
+/// Optional ID of the game's simulation update function (`[boot] tick_source = "game_update"`, `#271`).
+pub const ID_GAME_UPDATE: &str = "game.update";
 /// Owner name the lifecycle hooks are registered under (shown in hook conflicts).
 pub const LIFECYCLE_OWNER: &str = "fablex.lifecycle";
 
@@ -93,11 +97,38 @@ pub struct LifecycleEvent {
     pub path: Option<PathBuf>,
 }
 
+/// Notice queued when `game.save_game` returns failure according to its `success_return`
+/// rule (`#273`). Drained on the frame thread to log one warning without running `on_save`
+/// or touching any co-save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedSaveNotice {
+    /// Save path read from `path_arg`, when available.
+    pub path: Option<PathBuf>,
+    /// Raw return value produced by the game's save function.
+    pub raw_return: u64,
+}
+
 static QUEUE: Mutex<VecDeque<LifecycleEvent>> = Mutex::new(VecDeque::new());
+static FAILED_SAVES: Mutex<VecDeque<FailedSaveNotice>> = Mutex::new(VecDeque::new());
 /// Trampolines (the original functions), by [`LifecycleKind::index`]. 0 = unbound.
 static ORIGINALS: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
 /// `path_arg` per kind, captured at bind time.
 static PATH_ARGS: Mutex<[Option<PathArg>; 3]> = Mutex::new([None, None, None]);
+/// Optional return-value success check for `game.save_game`, captured at bind time (`#273`).
+static SAVE_SUCCESS_RETURN: Mutex<Option<SuccessReturn>> = Mutex::new(None);
+/// Registers FableExt's `sledgehammer_io::save::on_after_native_save` subscriber once.
+static SH_AFTER_SAVE_ONCE: OnceLock<()> = OnceLock::new();
+
+type GameUpdateCallback = Arc<dyn Fn(f32) + Send + Sync>;
+static GAME_UPDATE_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static GAME_UPDATE_CALLBACK: RwLock<Option<GameUpdateCallback>> = RwLock::new(None);
+static GAME_UPDATE_LAST: Mutex<Option<Instant>> = Mutex::new(None);
+
+thread_local! {
+    /// Save context carried from `forward(Saved)` into FableExt's `on_after_native_save`
+    /// subscriber on the same game save thread (`#273`).
+    static PENDING_SH_SAVE: RefCell<Option<(Option<PathBuf>, u64)>> = const { RefCell::new(None) };
+}
 
 /// Queues `event`, dropping the oldest one when the queue is full.
 pub fn push_event(event: LifecycleEvent) {
@@ -118,6 +149,52 @@ pub fn drain_events() -> Vec<LifecycleEvent> {
         .collect()
 }
 
+fn push_failed_save(notice: FailedSaveNotice) {
+    tracing::warn!(
+        target: "fablex_lifecycle",
+        raw_return = notice.raw_return,
+        path = ?notice.path,
+        "Game save function reported failure; skipping on_save and co-save write"
+    );
+    let mut q = FAILED_SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    if q.len() >= MAX_QUEUED {
+        q.pop_front();
+    }
+    q.push_back(notice);
+}
+
+/// Takes every failed-save notice queued since the previous frame (`#273`).
+#[must_use]
+pub fn drain_failed_saves() -> Vec<FailedSaveNotice> {
+    FAILED_SAVES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain(..)
+        .collect()
+}
+
+fn ensure_sledgehammer_after_save_subscriber() {
+    SH_AFTER_SAVE_ONCE.get_or_init(|| {
+        let _ = sledgehammer_io::save::on_after_native_save(
+            0,
+            Arc::new(|ctx| {
+                let pending = PENDING_SH_SAVE.with(|cell| cell.borrow_mut().take());
+                let Some((path, raw_return)) = pending else {
+                    return;
+                };
+                if ctx.succeeded {
+                    push_event(LifecycleEvent {
+                        kind: LifecycleKind::Saved,
+                        path,
+                    });
+                } else {
+                    push_failed_save(FailedSaveNotice { path, raw_return });
+                }
+            }),
+        );
+    });
+}
+
 type Fn8 = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
 
 #[allow(clippy::too_many_arguments)]
@@ -126,29 +203,157 @@ fn forward(kind: LifecycleKind, args: [u64; 8]) -> u64 {
     // reuse the buffer it was given.
     let path_arg = PATH_ARGS.lock().unwrap_or_else(|e| e.into_inner())[kind.index()];
     let path = path_arg.and_then(|p| read_path(args[usize::from(p.index)], p.encoding));
-    let save_guard = if kind == LifecycleKind::Saved {
-        fablex_bridge_api::save_boundary()
-            .enter_save(fablex_bridge_api::SaveKind::Unknown, path.clone())
-    } else {
-        None
+
+    let call_original = || {
+        let original = ORIGINALS[kind.index()].load(Ordering::Acquire);
+        if original == 0 {
+            0
+        } else {
+            #[allow(unsafe_code)]
+            // SAFETY: `original` is the trampoline the hook backend returned for this
+            // target; lifecycle IDs are documented to take integer/pointer arguments only.
+            let f: Fn8 = unsafe { core::mem::transmute::<usize, Fn8>(original) };
+            f(
+                args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7],
+            )
+        }
     };
-    let original = ORIGINALS[kind.index()].load(Ordering::Acquire);
+
+    if kind != LifecycleKind::Saved {
+        let result = call_original();
+        push_event(LifecycleEvent { kind, path });
+        return result;
+    }
+
+    let success_rule = *SAVE_SUCCESS_RETURN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let fb_guard = fablex_bridge_api::save_boundary()
+        .enter_save(fablex_bridge_api::SaveKind::Unknown, path.clone());
+    let use_sledgehammer =
+        crate::core_runtime::active_runs_on_sledgehammer(crate::core_runtime::SledgehammerPart::Io);
+
+    if use_sledgehammer {
+        ensure_sledgehammer_after_save_subscriber();
+        let slot_str = path.as_ref().map(|p| p.to_string_lossy().into_owned());
+        let sh_guard = sledgehammer_io::save::enter_native_save(
+            sledgehammer_io::save::SaveKind::Unknown,
+            slot_str.as_deref(),
+        );
+        let result = call_original();
+        let succeeded = success_rule.is_none_or(|rule| rule.is_success(result));
+        if let Some(guard) = sh_guard {
+            PENDING_SH_SAVE.with(|cell| {
+                *cell.borrow_mut() = Some((path.clone(), result));
+            });
+            guard.finish(succeeded);
+            // Clear if anything prevented the subscriber from consuming it.
+            PENDING_SH_SAVE.with(|cell| {
+                let _ = cell.borrow_mut().take();
+            });
+        } else if succeeded {
+            push_event(LifecycleEvent { kind, path });
+        } else {
+            push_failed_save(FailedSaveNotice {
+                path,
+                raw_return: result,
+            });
+        }
+        if let Some(guard) = fb_guard {
+            guard.finish(succeeded);
+        }
+        return result;
+    }
+
+    let result = call_original();
+    let succeeded = success_rule.is_none_or(|rule| rule.is_success(result));
+    if let Some(guard) = fb_guard {
+        guard.finish(succeeded);
+    }
+    if succeeded {
+        push_event(LifecycleEvent { kind, path });
+    } else {
+        push_failed_save(FailedSaveNotice {
+            path,
+            raw_return: result,
+        });
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "C" fn detour_game_update(
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+    e: u64,
+    f: u64,
+    g: u64,
+    h: u64,
+) -> u64 {
+    let original = GAME_UPDATE_ORIGINAL.load(Ordering::Acquire);
     let result = if original == 0 {
         0
     } else {
         #[allow(unsafe_code)]
-        // SAFETY: `original` is the trampoline the hook backend returned for this
-        // target; lifecycle IDs are documented to take integer/pointer arguments only.
-        let f: Fn8 = unsafe { core::mem::transmute::<usize, Fn8>(original) };
-        f(
-            args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7],
-        )
+        // SAFETY: `original` is the backend trampoline for `game.update`.
+        let func: Fn8 = unsafe { core::mem::transmute::<usize, Fn8>(original) };
+        func(a, b, c, d, e, f, g, h)
     };
-    if let Some(guard) = save_guard {
-        guard.finish(true);
+    let dt = {
+        let mut last = GAME_UPDATE_LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let dt = last
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .unwrap_or(1.0 / 60.0)
+            .clamp(0.0, 0.25);
+        *last = Some(now);
+        dt
+    };
+    let cb = GAME_UPDATE_CALLBACK
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(cb) = cb {
+        cb(dt);
     }
-    push_event(LifecycleEvent { kind, path });
     result
+}
+
+/// Hooks `game.update` as the frame tick source when `[boot] tick_source = "game_update"` (`#271`).
+///
+/// Returns `Ok(true)` if `game.update` was defined, resolved, and hooked; `Ok(false)` if
+/// `game.update` is not defined in the ID table yet (caller falls back to `Present`).
+pub fn bind_game_update(
+    host: &AddressingHost,
+    on_tick: GameUpdateCallback,
+) -> Result<bool, String> {
+    if !host.id_defined(ID_GAME_UPDATE) {
+        return Ok(false);
+    }
+    let target = host.resolve_id(ID_GAME_UPDATE)?;
+    let (_handle, original) = host
+        .hook_native(
+            LIFECYCLE_OWNER,
+            target,
+            detour_game_update as *const () as usize,
+        )
+        .map_err(|e| e.to_string())?;
+    GAME_UPDATE_ORIGINAL.store(original, Ordering::Release);
+    *GAME_UPDATE_LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *GAME_UPDATE_CALLBACK
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = Some(on_tick);
+    Ok(true)
+}
+
+/// Clears the `game.update` tick callback on runtime shutdown.
+pub fn clear_game_update() {
+    *GAME_UPDATE_CALLBACK
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    *GAME_UPDATE_LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -231,6 +436,9 @@ impl BindReport {
 #[must_use]
 pub fn bind(host: &AddressingHost) -> BindReport {
     let mut report = BindReport::default();
+    *SAVE_SUCCESS_RETURN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = host.success_return(ID_SAVE_GAME);
     for kind in LifecycleKind::ALL {
         let id = kind.id();
         if !host.id_defined(id) {
@@ -424,8 +632,13 @@ mod tests {
         assert_eq!(newest_save_in(dir.path()), Some(dir.path().join("new.sav")));
     }
 
+    static SAVE_DETOUR_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn queue_is_bounded_and_ordered() {
+        let _lock = SAVE_DETOUR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let _ = drain_events();
         for _ in 0..(MAX_QUEUED + 5) {
             push_event(LifecycleEvent {
@@ -447,6 +660,9 @@ mod tests {
     fn save_detour_fires_before_original_then_after_on_save_boundary() {
         use std::sync::{Arc, Mutex as StdMutex};
 
+        let _lock = SAVE_DETOUR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         static TRACE: StdMutex<Vec<&'static str>> = StdMutex::new(Vec::new());
 
         extern "C" fn fake_save(
@@ -497,5 +713,80 @@ mod tests {
         );
         let events = drain_events();
         assert!(events.iter().any(|e| e.kind == LifecycleKind::Saved));
+    }
+
+    #[test]
+    fn failed_save_skips_event_and_notifies_sledgehammer_after_save_subscriber() {
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        let _lock = SAVE_DETOUR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        static SH_AFTER: StdMutex<Vec<bool>> = StdMutex::new(Vec::new());
+
+        extern "C" fn save_returns_zero(
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+        ) -> u64 {
+            0
+        }
+
+        extern "C" fn save_returns_one(
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+        ) -> u64 {
+            1
+        }
+
+        SH_AFTER.lock().unwrap().clear();
+        let _ = drain_events();
+        let _ = drain_failed_saves();
+        let prev_rt = crate::core_runtime::active();
+        crate::core_runtime::set_active(crate::CoreRuntime::Sledgehammer);
+        let prev_rule = *SAVE_SUCCESS_RETURN.lock().unwrap();
+        *SAVE_SUCCESS_RETURN.lock().unwrap() = Some(SuccessReturn::NonZero);
+
+        let handle = sledgehammer_io::save::on_after_native_save(
+            10,
+            Arc::new(|ctx| {
+                SH_AFTER.lock().unwrap().push(ctx.succeeded);
+            }),
+        );
+
+        let prev_orig = ORIGINALS[LifecycleKind::Saved.index()]
+            .swap(save_returns_zero as *const () as usize, Ordering::AcqRel);
+        assert_eq!(detour_save(0, 0, 0, 0, 0, 0, 0, 0), 0);
+        assert!(
+            drain_events().is_empty(),
+            "failed save must not queue a Saved event"
+        );
+        assert_eq!(drain_failed_saves().len(), 1);
+
+        ORIGINALS[LifecycleKind::Saved.index()]
+            .store(save_returns_one as *const () as usize, Ordering::Release);
+        assert_eq!(detour_save(0, 0, 0, 0, 0, 0, 0, 0), 1);
+        let ok_events = drain_events();
+        assert_eq!(ok_events.len(), 1);
+        assert_eq!(ok_events[0].kind, LifecycleKind::Saved);
+        assert!(drain_failed_saves().is_empty());
+
+        sledgehammer_io::save::unregister_after_native_save(handle);
+        ORIGINALS[LifecycleKind::Saved.index()].store(prev_orig, Ordering::Release);
+        *SAVE_SUCCESS_RETURN.lock().unwrap() = prev_rule;
+        crate::core_runtime::set_active(prev_rt);
+
+        assert_eq!(*SH_AFTER.lock().unwrap(), vec![false, true]);
     }
 }

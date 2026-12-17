@@ -109,8 +109,9 @@ Change `announce_every_seconds` in `FableExtMods/_config/first-cpp-mod.toml` (or
 
 <Aside type="tip">
   `CXX_VISIBILITY_PRESET hidden` in `CMakeLists.txt` keeps everything but the entry point
-  private, and on MSVC the static runtime means players don't need a Visual C++
-  redistributable.
+  private, and on MSVC the static runtime (`/MT`) means players don't need a Visual C++
+  redistributable. If you switch your CMake build to `/MD`, players will need the Visual C++
+  redistributable installed (`fablex check` warns with `FX-W406`).
 </Aside>
 
 ### Without the wrapper

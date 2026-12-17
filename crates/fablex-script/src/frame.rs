@@ -396,6 +396,10 @@ pub struct ModFrameStats {
     pub timers: usize,
     /// Live `fablex.task` coroutines.
     pub tasks: usize,
+    /// Total `fablex.addr.hook` callback invocations attributed to this mod (`#270`).
+    pub hook_calls: u64,
+    /// Cumulative wall time spent inside this mod's `fablex.addr.hook` callbacks (`#270`).
+    pub hook_time: Duration,
 }
 
 #[derive(Debug, Default)]

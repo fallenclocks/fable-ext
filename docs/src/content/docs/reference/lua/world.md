@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.world."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/)).
+
 The in-game clock: time of day, day count and a callback when the player sleeps or waits. This is not the parked `fablex.domains.world`. Call `is_available()` first.
 
 ## `fablex.world.is_available`

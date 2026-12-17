@@ -166,6 +166,8 @@ fn issue297_leaf_function_resolves_and_second_sig_wins_over_mid_function_first_s
             }],
             path_arg: None,
             field: None,
+            prototype: None,
+            success_return: None,
         },
     );
     table.ids.insert(
@@ -190,6 +192,8 @@ fn issue297_leaf_function_resolves_and_second_sig_wins_over_mid_function_first_s
             ],
             path_arg: None,
             field: None,
+            prototype: None,
+            success_return: None,
         },
     );
 
@@ -265,6 +269,8 @@ fn build_many_two_sig_ids(
                 ],
                 path_arg: None,
                 field: None,
+                prototype: None,
+                success_return: None,
             },
         );
         expected.insert(id.clone(), Rva(fn_rva));
@@ -378,6 +384,8 @@ fn issue289_verified_once_zero_full_passes_byte_mutation_and_fingerprint_change(
                 signatures: table.ids["bench.fn_0000"].signatures.clone(),
                 path_arg: None,
                 field: None,
+                prototype: None,
+                success_return: None,
             },
         );
         table

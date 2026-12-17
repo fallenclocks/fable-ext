@@ -259,6 +259,14 @@ pub(crate) struct HostShared {
     pub toast_sink: RwLock<Option<crate::actuators::ToastSink>>,
     /// Deterministic session PRNG seed used to seed each mod's `math.random` (`F-77`).
     pub session_seed: AtomicU64,
+    /// Thread ID of FableExt's active frame thread (`#271`). Recorded on `run_frame`.
+    pub frame_thread: RwLock<Option<std::thread::ThreadId>>,
+    /// Per-mod `(hook_calls, total_hook_time, off_frame_hook_time)` accumulated since the previous frame (`#270`).
+    pub hook_costs: Mutex<HashMap<String, (u64, Duration, Duration)>>,
+    /// `(mod_id, id)` pairs that already logged an off-frame Lua hook pass-through warning (`#271`).
+    pub off_frame_warned: Mutex<BTreeSet<(String, String)>>,
+    /// `(mod_id, id)` pairs that already logged an overlapping Lua hook warning (`#270`).
+    pub overlap_hook_warned: Mutex<BTreeSet<(String, String)>>,
 }
 
 impl HostShared {
@@ -315,7 +323,78 @@ impl HostShared {
             pending_frame_events: Mutex::new(Vec::new()),
             toast_sink: RwLock::new(None),
             session_seed: AtomicU64::new(crate::sandbox::DEFAULT_SESSION_SEED),
+            frame_thread: RwLock::new(None),
+            hook_costs: Mutex::new(HashMap::new()),
+            off_frame_warned: Mutex::new(BTreeSet::new()),
+            overlap_hook_warned: Mutex::new(BTreeSet::new()),
         }
+    }
+
+    /// Records the active frame thread ID (`#271`).
+    pub fn set_frame_thread(&self, thread_id: std::thread::ThreadId) {
+        let mut guard = self.frame_thread.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(thread_id);
+    }
+
+    /// Returns `true` when the current thread is allowed to execute Lua hook callbacks:
+    /// either no frame thread has been pinned yet, or we are on the recorded frame thread (`#271`).
+    pub fn is_on_frame_thread(&self) -> bool {
+        let guard = self.frame_thread.read().unwrap_or_else(|e| e.into_inner());
+        match *guard {
+            Some(ft) => std::thread::current().id() == ft,
+            None => true,
+        }
+    }
+
+    /// Invokes a `fablex.addr.hook` Lua callback (`#270`, `#271`).
+    ///
+    /// - If called off the frame thread (after the frame thread is established), returns `None`
+    ///   immediately without touching the Lua VM so worker threads can never race or deadlock
+    ///   against a frame tick (logging one warning per `(mod_id, id)`).
+    /// - Always measures elapsed time and charges it to `frame_costs` and `hook_costs` even
+    ///   when invoked outside `run_frame`.
+    pub fn invoke_hook_callback<R, F>(
+        &self,
+        weak_vm: &Weak<ModVmHandle>,
+        target_id: &str,
+        call: F,
+    ) -> Option<R>
+    where
+        F: FnOnce(&ModVmHandle) -> LuaResult<R>,
+    {
+        let vm = weak_vm.upgrade()?;
+        if !self.is_on_frame_thread() {
+            let mut warned = self
+                .off_frame_warned
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if warned.insert((vm.mod_id.clone(), target_id.to_owned())) {
+                self.record_log(
+                    &vm.mod_id,
+                    "warn",
+                    format!(
+                        "Lua hook on '{target_id}' was called off the frame thread; passing straight through to original to avoid cross-thread VM races/deadlocks"
+                    ),
+                );
+            }
+            return None;
+        }
+        let in_frame = in_frame_mode();
+        let start = Instant::now();
+        let result = self.invoke_mod_callback_inner(weak_vm, false, call);
+        let took = start.elapsed();
+        {
+            let mut hc = self.hook_costs.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = hc
+                .entry(vm.mod_id.clone())
+                .or_insert((0, Duration::ZERO, Duration::ZERO));
+            entry.0 += 1;
+            entry.1 += took;
+            if !in_frame {
+                entry.2 += took;
+            }
+        }
+        result
     }
 
     /// Returns `true` when `mod_id` is disabled for the currently loaded save (e.g. `FX-E409`).
@@ -719,6 +798,18 @@ impl HostShared {
     where
         F: FnOnce(&ModVmHandle) -> LuaResult<R>,
     {
+        self.invoke_mod_callback_inner(weak_vm, true, call)
+    }
+
+    fn invoke_mod_callback_inner<R, F>(
+        &self,
+        weak_vm: &Weak<ModVmHandle>,
+        record_non_frame: bool,
+        call: F,
+    ) -> Option<R>
+    where
+        F: FnOnce(&ModVmHandle) -> LuaResult<R>,
+    {
         let vm = weak_vm.upgrade()?;
         if !vm.alive.load(Ordering::Acquire)
             || self.is_save_disabled(&vm.mod_id)
@@ -752,7 +843,7 @@ impl HostShared {
                     costs.insert(vm.mod_id.clone(), took);
                 }
             }
-        } else {
+        } else if record_non_frame {
             let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
             fs.mod_state(&vm.mod_id).record_non_frame_call(took);
         }

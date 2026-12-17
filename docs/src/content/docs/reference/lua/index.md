@@ -7,31 +7,31 @@ description: Every function a Lua mod can call, one page per fablex table, gener
 
 Every function a Lua mod can call, generated from the same stubs your editor uses for autocomplete (`.fablex/types/fablex_api.lua` in a scaffolded mod). Every example on these pages runs in the mock game in CI.
 
-The shape of these functions is stable from launch, except `fablex.ui` and `fablex.domains`; see the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.
+**Stability (`0.1.0`):** Game-independent namespaces are **Stable from launch**. Game-facing namespaces are **Preview until verified in game** (frozen once verified against Fable; release notes call out every change with its replacement). `fablex.domains` is **Parked (`0.x-experimental`)**. See the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.
 
-| Page | Functions |
-| :--- | :--- |
-| [fablex: timers, tasks & lifecycle](/reference/lua/fablex/) | 8 |
-| [fablex.log](/reference/lua/log/) | 5 |
-| [fablex.config](/reference/lua/config/) | 5 |
-| [fablex.cosave](/reference/lua/cosave/) | 10 |
-| [fablex.events](/reference/lua/events/) | 3 |
-| [fablex.hooks](/reference/lua/hooks/) | 2 |
-| [fablex.pipeline](/reference/lua/pipeline/) | 9 |
-| [fablex.mod](/reference/lua/mod/) | 3 |
-| [fablex.interop](/reference/lua/interop/) | 4 |
-| [fablex.contracts](/reference/lua/contracts/) | 3 |
-| [fablex.act](/reference/lua/act/) | 9 |
-| [fablex.player](/reference/lua/player/) | 9 |
-| [fablex.inventory](/reference/lua/inventory/) | 5 |
-| [fablex.content](/reference/lua/content/) | 4 |
-| [fablex.stats](/reference/lua/stats/) | 4 |
-| [fablex.addr](/reference/lua/addr/) | 8 |
-| [fablex.world](/reference/lua/world/) | 5 |
-| [fablex.ui](/reference/lua/ui/) | 11 |
-| [fablex.leases](/reference/lua/leases/) | 6 |
-| [fablex.actors](/reference/lua/actors/) | 3 |
-| [fablex.tags](/reference/lua/tags/) | 4 |
-| [fablex.bodies](/reference/lua/bodies/) | 4 |
-| [fablex.morphs](/reference/lua/morphs/) | 6 |
-| [fablex.domains (parked)](/reference/lua/domains/) | 29 |
+| Page | Stability | Functions |
+| :--- | :--- | :--- |
+| [fablex: timers, tasks & lifecycle](/reference/lua/fablex/) | Stable from launch | 8 |
+| [fablex.log](/reference/lua/log/) | Stable from launch | 5 |
+| [fablex.config](/reference/lua/config/) | Stable from launch | 5 |
+| [fablex.cosave](/reference/lua/cosave/) | Stable from launch | 10 |
+| [fablex.events](/reference/lua/events/) | Stable from launch | 3 |
+| [fablex.hooks](/reference/lua/hooks/) | Stable from launch | 2 |
+| [fablex.pipeline](/reference/lua/pipeline/) | Stable from launch | 9 |
+| [fablex.mod](/reference/lua/mod/) | Stable from launch | 3 |
+| [fablex.interop](/reference/lua/interop/) | Stable from launch | 4 |
+| [fablex.contracts](/reference/lua/contracts/) | Stable from launch | 3 |
+| [fablex.act](/reference/lua/act/) | Preview until verified in game | 9 |
+| [fablex.player](/reference/lua/player/) | Preview until verified in game | 9 |
+| [fablex.inventory](/reference/lua/inventory/) | Preview until verified in game | 5 |
+| [fablex.content](/reference/lua/content/) | Preview until verified in game | 4 |
+| [fablex.stats](/reference/lua/stats/) | Preview until verified in game | 4 |
+| [fablex.addr](/reference/lua/addr/) | Preview until verified in game | 8 |
+| [fablex.world](/reference/lua/world/) | Preview until verified in game | 5 |
+| [fablex.ui](/reference/lua/ui/) | Preview until verified in game | 11 |
+| [fablex.leases](/reference/lua/leases/) | Preview until verified in game | 6 |
+| [fablex.actors](/reference/lua/actors/) | Preview until verified in game | 3 |
+| [fablex.tags](/reference/lua/tags/) | Preview until verified in game | 4 |
+| [fablex.bodies](/reference/lua/bodies/) | Preview until verified in game | 4 |
+| [fablex.morphs](/reference/lua/morphs/) | Preview until verified in game | 6 |
+| [fablex.domains (parked)](/reference/lua/domains/) | Parked (`0.x-experimental`) | 29 |

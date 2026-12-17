@@ -112,8 +112,7 @@ mod win_host {
 
     /// Hook targets for `--mode addrlib-hook`. Each starts with a unique 7-byte NOP
     /// marker (`0F 1F 80 58 4C 42 xx`) so the test ID table can find it with a byte
-    /// pattern, then jumps to the real body. Both use the x64 calling convention with
-    /// four integer arguments.
+    /// pattern, then jumps to the real body.
     mod addr_targets {
         #[unsafe(naked)]
         pub extern "C" fn get_health(_a: u64, _b: u64, _c: u64, _d: u64) -> u64 {
@@ -141,14 +140,64 @@ mod win_host {
         extern "C" fn apply_damage_body(_target: u64, amount: u64, _c: u64, _d: u64) -> u64 {
             amount
         }
+
+        #[unsafe(naked)]
+        pub extern "C" fn damage_f32(_actor: u64, _amount: f32) -> f32 {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x03",
+                "jmp {body}",
+                body = sym damage_f32_body,
+            )
+        }
+
+        extern "C" fn damage_f32_body(actor: u64, amount: f32) -> f32 {
+            amount + (actor & 0xFF) as f32
+        }
+
+        #[unsafe(naked)]
+        pub extern "C" fn sum_six(_a: i64, _b: i64, _c: i64, _d: i64, _e: i64, _f: i64) -> i64 {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x04",
+                "jmp {body}",
+                body = sym sum_six_body,
+            )
+        }
+
+        extern "C" fn sum_six_body(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64 {
+            a + b * 10 + c * 100 + d * 1_000 + e * 10_000 + f * 100_000
+        }
+
+        #[unsafe(naked)]
+        pub extern "C" fn scale_f64(_actor: u64, _mult: f64) -> f64 {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x05",
+                "jmp {body}",
+                body = sym scale_f64_body,
+            )
+        }
+
+        extern "C" fn scale_f64_body(actor: u64, mult: f64) -> f64 {
+            (actor as f64) * mult
+        }
     }
 
-    fn call_targets() -> (u64, u64) {
+    fn call_targets() -> (u64, u64, f32, i64, f64) {
         let health: extern "C" fn(u64, u64, u64, u64) -> u64 =
             std::hint::black_box(addr_targets::get_health);
         let damage: extern "C" fn(u64, u64, u64, u64) -> u64 =
             std::hint::black_box(addr_targets::apply_damage);
-        (health(1, 0, 0, 0), damage(1, 50, 0, 0))
+        let dmg_f32: extern "C" fn(u64, f32) -> f32 =
+            std::hint::black_box(addr_targets::damage_f32);
+        let six: extern "C" fn(i64, i64, i64, i64, i64, i64) -> i64 =
+            std::hint::black_box(addr_targets::sum_six);
+        let f64_fn: extern "C" fn(u64, f64) -> f64 = std::hint::black_box(addr_targets::scale_f64);
+        (
+            health(1, 0, 0, 0),
+            damage(1, 50, 0, 0),
+            dmg_f32(0x1005, 50.0),
+            six(1, 2, 3, 4, 5, 6),
+            f64_fn(10, 2.5),
+        )
     }
 
     // Static import from `version.dll` so Windows loads `fablex-proxy` automatically at startup.
@@ -645,9 +694,14 @@ mod win_host {
             }
             HostMode::AddrlibHook => {
                 let before = call_targets();
-                if before != (100, 50) {
+                if before.0 != 100
+                    || before.1 != 50
+                    || (before.2 - 55.0).abs() > 1e-4
+                    || before.3 != 654_321
+                    || (before.4 - 25.0).abs() > 1e-9
+                {
                     return Err(format!(
-                        "unhooked targets returned {before:?}, expected (100, 50)"
+                        "unhooked targets returned {before:?}, expected (100, 50, 55.0, 654321, 25.0)"
                     ));
                 }
                 let staged_dll = args
@@ -669,9 +723,34 @@ mod win_host {
                 let log_raw = fs::read_to_string(&log_path).unwrap_or_default();
                 let hooked = call_targets();
                 println!("dummy-dx12-host: addrlib-hook before={before:?} hooked={hooked:?}");
-                if hooked != (1000, 25) {
+                // Expected:
+                // - get_health: 100 + 900 = 1000
+                // - apply_damage (native): 50 / 2 = 25
+                // - damage_f32 (2 Lua mods chained in load order): (50 * 0.5 + 4) + 5 = 34.0
+                // - sum_six (stack args 5 & 6 modified): (1,2,3,4,6,8) -> 864321
+                // - scale_f64 (f64 return modified): 25.0 + 0.5 = 25.5
+                if hooked.0 != 1000
+                    || hooked.1 != 25
+                    || (hooked.2 - 34.0).abs() > 1e-4
+                    || hooked.3 != 864_321
+                    || (hooked.4 - 25.5).abs() > 1e-9
+                {
                     return Err(format!(
-                        "expected Lua hook (get_health -> 1000) and native hook (apply_damage -> 25), got {hooked:?}. Log:\n{log_raw}"
+                        "expected hooked targets (1000, 25, 34.0, 864321, 25.5), got {hooked:?}. Log:\n{log_raw}"
+                    ));
+                }
+                // #271: Calling a Lua-hooked function from a worker thread passes straight
+                // through to the original (100) without deadlocking against the frame thread.
+                let worker_health = std::thread::spawn(|| {
+                    let health: extern "C" fn(u64, u64, u64, u64) -> u64 =
+                        std::hint::black_box(addr_targets::get_health);
+                    health(1, 0, 0, 0)
+                })
+                .join()
+                .map_err(|_| "worker thread calling hooked function panicked".to_owned())?;
+                if worker_health != 100 {
+                    return Err(format!(
+                        "expected worker-thread Lua hook call to pass through (100), got {worker_health}"
                     ));
                 }
                 if !(log_raw.contains("FX-E304") && log_raw.contains("ci_addr_missing")) {
@@ -683,7 +762,12 @@ mod win_host {
 
                 let _ = unsafe { (core.shutdown)() };
                 let after = call_targets();
-                if after != (100, 50) {
+                if after.0 != 100
+                    || after.1 != 50
+                    || (after.2 - 55.0).abs() > 1e-4
+                    || after.3 != 654_321
+                    || (after.4 - 25.0).abs() > 1e-9
+                {
                     return Err(format!("hooks not removed on shutdown: {after:?}"));
                 }
             }
@@ -835,11 +919,28 @@ fn prepare_addrlib_mods(
         "ids": {
             "dummy.get_health": {
                 "kind": "function",
+                "prototype": { "args": ["ptr", "int", "int", "int"], "return": "int" },
                 "signatures": [{ "kind": "pattern", "pattern": "0F 1F 80 58 4C 42 01 E9" }]
             },
             "dummy.apply_damage": {
                 "kind": "function",
+                "prototype": { "args": ["ptr", "int", "int", "int"], "return": "int" },
                 "signatures": [{ "kind": "pattern", "pattern": "0F 1F 80 58 4C 42 02 E9" }]
+            },
+            "dummy.damage_f32": {
+                "kind": "function",
+                "prototype": { "args": ["ptr", "f32"], "return": "f32" },
+                "signatures": [{ "kind": "pattern", "pattern": "0F 1F 80 58 4C 42 03 E9" }]
+            },
+            "dummy.sum_six": {
+                "kind": "function",
+                "prototype": { "args": ["int", "int", "int", "int", "int", "int"], "return": "int" },
+                "signatures": [{ "kind": "pattern", "pattern": "0F 1F 80 58 4C 42 04 E9" }]
+            },
+            "dummy.scale_f64": {
+                "kind": "function",
+                "prototype": { "args": ["ptr", "f64"], "return": "f64" },
+                "signatures": [{ "kind": "pattern", "pattern": "0F 1F 80 58 4C 42 05 E9" }]
             }
         },
         "builds": {}
@@ -866,11 +967,47 @@ fn prepare_addrlib_mods(
     };
     write(
         "ci_addr_lua/manifest.json",
-        &manifest("ci_addr_lua", &["dummy.get_health"], false),
+        &manifest(
+            "ci_addr_lua",
+            &[
+                "dummy.get_health",
+                "dummy.damage_f32",
+                "dummy.sum_six",
+                "dummy.scale_f64",
+            ],
+            false,
+        ),
     )?;
     write(
         "ci_addr_lua/scripts/main.lua",
-        "fablex.addr.hook('dummy.get_health', function(args, original)\n  return original() + 900\nend)\nfablex.log.info('ci_addr_lua hooked dummy.get_health')\n",
+        concat!(
+            "fablex.addr.hook('dummy.get_health', function(args, original)\n",
+            "  return original() + 900\n",
+            "end)\n",
+            "fablex.addr.hook('dummy.damage_f32', function(args, original)\n",
+            "  return original(args[1], args[2] * 0.5)\n",
+            "end)\n",
+            "fablex.addr.hook('dummy.sum_six', function(args, original)\n",
+            "  return original(args[1], args[2], args[3], args[4], args[5] + 1, args[6] + 2)\n",
+            "end)\n",
+            "fablex.addr.hook('dummy.scale_f64', function(args, original)\n",
+            "  return original() + 0.5\n",
+            "end)\n",
+            "fablex.log.info('ci_addr_lua hooked targets')\n",
+        ),
+    )?;
+    write(
+        "ci_addr_lua_b/manifest.json",
+        &manifest("ci_addr_lua_b", &["dummy.damage_f32"], false),
+    )?;
+    write(
+        "ci_addr_lua_b/scripts/main.lua",
+        concat!(
+            "fablex.addr.hook('dummy.damage_f32', function(args, original)\n",
+            "  return original(args[1], args[2] + 4.0)\n",
+            "end)\n",
+            "fablex.log.info('ci_addr_lua_b chained dummy.damage_f32')\n",
+        ),
     )?;
     write(
         "ci_addr_native/manifest.json",
@@ -951,7 +1088,7 @@ mod tests {
             &std::fs::read_to_string(tmp.path().join("_bin/fablex-ids.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(table["ids"].as_object().unwrap().len(), 2);
+        assert_eq!(table["ids"].as_object().unwrap().len(), 5);
         let native: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(tmp.path().join("ci_addr_native/manifest.json")).unwrap(),
         )

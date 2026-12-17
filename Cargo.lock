@@ -728,6 +728,7 @@ dependencies = [
  "sha2 0.11.3",
  "sledgehammer-gate",
  "sledgehammer-hook",
+ "sledgehammer-io",
  "sledgehammer-rt",
  "sledgehammer-seh",
  "tempfile",

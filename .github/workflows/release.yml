@@ -54,11 +54,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path _stage_win64/bin | Out-Null
+          New-Item -ItemType Directory -Force -Path _stage_win64/bin, _stage_win64/symbols/version, _stage_win64/symbols/fallback-winhttp | Out-Null
 
           cargo build --release --locked -p fablex-proxy --no-default-features --features proxy-winhttp
           if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-proxy (proxy-winhttp) failed" }
           Copy-Item target/release/fablex_proxy.dll _stage_win64/bin/winhttp.dll -Force
+          Copy-Item target/release/fablex_proxy.pdb _stage_win64/symbols/fallback-winhttp/fablex_proxy.pdb -Force
           $winhttpExports = (dumpbin /exports _stage_win64/bin/winhttp.dll | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for winhttp.dll" }
           foreach ($sym in @("WinHttpOpen", "WinHttpConnect", "WinHttpSendRequest", "WinHttpCloseHandle")) {
@@ -70,6 +71,7 @@ jobs:
           cargo build --release --locked -p fablex-proxy
           if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-proxy (version.dll) failed" }
           Copy-Item target/release/fablex_proxy.dll _stage_win64/bin/version.dll -Force
+          Copy-Item target/release/fablex_proxy.pdb _stage_win64/symbols/version/fablex_proxy.pdb -Force
           $versionExports = (dumpbin /exports _stage_win64/bin/version.dll | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for version.dll" }
           foreach ($sym in @("GetFileVersionInfoA", "GetFileVersionInfoW", "GetFileVersionInfoSizeW", "VerQueryValueW")) {
@@ -91,10 +93,20 @@ jobs:
           cargo build --release --locked -p fablex-stage --features mockgame --bin fablex-mock --target-dir target/mockgame
           if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-mock failed" }
           Copy-Item target/mockgame/release/fablex-mock.exe _stage_win64/bin/fablex-mock.exe -Force
+          Copy-Item target/mockgame/release/fablex_mock.pdb _stage_win64/symbols/fablex_mock.pdb -Force
 
           Copy-Item target/release/fablex_core.dll _stage_win64/bin/fablex_core.dll -Force
+          Copy-Item target/release/fablex_core.pdb _stage_win64/symbols/fablex_core.pdb -Force
           Copy-Item target/release/fablex-crashwatch.exe _stage_win64/bin/fablex-crashwatch.exe -Force
+          Copy-Item target/release/fablex_crashwatch.pdb _stage_win64/symbols/fablex_crashwatch.pdb -Force
           Copy-Item target/release/fablex.exe _stage_win64/bin/fablex.exe -Force
+          Copy-Item target/release/fablex.pdb _stage_win64/symbols/fablex.pdb -Force
+
+          # Guard: no dynamic VC++ runtime imports (#275) and every shipped binary has a matching PDB (#278).
+          python scripts/release/check_pe_imports.py --require-pdb --pdb-dir _stage_win64/symbols `
+            _stage_win64/bin/version.dll _stage_win64/bin/winhttp.dll _stage_win64/bin/fablex_core.dll `
+            _stage_win64/bin/fablex-crashwatch.exe _stage_win64/bin/fablex.exe _stage_win64/bin/fablex-mock.exe
+          if ($LASTEXITCODE -ne 0) { throw "PE import / PDB guard failed" }
 
       - name: Package Windows x64 release archives
         shell: pwsh
@@ -150,9 +162,10 @@ jobs:
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Start-FableExt-SafeMode.cmd"), $safeModeCmd, [System.Text.UTF8Encoding]::new($false))
 
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-          $fablexToml = @"
+          $fablexExampleToml = @"
           # FableExt Runtime Configuration
           # User overrides placed in FableExtMods/_config/ route cleanly into MO2 Overwrite/_config/.
+          # Updating FableExt never overwrites fablex.toml; this example shows fresh defaults.
 
           [ui]
           # The DX12 overlay is off by default until it has been verified on real hardware.
@@ -163,7 +176,7 @@ jobs:
           # Set to true for Launch-Day Recon Mode (logs modules, PE imports, file/DirectStorage paths, DXGI swapchain).
           recon = false
           "@
-          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods/_config").Path "fablex.toml"), $fablexToml + "`n", $utf8NoBom)
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods/_config").Path "fablex.example.toml"), $fablexExampleToml + "`n", $utf8NoBom)
 
           $installTxt = @"
           FableExt ($tag) - Windows x64 Runtime Installation
@@ -176,7 +189,11 @@ jobs:
                <GameRoot>\FableExtMods\_bin\fablex_core.dll
                <GameRoot>\FableExtMods\_bin\fablex-crashwatch.exe
                <GameRoot>\FableExtMods\_bin\fablex-ids.bundled.json
-               <GameRoot>\FableExtMods\_config\fablex.toml
+               <GameRoot>\FableExtMods\_config\fablex.example.toml
+
+             On first launch (or when you run Run-FableExt-Doctor.cmd), FableExt creates
+             FableExtMods\_config\fablex.toml from the defaults if it does not exist yet.
+             Updating FableExt never overwrites your fablex.toml or mods.
 
              The ID table for the current game build is included, so this is the only
              download you need. After a game update, install the newest separate ID table
@@ -250,6 +267,10 @@ jobs:
           $mo2Zip = "$distDir/fable-ext-$tag-mo2-plugin.zip"
           Compress-Archive -Path "$mo2Stage/fablex" -DestinationPath $mo2Zip -CompressionLevel Optimal -Force
 
+          # 4. Separate Windows PDB symbols archive for crash dump symbolization (#278)
+          $symbolsZip = "$distDir/fable-ext-$tag-win64-symbols.zip"
+          Compress-Archive -Path "_stage_win64/symbols/*" -DestinationPath $symbolsZip -CompressionLevel Optimal -Force
+
           # Verify expected archive contents
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           function Assert-ZipEntries([string]$ZipPath, [string[]]$Required) {
@@ -274,7 +295,7 @@ jobs:
             "FableExtMods/_bin/fablex-ids.bundled.json",
             "FableExtMods/Run-FableExt-Doctor.cmd",
             "FableExtMods/Start-FableExt-SafeMode.cmd",
-            "FableExtMods/_config/fablex.toml",
+            "FableExtMods/_config/fablex.example.toml",
             "FableExtMods/SHA256SUMS.txt",
             "FableExtMods/licenses/LICENSE-MPL-2.0",
             "FableExtMods/licenses/THIRD-PARTY-NOTICES.html",

@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.actors."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/)).
+
 Handles to actors in the world, for the character, body and morph APIs. See [Character data](/reference/character-data/#lua-api).
 
 ## `fablex.actors.get`

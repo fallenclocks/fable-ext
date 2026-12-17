@@ -58,7 +58,7 @@ static PAGES: &[PageSpec] = &[
         label: "fablex: timers, tasks & lifecycle",
         title: "fablex: timers, tasks and lifecycle",
         prefix: "fablex.",
-        intro: "Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script; there is nothing to `require`.\n\n**Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.\n\n**A mod's callbacks run one at a time, on a thread the core chooses.** A mod must not keep a game pointer from one callback to the next.",
+        intro: "Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script; there is nothing to `require`.\n\n**Threading (`#271`):** All lifecycle globals (`on_init`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_reload`, `on_save`, `on_load`, `on_shutdown`), event handlers, timers, tasks, and UI callbacks run on the **frame thread** — do not rely on which OS thread that is (today it is DX12 `Present`, and may switch to a `game.update` hook once verified in game). A mod's callbacks run one at a time, and a mod must not keep a raw game pointer from one callback to the next. Function hook callbacks installed with `fablex.addr.hook` execute on the caller's thread when that thread is the frame thread; calls arriving off the frame thread pass straight through to the original game function so they can never race the Lua VM or deadlock against a tick.\n\n**Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.",
     },
     PageSpec {
         file: "log",
@@ -488,20 +488,33 @@ fn generate_from(api: &LuaApi, notes: &BTreeMap<String, FunctionNote>) -> Vec<Re
     let mut index = format!(
         "---\ntitle: Lua API reference\ndescription: Every function a Lua mod can call, one page per fablex table, generated from the LuaLS stubs.\n---\n\n{GENERATED_NOTE}\n\n\
          Every function a Lua mod can call, generated from the same stubs your editor uses for autocomplete (`.fablex/types/fablex_api.lua` in a scaffolded mod). Every example on these pages runs in the mock game in CI.\n\n\
-         The shape of these functions is stable from launch, except `fablex.ui` and `fablex.domains`; see the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.\n\n\
-         | Page | Functions |\n| :--- | :--- |\n"
+         **Stability (`0.1.0`):** Game-independent namespaces are **Stable from launch**. Game-facing namespaces are **Preview until verified in game** (frozen once verified against Fable; release notes call out every change with its replacement). `fablex.domains` is **Parked (`0.x-experimental`)**. See the [stability policy](/reference/stability/). From a terminal, `fablex api <name>` prints the same information.\n\n\
+         | Page | Stability | Functions |\n| :--- | :--- | :--- |\n"
     );
     for spec in PAGES {
         let functions = page_functions(api, spec);
+        let stability = crate::stability::namespace_stability(spec.prefix);
         let _ = writeln!(
             index,
-            "| [{}](/reference/lua/{}/) | {} |",
+            "| [{}](/reference/lua/{}/) | {} | {} |",
             spec.label,
             spec.file,
+            stability.label(),
             functions.len()
         );
+        let stability_banner = match stability {
+            crate::stability::LuaApiStability::Stable => {
+                "**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/))."
+            }
+            crate::stability::LuaApiStability::Preview => {
+                "**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/))."
+            }
+            crate::stability::LuaApiStability::Parked => {
+                "**Stability:** Parked (`0.x-experimental`) — returns `nil` on launch builds (see the [stability policy](/reference/stability/))."
+            }
+        };
         let mut md = format!(
-            "---\ntitle: \"{}\"\ndescription: \"Lua API reference for {}.\"\n---\n\n{GENERATED_NOTE}\n\n{}\n\n",
+            "---\ntitle: \"{}\"\ndescription: \"Lua API reference for {}.\"\n---\n\n{GENERATED_NOTE}\n\n{stability_banner}\n\n{}\n\n",
             spec.title, spec.title, spec.intro
         );
         if spec.file == "fablex" {

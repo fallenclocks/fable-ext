@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.config."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+
 This mod's settings: `config.defaults.toml` shipped in the mod, merged with the player's overrides in `FableExtMods/_config/<mod_id>.toml`. See [Mod settings menu](/reference/settings-menu/).
 
 ## `fablex.config.get`

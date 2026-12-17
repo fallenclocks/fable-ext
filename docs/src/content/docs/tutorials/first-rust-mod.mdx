@@ -31,12 +31,18 @@ cargo build
 
 ```text
 first-rust-mod/
+├── .cargo/config.toml       links the VC++ runtime statically on Windows (+crt-static)
 ├── manifest.json            lists plugins/first_rust_mod.dll
 ├── config.defaults.toml     settings players can override
-├── Cargo.toml               depends on fablex-sdk
+├── Cargo.toml               depends on fablex-sdk (pinned to the release tag)
 ├── src/lib.rs               your plugin
 └── plugins/                 release builds go here for packaging
 ```
+
+Release builds of `fablex new --lang rust` pin `fablex-sdk` to that release tag (for example
+`fablex-sdk = { git = "https://github.com/fallenclocks/fable-ext", tag = "v0.1.0" }`) so your
+plugin always builds against the matching ABI, and write `.cargo/config.toml` with
+`+crt-static` so players need no Visual C++ redistributable.
 
 ## 2. Run it without the game
 

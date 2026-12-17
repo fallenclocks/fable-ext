@@ -74,6 +74,8 @@ pub fn drill_table(image: &PeImage<'_>, samples: usize) -> IdTable {
                 signatures: anchor.signatures,
                 path_arg: None,
                 field: None,
+                prototype: None,
+                success_return: None,
             },
         );
     }

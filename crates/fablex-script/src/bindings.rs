@@ -1821,9 +1821,66 @@ fn addressing_of(host: &HostShared) -> LuaResult<Arc<dyn fablex_addrlib::Address
     })
 }
 
+fn hook_arg_to_lua(v: fablex_addrlib::HookArgValue) -> Value {
+    use fablex_addrlib::HookArgValue;
+    match v {
+        HookArgValue::Void => Value::Nil,
+        HookArgValue::Ptr(p) => Value::Integer(p as i64),
+        HookArgValue::Int(i) => Value::Integer(i),
+        HookArgValue::F32(f) => Value::Number(f64::from(f)),
+        HookArgValue::F64(f) => Value::Number(f),
+        HookArgValue::Bool(b) => Value::Boolean(b),
+    }
+}
+
+fn lua_to_hook_param(
+    v: &Value,
+    ty: fablex_addrlib::ParamType,
+) -> Option<fablex_addrlib::HookArgValue> {
+    use fablex_addrlib::{HookArgValue, ParamType};
+    match (ty, v) {
+        (_, Value::Nil) => None,
+        (ParamType::Ptr, Value::Integer(i)) => Some(HookArgValue::Ptr(*i as u64)),
+        (ParamType::Ptr, Value::Number(n)) => Some(HookArgValue::Ptr(*n as u64)),
+        (ParamType::Int, Value::Integer(i)) => Some(HookArgValue::Int(*i)),
+        (ParamType::Int, Value::Number(n)) => Some(HookArgValue::Int(*n as i64)),
+        (ParamType::F32, Value::Number(n)) => Some(HookArgValue::F32(*n as f32)),
+        (ParamType::F32, Value::Integer(i)) => Some(HookArgValue::F32(*i as f32)),
+        (ParamType::F64, Value::Number(n)) => Some(HookArgValue::F64(*n)),
+        (ParamType::F64, Value::Integer(i)) => Some(HookArgValue::F64(*i as f64)),
+        (ParamType::Bool, Value::Boolean(b)) => Some(HookArgValue::Bool(*b)),
+        (ParamType::Bool, Value::Integer(i)) => Some(HookArgValue::Bool(*i != 0)),
+        _ => None,
+    }
+}
+
+fn lua_to_hook_return(
+    v: &Value,
+    ty: fablex_addrlib::ReturnType,
+) -> Option<fablex_addrlib::HookArgValue> {
+    use fablex_addrlib::{HookArgValue, ReturnType};
+    match (ty, v) {
+        (ReturnType::Void, _) => Some(HookArgValue::Void),
+        (_, Value::Nil) => None,
+        (ReturnType::Ptr, Value::Integer(i)) => Some(HookArgValue::Ptr(*i as u64)),
+        (ReturnType::Ptr, Value::Number(n)) => Some(HookArgValue::Ptr(*n as u64)),
+        (ReturnType::Int, Value::Integer(i)) => Some(HookArgValue::Int(*i)),
+        (ReturnType::Int, Value::Number(n)) => Some(HookArgValue::Int(*n as i64)),
+        (ReturnType::F32, Value::Number(n)) => Some(HookArgValue::F32(*n as f32)),
+        (ReturnType::F32, Value::Integer(i)) => Some(HookArgValue::F32(*i as f32)),
+        (ReturnType::F64, Value::Number(n)) => Some(HookArgValue::F64(*n)),
+        (ReturnType::F64, Value::Integer(i)) => Some(HookArgValue::F64(*i as f64)),
+        (ReturnType::Bool, Value::Boolean(b)) => Some(HookArgValue::Bool(*b)),
+        (ReturnType::Bool, Value::Integer(i)) => Some(HookArgValue::Bool(*i != 0)),
+        _ => None,
+    }
+}
+
 /// `fablex.addr`: stable address IDs, build info and host-owned function hooks.
 ///
-/// Script hooks see the first four integer/pointer arguments and return an integer.
+/// Script hooks require a `prototype` on the target ID (`#269`) and preserve integer, float,
+/// and stack arguments via the register-preserving thunk (`#270`), chaining multiple mods in
+/// load order. Off-frame calls pass straight through to the original (`#271`).
 fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<Table> {
     let lua = &vm.lua;
     let tbl = lua.create_table()?;
@@ -1869,55 +1926,96 @@ fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<
             let target = addressing
                 .resolve_id(&id)
                 .map_err(|why| LuaError::RuntimeError(format!("cannot hook '{id}': {why}")))?;
-            let token = vm_ref.register_lua_callback(func)?;
-            let weak_inner = Arc::downgrade(&vm_ref);
-            // Weak: the callback lives in a process-wide hook slot and must not keep the
-            // script host (and through it the addressing host) alive after shutdown.
-            let host_dispatch = Arc::downgrade(&host_c);
-            let callback: fablex_addrlib::ScriptedHookFn = Arc::new(move |args, original| {
-                let Some(host_dispatch) = host_dispatch.upgrade() else {
-                    return original(args);
-                };
-                let last = std::cell::Cell::new(None::<u64>);
-                let call_original = |a: [u64; 4]| {
-                    let value = original(a);
-                    last.set(Some(value));
-                    value
-                };
-                let returned = host_dispatch.invoke_mod_callback(&weak_inner, |v| {
-                    let Some(f) = v.lookup_lua_callback(token) else {
-                        return Ok(None);
-                    };
-                    let args_tbl = v.lua.create_sequence_from(args.iter().map(|a| *a as i64))?;
-                    v.lua.scope(|scope| {
-                        let orig = scope.create_function(
-                            |_, overrides: mlua::Variadic<Option<i64>>| {
-                                let mut call_args = args;
-                                for (slot, value) in call_args.iter_mut().zip(overrides.iter()) {
-                                    if let Some(v) = value {
-                                        *slot = *v as u64;
-                                    }
-                                }
-                                Ok(call_original(call_args) as i64)
-                            },
-                        )?;
-                        f.call::<Option<i64>>((args_tbl, orig))
-                    })
-                });
-                match returned.flatten() {
-                    Some(v) => v as u64,
-                    None => last.get().unwrap_or_else(|| original(args)),
-                }
-            });
             if let Some(seam) = addressing.reserved_seam(target) {
                 return Err(LuaError::RuntimeError(format!(
                     "cannot hook '{id}': target {target:#X} is reserved for pipeline seam '{seam}'; use fablex.pipeline(\"{seam}\")"
                 )));
             }
-            let handle = addressing
-                .hook_scripted(&vm_ref.mod_id, target, callback)
+            let proto = addressing.prototype(&id).ok_or_else(|| {
+                LuaError::RuntimeError(format!(
+                    "cannot hook '{id}' from Lua: ID has no `prototype` in the address table (add a `prototype` entry or hook this function from a native Tier 3 plugin)"
+                ))
+            })?;
+            proto
+                .check_script_hook_support(&id)
+                .map_err(|why| LuaError::RuntimeError(format!("cannot hook '{id}': {why}")))?;
+
+            let token = vm_ref.register_lua_callback(func)?;
+            let weak_inner = Arc::downgrade(&vm_ref);
+            // Weak: the callback lives in a process-wide hook slot and must not keep the
+            // script host (and through it the addressing host) alive after shutdown.
+            let host_dispatch = Arc::downgrade(&host_c);
+            let proto_cb = proto.clone();
+            let id_cb = id.clone();
+            let callback: fablex_addrlib::ScriptedHookFn = Arc::new(move |args, original| {
+                let Some(host_dispatch) = host_dispatch.upgrade() else {
+                    return original(args);
+                };
+                let last = std::cell::Cell::new(None::<fablex_addrlib::HookArgValue>);
+                let call_original = |a: &[fablex_addrlib::HookArgValue]| {
+                    let value = original(a);
+                    last.set(Some(value));
+                    value
+                };
+                let returned = host_dispatch.invoke_hook_callback(&weak_inner, &id_cb, |v| {
+                    let Some(f) = v.lookup_lua_callback(token) else {
+                        return Ok(None);
+                    };
+                    let args_tbl = v
+                        .lua
+                        .create_sequence_from(args.iter().copied().map(hook_arg_to_lua))?;
+                    let raw_ret: Value = v.lua.scope(|scope| {
+                        let orig = scope.create_function(
+                            |_, overrides: mlua::Variadic<Value>| {
+                                let mut call_args = args.to_vec();
+                                for ((slot, ty), value) in call_args
+                                    .iter_mut()
+                                    .zip(proto_cb.args.iter())
+                                    .zip(overrides.iter())
+                                {
+                                    if let Some(converted) = lua_to_hook_param(value, *ty) {
+                                        *slot = converted;
+                                    }
+                                }
+                                Ok(hook_arg_to_lua(call_original(&call_args)))
+                            },
+                        )?;
+                        f.call::<Value>((args_tbl, orig))
+                    })?;
+                    Ok(lua_to_hook_return(&raw_ret, proto_cb.ret))
+                });
+                match returned.flatten() {
+                    Some(v) => v,
+                    None => last.get().unwrap_or_else(|| original(args)),
+                }
+            });
+            let install = addressing
+                .hook_scripted(
+                    &vm_ref.mod_id,
+                    target,
+                    vm_ref.load_order_index,
+                    proto,
+                    callback,
+                )
                 .map_err(|e| LuaError::RuntimeError(format!("cannot hook '{id}': {e}")))?;
-            Ok(handle)
+            if !install.existing_owners.is_empty() {
+                let mut warned = host_c
+                    .overlap_hook_warned
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if warned.insert((vm_ref.mod_id.clone(), id.clone())) {
+                    host_c.record_log(
+                        &vm_ref.mod_id,
+                        "warn",
+                        format!(
+                            "Overlapping Lua hook on '{id}': '{}' chained in load order with existing hook owner(s): {}",
+                            vm_ref.mod_id,
+                            install.existing_owners.join(", ")
+                        ),
+                    );
+                }
+            }
+            Ok(install.handle)
         })?,
     )?;
 

@@ -971,6 +971,7 @@ impl ScriptHost {
     ///
     /// Call once per presented frame with the real frame time in seconds.
     pub fn run_frame(&self, dt_seconds: f32) -> FrameReport {
+        self.shared.set_frame_thread(std::thread::current().id());
         let start = Instant::now();
         let dt = f64::from(dt_seconds.max(0.0));
         let now = self
@@ -1090,9 +1091,16 @@ impl ScriptHost {
         });
 
         // Charge each mod for everything it ran this frame (hooks and events included).
-        let costs: Vec<(String, Duration)> = self
+        let mut costs: std::collections::HashMap<String, Duration> = self
             .shared
             .frame_costs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain()
+            .collect();
+        let hook_costs: Vec<(String, (u64, Duration, Duration))> = self
+            .shared
+            .hook_costs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .drain()
@@ -1109,6 +1117,14 @@ impl ScriptHost {
         let mut to_quarantine: Vec<String> = Vec::new();
         {
             let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
+            for (mod_id, (calls, total_hook_time, off_frame_hook_time)) in hook_costs {
+                let st = &mut fs.mod_state(&mod_id).stats;
+                st.hook_calls += calls;
+                st.hook_time += total_hook_time;
+                if !off_frame_hook_time.is_zero() {
+                    *costs.entry(mod_id).or_default() += off_frame_hook_time;
+                }
+            }
             for (mod_id, took) in costs {
                 if let Some(ev) = fs.mod_state(&mod_id).record_run(took, &settings) {
                     report.events.push(ev);
