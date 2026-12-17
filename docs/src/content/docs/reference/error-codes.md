@@ -84,6 +84,16 @@ Reported by `fablex check` (`FX-E240` to `FX-W244`) and in the runtime log (`FX-
 | `FX-E246` | `error` | The engine refused a new item, its template is missing on this build, or the ledger could not be read or is full. The item and its copies are skipped. | Read the log line's reason; check the template exists. |
 | `FX-I247` | `info` | The game's item table is not mapped on this build, so declared items wait (capability `content.items` is off). | None. |
 
+## `FX-?25x` — Value Pipelines
+
+Reported by `fablex check` and the runtime value pipeline registry ([`fablex.pipeline`](/reference/lua/pipeline/)).
+
+| Code | Severity | Meaning | How to Fix |
+| :--- | :--- | :--- | :--- |
+| `FX-W250` | `warning` | Two or more mods declare an override on the same value pipeline seam; equal-priority ties fall back to load order unless pinned. | Pin a winner under `[pipelines.winners]` in `_config/fablex.toml`, or use `add`/`multiply` instead of `override`. |
+| `FX-I251` | `info` | One mod's pipeline override shadows another via higher priority or a `[pipelines.winners]` pin. | None; adjust `[pipelines.winners]` if you want a different mod to win. |
+| `FX-E252` | `error` | A mod attempted to register a strong override on a seam not declared in its manifest's `pipeline_overrides`. | Declare the seam in `manifest.json` `pipeline_overrides`, or use `add`/`multiply` or a weak override. |
+
 ## `FX-E3xx` — Engine Bridge & DX12 Overlay
 
 | Code | Severity | Meaning | How to Fix |

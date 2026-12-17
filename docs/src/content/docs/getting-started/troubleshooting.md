@@ -44,6 +44,7 @@ Run `fablex doctor --json > doctor.json` (or copy the text from the window) and 
 Every FableExt message carries a code such as `FX-E304`. Run `fablex explain FX-E304` for the same text as below. Mod authors: the technical details are in the [error code catalog](/reference/error-codes/).
 
 <!-- BEGIN GENERATED: fablex explain --all --markdown -->
+
 ### `FX-E101`: A mod's manifest.json is broken or missing
 
 FableExt could not read one mod's manifest.json, or the folder name does not match the mod's id. That mod is not loaded.
@@ -461,6 +462,28 @@ The game refused a new item, or the item it copies does not exist in this game v
 ### `FX-I247`: New items will appear once this game version is supported
 
 Mods declare new items, but FableExt cannot create items on this game version yet. Mods can still read them with fablex.content.
+
+### `FX-W250`: Two mods both override the same game formula
+
+More than one active mod replaces the base value on the same pipeline seam (for example shop prices). By default the mod later in load order wins.
+
+1. Nothing to do if the later mod's formula is the one you want.
+2. Otherwise pin the winner under `[pipelines.winners]` in FableExtMods/_config/fablex.toml, or disable one of the mods.
+
+*For the mod's author:* Prefer `add` and `multiply` over `override` so mods compose without conflicting.
+
+### `FX-I251`: One mod's pipeline override takes precedence over another
+
+More than one mod declares an override on the same pipeline seam, and either priority or `[pipelines.winners]` picks the winner.
+
+### `FX-E252`: A mod tried to override a pipeline seam it did not declare
+
+A mod attempted to register a strong override on a value pipeline without listing that seam in manifest.json `pipeline_overrides`. That registration was refused.
+
+1. Check the mod's Nexus page for an update.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Add the seam name to `pipeline_overrides` in manifest.json, or switch to `add`, `multiply`, or a weak override.
 
 ### `FX-E302`: FableExt could not find part of the game on this version
 

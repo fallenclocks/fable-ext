@@ -168,6 +168,7 @@ fn run_explain_template(args: &CheckArgs, template: &str) -> Result<bool, String
             strict: args.strict,
             excluded_mods: Default::default(),
             known_base_items: None,
+            pipeline_winners: load_pipeline_winners(&args.mods_dir),
         },
     );
     let (data, _) = load_character_data(&args.mods_dir, &outcome.resolved_mods);
@@ -277,6 +278,33 @@ pub fn execute(args: &CheckArgs) -> Result<bool, String> {
     Ok(report.ok)
 }
 
+/// Reads `[pipelines.winners]` from `<mods_dir>/_config/fablex.toml` if present.
+fn load_pipeline_winners(mods_dir: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let cfg_path = mods_dir.join("_config").join("fablex.toml");
+    let Ok(raw) = fs::read_to_string(&cfg_path) else {
+        return out;
+    };
+    let Ok(val) = toml::from_str::<toml::Value>(&raw) else {
+        return out;
+    };
+    if let Some(winners) = val
+        .get("pipelines")
+        .and_then(toml::Value::as_table)
+        .and_then(|t| t.get("winners"))
+        .and_then(toml::Value::as_table)
+    {
+        for (seam, mod_id) in winners {
+            if let Some(id) = mod_id.as_str() {
+                if !seam.trim().is_empty() && !id.trim().is_empty() {
+                    out.insert(seam.trim().to_owned(), id.trim().to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Parses `--capabilities a.b,c.d` into a set that also holds the core's own capabilities.
 #[must_use]
 pub fn parse_capability_list(raw: &str) -> BTreeSet<String> {
@@ -322,6 +350,7 @@ pub fn run_check_pipeline_with(
         strict,
         excluded_mods: Default::default(),
         known_base_items: None,
+        pipeline_winners: load_pipeline_winners(mods_dir),
     };
 
     let initial_outcome = check_mods_dir(mods_dir, &base_opts);
@@ -1068,5 +1097,59 @@ mod field_id_tests {
         ] {
             assert!(check_field_ids("m", &m, &table, None).is_empty());
         }
+    }
+
+    #[test]
+    fn pipeline_override_collisions_warn_with_fx_w250_and_honor_pinned_winner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods_dir = tmp.path();
+        for id in ["alpha_shop", "beta_shop"] {
+            let dir = mods_dir.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let mf = serde_json::json!({
+                "schema_version": 1,
+                "mod_id": id,
+                "name": id,
+                "version": "1.0.0",
+                "abi_version": "0.2",
+                "pipeline_overrides": ["economy.price"],
+            });
+            fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&mf).unwrap())
+                .unwrap();
+        }
+
+        // Without [pipelines.winners]: one FX-W250 warning naming both mods.
+        let report = run_check_pipeline(mods_dir, None, None, false).unwrap();
+        let w250: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == ErrorCode::FxW250)
+            .collect();
+        assert_eq!(w250.len(), 1, "expected one FX-W250, got {:?}", report.diagnostics);
+        assert_eq!(w250[0].severity, Severity::Warning);
+        assert!(w250[0].mods.contains(&"alpha_shop".to_owned()));
+        assert!(w250[0].mods.contains(&"beta_shop".to_owned()));
+
+        // Pin alpha_shop under [pipelines.winners] in _config/fablex.toml -> FX-I251 info.
+        let cfg_dir = mods_dir.join("_config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        fs::write(
+            cfg_dir.join("fablex.toml"),
+            "[pipelines.winners]\n\"economy.price\" = \"alpha_shop\"\n",
+        )
+        .unwrap();
+        let pinned = run_check_pipeline(mods_dir, None, None, false).unwrap();
+        assert!(
+            pinned.diagnostics.iter().all(|d| d.code != ErrorCode::FxW250),
+            "pinned winner must clear FX-W250: {:?}",
+            pinned.diagnostics
+        );
+        let i251: Vec<_> = pinned
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == ErrorCode::FxI251)
+            .collect();
+        assert_eq!(i251.len(), 1);
+        assert!(i251[0].what.contains("alpha_shop"));
     }
 }

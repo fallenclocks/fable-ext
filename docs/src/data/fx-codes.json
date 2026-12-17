@@ -516,6 +516,36 @@
     "audience": "status"
   },
   {
+    "code": "FX-W250",
+    "title": "Two mods both override the same game formula",
+    "meaning": "More than one active mod replaces the base value on the same pipeline seam (for example shop prices). By default the mod later in load order wins.",
+    "player_steps": [
+      "Nothing to do if the later mod's formula is the one you want.",
+      "Otherwise pin the winner under `[pipelines.winners]` in FableExtMods/_config/fablex.toml, or disable one of the mods."
+    ],
+    "author_fix": "Prefer `add` and `multiply` over `override` so mods compose without conflicting.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-I251",
+    "title": "One mod's pipeline override takes precedence over another",
+    "meaning": "More than one mod declares an override on the same pipeline seam, and either priority or `[pipelines.winners]` picks the winner.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-E252",
+    "title": "A mod tried to override a pipeline seam it did not declare",
+    "meaning": "A mod attempted to register a strong override on a value pipeline without listing that seam in manifest.json `pipeline_overrides`. That registration was refused.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Add the seam name to `pipeline_overrides` in manifest.json, or switch to `add`, `multiply`, or a weak override.",
+    "audience": "author"
+  },
+  {
     "code": "FX-E302",
     "title": "FableExt could not find part of the game on this version",
     "meaning": "The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.",

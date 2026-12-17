@@ -629,6 +629,7 @@ pub(crate) fn stage0_armed(
             .game_build_override
             .clone()
             .or_else(|| gating_build_string(&identity.info)),
+        pipeline_winners: boot_cfg.pipeline_winners.clone(),
         ..SceneCheckOptions::default()
     };
     let isolated = check_with_isolation(&mods_dir, &check_opts);
@@ -970,6 +971,12 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         script_host.set_overlay_ui(Some(Arc::clone(rt.bridge.overlay_ui())));
     }
     script_host.set_content(Some(Arc::new(rt.content.without_mods(&rt.disabled_mods))));
+    script_host
+        .pipelines()
+        .set_pinned_winners(rt.boot_cfg.pipeline_winners.clone());
+    script_host
+        .pipelines()
+        .set_dev_mode(rt.boot_cfg.dev_hot_reload);
     script_host.set_frame_settings(fablex_script::FrameSettings {
         budget: std::time::Duration::from_micros(rt.boot_cfg.lua_frame_budget_us),
         slow_mod: std::time::Duration::from_micros(rt.boot_cfg.lua_slow_mod_us),

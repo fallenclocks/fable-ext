@@ -35,6 +35,8 @@ pub struct SceneCheckOptions {
     /// Base-game item IDs (`fable:*`) when known; `None` accepts any well-formed `fable:`
     /// template in content records.
     pub known_base_items: Option<BTreeSet<String>>,
+    /// Player-pinned strong-override winners from `[pipelines.winners]` in `_config/fablex.toml`.
+    pub pipeline_winners: BTreeMap<String, String>,
 }
 
 /// Complete scene preflight result returned by [`check_mods_dir`].
@@ -207,6 +209,54 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
         options.known_base_items.as_ref(),
     );
     diagnostics.extend(content.diagnostics);
+
+    // Check declared `pipeline_overrides` collisions across active mods (Rule 8: FX-W250 / FX-I251).
+    let mut seam_declarers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for resolved in &solved.ordered_mods {
+        for seam in &resolved.manifest.pipeline_overrides {
+            seam_declarers
+                .entry(seam.as_str())
+                .or_default()
+                .push(resolved.mod_id.as_str());
+        }
+    }
+    for (seam, mods) in seam_declarers {
+        if mods.len() < 2 {
+            continue;
+        }
+        let mod_list: Vec<String> = mods.iter().map(|m| (*m).to_owned()).collect();
+        let names = mods.join(", ");
+        if let Some(pinned) = options.pipeline_winners.get(seam) {
+            if mods.contains(&pinned.as_str()) {
+                diagnostics.push(Diagnostic::new(
+                    ErrorCode::FxI251,
+                    Severity::Info,
+                    format!(
+                        "Pipeline override on '{seam}' pinned to '{pinned}' (shadowing other declarers: {names})"
+                    ),
+                    mod_list,
+                    format!(
+                        "Multiple active mods ({names}) declare an override on '{seam}', and [pipelines.winners] pins '{pinned}' as the winner."
+                    ),
+                    "Change or remove the entry under [pipelines.winners] in _config/fablex.toml to pick a different winner.",
+                ));
+                continue;
+            }
+        }
+        let later = mods.last().copied().unwrap_or("");
+        diagnostics.push(Diagnostic::new(
+            ErrorCode::FxW250,
+            Severity::Warning,
+            format!("Multiple mods declare a pipeline override on '{seam}': {names}"),
+            mod_list,
+            format!(
+                "Mods {names} all list '{seam}' in manifest.json `pipeline_overrides`. When equal-priority overrides collide at runtime, '{later}' wins by load order."
+            ),
+            format!(
+                "Pin your preferred winner under [pipelines.winners] in FableExtMods/_config/fablex.toml (e.g. \"{seam}\" = \"{later}\"), or prefer add/multiply over override."
+            ),
+        ));
+    }
 
     let mut traces = BTreeMap::new();
     let mut patched_documents = BTreeMap::new();
