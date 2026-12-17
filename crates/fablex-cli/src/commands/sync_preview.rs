@@ -15,9 +15,11 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use fablex_addrlib::{
-    discover, table::is_valid_id_name, table::is_valid_sha256, BuildEntry, IdEntry, IdKind,
-    IdTable, PeImage, RipOperand, Rva, Signature, MAX_FIELD_OFFSET,
+    discover, rtti::undecorate_type_name, table::is_valid_id_name, table::is_valid_sha256,
+    BuildEntry, FieldSpec, IdEntry, IdKind, IdTable, PeImage, RipOperand, Rva, Signature,
+    MAX_FIELD_OFFSET,
 };
+use fablex_bridge_api::ValueType;
 use serde::{Deserialize, Serialize};
 use sledgehammer_scan::shrt::ShrtTable;
 
@@ -33,6 +35,7 @@ pub const FRAMEWORK_ID: &str = "fable-ext";
 
 const PACKAGE_SCHEMA: &str = "sledgehammer.address-package/1";
 const PACKAGE_TARGET: &str = "x86_64-pc-windows-msvc";
+const FIELD_SPECS_SCHEMA: &str = "sledgehammer.field-specs/1";
 
 const MAX_JSON_BYTES: u64 = 16 << 20;
 const MAX_PAYLOAD_BYTES: u64 = 32 << 20;
@@ -74,6 +77,26 @@ struct PackageManifest {
     target: String,
     payload_sha256: String,
     symbols: Vec<PackageSymbol>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FieldSpecSidecarEntry {
+    owner: String,
+    #[serde(rename = "type")]
+    value_type: ValueType,
+    width: u64,
+    offset: u32,
+    signatures: Vec<Signature>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FieldSpecsSidecar {
+    schema: String,
+    library: String,
+    build: String,
+    fields: BTreeMap<String, FieldSpecSidecarEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,6 +220,7 @@ fn resolve_path_for_collision(path: &Path) -> Result<PathBuf, String> {
 fn ensure_safe_out_candidate(
     baseline: &Path,
     package_dir: &Path,
+    field_specs: Option<&Path>,
     out_candidate: &Path,
 ) -> Result<(), String> {
     let base_res = fs::canonicalize(baseline)
@@ -209,6 +233,13 @@ fn ensure_safe_out_candidate(
     }
     if out_res.starts_with(&pkg_res) {
         return Err("--out-candidate must not be written inside --package".into());
+    }
+    if let Some(specs) = field_specs {
+        if let Ok(specs_res) = fs::canonicalize(specs) {
+            if out_res == specs_res {
+                return Err("--out-candidate must not target --field-specs".into());
+            }
+        }
     }
     if let Ok(meta) = fs::symlink_metadata(out_candidate) {
         if meta.file_type().is_symlink() || meta.is_dir() {
@@ -573,10 +604,60 @@ fn pattern_with_rip_near(
     None
 }
 
+fn normalize_owner_ident(raw: &str) -> String {
+    undecorate_type_name(raw.trim()).replace("::", ".")
+}
+
 fn owners_compatible(table_owner: &str, package_owner: &str) -> bool {
     table_owner == package_owner
         || discover::decorate_type_name(package_owner) == table_owner
         || discover::decorate_type_name(table_owner) == package_owner
+        || normalize_owner_ident(table_owner) == normalize_owner_ident(package_owner)
+}
+
+fn load_and_verify_field_specs(
+    path: Option<&Path>,
+    pin: Option<&str>,
+    library: &str,
+    build: &str,
+) -> Result<Option<FieldSpecsSidecar>, String> {
+    match (path, pin) {
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => {
+            Err("--field-specs and --field-specs-sha256 must be provided together".into())
+        }
+        (Some(path), Some(pin)) => {
+            if !is_valid_sha256(pin) {
+                return Err(
+                    "--field-specs-sha256 must be a lowercase 64-hex SHA-256 digest".into(),
+                );
+            }
+            let bytes = read_bounded(path, MAX_JSON_BYTES, "field-specs JSON")?;
+            if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+                return Err(
+                    "field-specs JSON starts with a UTF-8 BOM (EF BB BF); re-save as UTF-8 without BOM"
+                        .into(),
+                );
+            }
+            if sha256_hex(&bytes) != pin {
+                return Err("field-specs.json SHA-256 does not match --field-specs-sha256".into());
+            }
+            let parsed: FieldSpecsSidecar = serde_json::from_slice(&bytes)
+                .map_err(|e| format!("invalid field-specs JSON {}: {e}", path.display()))?;
+            if parsed.schema != FIELD_SPECS_SCHEMA {
+                return Err(format!(
+                    "unsupported field-specs schema '{}' (expected '{FIELD_SPECS_SCHEMA}')",
+                    parsed.schema
+                ));
+            }
+            if parsed.library != library || parsed.build != build {
+                return Err(
+                    "field-specs.json library or build does not match the staged package".into(),
+                );
+            }
+            Ok(Some(parsed))
+        }
+    }
 }
 
 /// Runs `fablex sync-preview`: verifies the staged package, writes `--out-candidate`,
@@ -585,7 +666,12 @@ pub fn execute(args: &SyncPreviewArgs) -> Result<(), String> {
     if !args.json {
         return Err("sync-preview requires --json".into());
     }
-    ensure_safe_out_candidate(&args.baseline, &args.package, &args.out_candidate)?;
+    ensure_safe_out_candidate(
+        &args.baseline,
+        &args.package,
+        args.field_specs.as_deref(),
+        &args.out_candidate,
+    )?;
 
     let baseline_bytes = read_bounded(&args.baseline, MAX_JSON_BYTES, "baseline table")?;
     if baseline_bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
@@ -693,6 +779,13 @@ pub fn execute(args: &SyncPreviewArgs) -> Result<(), String> {
         check_requirements(&req_bytes, &manifest, &mut warnings)?;
     }
 
+    let field_specs = load_and_verify_field_specs(
+        args.field_specs.as_deref(),
+        args.field_specs_sha256.as_deref(),
+        &manifest.library,
+        &manifest.build,
+    )?;
+
     // Choose the prior build snapshot for diff classification (same build > parent build > latest).
     let prev_build: Option<&BuildEntry> = baseline
         .builds
@@ -785,27 +878,95 @@ pub fn execute(args: &SyncPreviewArgs) -> Result<(), String> {
                         sym.key
                     )
                 })?;
-                let signatures = match sym.kind {
-                    IdKind::Function => synthesize_function_signatures(&image, Rva(value))
-                        .map_err(|e| {
+                let (signatures, field_meta) = match sym.kind {
+                    IdKind::Function => (
+                        synthesize_function_signatures(&image, Rva(value)).map_err(|e| {
                             format!(
                                 "new function '{}': {e}; declare it in the baseline table first",
                                 sym.key
                             )
                         })?,
-                    IdKind::Data | IdKind::Vtable => {
+                        None,
+                    ),
+                    IdKind::Data | IdKind::Vtable => (
                         synthesize_rip_target_signature(&image, Rva(value)).map_err(|e| {
                             format!(
                                 "new {:?} '{}': {e}; declare it in the baseline table first",
                                 sym.kind, sym.key
                             )
-                        })?
-                    }
+                        })?,
+                        None,
+                    ),
                     IdKind::FieldOffset => {
-                        return Err(format!(
-                            "new field_offset ID '{}' must be declared in the baseline table with field.owner, field.type, and a field_disp signature before syncing",
-                            sym.key
-                        ));
+                        let Some(spec) = field_specs.as_ref().and_then(|s| s.fields.get(&sym.key))
+                        else {
+                            return Err(format!(
+                                "new field_offset ID '{}' must be declared in the baseline table with field.owner, field.type, and a field_disp/field_insn signature (or supplied via verified --field-specs) before syncing",
+                                sym.key
+                            ));
+                        };
+                        let owner = spec.owner.trim();
+                        if owner.is_empty()
+                            || owner.len() > 160
+                            || owner.chars().any(char::is_control)
+                        {
+                            return Err(format!(
+                                "field-specs '{}' has an invalid owner name",
+                                sym.key
+                            ));
+                        }
+                        let owner_ok = sym
+                            .owner
+                            .as_deref()
+                            .is_some_and(|o| owners_compatible(owner, o));
+                        let type_width = spec.value_type.size() as u64;
+                        if !owner_ok
+                            || spec.width != type_width
+                            || sym.width != Some(type_width)
+                            || spec.offset != value
+                            || spec.offset > MAX_FIELD_OFFSET
+                        {
+                            return Err(format!(
+                                "field-specs '{}' owner, type width, or offset disagrees with package manifest/table.shrt",
+                                sym.key
+                            ));
+                        }
+                        if spec.signatures.is_empty() {
+                            return Err(format!(
+                                "field-specs '{}' requires at least one verified field signature",
+                                sym.key
+                            ));
+                        }
+                        for (idx, sig) in spec.signatures.iter().enumerate() {
+                            sig.validate().map_err(|e| {
+                                format!("field-specs '{}' signature #{idx}: {e}", sym.key)
+                            })?;
+                            if !sig.is_field() {
+                                return Err(format!(
+                                    "field-specs '{}' signature #{idx} must be a field_disp or field_insn locator",
+                                    sym.key
+                                ));
+                            }
+                            let resolved = sig.resolve(&image).map_err(|e| {
+                                format!(
+                                    "field-specs '{}' signature #{idx} failed on --exe: {e}",
+                                    sym.key
+                                )
+                            })?;
+                            if resolved != Rva(value) {
+                                return Err(format!(
+                                    "field-specs '{}' signature #{idx} resolved to {resolved}, expected 0x{value:X}",
+                                    sym.key
+                                ));
+                            }
+                        }
+                        (
+                            spec.signatures.clone(),
+                            Some(FieldSpec {
+                                owner: owner.to_owned(),
+                                value_type: spec.value_type,
+                            }),
+                        )
                     }
                 };
                 candidate.ids.insert(
@@ -815,7 +976,7 @@ pub fn execute(args: &SyncPreviewArgs) -> Result<(), String> {
                         description: String::new(),
                         signatures,
                         path_arg: None,
-                        field: None,
+                        field: field_meta,
                     },
                 );
                 newly_declared_ids.push(sym.key.clone());
