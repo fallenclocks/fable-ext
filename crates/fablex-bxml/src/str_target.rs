@@ -50,7 +50,9 @@ fn key_from_cell(cell: &CellRef) -> Option<&str> {
 fn extract_string_key(selector: &KeyedPath) -> Result<&str, String> {
     let seg = match selector.segments.as_slice() {
         [only] if only.tag == "String" => only,
-        [root, leaf] if root.tag == "Strings" && root.predicates.is_empty() && leaf.tag == "String" => {
+        [root, leaf]
+            if root.tag == "Strings" && root.predicates.is_empty() && leaf.tag == "String" =>
+        {
             leaf
         }
         _ => {
@@ -103,7 +105,9 @@ impl PatchTarget for StrTableTarget<'_> {
         if attr != "text" {
             return Err(SelectError::Unsupported {
                 selector: selector.as_str().to_owned(),
-                reason: format!("unsupported attribute '@{attr}' on .str target (expected '@text')"),
+                reason: format!(
+                    "unsupported attribute '@{attr}' on .str target (expected '@text')"
+                ),
             });
         }
         let key = extract_string_key(selector).map_err(|reason| SelectError::Unsupported {
@@ -163,9 +167,7 @@ impl PatchTarget for StrTableTarget<'_> {
                 ),
             }),
             None => {
-                self.table
-                    .entries
-                    .retain(|e| e.key.as_deref() != Some(key));
+                self.table.entries.retain(|e| e.key.as_deref() != Some(key));
                 Ok(())
             }
         }
@@ -193,7 +195,10 @@ impl PatchTarget for StrTableTarget<'_> {
                     return Err(WriteError::UnsupportedOp {
                         op: op.op.to_string(),
                         target: op.selector.as_str().to_owned(),
-                        reason: format!("expected <String> payload for .str upsert, got <{}>", node.tag),
+                        reason: format!(
+                            "expected <String> payload for .str upsert, got <{}>",
+                            node.tag
+                        ),
                     });
                 }
                 let text = extract_node_text(&node.attributes, &op.selector)?;
@@ -246,7 +251,10 @@ impl PatchTarget for StrTableTarget<'_> {
                     return Err(WriteError::UnsupportedOp {
                         op: op.op.to_string(),
                         target: op.selector.as_str().to_owned(),
-                        reason: format!("expected <String> payload for .str {}, got <{}>", op.op, node.tag),
+                        reason: format!(
+                            "expected <String> payload for .str {}, got <{}>",
+                            op.op, node.tag
+                        ),
                     });
                 }
                 let key = match node.attributes.get("id") {
@@ -254,8 +262,9 @@ impl PatchTarget for StrTableTarget<'_> {
                     _ => {
                         return Err(WriteError::Failed {
                             target: op.selector.as_str().to_owned(),
-                            reason: "String payload for append/prepend requires non-empty string 'id'"
-                                .to_owned(),
+                            reason:
+                                "String payload for append/prepend requires non-empty string 'id'"
+                                    .to_owned(),
                         });
                     }
                 };
@@ -286,9 +295,7 @@ impl PatchTarget for StrTableTarget<'_> {
                     }
                 })?;
                 let before = self.table.entries.len();
-                self.table
-                    .entries
-                    .retain(|e| e.key.as_deref() != Some(key));
+                self.table.entries.retain(|e| e.key.as_deref() != Some(key));
                 let removed = before - self.table.entries.len();
                 if removed == 0 {
                     Ok(StructuralOutcome::NoMatch)
@@ -314,9 +321,7 @@ impl PatchTarget for StrTableTarget<'_> {
 mod tests {
     use std::collections::BTreeSet;
 
-    use fablex_scene::{
-        fnv1a64, ErrorCode, ModPatch, PatchDocument, PatchEngine,
-    };
+    use fablex_scene::{fnv1a64, ErrorCode, ModPatch, PatchDocument, PatchEngine};
     use forzatech_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
     use serde_json::json;
 

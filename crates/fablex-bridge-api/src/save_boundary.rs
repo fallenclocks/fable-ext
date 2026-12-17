@@ -367,7 +367,11 @@ impl SaveDirMatcher {
     /// Builds a matcher for `save_dir` (allocates once at configuration time, never on the hook path).
     #[must_use]
     pub fn new(save_dir: &Path) -> Option<Self> {
-        let raw: Vec<u16> = save_dir.as_os_str().to_string_lossy().encode_utf16().collect();
+        let raw: Vec<u16> = save_dir
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .collect();
         let trimmed = strip_win32_device_prefix(&raw);
         let mut prefix_utf16: Vec<u16> = trimmed.iter().copied().map(norm_u16).collect();
         while prefix_utf16.last() == Some(&(b'\\' as u16)) {
@@ -606,14 +610,18 @@ mod tests {
         let h1 = bus.on_before_save(
             10,
             Arc::new(move |ctx| {
-                l1.lock().unwrap().push(format!("before:10:{}", ctx.sequence));
+                l1.lock()
+                    .unwrap()
+                    .push(format!("before:10:{}", ctx.sequence));
             }),
         );
         let l2 = Arc::clone(&log);
         let h2 = bus.on_before_save(
             0,
             Arc::new(move |ctx| {
-                l2.lock().unwrap().push(format!("before:0:{}", ctx.sequence));
+                l2.lock()
+                    .unwrap()
+                    .push(format!("before:0:{}", ctx.sequence));
             }),
         );
         let l3 = Arc::clone(&log);

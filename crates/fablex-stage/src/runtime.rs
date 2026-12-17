@@ -1080,10 +1080,9 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         let order: Vec<String> = rt.resolved_mods.iter().map(|m| m.mod_id.clone()).collect();
         script_host.pipelines().set_load_order(&order);
         for m in &rt.resolved_mods {
-            script_host.pipelines().set_declared_overrides(
-                &m.mod_id,
-                m.manifest.pipeline_overrides.iter().cloned(),
-            );
+            script_host
+                .pipelines()
+                .set_declared_overrides(&m.mod_id, m.manifest.pipeline_overrides.iter().cloned());
         }
     }
     let resolved_mods = rt.resolved_mods.clone();

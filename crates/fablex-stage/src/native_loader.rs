@@ -13,7 +13,9 @@ use fablex_abi::{
     FablexHostApi, FablexLogLevel, FablexPluginVTable, FablexStatus, FablexStr, FABLEX_ABI_MAJOR,
     FABLEX_ABI_MINOR, FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
 };
-use fablex_script::{EventBus, Fault, Supervisor, SupervisorAction, SupervisorPolicy, SupervisorState};
+use fablex_script::{
+    EventBus, Fault, Supervisor, SupervisorAction, SupervisorPolicy, SupervisorState,
+};
 use fablex_sdk::CoSaveStore;
 use libloading::Library;
 use tracing::{error, info, warn};
@@ -1545,12 +1547,18 @@ mod config_merge_tests {
         mgr.tick_all_at_frame(8, 1.0 / 60.0);
         assert_eq!(TICK_CALLS.load(Ordering::Acquire), 6);
         assert!(
-            notices.history().iter().any(|n| n.code == "FX-W430" && n.mod_id.as_deref() == Some("bad_native")),
+            notices
+                .history()
+                .iter()
+                .any(|n| n.code == "FX-W430" && n.mod_id.as_deref() == Some("bad_native")),
             "expected FX-W430 suspension notice: {:?}",
             notices.history()
         );
         assert!(
-            notices.history().iter().any(|n| n.code == "FX-I430" && n.mod_id.as_deref() == Some("bad_native")),
+            notices
+                .history()
+                .iter()
+                .any(|n| n.code == "FX-I430" && n.mod_id.as_deref() == Some("bad_native")),
             "expected FX-I430 resume notice: {:?}",
             notices.history()
         );

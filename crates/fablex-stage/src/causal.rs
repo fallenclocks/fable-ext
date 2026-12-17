@@ -354,7 +354,14 @@ pub fn build_causal_summary_from_region(
         .arena
         .unslotted
         .load(std::sync::atomic::Ordering::Acquire);
-    build_causal_summary(input, &rings, &region.sites, unslotted, load_order, mods_dir)
+    build_causal_summary(
+        input,
+        &rings,
+        &region.sites,
+        unslotted,
+        load_order,
+        mods_dir,
+    )
 }
 
 /// Cross-process Windows shared-memory mapping for [`BreadcrumbRegion`].
@@ -691,10 +698,9 @@ pub mod win_shm {
     ) -> Option<String> {
         let wide = to_wide_null(mapping_name);
         // SAFETY: Opening named mapping read-only; `wide` is NUL-terminated.
-        let map = unsafe {
-            OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR::from_raw(wide.as_ptr()))
-        }
-        .ok()?;
+        let map =
+            unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR::from_raw(wide.as_ptr())) }
+                .ok()?;
 
         // Passing 0 maps the full section so `VirtualQuery` reports the section's actual size.
         // SAFETY: Valid mapping handle opened read-only.
@@ -789,6 +795,54 @@ pub mod win_shm {
         }
 
         serde_json::to_string_pretty(&summary).ok()
+    }
+
+    /// Pre-pack hook for the Sledgehammer crashwatch runtime (`F-54`, `S-12`): reads the
+    /// host's PID-keyed breadcrumb mapping and writes `causal.json` into `ctx.bundle_dir`
+    /// so Sledgehammer-runtime bundles match FableExt's `fablex.causal-summary/1` schema.
+    pub fn attach_causal_to_sledgehammer_bundle(
+        ctx: &mut sledgehammer_seh::crashwatch::watcher::BundleContext<'_>,
+    ) {
+        let mapping_name = default_pid_mapping_name(ctx.args.pid);
+        attach_causal_to_sledgehammer_bundle_from_mapping(ctx, &mapping_name);
+    }
+
+    /// Same as [`attach_causal_to_sledgehammer_bundle`], reading from an explicit mapping
+    /// name (useful for isolated tests).
+    pub fn attach_causal_to_sledgehammer_bundle_from_mapping(
+        ctx: &mut sledgehammer_seh::crashwatch::watcher::BundleContext<'_>,
+        mapping_name: &str,
+    ) {
+        let load_order_json = ctx
+            .bundle
+            .snapshots
+            .iter()
+            .find(|(name, _)| name == "load_order.json")
+            .map(|(_, body)| body.as_str())
+            .unwrap_or("[]");
+        let environment_json = ctx
+            .bundle
+            .snapshots
+            .iter()
+            .find(|(name, _)| name == "environment.json")
+            .map(|(_, body)| body.as_str())
+            .unwrap_or("{}");
+        let guarded = (!ctx.bundle.attribution.owner.is_empty()
+            && ctx.bundle.attribution.owner != "unknown")
+            .then_some(ctx.bundle.attribution.owner.as_str());
+        let host_proc = HANDLE(ctx.host_process as *mut core::ffi::c_void);
+        if let Some(causal_json) = build_causal_json_from_mapping(
+            host_proc,
+            mapping_name,
+            ctx.exception_code,
+            ctx.exception_address,
+            ctx.thread_id,
+            guarded,
+            load_order_json,
+            environment_json,
+        ) {
+            let _ = std::fs::write(ctx.bundle_dir.join("causal.json"), causal_json);
+        }
     }
 
     fn to_wide_null(s: &str) -> Vec<u16> {
@@ -1019,5 +1073,111 @@ mod tests {
         );
         let _ = unsafe { CloseHandle(bad_map) };
         assert!(rejected.is_none(), "undersized mapping must fail closed");
+    }
+
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    #[test]
+    fn sledgehammer_bundle_hook_writes_identical_causal_json_into_zip() {
+        use std::io::Read as _;
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId,
+        };
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let name = format!(r"Local\FableExtBreadcrumbsShHookTest_{nonce}");
+        let session = win_shm::WinBreadcrumbSession::start_named(name.clone())
+            .expect("create breadcrumb mapping");
+        let backing = session.backing();
+        backing.set_current_frame(77);
+        let site = backing.sites().intern("on_save");
+        let _guard = CrumbGuard::enter_on(
+            Arc::clone(&backing),
+            None,
+            Boundary::LuaCallback,
+            Mark {
+                mod_ix: 1,
+                site,
+                frame: 77,
+                t_us: backing.now_us(),
+                arg: 0,
+            },
+        );
+
+        let tid = unsafe { GetCurrentThreadId() };
+        let pid = unsafe { GetCurrentProcessId() };
+        let proc_handle = unsafe { GetCurrentProcess() };
+        let staging = tempfile::tempdir().expect("staging dir");
+        let crash_dir = tempfile::tempdir().expect("crash dir");
+
+        let mut sh_bundle = sledgehammer_seh::crashwatch::CrashBundleData {
+            attribution: sledgehammer_seh::crashwatch::CrashAttribution {
+                status: sledgehammer_seh::crashwatch::CrashStatus::UnhandledFault,
+                code: "FX-E405".to_owned(),
+                owner: "unknown".to_owned(),
+                site: "unhandled".to_owned(),
+                exception_code: "0xC0000005".to_owned(),
+                exception_address: "0x140001000".to_owned(),
+                thread_id: tid,
+            },
+            snapshots: vec![
+                (
+                    "load_order.json".to_owned(),
+                    r#"["mod.alpha","mod.beta"]"#.to_owned(),
+                ),
+                (
+                    "environment.json".to_owned(),
+                    r#"{"mods_dir":"C:\\Mods"}"#.to_owned(),
+                ),
+            ],
+            recent_logs: Vec::new(),
+        };
+        let args = sledgehammer_seh::crashwatch::watcher::Args {
+            pid,
+            shm_name: "Local\\FableExtShCrashShm_test".to_owned(),
+            trigger_event: "Local\\trig".to_owned(),
+            done_event: "Local\\done".to_owned(),
+            crash_dir: crash_dir.path().to_path_buf(),
+        };
+        let mut ctx = sledgehammer_seh::crashwatch::watcher::BundleContext {
+            args: &args,
+            host_process: proc_handle.0 as usize,
+            exception_code: 0xC000_0005,
+            exception_address: 0x0001_4000_1000,
+            thread_id: tid,
+            bundle: &mut sh_bundle,
+            bundle_dir: staging.path(),
+        };
+
+        win_shm::attach_causal_to_sledgehammer_bundle_from_mapping(&mut ctx, &name);
+
+        let zip_path = sledgehammer_seh::crashwatch::pack_crash_report_zip_with_dir(
+            crash_dir.path(),
+            b"MDMP_TEST",
+            &sh_bundle,
+            Some(staging.path()),
+        )
+        .expect("pack sledgehammer crash report zip");
+
+        let file = std::fs::File::open(&zip_path).expect("open zip");
+        let mut archive = zip::ZipArchive::new(file).expect("read zip");
+        let mut causal_str = String::new();
+        archive
+            .by_name("causal.json")
+            .expect("causal.json present in sledgehammer runtime zip")
+            .read_to_string(&mut causal_str)
+            .expect("read causal.json");
+
+        let parsed: CausalSummary = serde_json::from_str(&causal_str).expect("valid causal.json");
+        assert_eq!(parsed.schema, CAUSAL_SUMMARY_SCHEMA);
+        assert_eq!(parsed.fault.thread_id, tid);
+        assert_eq!(parsed.fault.frame, 77);
+        assert_eq!(parsed.suspects.len(), 1);
+        assert_eq!(parsed.suspects[0].mod_id, "mod.beta");
+        assert_eq!(parsed.suspects[0].link, "in_flight");
+        assert_eq!(parsed.suspects[0].boundary.as_deref(), Some("lua_callback"));
+        assert_eq!(parsed.suspects[0].site.as_deref(), Some("on_save"));
     }
 }

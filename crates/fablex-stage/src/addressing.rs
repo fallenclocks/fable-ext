@@ -1837,11 +1837,7 @@ mod tests {
 
         // Scripted hook also returns HookError::Conflict naming the seam.
         let serr = host
-            .hook_scripted(
-                "bad_lua",
-                target,
-                Arc::new(|args, orig| orig(args)),
-            )
+            .hook_scripted("bad_lua", target, Arc::new(|args, orig| orig(args)))
             .expect_err("reserved seam target must refuse scripted hook");
         assert!(matches!(serr, HookError::Conflict { .. }), "{serr:?}");
         assert!(serr.to_string().contains("combat.damage"), "{serr}");

@@ -9,9 +9,7 @@ use std::time::Duration;
 
 use fablex_bridge_api::{HookContext, HookPoint, HookValue};
 use fablex_scene::LuaLimits;
-use fablex_script::{
-    Fault, FrameEvent, ModVmStatus, ProviderKind, ScriptHost, SupervisorPolicy,
-};
+use fablex_script::{Fault, FrameEvent, ModVmStatus, ProviderKind, ScriptHost, SupervisorPolicy};
 
 fn price_context() -> HookContext {
     let mut ctx = HookContext::new(HookPoint::PriceCalc);

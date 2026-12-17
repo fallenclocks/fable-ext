@@ -807,7 +807,10 @@ mod tests {
             forzatech_bridge::frame::on_present();
 
             let sidecar = saves.join("slot1.fablex");
-            assert!(sidecar.is_file(), "Level 0 trigger must produce slot1.fablex");
+            assert!(
+                sidecar.is_file(),
+                "Level 0 trigger must produce slot1.fablex"
+            );
             let expected_hash = fablex_sdk::hash_file_sha256(&slot).unwrap();
             let hdr = fablex_sdk::CoSaveStore::read_header_from_file(&sidecar).unwrap();
             assert_eq!(hdr.save_hash, Some(expected_hash));

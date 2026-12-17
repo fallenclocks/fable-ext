@@ -24,7 +24,11 @@ fn save_show_diff_verify_and_park_round_trip() {
     older.ensure_lineage();
     older.set_checkpoint(1);
     older.set_save_hash(Some(hash_file_sha256(&save1).unwrap()));
-    older.scoped_mut("mod_a").unwrap().set("gold", b"100").unwrap();
+    older
+        .scoped_mut("mod_a")
+        .unwrap()
+        .set("gold", b"100")
+        .unwrap();
     older
         .scoped_mut("mod_a")
         .unwrap()
@@ -45,7 +49,11 @@ fn save_show_diff_verify_and_park_round_trip() {
     newer.set_save_hash(Some(hash_file_sha256(&save2).unwrap()));
     newer.set_journal_enabled(true);
     newer.set_current_frame(120);
-    newer.scoped_mut("mod_a").unwrap().set("gold", b"250").unwrap();
+    newer
+        .scoped_mut("mod_a")
+        .unwrap()
+        .set("gold", b"250")
+        .unwrap();
     newer
         .scoped_mut("mod_a")
         .unwrap()
@@ -65,7 +73,11 @@ fn save_show_diff_verify_and_park_round_trip() {
         .args(["save", "show", cs2.to_str().unwrap(), "--json"])
         .output()
         .unwrap();
-    assert!(show.status.success(), "{}", String::from_utf8_lossy(&show.stderr));
+    assert!(
+        show.status.success(),
+        "{}",
+        String::from_utf8_lossy(&show.stderr)
+    );
     let show_json: Value = serde_json::from_slice(&show.stdout).unwrap();
     assert_eq!(show_json["format_version"], 3);
     assert_eq!(show_json["checkpoint"], 2);

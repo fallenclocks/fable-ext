@@ -617,7 +617,7 @@ impl ScriptHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             self.shared.pipelines.set_load_order(&order);
-        fablex_bridge_api::breadcrumbs::set_load_order(&order);
+            fablex_bridge_api::breadcrumbs::set_load_order(&order);
         }
 
         let scripts_root = spec.mod_dir.as_ref().map(|d| d.join("scripts"));
@@ -962,7 +962,9 @@ impl ScriptHost {
             .clear();
 
         let mut report = FrameReport::default();
-        report.events.extend(self.shared.take_pending_frame_events());
+        report
+            .events
+            .extend(self.shared.take_pending_frame_events());
         for mod_id in resumed_mods {
             fablex_bridge_api::breadcrumbs::record_point(
                 fablex_bridge_api::breadcrumbs::Boundary::Supervisor,

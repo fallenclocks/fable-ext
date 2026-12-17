@@ -204,7 +204,8 @@ impl SltCellSelector {
         if predicates.is_empty() {
             return Err(SltPlanError::InvalidSelector {
                 selector: raw.to_owned(),
-                reason: "table selector requires at least one '@col=\\'val\\'' predicate".to_owned(),
+                reason: "table selector requires at least one '@col=\\'val\\'' predicate"
+                    .to_owned(),
             });
         }
         Ok(Self {
@@ -315,7 +316,9 @@ pub enum SltPlanError {
         reason: String,
     },
     /// Numeric operand was `NaN` or infinite.
-    #[error("non-finite numeric operand on '{table}.{column}' (rowid {rowid}) from mod '{mod_id}'")]
+    #[error(
+        "non-finite numeric operand on '{table}.{column}' (rowid {rowid}) from mod '{mod_id}'"
+    )]
     NonFiniteOperand {
         /// Offending mod ID.
         mod_id: String,
@@ -522,14 +525,9 @@ pub fn compile_slt_plan(
                 contribs,
                 &mut override_ties,
             )?,
-            ColumnKind::Text => resolve_text_cell(
-                table,
-                *rowid,
-                column,
-                base,
-                contribs,
-                &mut override_ties,
-            )?,
+            ColumnKind::Text => {
+                resolve_text_cell(table, *rowid, column, base, contribs, &mut override_ties)?
+            }
         };
 
         let sql = format!(

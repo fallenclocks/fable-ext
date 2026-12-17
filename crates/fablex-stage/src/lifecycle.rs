@@ -449,7 +449,16 @@ mod tests {
 
         static TRACE: StdMutex<Vec<&'static str>> = StdMutex::new(Vec::new());
 
-        extern "C" fn fake_save(_: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64) -> u64 {
+        extern "C" fn fake_save(
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+        ) -> u64 {
             TRACE.lock().unwrap().push("original");
             42
         }
@@ -482,7 +491,10 @@ mod tests {
         bus.unregister_after_save(h_after);
 
         assert_eq!(ret, 42);
-        assert_eq!(*TRACE.lock().unwrap(), vec!["before", "original", "after:ok"]);
+        assert_eq!(
+            *TRACE.lock().unwrap(),
+            vec!["before", "original", "after:ok"]
+        );
         let events = drain_events();
         assert!(events.iter().any(|e| e.kind == LifecycleKind::Saved));
     }

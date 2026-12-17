@@ -1005,14 +1005,16 @@ fn explicit_orphan_keep_saves_5_restores_age_based_eviction() {
 
 #[test]
 fn bounded_change_journal_round_trips_and_counts_overflow() {
-    use fablex_sdk::{
-        CoSaveJournalOp, COSAVE_FLAG_HAS_JOURNAL, MAX_COSAVE_JOURNAL_ENTRIES,
-    };
+    use fablex_sdk::{CoSaveJournalOp, COSAVE_FLAG_HAS_JOURNAL, MAX_COSAVE_JOURNAL_ENTRIES};
 
     let mut store = CoSaveStore::new();
     store.set_journal_enabled(true);
     store.set_current_frame(42);
-    store.scoped_mut("mod_a").unwrap().set("gold", b"100").unwrap();
+    store
+        .scoped_mut("mod_a")
+        .unwrap()
+        .set("gold", b"100")
+        .unwrap();
     store
         .scoped_mut("mod_a")
         .unwrap()

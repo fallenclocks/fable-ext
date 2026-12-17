@@ -107,7 +107,14 @@ impl NoticeQueue {
         message: impl Into<String>,
         frame: u64,
     ) -> CoreNotice {
-        self.push_with_ttl(code, mod_id, severity, message, frame, DEFAULT_NOTICE_TTL_FRAMES)
+        self.push_with_ttl(
+            code,
+            mod_id,
+            severity,
+            message,
+            frame,
+            DEFAULT_NOTICE_TTL_FRAMES,
+        )
     }
 
     /// Pushes a notice with an explicit frame TTL, logging it unconditionally.

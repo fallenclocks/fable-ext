@@ -196,17 +196,16 @@ mod win_crashwatch {
                 });
                 let guarded = (bundle.attribution.mod_id != "unknown")
                     .then_some(bundle.attribution.mod_id.as_str());
-                bundle.causal_json =
-                    fablex_core::causal::win_shm::build_causal_json_from_mapping(
-                        host_proc,
-                        &bc_name,
-                        exc_code,
-                        exc_addr,
-                        tid,
-                        guarded,
-                        &bundle.load_order_json,
-                        &bundle.environment_json,
-                    );
+                bundle.causal_json = fablex_core::causal::win_shm::build_causal_json_from_mapping(
+                    host_proc,
+                    &bc_name,
+                    exc_code,
+                    exc_addr,
+                    tid,
+                    guarded,
+                    &bundle.load_order_json,
+                    &bundle.environment_json,
+                );
 
                 let dmp_bytes = std::fs::read(&tmp_dmp).unwrap_or_default();
                 let _ = std::fs::remove_file(&tmp_dmp);
@@ -280,10 +279,14 @@ fn main() {
     #[cfg(windows)]
     {
         // A session started on `[core] runtime = "sledgehammer"` has Sledgehammer's
-        // shared-memory layout; its watcher is Sledgehammer's, under this file name.
+        // shared-memory layout; its watcher is Sledgehammer's, under this file name,
+        // with our F-54 / S-12 pre-pack hook attaching `causal.json`.
         if sledgehammer_session() {
-            std::process::exit(sledgehammer_seh::crashwatch::watcher::run(
+            std::process::exit(sledgehammer_seh::crashwatch::watcher::run_with_hook(
                 "fablex-crashwatch",
+                |ctx| {
+                    fablex_core::causal::win_shm::attach_causal_to_sledgehammer_bundle(ctx);
+                },
             ));
         }
         std::process::exit(win_crashwatch::run());

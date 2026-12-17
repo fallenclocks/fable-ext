@@ -648,10 +648,8 @@ pub fn run(options: &MockOptions) -> MockReport {
         let order: Vec<String> = mods.iter().map(|m| m.mod_id.clone()).collect();
         host.pipelines().set_load_order(&order);
         for m in &mods {
-            host.pipelines().set_declared_overrides(
-                &m.mod_id,
-                m.manifest.pipeline_overrides.iter().cloned(),
-            );
+            host.pipelines()
+                .set_declared_overrides(&m.mod_id, m.manifest.pipeline_overrides.iter().cloned());
         }
     }
     for m in &mods {

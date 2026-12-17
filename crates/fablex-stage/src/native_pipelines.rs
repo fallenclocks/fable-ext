@@ -209,10 +209,10 @@ pub(crate) unsafe extern "C" fn host_pipeline_register(
                 if !out.contributed {
                     return None;
                 }
-                let min = (out.clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MIN != 0)
-                    .then_some(out.clamp_min);
-                let max = (out.clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MAX != 0)
-                    .then_some(out.clamp_max);
+                let min =
+                    (out.clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MIN != 0).then_some(out.clamp_min);
+                let max =
+                    (out.clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MAX != 0).then_some(out.clamp_max);
                 Some((min, max))
             }))
         }
@@ -385,13 +385,19 @@ mod tests {
         let veto_flag = Arc::new(AtomicBool::new(false));
         let veto_flag_cb = Arc::clone(&veto_flag);
         let h_val = host
-            .pipeline_register("test.veto_seam", PipelinePhase::Validate, 0, false, move |_| {
-                if veto_flag_cb.load(Ordering::Acquire) {
-                    PipelineDecision::Veto("shop closed natively".to_owned())
-                } else {
-                    PipelineDecision::None
-                }
-            })
+            .pipeline_register(
+                "test.veto_seam",
+                PipelinePhase::Validate,
+                0,
+                false,
+                move |_| {
+                    if veto_flag_cb.load(Ordering::Acquire) {
+                        PipelineDecision::Veto("shop closed natively".to_owned())
+                    } else {
+                        PipelineDecision::None
+                    }
+                },
+            )
             .expect("validate register");
 
         // 2. BaseOverride (strong, declared).
@@ -457,7 +463,11 @@ mod tests {
 
         // Evaluate economy.price: override(40) + 10 + 5 = 55; * 1.5 * 2.0 = 165; clamp <= 120 => 120.
         let outcome = pipelines.evaluate("economy.price", 25.0, &HookContext::tick(0.016));
-        assert!((outcome.value - 120.0).abs() < 1e-9, "got {}", outcome.value);
+        assert!(
+            (outcome.value - 120.0).abs() < 1e-9,
+            "got {}",
+            outcome.value
+        );
         assert!(
             (f64::from_bits(observed_bits.load(Ordering::Acquire)) - 120.0).abs() < 1e-9,
             "PostCommit did not observe final committed value"
@@ -467,15 +477,16 @@ mod tests {
             trace.contains("native_all_phases"),
             "trace must name native plugin: {trace}"
         );
-        assert!(trace.contains("= 120"), "trace must show final value: {trace}");
+        assert!(
+            trace.contains("= 120"),
+            "trace must show final value: {trace}"
+        );
 
         // Validate veto works when toggled on.
-        assert!(
-            pipelines
-                .evaluate("test.veto_seam", 10.0, &HookContext::tick(0.016))
-                .vetoed
-                .is_none()
-        );
+        assert!(pipelines
+            .evaluate("test.veto_seam", 10.0, &HookContext::tick(0.016))
+            .vetoed
+            .is_none());
         veto_flag.store(true, Ordering::Release);
         let vetoed = pipelines.evaluate("test.veto_seam", 10.0, &HookContext::tick(0.016));
         assert_eq!(

@@ -607,12 +607,22 @@ impl PatchPlan {
             op: BoundOp,
         }
         enum BoundOp {
-            OverrideJson { value: serde_json::Value, priority: i32, weak: bool },
-            OverrideTyped { value: TypedValue, weak: bool },
+            OverrideJson {
+                value: serde_json::Value,
+                priority: i32,
+                weak: bool,
+            },
+            OverrideTyped {
+                value: TypedValue,
+                weak: bool,
+            },
             Remove,
             Add(NumericOperand, serde_json::Value),
             Multiply(NumericOperand, serde_json::Value),
-            Clamp { min: Option<f64>, max: Option<f64> },
+            Clamp {
+                min: Option<f64>,
+                max: Option<f64>,
+            },
         }
         struct BoundBucket {
             canon_key: String,
@@ -649,14 +659,15 @@ impl PatchPlan {
             let loc = c.source_location.as_deref();
             let effective_cells: Vec<CellRef> = if matches!(
                 c.op,
-                PlannedOp::Add(_) | PlannedOp::Multiply(_) | PlannedOp::Clamp { .. } | PlannedOp::Remove
+                PlannedOp::Add(_)
+                    | PlannedOp::Multiply(_)
+                    | PlannedOp::Clamp { .. }
+                    | PlannedOp::Remove
             ) {
                 item.matched_cells
                     .into_iter()
                     .filter(|cell| {
-                        base_snapshot
-                            .get(cell)
-                            .is_some_and(Option::is_some)
+                        base_snapshot.get(cell).is_some_and(Option::is_some)
                             || override_cells.contains(cell)
                     })
                     .collect()
@@ -943,7 +954,10 @@ impl PatchPlan {
             }
 
             // Non-numeric cell: apply winning override, reject numeric modifiers with FX-E202.
-            if !matches!(target_type, ValueType::I32 | ValueType::F32 | ValueType::Vec3) {
+            if !matches!(
+                target_type,
+                ValueType::I32 | ValueType::F32 | ValueType::Vec3
+            ) {
                 for &m_idx in &modifiers {
                     let mc = &bucket.contribs[m_idx];
                     diagnostics.push(make_plan_e202_str(
@@ -1023,7 +1037,9 @@ impl PatchPlan {
 
             if target_type == ValueType::Vec3 {
                 let base_lanes = match base_val {
-                    Some(TypedValue::Vec3(v)) => [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])],
+                    Some(TypedValue::Vec3(v)) => {
+                        [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])]
+                    }
                     _ => [0.0, 0.0, 0.0],
                 };
                 let domain = ValueDomain::float(f64::from(f32::MIN), f64::from(f32::MAX));
@@ -1242,10 +1258,10 @@ impl PatchPlan {
 
             let fmt_step_val = |v: f64| -> String {
                 match target_type {
-                    ValueType::I32 => {
-                        TypedValue::I32(v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32)
-                            .display_compact()
-                    }
+                    ValueType::I32 => TypedValue::I32(
+                        v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32,
+                    )
+                    .display_compact(),
                     ValueType::F32 => TypedValue::F32(v as f32).display_compact(),
                     _ => v.to_string(),
                 }
@@ -1394,8 +1410,8 @@ impl PatchTarget for DataDocument {
                             parent.children.push(new_node.clone());
                         }
                     }
-                    let appended_key =
-                        node_identity_key(&new_node).map(|k| (parent_path.canonical_key().to_owned(), k));
+                    let appended_key = node_identity_key(&new_node)
+                        .map(|k| (parent_path.canonical_key().to_owned(), k));
                     Ok(StructuralOutcome::Applied {
                         matched: count,
                         transform: format!("upsert-insert <{}>", new_node.tag),
@@ -1482,7 +1498,9 @@ impl PatchTarget for DataDocument {
                             } else {
                                 child_idx + 1
                             };
-                            parent.children.insert(idx.min(parent.children.len()), new_node.clone());
+                            parent
+                                .children
+                                .insert(idx.min(parent.children.len()), new_node.clone());
                         }
                     }
                 }
@@ -1674,7 +1692,9 @@ pub(crate) fn build_patch_plan(
                     weak: true,
                 },
                 PatchOpKind::Remove => PlannedOp::Remove,
-                PatchOpKind::Add => PlannedOp::Add(op.value.clone().unwrap_or(serde_json::Value::Null)),
+                PatchOpKind::Add => {
+                    PlannedOp::Add(op.value.clone().unwrap_or(serde_json::Value::Null))
+                }
                 PatchOpKind::Multiply => {
                     PlannedOp::Multiply(op.value.clone().unwrap_or(serde_json::Value::Null))
                 }

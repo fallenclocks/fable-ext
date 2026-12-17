@@ -642,11 +642,7 @@ fn cosave_older_than_its_save_is_reported() {
     let r = doctor(&game);
     let ok_check = check(&r, "cosave_sync");
     assert_eq!(ok_check.status, Status::Ok);
-    assert!(
-        ok_check.title.contains("2 checked"),
-        "{}",
-        ok_check.title
-    );
+    assert!(ok_check.title.contains("2 checked"), "{}", ok_check.title);
 
     // slot2's save came from another PC with different bytes, breaking its SHA-256 binding.
     write(&slot2, b"save-two-bytes-from-other-pc");

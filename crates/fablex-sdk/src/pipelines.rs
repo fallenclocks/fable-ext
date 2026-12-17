@@ -242,7 +242,14 @@ impl HostApi<'_> {
         weak: bool,
     ) -> Result<NativePipelineHandle, SdkError> {
         let flags = if weak { FABLEX_PIPELINE_FLAG_WEAK } else { 0 };
-        self.pipeline_constant_raw(seam, PipelinePhase::BaseOverride, priority, flags, value, 0.0)
+        self.pipeline_constant_raw(
+            seam,
+            PipelinePhase::BaseOverride,
+            priority,
+            flags,
+            value,
+            0.0,
+        )
     }
 
     /// Registers a standing clamp constant on `seam`.

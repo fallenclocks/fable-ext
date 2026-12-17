@@ -411,11 +411,7 @@ fn build_inventory_table(
     Ok(tbl)
 }
 
-fn build_stats_table(
-    lua: &Lua,
-    host: &Arc<HostShared>,
-    vm: &Arc<ModVmHandle>,
-) -> LuaResult<Table> {
+fn build_stats_table(lua: &Lua, host: &Arc<HostShared>, vm: &Arc<ModVmHandle>) -> LuaResult<Table> {
     let tbl = new_table(lua, host)?;
 
     const GET: &str = "fablex.stats.get";
@@ -425,12 +421,19 @@ fn build_stats_table(
     })?;
 
     const SET: &str = "fablex.stats.set";
-    bind_mut(lua, &tbl, host, vm, SET, |_, g, (id, value): (Value, Value)| {
-        let id = id_arg(SET, "stat_id", &id)?;
-        let value = number_arg(SET, "value", &value)?;
-        let value = validate_stat_value(value).map_err(bridge_err(SET))?;
-        g.set_stat(&id, value).map_err(bridge_err(SET))
-    })?;
+    bind_mut(
+        lua,
+        &tbl,
+        host,
+        vm,
+        SET,
+        |_, g, (id, value): (Value, Value)| {
+            let id = id_arg(SET, "stat_id", &id)?;
+            let value = number_arg(SET, "value", &value)?;
+            let value = validate_stat_value(value).map_err(bridge_err(SET))?;
+            g.set_stat(&id, value).map_err(bridge_err(SET))
+        },
+    )?;
 
     const KNOWN: &str = "fablex.stats.known_stats";
     bind(lua, &tbl, host, KNOWN, |lua_ref, g, ()| {

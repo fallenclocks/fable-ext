@@ -55,24 +55,24 @@ pub fn patch_plan_to_slt_plan(plan: &PatchPlan) -> Result<SltPatchPlan, SltPlanE
                         weak: *weak,
                     }
                 }
-                PlannedOp::Add(v) => SltOp::Add(v.as_f64().ok_or_else(|| {
-                    SltPlanError::TypeMismatch {
+                PlannedOp::Add(v) => {
+                    SltOp::Add(v.as_f64().ok_or_else(|| SltPlanError::TypeMismatch {
                         mod_id: c.mod_id.clone(),
                         table: plan.target.as_str().to_owned(),
                         rowid: 0,
                         column: cell.selector.as_str().to_owned(),
                         reason: "add operand for .slt must be a scalar number".to_owned(),
-                    }
-                })?),
-                PlannedOp::Multiply(v) => SltOp::Multiply(v.as_f64().ok_or_else(|| {
-                    SltPlanError::TypeMismatch {
+                    })?)
+                }
+                PlannedOp::Multiply(v) => {
+                    SltOp::Multiply(v.as_f64().ok_or_else(|| SltPlanError::TypeMismatch {
                         mod_id: c.mod_id.clone(),
                         table: plan.target.as_str().to_owned(),
                         rowid: 0,
                         column: cell.selector.as_str().to_owned(),
                         reason: "multiply operand for .slt must be a scalar number".to_owned(),
-                    }
-                })?),
+                    })?)
+                }
                 PlannedOp::Clamp { min, max } => SltOp::Clamp {
                     min: *min,
                     max: *max,

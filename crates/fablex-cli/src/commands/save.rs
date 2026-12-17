@@ -22,10 +22,7 @@ pub fn execute(args: &SaveArgs) -> Result<ExitCode, String> {
         } => cmd_diff(older, newer, *journal, *json),
         SaveCommand::Verify { cosave, save, json } => cmd_verify(cosave, save.as_deref(), *json),
         SaveCommand::Park {
-            file,
-            drop,
-            json,
-            ..
+            file, drop, json, ..
         } => cmd_park(file, drop.as_deref(), *json),
     }
 }
@@ -44,7 +41,11 @@ fn hex_opt(opt: Option<[u8; 32]>) -> Option<String> {
 
 fn preview_value(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
-        Ok(text) if !text.chars().any(|c| c.is_control() && c != '\n' && c != '\t') => {
+        Ok(text)
+            if !text
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t') =>
+        {
             if text.len() > 80 {
                 let mut end = 80;
                 while !text.is_char_boundary(end) {
@@ -248,7 +249,12 @@ fn collect_mod_keys(store: &CoSaveStore) -> BTreeMap<String, BTreeMap<String, Ve
     by_mod
 }
 
-fn cmd_diff(older: &Path, newer: &Path, force_journal: bool, json: bool) -> Result<ExitCode, String> {
+fn cmd_diff(
+    older: &Path,
+    newer: &Path,
+    force_journal: bool,
+    json: bool,
+) -> Result<ExitCode, String> {
     let newer_store = CoSaveStore::load_from_file(newer)
         .map_err(|e| format!("failed to load newer co-save '{}': {e}", newer.display()))?;
 
