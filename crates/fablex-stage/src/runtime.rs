@@ -34,7 +34,7 @@ use fablex_script::{ScriptHost, ScriptHostOptions};
 use fablex_sdk::{
     bind_pending_file, cosave_path_for_save, file_modified_unix_ms, hash_file_sha256, pairing,
     pending_cosave_path_for_save, unix_now_ms, CoSaveError, CoSaveMeta, CoSaveStore, Finalize,
-    Pairing, PairingInputs, PairingState, SaveHash, DEFAULT_CLOCK_SLACK_MS,
+    Pairing, PairingInputs, PairingState, SaveHash, SaveSweepPolicy, DEFAULT_CLOCK_SLACK_MS,
     DEFAULT_MAX_SAVE_DELAY_MS,
 };
 use forzatech_bridge::{
@@ -2006,10 +2006,13 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     let now_ms = unix_now_ms();
     let (sweep, result) = {
         let mut store = live.cosave.lock().unwrap_or_else(|e| e.into_inner());
-        let sweep = store.prepare_for_save(
+        let sweep = store.prepare_for_save_with_policy(
             &installed,
             live_actors.as_ref(),
-            rt.boot_cfg.cosave_orphan_keep_saves,
+            SaveSweepPolicy {
+                parked_bytes_max: rt.boot_cfg.cosave_parked_bytes_max,
+                orphan_keep_saves: rt.boot_cfg.cosave_orphan_keep_saves_override,
+            },
         );
         store.ensure_lineage();
         store.set_written_unix_ms(now_ms);
@@ -2062,6 +2065,21 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
             "message": format!(
                 "Dropped co-save data of uninstalled mod '{mod_id}' ({entries} entries) after {} saves without it",
                 rt.boot_cfg.cosave_orphan_keep_saves
+            ),
+        }));
+    }
+    for (mod_id, evicted) in &sweep.evicted_parked_mods {
+        sweep_lines.push(serde_json::json!({
+            "code": "FX-W037",
+            "level": "warn",
+            "component": "fablex-cosave",
+            "mod_id": mod_id,
+            "entries": evicted.entries,
+            "bytes": evicted.bytes,
+            "parked_bytes_max": rt.boot_cfg.cosave_parked_bytes_max,
+            "message": format!(
+                "Evicted parked co-save data of uninstalled mod '{mod_id}' ({} entries, {} bytes) because parked data exceeded [cosave] parked_bytes_max ({} bytes)",
+                evicted.entries, evicted.bytes, rt.boot_cfg.cosave_parked_bytes_max
             ),
         }));
     }

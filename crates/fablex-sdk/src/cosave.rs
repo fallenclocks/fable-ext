@@ -557,17 +557,54 @@ impl Default for ActorLimits {
     }
 }
 
-/// What [`CoSaveStore::prepare_for_save`] removed.
+/// Policy governing save-time retention of uninstalled mods' co-save data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SaveSweepPolicy {
+    /// Maximum total bytes kept across all parked mods (default [`DEFAULT_PARKED_BYTES_MAX`] = 16 MiB).
+    /// When exceeded, the least-recently-seen parked mods are evicted (`FX-W037`).
+    pub parked_bytes_max: usize,
+    /// Optional explicit age-based drop limit (`[cosave] orphan_keep_saves`). When `None` (the
+    /// default), parked data is kept indefinitely and only bounded by [`Self::parked_bytes_max`].
+    pub orphan_keep_saves: Option<u64>,
+}
+
+impl Default for SaveSweepPolicy {
+    fn default() -> Self {
+        Self {
+            parked_bytes_max: DEFAULT_PARKED_BYTES_MAX,
+            orphan_keep_saves: None,
+        }
+    }
+}
+
+/// Summary of one parked mod evicted because total parked data exceeded `parked_bytes_max`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EvictedParkedMod {
+    /// Number of global and per-actor entries removed for this mod.
+    pub entries: usize,
+    /// Approximate byte size freed by evicting this mod.
+    pub bytes: usize,
+}
+
+/// What [`CoSaveStore::prepare_for_save_with_policy`] (and [`CoSaveStore::prepare_for_save`])
+/// cleaned up or parked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SaveSweepReport {
     /// Per-actor entries dropped because their actor is no longer live.
     pub dropped_actor_entries: usize,
     /// Distinct actors whose data was dropped.
     pub dropped_actors: usize,
-    /// Uninstalled mods whose data was dropped after the keep window, with entry counts.
+    /// Uninstalled mods whose data was dropped after an explicit `orphan_keep_saves` window,
+    /// with entry counts (`FX-I033`).
     pub dropped_orphan_mods: BTreeMap<String, usize>,
-    /// Uninstalled mods whose data is still kept, with saves left before it is dropped.
+    /// Uninstalled mods whose data is still kept under an explicit `orphan_keep_saves` window,
+    /// with saves left before it is dropped.
     pub kept_orphan_mods: BTreeMap<String, u64>,
+    /// Uninstalled or downgraded mods whose data remains parked in this co-save.
+    pub parked_mods: BTreeSet<String>,
+    /// Parked mods evicted (oldest unseen first) because total parked bytes exceeded
+    /// `parked_bytes_max` (`FX-W037`).
+    pub evicted_parked_mods: BTreeMap<String, EvictedParkedMod>,
 }
 
 fn record_bytes(slug: &str, val: &[u8]) -> usize {
@@ -1418,20 +1455,41 @@ impl CoSaveStore {
         self.save_counter
     }
 
-    /// Runs the save-time cleanup, then counts this save. Call right before writing.
+    /// Runs save-time cleanup with an explicit age-based `orphan_keep_saves` window.
     ///
-    /// - `installed`: every mod installed now (enabled or disabled for this session). A mod
-    ///   with data that is not installed is an orphan: its data is kept, unreadable by other
-    ///   mods, for `orphan_keep_saves` saves, then dropped. Reinstalling within the window
-    ///   restores everything.
-    /// - `live_actors`: every actor live in the world, or `None` when the bridge cannot
-    ///   enumerate. Per-actor entries for actors not in the list are dropped. With `None`
-    ///   nothing is dropped: data is deleted only on positive knowledge.
+    /// Prefer [`Self::prepare_for_save_with_policy`] to use parking + [`DEFAULT_PARKED_BYTES_MAX`]
+    /// without a default age countdown.
     pub fn prepare_for_save(
         &mut self,
         installed: &BTreeSet<String>,
         live_actors: Option<&BTreeSet<u64>>,
         orphan_keep_saves: u64,
+    ) -> SaveSweepReport {
+        self.prepare_for_save_with_policy(
+            installed,
+            live_actors,
+            SaveSweepPolicy {
+                parked_bytes_max: DEFAULT_PARKED_BYTES_MAX,
+                orphan_keep_saves: Some(orphan_keep_saves),
+            },
+        )
+    }
+
+    /// Runs save-time cleanup under `policy`, then counts this save. Call right before writing.
+    ///
+    /// - `installed`: every active installed mod for this save. A mod with data that is not in
+    ///   `installed` has its data parked (`parked = true`) and retained untouched across saves
+    ///   unless either an explicit `policy.orphan_keep_saves` limit expires (`FX-I033`) or total
+    ///   parked bytes exceed `policy.parked_bytes_max`, in which case least-recently-seen parked
+    ///   mods are evicted (`FX-W037`).
+    /// - `live_actors`: every actor live in the world, or `None` when the bridge cannot
+    ///   enumerate. Per-actor entries for actors not in the list are dropped. With `None`
+    ///   nothing is dropped: data is deleted only on positive knowledge.
+    pub fn prepare_for_save_with_policy(
+        &mut self,
+        installed: &BTreeSet<String>,
+        live_actors: Option<&BTreeSet<u64>>,
+        policy: SaveSweepPolicy,
     ) -> SaveSweepReport {
         let mut report = SaveSweepReport::default();
         self.save_counter = self.save_counter.saturating_add(1);
@@ -1463,7 +1521,7 @@ impl CoSaveStore {
             if installed.contains(&m) {
                 continue;
             }
-            // First time seen missing (or a version 1 file): the window starts now.
+            // First time seen missing (or a version 1 file): mark parked starting at `now - 1`.
             let entry = self
                 .mod_ledger
                 .entry(m.clone())
@@ -1474,26 +1532,64 @@ impl CoSaveStore {
                 });
             entry.parked = true;
             let last_seen = entry.last_seen;
-            let missing_for = now.saturating_sub(last_seen);
-            if missing_for > orphan_keep_saves {
-                let prefix = format!("{m}:");
-                let before = self.entries.len() + self.actor_entries.len();
-                self.entries.retain(|k, _| !k.starts_with(&prefix));
-                self.actor_entries.retain(|(_, mod_id, _), _| mod_id != &m);
-                let removed = before - (self.entries.len() + self.actor_entries.len());
-                self.mod_ledger.remove(&m);
-                report.dropped_orphan_mods.insert(m, removed);
-            } else {
-                report
-                    .kept_orphan_mods
-                    .insert(m, orphan_keep_saves + 1 - missing_for);
+            if let Some(orphan_keep_saves) = policy.orphan_keep_saves {
+                let missing_for = now.saturating_sub(last_seen);
+                if missing_for > orphan_keep_saves {
+                    let removed = self.remove_mod_data(&m);
+                    self.mod_ledger.remove(&m);
+                    report.dropped_orphan_mods.insert(m, removed);
+                } else {
+                    report
+                        .kept_orphan_mods
+                        .insert(m, orphan_keep_saves + 1 - missing_for);
+                }
             }
         }
+
+        // Enforce the total parked byte budget by evicting least-recently-seen parked mods.
+        let mut parked_candidates: Vec<(u64, String, usize)> = self
+            .mod_ledger
+            .iter()
+            .filter(|(m, e)| e.parked && !installed.contains(*m))
+            .filter_map(|(m, e)| {
+                let bytes = self.mod_total_bytes(m);
+                (bytes > 0).then(|| (e.last_seen, m.clone(), bytes))
+            })
+            .collect();
+        let mut total_parked_bytes: usize = parked_candidates.iter().map(|(_, _, b)| *b).sum();
+        if total_parked_bytes > policy.parked_bytes_max {
+            parked_candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            for (_, mod_id, bytes) in parked_candidates {
+                if total_parked_bytes <= policy.parked_bytes_max {
+                    break;
+                }
+                let entries = self.remove_mod_data(&mod_id);
+                self.mod_ledger.remove(&mod_id);
+                total_parked_bytes = total_parked_bytes.saturating_sub(bytes);
+                report
+                    .evicted_parked_mods
+                    .insert(mod_id, EvictedParkedMod { entries, bytes });
+            }
+        }
+
         // Ledger rows for mods that are neither installed nor holding data are dead weight.
         let with_data = self.mods_with_data();
         self.mod_ledger
             .retain(|m, _| installed.contains(m) || with_data.contains(m));
+        for (m, e) in &self.mod_ledger {
+            if e.parked {
+                report.parked_mods.insert(m.clone());
+            }
+        }
         report
+    }
+
+    fn remove_mod_data(&mut self, mod_id: &str) -> usize {
+        let prefix = format!("{mod_id}:");
+        let before = self.entries.len() + self.actor_entries.len();
+        self.entries.retain(|k, _| !k.starts_with(&prefix));
+        self.actor_entries.retain(|(_, m, _), _| m != mod_id);
+        before - (self.entries.len() + self.actor_entries.len())
     }
 
     /// Per-save seed for stable character rule picks (`chance` conditions and weighted

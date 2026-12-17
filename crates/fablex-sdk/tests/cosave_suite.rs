@@ -5,9 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fablex_sdk::{
-    cosave_path_for_save, crc32_ieee, ActorLimits, CoSaveError, CoSaveStore, COSAVE_FLAG_HAS_PARKED,
-    COSAVE_FLAG_PENDING, COSAVE_FORMAT_VERSION, COSAVE_FORMAT_VERSION_V1, COSAVE_FORMAT_VERSION_V2,
-    COSAVE_HASH_ALG_SHA256, COSAVE_MAGIC, COSAVE_V3_HEADER_LEN, MAX_COSAVE_FILE_BYTES,
+    cosave_path_for_save, crc32_ieee, ActorLimits, CoSaveError, CoSaveStore, SaveSweepPolicy,
+    COSAVE_FLAG_HAS_PARKED, COSAVE_FLAG_PENDING, COSAVE_FORMAT_VERSION, COSAVE_FORMAT_VERSION_V1,
+    COSAVE_FORMAT_VERSION_V2, COSAVE_HASH_ALG_SHA256, COSAVE_MAGIC, COSAVE_V3_HEADER_LEN,
+    MAX_COSAVE_FILE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
@@ -861,4 +862,140 @@ fn content_id_rows_round_trip_and_replace() {
     assert_eq!(back.content_ids().keys().collect::<Vec<_>>(), ["c:z"]);
     // The character seed shares the table and is untouched.
     assert_eq!(back.character_seed(), 7);
+}
+
+#[test]
+fn parked_mod_survives_50_saves_and_restores_on_reinstall() {
+    let mut store = CoSaveStore::new();
+    store
+        .scoped_mut("traveler")
+        .unwrap()
+        .set("journal", b"chapter-4")
+        .unwrap();
+    store
+        .scoped_mut("traveler")
+        .unwrap()
+        .actor(11)
+        .unwrap()
+        .set("bond", b"ally")
+        .unwrap();
+    store.scoped_mut("stay").unwrap().set("k", b"v").unwrap();
+
+    let both = installed(&["traveler", "stay"]);
+    let only_stay = installed(&["stay"]);
+    let policy = SaveSweepPolicy::default(); // orphan_keep_saves: None, parked_bytes_max: 16 MiB
+
+    store.prepare_for_save_with_policy(&both, None, policy);
+    assert!(!store.has_parked_data());
+
+    // Remove `traveler` for 50 consecutive saves, round-tripping through v3 bytes every 10 saves.
+    for save_idx in 0..50 {
+        let rep = store.prepare_for_save_with_policy(&only_stay, None, policy);
+        assert!(rep.dropped_orphan_mods.is_empty());
+        assert!(rep.evicted_parked_mods.is_empty());
+        assert!(rep.parked_mods.contains("traveler"));
+        assert!(store.is_mod_parked("traveler"));
+        assert!(store.has_parked_data());
+        if save_idx % 10 == 0 {
+            let bytes = store.to_bytes().unwrap();
+            let hdr = CoSaveStore::read_header_from_bytes(&bytes).unwrap();
+            assert!(hdr.has_parked());
+            store = CoSaveStore::from_bytes(&bytes).unwrap();
+        }
+    }
+
+    // Reinstall `traveler`: its global and per-actor data are completely intact and unparked.
+    let rep = store.prepare_for_save_with_policy(&both, None, policy);
+    assert!(!rep.parked_mods.contains("traveler"));
+    assert!(!store.is_mod_parked("traveler"));
+    assert!(!store.has_parked_data());
+    assert_eq!(
+        store.scoped("traveler").unwrap().get("journal").unwrap(),
+        Some(&b"chapter-4"[..])
+    );
+    assert_eq!(
+        store
+            .scoped("traveler")
+            .unwrap()
+            .actor(11)
+            .unwrap()
+            .get("bond")
+            .unwrap(),
+        Some(&b"ally"[..])
+    );
+}
+
+#[test]
+fn parked_bytes_max_evicts_least_recently_seen_mod_first() {
+    let mut store = CoSaveStore::new();
+    for m in ["mod_old", "mod_mid", "mod_new", "stay"] {
+        store
+            .scoped_mut(m)
+            .unwrap()
+            .set("blob", vec![b'x'; 40])
+            .unwrap();
+    }
+    let policy_big = SaveSweepPolicy {
+        parked_bytes_max: 1024,
+        orphan_keep_saves: None,
+    };
+    // Save 1: all 4 installed (last_seen = 1)
+    store.prepare_for_save_with_policy(
+        &installed(&["mod_old", "mod_mid", "mod_new", "stay"]),
+        None,
+        policy_big,
+    );
+    // Save 2: mod_old removed (last_seen stays 1)
+    store.prepare_for_save_with_policy(
+        &installed(&["mod_mid", "mod_new", "stay"]),
+        None,
+        policy_big,
+    );
+    // Save 3: mod_mid removed (last_seen = 2)
+    store.prepare_for_save_with_policy(&installed(&["mod_new", "stay"]), None, policy_big);
+    // Save 4: mod_new removed (last_seen = 3), now tighten cap so only 2 parked mods fit (~110 B)
+    let mod_size = store.mod_total_bytes("mod_new");
+    let tight = SaveSweepPolicy {
+        parked_bytes_max: mod_size * 2,
+        orphan_keep_saves: None,
+    };
+    let rep = store.prepare_for_save_with_policy(&installed(&["stay"]), None, tight);
+    assert_eq!(
+        rep.evicted_parked_mods.keys().collect::<Vec<_>>(),
+        vec!["mod_old"],
+        "oldest unseen parked mod must be evicted first"
+    );
+    assert_eq!(rep.evicted_parked_mods["mod_old"].entries, 1);
+    assert_eq!(store.scoped("mod_old").unwrap().get("blob").unwrap(), None);
+    assert!(store
+        .scoped("mod_mid")
+        .unwrap()
+        .get("blob")
+        .unwrap()
+        .is_some());
+    assert!(store
+        .scoped("mod_new")
+        .unwrap()
+        .get("blob")
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn explicit_orphan_keep_saves_5_restores_age_based_eviction() {
+    let mut store = CoSaveStore::new();
+    store.scoped_mut("gone").unwrap().set("k", b"1").unwrap();
+    store.scoped_mut("stay").unwrap().set("k", b"1").unwrap();
+    let policy = SaveSweepPolicy {
+        parked_bytes_max: 16 * 1024 * 1024,
+        orphan_keep_saves: Some(5),
+    };
+    store.prepare_for_save_with_policy(&installed(&["gone", "stay"]), None, policy);
+    for _ in 0..5 {
+        let rep = store.prepare_for_save_with_policy(&installed(&["stay"]), None, policy);
+        assert!(rep.dropped_orphan_mods.is_empty());
+    }
+    let rep = store.prepare_for_save_with_policy(&installed(&["stay"]), None, policy);
+    assert_eq!(rep.dropped_orphan_mods.get("gone"), Some(&1));
+    assert_eq!(store.scoped("gone").unwrap().get("k").unwrap(), None);
 }

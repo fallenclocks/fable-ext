@@ -779,6 +779,14 @@ The slot's .fablex co-save was written for different save bytes (for example, th
 
 *For the mod's author:* Check `fablex.cosave.pairing()` or the `pairing` field of `fablex.game.loaded` to handle `"stale"` co-saves safely.
 
+### `FX-W037`: Old parked mod save data was evicted to stay under the size limit
+
+Uninstalled mods' parked co-save data grew past `[cosave] parked_bytes_max` (16 MiB by default), so FableExt evicted the least-recently-seen uninstalled mod's parked data.
+
+1. If you plan to reinstall removed mods later and want a larger buffer, raise `parked_bytes_max` under `[cosave]` in FableExtMods/_config/fablex.toml.
+
+*For the mod's author:* Keep co-save payloads compact so parked data stays well within the shared 16 MiB budget.
+
 ### `FX-I040`: The in-game self-test is on
 
 A test setting is on. Players should not see this.

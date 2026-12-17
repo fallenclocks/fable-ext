@@ -986,6 +986,16 @@
     "audience": "player"
   },
   {
+    "code": "FX-W037",
+    "title": "Old parked mod save data was evicted to stay under the size limit",
+    "meaning": "Uninstalled mods' parked co-save data grew past `[cosave] parked_bytes_max` (16 MiB by default), so FableExt evicted the least-recently-seen uninstalled mod's parked data.",
+    "player_steps": [
+      "If you plan to reinstall removed mods later and want a larger buffer, raise `parked_bytes_max` under `[cosave]` in FableExtMods/_config/fablex.toml."
+    ],
+    "author_fix": "Keep co-save payloads compact so parked data stays well within the shared 16 MiB budget.",
+    "audience": "player"
+  },
+  {
     "code": "FX-I040",
     "title": "The in-game self-test is on",
     "meaning": "A test setting is on. Players should not see this.",

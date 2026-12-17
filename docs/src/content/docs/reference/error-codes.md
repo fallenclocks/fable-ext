@@ -163,6 +163,7 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-I034` | `info` | A renamed, copied, or rotated save was matched to another co-save in the same folder by SHA-256 content hash (`pairing = "repaired"`). |
 | `FX-I035` | `info` | A `.fablex.pending` file left behind by an interrupted save was adopted and bound to the loaded save (`pairing = "adopted"`). |
 | `FX-W036` | `warn` | The slot's `.fablex` co-save did not match the loaded save's SHA-256 hash; loaded as stale (`pairing = "stale"`) or skipped (`on_unpaired = "start_empty"`). |
+| `FX-W037` | `warn` | Parked co-save data of uninstalled mods exceeded `[cosave] parked_bytes_max` (default 16 MiB); least-recently-seen parked mod data was evicted. |
 | `FX-W001` | `warn` | This executable is not in `boot.allowed_exes` (or is a known crash reporter/launcher); FableExt stays passive. |
 | `FX-W002` | `warn` | No file version in the game executable; `game_build_range` checks are skipped (any hash or Steam build id is still logged). |
 | `FX-W003` | `warn` | No DX12 Present was seen within `boot.stage1_fallback_seconds`; Stage 1 ran without a frame hook and scripts will not tick. |
