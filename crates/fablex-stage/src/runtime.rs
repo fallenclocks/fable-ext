@@ -784,6 +784,10 @@ pub(crate) fn stage0_armed(
         }
     }
 
+    // Publish load order to the breadcrumb table before mounting VFS overrides so every file
+    // redirect resolves its owning mod index off the hot path (F-51).
+    fablex_bridge_api::breadcrumbs::set_load_order(&outcome.report.load_order);
+
     // Patched cache files and VFS overrides must be live before the game opens any file.
     if let Err(err) = materialize_cache_and_vfs(
         &mods_dir,
@@ -1352,6 +1356,7 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         return;
     };
     rt.frames_ticked += 1;
+    fablex_bridge_api::breadcrumbs::set_current_frame(rt.frames_ticked as u32);
 
     // The game can install its own crash handler after Stage 0; keep ours on top
     // (it chains to theirs). One SetUnhandledExceptionFilter call per frame at first, then per second.
@@ -2207,8 +2212,20 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
         );
         // Record declared `cosave.schema` version for every active mod holding data or a ledger row.
         let with_data = store.mods_with_data();
+        let save_site = fablex_bridge_api::breadcrumbs::intern_site("cosave.save");
+        let cur_frame = fablex_bridge_api::breadcrumbs::current_frame();
         for (mod_id, schema_ver) in &active_schemas {
             if with_data.contains(mod_id) || store.mod_schema_version(mod_id).is_some() {
+                let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                    fablex_bridge_api::breadcrumbs::Boundary::CoSave,
+                    fablex_bridge_api::breadcrumbs::Mark {
+                        mod_ix: fablex_bridge_api::breadcrumbs::mod_index(mod_id),
+                        site: save_site,
+                        frame: cur_frame,
+                        t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                        arg: u64::from(*schema_ver),
+                    },
+                );
                 let _ = store.set_mod_schema_version(mod_id, *schema_ver);
             }
         }
@@ -2627,6 +2644,22 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
 
     rt.log(&line.to_string());
     let mut store = store;
+    if had_cosave {
+        let load_site = fablex_bridge_api::breadcrumbs::intern_site("cosave.load");
+        let cur_frame = fablex_bridge_api::breadcrumbs::current_frame();
+        for mod_id in store.mods_with_data() {
+            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                fablex_bridge_api::breadcrumbs::Boundary::CoSave,
+                fablex_bridge_api::breadcrumbs::Mark {
+                    mod_ix: fablex_bridge_api::breadcrumbs::mod_index(&mod_id),
+                    site: load_site,
+                    frame: cur_frame,
+                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                    arg: 0,
+                },
+            );
+        }
+    }
     // Rule 10 (F-25): if a loaded save carries data from a higher `cosave.schema` version
     // than the installed mod, disable that mod for this save and keep its data parked.
     let installed_schemas: BTreeMap<String, u32> = rt

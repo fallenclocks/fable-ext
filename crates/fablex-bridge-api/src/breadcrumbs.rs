@@ -7,6 +7,8 @@
 //! and version header so a mismatched watcher can reject incompatible layouts fail-closed.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::atomic::{fence, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
@@ -103,6 +105,17 @@ impl Dir {
             Self::Enter => "enter",
             Self::Exit => "exit",
             Self::Point => "point",
+        }
+    }
+
+    /// Converts a wire byte back into a [`Dir`].
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Enter),
+            1 => Some(Self::Exit),
+            2 => Some(Self::Point),
+            _ => None,
         }
     }
 }
@@ -541,7 +554,8 @@ fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-/// Complete shared-memory breadcrumb region: [`Arena`] followed by [`SiteTable`].
+/// Complete shared-memory breadcrumb region: [`Arena`] followed by [`SiteTable`] and
+/// cross-process timing/frame metadata.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct BreadcrumbRegion {
@@ -549,6 +563,13 @@ pub struct BreadcrumbRegion {
     pub arena: Arena,
     /// Interned site names referenced by [`Crumb::site`].
     pub sites: SiteTable,
+    /// Current runtime frame counter, updated once per frame.
+    pub current_frame: AtomicU32,
+    _meta_pad: AtomicU32,
+    /// Host `QueryPerformanceCounter` value sampled at breadcrumb boot (0 off Windows).
+    pub boot_qpc: AtomicU64,
+    /// Host `QueryPerformanceFrequency` ticks per second (0 off Windows).
+    pub qpc_freq: AtomicU64,
 }
 
 /// Backing provider for the process-wide breadcrumb region (either an in-memory region for
@@ -558,6 +579,20 @@ pub trait BreadcrumbBacking: Send + Sync {
     fn arena(&self) -> &Arena;
     /// Returns the shared [`SiteTable`].
     fn sites(&self) -> &SiteTable;
+    /// Returns the current OS thread ID if available (e.g. Win32 `GetCurrentThreadId`).
+    fn current_tid(&self) -> Option<u32> {
+        None
+    }
+    /// Microseconds elapsed since breadcrumb boot on this backing's clock.
+    fn now_us(&self) -> u64 {
+        now_us_local()
+    }
+    /// Returns the current frame counter stored alongside the arena.
+    fn current_frame(&self) -> u32 {
+        0
+    }
+    /// Updates the current frame counter stored alongside the arena.
+    fn set_current_frame(&self, _frame: u32) {}
 }
 
 impl BreadcrumbBacking for BreadcrumbRegion {
@@ -568,9 +603,18 @@ impl BreadcrumbBacking for BreadcrumbRegion {
     fn sites(&self) -> &SiteTable {
         &self.sites
     }
+
+    fn current_frame(&self) -> u32 {
+        self.current_frame.load(Ordering::Relaxed)
+    }
+
+    fn set_current_frame(&self, frame: u32) {
+        self.current_frame.store(frame, Ordering::Release);
+    }
 }
 
 static GLOBAL_BACKING: RwLock<Option<Arc<dyn BreadcrumbBacking>>> = RwLock::new(None);
+static GLOBAL_MOD_INDEX: RwLock<BTreeMap<String, u16>> = RwLock::new(BTreeMap::new());
 static BOOT_INSTANT: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static NEXT_SYNTHETIC_TID: AtomicU32 = AtomicU32::new(1);
 
@@ -595,11 +639,76 @@ pub fn global() -> Option<Arc<dyn BreadcrumbBacking>> {
         .clone()
 }
 
+/// Publishes the mod load order used to map `mod_id` strings to `u16` breadcrumb indices.
+///
+/// Indices match the `load_order.json` snapshot given to the crash watcher; call at cold boot
+/// or reload paths, never on a hot boundary crossing.
+pub fn set_load_order<S: AsRef<str>>(order: &[S]) {
+    let mut map = GLOBAL_MOD_INDEX.write().unwrap_or_else(|e| e.into_inner());
+    map.clear();
+    for (idx, id) in order.iter().enumerate() {
+        if let Ok(ix) = u16::try_from(idx) {
+            if ix != MOD_CORE {
+                map.insert(id.as_ref().to_owned(), ix);
+            }
+        }
+    }
+}
+
+/// Looks up `mod_id`'s index in the published load order, returning [`MOD_CORE`] if absent.
+///
+/// Cold-path helper (mod/plugin registration, VFS mount, co-save, supervisor actions).
+#[must_use]
+pub fn mod_index(mod_id: &str) -> u16 {
+    GLOBAL_MOD_INDEX
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(mod_id)
+        .copied()
+        .unwrap_or(MOD_CORE)
+}
+
+/// Infers a mod's breadcrumb index from a filesystem path (e.g. `.../FableExtMods/<mod_id>/...`).
+///
+/// Cold-path helper used when building the VFS redirect index.
+#[must_use]
+pub fn mod_index_for_path(path: &Path) -> u16 {
+    let map = GLOBAL_MOD_INDEX.read().unwrap_or_else(|e| e.into_inner());
+    if map.is_empty() {
+        return MOD_CORE;
+    }
+    for comp in path.components().rev() {
+        if let Some(name) = comp.as_os_str().to_str() {
+            if let Some(&ix) = map.get(name) {
+                return ix;
+            }
+        }
+    }
+    MOD_CORE
+}
+
+fn now_us_local() -> u64 {
+    let start = BOOT_INSTANT.get_or_init(Instant::now);
+    u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
 /// Microseconds elapsed since breadcrumb subsystem boot.
 #[must_use]
 pub fn now_us() -> u64 {
-    let start = BOOT_INSTANT.get_or_init(Instant::now);
-    u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX)
+    global().map_or_else(now_us_local, |b| b.now_us())
+}
+
+/// Returns the current runtime frame counter stored in the active breadcrumb region.
+#[must_use]
+pub fn current_frame() -> u32 {
+    global().map_or(0, |b| b.current_frame())
+}
+
+/// Updates the current runtime frame counter stored in the active breadcrumb region.
+pub fn set_current_frame(frame: u32) {
+    if let Some(backing) = global() {
+        backing.set_current_frame(frame);
+    }
 }
 
 /// Interns a site name in the process-wide [`SiteTable`], returning `0` when none is installed.
@@ -652,6 +761,11 @@ fn with_current_ring<R>(
         if cache.backing_ptr != ptr {
             if let (Some(prev), Some(ring)) = (cache.backing.take(), cache.ring.take()) {
                 prev.arena().release(ring, cache.tid);
+            }
+            if tid_override.is_none() {
+                if let Some(os_tid) = backing.current_tid().filter(|&t| t != 0) {
+                    cache.tid = os_tid;
+                }
             }
             cache.ring = backing.arena().claim(cache.tid);
             cache.backing_ptr = ptr;
@@ -729,7 +843,7 @@ impl Drop for CrumbGuard {
     fn drop(&mut self) {
         if let (Some(backing), Some(ring)) = (self.backing.as_ref(), self.ring) {
             let mut exit_mark = self.mark;
-            exit_mark.t_us = now_us();
+            exit_mark.t_us = backing.now_us();
             backing.arena().exit(ring, self.boundary, exit_mark);
         }
     }

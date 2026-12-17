@@ -305,6 +305,7 @@ impl ScriptHost {
     ) {
         let ids: Vec<String> = resolved_mods.iter().map(|m| m.mod_id.clone()).collect();
         self.shared.pipelines.set_load_order(&ids);
+        fablex_bridge_api::breadcrumbs::set_load_order(&ids);
         for m in resolved_mods {
             self.shared
                 .pipelines
@@ -616,6 +617,7 @@ impl ScriptHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             self.shared.pipelines.set_load_order(&order);
+        fablex_bridge_api::breadcrumbs::set_load_order(&order);
         }
 
         let scripts_root = spec.mod_dir.as_ref().map(|d| d.join("scripts"));
@@ -952,6 +954,7 @@ impl ScriptHost {
             }
             (fs.settings, frame_no, fs.cursor, resumed)
         };
+        fablex_bridge_api::breadcrumbs::set_current_frame(frame_no as u32);
         self.shared
             .frame_costs
             .lock()
@@ -961,6 +964,16 @@ impl ScriptHost {
         let mut report = FrameReport::default();
         report.events.extend(self.shared.take_pending_frame_events());
         for mod_id in resumed_mods {
+            fablex_bridge_api::breadcrumbs::record_point(
+                fablex_bridge_api::breadcrumbs::Boundary::Supervisor,
+                fablex_bridge_api::breadcrumbs::Mark {
+                    mod_ix: fablex_bridge_api::breadcrumbs::mod_index(&mod_id),
+                    site: fablex_bridge_api::breadcrumbs::intern_site("supervisor.resume"),
+                    frame: frame_no as u32,
+                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                    arg: frame_no,
+                },
+            );
             if !self.shared.is_save_disabled(&mod_id) {
                 self.shared.pipelines.set_mod_suspended(&mod_id, false);
             }

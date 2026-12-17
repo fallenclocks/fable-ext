@@ -4,6 +4,7 @@
 pub mod addressing;
 pub mod boot;
 pub mod cache_prune;
+pub mod causal;
 pub mod console_window;
 pub mod core_runtime;
 pub mod crash_protocol;
@@ -1308,5 +1309,141 @@ mod tests {
             );
             shutdown_runtime();
         });
+    }
+
+    #[test]
+    fn breadcrumb_arena_records_lua_pipeline_vfs_cosave_and_supervisor_sequence() {
+        use fablex_bridge_api::breadcrumbs::{
+            clear_global, install_global, Boundary, BreadcrumbBacking, BreadcrumbRegion,
+        };
+        use fablex_bridge_api::{HookContext, HookPoint, OverrideSource, VPath};
+        use std::sync::Arc;
+
+        let region: Arc<BreadcrumbRegion> = Arc::new(BreadcrumbRegion::default());
+        install_global(Arc::clone(&region) as Arc<dyn BreadcrumbBacking>);
+        fablex_bridge_api::breadcrumbs::set_load_order(&["crumb_mod".to_owned()]);
+
+        // 1. VFS serve point crumb attributed to `crumb_mod`.
+        let tmp = tempdir().unwrap();
+        let mod_asset = tmp.path().join("FableExtMods/crumb_mod/assets/sword.bxml");
+        fs::create_dir_all(mod_asset.parent().unwrap()).unwrap();
+        fs::write(&mod_asset, b"override").unwrap();
+        let vfs = forzatech_bridge::VfsOverrideTable::new(None);
+        vfs.mount(
+            &VPath::new("data/sword.bxml").unwrap(),
+            &OverrideSource::file_path(mod_asset),
+        )
+        .unwrap();
+        assert!(vfs.resolve_open_path(r"C:\Game\data\sword.bxml").is_some());
+
+        // 2. Pipeline handler crumb attributed to `crumb_mod`.
+        let pipelines = fablex_scene::PipelineRegistry::new();
+        pipelines.set_load_order(&["crumb_mod".to_owned()]);
+        pipelines
+            .register(
+                "crumb_mod",
+                "economy.price",
+                fablex_scene::PipelineCallback::Add(Arc::new(|_| Some(5.0))),
+            )
+            .unwrap();
+        let out = pipelines.evaluate("economy.price", 10.0, &HookContext::new(HookPoint::Tick));
+        assert_eq!(out.value, 15.0);
+
+        // 3. Lua callback + co-save + supervisor suspension crumbs via ScriptHost.
+        let bridge = Arc::new(fablex_bridge_api::MockEngineBridge::new());
+        let host = fablex_script::ScriptHost::new(fablex_script::ScriptHostOptions {
+            engine_bridge: bridge,
+            multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: Arc::new(std::sync::Mutex::new(fablex_sdk::CoSaveStore::new())),
+            config_override_dir: None,
+        });
+        host.set_supervisor_policy(fablex_script::SupervisorPolicy {
+            window_frames: 600,
+            strikes_to_suspend: 2,
+            suspend_frames: 5,
+            max_suspensions: 2,
+            forgive_frames: 36_000,
+        });
+        host.load_inline_mod(
+            "crumb_mod",
+            "scripts/main.lua",
+            "local n = 0\nfunction on_tick()\n  n = n + 1\n  fablex.cosave.set('n', n)\n  if n <= 2 then error('trip') end\nend\n",
+            None,
+            None,
+        )
+        .unwrap();
+        let _ = host.run_frame(0.016);
+        let _ = host.run_frame(0.016);
+
+        let snap = region.arena.snapshot();
+        clear_global();
+
+        let boundaries: Vec<u8> = snap
+            .iter()
+            .flat_map(|r| r.crumbs.iter().map(|c| c.boundary))
+            .collect();
+        assert!(
+            boundaries.contains(&(Boundary::VfsServe as u8)),
+            "expected VfsServe crumb, saw {boundaries:?}"
+        );
+        assert!(
+            boundaries.contains(&(Boundary::PipelineHandler as u8)),
+            "expected PipelineHandler crumb, saw {boundaries:?}"
+        );
+        assert!(
+            boundaries.contains(&(Boundary::LuaCallback as u8)),
+            "expected LuaCallback crumb, saw {boundaries:?}"
+        );
+        assert!(
+            boundaries.contains(&(Boundary::CoSave as u8)),
+            "expected CoSave crumb, saw {boundaries:?}"
+        );
+        assert!(
+            boundaries.contains(&(Boundary::Supervisor as u8)),
+            "expected Supervisor crumb, saw {boundaries:?}"
+        );
+        assert!(
+            snap.iter()
+                .flat_map(|r| r.crumbs.iter())
+                .all(|c| c.mod_ix == 0),
+            "every crumb in single-mod scenario must resolve to mod_ix 0"
+        );
+    }
+
+    #[test]
+    fn crash_bundle_zip_includes_causal_json_when_provided() {
+        let tmp = tempdir().unwrap();
+        let shm = CrashSharedMemory::new_boxed();
+        let mut bundle = shm.to_bundle_data();
+        bundle.causal_json = Some(
+            serde_json::json!({
+                "schema": crate::causal::CAUSAL_SUMMARY_SCHEMA,
+                "fault": {
+                    "exception_code": "0xC0000005",
+                    "address": "0x1000",
+                    "module": "Fable.exe",
+                    "thread_id": 1,
+                    "frame": 10,
+                    "t_us": 500
+                },
+                "suspects": [],
+                "threads": [],
+                "unslotted_threads": 0,
+                "note": crate::causal::NO_SUSPECT_NOTE
+            })
+            .to_string(),
+        );
+        let zip_path = pack_crash_report_zip(tmp.path(), b"MDMP", &bundle).unwrap();
+        let file = fs::File::open(&zip_path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        let mut causal_str = String::new();
+        archive
+            .by_name("causal.json")
+            .unwrap()
+            .read_to_string(&mut causal_str)
+            .unwrap();
+        let parsed: crate::causal::CausalSummary = serde_json::from_str(&causal_str).unwrap();
+        assert_eq!(parsed.schema, crate::causal::CAUSAL_SUMMARY_SCHEMA);
+        assert_eq!(parsed.note.as_deref(), Some(crate::causal::NO_SUSPECT_NOTE));
     }
 }

@@ -308,6 +308,16 @@ impl HostShared {
     /// Suspends `mod_id` ("hot quarantine"): releases leases and suspends pipeline handlers
     /// while leaving registrations and VM state intact.
     pub fn suspend_mod_runtime(&self, mod_id: &str, until_frame: u64, cause: Fault) {
+        fablex_bridge_api::breadcrumbs::record_point(
+            fablex_bridge_api::breadcrumbs::Boundary::Supervisor,
+            fablex_bridge_api::breadcrumbs::Mark {
+                mod_ix: fablex_bridge_api::breadcrumbs::mod_index(mod_id),
+                site: fablex_bridge_api::breadcrumbs::intern_site("supervisor.suspend"),
+                frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                arg: until_frame,
+            },
+        );
         self.leases
             .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Quarantine);
         self.pipelines.set_mod_suspended(mod_id, true);
@@ -538,6 +548,17 @@ impl HostShared {
         self.detach_vm_external_handles(vm);
 
         if was_alive || first_quarantine {
+            fablex_bridge_api::breadcrumbs::record_point(
+                fablex_bridge_api::breadcrumbs::Boundary::Supervisor,
+                fablex_bridge_api::breadcrumbs::Mark {
+                    mod_ix: u16::try_from(vm.load_order_index)
+                        .unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE),
+                    site: fablex_bridge_api::breadcrumbs::intern_site("supervisor.quarantine"),
+                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                    arg: 0,
+                },
+            );
             tracing::error!(
                 mod_id = %vm.mod_id,
                 code = %diag.code,
@@ -574,6 +595,17 @@ impl HostShared {
         }
         let timed = in_frame_mode().then(Instant::now);
         let result = {
+            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                fablex_bridge_api::breadcrumbs::Boundary::Interop,
+                fablex_bridge_api::breadcrumbs::Mark {
+                    mod_ix: u16::try_from(vm.load_order_index)
+                        .unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE),
+                    site: fablex_bridge_api::breadcrumbs::intern_site(full),
+                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                    arg: 0,
+                },
+            );
             let _guard = vm.quota.enter_call();
             call(&vm)
         };
@@ -652,6 +684,17 @@ impl HostShared {
         let start = Instant::now();
         let in_frame = in_frame_mode();
         let result = {
+            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                fablex_bridge_api::breadcrumbs::Boundary::LuaCallback,
+                fablex_bridge_api::breadcrumbs::Mark {
+                    mod_ix: u16::try_from(vm.load_order_index)
+                        .unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE),
+                    site: fablex_bridge_api::breadcrumbs::intern_site("lua_callback"),
+                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                    arg: 0,
+                },
+            );
             let _guard = vm.quota.enter_call();
             call(&vm)
         };

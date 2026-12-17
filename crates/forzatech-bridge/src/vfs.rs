@@ -90,6 +90,10 @@ pub struct RedirectTarget {
     disk_path: PathBuf,
     /// Shared per-key hit counter (survives remounts of the same key).
     hits: Arc<AtomicU64>,
+    /// Load-order index of the owning mod (or [`fablex_bridge_api::breadcrumbs::MOD_CORE`]).
+    mod_ix: u16,
+    /// Interned breadcrumb site ID for this virtual path (or `0` if none installed).
+    site_id: u32,
 }
 
 impl RedirectTarget {
@@ -199,6 +203,8 @@ impl RedirectIndex {
                 .entry(key.clone())
                 .or_insert_with(|| Arc::new(AtomicU64::new(0)))
                 .clone();
+            let mod_ix = fablex_bridge_api::breadcrumbs::mod_index_for_path(&top.disk_path);
+            let site_id = fablex_bridge_api::breadcrumbs::intern_site(key);
             by_hash
                 .entry(hash_key(&key_wide))
                 .or_default()
@@ -207,6 +213,8 @@ impl RedirectIndex {
                     disk_path_wide: path_to_wide_nul(&top.disk_path),
                     disk_path: top.disk_path.clone(),
                     hits,
+                    mod_ix,
+                    site_id,
                 });
         }
         Self { by_hash }
@@ -407,6 +415,16 @@ impl VfsOverrideTable {
         let index = self.index.load();
         let target = index.resolve(raw)?;
         target.hits.fetch_add(1, Ordering::Relaxed);
+        fablex_bridge_api::breadcrumbs::record_point(
+            fablex_bridge_api::breadcrumbs::Boundary::VfsServe,
+            fablex_bridge_api::breadcrumbs::Mark {
+                mod_ix: target.mod_ix,
+                site: target.site_id,
+                frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                arg: 0,
+            },
+        );
         Some(f(target))
     }
 

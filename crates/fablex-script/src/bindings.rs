@@ -564,10 +564,27 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     let tbl = lua.create_table()?;
 
     let mod_id = vm.mod_id.clone();
+    let mod_ix =
+        u16::try_from(vm.load_order_index).unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE);
+    let site_get = fablex_bridge_api::breadcrumbs::intern_site("cosave.get");
     let host_get = Arc::clone(host);
     tbl.raw_set(
         "get",
         lua.create_function(move |lua_ref, key: String| {
+            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                fablex_bridge_api::breadcrumbs::Boundary::CoSave,
+                fablex_bridge_api::breadcrumbs::Mark {
+                    mod_ix,
+                    site: if site_get != 0 {
+                        site_get
+                    } else {
+                        fablex_bridge_api::breadcrumbs::intern_site("cosave.get")
+                    },
+                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                    arg: 0,
+                },
+            );
             let val_opt: Option<JsonValue> = {
                 let guard = host_get.cosave.lock().unwrap_or_else(|e| e.into_inner());
                 let scoped = guard
@@ -585,6 +602,7 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     )?;
 
     let mod_id = vm.mod_id.clone();
+    let site_set = fablex_bridge_api::breadcrumbs::intern_site("cosave.set");
     let host_set = Arc::clone(host);
     tbl.raw_set(
         "set",
@@ -595,6 +613,20 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                     "cosave.set key must not be empty".to_owned(),
                 ));
             }
+            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                fablex_bridge_api::breadcrumbs::Boundary::CoSave,
+                fablex_bridge_api::breadcrumbs::Mark {
+                    mod_ix,
+                    site: if site_set != 0 {
+                        site_set
+                    } else {
+                        fablex_bridge_api::breadcrumbs::intern_site("cosave.set")
+                    },
+                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                    arg: 0,
+                },
+            );
             let json_val = lua_to_json(&value)?;
             let mut guard = host_set.cosave.lock().unwrap_or_else(|e| e.into_inner());
             let mut scoped = guard
@@ -614,11 +646,26 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     )?;
 
     let mod_id = vm.mod_id.clone();
+    let site_del = fablex_bridge_api::breadcrumbs::intern_site("cosave.delete");
     let host_del = Arc::clone(host);
     tbl.raw_set(
         "delete",
         lua.create_function(move |_, key: String| {
             ensure_not_in_pure_phase("fablex.cosave.delete").map_err(LuaError::RuntimeError)?;
+            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                fablex_bridge_api::breadcrumbs::Boundary::CoSave,
+                fablex_bridge_api::breadcrumbs::Mark {
+                    mod_ix,
+                    site: if site_del != 0 {
+                        site_del
+                    } else {
+                        fablex_bridge_api::breadcrumbs::intern_site("cosave.delete")
+                    },
+                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                    arg: 0,
+                },
+            );
             let mut guard = host_del.cosave.lock().unwrap_or_else(|e| e.into_inner());
             let mut scoped = guard
                 .scoped_mut(&mod_id)

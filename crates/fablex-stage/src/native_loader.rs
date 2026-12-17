@@ -105,6 +105,10 @@ pub struct LoadedNativePlugin {
     /// Owning mod identifier.
     pub mod_id: String,
     mod_id_c: CString,
+    /// Load-order index for lock-free breadcrumb attribution (`F-51`).
+    mod_ix: u16,
+    /// Pre-interned breadcrumb site ID for `on_tick`.
+    site_on_tick: u32,
     vtable: FablexPluginVTable,
     supervisor: Mutex<Supervisor>,
     /// Loaded DLL handle. Kept mapped if the plugin is quarantined (Rule 5: never `FreeLibrary`
@@ -234,6 +238,8 @@ impl NativePluginManager {
         self.plugins.push(LoadedNativePlugin {
             mod_id: mod_id.to_owned(),
             mod_id_c: CString::new(mod_id).expect("valid mod_id"),
+            mod_ix: fablex_bridge_api::breadcrumbs::mod_index(mod_id),
+            site_on_tick: fablex_bridge_api::breadcrumbs::intern_site("on_tick"),
             vtable,
             supervisor: Mutex::new(Supervisor::new(policy)),
             library: None,
@@ -261,6 +267,8 @@ impl NativePluginManager {
                 self.plugins.push(LoadedNativePlugin {
                     mod_id: mod_id.to_string(),
                     mod_id_c,
+                    mod_ix: fablex_bridge_api::breadcrumbs::mod_index(mod_id),
+                    site_on_tick: fablex_bridge_api::breadcrumbs::intern_site("on_tick"),
                     vtable,
                     supervisor: Mutex::new(Supervisor::new(policy)),
                     library: Some(lib),
@@ -478,6 +486,16 @@ impl NativePluginManager {
                 sup.on_frame(frame) == SupervisorAction::Resume
             };
             if resumed {
+                fablex_bridge_api::breadcrumbs::record_point(
+                    fablex_bridge_api::breadcrumbs::Boundary::Supervisor,
+                    fablex_bridge_api::breadcrumbs::Mark {
+                        mod_ix: plugin.mod_ix,
+                        site: fablex_bridge_api::breadcrumbs::intern_site("supervisor.resume"),
+                        frame: frame as u32,
+                        t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                        arg: frame,
+                    },
+                );
                 if let Some(ref ctx) = self.host_ctx {
                     ctx.pipelines.set_mod_suspended(&plugin.mod_id, false);
                 }
@@ -507,6 +525,16 @@ impl NativePluginManager {
                         unsafe extern "C" fn(*mut c_void, f32) -> i32,
                     >(on_tick)
                 };
+                let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                    fablex_bridge_api::breadcrumbs::Boundary::NativeCallback,
+                    fablex_bridge_api::breadcrumbs::Mark {
+                        mod_ix: plugin.mod_ix,
+                        site: plugin.site_on_tick,
+                        frame: frame as u32,
+                        t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                        arg: 0,
+                    },
+                );
                 let rc = call_tick_guarded(
                     &plugin.mod_id_c,
                     c"on_tick",
@@ -552,6 +580,16 @@ impl NativePluginManager {
                 );
             }
             SupervisorAction::Suspend { until_frame } => {
+                fablex_bridge_api::breadcrumbs::record_point(
+                    fablex_bridge_api::breadcrumbs::Boundary::Supervisor,
+                    fablex_bridge_api::breadcrumbs::Mark {
+                        mod_ix: plugin.mod_ix,
+                        site: fablex_bridge_api::breadcrumbs::intern_site("supervisor.suspend"),
+                        frame: frame as u32,
+                        t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                        arg: until_frame,
+                    },
+                );
                 if let Some(ref ctx) = self.host_ctx {
                     ctx.leases.release_mod(
                         &plugin.mod_id,
@@ -577,6 +615,16 @@ impl NativePluginManager {
                 }
             }
             SupervisorAction::Quarantine { cause } => {
+                fablex_bridge_api::breadcrumbs::record_point(
+                    fablex_bridge_api::breadcrumbs::Boundary::Supervisor,
+                    fablex_bridge_api::breadcrumbs::Mark {
+                        mod_ix: plugin.mod_ix,
+                        site: fablex_bridge_api::breadcrumbs::intern_site("supervisor.quarantine"),
+                        frame: frame as u32,
+                        t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                        arg: status as u64,
+                    },
+                );
                 // Rule 5: stop calling and detach every registration + detour, keeping the DLL
                 // mapped in memory (`plugin.library` is NOT dropped).
                 self.detach_mod_subscriptions(&plugin.mod_id);
@@ -708,6 +756,18 @@ fn call_ptr1_guarded(
     func: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     ctx: *mut c_void,
 ) -> i32 {
+    let mod_ix = fablex_bridge_api::breadcrumbs::mod_index(mod_id_c.to_str().unwrap_or(""));
+    let site = fablex_bridge_api::breadcrumbs::intern_site(site_c.to_str().unwrap_or("native"));
+    let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+        fablex_bridge_api::breadcrumbs::Boundary::NativeCallback,
+        fablex_bridge_api::breadcrumbs::Mark {
+            mod_ix,
+            site,
+            frame: fablex_bridge_api::breadcrumbs::current_frame(),
+            t_us: fablex_bridge_api::breadcrumbs::now_us(),
+            arg: 0,
+        },
+    );
     #[cfg(windows)]
     {
         if sledgehammer_guards() {
@@ -737,6 +797,18 @@ fn call_ptr2_guarded(
     arg0: *mut c_void,
     arg1: *mut c_void,
 ) -> i32 {
+    let mod_ix = fablex_bridge_api::breadcrumbs::mod_index(mod_id_c.to_str().unwrap_or(""));
+    let site = fablex_bridge_api::breadcrumbs::intern_site(site_c.to_str().unwrap_or("native"));
+    let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+        fablex_bridge_api::breadcrumbs::Boundary::NativeCallback,
+        fablex_bridge_api::breadcrumbs::Mark {
+            mod_ix,
+            site,
+            frame: fablex_bridge_api::breadcrumbs::current_frame(),
+            t_us: fablex_bridge_api::breadcrumbs::now_us(),
+            arg: 0,
+        },
+    );
     #[cfg(windows)]
     {
         if sledgehammer_guards() {

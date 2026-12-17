@@ -212,6 +212,9 @@ where
 {
     let host = Arc::clone(host);
     let weak_vm = Arc::downgrade(vm);
+    let mod_ix =
+        u16::try_from(vm.load_order_index).unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE);
+    let site_id = fablex_bridge_api::breadcrumbs::intern_site(func);
     let name = func.rsplit('.').next().unwrap_or(func);
     tbl.raw_set(
         name,
@@ -232,6 +235,20 @@ where
                     ),
                 ));
             };
+            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                fablex_bridge_api::breadcrumbs::Boundary::Actuator,
+                fablex_bridge_api::breadcrumbs::Mark {
+                    mod_ix,
+                    site: if site_id != 0 {
+                        site_id
+                    } else {
+                        fablex_bridge_api::breadcrumbs::intern_site(func)
+                    },
+                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                    arg: 0,
+                },
+            );
             body(lua_ref, bridge, args)
         })?,
     )
