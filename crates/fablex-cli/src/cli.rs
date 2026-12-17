@@ -89,6 +89,13 @@ pub struct SyncPreviewArgs {
     /// Optional client feature requirements JSON checked against the package.
     #[arg(long, value_name = "PATH")]
     pub requirements: Option<PathBuf>,
+    /// Optional developer-only `sledgehammer.field-specs/1` JSON sidecar carrying verified
+    /// Day-1 `field_offset` owner, value type, and fallback signatures.
+    #[arg(long, value_name = "PATH", requires = "field_specs_sha256")]
+    pub field_specs: Option<PathBuf>,
+    /// Expected lowercase SHA-256 hex digest of `--field-specs`.
+    #[arg(long, value_name = "HEX", requires = "field_specs")]
+    pub field_specs_sha256: Option<String>,
 }
 
 /// Arguments for `fablex observations`.

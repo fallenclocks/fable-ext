@@ -718,3 +718,210 @@ fn sync_preview_field_offset_requirements_and_fail_closed_checks() {
         String::from_utf8_lossy(&bom_res.stderr)
     );
 }
+
+#[test]
+fn day1_field_offset_sync_via_verified_field_specs_and_tamper_rejections() {
+    use fablex_bridge_api::ValueType;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    // `tick_code` in `build_synthetic_exe(0)` has `mov eax, [rax + 0x10]` (`8B 40 10`)
+    // right after `lea rax, [rip + disp32]` (`48 8D 05 ?? ?? ?? ??`).
+    let (exe_bytes, _, _, _) = build_synthetic_exe(0);
+    let build = sha256_hex(&exe_bytes);
+    let exe_path = root.join("Fable.exe");
+    fs::write(&exe_path, &exe_bytes).expect("write exe");
+
+    let empty_base = root.join("empty-ids.json");
+    fs::write(
+        &empty_base,
+        "{\n  \"format\": 1,\n  \"game\": \"fable\",\n  \"table_version\": 1,\n  \"ids\": {},\n  \"builds\": {}\n}\n",
+    )
+    .expect("write empty baseline");
+
+    let pkg_dir = root.join("pkg-field-day1");
+    let (m_sha, _) = write_package(
+        &pkg_dir,
+        "fablex.core",
+        1,
+        &build,
+        None,
+        &[SymbolSpec {
+            key: "player.health",
+            id: 1,
+            kind: IdKind::FieldOffset,
+            domain: "cap.player",
+            contract_revision: 1,
+            status: "available",
+            rva: 0x10,
+            owner: Some("PlayerCharacter"),
+            width: Some(4),
+            contract_sha256: None,
+            record_sha256: None,
+        }],
+    );
+
+    let field_insn_sig = json!({
+        "kind": "field_insn",
+        "pattern": "48 83 EC 28 48 8D 05 ?? ?? ?? ?? 8B 40 ?? 48 83 C4 28 C3",
+        "offset": 0,
+        "insn_index": 2,
+        "base_reg": 0
+    });
+
+    let valid_specs = json!({
+        "schema": "sledgehammer.field-specs/1",
+        "library": "fablex.core",
+        "build": build,
+        "fields": {
+            "player.health": {
+                "owner": ".?AVPlayerCharacter@@",
+                "type": "f32",
+                "width": 4,
+                "offset": 0x10,
+                "signatures": [field_insn_sig]
+            }
+        }
+    });
+    let specs_bytes = serde_json::to_vec_pretty(&valid_specs).unwrap();
+    let specs_sha = sha256_hex(&specs_bytes);
+    let specs_path = root.join("field-specs.json");
+    fs::write(&specs_path, &specs_bytes).expect("write field-specs");
+
+    // 1. Happy path: verified --field-specs declares brand-new Day-1 field_offset on empty baseline!
+    let cand_path = root.join("candidate-day1-field.json");
+    let ok = Command::new(fablex_exe())
+        .args(["sync-preview", "--json", "--exe"])
+        .arg(&exe_path)
+        .arg("--baseline")
+        .arg(&empty_base)
+        .arg("--package")
+        .arg(&pkg_dir)
+        .args(["--library", "fablex.core", "--manifest-sha256", &m_sha])
+        .arg("--field-specs")
+        .arg(&specs_path)
+        .args(["--field-specs-sha256", &specs_sha])
+        .arg("--out-candidate")
+        .arg(&cand_path)
+        .output()
+        .expect("run day1 field_offset sync-preview");
+    assert!(
+        ok.status.success(),
+        "expected day1 field_offset success, stderr={}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let summary: Value = serde_json::from_slice(&ok.stdout).expect("json summary");
+    assert_eq!(summary["diff"]["added"], json!(["player.health"]));
+
+    let table = IdTable::load(&cand_path).expect("candidate IdTable validates cleanly");
+    let entry = &table.ids["player.health"];
+    assert_eq!(entry.kind, IdKind::FieldOffset);
+    let field = entry.field.as_ref().expect("field metadata populated");
+    assert_eq!(field.owner, ".?AVPlayerCharacter@@");
+    assert_eq!(field.value_type, ValueType::F32);
+    assert_eq!(entry.signatures.len(), 1);
+    assert_eq!(table.builds[&build].offsets["player.health"], Rva(0x10));
+
+    // Verify fallback resolution works cleanly on the EXE without stored build offsets too!
+    let img = PeImage::from_file_bytes(&exe_bytes).expect("pe image");
+    let mut scan_only = table.clone();
+    scan_only.builds.clear();
+    let res = resolve(&scan_only, &build, &img, &ResolveOptions::default());
+    assert_eq!(
+        res.resolved.get("player.health").map(|r| r.rva),
+        Some(Rva(0x10))
+    );
+
+    // 2. Tampered --field-specs-sha256 fails closed without writing output.
+    let bad_sha_out = root.join("bad-sha.json");
+    let bad_sha = Command::new(fablex_exe())
+        .args(["sync-preview", "--json", "--exe"])
+        .arg(&exe_path)
+        .arg("--baseline")
+        .arg(&empty_base)
+        .arg("--package")
+        .arg(&pkg_dir)
+        .args(["--library", "fablex.core", "--manifest-sha256", &m_sha])
+        .arg("--field-specs")
+        .arg(&specs_path)
+        .args(["--field-specs-sha256", &"f".repeat(64)])
+        .arg("--out-candidate")
+        .arg(&bad_sha_out)
+        .output()
+        .expect("run bad specs sha");
+    assert!(!bad_sha.status.success());
+    assert!(!bad_sha_out.exists());
+
+    // 3. Mismatched field type width (f64 = 8B vs manifest width = 4B) fails closed.
+    let bad_width_doc = json!({
+        "schema": "sledgehammer.field-specs/1",
+        "library": "fablex.core",
+        "build": build,
+        "fields": {
+            "player.health": {
+                "owner": "PlayerCharacter",
+                "type": "f64",
+                "width": 8,
+                "offset": 0x10,
+                "signatures": [field_insn_sig]
+            }
+        }
+    });
+    let bw_bytes = serde_json::to_vec_pretty(&bad_width_doc).unwrap();
+    let bw_sha = sha256_hex(&bw_bytes);
+    let bw_path = root.join("bad-width-specs.json");
+    fs::write(&bw_path, &bw_bytes).unwrap();
+    let bad_width = Command::new(fablex_exe())
+        .args(["sync-preview", "--json", "--exe"])
+        .arg(&exe_path)
+        .arg("--baseline")
+        .arg(&empty_base)
+        .arg("--package")
+        .arg(&pkg_dir)
+        .args(["--library", "fablex.core", "--manifest-sha256", &m_sha])
+        .arg("--field-specs")
+        .arg(&bw_path)
+        .args(["--field-specs-sha256", &bw_sha])
+        .arg("--out-candidate")
+        .arg(root.join("bad-width-out.json"))
+        .output()
+        .expect("run bad width");
+    assert!(!bad_width.status.success());
+
+    // 4. Signature resolving to wrong offset (or non-field signature) fails closed.
+    let bad_sig_doc = json!({
+        "schema": "sledgehammer.field-specs/1",
+        "library": "fablex.core",
+        "build": build,
+        "fields": {
+            "player.health": {
+                "owner": "PlayerCharacter",
+                "type": "f32",
+                "width": 4,
+                "offset": 0x10,
+                "signatures": [{ "kind": "pattern", "pattern": "48 83 EC 28 48 8D 05", "offset": 0 }]
+            }
+        }
+    });
+    let bs_bytes = serde_json::to_vec_pretty(&bad_sig_doc).unwrap();
+    let bs_sha = sha256_hex(&bs_bytes);
+    let bs_path = root.join("bad-sig-specs.json");
+    fs::write(&bs_path, &bs_bytes).unwrap();
+    let bad_sig = Command::new(fablex_exe())
+        .args(["sync-preview", "--json", "--exe"])
+        .arg(&exe_path)
+        .arg("--baseline")
+        .arg(&empty_base)
+        .arg("--package")
+        .arg(&pkg_dir)
+        .args(["--library", "fablex.core", "--manifest-sha256", &m_sha])
+        .arg("--field-specs")
+        .arg(&bs_path)
+        .args(["--field-specs-sha256", &bs_sha])
+        .arg("--out-candidate")
+        .arg(root.join("bad-sig-out.json"))
+        .output()
+        .expect("run bad sig");
+    assert!(!bad_sig.status.success());
+}
