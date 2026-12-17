@@ -106,6 +106,8 @@ struct PendingSaveRecord {
     replaces: Option<SaveHash>,
     /// Last observed `(byte_len, modified_unix_ms)` of `save_path` for reconciler stability.
     last_stat: Option<(u64, u64)>,
+    /// Mod-range items stripped by `PersistenceBridge` before save, to restore after save.
+    stripped_mod_items: Vec<fablex_bridge_api::PersistedModItem>,
 }
 
 /// Complete active runtime instance managed by `fablex_core.dll`.
@@ -1744,6 +1746,7 @@ fn discover_pending_cosaves_in_dir(rt: &mut StageRuntime, save_dir: &Path) {
                     sidecar_path,
                     replaces: hdr.replaces,
                     last_stat: None,
+                    stripped_mod_items: Vec::new(),
                 });
         }
     }
@@ -1867,8 +1870,25 @@ fn game_saving_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf
     };
     let game_build = parse_hex_sha256(rt.identity.info.exe_sha256.as_deref());
     let now_ms = unix_now_ms();
-    let snapshot = {
+    let installed_for_isolation: BTreeSet<String> = rt
+        .resolved_mods
+        .iter()
+        .map(|m| m.mod_id.clone())
+        .chain(rt.disabled_mods.iter().cloned())
+        .filter(|m| !rt.cosave_disabled_mods.contains(m))
+        .collect();
+    let (snapshot, stripped_mod_items) = {
         let mut store = live.cosave.lock().unwrap_or_else(|e| e.into_inner());
+        let stripped = if let Some(persistence) = rt.bridge.query_persistence() {
+            fablex_bridge_api::begin_isolated_save(
+                persistence,
+                &mut store,
+                &installed_for_isolation,
+            )
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         store.ensure_lineage();
         let mut snap = store.clone();
         let next_cp = snap.checkpoint().saturating_add(1).max(snap.save_counter().saturating_add(1));
@@ -1877,7 +1897,7 @@ fn game_saving_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf
         snap.set_replaces(replaces);
         snap.set_game_build(game_build);
         snap.set_pending(true);
-        snap
+        (snap, stripped)
     };
     snapshot
         .save_to_file(&pending_path)
@@ -1890,6 +1910,7 @@ fn game_saving_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf
             sidecar_path: sidecar,
             replaces,
             last_stat: file_stat_key(save_path),
+            stripped_mod_items,
         },
     );
     Ok(pending_path)
@@ -1929,6 +1950,17 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
         .as_ref()
         .and_then(|r| r.replaces)
         .or_else(|| pending_hdr.and_then(|h| h.replaces));
+    let stripped_mod_items = pending_record
+        .as_ref()
+        .map(|r| r.stripped_mod_items.clone())
+        .unwrap_or_default();
+
+    // Always restore stripped mod content after the game's save finishes (success or failure).
+    if !stripped_mod_items.is_empty() {
+        if let Some(persistence) = rt.bridge.query_persistence() {
+            let _ = fablex_bridge_api::finish_isolated_save(persistence, &stripped_mod_items);
+        }
+    }
 
     // Hash the game's save file on a worker thread before deciding whether to bind, discard,
     // or wait (Rule 4 / `pairing::finalize`).
@@ -1962,6 +1994,7 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
                         sidecar_path: sidecar.clone(),
                         replaces,
                         last_stat: None,
+                        stripped_mod_items: Vec::new(),
                     }),
                 );
                 return Ok(sidecar);
@@ -2489,6 +2522,10 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
     // Leases are never saved: a loaded save starts with none (holders are told).
     live.script_host.reset_actor_state();
+    // Rule 9: restore isolated mod content for installed mods; absent mods' items stay parked.
+    if let Some(persistence) = rt.bridge.query_persistence() {
+        let _ = fablex_bridge_api::restore_isolated_on_load(persistence, &store);
+    }
     store.set_actor_limits(rt.boot_cfg.cosave_actor_limits);
     *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;
     live.script_host.set_cosave_pairing(pairing_state);

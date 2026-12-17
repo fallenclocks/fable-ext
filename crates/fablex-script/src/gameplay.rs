@@ -322,9 +322,24 @@ fn build_inventory_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> 
     let tbl = new_table(lua, host)?;
 
     const ADD: &str = "fablex.inventory.add_item";
-    bind_mut(lua, &tbl, host, ADD, |_, g, (id, count): (Value, Value)| {
+    let add_host = Arc::clone(host);
+    bind_mut(lua, &tbl, host, ADD, move |_, g, (id, count): (Value, Value)| {
         let id = id_arg(ADD, "item_id", &id)?;
         let count = count_arg(ADD, &count)?;
+        if !id.starts_with("fable:")
+            && !add_host
+                .engine_bridge
+                .capabilities()
+                .has(fablex_bridge_api::CAPABILITY_COSAVE_ISOLATION)
+        {
+            return Err(fail(
+                ADD,
+                format!(
+                    "cannot add mod-range item '{id}' to saved inventory while capability '{}' is off",
+                    fablex_bridge_api::CAPABILITY_COSAVE_ISOLATION
+                ),
+            ));
+        }
         g.add_item(&id, count).map_err(bridge_err(ADD))
     })?;
 

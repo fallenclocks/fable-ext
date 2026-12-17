@@ -976,6 +976,7 @@ pub struct MockEngineBridge {
     world: MockWorldBridge,
     gameplay: Option<InMemoryGameplayBridge>,
     content: Option<crate::content::MockContentBridge>,
+    cosave_isolation: AtomicBool,
     capabilities: RwLock<CapabilitySet>,
     live_actors: RwLock<Option<Vec<PersistentActorId>>>,
     actors: Option<crate::mock_actors::MockActorWorld>,
@@ -1045,6 +1046,7 @@ impl MockEngineBridge {
             world: MockWorldBridge::default(),
             gameplay: None,
             content: None,
+            cosave_isolation: AtomicBool::new(false),
             capabilities: RwLock::new(CapabilitySet::new()),
             live_actors: RwLock::new(None),
             actors: None,
@@ -1119,6 +1121,26 @@ impl MockEngineBridge {
         caps.insert(crate::content::CAPABILITY_CONTENT_ITEMS);
         self.set_capabilities(caps);
         self
+    }
+
+    /// Enables the mock [`crate::content::PersistenceBridge`] (backed by the attached
+    /// [`InMemoryGameplayBridge`]) and reports capability `cosave.isolation`.
+    #[must_use]
+    pub fn with_cosave_isolation(self) -> Self {
+        self.set_cosave_isolation(true);
+        self
+    }
+
+    /// Toggles capability `cosave.isolation` and [`EngineBridge::query_persistence`] at runtime.
+    pub fn set_cosave_isolation(&self, enabled: bool) {
+        self.cosave_isolation.store(enabled, Ordering::Release);
+        let mut caps = read_lock(&self.capabilities).clone();
+        if enabled {
+            caps.insert(crate::content::CAPABILITY_COSAVE_ISOLATION);
+        } else {
+            caps.remove(crate::content::CAPABILITY_COSAVE_ISOLATION);
+        }
+        self.set_capabilities(caps);
     }
 
     /// Direct typed accessor for the mock content bridge, if attached.
@@ -1413,6 +1435,16 @@ impl EngineBridge for MockEngineBridge {
         self.content
             .as_ref()
             .map(|_| self as &dyn crate::content::ContentBridge)
+    }
+
+    fn query_persistence(&self) -> Option<&dyn crate::content::PersistenceBridge> {
+        if self.cosave_isolation.load(Ordering::Acquire) {
+            self.gameplay
+                .as_ref()
+                .map(|g| g as &dyn crate::content::PersistenceBridge)
+        } else {
+            None
+        }
     }
 
     fn capabilities(&self) -> CapabilitySet {

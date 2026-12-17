@@ -520,6 +520,7 @@ pub fn run(options: &MockOptions) -> MockReport {
                 fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,
             ])
             .with_mock_content()
+            .with_cosave_isolation()
             .with_mock_actors(),
     );
     // One player actor, so `fablex.actors.player()`, bodies and morphs have someone to act on.

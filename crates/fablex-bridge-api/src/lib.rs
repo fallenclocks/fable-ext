@@ -47,8 +47,9 @@ pub use capabilities::{
 #[cfg(any(test, feature = "mock"))]
 pub use content::MockContentBridge;
 pub use content::{
-    ContentBridge, IdScheme, ItemRegistration, RawIdRange, CAPABILITY_CONTENT_ITEMS,
-    PLACEHOLDER_CONTENT_RANGE,
+    begin_isolated_save, finish_isolated_save, restore_isolated_on_load, run_isolated_save,
+    ContentBridge, IdScheme, ItemRegistration, PersistedModItem, PersistenceBridge, RawIdRange,
+    CAPABILITY_CONTENT_ITEMS, CAPABILITY_COSAVE_ISOLATION, PLACEHOLDER_CONTENT_RANGE,
 };
 pub use domains::{
     CharacterSlot, CombatDamageCallback, CombatDamageEvent, CombatFinisherCallback,

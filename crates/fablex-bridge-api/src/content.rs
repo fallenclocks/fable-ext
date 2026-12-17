@@ -17,6 +17,10 @@ use crate::VPath;
 /// Capability flag (`fablex.has("content.items")`) for registering new items.
 pub const CAPABILITY_CONTENT_ITEMS: &str = "content.items";
 
+/// Capability flag (`fablex.has("cosave.isolation")`) indicating mod-range content is stripped
+/// before the game writes its save and restored afterwards.
+pub const CAPABILITY_COSAVE_ISOLATION: &str = "cosave.isolation";
+
 /// Inclusive range of engine numbers reserved for mod content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RawIdRange {
@@ -147,6 +151,110 @@ pub trait ContentBridge: Send + Sync {
 
     /// Removes every item this bridge registered (boot rollback).
     fn unregister_all_items(&self);
+}
+
+/// One piece of mod-authored content extracted from live game state so it never leaks into
+/// the game's own save file (Rule 9). Stored by stable `<mod_id>:<name>` string ID, never a
+/// raw engine number.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PersistedModItem {
+    /// Full `<mod_id>:<name>` gameplay ID (never a `fable:*` base-game ID).
+    pub id: String,
+    /// Quantity held in live state.
+    pub count: u32,
+}
+
+/// Engine surface for isolating mod-range content from the game's own saves (Rule 9).
+///
+/// Before the game serializes a save, the core calls [`Self::strip_mod_content`] to remove
+/// mod-range items from live state and record them in the co-save; after the save completes
+/// (whether it succeeded or failed), the core calls [`Self::restore_mod_content`] to put them
+/// back. On load, items belonging to installed mods are restored while items of absent mods
+/// remain parked in the co-save.
+pub trait PersistenceBridge: Send + Sync {
+    /// Lists all mod-range content currently present in live engine state, sorted by ID.
+    fn list_mod_content(&self) -> BridgeResult<Vec<PersistedModItem>>;
+
+    /// Removes all mod-range content from live engine state and returns what was removed,
+    /// sorted by ID. Base-game (`fable:*`) state is never modified.
+    fn strip_mod_content(&self) -> BridgeResult<Vec<PersistedModItem>>;
+
+    /// Restores `items` into live engine state. Returns any items whose owning mod/content is
+    /// not currently registered on this build so they remain parked in the co-save.
+    fn restore_mod_content(
+        &self,
+        items: &[PersistedModItem],
+    ) -> BridgeResult<Vec<PersistedModItem>>;
+}
+
+/// Step 1 of Rule 9 save isolation: strips live mod-range content via `persistence`, updates
+/// `store`'s isolated-item rows (preserving parked items of mods not in `installed_mods`), and
+/// returns the stripped items so [`finish_isolated_save`] can restore them afterwards.
+pub fn begin_isolated_save(
+    persistence: &dyn PersistenceBridge,
+    store: &mut fablex_sdk::CoSaveStore,
+    installed_mods: &BTreeSet<String>,
+) -> BridgeResult<Vec<PersistedModItem>> {
+    let stripped = persistence.strip_mod_content()?;
+    // Keep parked items belonging to uninstalled/disabled mods untouched; replace rows for
+    // currently installed mods with what was live right before saving.
+    let mut merged: BTreeMap<String, u32> = store
+        .isolated_mod_items()
+        .into_iter()
+        .filter(|(id, _)| {
+            id.split_once(':')
+                .is_none_or(|(owner, _)| !installed_mods.contains(owner))
+        })
+        .collect();
+    for item in &stripped {
+        if item.count > 0 {
+            merged.insert(item.id.clone(), item.count);
+        }
+    }
+    store.set_isolated_mod_items(&merged);
+    Ok(stripped)
+}
+
+/// Step 2 of Rule 9 save isolation: restores previously stripped mod-range items into live
+/// state after the game's save finishes (call on BOTH success and failure).
+pub fn finish_isolated_save(
+    persistence: &dyn PersistenceBridge,
+    stripped: &[PersistedModItem],
+) -> BridgeResult<Vec<PersistedModItem>> {
+    persistence.restore_mod_content(stripped)
+}
+
+/// Runs `save_op` while all mod-range content is stripped from live state, guaranteeing that
+/// live mod content is restored whether `save_op` returns `Ok` or `Err`.
+pub fn run_isolated_save<T, E, F>(
+    persistence: &dyn PersistenceBridge,
+    store: &mut fablex_sdk::CoSaveStore,
+    installed_mods: &BTreeSet<String>,
+    save_op: F,
+) -> Result<Result<T, E>, crate::error::BridgeError>
+where
+    F: FnOnce() -> Result<T, E>,
+{
+    let stripped = begin_isolated_save(persistence, store, installed_mods)?;
+    let save_result = save_op();
+    finish_isolated_save(persistence, &stripped)?;
+    Ok(save_result)
+}
+
+/// Rule 9 load restore: clears any stale live mod-range items from the previous session and
+/// restores every item in `store.isolated_mod_items()` whose owning mod is installed. Items of
+/// absent mods are returned as parked and stay untouched inside `store`.
+pub fn restore_isolated_on_load(
+    persistence: &dyn PersistenceBridge,
+    store: &fablex_sdk::CoSaveStore,
+) -> BridgeResult<Vec<PersistedModItem>> {
+    let _ = persistence.strip_mod_content()?;
+    let items: Vec<PersistedModItem> = store
+        .isolated_mod_items()
+        .into_iter()
+        .map(|(id, count)| PersistedModItem { id, count })
+        .collect();
+    persistence.restore_mod_content(&items)
 }
 
 #[cfg(any(test, feature = "mock"))]

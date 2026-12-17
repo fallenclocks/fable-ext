@@ -27,6 +27,10 @@ const CHARACTER_SEED_KEY: &[u8] = b"\0fablex.character.seed";
 /// core-issued ID table. Starts with a NUL byte, so no engine identity can use it.
 const CONTENT_ID_PREFIX: &[u8] = b"\0fablex.content:";
 
+/// Reserved key prefix of isolated mod content items (`<prefix><mod_id>:<name>` to held count)
+/// stripped from live state before saving and restored after saving / on load (Rule 9).
+const ISOLATED_ITEM_PREFIX: &[u8] = b"\0fablex.isolated_item:";
+
 /// 4-byte file header magic (`"FXCS"`).
 pub const COSAVE_MAGIC: [u8; 4] = *b"FXCS";
 
@@ -1679,6 +1683,37 @@ impl CoSaveStore {
             key.extend_from_slice(id.as_bytes());
             if key.len() <= MAX_ISSUED_KEY_BYTES {
                 self.issued_ids.insert(key, u64::from(raw));
+            }
+        }
+    }
+
+    /// Isolated mod-range items stored in this co-save (`<mod_id>:<name>` to count), stripped
+    /// from live engine state before saving so the game's own save never holds mod IDs.
+    #[must_use]
+    pub fn isolated_mod_items(&self) -> BTreeMap<String, u32> {
+        self.issued_ids
+            .range(ISOLATED_ITEM_PREFIX.to_vec()..)
+            .take_while(|(k, _)| k.starts_with(ISOLATED_ITEM_PREFIX))
+            .filter_map(|(k, &v)| {
+                let id = std::str::from_utf8(&k[ISOLATED_ITEM_PREFIX.len()..]).ok()?;
+                let count = u32::try_from(v).ok()?;
+                (count > 0).then(|| (id.to_owned(), count))
+            })
+            .collect()
+    }
+
+    /// Replaces the isolated mod-range item rows with `rows` (entries with count `0` are omitted).
+    pub fn set_isolated_mod_items(&mut self, rows: &BTreeMap<String, u32>) {
+        self.issued_ids
+            .retain(|k, _| !k.starts_with(ISOLATED_ITEM_PREFIX));
+        for (id, &count) in rows {
+            if count == 0 {
+                continue;
+            }
+            let mut key = ISOLATED_ITEM_PREFIX.to_vec();
+            key.extend_from_slice(id.as_bytes());
+            if key.len() <= MAX_ISSUED_KEY_BYTES {
+                self.issued_ids.insert(key, u64::from(count));
             }
         }
     }

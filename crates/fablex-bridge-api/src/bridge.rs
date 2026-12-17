@@ -111,6 +111,12 @@ pub trait EngineBridge: Send + Sync {
         None
     }
 
+    /// Engine surface for isolating mod-range content from the game's own saves (Rule 9), or
+    /// `None` until verified on the active build (capability `cosave.isolation`).
+    fn query_persistence(&self) -> Option<&dyn crate::content::PersistenceBridge> {
+        None
+    }
+
     /// Engine-side capabilities live on this build (`fablex.has`). The core's own
     /// capabilities ([`CapabilitySet::core`]) are added by the runtime and need not be listed.
     ///
