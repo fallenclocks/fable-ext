@@ -1,7 +1,7 @@
 //! Safe Rust SDK wrappers for phase-ordered value pipelines (`pipeline_register`,
 //! `pipeline_remove`, `pipeline_constant`, ABI 0.3).
 //!
-//! Native plugins and Lua mods share one [`PipelineRegistry`] in the host, so contributions
+//! Native plugins and Lua mods share one `PipelineRegistry` in the host, so contributions
 //! compose under the same add-before-multiply value law regardless of language or load order.
 
 use std::ffi::c_void;
