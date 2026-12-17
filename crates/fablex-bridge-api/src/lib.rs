@@ -94,7 +94,12 @@ pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
     HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, UiPanelHandle,
 };
-pub use value_pipeline::{Contribution, ValuePipeline};
+pub use value_pipeline::{
+    format_chain, resolve as resolve_value, Contribution, FixedTrace, Op, Phase,
+    PhasedContribution, Rejected, Resolution, TraceSink, ValueDomain, ValuePipeline,
+    FLAG_CLAMP_CROSSED, FLAG_DOMAIN_LIMITED, FLAG_NON_FINITE, FLAG_OVERRIDE_SHADOWED,
+    FLAG_OVERRIDE_TIE,
+};
 pub use vpath::VPath;
 pub use widgets::{
     keybind_conflicts, reserved_key_uses, HistoryDirection, InputTextOptions, InputTextResult,
