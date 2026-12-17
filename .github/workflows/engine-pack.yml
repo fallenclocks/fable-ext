@@ -12,8 +12,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Sledgehammer main with the engine-pack format (PR 90).
-  SLEDGEHAMMER_REV: b659bee7d4816a3354d4571196a53f85403643b7
 
 jobs:
   check:
@@ -21,8 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch Sledgehammer at the pinned commit
+      - name: Fetch Sledgehammer at the workspace pinned commit
         run: |
+          SLEDGEHAMMER_REV=$(sed -n 's/^sledgehammer-discover = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
+          test -n "$SLEDGEHAMMER_REV" || { echo "failed to read sledgehammer-discover rev from Cargo.toml"; exit 1; }
           git init -q sledgehammer-src
           git -C sledgehammer-src fetch -q --depth 1 https://github.com/fallenclocks/sledgehammer "$SLEDGEHAMMER_REV"
           git -C sledgehammer-src checkout -q FETCH_HEAD

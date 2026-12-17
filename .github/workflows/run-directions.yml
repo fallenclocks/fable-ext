@@ -14,9 +14,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Sledgehammer main with the directed session tools (PR 120). This pin is separate
-  # from the crates the mod builds against.
-  SLEDGEHAMMER_REV: b96eff6abee9b073c10fa97f80dff3af90f9dc82
 
 jobs:
   check:
@@ -24,8 +21,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch Sledgehammer at the pinned commit
+      - name: Fetch Sledgehammer at the workspace pinned commit
         run: |
+          SLEDGEHAMMER_REV=$(sed -n 's/^sledgehammer-discover = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
+          test -n "$SLEDGEHAMMER_REV" || { echo "failed to read sledgehammer-discover rev from Cargo.toml"; exit 1; }
           git init -q sledgehammer-src
           git -C sledgehammer-src fetch -q --depth 1 https://github.com/fallenclocks/sledgehammer "$SLEDGEHAMMER_REV"
           git -C sledgehammer-src checkout -q FETCH_HEAD
