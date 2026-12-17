@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.events."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+
 A message bus shared by every mod, Lua and native. Prefix topics with your mod ID (`my_mod:thing_happened`).
 
 ## `fablex.events.on`

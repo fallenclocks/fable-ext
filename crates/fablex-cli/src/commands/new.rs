@@ -198,11 +198,32 @@ pub fn execute(args: &NewArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// The `[dependencies]` lines for a Rust mod: the git repository, or a local checkout.
+/// Static VC runtime Cargo config written into every scaffolded Rust plugin (`#275`).
+const RUST_CARGO_CONFIG: &str = "\
+# Link the Visual C++ runtime statically on Windows x64 so players need no VC++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = [\"-C\", \"target-feature=+crt-static\"]
+";
+
+/// The `[dependencies]` lines for a Rust mod: a pinned release tag on release builds, `branch = "main"`
+/// on development builds (`#282`), or a local checkout (`--sdk-path`).
 fn rust_sdk_deps(sdk_path: Option<&Path>) -> Result<String, String> {
+    rust_sdk_deps_for_tag(sdk_path, crate::build_release_tag())
+}
+
+fn rust_sdk_deps_for_tag(
+    sdk_path: Option<&Path>,
+    release_tag: Option<&str>,
+) -> Result<String, String> {
     let Some(path) = sdk_path else {
+        if let Some(tag) = release_tag.filter(|t| !t.trim().is_empty()) {
+            return Ok(format!(
+                "# Pinned to the FableExt release tag that generated this project.\n\
+                 fablex-sdk = {{ git = \"{SDK_GIT}\", tag = \"{tag}\" }}"
+            ));
+        }
         return Ok(format!(
-            "# Pin a release tag here once you depend on a specific FableExt version.\n\
+            "# Development build of fablex: tracking branch \"main\". Pin a release tag (tag = \"v...\") before releasing.\n\
              fablex-sdk = {{ git = \"{SDK_GIT}\", branch = \"main\" }}"
         ));
     };
@@ -368,6 +389,11 @@ fn scaffold_lua(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
 fn scaffold_rust(mod_dir: &Path, names: &Names<'_>, sdk_deps: &str) -> Result<(), String> {
     mkdir(&mod_dir.join("src"))?;
     mkdir(&mod_dir.join("plugins"))?;
+    mkdir(&mod_dir.join(".cargo"))?;
+    write_lf(
+        &mod_dir.join(".cargo").join("config.toml"),
+        RUST_CARGO_CONFIG,
+    )?;
     write_lf(
         &mod_dir.join("Cargo.toml"),
         &names.fill(RUST_CARGO).replace("__SDK_DEPS__", sdk_deps),
@@ -457,5 +483,24 @@ fn pascal_case_ident(mod_id: &str) -> String {
         "FableMod".to_owned()
     } else {
         raw
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_sdk_deps_pins_release_tag_and_marks_dev_main_branch() {
+        let release = rust_sdk_deps_for_tag(None, Some("v0.1.0")).expect("release deps");
+        assert!(release.contains("tag = \"v0.1.0\""), "{release}");
+        assert!(!release.contains("branch = \"main\""), "{release}");
+
+        let dev = rust_sdk_deps_for_tag(None, None).expect("dev deps");
+        assert!(dev.contains("branch = \"main\""), "{dev}");
+        assert!(
+            dev.to_ascii_lowercase().contains("development build") && dev.contains("main"),
+            "{dev}"
+        );
     }
 }

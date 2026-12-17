@@ -282,8 +282,10 @@ pub fn execute(args: &CheckArgs) -> Result<bool, String> {
             let mut all_diags = report.diagnostics;
             all_diags.extend(perm_diags);
             let ratings = report.content_ratings;
+            let trust_levels = report.trust_levels;
             report = CheckReport::from_parts(report.load_order, all_diags, args.strict)
-                .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r)));
+                .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r)))
+                .with_trust_levels(trust_levels.iter().map(|(id, t)| (id.as_str(), *t)));
         }
     }
 
@@ -761,9 +763,11 @@ pub fn run_check_pipeline_with(
     diagnostics.extend(character_diags);
 
     let ratings = outcome.report.content_ratings;
+    let trust_levels = outcome.report.trust_levels;
     Ok(
         CheckReport::from_parts(outcome.report.load_order, diagnostics, strict)
-            .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r))),
+            .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r)))
+            .with_trust_levels(trust_levels.iter().map(|(id, t)| (id.as_str(), *t))),
     )
 }
 
@@ -1152,6 +1156,14 @@ pub(crate) fn print_human_report(report: &CheckReport) {
         println!("Load order: (none)");
     } else {
         println!("Load order: {}", report.load_order.join(" -> "));
+    }
+    if !report.trust_levels.is_empty() {
+        let levels: Vec<String> = report
+            .trust_levels
+            .iter()
+            .map(|(id, level)| format!("{id}: {}", level.display_label()))
+            .collect();
+        println!("Trust levels: {}", levels.join(", "));
     }
     let mature = report.mature_mods();
     if !mature.is_empty() {

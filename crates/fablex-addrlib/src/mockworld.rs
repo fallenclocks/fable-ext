@@ -489,6 +489,10 @@ impl crate::Addressing for MockAddressing {
         })
     }
 
+    fn prototype(&self, id: &str) -> Option<crate::FunctionPrototype> {
+        self.table.ids.get(id).and_then(|e| e.prototype.clone())
+    }
+
     fn hook_native(
         &self,
         _mod_id: &str,
@@ -504,8 +508,10 @@ impl crate::Addressing for MockAddressing {
         &self,
         _mod_id: &str,
         _target: u64,
+        _load_order_index: usize,
+        _prototype: crate::FunctionPrototype,
         _callback: crate::ScriptedHookFn,
-    ) -> Result<u64, crate::HookError> {
+    ) -> Result<crate::ScriptHookInstall, crate::HookError> {
         Err(crate::HookError::InvalidTarget(
             "the mock game has no code to hook".to_owned(),
         ))

@@ -39,12 +39,21 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_pe_imports import (  # noqa: E402
+    PdbSignature,
+    forbidden_vc_imports,
+    pdb_file_signature,
+    pe64_pdb_signature,
+)
+
 ARCHIVE_RE = re.compile(
-    r"^fable-ext-(?P<tag>v[^/]+?)-(?P<kind>win64-runtime\.zip|win64-sdk-cli\.zip|mo2-plugin\.zip|linux-x64-cli\.tar\.gz)$"
+    r"^fable-ext-(?P<tag>v[^/]+?)-(?P<kind>win64-runtime\.zip|win64-sdk-cli\.zip|win64-symbols\.zip|mo2-plugin\.zip|linux-x64-cli\.tar\.gz)$"
 )
 KINDS = {
     "win64-runtime.zip": "runtime",
     "win64-sdk-cli.zip": "sdk",
+    "win64-symbols.zip": "symbols",
     "mo2-plugin.zip": "mo2",
     "linux-x64-cli.tar.gz": "linux",
 }
@@ -72,7 +81,7 @@ RUNTIME_REQUIRED = (
     "FableExtMods/_bin/fablex-crashwatch.exe",
     "FableExtMods/_bin/fablex.exe",
     "FableExtMods/_bin/fablex-ids.bundled.json",
-    "FableExtMods/_config/fablex.toml",
+    "FableExtMods/_config/fablex.example.toml",
     "FableExtMods/Run-FableExt-Doctor.cmd",
     "FableExtMods/Start-FableExt-SafeMode.cmd",
     "FableExtMods/SHA256SUMS.txt",
@@ -85,11 +94,13 @@ RUNTIME_REQUIRED = (
 RUNTIME_TOP_LEVEL = {"version.dll", "INSTALL.txt", "fallback-winhttp", "FableExtMods"}
 # The standalone ID-table name is reserved for the separate download, so it can override
 # the bundled table without a file conflict in MO2 or Vortex.
+# `fablex.toml` is forbidden so updating FableExt never resets a player's settings (#288).
 RUNTIME_FORBIDDEN = (
     "winhttp.dll",
     "fablex-mock.exe",
     "FableExtMods/_bin/fablex-mock.exe",
     "FableExtMods/_bin/fablex-ids.json",
+    "FableExtMods/_config/fablex.toml",
 )
 BUNDLED_TABLE = "FableExtMods/_bin/fablex-ids.bundled.json"
 
@@ -191,7 +202,9 @@ def check_inner_sums(name: str, files: dict[str, bytes], sums_path: str, base: s
             report.fail(f"{name}: {full} is missing from {sums_path}")
 
 
-def check_binaries(name: str, files: dict[str, bytes], report: Report) -> None:
+def check_binaries(
+    name: str, files: dict[str, bytes], report: Report, *, allow_pdb: bool = False
+) -> None:
     for path, data in files.items():
         if path.lower().endswith((".dll", ".exe")):
             machine = pe_machine(data)
@@ -199,7 +212,19 @@ def check_binaries(name: str, files: dict[str, bytes], report: Report) -> None:
                 report.fail(f"{name}: {path} is not a PE file")
             elif machine != IMAGE_FILE_MACHINE_AMD64:
                 report.fail(f"{name}: {path} is not x64 (machine 0x{machine:04x})")
-        if path.lower().endswith(FORBIDDEN_SUFFIXES):
+            else:
+                bad_vc = forbidden_vc_imports(data)
+                if bad_vc:
+                    report.fail(
+                        f"{name}: {path} imports dynamic VC++ runtime ({', '.join(bad_vc)}); "
+                        "build with +crt-static (.cargo/config.toml, #275)"
+                    )
+        forbidden = (
+            tuple(s for s in FORBIDDEN_SUFFIXES if s != ".pdb")
+            if allow_pdb
+            else FORBIDDEN_SUFFIXES
+        )
+        if path.lower().endswith(forbidden):
             report.fail(f"{name}: {path} has a forbidden file type (CLEAN_ROOM.md)")
         if path.rsplit("/", 1)[-1] == "blender_manifest.toml" and not ADDON_RE.match(name):
             report.fail(f"{name}: bundles the Blender add-on ({path}); it ships as its own download")
@@ -246,11 +271,11 @@ def check_runtime(name: str, files: dict[str, bytes], report: Report) -> None:
             report.fail(f"{name}: must not contain {bad}")
     check_inner_sums(name, files, "FableExtMods/SHA256SUMS.txt", "", report)
     check_bundled_table(name, files, report)
-    toml = files.get("FableExtMods/_config/fablex.toml", b"").decode("utf-8", "replace")
+    toml = files.get("FableExtMods/_config/fablex.example.toml", b"").decode("utf-8", "replace")
     m = re.search(r"(?m)^\s*overlay_enabled\s*=\s*(true|false)", toml)
     report.ok(f"{name}: shipped overlay_enabled = {m.group(1) if m else 'unset'}")
     if re.search(r"(?m)^\s*recon\s*=\s*true", toml):
-        report.fail(f"{name}: fablex.toml ships with recon = true")
+        report.fail(f"{name}: fablex.example.toml ships with recon = true")
 
 
 def check_bundled_table(name: str, files: dict[str, bytes], report: Report) -> None:
@@ -305,6 +330,10 @@ def verify(folder: Path, tag: str | None) -> Report:
     for listed in sums:
         if not (folder / listed).is_file():
             report.fail(f"SHA256SUMS.txt lists {listed}, which is not in the folder")
+    shipped_pe_bins: list[tuple[str, str, bytes]] = []
+    pdb_index: dict[bytes, tuple[str, PdbSignature]] = {}
+    symbols_archive_name: str | None = None
+
     for archive in archives:
         data = archive.read_bytes()
         expected = sums.get(archive.name)
@@ -319,12 +348,31 @@ def verify(folder: Path, tag: str | None) -> Report:
             report.fail(f"{archive.name}: cannot read archive: {e}")
             continue
         kind = KINDS[ARCHIVE_RE.match(archive.name).group("kind")]  # type: ignore[union-attr]
-        check_binaries(archive.name, files, report)
+        check_binaries(archive.name, files, report, allow_pdb=(kind == "symbols"))
         if kind == "runtime":
             check_runtime(archive.name, files, report)
+            for rel, blob in files.items():
+                if rel.lower().endswith((".dll", ".exe")):
+                    shipped_pe_bins.append((archive.name, rel, blob))
         elif kind == "sdk":
             require(archive.name, files, SDK_REQUIRED, report)
             check_inner_sums(archive.name, files, "SHA256SUMS.txt", "", report)
+            for rel, blob in files.items():
+                if rel.lower().endswith((".dll", ".exe")):
+                    shipped_pe_bins.append((archive.name, rel, blob))
+        elif kind == "symbols":
+            symbols_archive_name = archive.name
+            pdb_count = 0
+            for rel, blob in files.items():
+                if rel.lower().endswith(".pdb"):
+                    pdb_count += 1
+                    sig = pdb_file_signature(blob)
+                    if sig is None:
+                        report.fail(f"{archive.name}: {rel} is not a valid MSF 7.00 PDB file")
+                    else:
+                        pdb_index[sig.guid] = (rel, sig)
+            if pdb_count == 0:
+                report.fail(f"{archive.name}: symbols archive contains no .pdb files")
         elif kind == "mo2":
             require(archive.name, files, MO2_REQUIRED, report)
         elif kind == "linux":
@@ -332,6 +380,32 @@ def verify(folder: Path, tag: str | None) -> Report:
             if "fablex" in files and not files["fablex"].startswith(b"\x7fELF"):
                 report.fail(f"{archive.name}: fablex is not an ELF binary")
         report.ok(f"{archive.name}: {len(files)} files, {len(data)} bytes, sha256 {sha256(data)[:16]}...")
+
+    if symbols_archive_name is not None:
+        matched_bins = 0
+        for arch_name, rel, blob in shipped_pe_bins:
+            pe_sig = pe64_pdb_signature(blob)
+            if pe_sig is None:
+                report.fail(
+                    f"{arch_name}: {rel} has no RSDS CodeView debug record (expected PDB match in {symbols_archive_name}, #278)"
+                )
+                continue
+            found = pdb_index.get(pe_sig.guid)
+            if found is None:
+                report.fail(
+                    f"{arch_name}: {rel} has no matching PDB in {symbols_archive_name} "
+                    f"(guid {pe_sig.guid_hex}, {pe_sig.pdb_name})"
+                )
+            else:
+                pdb_rel, pdb_sig = found
+                if pdb_sig.age < pe_sig.age:
+                    report.fail(
+                        f"{arch_name}: {rel} PDB age mismatch with {pdb_rel} "
+                        f"(binary age {pe_sig.age} > pdb age {pdb_sig.age})"
+                    )
+                else:
+                    matched_bins += 1
+        report.ok(f"{symbols_archive_name}: verified matching PDB signatures for {matched_bins} shipped PE binary(ies)")
     return report
 
 

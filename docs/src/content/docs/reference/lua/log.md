@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.log."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+
 Writes to this mod's log. Lines go to `FableExtMods/_runtime/logs/`, the in-game console and `fablex run` output, tagged with your mod ID.
 
 ## `fablex.log.trace`

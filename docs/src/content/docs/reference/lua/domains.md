@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.domains (parked)."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Parked (`0.x-experimental`) — returns `nil` on launch builds (see the [stability policy](/reference/stability/)).
+
 The six RPG domains. They are parked for launch (`0.x-experimental`): each one is a table that is `nil` when the game build does not offer it, which is every build today. Check for `nil` instead of listing a domain in `required_domains`. See [RPG Domains](/reference/rpg-domains/).
 
 ## `fablex.domains.character.set_slot_mesh`

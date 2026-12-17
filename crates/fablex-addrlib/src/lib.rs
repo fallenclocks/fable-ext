@@ -65,7 +65,10 @@ pub const CRATE_NAME: &str = "fablex-addrlib";
 
 pub use error::{AddrlibError, SigError};
 pub use explore::{mock_explorer, Catalog, CatalogExplorer};
-pub use host::{read_field, write_field, Addressing, FieldRef, HookError, ScriptedHookFn};
+pub use host::{
+    read_field, write_field, Addressing, FieldRef, HookArgValue, HookError, RawCallFrame,
+    ScriptHookInstall, ScriptedHookFn,
+};
 pub use installed::{
     select_installed_table, TableCandidate, TableSelection, TableSource, BUNDLED_ID_TABLE_FILE,
     ID_TABLE_FILE,
@@ -84,6 +87,7 @@ pub use rtti::{enumerate_classes, RttiClass, RttiVtable};
 pub use rva::Rva;
 pub use sig::{RipOperand, Signature, MAX_FIELD_OFFSET};
 pub use table::{
-    BuildEntry, FieldSpec, IdEntry, IdKind, IdTable, PathArg, PathEncoding, TableReadReport,
-    ID_TABLE_FORMAT, ID_TABLE_READER_LEVEL, MAX_PATH_ARG_INDEX,
+    BuildEntry, FieldSpec, FunctionPrototype, IdEntry, IdKind, IdTable, ParamType, PathArg,
+    PathEncoding, ReturnType, SuccessReturn, TableReadReport, ID_TABLE_FORMAT,
+    ID_TABLE_READER_LEVEL, MAX_PATH_ARG_INDEX, MAX_SCRIPT_HOOK_ARGS,
 };

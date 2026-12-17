@@ -11,10 +11,9 @@ use std::fmt::Write as _;
 /// Functions listed in [`crate::deprecation::DEPRECATED_LUA_API`] get a `---@deprecated` tag.
 #[must_use]
 pub fn generate_luals_stubs() -> String {
-    crate::deprecation::mark_stubs(
-        &generate_luals_stubs_unmarked(),
-        crate::deprecation::DEPRECATED_LUA_API,
-    )
+    let with_stability =
+        crate::stability::mark_stubs_with_stability(&generate_luals_stubs_unmarked());
+    crate::deprecation::mark_stubs(&with_stability, crate::deprecation::DEPRECATED_LUA_API)
 }
 
 /// The stubs before deprecation tags are added.
@@ -641,13 +640,14 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---The running game build and how many of the ID table's IDs resolved on it.\n\
          ---@return FablexBuildInfo\n\
          function FablexAddr.build_info() end\n\n\
-         ---Hooks the function behind `id`. The callback receives the first four\n\
-         ---integer/pointer arguments and `original(...)`, which runs the game's code\n\
-         ---(pass replacement arguments, or none to reuse the incoming ones). Return the\n\
-         ---value the call should return, or nil to return the original's result.\n\
-         ---Floating-point arguments are not supported in script hooks.\n\
+         ---Hooks the function behind `id` using the `prototype` declared on that ID in\n\
+         ---`fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and\n\
+         ---a matching return type or `void`). IDs without a prototype are refused so registers\n\
+         ---are never silently corrupted; use a native plugin for wider signatures. Multiple\n\
+         ---Lua mods may hook the same ID and chain in load order (with one overlap warning).\n\
+         ---Calls arriving off FableExt's frame thread pass straight through to `original`.\n\
          ---@param id string\n\
-         ---@param callback fun(args: integer[], original: fun(a1?: integer, a2?: integer, a3?: integer, a4?: integer): integer): integer?\n\
+         ---@param callback fun(args: any[], original: fun(...: any): any): any\n\
          ---@return integer handle\n\
          function FablexAddr.hook(id, callback) end\n\n\
          ---Removes a hook made with `fablex.addr.hook`. Returns true if it was installed.\n\

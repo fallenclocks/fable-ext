@@ -609,6 +609,8 @@ fn emit_field_into(
                 owner: discover::decorate_type_name(owner),
                 value_type,
             }),
+            prototype: None,
+            success_return: None,
         },
     );
     table.validate().map_err(|e| e.to_string())?;
@@ -645,8 +647,10 @@ fn emit_into(
     } else {
         IdTable::new("fable")
     };
-    // Keep a path_arg someone already worked out for this ID.
+    // Keep metadata someone already worked out for this ID.
     let previous_path_arg = table.ids.get(id).and_then(|e| e.path_arg);
+    let previous_prototype = table.ids.get(id).and_then(|e| e.prototype.clone());
+    let previous_success_return = table.ids.get(id).and_then(|e| e.success_return);
     let previous = table.ids.insert(
         id.to_owned(),
         IdEntry {
@@ -655,6 +659,8 @@ fn emit_into(
             signatures: proposals.iter().map(|p| p.signature.clone()).collect(),
             path_arg: previous_path_arg,
             field: None,
+            prototype: previous_prototype,
+            success_return: previous_success_return,
         },
     );
     table.validate().map_err(|e| e.to_string())?;
@@ -922,6 +928,8 @@ pub fn standin_table(bytes: &[u8]) -> Result<(IdTable, String), String> {
             signatures: vec![sig.clone()],
             path_arg: None,
             field: None,
+            prototype: Some(fablex_addrlib::FunctionPrototype::four_ints()),
+            success_return: None,
         };
         let mut table = IdTable::new("selftest-standin");
         table.ids.insert(

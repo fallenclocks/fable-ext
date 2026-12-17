@@ -10,7 +10,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::manifest::ContentRating;
+use crate::manifest::{ContentRating, ModTrustLevel};
 
 /// Severity classification for structured [`Diagnostic`] entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -878,6 +878,9 @@ pub struct CheckReport {
     /// Each loaded mod's `content_rating` (information only, for mod managers).
     #[serde(default)]
     pub content_ratings: BTreeMap<String, ContentRating>,
+    /// Each loaded mod's trust level (`sandboxed`, `game_memory_access`, `native`, `#281`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trust_levels: BTreeMap<String, ModTrustLevel>,
 }
 
 impl CheckReport {
@@ -896,6 +899,7 @@ impl CheckReport {
             diagnostics,
             summary,
             content_ratings: BTreeMap::new(),
+            trust_levels: BTreeMap::new(),
         }
     }
 
@@ -908,6 +912,19 @@ impl CheckReport {
         self.content_ratings = mods
             .into_iter()
             .map(|(id, rating)| (id.to_owned(), rating))
+            .collect();
+        self
+    }
+
+    /// Records the [`ModTrustLevel`] of each mod in `mods` (`(mod_id, trust_level)` pairs, `#281`).
+    #[must_use]
+    pub fn with_trust_levels<'a>(
+        mut self,
+        mods: impl IntoIterator<Item = (&'a str, ModTrustLevel)>,
+    ) -> Self {
+        self.trust_levels = mods
+            .into_iter()
+            .map(|(id, level)| (id.to_owned(), level))
             .collect();
         self
     }

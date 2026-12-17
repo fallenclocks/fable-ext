@@ -30,7 +30,7 @@ repository = "https://github.com/fallenclocks/fable-ext"
 
 [workspace.dependencies]
 # Internal acyclic DAG crates
-fablex-abi = { path = "crates/fablex-abi" }
+fablex-abi = { version = "0.1.0", path = "crates/fablex-abi" }
 forzatech-formats = { path = "crates/forzatech-formats" }
 fablex-sdk = { path = "crates/fablex-sdk" }
 fablex-bridge-api = { path = "crates/fablex-bridge-api" }
@@ -135,3 +135,5 @@ opt-level = 2
 panic = "unwind"
 lto = "thin"
 codegen-units = 1
+debug = "line-tables-only"
+split-debuginfo = "packed"

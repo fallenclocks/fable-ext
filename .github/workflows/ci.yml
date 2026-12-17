@@ -158,6 +158,10 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -Werror -I. -fsyntax-only "$tmp_cpp"
           rm -f "$tmp_c" "$tmp_cpp"
 
+      - name: Verify SDK crates package cleanly (cargo publish --dry-run, #282)
+        if: runner.os == 'Linux'
+        run: cargo publish --dry-run -p fablex-abi -p fablex-sdk
+
   author-onboarding:
     name: Mod Author Onboarding (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -420,6 +424,16 @@ jobs:
           Copy-Item target/debug/fablex_core.dll _ci_stage/FableExtMods/_bin/fablex_core.dll -Force
           Copy-Item target/debug/fablex-crashwatch.exe _ci_stage/FableExtMods/_bin/fablex-crashwatch.exe -Force
           Copy-Item target/debug/dummy-dx12-host.exe _ci_stage/dummy-dx12-host.exe -Force
+
+      - name: Guard against dynamic Visual C++ runtime imports (#275)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python scripts/release/check_pe_imports.py `
+            _ci_stage/version.dll _ci_stage/winhttp.dll _ci_stage/version_sledgehammer.dll `
+            _ci_stage/FableExtMods/_bin/fablex_core.dll _ci_stage/FableExtMods/_bin/fablex-crashwatch.exe `
+            _ci_stage/dummy-dx12-host.exe
+          if ($LASTEXITCODE -ne 0) { throw "Dynamic VC++ runtime import guard failed" }
 
       - name: Run WARP dummy-dx12-host scenarios (hdr-resize, hot-reload, safe-mode, seh-crash)
         shell: pwsh

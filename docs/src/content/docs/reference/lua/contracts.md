@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.contracts."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+
 Shared multi-provider contracts: ask a named question to whichever mods are installed, gathered by a fixed rule with a neutral value when no provider is present. See [Shared Contracts & Actuators](/reference/contracts/).
 
 ## `fablex.contracts.provide`

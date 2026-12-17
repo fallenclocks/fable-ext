@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[derive(Debug, Parser)]
 #[command(
     name = "fablex",
-    version,
+    version = crate::CLI_VERSION,
     about = "Unified FableExt CLI (new, run, check, inspect, pack, codegen, recon, mesh, doctor, explain, api)",
     propagate_version = true
 )]

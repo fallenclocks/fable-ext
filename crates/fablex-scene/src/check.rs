@@ -330,6 +330,12 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
                 .ordered_mods
                 .iter()
                 .map(|m| (m.mod_id.as_str(), m.manifest.content_rating)),
+        )
+        .with_trust_levels(
+            solved
+                .ordered_mods
+                .iter()
+                .map(|m| (m.mod_id.as_str(), m.manifest.trust_level())),
         );
     SceneCheckOutcome {
         report,

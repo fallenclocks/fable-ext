@@ -187,6 +187,8 @@ impl Candidate {
             signatures: self.signatures.clone(),
             path_arg: None,
             field,
+            prototype: None,
+            success_return: None,
         })
     }
 }

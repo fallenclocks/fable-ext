@@ -101,6 +101,21 @@ jobs:
           cargo build --release --locked -p fablex-stage -p fablex-cli -p fablex-selftest-native -p dummy-dx12-host
           if ($LASTEXITCODE -ne 0) { throw "release build failed" }
 
+      - name: Verify static VC runtime imports & matching PDBs (#275, #278)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path _symbols/version, _symbols/sledgehammer | Out-Null
+          Copy-Item target/release/fablex_proxy.pdb _symbols/version/fablex_proxy.pdb -Force
+          Copy-Item target/release/fablex_proxy_sledgehammer.pdb _symbols/sledgehammer/fablex_proxy_sledgehammer.pdb -Force
+          Copy-Item target/release/fablex_core.pdb, target/release/fablex_crashwatch.pdb, target/release/fablex.pdb, target/release/fablex_selftest_native.pdb _symbols/ -Force
+          python scripts/release/check_pe_imports.py --require-pdb --pdb-dir _symbols `
+            target/release/version.dll target/release/fablex_proxy_sledgehammer.dll `
+            target/release/fablex_core.dll target/release/fablex-crashwatch.exe `
+            target/release/fablex.exe target/release/fablex_selftest_native.dll
+          if ($LASTEXITCODE -ne 0) { throw "PE import / PDB guard failed for self-test binaries" }
+          Compress-Archive -Path "_symbols/*" -DestinationPath "_symbols/fable-ext-selftest-win64-symbols.zip" -CompressionLevel Optimal -Force
+
       - name: Run the self-test inside the WARP dummy DX12 host (both runtimes)
         shell: pwsh
         run: |
@@ -288,6 +303,14 @@ jobs:
         with:
           name: fable-ext-selftest-win64
           path: _bundle/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload self-test PDB symbols (#278)
+        uses: actions/upload-artifact@v7
+        with:
+          name: fable-ext-selftest-win64-symbols
+          path: _symbols/fable-ext-selftest-win64-symbols.zip
           retention-days: 30
           if-no-files-found: error
 

@@ -12,24 +12,31 @@ The promise separates two things that are easy to mix up:
 
 ## Stable from launch
 
-These keep their shape from the first public release (0.1.0) on, even though FableExt's version number starts with `0.`:
+These game-independent surfaces keep their shape from the first public release (0.1.0) on, even though FableExt's version number starts with `0.`:
 
 | Surface | What stays the same |
 | :--- | :--- |
-| Lua API (`fablex.*`, except `fablex.ui` and `fablex.domains`, see below) | Every function's name, arguments and return types, and the lifecycle globals (`on_init`, `on_tick`, ...). New functions and new optional arguments can be added. |
+| Game-independent Lua API (`fablex` lifecycle globals, timers & tasks, `fablex.log`, `fablex.config`, `fablex.events`, `fablex.cosave`, `fablex.interop`, `fablex.mod`, `fablex.hooks`, `fablex.pipeline`, `fablex.contracts`) | Every function's name, arguments and return types, and the lifecycle globals (`on_init`, `on_tick`, `on_world_pre_init`, `on_world_ready`, `on_reload`, `on_save`, `on_load`, `on_shutdown`). New functions and new optional arguments can be added. |
 | `manifest.json` (`schema_version: 1`) | Every field and its meaning. New optional fields can be added. A manifest that is valid today stays valid. |
 | Patch files (`*.patch.json`) | Every operation, selector rule and field. New operations can be added. |
 | Settings files (`config.defaults.toml`, `config.ui.toml`) | Every field and its meaning. |
-| Error codes (`FX-E*`) | A code keeps its meaning. Codes are added, never reused. |
+| Error codes (`FX-E*`, `FX-W*`, `FX-I*`) | A code keeps its meaning. Codes are added, never reused. |
 
 Nothing on this list is removed or changed without a deprecation first (see below).
+
+## Preview until verified in game
+
+These Lua namespaces touch the game and were designed against a mock before launch. Each namespace is marked **Preview** in the [Lua API reference](/reference/lua/) and the LuaLS stubs (`.fablex/types/fablex_api.lua`), and moves to **Stable** once it has run against the real game (targeting the first game patch, alongside the native ABI):
+
+| Surface | Why it is in preview |
+| :--- | :--- |
+| Game-facing Lua API (`fablex.player`, `fablex.inventory`, `fablex.stats`, `fablex.world`, `fablex.actors`, `fablex.morphs`, `fablex.bodies`, `fablex.leases`, `fablex.tags`, `fablex.content`, `fablex.addr`, `fablex.act`, `fablex.ui`) | Designed against the mock game before launch; names, arguments or return shapes may adjust once mapped to Fable's real engine structures. Every change to a preview function is called out in the release notes with its replacement. |
 
 ## Experimental (may change before 1.0)
 
 | Surface | Why it is not frozen yet |
 | :--- | :--- |
 | Native plugin ABI (`fablex_sdk.h`, `abi_version`) | Checked only for mods that ship native plugin DLLs (`tiers.plugins`); Lua and data mods may omit `abi_version`. The host declares an inclusive supported ABI range (`FABLEX_ABI_MIN_MAJOR.FABLEX_ABI_MIN_MINOR`..=`FABLEX_ABI_MAJOR.FABLEX_ABI_MINOR`, currently `0.3..=0.3`) so moving to `1.0` can keep accepting plugins built for the last `0.x` ABI without forcing rebuilds. Out-of-range plugins fail with `FX-E108` stating whether to update the mod or update FableExt. New host functions are only ever appended to the end of the table, and the Rust SDK marks old functions with `#[deprecated]`. |
-| Lua overlay windows (`fablex.ui`) | Stable once the [day-one runbook](/architecture/fable-day-one/) has been run on the real game, because window input and drawing can only be checked there. Until then names and arguments may still change, with release notes. |
 | RPG domains (`fablex.domains.*`, `required_domains`) | Parked until the game is mapped; see [RPG Domains](/reference/rpg-domains/). |
 | Capability names beyond `core.interop`, `core.leases` and `cosave.actor` | They turn on as the game is mapped; see [capability flags](/reference/abi-sdk-lua/#capability-flags). |
 | Item, stat and address IDs | They name things in the game, so they come from the game build. See below. |

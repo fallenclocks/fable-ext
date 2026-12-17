@@ -1,0 +1,4 @@
+# Link the Visual C++ runtime statically on Windows x64 so shipped DLLs/EXEs never fail to
+# load on machines missing VCRUNTIME140.dll and Lua keeps a private C locale (#275).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

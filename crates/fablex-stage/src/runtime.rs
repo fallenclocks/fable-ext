@@ -21,7 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,9 @@ use forzatech_bridge::{
 };
 use tracing::{error, info, warn};
 
-use crate::boot::{current_exe_file_name, exe_allowed, BootConfig, BootSafeMode, UnpairedPolicy};
+use crate::boot::{
+    current_exe_file_name, exe_allowed, BootConfig, BootSafeMode, TickSource, UnpairedPolicy,
+};
 use crate::crashwatch_session::CrashWatch;
 use crate::hot_reload::HotReloader;
 use crate::isolation::{check_with_isolation, dependents_closure};
@@ -595,6 +597,9 @@ pub(crate) fn stage0_armed(
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("cache"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("crash_reports"));
+    // Create `_config/fablex.toml` once from built-in defaults if missing so updates that
+    // stop shipping `fablex.toml` still give players an editable settings file (#288).
+    let _ = fablex_scene::ensure_default_fablex_toml(&mods_dir);
     // Rotate previous session's `fablex.jsonl` to `fablex.prev.jsonl` and start the
     // non-blocking background buffered log writer (#268).
     crate::runtime_log::start_session(&mods_dir);
@@ -990,6 +995,58 @@ pub(crate) fn stage0_armed(
     let lifecycle = crate::lifecycle::bind(&addressing);
     for line in lifecycle.log_lines() {
         emit_log(&mods_dir, cw, &line);
+    }
+    set_active_tick_source(TickSource::Present);
+    if boot_cfg.tick_source == TickSource::GameUpdate {
+        match crate::lifecycle::bind_game_update(
+            &addressing,
+            Arc::new(|dt| {
+                let _ = on_tick_from_source(TickSource::GameUpdate, dt);
+            }),
+        ) {
+            Ok(true) => {
+                set_active_tick_source(TickSource::GameUpdate);
+                emit_log(
+                    &mods_dir,
+                    cw,
+                    &serde_json::json!({
+                        "code": "FX-I060",
+                        "level": "info",
+                        "component": "fablex-lifecycle",
+                        "message": "Tick source switched to game.update",
+                        "id": crate::lifecycle::ID_GAME_UPDATE,
+                    })
+                    .to_string(),
+                );
+            }
+            Ok(false) => {
+                emit_log(
+                    &mods_dir,
+                    cw,
+                    &serde_json::json!({
+                        "level": "info",
+                        "component": "fablex-lifecycle",
+                        "message": "tick_source = \"game_update\" requested, but game.update is not defined in the ID table yet; keeping present",
+                        "id": crate::lifecycle::ID_GAME_UPDATE,
+                    })
+                    .to_string(),
+                );
+            }
+            Err(why) => {
+                emit_log(
+                    &mods_dir,
+                    cw,
+                    &serde_json::json!({
+                        "code": "FX-W060",
+                        "level": "warn",
+                        "component": "fablex-lifecycle",
+                        "message": format!("Lifecycle hook not bound: {why}; keeping present tick source"),
+                        "id": crate::lifecycle::ID_GAME_UPDATE,
+                    })
+                    .to_string(),
+                );
+            }
+        }
     }
 
     let selftest_disabled = disabled_codes.clone();
@@ -1523,21 +1580,79 @@ fn spawn_stage1_fallback(generation: u64, after: Duration) {
         });
 }
 
-/// Frame callback installed on the bridge's Present hook.
-fn on_present_frame(dt_seconds: f32) {
-    // Never block the render thread on the runtime lock: skip the frame if it is busy.
+/// Active tick source (`0 = Present`, `1 = GameUpdate`, `#271`).
+static ACTIVE_TICK_SOURCE: AtomicU8 = AtomicU8::new(0);
+/// Non-overlapping guard ensuring ticks from different sources or threads never overlap (`#271`).
+static TICK_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct TickInFlightGuard;
+
+impl TickInFlightGuard {
+    fn try_acquire() -> Option<Self> {
+        TICK_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for TickInFlightGuard {
+    fn drop(&mut self) {
+        TICK_IN_FLIGHT.store(false, Ordering::Release);
+    }
+}
+
+/// Returns which tick source currently drives per-frame ticks (`#271`).
+#[must_use]
+pub fn active_tick_source() -> TickSource {
+    match ACTIVE_TICK_SOURCE.load(Ordering::Acquire) {
+        1 => TickSource::GameUpdate,
+        _ => TickSource::Present,
+    }
+}
+
+/// Switches which tick source drives per-frame ticks (`#271`).
+pub fn set_active_tick_source(source: TickSource) {
+    let raw = match source {
+        TickSource::Present => 0,
+        TickSource::GameUpdate => 1,
+    };
+    ACTIVE_TICK_SOURCE.store(raw, Ordering::Release);
+}
+
+/// Drives one frame tick from `source` (`Present` or `GameUpdate`, `#271`).
+///
+/// Returns `false` if `source` is not the active tick source or if another tick is already in
+/// flight (guaranteeing ticks from the two sources can never overlap).
+pub fn on_tick_from_source(source: TickSource, dt_seconds: f32) -> bool {
+    if active_tick_source() != source {
+        return false;
+    }
+    let Some(_in_flight) = TickInFlightGuard::try_acquire() else {
+        return false;
+    };
+    if let Some(ran) = crate::sledgehammer_boot::on_source_tick(source, dt_seconds) {
+        return ran;
+    }
+    // Never block the frame thread on the runtime lock: skip the frame if it is busy.
     let mut slot = match runtime_lock().try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::Poisoned(p)) => p.into_inner(),
-        Err(TryLockError::WouldBlock) => return,
+        Err(TryLockError::WouldBlock) => return false,
     };
     let Some(rt) = slot.as_mut().filter(|rt| !rt.exited) else {
-        return;
+        return false;
     };
     if rt.live.is_none() {
-        boot_stage1_locked(rt, "present");
+        boot_stage1_locked(rt, source.as_str());
     }
     tick_locked(rt, dt_seconds);
+    true
+}
+
+/// Frame callback installed on the bridge's Present hook.
+fn on_present_frame(dt_seconds: f32) {
+    let _ = on_tick_from_source(TickSource::Present, dt_seconds);
 }
 
 /// Exit callback installed on the bridge's `ExitProcess` hook (`#272`).
@@ -1570,6 +1685,8 @@ pub(crate) fn process_exit_locked() -> bool {
     let pre_exit_stage = BOOT_STAGE.load(Ordering::Acquire);
     BOOT_GENERATION.fetch_add(1, Ordering::AcqRel);
     set_stage(BootStage::NotBooted);
+    set_active_tick_source(TickSource::Present);
+    crate::lifecycle::clear_game_update();
     fablex_bridge_api::level0_save_observer().set_save_dir(None);
     crate::selftest::stop();
 
@@ -3126,6 +3243,20 @@ fn apply_lifecycle_events_locked(rt: &mut StageRuntime) {
         }
     }
 
+    for failed in crate::lifecycle::drain_failed_saves() {
+        rt.log(
+            &serde_json::json!({
+                "level": "warn",
+                "component": "fablex-lifecycle",
+                "id": crate::lifecycle::ID_SAVE_GAME,
+                "return_value": failed.raw_return,
+                "path": failed.path.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                "message": "Game save function reported failure; skipping on_save and co-save write",
+            })
+            .to_string(),
+        );
+    }
+
     for ev in crate::lifecycle::drain_events() {
         match ev.kind {
             LifecycleKind::WorldLoaded => {
@@ -3216,6 +3347,8 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
     // Under the lock, so a Stage 1 already running cannot set Running after this.
     BOOT_GENERATION.fetch_add(1, Ordering::AcqRel);
     set_stage(BootStage::NotBooted);
+    set_active_tick_source(TickSource::Present);
+    crate::lifecycle::clear_game_update();
     fablex_bridge_api::level0_save_observer().set_save_dir(None);
     crate::selftest::stop();
     if let Some(mut rt) = slot.take() {
@@ -3460,6 +3593,7 @@ fn update_crashwatch_snapshots(rt: &StageRuntime) {
     let env_json = serde_json::json!({
         "game_build": rt.identity.info,
         "fablex_version": env!("CARGO_PKG_VERSION"),
+        "fablex_commit": crate::boot_state::build_commit_hash(),
         "boot_stage": BOOT_STAGE.load(Ordering::Acquire),
         "abi_major": FABLEX_ABI_MAJOR,
         "abi_minor": FABLEX_ABI_MINOR,

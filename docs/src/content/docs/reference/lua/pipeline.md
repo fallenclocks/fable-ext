@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.pipeline."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+
 Phase-ordered value pipelines for composable numbers (`Validate -> BaseOverride -> Additive -> Multiplicative -> Clamp -> PostCommit`). Additive, Multiplicative, and Clamp handlers compose independently of load order. Pure phases (`validate`, `override`, `add`, `multiply`, `clamp`) must not perform side effects; use `after` (`PostCommit`) to act on the final value.
 
 ## `fablex.pipeline`

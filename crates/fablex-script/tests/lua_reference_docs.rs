@@ -176,3 +176,68 @@ fn every_example_runs_in_the_mock_game() {
         failures.join("\n  ")
     );
 }
+
+#[test]
+fn stability_levels_and_threading_contract_match_single_source() {
+    use fablex_script::stability::namespace_stability;
+
+    let stubs = fablex_script::generate_luals_stubs();
+    let api = fablex_script::lua_api();
+    let pages = generate_lua_reference(&load_notes());
+
+    // Every preview function carries its stability level in both stubs and fablex_api.json.
+    for func in &api.functions {
+        let expected = namespace_stability(&func.path);
+        assert_eq!(func.stability, expected.as_str(), "{}", func.path);
+    }
+    assert!(
+        stubs.contains("Stability: Preview until verified in game"),
+        "LuaLS stubs must mark preview namespaces"
+    );
+
+    // Reference pages carry the stability level and threading contract (#284, #271).
+    let fablex_page = pages.iter().find(|p| p.file == "fablex.md").unwrap();
+    assert!(
+        fablex_page.markdown.contains("frame thread") && fablex_page.markdown.contains("Threading"),
+        "fablex.md must document the frame-thread threading contract"
+    );
+    let player_page = pages.iter().find(|p| p.file == "player.md").unwrap();
+    assert!(
+        player_page
+            .markdown
+            .contains("Preview until verified in game"),
+        "player.md must be marked Preview until verified in game"
+    );
+
+    // Header carries the threading contract too (#271).
+    let header = fs::read_to_string(repo_root().join("sdk-types/fablex_sdk.h")).unwrap();
+    assert!(
+        header.contains("Threading contract") && header.contains("frame thread"),
+        "sdk-types/fablex_sdk.h must document the threading contract"
+    );
+
+    // No docs page still claims the entire Lua API is stable from launch (#284).
+    let docs_root = repo_root().join("docs/src/content/docs");
+    let mut stack = vec![docs_root];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if matches!(p.extension().and_then(|e| e.to_str()), Some("md" | "mdx")) {
+                let text = fs::read_to_string(&p).unwrap();
+                assert!(
+                    !text.contains("The Lua API's shape is stable from launch;")
+                        && !text.contains(
+                            "The shape of these functions is stable from launch, except `fablex.ui`"
+                        )
+                        && !text.contains(
+                            "Lua API (`fablex.*`, except `fablex.ui` and `fablex.domains`"
+                        ),
+                    "{} still claims the whole Lua API is stable from launch",
+                    p.display()
+                );
+            }
+        }
+    }
+}

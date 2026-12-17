@@ -69,6 +69,10 @@ impl Addressing for FakeAddressing {
         json!({ "steam_build_id": 42, "table_version": 3, "known_build": true })
     }
 
+    fn prototype(&self, _id: &str) -> Option<fablex_addrlib::FunctionPrototype> {
+        Some(fablex_addrlib::FunctionPrototype::four_ints())
+    }
+
     fn hook_native(&self, _: &str, _: u64, _: usize) -> Result<(u64, usize), HookError> {
         unreachable!()
     }
@@ -77,8 +81,10 @@ impl Addressing for FakeAddressing {
         &self,
         mod_id: &str,
         target: u64,
+        _load_order_index: usize,
+        _prototype: fablex_addrlib::FunctionPrototype,
         cb: ScriptedHookFn,
-    ) -> Result<u64, HookError> {
+    ) -> Result<fablex_addrlib::ScriptHookInstall, HookError> {
         let mut hooks = self.hooks.lock().unwrap();
         if let Some((owner, _)) = hooks.get(&target) {
             return Err(HookError::Conflict {
@@ -87,7 +93,10 @@ impl Addressing for FakeAddressing {
             });
         }
         hooks.insert(target, (mod_id.to_owned(), cb));
-        Ok(target)
+        Ok(fablex_addrlib::ScriptHookInstall {
+            handle: target,
+            existing_owners: Vec::new(),
+        })
     }
 
     fn unhook(&self, mod_id: &str, handle: u64) -> Result<(), HookError> {

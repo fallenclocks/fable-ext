@@ -602,11 +602,81 @@ fn native_mods_are_listed() {
     assert_eq!(c.status, Status::Info);
     let t = text(c);
     assert!(
-        t.contains("speed_hack") && t.contains("plugins/speed_hack.dll"),
+        t.contains("native: speed_hack") && t.contains("plugins/speed_hack.dll"),
         "{t}"
     );
     assert!(!t.contains("other.dll"), "{t}");
-    assert!(!t.contains("hello_mod"), "{t}");
+    assert!(
+        t.contains("sandboxed: hello_mod") && !t.contains("native: hello_mod"),
+        "{t}"
+    );
+}
+
+#[test]
+fn doctor_lists_all_three_trust_levels_with_right_mods() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let mods = game.join("FableExtMods");
+    let _ = fs::remove_dir_all(mods.join("hello_mod"));
+
+    // 1. Data-only mod -> sandboxed
+    write(
+        &mods.join("data_only/manifest.json"),
+        br#"{"schema_version":1,"mod_id":"data_only","name":"Data","version":"1.0.0","tiers":{"assets":true}}"#,
+    );
+    // 2. Sandboxed Lua mod -> sandboxed
+    write(
+        &mods.join("lua_safe/manifest.json"),
+        br#"{"schema_version":1,"mod_id":"lua_safe","name":"Safe Lua","version":"1.0.0","tiers":{"scripts":["scripts/init.lua"]}}"#,
+    );
+    // 3. Lua mod with requires_ids -> game memory access
+    write(
+        &mods.join("lua_mem/manifest.json"),
+        br#"{"schema_version":1,"mod_id":"lua_mem","name":"Mem Lua","version":"1.0.0","requires_ids":["player.apply_damage"],"tiers":{"scripts":["scripts/init.lua"]}}"#,
+    );
+    // 4. Native plugin mod -> native
+    write(
+        &mods.join("dll_mod/manifest.json"),
+        br#"{"schema_version":1,"mod_id":"dll_mod","name":"Native","version":"1.0.0","abi_version":"0.3","tiers":{"plugins":["plugins/dll_mod.dll"]}}"#,
+    );
+    write(&mods.join("dll_mod/plugins/dll_mod.dll"), b"MZ");
+
+    let r = doctor(&game);
+    let c = check(&r, "native_mods");
+    assert_eq!(c.status, Status::Info);
+    let t = text(c);
+    assert!(t.contains("native: dll_mod"), "{t}");
+    assert!(
+        t.contains("game memory access: lua_mem") && t.contains("player.apply_damage"),
+        "{t}"
+    );
+    assert!(t.contains("sandboxed: data_only, lua_safe"), "{t}");
+}
+
+#[test]
+fn doctor_creates_missing_fablex_toml_once_and_keeps_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let cfg = game.join("FableExtMods/_config/fablex.toml");
+    fs::remove_file(&cfg).unwrap();
+    assert!(!cfg.exists());
+
+    let r1 = doctor(&game);
+    assert!(cfg.is_file(), "doctor should create missing fablex.toml");
+    let c1 = check(&r1, "config");
+    assert_eq!(c1.status, Status::Ok);
+    let t1 = text(c1);
+    assert!(
+        t1.contains("Created _config/fablex.toml") && t1.contains("fablex.toml"),
+        "{t1}"
+    );
+
+    fs::write(&cfg, "[ui]\noverlay_enabled = true\n").unwrap();
+    let r2 = doctor(&game);
+    assert_eq!(check(&r2, "config").status, Status::Ok);
+    assert!(fs::read_to_string(&cfg)
+        .unwrap()
+        .contains("overlay_enabled = true"));
 }
 
 #[test]

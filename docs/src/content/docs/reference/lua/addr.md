@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.addr."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Preview until verified in game — names, arguments, or return shapes may adjust once mapped to Fable, with release notes naming every replacement (see the [stability policy](/reference/stability/)).
+
 Stable address IDs and hooks on game functions. A script may only use IDs listed in its manifest's `requires_ids`. See [Address Library & Hooks](/reference/address-library/).
 
 ## `fablex.addr.resolve_id`
@@ -51,12 +53,12 @@ fablex.log.info("game build " .. info.steam_build_id)
 fablex.addr.hook(id, callback) -> handle: integer
 ```
 
-Hooks the function behind `id`. The callback receives the first four integer/pointer arguments and `original(...)`, which runs the game's code (pass replacement arguments, or none to reuse the incoming ones). Return the value the call should return, or nil to return the original's result. Floating-point arguments are not supported in script hooks.
+Hooks the function behind `id` using the `prototype` declared on that ID in `fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and a matching return type or `void`). IDs without a prototype are refused so registers are never silently corrupted; use a native plugin for wider signatures. Multiple Lua mods may hook the same ID and chain in load order (with one overlap warning). Calls arriving off FableExt's frame thread pass straight through to `original`.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
 | `id` | `string` |  |
-| `callback` | `fun(args: integer[], original: fun(a1?: integer, a2?: integer, a3?: integer, a4?: integer): integer): integer?` |  |
+| `callback` | `fun(args: any[], original: fun(...: any): any): any` |  |
 
 **Returns:** `integer` handle
 

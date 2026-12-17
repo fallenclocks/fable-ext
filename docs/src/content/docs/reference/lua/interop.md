@@ -5,6 +5,8 @@ description: "Lua API reference for fablex.interop."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
+**Stability:** Stable from launch (game-independent surface; see the [stability policy](/reference/stability/)).
+
 Versioned interfaces that framework mods publish and other mods call. See [Expose a framework API](/cookbook/expose-a-framework-api/).
 
 ## `fablex.interop.provide`

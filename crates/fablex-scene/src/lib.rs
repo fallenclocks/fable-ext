@@ -13,6 +13,7 @@ pub mod check;
 pub mod content;
 pub mod content_ids;
 pub mod data_doc;
+pub mod default_config;
 pub mod diagnostics;
 pub mod dll_deps;
 pub mod load_order;
@@ -53,6 +54,7 @@ pub use data_doc::{
     parse_numeric_operand, CoercionError, DataDocument, DataNode, NumericOperand, TypedValue,
     ValueType,
 };
+pub use default_config::{ensure_default_fablex_toml, DEFAULT_FABLEX_TOML};
 pub use diagnostics::{
     CheckReport, Diagnostic, DiagnosticSummary, ErrorCategory, ErrorCode, ParseErrorCodeError,
     Severity,
@@ -63,7 +65,7 @@ pub use load_order::{
 pub use manifest::{
     is_valid_contract_name, is_valid_interface_name, parse_semver_req, parse_strict_semver,
     split_interface_name, AbiVersion, CoSaveManifestConfig, ContentRating, ContractsManifestConfig,
-    LuaLimits, ManifestParseOptions, ModManifest, TiersConfig,
+    LuaLimits, ManifestParseOptions, ModManifest, ModTrustLevel, TiersConfig,
     DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL, DEFAULT_LUA_MAX_INSTRUCTIONS_PER_TICK,
     DEFAULT_LUA_MAX_MEMORY_BYTES, MANIFEST_SCHEMA_VERSION, MAX_INTERFACE_ENTRIES, MAX_LUA_RUN_MS,
     MIN_LUA_MAX_INSTRUCTIONS_PER_CALL, MIN_LUA_MAX_INSTRUCTIONS_PER_TICK, MIN_LUA_MAX_MEMORY_BYTES,

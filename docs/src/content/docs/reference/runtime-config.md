@@ -10,8 +10,8 @@ All runtime settings live in `FableExtMods/_config/fablex.toml`. Use the file: S
 The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starting, but only after Windows has released the loader lock: `DllMain` itself never loads anything (see [Proxy boot](/architecture/vfs-and-directstorage/)). Only safe work happens this early.
 
 1. **Stage 0** (inside the proxy's bootstrap): checks the executable against the allowlist, runs the safety gate (kill switch, Store/GDK build, known anti-cheat modules: `FX-E501` to `FX-E503`; the online check `FX-E504` is reserved until FableExt can detect online sessions) and stops before any hook if it refuses, reads config, identifies the game build, resolves mods, disables only the mods that fail checks, materializes the VFS and installs hooks. Logs `FX-I001`.
-2. **Stage 1** (on the first DX12 Present, on the render thread): re-runs the safety gate (an anti-cheat module may have loaded since Stage 0; a stricter verdict means no mods load this session), opens the co-save store, loads native plugins, then Lua mods, then runs `on_init` and `on_world_pre_init`. Logs `FX-I003`.
-3. **Every frame**: each Present ticks the runtime with the real frame time (clamped to 0.25 s). Scripts never tick from a timer.
+2. **Stage 1** (on the first frame tick, on the frame thread): re-runs the safety gate (an anti-cheat module may have loaded since Stage 0; a stricter verdict means no mods load this session), opens the co-save store, loads native plugins, then Lua mods, then runs `on_init` and `on_world_pre_init`. Logs `FX-I003`.
+3. **Every frame**: the active tick source (`Present` by default, or `game.update` when `[boot] tick_source = "game_update"` and that ID is bound) ticks the runtime on the frame thread with the real frame time (clamped to 0.25 s). Never rely on which OS thread the frame thread is; scripts never tick from a timer.
 4. **World ready**: fires once when the game reports the world is loaded (`FX-I004`).
 5. **Exit**: an `ExitProcess` hook applies any queued lifecycle events (so a save written on the game's last frame still runs `on_save` and writes its co-save), dispatches `on_shutdown`, flushes `fablex.jsonl` and co-saves (bounded to 2 seconds), and returns without unhooking or unloading native DLLs while Windows terminates other threads. Full teardown (unhooking and DLL unload) is reserved for in-process restarts in tests and the mock game.
 
@@ -53,6 +53,10 @@ stage1_fallback_seconds = 30
 # Distinct from FABLEX_SAFE_MODE=1, which only turns the DX12 overlay off.
 # For a one-shot launch without mods, double-click FableExtMods/Start-FableExt-SafeMode.cmd.
 safe_mode = "off"
+# Tick source that drives the frame thread: "present" (default, DX12 Present) or
+# "game_update" (uses the `game.update` address ID once verified; falls back to "present"
+# if `game.update` is not bound in the ID table).
+tick_source = "present"
 
 [ui]
 overlay_enabled = false   # off by default; FX-E310 only when turned off on purpose

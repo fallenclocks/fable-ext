@@ -37,6 +37,9 @@ pub struct LuaFunction {
     pub signature: String,
     /// What it does. May be empty.
     pub description: String,
+    /// Stability guarantee at 0.1.0 (`"stable"`, `"preview"`, or `"parked"`, `#284`).
+    #[serde(default)]
+    pub stability: String,
     /// Parameters, in order.
     pub params: Vec<LuaParam>,
     /// Return values, in order.
@@ -257,7 +260,7 @@ pub fn parse_luals_stubs(stubs: &str) -> LuaApi {
         }
         if let Some(rest) = line.strip_prefix("---") {
             let text = rest.trim();
-            if !text.is_empty() {
+            if !text.is_empty() && !text.starts_with("Stability:") {
                 doc.push(text.to_owned());
             }
             continue;
@@ -282,6 +285,9 @@ pub fn parse_luals_stubs(stubs: &str) -> LuaApi {
                         path: qualified.to_owned(),
                         signature: format!("{class}:{method}({args})"),
                         description: doc.join(" "),
+                        stability: crate::stability::namespace_stability(qualified)
+                            .as_str()
+                            .to_owned(),
                         params: std::mem::take(&mut params),
                         returns: std::mem::take(&mut returns),
                     });
@@ -297,10 +303,14 @@ pub fn parse_luals_stubs(stubs: &str) -> LuaApi {
                     }
                     None => qualified.to_owned(),
                 };
+                let stability = crate::stability::namespace_stability(&path)
+                    .as_str()
+                    .to_owned();
                 api.functions.push(LuaFunction {
                     signature: format!("{path}({args})"),
                     path,
                     description: doc.join(" "),
+                    stability,
                     params: std::mem::take(&mut params),
                     returns: std::mem::take(&mut returns),
                 });

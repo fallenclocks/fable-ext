@@ -83,6 +83,51 @@ impl fmt::Display for ContentRating {
     }
 }
 
+/// Trust level of a FableExt mod, named identically across `fablex doctor`, `fablex check`,
+/// the MO2 plugin, `SECURITY.md`, and the player FAQ (`#281`).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ModTrustLevel {
+    /// Data-only mod, or Lua mod without `requires_ids`: runs strictly inside FableExt's sandbox.
+    #[default]
+    Sandboxed,
+    /// Lua mod with `requires_ids`: files/programs/DLLs/network stay closed, but can hook game
+    /// functions and read/write game memory via `fablex.addr`.
+    GameMemoryAccess,
+    /// Native DLL plugin (`tiers.plugins`): runs with the same OS access as the game process.
+    Native,
+}
+
+impl ModTrustLevel {
+    /// Machine-readable snake_case identifier (`"sandboxed"`, `"game_memory_access"`, `"native"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sandboxed => "sandboxed",
+            Self::GameMemoryAccess => "game_memory_access",
+            Self::Native => "native",
+        }
+    }
+
+    /// Plain-English label shown to players and modders (`"sandboxed"`, `"game memory access"`, `"native"`).
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Sandboxed => "sandboxed",
+            Self::GameMemoryAccess => "game memory access",
+            Self::Native => "native",
+        }
+    }
+}
+
+impl fmt::Display for ModTrustLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.display_label())
+    }
+}
+
 /// Returns `true` when `name` is a valid short interface name (`^[a-z0-9][a-z0-9_.-]{0,63}$`).
 ///
 /// The full name other mods use is `<provider mod_id>/<name>`.
@@ -963,6 +1008,19 @@ impl ModManifest {
     #[must_use]
     pub fn has_native_plugins(&self) -> bool {
         self.tiers.as_ref().is_some_and(|t| !t.plugins.is_empty())
+    }
+
+    /// Classifies this mod into one of FableExt's three trust levels (`#281`):
+    /// `Native` (DLL plugins), `GameMemoryAccess` (Lua with `requires_ids`), or `Sandboxed`.
+    #[must_use]
+    pub fn trust_level(&self) -> ModTrustLevel {
+        if self.has_native_plugins() {
+            ModTrustLevel::Native
+        } else if !self.requires_ids.is_empty() {
+            ModTrustLevel::GameMemoryAccess
+        } else {
+            ModTrustLevel::Sandboxed
+        }
     }
 
     /// Parses and returns the validated [`AbiVersion`] for this mod, when declared.

@@ -69,12 +69,14 @@ const TABLE_KEYS: [&str; 6] = [
     "min_reader",
 ];
 /// Keys of one ID this build knows.
-const ID_KEYS: [&str; 6] = [
+const ID_KEYS: [&str; 8] = [
     "kind",
     "description",
     "signatures",
     "path_arg",
     "field",
+    "prototype",
+    "success_return",
     "min_reader",
 ];
 /// Keys of one build this build knows.
@@ -96,6 +98,124 @@ pub struct FieldSpec {
     pub value_type: ValueType,
 }
 
+/// Maximum arguments carried by the register- and stack-preserving Lua hook thunk (`#270`):
+/// 4 register slots (`rcx`/`rdx`/`r8`/`r9` or `xmm0`..`xmm3`) plus 4 stack slots.
+pub const MAX_SCRIPT_HOOK_ARGS: usize = 8;
+
+/// Parameter type in a [`FunctionPrototype`] (`#269`, `#270`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParamType {
+    /// 64-bit pointer (`void*`, object pointer, string pointer).
+    #[serde(alias = "pointer")]
+    Ptr,
+    /// Signed/unsigned integer fitting in a 64-bit general-purpose register (`i32`, `u32`, `i64`, `u64`).
+    #[serde(alias = "integer")]
+    Int,
+    /// 32-bit IEEE 754 floating-point argument (`xmm0`..`xmm3` or stack slot).
+    F32,
+    /// 64-bit IEEE 754 floating-point argument (`xmm0`..`xmm3` or stack slot).
+    F64,
+    /// Boolean argument (`0` = false, non-zero = true).
+    Bool,
+}
+
+/// Return type in a [`FunctionPrototype`] (`#269`, `#270`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReturnType {
+    /// Function returns nothing (`void`).
+    #[default]
+    Void,
+    /// 64-bit pointer return (`rax`).
+    #[serde(alias = "pointer")]
+    Ptr,
+    /// Integer return (`rax`).
+    #[serde(alias = "integer")]
+    Int,
+    /// 32-bit floating-point return (`xmm0`).
+    F32,
+    /// 64-bit floating-point return (`xmm0`).
+    F64,
+    /// Boolean return (`al`).
+    Bool,
+}
+
+/// Optional calling-convention prototype of a `function` ID in `fablex-ids.json` (`#269`, `#270`).
+///
+/// `fablex.addr.hook` uses this to convert arguments and return values accurately through the
+/// register-preserving x64 hook thunk, and refuses IDs that lack a prototype or exceed what
+/// the thunk can carry. Native plugins always hook with their own exact C/Rust signature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FunctionPrototype {
+    /// Ordered parameter types.
+    #[serde(default)]
+    pub args: Vec<ParamType>,
+    /// Return type (`void` when omitted).
+    #[serde(default)]
+    pub ret: ReturnType,
+}
+
+impl FunctionPrototype {
+    /// Constructs a new prototype from `args` and `ret`.
+    #[must_use]
+    pub fn new(args: Vec<ParamType>, ret: ReturnType) -> Self {
+        Self { args, ret }
+    }
+
+    /// Standard four-integer-argument prototype (`(int, int, int, int) -> int`).
+    #[must_use]
+    pub fn four_ints() -> Self {
+        Self {
+            args: vec![
+                ParamType::Int,
+                ParamType::Int,
+                ParamType::Int,
+                ParamType::Int,
+            ],
+            ret: ReturnType::Int,
+        }
+    }
+
+    /// Checks whether the register-preserving Lua hook thunk can carry this prototype (`#269`, `#270`).
+    pub fn check_script_hook_support(&self, id: &str) -> Result<(), String> {
+        if self.args.len() > MAX_SCRIPT_HOOK_ARGS {
+            return Err(format!(
+                "function '{id}' takes {} arguments, but Lua hooks carry at most {MAX_SCRIPT_HOOK_ARGS}; hook this function from a native plugin (Tier 3) instead",
+                self.args.len()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// How a hooked lifecycle function's integer return value signals success (`#273`).
+///
+/// When absent on `game.save_game`, every return is treated as succeeded (backwards-compatible).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuccessReturn {
+    /// Any non-zero return value means success (typical `bool` / `BOOL`).
+    NonZero,
+    /// Zero means success (typical `errno` / `0 == OK`).
+    Zero,
+    /// Signed 32-bit return `>= 0` means success (typical Win32 `HRESULT` `SUCCEEDED(hr)`).
+    NonNegative,
+}
+
+impl SuccessReturn {
+    /// Evaluates whether `raw_return` from the game function indicates success.
+    #[must_use]
+    pub const fn is_success(self, raw_return: u64) -> bool {
+        match self {
+            Self::NonZero => raw_return != 0,
+            Self::Zero => raw_return == 0,
+            Self::NonNegative => (raw_return as i32) >= 0,
+        }
+    }
+}
+
 /// Definition of one stable ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +234,12 @@ pub struct IdEntry {
     /// Owner type and value type; required for `field_offset` IDs, refused on others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<FieldSpec>,
+    /// Optional calling-convention prototype for `function` IDs (`#269`, `#270`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prototype: Option<FunctionPrototype>,
+    /// Optional return-value success rule for lifecycle `function` IDs such as `game.save_game` (`#273`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub success_return: Option<SuccessReturn>,
 }
 
 /// Highest argument index a [`PathArg`] may name (lifecycle hooks forward eight).
@@ -550,6 +676,16 @@ impl IdTable {
             if is_field && entry.path_arg.is_some() {
                 return bad(format!("field_offset ID '{name}' cannot have a path_arg"));
             }
+            if entry.kind != IdKind::Function && entry.prototype.is_some() {
+                return bad(format!(
+                    "ID '{name}' has a \"prototype\" block but its kind is not function"
+                ));
+            }
+            if entry.kind != IdKind::Function && entry.success_return.is_some() {
+                return bad(format!(
+                    "ID '{name}' has a \"success_return\" rule but its kind is not function"
+                ));
+            }
             if entry.signatures.is_empty() && !allow_offset_only {
                 return bad(format!("ID '{name}' needs at least one fallback signature"));
             }
@@ -777,6 +913,22 @@ fn read_id_tolerant(
     if is_field && path_arg.is_some() {
         return Err("a field_offset ID cannot have a path_arg".to_owned());
     }
+    let prototype: Option<FunctionPrototype> = match obj.get("prototype") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| format!("prototype: {e}"))?),
+    };
+    if kind != IdKind::Function && prototype.is_some() {
+        return Err("has a \"prototype\" block but its kind is not function".to_owned());
+    }
+    let success_return: Option<SuccessReturn> = match obj.get("success_return") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            Some(serde_json::from_value(v.clone()).map_err(|e| format!("success_return: {e}"))?)
+        }
+    };
+    if kind != IdKind::Function && success_return.is_some() {
+        return Err("has a \"success_return\" rule but its kind is not function".to_owned());
+    }
 
     let mut signatures = Vec::new();
     match obj.get("signatures") {
@@ -803,6 +955,8 @@ fn read_id_tolerant(
         signatures,
         path_arg,
         field,
+        prototype,
+        success_return,
     })
 }
 

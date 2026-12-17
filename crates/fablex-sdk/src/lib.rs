@@ -3,6 +3,17 @@
 //!
 //! This crate depends only on `fablex-abi` and cross-platform Rust dependencies, with
 //! zero Win32, DirectX 12, or `forzatech-formats` imports.
+//!
+//! # Threading contract
+//!
+//! Every plugin entry point (`fablex_plugin_entry`, `on_register`, `on_world_pre_init`,
+//! `on_world_ready`, `on_tick`, `on_unload`), event callback, pipeline handler, lease callback,
+//! and save/load notification runs on FableExt's **frame thread**. Do not rely on which OS thread
+//! that is (today `Present`, switchable to `game.update` via `[boot] tick_source`).
+//!
+//! Native function detours installed with [`HostApi::hook_install`] run on **whichever game
+//! thread invokes the hooked function**. Off the frame thread, only [`HostApi::log`] is safe to
+//! call directly; marshal work back to `on_tick` before calling other host functions.
 
 #![deny(missing_docs)]
 
