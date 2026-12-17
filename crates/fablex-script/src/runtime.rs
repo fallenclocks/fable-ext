@@ -406,6 +406,9 @@ impl HostShared {
             let mut guard = vm.handles.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut guard.items)
         };
+        // Clear pending timers and tasks immediately so quarantined/unloaded mods leave zero
+        // scheduler residue (F-41).
+        let _ = std::mem::take(&mut *vm.scheduler.lock().unwrap_or_else(|e| e.into_inner()));
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
         let _ = self.pipelines.detach_mod(&vm.mod_id);
@@ -644,5 +647,68 @@ impl HostShared {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod quarantine_exhaustiveness_tests {
+    use super::*;
+
+    /// Compile-time exhaustiveness guard (`F-41`): every `DomainCallbackHandle` variant must
+    /// be listed explicitly without a wildcard arm. Adding a new handle kind fails compilation
+    /// here until `HostShared::detach_vm_external_handles` and `tests/quarantine_residue.rs`
+    /// both handle and verify it.
+    #[test]
+    fn domain_callback_handle_variants_are_exhaustively_tracked() {
+        let variants = [
+            DomainCallbackHandle::Multiplexer(CallbackHandle(1)),
+            DomainCallbackHandle::EventSub(1),
+            DomainCallbackHandle::Pipeline(PipelineHandle(1)),
+            DomainCallbackHandle::UiMenu(CallbackHandle(1)),
+            DomainCallbackHandle::Economy(CallbackHandle(1)),
+            DomainCallbackHandle::NpcSocial(CallbackHandle(1)),
+            DomainCallbackHandle::Combat(CallbackHandle(1)),
+            DomainCallbackHandle::World(CallbackHandle(1)),
+            DomainCallbackHandle::WorldAudio(OverrideHandle(1)),
+        ];
+        let mut tags = Vec::with_capacity(variants.len());
+        for handle in variants {
+            let tag = match handle {
+                DomainCallbackHandle::Multiplexer(_) => "multiplexer",
+                DomainCallbackHandle::EventSub(_) => "event_sub",
+                DomainCallbackHandle::Pipeline(_) => "pipeline",
+                DomainCallbackHandle::UiMenu(_) => "ui_menu",
+                DomainCallbackHandle::Economy(_) => "economy",
+                DomainCallbackHandle::NpcSocial(_) => "npc_social",
+                DomainCallbackHandle::Combat(_) => "combat",
+                DomainCallbackHandle::World(_) => "world",
+                DomainCallbackHandle::WorldAudio(_) => "world_audio",
+            };
+            tags.push(tag);
+        }
+        assert_eq!(tags.len(), 9);
+    }
+
+    /// Compile-time guard on `ModVmHandle` fields: adding a new per-VM state or handle field
+    /// forces an explicit review of `HostShared::detach_vm_external_handles` and quarantine
+    /// residue coverage in `tests/quarantine_residue.rs`.
+    #[allow(dead_code)]
+    fn assert_mod_vm_handle_fields_reviewed(vm: &ModVmHandle) {
+        let ModVmHandle {
+            mod_id: _,
+            mod_dir: _,
+            manifest: _,
+            load_order_index: _,
+            lua: _,
+            quota: _,
+            alive: _,
+            next_cb_token: _,
+            handles: _,
+            config: _,
+            config_source: _,
+            scheduler: _,
+            loading: _,
+            ui_windows: _,
+        } = vm;
     }
 }

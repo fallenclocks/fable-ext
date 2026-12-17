@@ -1470,6 +1470,7 @@ impl ScriptHost {
         } else {
             let _ = self.shared.multiplexer.detach_mod(mod_id);
             let _ = self.shared.event_bus.detach_mod(mod_id);
+            let _ = self.shared.pipelines.detach_mod(mod_id);
             let _ = self
                 .shared
                 .interop
