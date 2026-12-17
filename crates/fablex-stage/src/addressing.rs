@@ -294,6 +294,8 @@ struct HookState {
     next_handle: u64,
     by_handle: BTreeMap<u64, HookRecord>,
     by_target: BTreeMap<u64, u64>,
+    /// Targets reserved by core for value pipeline seams (`target -> seam_id`).
+    reserved_seams: BTreeMap<u64, String>,
 }
 
 /// Native detours ever created in this process: target -> (detour, trampoline).
@@ -581,6 +583,14 @@ impl AddressingHost {
     ) -> Result<u64, HookError> {
         self.validate_target(target)?;
         let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(seam) = state.reserved_seams.get(&target) {
+            return Err(HookError::Conflict {
+                target,
+                owner: format!(
+                    "fablex core (pipeline seam '{seam}'; use fablex.pipeline(\"{seam}\"))"
+                ),
+            });
+        }
         if let Some(handle) = state.by_target.get(&target) {
             let owner = state.by_handle[handle].mod_id.clone();
             return Err(HookError::Conflict { target, owner });
@@ -626,6 +636,14 @@ impl AddressingHost {
             .values()
             .map(|r| (r.mod_id.clone(), r.target))
             .collect()
+    }
+
+    /// Reserves the resolved address of `id` for a core-managed value pipeline `seam`
+    /// (`F-06`), refusing mod hooks on that target with [`HookError::Conflict`].
+    pub fn reserve_seam_id(&self, id: &str, seam: &str) -> Result<u64, String> {
+        let target = self.resolve_id(id)?;
+        self.reserve_seam_target(target, seam);
+        Ok(target)
     }
 }
 
@@ -789,6 +807,21 @@ impl Addressing for AddressingHost {
         for h in handles {
             let _ = self.remove_locked(&mut state, h);
         }
+    }
+
+    fn reserve_seam_target(&self, target: u64, seam: &str) {
+        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        state.reserved_seams.insert(target, seam.to_owned());
+    }
+
+    fn unreserve_seam_target(&self, target: u64) {
+        let mut state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        state.reserved_seams.remove(&target);
+    }
+
+    fn reserved_seam(&self, target: u64) -> Option<String> {
+        let state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        state.reserved_seams.get(&target).cloned()
     }
 }
 
@@ -1773,5 +1806,65 @@ mod tests {
         );
         assert_eq!(log.len(), 2, "{log:?}");
         assert!(host.resolution().is_none());
+    }
+
+    #[test]
+    fn reserved_seam_target_refuses_native_and_script_hooks_with_conflict() {
+        let _lock = ACTIVE_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use fablex_abi::{FablexStatus, FablexStr};
+
+        let world = fablex_addrlib::MockWorld::new(0, 0);
+        let host = Arc::new(boot_mock(&world, &fablex_addrlib::MockWorld::table()));
+        let target = host
+            .reserve_seam_id("character.apply_damage", "combat.damage")
+            .expect("character.apply_damage resolves in MockWorld");
+        assert_eq!(host.reserved_seam(target).as_deref(), Some("combat.damage"));
+
+        // Direct native hook returns HookError::Conflict naming the seam.
+        let err = host
+            .hook_native("bad_mod", target, 0xDEAD_BEEF)
+            .expect_err("reserved seam target must refuse native hook");
+        match &err {
+            HookError::Conflict { target: t, owner } => {
+                assert_eq!(*t, target);
+                assert!(
+                    owner.contains("combat.damage"),
+                    "expected seam name in owner, got '{owner}'"
+                );
+            }
+            other => panic!("expected HookError::Conflict, got {other:?}"),
+        }
+
+        // Scripted hook also returns HookError::Conflict naming the seam.
+        let serr = host
+            .hook_scripted(
+                "bad_lua",
+                target,
+                Arc::new(|args, orig| orig(args)),
+            )
+            .expect_err("reserved seam target must refuse scripted hook");
+        assert!(matches!(serr, HookError::Conflict { .. }), "{serr:?}");
+        assert!(serr.to_string().contains("combat.damage"), "{serr}");
+
+        // FFI `host_hook_install` returns ErrConflict.
+        set_active(Some(Arc::clone(&host)));
+        let mut orig: *const core::ffi::c_void = core::ptr::null();
+        let mut handle = 0u64;
+        let status = unsafe {
+            ffi::host_hook_install(
+                core::ptr::null_mut(),
+                FablexStr::from_str("bad_native"),
+                target,
+                0xDEAD_BEEF as *const core::ffi::c_void,
+                &mut orig,
+                &mut handle,
+            )
+        };
+        set_active(None);
+        assert_eq!(status, FablexStatus::ErrConflict);
+
+        // Unreserving clears the reservation cleanly.
+        host.unreserve_seam_target(target);
+        assert!(host.reserved_seam(target).is_none());
     }
 }

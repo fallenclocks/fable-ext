@@ -1857,6 +1857,11 @@ fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<
                     None => last.get().unwrap_or_else(|| original(args)),
                 }
             });
+            if let Some(seam) = addressing.reserved_seam(target) {
+                return Err(LuaError::RuntimeError(format!(
+                    "cannot hook '{id}': target {target:#X} is reserved for pipeline seam '{seam}'; use fablex.pipeline(\"{seam}\")"
+                )));
+            }
             let handle = addressing
                 .hook_scripted(&vm_ref.mod_id, target, callback)
                 .map_err(|e| LuaError::RuntimeError(format!("cannot hook '{id}': {e}")))?;

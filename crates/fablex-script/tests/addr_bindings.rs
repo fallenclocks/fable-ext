@@ -12,6 +12,7 @@ use serde_json::json;
 #[derive(Default)]
 struct FakeAddressing {
     hooks: Mutex<BTreeMap<u64, (String, ScriptedHookFn)>>,
+    reserved_seams: Mutex<BTreeMap<u64, String>>,
 }
 
 impl FakeAddressing {
@@ -74,6 +75,15 @@ impl Addressing for FakeAddressing {
             .lock()
             .unwrap()
             .retain(|_, (owner, _)| owner != mod_id);
+    }
+    fn reserve_seam_target(&self, target: u64, seam: &str) {
+        self.reserved_seams
+            .lock()
+            .unwrap()
+            .insert(target, seam.to_owned());
+    }
+    fn reserved_seam(&self, target: u64) -> Option<String> {
+        self.reserved_seams.lock().unwrap().get(&target).cloned()
     }
 }
 
@@ -238,4 +248,38 @@ fn erroring_hook_supervises_then_quarantines_mod_and_calls_original() {
         fake.hooks.lock().unwrap().is_empty(),
         "quarantine detaches hooks"
     );
+}
+
+#[test]
+fn lua_hook_refuses_seam_reserved_target_and_names_the_seam() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAddressing::default());
+    fake.reserve_seam_target(0x1_4000_2000, "combat.damage");
+    let host = ScriptHost::with_mock_bridge();
+    host.set_addressing(Some(fake.clone() as Arc<dyn Addressing>));
+
+    let m = script_mod(
+        tmp.path(),
+        "raw_detour_mod",
+        &["player.apply_damage"],
+        r#"
+            ok, err = pcall(fablex.addr.hook, "player.apply_damage", function(args, orig)
+                return orig()
+            end)
+            msg = tostring(err)
+        "#,
+    );
+    host.load_resolved_mods(&[m], None);
+    assert_eq!(
+        host.eval_json_in_mod("raw_detour_mod", "c", "return ok")
+            .unwrap(),
+        json!(false)
+    );
+    let msg = host
+        .eval_json_in_mod("raw_detour_mod", "c", "return msg")
+        .unwrap();
+    let msg = msg.as_str().unwrap();
+    assert!(msg.contains("combat.damage"), "{msg}");
+    assert!(msg.contains("fablex.pipeline"), "{msg}");
+    assert!(fake.hooks.lock().unwrap().is_empty());
 }

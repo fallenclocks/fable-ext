@@ -100,6 +100,18 @@ pub trait Addressing: Send + Sync {
             .map(|_| ())
             .or_else(|why| self.field(id).map(|_| ()).map_err(|_| why))
     }
+
+    /// Reserves `target` for a core-managed value pipeline `seam` so raw detours
+    /// (`fablex.addr.hook` and native `hook_install`) are refused with [`HookError::Conflict`].
+    fn reserve_seam_target(&self, _target: u64, _seam: &str) {}
+
+    /// Releases a seam reservation previously recorded with [`Self::reserve_seam_target`].
+    fn unreserve_seam_target(&self, _target: u64) {}
+
+    /// Returns the pipeline seam name reserving `target`, if any.
+    fn reserved_seam(&self, _target: u64) -> Option<String> {
+        None
+    }
 }
 
 /// Reads field `id` of the object at `object` through `addressing`.
