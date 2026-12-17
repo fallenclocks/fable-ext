@@ -27,6 +27,7 @@ pub mod modelbin;
 pub mod observe;
 mod reader;
 pub mod slt;
+pub mod slt_plan;
 pub mod str_table;
 pub mod swatchbin;
 
@@ -53,6 +54,11 @@ pub use reader::Endianness;
 pub use slt::{
     inspect_slt_bytes, inspect_slt_file, open_slt_schema, SltInspection, SqliteColumnInfo,
     SqliteIndexInfo, SqliteSchemaSummary, SqliteTableInfo,
+};
+pub use slt_plan::{
+    compile_slt_plan, execute_slt_statements, SltCellSelector, SltCompileResult, SltContribution,
+    SltInputValue, SltOp, SltOverrideTie, SltPatchPlan, SltPlanError, SltPlannedCell, SltPredicate,
+    SltSqlParam, SltSqlStatement, SLT_PATCH_PLAN_SCHEMA,
 };
 pub use str_table::{
     parse_str_table_summary, StrEncoding, StrEntry, StrFormatKind, StrTable, StrTableSummary,

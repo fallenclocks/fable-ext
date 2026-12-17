@@ -530,6 +530,14 @@ pub const CATALOG: &[CodeHelp] = &[
         "The mod's save data per character, or in total, hit FableExt's limit, so that write was refused. Your saves are fine.",
         ["If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib` and `mod_actor_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml."],
         "Store less per actor; keep large shared data in the mod's global co-save."),
+    help!("FX-W430", Author, "A mod was temporarily suspended after repeated errors",
+        "The supervisor paused the named mod for a short window after repeated faults so the rest of the game keeps running. Its registrations and co-save data are kept and it will resume automatically.",
+        ["Keep playing; if the mod keeps causing trouble, update or disable it and report the log to its author."],
+        "Check the preceding fault entries in `_runtime/logs/fablex.jsonl` and fix the recurring error, invalid call, or slow run."),
+    help!("FX-I430", Status, "A suspended mod resumed running",
+        "The mod's temporary suspension window ended and the supervisor resumed its callbacks and pipeline handlers.",
+        [],
+        ""),
 ];
 
 /// Looks up a code, case-insensitively (`fx-e304` works).

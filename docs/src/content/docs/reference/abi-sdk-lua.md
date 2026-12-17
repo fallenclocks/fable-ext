@@ -15,19 +15,19 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
 ## C ABI Header (`fablex_sdk.h`)
 
 - **Artifact:** `sdk-types/fablex_sdk.h` (generated from `crates/fablex-abi` via `cbindgen = "0.29"` with LF line endings and verified against C11 `-std=c11` and C++17 `-std=c++17` in CI).
-- **ABI Constants:** `FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 2` (pre-1.0: every minor bump is breaking, so plugins must match the host minor exactly; see the [stability policy](/reference/stability/)), `FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 = 1`, domain IDs `1..=6`, and required DLL export `fablex_plugin_entry`.
+- **ABI Constants:** `FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 3` (pre-1.0: every minor bump is breaking, so plugins must match the host minor exactly; see the [stability policy](/reference/stability/)), `FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 = 1`, domain IDs `1..=6`, and required DLL export `fablex_plugin_entry`.
 - **Core Structs:**
   - `FablexStr { ptr: *const u8, len: usize }` and `FablexBytes { ptr: *const u8, len: usize }`
   - `FablexVec3 { x: f32, y: f32, z: f32 }`
   - `FablexStatus` (`FablexStatus_Ok = 0`, negative error codes)
-  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, `resolve_id`, `get_build_info`, `hook_install`, `hook_remove` (see [Address Library](/reference/address-library/)), and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended, no version bump: check `struct_size`) `resolve_field(host_ctx, mod_id, id, out_offset, out_value_type)` with `FABLEX_VALUE_*` type codes, then `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/)), then `morph_set`, `morph_get`, `morph_value`, `morph_clear` ([smooth body morphing](/cookbook/smooth-body-morphing/))
+  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, `resolve_id`, `get_build_info`, `hook_install`, `hook_remove` (see [Address Library](/reference/address-library/)), and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended, no version bump: check `struct_size`) `resolve_field(host_ctx, mod_id, id, out_offset, out_value_type)` with `FABLEX_VALUE_*` type codes, then `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/)), then `morph_set`, `morph_get`, `morph_value`, `morph_clear` ([smooth body morphing](/cookbook/smooth-body-morphing/)), then (new in 0.3, appended at the end) `pipeline_register`, `pipeline_remove`, `pipeline_constant` ([value pipelines](/reference/lua/pipeline/))
   - `FablexPluginVTable`: `struct_size`, `abi_major`, `abi_minor`, `plugin_ctx`, `mod_id`, `on_register`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_unload`
 
 ## C++ wrapper (`fablex.hpp`)
 
 - **Artifact:** `sdk-types/fablex.hpp`: header-only C++17 over `fablex_sdk.h` (which it includes), MIT like the rest of `sdk-types/`. `fablex new <id> --lang cpp` copies both headers into `include/`.
 - **`FABLEX_PLUGIN(Class, "mod-id")`** writes `fablex_plugin_entry`, checks `abi_major` and the host table size, and routes the lifecycle callbacks to your `fablex::Plugin` subclass. Exceptions never cross into FableExt (they become `FablexStatus_ErrInternal`).
-- **`fablex::Host`** wraps logging (`info`, `warn`, ...), events (`emit`, `subscribe` with lambdas), config (`config_toml`, `config_int`, `config_float`, `config_bool`), co-save (`cosave_get`, `cosave_set`, `cosave_delete`), `has_capability`, `resolve_id` and `resolve_field`. Each call checks that the running host's table is long enough.
+- **`fablex::Host`** wraps logging (`info`, `warn`, ...), events (`emit`, `subscribe` with lambdas), config (`config_toml`, `config_int`, `config_float`, `config_bool`), co-save (`cosave_get`, `cosave_set`, `cosave_delete`), `has_capability`, `resolve_id`, `resolve_field`, and value pipelines (`pipeline_register`, `pipeline_constant`, `pipeline_remove`). Each call checks that the running host's table is long enough.
 - **Not wrapped:** actor leases, morphs, hooks, interop (`provide_interface`, `call_interface`, `query_interface`), per-actor co-saves and `get_build_info`. Use `host.raw()` to get the `FablexHostApi` table and call those C functions directly, checking `struct_size` first.
 
 ## Safe Rust SDK (`fablex-sdk`)
@@ -41,6 +41,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `resolve_id`, `resolve_field` (returns a `FieldOffset`), `build_info_json`, and the unsafe `hook_install` / `hook_remove` ([Address Library](/reference/address-library/))
   - `lease_acquire` with a `LeaseSpec`, and `lease_release` ([actor control leases](/reference/leases/))
   - `morph_set` with `MorphOptions` ([smooth body morphing](/cookbook/smooth-body-morphing/))
+  - `pipeline_register`, `pipeline_constant_add`, `pipeline_constant_multiply`, `pipeline_constant_override`, `pipeline_constant_clamp`, `pipeline_remove` (value pipelines, ABI 0.3)
   - `cosave()` and per-actor `cosave().actor(id)`
 - **Layered TOML Config:** Reads immutable `<mod_id>/config.defaults.toml` merged with mutable `FableExtMods/_config/<mod_id>.toml` (atomic temp-file write + rename for MO2 Overwrite safety).
 - **Keybinds:** `KeybindDescriptor` matching `manifest.schema.json` keybind definitions.

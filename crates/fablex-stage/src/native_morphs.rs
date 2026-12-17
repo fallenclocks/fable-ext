@@ -213,7 +213,9 @@ mod tests {
             interop: Arc::new(InteropRegistry::new()),
             leases: Arc::new(fablex_bridge_api::LeaseService::new()),
             morphs: Arc::clone(&morphs),
+            pipelines: Arc::new(fablex_scene::PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
+            pipeline_state: crate::native_pipelines::NativePipelineState::default(),
         });
         let api = mgr.host_api_for_tests();
         let set = api.morph_set.expect("morph_set");

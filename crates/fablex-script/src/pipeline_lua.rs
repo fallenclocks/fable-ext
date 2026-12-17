@@ -20,11 +20,50 @@ fn number_value(func: &str, v: &Value) -> LuaResult<Option<f64>> {
     match v {
         Value::Nil => Ok(None),
         Value::Integer(i) => Ok(Some(*i as f64)),
-        Value::Number(n) => Ok(Some(*n)),
+        Value::Number(n) if n.is_finite() => Ok(Some(*n)),
+        Value::Number(n) => Err(pipe_err(
+            func,
+            format!("refused non-finite numeric operand ({n})"),
+        )),
         other => Err(pipe_err(
             func,
             format!("expected a number or nil (got {})", other.type_name()),
         )),
+    }
+}
+
+fn validate_number_return(
+    host: &HostShared,
+    vm: &ModVmHandle,
+    func: &str,
+    v: &Value,
+) -> LuaResult<Option<f64>> {
+    match number_value(func, v) {
+        Ok(opt) => Ok(opt),
+        Err(err) => {
+            host.report_invalid_call(vm, func, &err.to_string());
+            Err(err)
+        }
+    }
+}
+
+fn validate_clamp_return(
+    host: &HostShared,
+    vm: &ModVmHandle,
+    func: &str,
+    v: &Value,
+) -> LuaResult<Option<(Option<f64>, Option<f64>)>> {
+    match parse_clamp_table(func, v) {
+        Ok(Some((Some(lo), Some(hi)))) if lo > hi => {
+            let msg = format!("{func}: refused inverted clamp bounds (min {lo} > max {hi})");
+            host.report_invalid_call(vm, func, &msg);
+            Err(LuaError::RuntimeError(msg))
+        }
+        Ok(opt) => Ok(opt),
+        Err(err) => {
+            host.report_invalid_call(vm, func, &err.to_string());
+            Err(err)
+        }
     }
 }
 
@@ -264,7 +303,7 @@ pub(crate) fn build_pipeline_function(
                                 };
                                 let ev = readonly_context_table(&v.lua, ctx)?;
                                 let ret: Value = f.call(ev)?;
-                                number_value("fablex.pipeline:add", &ret)
+                                validate_number_return(&host_dispatch, v, "fablex.pipeline:add", &ret)
                             })
                             .flatten()
                     }));
@@ -303,7 +342,12 @@ pub(crate) fn build_pipeline_function(
                                 };
                                 let ev = readonly_context_table(&v.lua, ctx)?;
                                 let ret: Value = f.call(ev)?;
-                                number_value("fablex.pipeline:multiply", &ret)
+                                validate_number_return(
+                                    &host_dispatch,
+                                    v,
+                                    "fablex.pipeline:multiply",
+                                    &ret,
+                                )
                             })
                             .flatten()
                     }));
@@ -356,7 +400,12 @@ pub(crate) fn build_pipeline_function(
                                     };
                                     let ev = readonly_context_table(&v.lua, ctx)?;
                                     let ret: Value = f.call(ev)?;
-                                    number_value("fablex.pipeline:override", &ret)
+                                    validate_number_return(
+                                        &host_dispatch,
+                                        v,
+                                        "fablex.pipeline:override",
+                                        &ret,
+                                    )
                                 })
                                 .flatten()
                         }),
@@ -366,6 +415,7 @@ pub(crate) fn build_pipeline_function(
                         .register(&vm.mod_id, &seam, cb)
                         .map_err(|e| {
                             vm.release_lua_value(token);
+                            host.report_invalid_call(&vm, "fablex.pipeline:override", &e.to_string());
                             pipe_err("fablex.pipeline:override", e)
                         })?;
                     vm.record_handle(DomainCallbackHandle::Pipeline(handle));
@@ -396,7 +446,12 @@ pub(crate) fn build_pipeline_function(
                                 };
                                 let ev = readonly_context_table(&v.lua, ctx)?;
                                 let ret: Value = f.call(ev)?;
-                                parse_clamp_table("fablex.pipeline:clamp", &ret)
+                                validate_clamp_return(
+                                    &host_dispatch,
+                                    v,
+                                    "fablex.pipeline:clamp",
+                                    &ret,
+                                )
                             })
                             .flatten()
                     }));
@@ -528,22 +583,47 @@ pub(crate) fn build_pipeline_function(
                             ));
                         }
                     };
+                    let vm = weak_vm.upgrade().ok_or_else(vm_gone)?;
                     let op = match kind.as_str() {
                         "add" => {
-                            let n = number_value("fablex.pipeline:constant", &val)?.ok_or_else(|| {
-                                pipe_err("fablex.pipeline:constant", "add requires a number")
+                            let n = validate_number_return(
+                                &host,
+                                &vm,
+                                "fablex.pipeline:constant",
+                                &val,
+                            )?
+                            .ok_or_else(|| {
+                                let msg = "add requires a number";
+                                host.report_invalid_call(&vm, "fablex.pipeline:constant", msg);
+                                pipe_err("fablex.pipeline:constant", msg)
                             })?;
                             Op::Add(n)
                         }
                         "multiply" => {
-                            let n = number_value("fablex.pipeline:constant", &val)?.ok_or_else(|| {
-                                pipe_err("fablex.pipeline:constant", "multiply requires a number")
+                            let n = validate_number_return(
+                                &host,
+                                &vm,
+                                "fablex.pipeline:constant",
+                                &val,
+                            )?
+                            .ok_or_else(|| {
+                                let msg = "multiply requires a number";
+                                host.report_invalid_call(&vm, "fablex.pipeline:constant", msg);
+                                pipe_err("fablex.pipeline:constant", msg)
                             })?;
                             Op::Multiply(n)
                         }
                         "override" => {
-                            let n = number_value("fablex.pipeline:constant", &val)?.ok_or_else(|| {
-                                pipe_err("fablex.pipeline:constant", "override requires a number")
+                            let n = validate_number_return(
+                                &host,
+                                &vm,
+                                "fablex.pipeline:constant",
+                                &val,
+                            )?
+                            .ok_or_else(|| {
+                                let msg = "override requires a number";
+                                host.report_invalid_call(&vm, "fablex.pipeline:constant", msg);
+                                pipe_err("fablex.pipeline:constant", msg)
                             })?;
                             let (priority, weak) = parse_override_opts(opts)?;
                             Op::Override {
@@ -553,31 +633,34 @@ pub(crate) fn build_pipeline_function(
                             }
                         }
                         "clamp" => {
-                            let (min, max) =
-                                parse_clamp_table("fablex.pipeline:constant", &val)?.ok_or_else(
-                                    || {
-                                        pipe_err(
-                                            "fablex.pipeline:constant",
-                                            "clamp requires a table { min = ..., max = ... }",
-                                        )
-                                    },
-                                )?;
+                            let (min, max) = validate_clamp_return(
+                                &host,
+                                &vm,
+                                "fablex.pipeline:constant",
+                                &val,
+                            )?
+                            .ok_or_else(|| {
+                                let msg = "clamp requires a table { min = ..., max = ... }";
+                                host.report_invalid_call(&vm, "fablex.pipeline:constant", msg);
+                                pipe_err("fablex.pipeline:constant", msg)
+                            })?;
                             Op::Clamp { min, max }
                         }
                         other => {
-                            return Err(pipe_err(
-                                "fablex.pipeline:constant",
-                                format!(
-                                    "unknown constant kind '{other}' (expected 'add', 'multiply', 'override', or 'clamp')"
-                                ),
-                            ));
+                            let msg = format!(
+                                "unknown constant kind '{other}' (expected 'add', 'multiply', 'override', or 'clamp')"
+                            );
+                            host.report_invalid_call(&vm, "fablex.pipeline:constant", &msg);
+                            return Err(pipe_err("fablex.pipeline:constant", msg));
                         }
                     };
-                    let vm = weak_vm.upgrade().ok_or_else(vm_gone)?;
                     let handle = host
                         .pipelines
                         .register_constant(&vm.mod_id, &seam, op)
-                        .map_err(|e| pipe_err("fablex.pipeline:constant", e))?;
+                        .map_err(|e| {
+                            host.report_invalid_call(&vm, "fablex.pipeline:constant", &e.to_string());
+                            pipe_err("fablex.pipeline:constant", e)
+                        })?;
                     vm.record_handle(DomainCallbackHandle::Pipeline(handle));
                     build_handle_table(lua_ref, &vm, &host, handle, None)
                 })?,

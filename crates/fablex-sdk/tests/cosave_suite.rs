@@ -1002,3 +1002,69 @@ fn explicit_orphan_keep_saves_5_restores_age_based_eviction() {
     assert_eq!(rep.dropped_orphan_mods.get("gone"), Some(&1));
     assert_eq!(store.scoped("gone").unwrap().get("k").unwrap(), None);
 }
+
+#[test]
+fn bounded_change_journal_round_trips_and_counts_overflow() {
+    use fablex_sdk::{CoSaveJournalOp, COSAVE_FLAG_HAS_JOURNAL, MAX_COSAVE_JOURNAL_ENTRIES};
+
+    let mut store = CoSaveStore::new();
+    store.set_journal_enabled(true);
+    store.set_current_frame(42);
+    store
+        .scoped_mut("mod_a")
+        .unwrap()
+        .set("gold", b"100")
+        .unwrap();
+    store
+        .scoped_mut("mod_a")
+        .unwrap()
+        .actor(7)
+        .unwrap()
+        .set("mood", b"happy")
+        .unwrap();
+    store.set_current_frame(43);
+    store.scoped_mut("mod_a").unwrap().delete("gold").unwrap();
+
+    assert_eq!(store.journal().len(), 3);
+    assert_eq!(store.journal_overflow(), 0);
+    assert_eq!(store.journal()[0].op, CoSaveJournalOp::Set);
+    assert_eq!(store.journal()[0].key, "gold");
+    assert_eq!(store.journal()[0].size, 3);
+    assert_eq!(store.journal()[0].frame, 42);
+    assert_eq!(store.journal()[1].op, CoSaveJournalOp::ActorSet);
+    assert_eq!(store.journal()[1].key, "actor:7/mood");
+    assert_eq!(store.journal()[2].op, CoSaveJournalOp::Delete);
+    assert_eq!(store.journal()[2].frame, 43);
+
+    let bytes = store.to_bytes().unwrap();
+    let hdr = CoSaveStore::read_header_from_bytes(&bytes).unwrap();
+    assert!(hdr.has_journal());
+    assert_ne!(hdr.flags & COSAVE_FLAG_HAS_JOURNAL, 0);
+    let loaded = CoSaveStore::from_bytes(&bytes).unwrap();
+    assert_eq!(loaded.journal(), store.journal());
+    assert_eq!(loaded.journal_overflow(), 0);
+
+    // Exceed capacity by 10 entries -> bounded at MAX_COSAVE_JOURNAL_ENTRIES, overflow = 10.
+    let mut big = CoSaveStore::new();
+    big.set_journal_enabled(true);
+    for i in 0..(MAX_COSAVE_JOURNAL_ENTRIES + 10) {
+        big.set_current_frame(i as u64);
+        big.scoped_mut("mod_b")
+            .unwrap()
+            .set("counter", format!("{i}").as_bytes())
+            .unwrap();
+    }
+    assert_eq!(big.journal().len(), MAX_COSAVE_JOURNAL_ENTRIES);
+    assert_eq!(big.journal_overflow(), 10);
+    assert_eq!(big.journal()[0].frame, 10);
+    assert_eq!(
+        big.journal().last().unwrap().frame,
+        (MAX_COSAVE_JOURNAL_ENTRIES + 9) as u64
+    );
+
+    let big_bytes = big.to_bytes().unwrap();
+    let big_loaded = CoSaveStore::from_bytes(&big_bytes).unwrap();
+    assert_eq!(big_loaded.journal().len(), MAX_COSAVE_JOURNAL_ENTRIES);
+    assert_eq!(big_loaded.journal_overflow(), 10);
+    assert_eq!(big_loaded.journal(), big.journal());
+}

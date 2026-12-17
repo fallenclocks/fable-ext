@@ -216,6 +216,7 @@ struct PipelineEntry {
     load_index: u32,
     phase: Phase,
     seq: u64,
+    site_id: u32,
     callback: PipelineCallback,
 }
 
@@ -403,11 +404,15 @@ impl PipelineRegistry {
         self.table.rcu(|current| {
             let mut next = SeamTable::new();
             for (seam, list) in current.iter() {
+                let seam_site = fablex_bridge_api::breadcrumbs::intern_site(seam);
                 let updated: Vec<PipelineEntry> = list
                     .iter()
                     .map(|e| {
                         let mut c = e.clone();
                         c.load_index = indices.get(c.mod_id.as_ref()).copied().unwrap_or(0);
+                        if c.site_id == 0 && seam_site != 0 {
+                            c.site_id = seam_site;
+                        }
                         c
                     })
                     .collect();
@@ -565,6 +570,7 @@ impl PipelineRegistry {
             load_index,
             phase: callback.phase(),
             seq,
+            site_id: fablex_bridge_api::breadcrumbs::intern_site(seam),
             callback,
         };
 
@@ -675,6 +681,17 @@ impl PipelineRegistry {
                         continue;
                     }
                     if let PipelineCallback::Validate(cb) = &entry.callback {
+                        let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                            fablex_bridge_api::breadcrumbs::Boundary::PipelineHandler,
+                            fablex_bridge_api::breadcrumbs::Mark {
+                                mod_ix: u16::try_from(entry.load_index)
+                                    .unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE),
+                                site: entry.site_id,
+                                frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                                t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                                arg: entry.phase as u64,
+                            },
+                        );
                         if let ValidateDecision::Veto(reason) = cb(ctx) {
                             vetoed = Some((entry.mod_id.to_string(), reason));
                             break;
@@ -695,15 +712,63 @@ impl PipelineRegistry {
                     let op = match &entry.callback {
                         PipelineCallback::Constant(op) => Some(*op),
                         PipelineCallback::Override { priority, weak, cb } => {
+                            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                                fablex_bridge_api::breadcrumbs::Boundary::PipelineHandler,
+                                fablex_bridge_api::breadcrumbs::Mark {
+                                    mod_ix: u16::try_from(entry.load_index)
+                                        .unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE),
+                                    site: entry.site_id,
+                                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                                    arg: entry.phase as u64,
+                                },
+                            );
                             cb(ctx).map(|value| Op::Override {
                                 value,
                                 priority: *priority,
                                 weak: *weak,
                             })
                         }
-                        PipelineCallback::Add(cb) => cb(ctx).map(Op::Add),
-                        PipelineCallback::Multiply(cb) => cb(ctx).map(Op::Multiply),
+                        PipelineCallback::Add(cb) => {
+                            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                                fablex_bridge_api::breadcrumbs::Boundary::PipelineHandler,
+                                fablex_bridge_api::breadcrumbs::Mark {
+                                    mod_ix: u16::try_from(entry.load_index)
+                                        .unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE),
+                                    site: entry.site_id,
+                                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                                    arg: entry.phase as u64,
+                                },
+                            );
+                            cb(ctx).map(Op::Add)
+                        }
+                        PipelineCallback::Multiply(cb) => {
+                            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                                fablex_bridge_api::breadcrumbs::Boundary::PipelineHandler,
+                                fablex_bridge_api::breadcrumbs::Mark {
+                                    mod_ix: u16::try_from(entry.load_index)
+                                        .unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE),
+                                    site: entry.site_id,
+                                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                                    arg: entry.phase as u64,
+                                },
+                            );
+                            cb(ctx).map(Op::Multiply)
+                        }
                         PipelineCallback::Clamp(cb) => {
+                            let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                                fablex_bridge_api::breadcrumbs::Boundary::PipelineHandler,
+                                fablex_bridge_api::breadcrumbs::Mark {
+                                    mod_ix: u16::try_from(entry.load_index)
+                                        .unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE),
+                                    site: entry.site_id,
+                                    frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                                    t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                                    arg: entry.phase as u64,
+                                },
+                            );
                             cb(ctx).map(|(min, max)| Op::Clamp { min, max })
                         }
                         PipelineCallback::Validate(_) | PipelineCallback::PostCommit(_) => None,
@@ -836,6 +901,17 @@ impl PipelineRegistry {
                 continue;
             }
             if let PipelineCallback::PostCommit(cb) = &entry.callback {
+                let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
+                    fablex_bridge_api::breadcrumbs::Boundary::PipelineHandler,
+                    fablex_bridge_api::breadcrumbs::Mark {
+                        mod_ix: u16::try_from(entry.load_index)
+                            .unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE),
+                        site: entry.site_id,
+                        frame: fablex_bridge_api::breadcrumbs::current_frame(),
+                        t_us: fablex_bridge_api::breadcrumbs::now_us(),
+                        arg: entry.phase as u64,
+                    },
+                );
                 cb(ctx, &outcome);
             }
         }

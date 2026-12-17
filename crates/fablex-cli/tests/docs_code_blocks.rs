@@ -385,7 +385,14 @@ fn fill_manifest_excerpt(mut obj: serde_json::Map<String, Value>) -> Value {
         ("schema_version", Value::from(1)),
         ("name", Value::from("Example")),
         ("version", Value::from("1.0.0")),
-        ("abi_version", Value::from("0.2")),
+        (
+            "abi_version",
+            Value::from(format!(
+                "{}.{}",
+                fablex_abi::FABLEX_ABI_MAJOR,
+                fablex_abi::FABLEX_ABI_MINOR
+            )),
+        ),
     ] {
         obj.entry(k).or_insert(v);
     }

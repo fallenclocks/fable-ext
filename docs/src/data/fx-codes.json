@@ -1189,5 +1189,23 @@
     ],
     "author_fix": "Store less per actor; keep large shared data in the mod's global co-save.",
     "audience": "author"
+  },
+  {
+    "code": "FX-W430",
+    "title": "A mod was temporarily suspended after repeated errors",
+    "meaning": "The supervisor paused the named mod for a short window after repeated faults so the rest of the game keeps running. Its registrations and co-save data are kept and it will resume automatically.",
+    "player_steps": [
+      "Keep playing; if the mod keeps causing trouble, update or disable it and report the log to its author."
+    ],
+    "author_fix": "Check the preceding fault entries in `_runtime/logs/fablex.jsonl` and fix the recurring error, invalid call, or slow run.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-I430",
+    "title": "A suspended mod resumed running",
+    "meaning": "The mod's temporary suspension window ended and the supervisor resumed its callbacks and pipeline handlers.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
   }
 ]

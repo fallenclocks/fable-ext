@@ -18,6 +18,7 @@ pub mod load_order;
 pub mod manifest;
 pub mod multiplexer;
 pub mod patch;
+pub mod patch_plan;
 pub mod pipeline;
 pub mod required_ids;
 pub mod rollback;
@@ -71,6 +72,10 @@ pub use patch::{
     AttrEqualsGuard, ModIdOrList, ModPatch, OnMissing, PatchApplyResult, PatchDocument,
     PatchEngine, PatchOpKind, PatchOperation, ProvenanceStep, ProvenanceTrace, WhenGuard,
     PATCH_SCHEMA_VERSION,
+};
+pub use patch_plan::{
+    CellRef, PatchPlan, PatchTarget, PlannedCell, PlannedContribution, PlannedOp,
+    PlannedStructuralOp, SelectError, StructuralOutcome, WriteError, PATCH_PLAN_SCHEMA,
 };
 pub use pipeline::{
     ClampFn, NumberFn, PipelineCallback, PipelineError, PipelineHandle, PipelineOutcome,

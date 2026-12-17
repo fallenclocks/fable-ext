@@ -15,7 +15,7 @@ Declare your entry script and optional sandbox limits in `manifest.json`:
   "mod_id": "guild_bounty_tracker",
   "name": "Guild Bounty Tracker",
   "version": "1.0.0",
-  "abi_version": "0.2",
+  "abi_version": "0.3",
   "tiers": {
     "scripts": ["scripts/init.lua"]
   },

@@ -1068,7 +1068,7 @@ mod field_id_tests {
             "mod_id": "mm",
             "name": "mm",
             "version": "1.0.0",
-            "abi_version": "0.2",
+            "abi_version": "0.3",
             "requires_ids": ids,
         });
         if plugins {
@@ -1111,7 +1111,7 @@ mod field_id_tests {
                 "mod_id": id,
                 "name": id,
                 "version": "1.0.0",
-                "abi_version": "0.2",
+                "abi_version": "0.3",
                 "pipeline_overrides": ["economy.price"],
             });
             fs::write(
@@ -1195,7 +1195,7 @@ mod field_id_tests {
                 "mod_id": "weak_mod",
                 "name": "Weak Mod",
                 "version": "1.0.0",
-                "abi_version": "0.2"
+                "abi_version": "0.3"
             }))
             .unwrap(),
         )
@@ -1217,7 +1217,7 @@ mod field_id_tests {
                 "mod_id": "weak_mod",
                 "name": "Weak Mod",
                 "version": "1.0.0",
-                "abi_version": "0.2",
+                "abi_version": "0.3",
                 "required_capabilities": ["patch.set_if_default"]
             }))
             .unwrap(),

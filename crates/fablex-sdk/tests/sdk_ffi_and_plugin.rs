@@ -195,6 +195,9 @@ impl FakeHostState {
             morph_get: None,
             morph_value: None,
             morph_clear: None,
+            pipeline_register: None,
+            pipeline_remove: None,
+            pipeline_constant: None,
         }
     }
 

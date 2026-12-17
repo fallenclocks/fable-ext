@@ -63,14 +63,24 @@ pub const SNAPSHOT_NAMES: [&str; 4] = [
     "environment.json",
 ];
 
-/// A running crashwatch session on either runtime.
+/// A running crashwatch session on either runtime, paired with the Stage 0 shared-memory
+/// breadcrumb mapping (`F-52`).
 #[derive(Debug)]
-pub(crate) enum CrashWatch {
-    /// FableExt's own crashwatch.
+pub(crate) struct CrashWatch {
     #[cfg(windows)]
+    inner: CrashWatchInner,
+    #[cfg(windows)]
+    _breadcrumbs: Option<crate::causal::win_shm::WinBreadcrumbSession>,
+    #[cfg(not(windows))]
+    _marker: (),
+}
+
+#[cfg(windows)]
+#[derive(Debug)]
+enum CrashWatchInner {
+    /// FableExt's own crashwatch.
     Fablex(CrashWatchSession),
     /// Sledgehammer's crashwatch.
-    #[cfg(windows)]
     Sledgehammer(sledgehammer_seh::crashwatch::Session),
 }
 
@@ -81,13 +91,23 @@ impl CrashWatch {
     pub fn start(runtime: CoreRuntime, crash_reports_dir: &Path) -> Option<Self> {
         #[cfg(windows)]
         {
+            let breadcrumbs = crate::causal::win_shm::WinBreadcrumbSession::start_for_current_pid();
+            let bc_name = breadcrumbs.as_ref().map(|b| b.mapping_name().to_owned());
             if !runtime.runs_on_sledgehammer(crate::SledgehammerPart::Crashwatch) {
-                return CrashWatchSession::start(crash_reports_dir).map(Self::Fablex);
+                return CrashWatchSession::start(crash_reports_dir, bc_name.as_deref()).map(
+                    |session| Self {
+                        inner: CrashWatchInner::Fablex(session),
+                        _breadcrumbs: breadcrumbs,
+                    },
+                );
             }
             match sledgehammer_seh::crashwatch::Session::start(&sledgehammer_config(
                 crash_reports_dir,
             )) {
-                Ok(session) => Some(Self::Sledgehammer(session)),
+                Ok(session) => Some(Self {
+                    inner: CrashWatchInner::Sledgehammer(session),
+                    _breadcrumbs: breadcrumbs,
+                }),
                 Err(e) => {
                     tracing::warn!("crashwatch did not start: {e}");
                     None
@@ -103,11 +123,10 @@ impl CrashWatch {
 
     /// Replaces the four snapshots that go into every report.
     pub fn update_snapshots(&self, load_order: &str, mod_graph: &str, domains: &str, env: &str) {
-        match self {
-            #[cfg(windows)]
-            Self::Fablex(s) => s.update_snapshots(load_order, mod_graph, domains, env),
-            #[cfg(windows)]
-            Self::Sledgehammer(s) => {
+        #[cfg(windows)]
+        match &self.inner {
+            CrashWatchInner::Fablex(s) => s.update_snapshots(load_order, mod_graph, domains, env),
+            CrashWatchInner::Sledgehammer(s) => {
                 for (slot, (name, contents)) in SNAPSHOT_NAMES
                     .iter()
                     .zip([load_order, mod_graph, domains, env])
@@ -118,24 +137,23 @@ impl CrashWatch {
                     }
                 }
             }
-            #[cfg(not(windows))]
-            _ => {
-                let _ = (load_order, mod_graph, domains, env);
-            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (load_order, mod_graph, domains, env);
         }
     }
 
     /// Adds a line to the report's recent log. Allocation-free and lock-free.
     pub fn push_log(&self, line: &str) {
-        match self {
-            #[cfg(windows)]
-            Self::Fablex(s) => s.push_log(line),
-            #[cfg(windows)]
-            Self::Sledgehammer(s) => s.push_log(line),
-            #[cfg(not(windows))]
-            _ => {
-                let _ = line;
-            }
+        #[cfg(windows)]
+        match &self.inner {
+            CrashWatchInner::Fablex(s) => s.push_log(line),
+            CrashWatchInner::Sledgehammer(s) => s.push_log(line),
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = line;
         }
     }
 
@@ -143,13 +161,14 @@ impl CrashWatch {
     /// Returns `true` when it took the slot back.
     #[must_use]
     pub fn reassert_filter(&self) -> bool {
-        match self {
-            #[cfg(windows)]
-            Self::Fablex(s) => s.reassert_filter(),
-            #[cfg(windows)]
-            Self::Sledgehammer(s) => s.reassert_filter(),
-            #[cfg(not(windows))]
-            _ => false,
+        #[cfg(windows)]
+        match &self.inner {
+            CrashWatchInner::Fablex(s) => s.reassert_filter(),
+            CrashWatchInner::Sledgehammer(s) => s.reassert_filter(),
+        }
+        #[cfg(not(windows))]
+        {
+            false
         }
     }
 }

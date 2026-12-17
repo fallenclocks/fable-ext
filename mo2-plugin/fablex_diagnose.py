@@ -252,14 +252,16 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
     def _inspect_crash_zip(zip_name: str, paths: list[Path]) -> _DiagnoseProblem:
         primary = paths[0]
         attribution: dict[str, Any] = {}
+        causal: dict[str, Any] | None = None
         parse_note = ""
 
         try:
             with zipfile.ZipFile(primary, "r") as zf:
+                names = zf.namelist()
                 attr_entry = next(
                     (
                         n
-                        for n in zf.namelist()
+                        for n in names
                         if Path(n.replace("\\", "/")).name.lower() == "attribution.json"
                     ),
                     None,
@@ -271,21 +273,57 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
                     parsed = json.loads(raw)
                     if isinstance(parsed, dict):
                         attribution = parsed
+
+                causal_entry = next(
+                    (
+                        n
+                        for n in names
+                        if Path(n.replace("\\", "/")).name.lower() == "causal.json"
+                    ),
+                    None,
+                )
+                if causal_entry is not None:
+                    with zf.open(causal_entry) as fh:
+                        raw_causal = fh.read(_MAX_ATTRIBUTION_BYTES).decode("utf-8", errors="replace")
+                    parsed_causal = json.loads(raw_causal)
+                    if isinstance(parsed_causal, dict):
+                        causal = parsed_causal
         except (OSError, zipfile.BadZipFile, json.JSONDecodeError) as exc:
             parse_note = f"Could not inspect bundle details: {exc}"
 
         # The runtime writes ``error_code``; older bundles and tests use ``code``.
         code = str(attribution.get("error_code") or attribution.get("code") or "FX-E405")
-        mod_id = str(attribution.get("mod_id") or "").strip()
+        # FableExt writes ``mod_id``; Sledgehammer's crashwatch writes ``owner`` (F-53).
+        mod_id = str(attribution.get("mod_id") or attribution.get("owner") or "").strip()
+        if mod_id.lower() == "unknown":
+            mod_id = ""
         mods = attribution.get("mods")
         mods_list = [str(m) for m in mods] if isinstance(mods, list) else ([mod_id] if mod_id else [])
-        callback_site = str(attribution.get("callback_site") or "").strip()
+        callback_site = str(
+            attribution.get("callback_site") or attribution.get("site") or ""
+        ).strip()
         exc_code = str(attribution.get("exception_code") or "").strip()
         what = str(attribution.get("what") or "").strip()
         why = str(attribution.get("why") or "").strip()
         how_to_fix = str(attribution.get("how_to_fix") or "").strip()
 
-        target_label = mod_id or (", ".join(mods_list) if mods_list else "unknown mod")
+        causal_suspects: list[dict[str, Any]] = []
+        causal_note = ""
+        if isinstance(causal, dict):
+            raw_suspects = causal.get("suspects")
+            if isinstance(raw_suspects, list):
+                causal_suspects = [s for s in raw_suspects if isinstance(s, dict)]
+            raw_note = causal.get("note")
+            if isinstance(raw_note, str) and raw_note.strip():
+                causal_note = raw_note.strip()
+
+        top_suspect = str(causal_suspects[0].get("mod_id") or "").strip() if causal_suspects else ""
+        target_label = (
+            mod_id
+            or (", ".join(mods_list) if mods_list else "")
+            or top_suspect
+            or "unknown mod"
+        )
         short_desc = f"[{code}] Recent FableExt crash report ({target_label}): {zip_name}"
 
         details: list[str] = [
@@ -299,6 +337,30 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
             details.append(f"Callback site: {callback_site}")
         if exc_code:
             details.append(f"Exception code: {exc_code}")
+        if causal is not None:
+            if causal_suspects:
+                details.append("Causal suspects:")
+                for idx, suspect in enumerate(causal_suspects, start=1):
+                    s_mod = str(suspect.get("mod_id") or "unknown").strip()
+                    s_link = str(suspect.get("link") or "unknown").strip()
+                    s_boundary = str(suspect.get("boundary") or "").strip()
+                    s_site = str(suspect.get("site") or "").strip()
+                    s_age_us = suspect.get("age_us")
+                    reason_parts: list[str] = []
+                    if s_boundary and s_site:
+                        reason_parts.append(f"{s_boundary} at {s_site}")
+                    elif s_boundary:
+                        reason_parts.append(s_boundary)
+                    elif s_site:
+                        reason_parts.append(s_site)
+                    if isinstance(s_age_us, (int, float)) and s_age_us > 0:
+                        reason_parts.append(f"{s_age_us / 1000.0:.1f} ms before crash")
+                    reason = f" ({', '.join(reason_parts)})" if reason_parts else ""
+                    details.append(f"  {idx}. {s_mod} — {s_link}{reason}")
+            else:
+                details.append(
+                    f"Causal summary: {causal_note or 'No mod was active near this crash.'}"
+                )
         if what:
             details.append(f"What happened: {what}")
         if why:

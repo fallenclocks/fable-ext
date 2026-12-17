@@ -79,6 +79,8 @@ pub struct CrashBundleData {
     pub environment_json: String,
     /// Chronological structured JSONL lines (capped at [`RING_BUFFER_CAPACITY`] = 250).
     pub recent_logs: Vec<String>,
+    /// Optional serialized `causal.json` (`fablex.causal-summary/1`, `F-52`).
+    pub causal_json: Option<String>,
 }
 
 /// Single fixed-size entry inside the lock-free shared-memory 250-log ring buffer.
@@ -463,6 +465,7 @@ impl CrashSharedMemory {
             domains_json: read_fixed(&self.domains_json, &self.domains_len, "{}"),
             environment_json: read_fixed(&self.environment_json, &self.environment_len, "{}"),
             recent_logs: logs,
+            causal_json: None,
         }
     }
 }
@@ -658,6 +661,13 @@ pub fn pack_crash_report_zip(
         .map_err(io::Error::other)?;
     writer.write_all(jsonl.as_bytes())?;
 
+    if let Some(ref causal_json) = data.causal_json {
+        writer
+            .start_file("causal.json", opts)
+            .map_err(io::Error::other)?;
+        writer.write_all(causal_json.as_bytes())?;
+    }
+
     writer.finish().map_err(io::Error::other)?;
     Ok(zip_path)
 }
@@ -837,7 +847,10 @@ pub(crate) mod win_host {
     unsafe impl Sync for CrashWatchSession {}
 
     impl CrashWatchSession {
-        pub fn start(crash_reports_dir: &std::path::Path) -> Option<Self> {
+        pub fn start(
+            crash_reports_dir: &std::path::Path,
+            breadcrumbs_name: Option<&str>,
+        ) -> Option<Self> {
             // SAFETY: No preconditions.
             let pid = unsafe { GetCurrentProcessId() };
             let nonce = std::time::SystemTime::now()
@@ -932,9 +945,11 @@ pub(crate) mod win_host {
                     .arg("--done-event")
                     .arg(&done_name)
                     .arg("--crash-dir")
-                    .arg(crash_reports_dir)
-                    .spawn()
-                    .ok()
+                    .arg(crash_reports_dir);
+                if let Some(bc_name) = breadcrumbs_name {
+                    cmd.arg("--breadcrumbs").arg(bc_name);
+                }
+                cmd.spawn().ok()
             });
 
             // SAFETY: The view stays mapped until `Drop`, which clears this pointer first.

@@ -9,6 +9,7 @@ description = "Adapter between ForzaTech .bxml documents and the engine-agnostic
 [dependencies]
 fablex-scene.workspace = true
 forzatech-formats.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

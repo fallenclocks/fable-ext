@@ -66,6 +66,29 @@ FablexStatus fake_cosave_set(void*, FablexStr, FablexStr, FablexBytes v) {
   return FablexStatus_Ok;
 }
 
+uint64_t g_last_pipe_handle = 0;
+uint32_t g_last_pipe_phase = 99;
+double g_last_pipe_value = 0.0;
+
+FablexStatus fake_pipeline_register(void*, FablexStr, FablexStr, uint32_t phase, int32_t, uint32_t,
+                                    FablexPipelineCallbackFn, void*, uint64_t* out_handle) {
+  g_last_pipe_phase = phase;
+  *out_handle = ++g_last_pipe_handle;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_pipeline_constant(void*, FablexStr, FablexStr, uint32_t phase, int32_t, uint32_t,
+                                    double value, double, uint64_t* out_handle) {
+  g_last_pipe_phase = phase;
+  g_last_pipe_value = value;
+  *out_handle = ++g_last_pipe_handle;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_pipeline_remove(void*, FablexStr, uint64_t handle) {
+  return handle == g_last_pipe_handle ? FablexStatus_Ok : FablexStatus_ErrNotFound;
+}
+
 FablexHostApi full_host() {
   FablexHostApi h{};
   h.struct_size = sizeof(FablexHostApi);
@@ -77,6 +100,9 @@ FablexHostApi full_host() {
   h.get_config_toml = fake_config;
   h.cosave_get = fake_cosave_get;
   h.cosave_set = fake_cosave_set;
+  h.pipeline_register = fake_pipeline_register;
+  h.pipeline_remove = fake_pipeline_remove;
+  h.pipeline_constant = fake_pipeline_constant;
   return h;
 }
 
@@ -136,6 +162,20 @@ int main() {
   }) == FablexStatus_Ok);
   CHECK(h.emit("t", "{\"a\":1}") == FablexStatus_Ok);
   CHECK(got == "t={\"a\":1}");
+
+  // Value pipeline wrappers (ABI 0.3).
+  auto ph = h.pipeline_constant("economy.price", FABLEX_PIPELINE_PHASE_ADDITIVE, 12.5);
+  CHECK(ph.has_value() && *ph == 1);
+  CHECK(g_last_pipe_phase == FABLEX_PIPELINE_PHASE_ADDITIVE && g_last_pipe_value == 12.5);
+  CHECK(h.pipeline_remove(*ph) == FablexStatus_Ok);
+  auto rh = h.pipeline_register(
+      "economy.price", FABLEX_PIPELINE_PHASE_MULTIPLICATIVE,
+      [](void*, FablexStr, double, double, FablexStr, FablexPipelineOutput* out) {
+        out->contributed = true;
+        out->value = 1.5;
+      });
+  CHECK(rh.has_value() && *rh == 2);
+  CHECK(h.pipeline_remove(*rh) == FablexStatus_Ok);
 
   // An older, shorter host table: functions past its end report "not found" and are
   // never read.

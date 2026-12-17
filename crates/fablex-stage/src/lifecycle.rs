@@ -126,6 +126,12 @@ fn forward(kind: LifecycleKind, args: [u64; 8]) -> u64 {
     // reuse the buffer it was given.
     let path_arg = PATH_ARGS.lock().unwrap_or_else(|e| e.into_inner())[kind.index()];
     let path = path_arg.and_then(|p| read_path(args[usize::from(p.index)], p.encoding));
+    let save_guard = if kind == LifecycleKind::Saved {
+        fablex_bridge_api::save_boundary()
+            .enter_save(fablex_bridge_api::SaveKind::Unknown, path.clone())
+    } else {
+        None
+    };
     let original = ORIGINALS[kind.index()].load(Ordering::Acquire);
     let result = if original == 0 {
         0
@@ -138,6 +144,9 @@ fn forward(kind: LifecycleKind, args: [u64; 8]) -> u64 {
             args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7],
         )
     };
+    if let Some(guard) = save_guard {
+        guard.finish(true);
+    }
     push_event(LifecycleEvent { kind, path });
     result
 }
@@ -432,5 +441,61 @@ mod tests {
         assert_eq!(events.len(), MAX_QUEUED);
         assert_eq!(events.last().unwrap().kind, LifecycleKind::WorldLoaded);
         assert!(drain_events().is_empty());
+    }
+
+    #[test]
+    fn save_detour_fires_before_original_then_after_on_save_boundary() {
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        static TRACE: StdMutex<Vec<&'static str>> = StdMutex::new(Vec::new());
+
+        extern "C" fn fake_save(
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+        ) -> u64 {
+            TRACE.lock().unwrap().push("original");
+            42
+        }
+
+        TRACE.lock().unwrap().clear();
+        let _ = drain_events();
+        let bus = fablex_bridge_api::save_boundary();
+        let h_before = bus.on_before_save(
+            0,
+            Arc::new(|_| {
+                TRACE.lock().unwrap().push("before");
+            }),
+        );
+        let h_after = bus.on_after_save(
+            0,
+            Arc::new(|ctx| {
+                if ctx.succeeded {
+                    TRACE.lock().unwrap().push("after:ok");
+                } else {
+                    TRACE.lock().unwrap().push("after:fail");
+                }
+            }),
+        );
+
+        let prev = ORIGINALS[LifecycleKind::Saved.index()]
+            .swap(fake_save as *const () as usize, Ordering::AcqRel);
+        let ret = detour_save(0, 0, 0, 0, 0, 0, 0, 0);
+        ORIGINALS[LifecycleKind::Saved.index()].store(prev, Ordering::Release);
+        bus.unregister_before_save(h_before);
+        bus.unregister_after_save(h_after);
+
+        assert_eq!(ret, 42);
+        assert_eq!(
+            *TRACE.lock().unwrap(),
+            vec!["before", "original", "after:ok"]
+        );
+        let events = drain_events();
+        assert!(events.iter().any(|e| e.kind == LifecycleKind::Saved));
     }
 }

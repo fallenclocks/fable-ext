@@ -36,6 +36,7 @@ mod win_crashwatch {
         trigger_event: String,
         done_event: String,
         crash_dir: PathBuf,
+        breadcrumbs_name: Option<String>,
     }
 
     fn parse_args() -> Result<CrashWatchArgs, String> {
@@ -44,6 +45,7 @@ mod win_crashwatch {
         let mut trigger_event: Option<String> = None;
         let mut done_event: Option<String> = None;
         let mut crash_dir: Option<PathBuf> = None;
+        let mut breadcrumbs_name: Option<String> = None;
 
         let mut iter = std::env::args().skip(1);
         while let Some(flag) = iter.next() {
@@ -61,6 +63,7 @@ mod win_crashwatch {
                 "--trigger-event" => trigger_event = Some(val),
                 "--done-event" => done_event = Some(val),
                 "--crash-dir" => crash_dir = Some(PathBuf::from(val)),
+                "--breadcrumbs" => breadcrumbs_name = Some(val),
                 other => return Err(format!("unknown argument {other}")),
             }
         }
@@ -71,6 +74,7 @@ mod win_crashwatch {
             trigger_event: trigger_event.ok_or("missing --trigger-event")?,
             done_event: done_event.ok_or("missing --done-event")?,
             crash_dir: crash_dir.ok_or("missing --crash-dir")?,
+            breadcrumbs_name,
         })
     }
 
@@ -178,12 +182,30 @@ mod win_crashwatch {
         if wait_res == WAIT_OBJECT_0 {
             if shm.magic.load(Ordering::Acquire) == CRASH_SHM_MAGIC {
                 let tid = shm.faulting_thread_id.load(Ordering::Acquire);
+                let exc_code = shm.exception_code.load(Ordering::Acquire);
+                let exc_addr = shm.exception_address.load(Ordering::Acquire);
                 let exc_ptrs_addr = shm.exception_pointers_addr.load(Ordering::Acquire);
-                let bundle = shm.to_bundle_data();
+                let mut bundle = shm.to_bundle_data();
 
                 let tmp_dmp = args.crash_dir.join(format!(".tmp_crash_{}.dmp", args.pid));
                 let _ = std::fs::create_dir_all(&args.crash_dir);
                 write_minidump(host_proc, args.pid, tid, exc_ptrs_addr, &tmp_dmp);
+
+                let bc_name = args.breadcrumbs_name.clone().unwrap_or_else(|| {
+                    fablex_core::causal::win_shm::default_pid_mapping_name(args.pid)
+                });
+                let guarded = (bundle.attribution.mod_id != "unknown")
+                    .then_some(bundle.attribution.mod_id.as_str());
+                bundle.causal_json = fablex_core::causal::win_shm::build_causal_json_from_mapping(
+                    host_proc,
+                    &bc_name,
+                    exc_code,
+                    exc_addr,
+                    tid,
+                    guarded,
+                    &bundle.load_order_json,
+                    &bundle.environment_json,
+                );
 
                 let dmp_bytes = std::fs::read(&tmp_dmp).unwrap_or_default();
                 let _ = std::fs::remove_file(&tmp_dmp);
@@ -257,10 +279,14 @@ fn main() {
     #[cfg(windows)]
     {
         // A session started on `[core] runtime = "sledgehammer"` has Sledgehammer's
-        // shared-memory layout; its watcher is Sledgehammer's, under this file name.
+        // shared-memory layout; its watcher is Sledgehammer's, under this file name,
+        // with our F-54 / S-12 pre-pack hook attaching `causal.json`.
         if sledgehammer_session() {
-            std::process::exit(sledgehammer_seh::crashwatch::watcher::run(
+            std::process::exit(sledgehammer_seh::crashwatch::watcher::run_with_hook(
                 "fablex-crashwatch",
+                |ctx| {
+                    fablex_core::causal::win_shm::attach_causal_to_sledgehammer_bundle(ctx);
+                },
             ));
         }
         std::process::exit(win_crashwatch::run());

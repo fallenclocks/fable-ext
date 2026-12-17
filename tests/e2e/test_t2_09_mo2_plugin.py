@@ -294,3 +294,139 @@ def test_t2_09_06_diagnose_surfaces_fx_e_errors_from_live_fablex_check(
     )
     assert "FX-E104" in combined, f"Expected FX-E104 in diagnose descriptions:\n{combined}"
     assert "mod_a" in combined and "mod_b" in combined
+
+
+@pytest.mark.tier2
+def test_t2_09_07_diagnose_reads_causal_json_and_both_runtimes(
+    repo_root: Path,
+    fake_mobase: Mo2ShimEnvironment,
+    tmp_path: Path,
+) -> None:
+    import zipfile
+
+    tree = make_mock_mo2_tree(tmp_path)
+    _game, org = _setup_game_and_org(repo_root, fake_mobase, tree, mods=[])
+    diag = fake_mobase.load_plugins(repo_root / "mo2-plugin" / "fablex_diagnose.py")[0]
+    org.register_plugin_defaults(diag)
+    assert diag.init(org) is True
+    org.setPluginSetting(diag.name(), "run_install_doctor", False)
+
+    crash_dir = tree["crash_reports"]
+    crash_dir.mkdir(parents=True, exist_ok=True)
+
+    def _write_bundle(
+        filename: str,
+        attribution: dict[str, Any],
+        causal: dict[str, Any] | None = None,
+    ) -> Path:
+        zpath = crash_dir / filename
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr("attribution.json", json.dumps(attribution))
+            if causal is not None:
+                zf.writestr("causal.json", json.dumps(causal))
+        return zpath
+
+    # 1. FableExt runtime bundle WITHOUT causal.json (uses mod_id)
+    p1 = _write_bundle(
+        "crash_report_20270218_100001.zip",
+        {
+            "error_code": "FX-E405",
+            "mod_id": "fablex_native_mod",
+            "callback_site": "on_tick",
+            "exception_code": "0xC0000005",
+        },
+    )
+    prob1 = diag._inspect_crash_zip(p1.name, [p1])
+    assert "fablex_native_mod" in prob1.short_desc
+    assert "Attributed mod(s): fablex_native_mod" in prob1.full_desc
+    assert "Causal suspects:" not in prob1.full_desc
+
+    # 2. FableExt runtime bundle WITH causal.json (unattributed guard, ranked suspects)
+    p2 = _write_bundle(
+        "crash_report_20270218_100002.zip",
+        {
+            "error_code": "FX-E405",
+            "mod_id": "unknown",
+            "callback_site": "unhandled",
+            "exception_code": "0xC0000005",
+        },
+        causal={
+            "schema": "fablex.causal-summary/1",
+            "fault": {
+                "exception_code": "0xC0000005",
+                "address": "0x7FF6A1B2C3D4",
+                "module": "Fable.exe",
+                "thread_id": 9124,
+                "frame": 48211,
+                "t_us": 803512044,
+            },
+            "suspects": [
+                {
+                    "mod_id": "oakvale_armory",
+                    "link": "in_flight",
+                    "boundary": "actuator",
+                    "site": "SpawnItem",
+                    "age_us": 0,
+                },
+                {
+                    "mod_id": "better_shops",
+                    "link": "recent",
+                    "boundary": "pipeline_handler",
+                    "site": "economy.price",
+                    "age_us": 412000,
+                },
+            ],
+            "threads": [],
+            "unslotted_threads": 0,
+            "note": None,
+        },
+    )
+    prob2 = diag._inspect_crash_zip(p2.name, [p2])
+    assert "oakvale_armory" in prob2.short_desc
+    assert "Causal suspects:" in prob2.full_desc
+    assert "oakvale_armory — in_flight (actuator at SpawnItem)" in prob2.full_desc
+    assert "better_shops — recent (pipeline_handler at economy.price, 412.0 ms before crash)" in prob2.full_desc
+
+    # 3. Sledgehammer runtime bundle WITHOUT causal.json (uses `owner` instead of `mod_id`)
+    p3 = _write_bundle(
+        "crash_report_20270218_100003.zip",
+        {
+            "code": "FX-E405",
+            "owner": "sh_owner_mod",
+            "site": "on_tick",
+            "exception_code": "0xC0000005",
+        },
+    )
+    prob3 = diag._inspect_crash_zip(p3.name, [p3])
+    assert "sh_owner_mod" in prob3.short_desc
+    assert "Attributed mod(s): sh_owner_mod" in prob3.full_desc
+    assert "Callback site: on_tick" in prob3.full_desc
+
+    # 4. Sledgehammer runtime bundle WITH causal.json and empty suspects (plain note, no guessing)
+    p4 = _write_bundle(
+        "crash_report_20270218_100004.zip",
+        {
+            "code": "FX-E405",
+            "owner": "unknown",
+            "site": "unhandled",
+            "exception_code": "0xC0000005",
+        },
+        causal={
+            "schema": "fablex.causal-summary/1",
+            "fault": {
+                "exception_code": "0xC0000005",
+                "address": "0x7FF6A1B2C3D4",
+                "module": "Fable.exe",
+                "thread_id": 100,
+                "frame": 500,
+                "t_us": 90000000,
+            },
+            "suspects": [],
+            "threads": [],
+            "unslotted_threads": 0,
+            "note": "No mod was active near this crash.",
+        },
+    )
+    prob4 = diag._inspect_crash_zip(p4.name, [p4])
+    assert "unknown mod" in prob4.short_desc
+    assert "No mod was active near this crash." in prob4.full_desc

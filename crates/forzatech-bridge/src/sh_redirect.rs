@@ -47,6 +47,11 @@ impl RedirectPolicy for VfsRedirectPolicy {
     fn redirect(&self, request: &OpenRequest<'_>, open: &mut dyn FnMut(WidePath<'_>)) {
         let raw = request.path();
         let api = request.api();
+        // Level 0 save-folder trigger (F-27): zero heap allocation on the hot path.
+        if api == OpenApi::CreateFileW {
+            let _ = fablex_bridge_api::level0_save_observer()
+                .observe_wide(raw, request.access().writes());
+        }
         // Hot path: no heap allocation unless recon logging is switched on.
         let recon = self.recon.as_deref().filter(|r| r.is_enabled());
         if let Some(recon) = recon {

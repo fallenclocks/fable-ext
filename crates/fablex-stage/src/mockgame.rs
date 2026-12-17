@@ -637,10 +637,21 @@ pub fn run(options: &MockOptions) -> MockReport {
         interop: Arc::clone(host.interop()),
         leases: Arc::clone(host.leases()),
         morphs: Arc::clone(host.morphs()),
+        pipelines: Arc::clone(host.pipelines()),
         interop_state: crate::native_interop::NativeInteropState::default(),
+        pipeline_state: crate::native_pipelines::NativePipelineState::default(),
     });
-    // Declared `provides` of every mod, so undeclared interfaces get FX-W110 as in the game.
+    // Declared `provides` and `pipeline_overrides` of every mod, so native plugins can
+    // register interfaces and declared strong overrides during `on_register`.
     host.declare_interfaces(&mods);
+    {
+        let order: Vec<String> = mods.iter().map(|m| m.mod_id.clone()).collect();
+        host.pipelines().set_load_order(&order);
+        for m in &mods {
+            host.pipelines()
+                .set_declared_overrides(&m.mod_id, m.manifest.pipeline_overrides.iter().cloned());
+        }
+    }
     for m in &mods {
         let (Some(dir), Some(tiers)) = (&m.mod_dir, &m.manifest.tiers) else {
             continue;

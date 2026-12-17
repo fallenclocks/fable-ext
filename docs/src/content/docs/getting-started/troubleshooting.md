@@ -914,4 +914,16 @@ The mod's save data per character, or in total, hit FableExt's limit, so that wr
 
 *For the mod's author:* Store less per actor; keep large shared data in the mod's global co-save.
 
+### `FX-W430`: A mod was temporarily suspended after repeated errors
+
+The supervisor paused the named mod for a short window after repeated faults so the rest of the game keeps running. Its registrations and co-save data are kept and it will resume automatically.
+
+1. Keep playing; if the mod keeps causing trouble, update or disable it and report the log to its author.
+
+*For the mod's author:* Check the preceding fault entries in `_runtime/logs/fablex.jsonl` and fix the recurring error, invalid call, or slow run.
+
+### `FX-I430`: A suspended mod resumed running
+
+The mod's temporary suspension window ended and the supervisor resumed its callbacks and pipeline handlers.
+
 <!-- END GENERATED -->

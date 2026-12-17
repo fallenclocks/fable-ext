@@ -4,6 +4,7 @@
 pub mod addressing;
 pub mod boot;
 pub mod cache_prune;
+pub mod causal;
 pub mod console_window;
 pub mod core_runtime;
 pub mod crash_protocol;
@@ -19,6 +20,8 @@ pub mod native_interop;
 pub mod native_leases;
 pub mod native_loader;
 pub mod native_morphs;
+pub mod native_pipelines;
+pub mod notices;
 pub mod runtime;
 pub mod safety_gate;
 pub mod selftest;
@@ -36,15 +39,16 @@ pub use crash_protocol::{
 pub use hot_reload::{HotReloader, WatchedModRoot};
 pub use isolation::{check_with_isolation, dependents_closure, DisabledMod, IsolatedScene};
 pub use native_loader::{NativeHostContext, NativePluginManager};
+pub use notices::{CoreNotice, NoticeQueue, NoticeSeverity};
 pub use runtime::{
     active_script_host, boot_stage, boot_stage0, boot_stage1, bootstrap_runtime_with_dir,
     disabled_mods, fablex_boot_stage, fablex_bootstrap, fablex_bootstrap_with_mods_dir,
     fablex_frames_ticked, fablex_is_bootstrapped, fablex_notify_game_loaded,
     fablex_notify_game_saved, fablex_notify_game_saving, fablex_notify_world_ready,
-    fablex_shutdown, fablex_tick, frames_ticked, notify_game_loaded, notify_game_saved,
-    notify_game_saving, notify_world_ready, poll_hot_reloads_now, reconcile_pending_cosaves,
-    resolve_mods_dir, shutdown_runtime, tick_runtime, BootStage, FablexUserFlags, StageRuntime,
-    TOPIC_GAME_LOADED, TOPIC_GAME_SAVING,
+    fablex_shutdown, fablex_tick, frames_ticked, notice_history, notify_game_loaded,
+    notify_game_saved, notify_game_saving, notify_world_ready, poll_hot_reloads_now,
+    reconcile_pending_cosaves, resolve_mods_dir, shutdown_runtime, tick_runtime, BootStage,
+    FablexUserFlags, StageRuntime, TOPIC_GAME_LOADED, TOPIC_GAME_SAVING,
 };
 
 /// Crate identifier constant.
@@ -208,7 +212,7 @@ mod tests {
                         "name": "Alpha",
                         "version": "1.0.0",
                         "author": "Test",
-                        "abi_version": "0.2",
+                        "abi_version": "0.3",
                         "tiers": { "scripts": ["scripts/main.lua"] }
                     })
                     .to_string(),
@@ -228,7 +232,7 @@ mod tests {
                         "name": "Broken",
                         "version": "1.0.0",
                         "author": "Test",
-                        "abi_version": "0.2",
+                        "abi_version": "0.3",
                         "tiers": { "scripts": ["scripts/bad.lua"] }
                     })
                     .to_string(),
@@ -764,6 +768,119 @@ mod tests {
     }
 
     #[test]
+    fn level0_file_hook_writes_paired_cosave_without_save_function_hook() {
+        run_isolated("stage_level0_save", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            let saves = tmp.path().join("Saves");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::create_dir_all(&saves).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                format!(
+                    "[boot]\nstage1_fallback_seconds = 0\n[lifecycle]\nsave_dir = '{}'\n",
+                    saves.display()
+                ),
+            )
+            .unwrap();
+            lua_mod(
+                &mods_dir,
+                "level0_mod",
+                "function on_save() fablex.cosave.set('note', 'from_level0') end\n",
+            );
+
+            let _ = shutdown_runtime();
+            let _ = crate::lifecycle::drain_events();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+
+            // Simulate the game writing a save inside `save_dir` through the file hook only
+            // (no `game.save_game` hook installed, no `notify_game_saved` called).
+            let slot = saves.join("slot1.sav");
+            let observed = fablex_bridge_api::level0_save_observer().observe_path(&slot, true);
+            assert_eq!(observed, Some(fablex_bridge_api::SaveFileEventKind::Write));
+            fs::write(&slot, b"level0-mock-save-bytes").unwrap();
+
+            // Tick frames so the Level 0 observer starts `.pending` and the reconciler binds it
+            // once the file's stat settles.
+            forzatech_bridge::frame::on_present();
+            forzatech_bridge::frame::on_present();
+
+            let sidecar = saves.join("slot1.fablex");
+            assert!(
+                sidecar.is_file(),
+                "Level 0 trigger must produce slot1.fablex"
+            );
+            let expected_hash = fablex_sdk::hash_file_sha256(&slot).unwrap();
+            let hdr = fablex_sdk::CoSaveStore::read_header_from_file(&sidecar).unwrap();
+            assert_eq!(hdr.save_hash, Some(expected_hash));
+            let store = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
+            assert_eq!(
+                store
+                    .scoped("level0_mod")
+                    .unwrap()
+                    .get_json::<String>("note")
+                    .unwrap()
+                    .as_deref(),
+                Some("from_level0")
+            );
+
+            forzatech_bridge::frame::on_process_exit();
+        });
+    }
+
+    #[test]
+    fn suspension_produces_exactly_one_core_notice() {
+        run_isolated("stage_suspend_notice", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\n\
+                 [supervisor]\nstrikes_to_suspend = 3\nsuspend_frames = 4\nmax_suspensions = 2\n",
+            )
+            .unwrap();
+            lua_mod(
+                &mods_dir,
+                "noisy_mod",
+                "function on_tick(dt) error('boom') end\n",
+            );
+
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            // Frame 1 boots Stage 1; ticks 1..=3 trigger 3 script errors -> suspension on tick 3.
+            for _ in 0..4 {
+                forzatech_bridge::frame::on_present();
+            }
+            let susp: Vec<_> = notice_history()
+                .into_iter()
+                .filter(|n| n.code == "FX-W430" && n.mod_id.as_deref() == Some("noisy_mod"))
+                .collect();
+            assert_eq!(
+                susp.len(),
+                1,
+                "a suspension must produce exactly one FX-W430 notice, got {susp:?}"
+            );
+
+            // Advance past suspend_frames so it resumes cleanly and emits one FX-I430 notice.
+            for _ in 0..5 {
+                forzatech_bridge::frame::on_present();
+            }
+            let resumed: Vec<_> = notice_history()
+                .into_iter()
+                .filter(|n| n.code == "FX-I430" && n.mod_id.as_deref() == Some("noisy_mod"))
+                .collect();
+            assert_eq!(
+                resumed.len(),
+                1,
+                "resuming must produce exactly one FX-I430 notice, got {resumed:?}"
+            );
+            forzatech_bridge::frame::on_process_exit();
+        });
+    }
+
+    #[test]
     fn stage1_fallback_runs_without_present() {
         run_isolated("stage_fallback", || {
             let tmp = tempdir().unwrap();
@@ -1195,5 +1312,141 @@ mod tests {
             );
             shutdown_runtime();
         });
+    }
+
+    #[test]
+    fn breadcrumb_arena_records_lua_pipeline_vfs_cosave_and_supervisor_sequence() {
+        use fablex_bridge_api::breadcrumbs::{
+            clear_global, install_global, Boundary, BreadcrumbBacking, BreadcrumbRegion,
+        };
+        use fablex_bridge_api::{HookContext, HookPoint, OverrideSource, VPath};
+        use std::sync::Arc;
+
+        let region: Arc<BreadcrumbRegion> = Arc::new(BreadcrumbRegion::default());
+        install_global(Arc::clone(&region) as Arc<dyn BreadcrumbBacking>);
+        fablex_bridge_api::breadcrumbs::set_load_order(&["crumb_mod".to_owned()]);
+
+        // 1. VFS serve point crumb attributed to `crumb_mod`.
+        let tmp = tempdir().unwrap();
+        let mod_asset = tmp.path().join("FableExtMods/crumb_mod/assets/sword.bxml");
+        fs::create_dir_all(mod_asset.parent().unwrap()).unwrap();
+        fs::write(&mod_asset, b"override").unwrap();
+        let vfs = forzatech_bridge::VfsOverrideTable::new(None);
+        vfs.mount(
+            &VPath::new("data/sword.bxml").unwrap(),
+            &OverrideSource::file_path(mod_asset),
+        )
+        .unwrap();
+        assert!(vfs.resolve_open_path(r"C:\Game\data\sword.bxml").is_some());
+
+        // 2. Pipeline handler crumb attributed to `crumb_mod`.
+        let pipelines = fablex_scene::PipelineRegistry::new();
+        pipelines.set_load_order(&["crumb_mod".to_owned()]);
+        pipelines
+            .register(
+                "crumb_mod",
+                "economy.price",
+                fablex_scene::PipelineCallback::Add(Arc::new(|_| Some(5.0))),
+            )
+            .unwrap();
+        let out = pipelines.evaluate("economy.price", 10.0, &HookContext::new(HookPoint::Tick));
+        assert_eq!(out.value, 15.0);
+
+        // 3. Lua callback + co-save + supervisor suspension crumbs via ScriptHost.
+        let bridge = Arc::new(fablex_bridge_api::MockEngineBridge::new());
+        let host = fablex_script::ScriptHost::new(fablex_script::ScriptHostOptions {
+            engine_bridge: bridge,
+            multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: Arc::new(std::sync::Mutex::new(fablex_sdk::CoSaveStore::new())),
+            config_override_dir: None,
+        });
+        host.set_supervisor_policy(fablex_script::SupervisorPolicy {
+            window_frames: 600,
+            strikes_to_suspend: 2,
+            suspend_frames: 5,
+            max_suspensions: 2,
+            forgive_frames: 36_000,
+        });
+        host.load_inline_mod(
+            "crumb_mod",
+            "scripts/main.lua",
+            "local n = 0\nfunction on_tick()\n  n = n + 1\n  fablex.cosave.set('n', n)\n  if n <= 2 then error('trip') end\nend\n",
+            None,
+            None,
+        )
+        .unwrap();
+        let _ = host.run_frame(0.016);
+        let _ = host.run_frame(0.016);
+
+        let snap = region.arena.snapshot();
+        clear_global();
+
+        let boundaries: Vec<u8> = snap
+            .iter()
+            .flat_map(|r| r.crumbs.iter().map(|c| c.boundary))
+            .collect();
+        assert!(
+            boundaries.contains(&(Boundary::VfsServe as u8)),
+            "expected VfsServe crumb, saw {boundaries:?}"
+        );
+        assert!(
+            boundaries.contains(&(Boundary::PipelineHandler as u8)),
+            "expected PipelineHandler crumb, saw {boundaries:?}"
+        );
+        assert!(
+            boundaries.contains(&(Boundary::LuaCallback as u8)),
+            "expected LuaCallback crumb, saw {boundaries:?}"
+        );
+        assert!(
+            boundaries.contains(&(Boundary::CoSave as u8)),
+            "expected CoSave crumb, saw {boundaries:?}"
+        );
+        assert!(
+            boundaries.contains(&(Boundary::Supervisor as u8)),
+            "expected Supervisor crumb, saw {boundaries:?}"
+        );
+        assert!(
+            snap.iter()
+                .flat_map(|r| r.crumbs.iter())
+                .all(|c| c.mod_ix == 0),
+            "every crumb in single-mod scenario must resolve to mod_ix 0"
+        );
+    }
+
+    #[test]
+    fn crash_bundle_zip_includes_causal_json_when_provided() {
+        let tmp = tempdir().unwrap();
+        let shm = CrashSharedMemory::new_boxed();
+        let mut bundle = shm.to_bundle_data();
+        bundle.causal_json = Some(
+            serde_json::json!({
+                "schema": crate::causal::CAUSAL_SUMMARY_SCHEMA,
+                "fault": {
+                    "exception_code": "0xC0000005",
+                    "address": "0x1000",
+                    "module": "Fable.exe",
+                    "thread_id": 1,
+                    "frame": 10,
+                    "t_us": 500
+                },
+                "suspects": [],
+                "threads": [],
+                "unslotted_threads": 0,
+                "note": crate::causal::NO_SUSPECT_NOTE
+            })
+            .to_string(),
+        );
+        let zip_path = pack_crash_report_zip(tmp.path(), b"MDMP", &bundle).unwrap();
+        let file = fs::File::open(&zip_path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        let mut causal_str = String::new();
+        archive
+            .by_name("causal.json")
+            .unwrap()
+            .read_to_string(&mut causal_str)
+            .unwrap();
+        let parsed: crate::causal::CausalSummary = serde_json::from_str(&causal_str).unwrap();
+        assert_eq!(parsed.schema, crate::causal::CAUSAL_SUMMARY_SCHEMA);
+        assert_eq!(parsed.note.as_deref(), Some(crate::causal::NO_SUSPECT_NOTE));
     }
 }

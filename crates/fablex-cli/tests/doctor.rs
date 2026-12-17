@@ -626,26 +626,32 @@ fn cosave_older_than_its_save_is_reported() {
     let r = doctor(&game);
     assert!(r.checks.iter().all(|c| c.id != "cosave_sync"));
 
-    write(&saves.join("slot1.sav"), b"save");
-    write(&saves.join("slot1.sav.fablex"), b"FXCS");
-    write(&saves.join("slot2.sav"), b"save");
-    write(&saves.join("slot2.sav.fablex"), b"FXCS");
-    let r = doctor(&game);
-    assert_eq!(check(&r, "cosave_sync").status, Status::Ok);
+    let slot1 = saves.join("slot1.sav");
+    let slot2 = saves.join("slot2.sav");
+    write(&slot1, b"save-one-bytes");
+    write(&slot2, b"save-two-bytes");
 
-    // slot2's save came from another PC an hour after its co-save.
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
-    fs::File::options()
-        .write(true)
-        .open(saves.join("slot2.sav"))
-        .unwrap()
-        .set_modified(later)
-        .unwrap();
+    let mut cs1 = fablex_sdk::CoSaveStore::new();
+    cs1.set_save_hash(Some(fablex_sdk::hash_file_sha256(&slot1).unwrap()));
+    cs1.save_for_save(&slot1).unwrap();
+
+    let mut cs2 = fablex_sdk::CoSaveStore::new();
+    cs2.set_save_hash(Some(fablex_sdk::hash_file_sha256(&slot2).unwrap()));
+    cs2.save_for_save(&slot2).unwrap();
+
+    let r = doctor(&game);
+    let ok_check = check(&r, "cosave_sync");
+    assert_eq!(ok_check.status, Status::Ok);
+    assert!(ok_check.title.contains("2 checked"), "{}", ok_check.title);
+
+    // slot2's save came from another PC with different bytes, breaking its SHA-256 binding.
+    write(&slot2, b"save-two-bytes-from-other-pc");
     let r = doctor(&game);
     let c = check(&r, "cosave_sync");
     assert_eq!(c.status, Status::Warn);
     let t = text(c);
     assert!(t.contains("slot2.sav") && !t.contains("slot1.sav"), "{t}");
+    assert!(t.contains("slot2.fablex"), "{t}");
     assert!(t.contains("Steam Cloud"), "{t}");
 }
 

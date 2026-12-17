@@ -111,7 +111,10 @@ fn sdk_header_is_in_sync_with_rust_abi() {
     // Verify symbol completeness across constants, enums, handles, core vtables, and 6 domain vtables
     let required_tokens = [
         "#define FABLEX_ABI_MAJOR 0",
-        "#define FABLEX_ABI_MINOR 2",
+        "#define FABLEX_ABI_MINOR 3",
+        "#define FABLEX_PIPELINE_PHASE_VALIDATE 0",
+        "#define FABLEX_PIPELINE_PHASE_POST_COMMIT 5",
+        "#define FABLEX_PIPELINE_FLAG_WEAK 1",
         "#define FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 1",
         "#define FABLEX_DOMAIN_CHARACTER 1",
         "#define FABLEX_DOMAIN_UI 2",
@@ -144,6 +147,8 @@ fn sdk_header_is_in_sync_with_rust_abi() {
         "FablexVec3",
         "FablexEventCallbackFn",
         "FablexInterfaceInvokeFn",
+        "FablexPipelineOutput",
+        "FablexPipelineCallbackFn",
         "FablexPluginEntryFn",
         "FablexHostApi",
         "FablexPluginVTable",
@@ -458,6 +463,23 @@ int main(void) {
     OFF(FablexHostApi, lease_acquire);
     OFF(FablexHostApi, lease_release);
     OFF(FablexHostApi, lease_check);
+    OFF(FablexHostApi, morph_set);
+    OFF(FablexHostApi, morph_get);
+    OFF(FablexHostApi, morph_value);
+    OFF(FablexHostApi, morph_clear);
+    OFF(FablexHostApi, pipeline_register);
+    OFF(FablexHostApi, pipeline_remove);
+    OFF(FablexHostApi, pipeline_constant);
+
+    /* FablexPipelineOutput */
+    SIZE(FablexPipelineOutput);
+    OFF(FablexPipelineOutput, contributed);
+    OFF(FablexPipelineOutput, veto);
+    OFF(FablexPipelineOutput, clamp_mask);
+    OFF(FablexPipelineOutput, value);
+    OFF(FablexPipelineOutput, clamp_min);
+    OFF(FablexPipelineOutput, clamp_max);
+    OFF(FablexPipelineOutput, veto_reason);
 
     /* FablexPluginVTable */
     SIZE(FablexPluginVTable);
@@ -783,6 +805,66 @@ int main(void) {
             (
                 "off:FablexHostApi.lease_check",
                 offset_of!(FablexHostApi, lease_check) as i64,
+            ),
+            (
+                "off:FablexHostApi.morph_set",
+                offset_of!(FablexHostApi, morph_set) as i64,
+            ),
+            (
+                "off:FablexHostApi.morph_get",
+                offset_of!(FablexHostApi, morph_get) as i64,
+            ),
+            (
+                "off:FablexHostApi.morph_value",
+                offset_of!(FablexHostApi, morph_value) as i64,
+            ),
+            (
+                "off:FablexHostApi.morph_clear",
+                offset_of!(FablexHostApi, morph_clear) as i64,
+            ),
+            (
+                "off:FablexHostApi.pipeline_register",
+                offset_of!(FablexHostApi, pipeline_register) as i64,
+            ),
+            (
+                "off:FablexHostApi.pipeline_remove",
+                offset_of!(FablexHostApi, pipeline_remove) as i64,
+            ),
+            (
+                "off:FablexHostApi.pipeline_constant",
+                offset_of!(FablexHostApi, pipeline_constant) as i64,
+            ),
+            (
+                "size:FablexPipelineOutput",
+                size_of::<FablexPipelineOutput>() as i64,
+            ),
+            (
+                "off:FablexPipelineOutput.contributed",
+                offset_of!(FablexPipelineOutput, contributed) as i64,
+            ),
+            (
+                "off:FablexPipelineOutput.veto",
+                offset_of!(FablexPipelineOutput, veto) as i64,
+            ),
+            (
+                "off:FablexPipelineOutput.clamp_mask",
+                offset_of!(FablexPipelineOutput, clamp_mask) as i64,
+            ),
+            (
+                "off:FablexPipelineOutput.value",
+                offset_of!(FablexPipelineOutput, value) as i64,
+            ),
+            (
+                "off:FablexPipelineOutput.clamp_min",
+                offset_of!(FablexPipelineOutput, clamp_min) as i64,
+            ),
+            (
+                "off:FablexPipelineOutput.clamp_max",
+                offset_of!(FablexPipelineOutput, clamp_max) as i64,
+            ),
+            (
+                "off:FablexPipelineOutput.veto_reason",
+                offset_of!(FablexPipelineOutput, veto_reason) as i64,
             ),
             // FablexPluginVTable
             (
