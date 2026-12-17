@@ -101,3 +101,15 @@ When FableExt reads a mod's folder it never follows links or junctions, and a sc
 - **Location in mod:** `<mod_id>/character/morphs.json`
 - **Fields:** `channels` (`id` in the mod's own namespace, `min`, `max`, `default`, `description`). Any mod may write its own value to a declared channel; values are summed with the default and the body package's `shape_defaults`, then clamped. Errors emit `FX-E601`; writing to an undeclared channel is `FX-E602`. Full guide: [Smooth body morphing](/cookbook/smooth-body-morphing/).
 
+## 15. Spatial deltas — DRAFT (`spatial_delta.schema.json`)
+
+- **Schema file:** [`spatial_delta.schema.json`](/schemas/spatial_delta.schema.json)
+- **Status:** Draft specification (`fablex.spatial-delta/1`). No runtime reads it yet.
+- **Fields:** `schema`, `region`, `add`, `hide`, `move`. Adds combine, hides are idempotent, and moves follow the phased override law. See [Spatial Deltas (Draft)](/reference/spatial-deltas/).
+
+## 16. Quest graphs — DRAFT (`quest_graph.schema.json`)
+
+- **Schema file:** [`quest_graph.schema.json`](/schemas/quest_graph.schema.json)
+- **Status:** Draft specification (`fablex.quest-graph/1`). No runtime reads it yet.
+- **Fields:** `schema`, `id`, `initial_state`, `attach`, `states`. Attachments compose additively, state lives in the co-save, and effects call validated actuators. See [Quest Graphs (Draft)](/reference/quest-graphs/).
+

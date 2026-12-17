@@ -11,6 +11,7 @@ use fablex_cli::schemas::{
     CHARACTER_MORPHS_SCHEMA_JSON, CHARACTER_TAGS_SCHEMA_JSON, CONFIG_UI_SCHEMA_JSON,
     CONTENT_SCHEMA_JSON, EXTRA_BONES_SCHEMA_JSON, LOAD_ORDER_SCHEMA_JSON, MANIFEST_SCHEMA_JSON,
     MESH_INFO_SCHEMA_JSON, MESH_SIDECAR_SCHEMA_JSON, MESH_SURVEY_SCHEMA_JSON, PATCH_SCHEMA_JSON,
+    QUEST_GRAPH_SCHEMA_JSON, SPATIAL_DELTA_SCHEMA_JSON,
 };
 use fablex_scene::{LoadOrderFile, ModManifest, PatchDocument};
 use serde_json::json;
@@ -44,6 +45,8 @@ fn embedded_schemas_match_repo_schema_files_byte_for_byte() {
             "character_exclusions.schema.json",
             CHARACTER_EXCLUSIONS_SCHEMA_JSON,
         ),
+        ("spatial_delta.schema.json", SPATIAL_DELTA_SCHEMA_JSON),
+        ("quest_graph.schema.json", QUEST_GRAPH_SCHEMA_JSON),
     ];
     for (name, embedded) in expected {
         let on_disk = fs::read_to_string(schemas_dir.join(name))
@@ -267,5 +270,41 @@ fn content_schema_accepts_the_example_and_refuses_what_the_parser_refuses() {
             !suite.validate(SchemaKind::Content, &bad).is_empty(),
             "schema accepted {bad}"
         );
+    }
+}
+
+fn extract_json_blocks(markdown: &str) -> Vec<serde_json::Value> {
+    let mut blocks = Vec::new();
+    let mut lines = markdown.lines();
+    while let Some(line) = lines.next() {
+        if line.trim_start().starts_with("```json") {
+            let mut body = String::new();
+            for next in lines.by_ref() {
+                if next.trim_start().starts_with("```") {
+                    break;
+                }
+                body.push_str(next);
+                body.push('\n');
+            }
+            blocks.push(serde_json::from_str(&body).expect("doc JSON block parses"));
+        }
+    }
+    blocks
+}
+
+#[test]
+fn draft_spatial_delta_and_quest_graph_doc_examples_validate() {
+    let suite = SchemaSuite::compile().expect("schemas compile");
+    for (page, kind) in [
+        ("docs/src/content/docs/reference/spatial-deltas.md", SchemaKind::SpatialDelta),
+        ("docs/src/content/docs/reference/quest-graphs.md", SchemaKind::QuestGraph),
+    ] {
+        let md = fs::read_to_string(repo_root().join(page)).unwrap();
+        let blocks = extract_json_blocks(&md);
+        assert!(!blocks.is_empty(), "{page} must include at least one JSON example");
+        for (idx, value) in blocks.iter().enumerate() {
+            let errs = suite.validate(kind, value);
+            assert!(errs.is_empty(), "{page} example #{idx} failed schema: {errs:?}");
+        }
     }
 }

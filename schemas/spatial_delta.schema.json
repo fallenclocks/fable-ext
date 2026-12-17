@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/spatial_delta.schema.json",
+  "title": "FableExt spatial delta (DRAFT)",
+  "description": "DRAFT specification (`fablex.spatial-delta/1`). No runtime reads this format yet; it reserves the file shape and merge semantics for post-launch region deltas.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "region"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema": {
+      "const": "fablex.spatial-delta/1",
+      "description": "Format identifier."
+    },
+    "region": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-z0-9][a-z0-9_./:-]{0,127}$",
+      "description": "Logical region identifier where these deltas apply when the region streams in."
+    },
+    "add": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/add_object" },
+      "description": "Objects added by this mod. Adds from different mods always combine."
+    },
+    "hide": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/base_object_id" },
+      "description": "Base-game object IDs hidden while this mod is active. Two hides of the same object are idempotent."
+    },
+    "move": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/move_object" },
+      "description": "Transform overrides on existing objects. Two moves of the same object resolve as an override conflict under the phased value law."
+    }
+  },
+  "$defs": {
+    "namespaced_id": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z0-9][a-z0-9_-]*:[a-z0-9][a-z0-9_./-]*$"
+    },
+    "base_object_id": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^fable:[a-z0-9][a-z0-9_./-]*$"
+    },
+    "vec3": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number" },
+        { "type": "number" },
+        { "type": "number" }
+      ],
+      "minItems": 3,
+      "maxItems": 3,
+      "items": false
+    },
+    "transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position"],
+      "properties": {
+        "position": { "$ref": "#/$defs/vec3" },
+        "rotation_deg": { "$ref": "#/$defs/vec3" },
+        "scale": { "$ref": "#/$defs/vec3" }
+      }
+    },
+    "add_object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "template", "transform"],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/namespaced_id",
+          "description": "Unique object ID in this mod's namespace (`<mod_id>:<name>`)."
+        },
+        "template": {
+          "$ref": "#/$defs/namespaced_id",
+          "description": "Base-game (`fable:<name>`) or dependency object template to instantiate."
+        },
+        "transform": { "$ref": "#/$defs/transform" }
+      }
+    },
+    "move_object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "transform"],
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/namespaced_id",
+          "description": "Existing object ID to reposition."
+        },
+        "transform": { "$ref": "#/$defs/transform" },
+        "priority": {
+          "type": "integer",
+          "default": 0,
+          "description": "Override priority for resolving two mods moving the same object."
+        }
+      }
+    }
+  }
+}
