@@ -111,7 +111,7 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `leases.ai_pause` | `ai_pause` leases pause the actor's AI in game. |
 | `leases.equipment_hide` | `equipment_hide` leases hide an equipment slot from drawing in game (inventory unchanged). |
 | `patch.set_if_default` | Data patches support the weak override operation `set_if_default`. |
-| `pipeline.v1` | Phase-ordered value pipelines (`fablex.pipeline`) are active. |
+| `pipeline.v1` | Phase-ordered value pipelines (`fablex.pipeline`) are active. Always on. |
 | `pipeline.economy.price` | The `economy.price` value seam is wired on this game build. |
 | `pipeline.economy.property_income` | The `economy.property_income` value seam is wired on this game build. |
 | `pipeline.economy.job_reward` | The `economy.job_reward` value seam is wired on this game build. |

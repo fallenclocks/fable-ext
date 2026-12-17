@@ -18,6 +18,7 @@ pub mod load_order;
 pub mod manifest;
 pub mod multiplexer;
 pub mod patch;
+pub mod pipeline;
 pub mod required_ids;
 pub mod rollback;
 pub mod selector;
@@ -67,6 +68,11 @@ pub use patch::{
     AttrEqualsGuard, ModIdOrList, ModPatch, OnMissing, PatchApplyResult, PatchDocument,
     PatchEngine, PatchOpKind, PatchOperation, ProvenanceStep, ProvenanceTrace, WhenGuard,
     PATCH_SCHEMA_VERSION,
+};
+pub use pipeline::{
+    ClampFn, NumberFn, PipelineCallback, PipelineError, PipelineHandle, PipelineOutcome,
+    PipelineRegistry, PipelineTraceEntry, PostCommitFn, ValidateDecision, ValidateFn,
+    MAX_TRACES_PER_SEAM, STACK_CONTRIBUTION_CAP,
 };
 pub use rollback::{RollbackReport, TransactionLog};
 pub use selector::{

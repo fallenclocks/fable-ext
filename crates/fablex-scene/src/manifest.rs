@@ -676,7 +676,7 @@ impl ModManifest {
         }
         let mut seen_seams = HashSet::with_capacity(self.pipeline_overrides.len());
         for seam in &self.pipeline_overrides {
-            if !is_valid_capability_name(seam) {
+            if !fablex_bridge_api::is_valid_seam_id(seam) {
                 return Err(format!(
                     "invalid pipeline_overrides entry '{seam}' (expected lowercase dotted seam like 'economy.price')"
                 ));

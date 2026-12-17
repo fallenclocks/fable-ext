@@ -27,6 +27,7 @@ pub mod mock;
 pub mod mock_actors;
 pub mod overlay_ui;
 pub mod pattern;
+pub mod seams;
 pub mod types;
 pub mod value_pipeline;
 pub mod vpath;
@@ -90,6 +91,11 @@ pub use mock::{
 pub use mock_actors::{MockActorSpec, MockActorWorld, MockWorldSave};
 pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;
+pub use seams::{
+    active_pure_seam, builtin_seam, ensure_not_in_pure_phase, enter_pure_phase, is_in_pure_phase,
+    is_valid_seam_id, PurePhaseGuard, SeamSpec, SeamStability, BUILTIN_SEAMS, MAX_SEAM_ID_BYTES,
+    SEAM_COMBAT_DAMAGE, SEAM_ECONOMY_JOB_REWARD, SEAM_ECONOMY_PRICE, SEAM_ECONOMY_PROPERTY_INCOME,
+};
 pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
     HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, UiPanelHandle,

@@ -24,7 +24,12 @@ pub struct CapabilityInfo {
 }
 
 /// Capabilities the core provides on every build, engine or not.
-pub const CORE_CAPABILITIES: &[&str] = &["core.interop", "core.leases", "cosave.actor"];
+pub const CORE_CAPABILITIES: &[&str] = &[
+    "core.interop",
+    "core.leases",
+    "cosave.actor",
+    "pipeline.v1",
+];
 
 /// Every documented capability name. The reference page's table is checked against this list.
 pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
@@ -91,7 +96,7 @@ pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
     CapabilityInfo {
         name: "pipeline.v1",
         meaning: "Phase-ordered value pipelines (`fablex.pipeline`) are active.",
-        always: false,
+        always: true,
     },
     CapabilityInfo {
         name: "pipeline.economy.price",
