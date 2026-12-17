@@ -79,7 +79,7 @@ static PAGES: &[PageSpec] = &[
         label: "fablex.cosave",
         title: "fablex.cosave",
         prefix: "fablex.cosave.",
-        intro: "Data kept with each game save, in a `.fablex` file next to it. Values are JSON-like: nil, booleans, numbers, strings and tables of those.",
+        intro: "Data kept with each game save, in a `.fablex` file next to it. Values are JSON-like: nil, booleans, numbers, strings and tables of those. Writes live in memory until the next game save checkpoint and roll back with the game's save; nothing is flushed on shutdown.",
     },
     PageSpec {
         file: "events",

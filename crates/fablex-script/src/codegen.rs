@@ -883,8 +883,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---game has already reached), so most mods need nothing here.\n\
          ---@type fun()?\n\
          on_reload = nil\n\n\
-         ---Optional callback invoked just before the game writes a save (co-save values set here\n\
-         ---are included).\n\
+         ---Optional callback invoked before the co-save snapshot is taken (co-save values set\n\
+         ---here are included). It is not promised to run before the game writes its own file.\n\
          ---@type fun()?\n\
          on_save = nil\n\n\
          ---Optional callback invoked after the game loads a save and its co-save.\n\

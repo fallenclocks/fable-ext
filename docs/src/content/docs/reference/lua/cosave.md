@@ -5,7 +5,7 @@ description: "Lua API reference for fablex.cosave."
 
 <!-- Generated from sdk-types/fablex_api.lua and docs/lua-api-notes.toml. Do not edit: run `FABLEX_UPDATE_LUA_DOCS=1 cargo test -p fablex-script --test lua_reference_docs`. -->
 
-Data kept with each game save, in a `.fablex` file next to it. Values are JSON-like: nil, booleans, numbers, strings and tables of those.
+Data kept with each game save, in a `.fablex` file next to it. Values are JSON-like: nil, booleans, numbers, strings and tables of those. Writes live in memory until the next game save checkpoint and roll back with the game's save; nothing is flushed on shutdown.
 
 ## `fablex.cosave.get`
 

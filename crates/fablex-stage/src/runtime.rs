@@ -1642,6 +1642,14 @@ pub fn notify_game_saved(save_path: &Path) -> Result<PathBuf, String> {
 fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf, String> {
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
     let payload = serde_json::json!({ "save_path": save_path.to_string_lossy() });
+    let mut save_ctx = HookContext::new(HookPoint::SaveWrite);
+    save_ctx.data.insert(
+        "save_path".to_owned(),
+        fablex_bridge_api::HookValue::String(save_path.to_string_lossy().into_owned()),
+    );
+    live.script_host
+        .dispatch_hook(&HookPoint::SaveWrite, &mut save_ctx);
+    rt.bridge.dispatch_hook(HookPoint::SaveWrite, &mut save_ctx);
     let _ = live.script_host.dispatch_lifecycle_global("on_save", None);
     let _ = live
         .script_host
@@ -1822,6 +1830,18 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
         "save_path": save_path.to_string_lossy(),
         "had_cosave": had_cosave,
     });
+    let mut load_ctx = HookContext::new(HookPoint::SaveLoad);
+    load_ctx.data.insert(
+        "save_path".to_owned(),
+        fablex_bridge_api::HookValue::String(save_path.to_string_lossy().into_owned()),
+    );
+    load_ctx.data.insert(
+        "had_cosave".to_owned(),
+        fablex_bridge_api::HookValue::Bool(had_cosave),
+    );
+    live.script_host
+        .dispatch_hook(&HookPoint::SaveLoad, &mut load_ctx);
+    rt.bridge.dispatch_hook(HookPoint::SaveLoad, &mut load_ctx);
     let _ = live
         .script_host
         .event_bus()
