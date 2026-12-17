@@ -516,6 +516,44 @@
     "audience": "status"
   },
   {
+    "code": "FX-W248",
+    "title": "Mod content IDs were reallocated for a new engine ID range",
+    "meaning": "The engine bridge's content ID range or scheme changed since the last run, so FableExt assigned fresh engine numbers in _runtime/content_ids.json. Co-saves store full namespaced IDs and remain valid.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-W250",
+    "title": "Two mods both override the same game formula",
+    "meaning": "More than one active mod replaces the base value on the same pipeline seam (for example shop prices). By default the mod later in load order wins.",
+    "player_steps": [
+      "Nothing to do if the later mod's formula is the one you want.",
+      "Otherwise pin the winner under `[pipelines.winners]` in FableExtMods/_config/fablex.toml, or disable one of the mods."
+    ],
+    "author_fix": "Prefer `add` and `multiply` over `override` so mods compose without conflicting.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-I251",
+    "title": "One mod's pipeline override takes precedence over another",
+    "meaning": "More than one mod declares an override on the same pipeline seam, and either priority or `[pipelines.winners]` picks the winner.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-E252",
+    "title": "A mod tried to override a pipeline seam it did not declare",
+    "meaning": "A mod attempted to register a strong override on a value pipeline without listing that seam in manifest.json `pipeline_overrides`. That registration was refused.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "Add the seam name to `pipeline_overrides` in manifest.json, or switch to `add`, `multiply`, or a weak override.",
+    "audience": "author"
+  },
+  {
     "code": "FX-E302",
     "title": "FableExt could not find part of the game on this version",
     "meaning": "The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.",
@@ -675,6 +713,17 @@
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
     "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E409",
+    "title": "A save holds newer mod data than the installed version of that mod",
+    "meaning": "This save was written by a newer version of the named mod (`cosave.schema` is higher than the version currently installed). FableExt disabled that mod for this save and kept its saved data parked and untouched.",
+    "player_steps": [
+      "Update the named mod to the version that wrote this save.",
+      "Or load an older save made before you upgraded that mod."
+    ],
+    "author_fix": "Increment `cosave.schema` in `manifest.json` whenever your co-save layout changes in a way older versions of your mod cannot read.",
     "audience": "player"
   },
   {
@@ -919,6 +968,43 @@
     "player_steps": [],
     "author_fix": "",
     "audience": "status"
+  },
+  {
+    "code": "FX-I034",
+    "title": "Mod save data re-paired by save content",
+    "meaning": "The save file was renamed, copied, or rotated, so FableExt matched it to the co-save in the same folder written for those exact save bytes.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I035",
+    "title": "Interrupted mod save data adopted on load",
+    "meaning": "A previous save was interrupted after writing its pending co-save. FableExt verified the timestamps and bound that pending co-save to this save on load.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-W036",
+    "title": "Mod save data does not match this save's bytes",
+    "meaning": "The slot's .fablex co-save was written for different save bytes (for example, the save was replaced or copied without its matching co-save). FableExt followed `[cosave] on_unpaired` and notified mods via `fablex.cosave.pairing()`.",
+    "player_steps": [
+      "When moving or backing up saves manually, copy the matching `.fablex` file beside the game save.",
+      "Set `on_unpaired = \"start_empty\"` under `[cosave]` in FableExtMods/_config/fablex.toml if you prefer fresh mod state instead of loading stale data."
+    ],
+    "author_fix": "Check `fablex.cosave.pairing()` or the `pairing` field of `fablex.game.loaded` to handle `\"stale\"` co-saves safely.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W037",
+    "title": "Old parked mod save data was evicted to stay under the size limit",
+    "meaning": "Uninstalled mods' parked co-save data grew past `[cosave] parked_bytes_max` (16 MiB by default), so FableExt evicted the least-recently-seen uninstalled mod's parked data.",
+    "player_steps": [
+      "If you plan to reinstall removed mods later and want a larger buffer, raise `parked_bytes_max` under `[cosave]` in FableExtMods/_config/fablex.toml."
+    ],
+    "author_fix": "Keep co-save payloads compact so parked data stays well within the shared 16 MiB budget.",
+    "audience": "player"
   },
   {
     "code": "FX-I040",

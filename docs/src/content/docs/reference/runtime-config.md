@@ -98,13 +98,27 @@ throttle_slow_mods = true
 save_dir = "%LOCALAPPDATA%\\Fable\\Saves"
 
 [cosave]
-# Keep an uninstalled mod's co-save data for this many saves, in case it comes back
-# (FX-I033 when dropped). Disabled mods count as installed and are never dropped.
-orphan_keep_saves = 20
+# Keep an uninstalled mod's co-save data parked up to this total byte limit (16 MiB default).
+# Setting orphan_keep_saves opts into age-based eviction instead.
+parked_bytes_max = 16777216
+# What to do when a loaded save's co-save does not match the save's hash: "warn" or "start_empty".
+on_unpaired = "warn"
 # Per-actor data limits for each mod: per actor (KiB) and across all actors (MiB).
 # A write past either limit is refused (FX-W420).
 actor_limit_kib = 64
 mod_actor_limit_mib = 8
+
+[pipelines.winners]
+# Optional player-pinned override winner per value pipeline seam:
+# "economy.price" = "better_shops"
+
+[supervisor]
+# Per-mod fault supervision thresholds (counted in frames).
+window_frames = 600
+strikes_to_suspend = 3
+suspend_frames = 600
+max_suspensions = 2
+forgive_frames = 36000
 
 [selftest]
 # Test beds only: run the in-game self-test from _selftest/plan.json and write
@@ -121,6 +135,8 @@ The executable name for Fable is not confirmed until Early Access, so the shippe
 
 When the game saves to `<save>`, FableExt writes `<save>.fablex` next to it with an atomic replace. When the game loads `<save>`, the matching co-save is loaded; a missing one starts empty and a corrupt one is renamed to `<save>.fablex.corrupt` (`FX-E403`). If the file exists but cannot be read (for example a virus scanner holds it), it is retried briefly and then left in place; the session starts empty and the next save first moves it to `<save>.fablex.unread`, so it is never overwritten. The co-save format is `0.x` and may change before 1.0.
 
-Format v2 adds per-actor data: a mod can keep a few values for one NPC or creature, keyed by the actor's persistent ID (`fablex.cosave.actor(id)` in Lua, `host.cosave()?.actor(id)` in Rust, `cosave_actor_get`/`set`/`delete` in C). Older v1 co-saves still load, and every save writes v2. Before each save, FableExt drops per-actor data for actors the engine reports as gone (`FX-I032`); if the engine cannot list live actors yet, nothing is dropped. Data of mods that are no longer installed is kept for `orphan_keep_saves` saves and then dropped (`FX-I033`). The console's `perf` command shows each mod's co-save size against its limits.
+Format v3 uses a 160-byte header with SHA-256 save-bytes binding, a per-mod schema-version ledger, and per-actor data keyed by each actor's persistent ID (`fablex.cosave.actor(id)` in Lua, `host.cosave()?.actor(id)` in Rust, `cosave_actor_get`/`set`/`delete` in C). Older v1 and v2 co-saves still load and automatically upgrade to v3 on the next save. Saves pair with their co-save via two-step `.fablex.pending` reconciliation (`FX-I034`, `FX-I035`); when a loaded save's hash does not match its co-save, `[cosave].on_unpaired` (`"warn"` or `"start_empty"`, `FX-W036`) controls the response and scripts can inspect `fablex.cosave.pairing()`. If a mod's installed `cosave.schema` version is lower than the save recorded, that mod is disabled for that save (`FX-E409`) while its newer data stays parked untouched.
+
+Before each save, FableExt drops per-actor data for actors the engine reports as gone (`FX-I032`); if the engine cannot list live actors yet, nothing is dropped. Data of mods that are no longer installed stays parked indefinitely by default, bounded by `[cosave].parked_bytes_max` (16 MiB) with least-recently-used eviction (`FX-W037`); setting `orphan_keep_saves` opts into age-based eviction (`FX-I033`) instead. The console's `perf` command shows each mod's co-save size against its limits.
 
 The save, load and world-ready events come from three lifecycle IDs in the address library: `game.save_game`, `game.load_game` and `game.world_loaded`. When the ID table defines them for the running build, FableExt hooks those game functions itself (`FX-I060`) and applies each event on the next frame. Until then, `dev.world_ready_after_frames` stands in for world-ready on test beds. See [Lifecycle IDs](/reference/address-library/#lifecycle-ids).

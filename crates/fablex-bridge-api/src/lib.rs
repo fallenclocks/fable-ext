@@ -11,6 +11,7 @@
 #![deny(missing_docs)]
 
 pub mod actors;
+pub mod breadcrumbs;
 pub mod bridge;
 pub mod capabilities;
 pub mod content;
@@ -26,6 +27,7 @@ pub mod mock;
 pub mod mock_actors;
 pub mod overlay_ui;
 pub mod pattern;
+pub mod seams;
 pub mod types;
 pub mod value_pipeline;
 pub mod vpath;
@@ -45,8 +47,9 @@ pub use capabilities::{
 #[cfg(any(test, feature = "mock"))]
 pub use content::MockContentBridge;
 pub use content::{
-    ContentBridge, ItemRegistration, RawIdRange, CAPABILITY_CONTENT_ITEMS,
-    PLACEHOLDER_CONTENT_RANGE,
+    begin_isolated_save, finish_isolated_save, restore_isolated_on_load, run_isolated_save,
+    ContentBridge, IdScheme, ItemRegistration, PersistedModItem, PersistenceBridge, RawIdRange,
+    CAPABILITY_CONTENT_ITEMS, CAPABILITY_COSAVE_ISOLATION, PLACEHOLDER_CONTENT_RANGE,
 };
 pub use domains::{
     CharacterSlot, CombatDamageCallback, CombatDamageEvent, CombatFinisherCallback,
@@ -89,11 +92,21 @@ pub use mock::{
 pub use mock_actors::{MockActorSpec, MockActorWorld, MockWorldSave};
 pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;
+pub use seams::{
+    active_pure_seam, builtin_seam, ensure_not_in_pure_phase, enter_pure_phase, is_in_pure_phase,
+    is_valid_seam_id, PurePhaseGuard, SeamSpec, SeamStability, BUILTIN_SEAMS, MAX_SEAM_ID_BYTES,
+    SEAM_COMBAT_DAMAGE, SEAM_ECONOMY_JOB_REWARD, SEAM_ECONOMY_PRICE, SEAM_ECONOMY_PROPERTY_INCOME,
+};
 pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
     HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, UiPanelHandle,
 };
-pub use value_pipeline::{Contribution, ValuePipeline};
+pub use value_pipeline::{
+    format_chain, resolve as resolve_value, Contribution, FixedTrace, Op, Phase,
+    PhasedContribution, Rejected, Resolution, TraceSink, ValueDomain, ValuePipeline,
+    FLAG_CLAMP_CROSSED, FLAG_DOMAIN_LIMITED, FLAG_NON_FINITE, FLAG_OVERRIDE_SHADOWED,
+    FLAG_OVERRIDE_TIE,
+};
 pub use vpath::VPath;
 pub use widgets::{
     keybind_conflicts, reserved_key_uses, HistoryDirection, InputTextOptions, InputTextResult,

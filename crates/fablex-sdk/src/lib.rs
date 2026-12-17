@@ -21,6 +21,7 @@ pub mod interop;
 pub mod keybind;
 pub mod leases;
 pub mod morphs;
+pub mod pairing;
 pub mod plugin;
 
 /// Re-export of the underlying C ABI crate (`fablex-abi`).
@@ -42,11 +43,15 @@ pub use config_ui::{
 };
 pub use cosave::{
     cosave_path_for_save, crc32_ieee, validate_cosave_slug, validate_namespaced_key, ActorCoSave,
-    ActorCoSaveRef, ActorLimits, CoSaveError, CoSaveStore, SaveSweepReport, ScopedCoSave,
-    ScopedCoSaveRef, COSAVE_EXTENSION, COSAVE_FORMAT_VERSION, COSAVE_FORMAT_VERSION_V1,
-    COSAVE_HEADER_LEN, COSAVE_MAGIC, DEFAULT_ACTOR_BYTES_PER_ACTOR, DEFAULT_ACTOR_BYTES_PER_MOD,
-    DEFAULT_ORPHAN_KEEP_SAVES, MAX_COSAVE_ACTOR_ENTRIES, MAX_COSAVE_ENTRIES, MAX_COSAVE_FILE_BYTES,
-    MAX_COSAVE_KEY_BYTES, MAX_COSAVE_SLUG_BYTES, MAX_COSAVE_VALUE_BYTES,
+    ActorCoSaveRef, ActorLimits, CoSaveError, CoSaveHeader, CoSaveStore, EvictedParkedMod,
+    ModLedgerEntry, SaveSweepPolicy, SaveSweepReport, SchemaDowngrade, ScopedCoSave,
+    ScopedCoSaveRef, COSAVE_EXTENSION, COSAVE_FLAG_HAS_JOURNAL, COSAVE_FLAG_HAS_PARKED,
+    COSAVE_FLAG_PENDING, COSAVE_FORMAT_VERSION, COSAVE_FORMAT_VERSION_V1, COSAVE_FORMAT_VERSION_V2,
+    COSAVE_HASH_ALG_SHA256, COSAVE_HEADER_LEN, COSAVE_HEADER_LEN_V1_V2, COSAVE_MAGIC,
+    COSAVE_V3_HEADER_LEN, DEFAULT_ACTOR_BYTES_PER_ACTOR, DEFAULT_ACTOR_BYTES_PER_MOD,
+    DEFAULT_ORPHAN_KEEP_SAVES, DEFAULT_PARKED_BYTES_MAX, MAX_COSAVE_ACTOR_ENTRIES,
+    MAX_COSAVE_ENTRIES, MAX_COSAVE_FILE_BYTES, MAX_COSAVE_KEY_BYTES, MAX_COSAVE_SLUG_BYTES,
+    MAX_COSAVE_VALUE_BYTES,
 };
 #[cfg(feature = "experimental-domains")]
 pub use domains::{
@@ -67,6 +72,11 @@ pub use interop::InterfaceHandler;
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
 pub use leases::{LeaseEvent, LeaseGuard, LeasePriority, LeaseSpec};
 pub use morphs::{MorphOptions, MorphStatus};
+pub use pairing::{
+    bind_pending_file, file_modified_unix_ms, hash_file_sha256, pending_cosave_path_for_save,
+    unix_now_ms, CoSaveMeta, Finalize, Pairing, PairingInputs, PairingState, SaveHash,
+    DEFAULT_CLOCK_SLACK_MS, DEFAULT_MAX_SAVE_DELAY_MS,
+};
 pub use plugin::FablexPlugin;
 
 /// Internal macro support items — NOT part of the public API contract.

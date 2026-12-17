@@ -138,6 +138,45 @@ fn going_over_the_per_tick_limit_stops_the_frame_then_quarantines() {
         e,
         FrameEvent::TickOverBudget {
             strikes: 3,
+            quarantined: false,
+            ..
+        }
+    )));
+    assert!(third.events.iter().any(|e| matches!(
+        e,
+        FrameEvent::ModSuspended {
+            mod_id,
+            until_frame: 603,
+            ..
+        } if mod_id == "heavy"
+    )));
+    // 3 strikes suspend the mod (until frame 603); while suspended it does not run.
+    assert_eq!(host.mod_status("heavy"), Some(ModVmStatus::Suspended));
+    for _ in 0..599 {
+        host.run_frame(DT);
+    }
+    assert_eq!(host.mod_status("heavy"), Some(ModVmStatus::Suspended));
+    assert_eq!(eval(&host, "heavy", "frames"), json!(3));
+
+    // Frame 603: resumes and hits strike 1 of burst 2; 604 strike 2; 605 strike 3 -> suspended 1200 frames (until 1805).
+    host.run_frame(DT);
+    assert_eq!(host.mod_status("heavy"), Some(ModVmStatus::Active));
+    host.run_frame(DT);
+    host.run_frame(DT);
+    assert_eq!(host.mod_status("heavy"), Some(ModVmStatus::Suspended));
+    for _ in 0..1_199 {
+        host.run_frame(DT);
+    }
+    assert_eq!(host.mod_status("heavy"), Some(ModVmStatus::Suspended));
+
+    // Frame 1805: resumes; 3rd burst (frames 1805, 1806, 1807) -> quarantined with FX-E402!
+    host.run_frame(DT);
+    host.run_frame(DT);
+    let final_rep = host.run_frame(DT);
+    assert!(final_rep.events.iter().any(|e| matches!(
+        e,
+        FrameEvent::TickOverBudget {
+            strikes: 3,
             quarantined: true,
             ..
         }
@@ -152,6 +191,120 @@ fn going_over_the_per_tick_limit_stops_the_frame_then_quarantines() {
         diag.what.contains("per-frame instruction budget"),
         "{}",
         diag.what
+    );
+}
+
+#[test]
+fn single_script_error_keeps_running_and_storm_suspends_skips_pipelines_then_quarantines() {
+    let host = host();
+    host.load_inline_mod(
+        "one_shot",
+        "one_shot.lua",
+        r#"
+        ticks = 0
+        function on_tick()
+            ticks = ticks + 1
+            if ticks == 1 then error("transient glitch") end
+        end
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+    host.load_inline_mod(
+        "stormy",
+        "stormy.lua",
+        r#"
+        ticks = 0
+        fablex.leases.acquire{ kind = "input" }
+        fablex.pipeline("economy.price"):add(function() return 10 end)
+        function on_tick()
+            ticks = ticks + 1
+            error("boom every frame")
+        end
+        "#,
+        None,
+        None,
+    )
+    .unwrap();
+
+    // Frame 1: one_shot errors once, stormy errors once -> BOTH stay Active!
+    host.run_frame(DT);
+    assert_eq!(host.mod_status("one_shot"), Some(ModVmStatus::Active));
+    assert_eq!(host.mod_status("stormy"), Some(ModVmStatus::Active));
+    assert_eq!(host.leases().all().len(), 1);
+    let ctx = fablex_bridge_api::HookContext::new(fablex_bridge_api::HookPoint::Tick);
+    assert_eq!(
+        host.evaluate_pipeline("economy.price", 100.0, &ctx).value,
+        110.0
+    );
+
+    // Frames 2 & 3: one_shot runs cleanly; stormy hits strike 3 -> Suspended until frame 603,
+    // its lease is released, and its pipeline contribution is skipped while suspended!
+    host.run_frame(DT);
+    host.run_frame(DT);
+    assert_eq!(host.mod_status("one_shot"), Some(ModVmStatus::Active));
+    assert_eq!(eval(&host, "one_shot", "ticks"), json!(3));
+    assert_eq!(host.mod_status("stormy"), Some(ModVmStatus::Suspended));
+    assert!(
+        host.leases().all().is_empty(),
+        "suspension must release leases"
+    );
+    assert_eq!(
+        host.evaluate_pipeline("economy.price", 100.0, &ctx).value,
+        100.0,
+        "suspended mod's pipeline handlers must be skipped"
+    );
+
+    // Wait through the first 600-frame suspension (frames 4..=602).
+    for _ in 4..=602 {
+        host.run_frame(DT);
+    }
+    assert_eq!(host.mod_status("stormy"), Some(ModVmStatus::Suspended));
+    assert_eq!(eval(&host, "stormy", "ticks"), json!(3));
+
+    // Frame 603: stormy resumes (pipeline active again!), then errors on 603, 604, 605 ->
+    // 2nd suspension doubles to 1200 frames (until frame 1805).
+    host.run_frame(DT);
+    assert_eq!(host.mod_status("stormy"), Some(ModVmStatus::Active));
+    assert_eq!(
+        host.evaluate_pipeline("economy.price", 100.0, &ctx).value,
+        110.0,
+        "resumed mod's pipeline must become active again"
+    );
+    host.run_frame(DT);
+    host.run_frame(DT);
+    assert_eq!(host.mod_status("stormy"), Some(ModVmStatus::Suspended));
+
+    for _ in 606..=1804 {
+        host.run_frame(DT);
+    }
+    assert_eq!(host.mod_status("stormy"), Some(ModVmStatus::Suspended));
+
+    // Frames 1805, 1806, 1807: 3rd burst -> Quarantined!
+    host.run_frame(DT);
+    host.run_frame(DT);
+    host.run_frame(DT);
+    assert_eq!(host.mod_status("stormy"), Some(ModVmStatus::Quarantined));
+    assert_eq!(
+        host.evaluate_pipeline("economy.price", 100.0, &ctx).value,
+        100.0
+    );
+
+    // Reloading resets BOTH the supervisor and frame counters (Appendix D finding #1).
+    assert!(host
+        .frame_stats()
+        .iter()
+        .any(|s| s.mod_id == "stormy" && s.runs > 0));
+    host.reload_mod("stormy").unwrap();
+    assert_eq!(host.mod_status("stormy"), Some(ModVmStatus::Active));
+    assert!(
+        !host.frame_stats().iter().any(|s| s.mod_id == "stormy"),
+        "reload must clear previous frame counters"
+    );
+    assert_eq!(
+        host.evaluate_pipeline("economy.price", 100.0, &ctx).value,
+        110.0
     );
 }
 

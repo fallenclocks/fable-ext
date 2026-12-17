@@ -403,6 +403,7 @@ pub struct MockAddressing {
     world: std::sync::Arc<MockWorld>,
     table: IdTable,
     resolution: crate::Resolution,
+    extra_ids: BTreeMap<String, (crate::IdKind, u32, Option<fablex_bridge_api::ValueType>)>,
 }
 
 impl MockAddressing {
@@ -418,7 +419,32 @@ impl MockAddressing {
             world,
             table,
             resolution,
+            extra_ids: BTreeMap::new(),
         }
+    }
+
+    /// Resolves [`MockWorld::table`] and additionally seeds every ID from `extra` (such as
+    /// `data/addrlib/fablex-ids.json`) so authors can test `requires_ids`, `resolve_id`,
+    /// and `resolve_field` against published IDs in `fablex run` without the real game.
+    #[must_use]
+    pub fn with_extra_table(world: std::sync::Arc<MockWorld>, extra: &IdTable) -> Self {
+        let mut this = Self::new(world);
+        let first_build = extra.builds.values().next();
+        for (idx, (id, entry)) in extra.ids.iter().enumerate() {
+            if this.table.ids.contains_key(id) {
+                continue;
+            }
+            let rva = first_build
+                .and_then(|b| b.offsets.get(id).map(|r| r.0))
+                .unwrap_or_else(|| match entry.kind {
+                    crate::IdKind::FieldOffset => 0x200 + (idx as u32) * 8,
+                    _ => 0x1_0000 + (idx as u32) * 0x10,
+                });
+            let value_type = entry.field.as_ref().map(|f| f.value_type);
+            this.extra_ids
+                .insert(id.clone(), (entry.kind, rva, value_type));
+        }
+        this
     }
 
     /// The world behind it.
@@ -430,16 +456,26 @@ impl MockAddressing {
 
 impl crate::Addressing for MockAddressing {
     fn resolve_id(&self, id: &str) -> Result<u64, String> {
-        match self.table.ids.get(id) {
-            None => Err(format!("ID '{id}' is not defined in the mock ID table")),
-            Some(e) if e.kind == crate::IdKind::FieldOffset => Err(format!(
-                "'{id}' is a field offset, not an address: read it with read_field/write_field"
-            )),
-            Some(_) => self
+        if let Some(e) = self.table.ids.get(id) {
+            if e.kind == crate::IdKind::FieldOffset {
+                return Err(format!(
+                    "'{id}' is a field offset, not an address: read it with read_field/write_field"
+                ));
+            }
+            return self
                 .resolution
                 .address(id, self.world.load_base())
-                .ok_or_else(|| format!("ID '{id}' did not resolve on the mock build")),
+                .ok_or_else(|| format!("ID '{id}' did not resolve on the mock build"));
         }
+        if let Some(&(kind, rva, _)) = self.extra_ids.get(id) {
+            if kind == crate::IdKind::FieldOffset {
+                return Err(format!(
+                    "'{id}' is a field offset, not an address: read it with read_field/write_field"
+                ));
+            }
+            return Ok(self.world.load_base().wrapping_add(u64::from(rva)));
+        }
+        Err(format!("ID '{id}' is not defined in the mock ID table"))
     }
 
     fn build_info(&self) -> serde_json::Value {
@@ -448,7 +484,7 @@ impl crate::Addressing for MockAddressing {
             "exe_version": "mock",
             "table_version": self.table.table_version,
             "known_build": false,
-            "ids_resolved": self.resolution.resolved.len(),
+            "ids_resolved": self.resolution.resolved.len() + self.extra_ids.len(),
             "ids_failed": self.resolution.failed.len(),
         })
     }
@@ -482,23 +518,28 @@ impl crate::Addressing for MockAddressing {
     fn unhook_all(&self, _mod_id: &str) {}
 
     fn field(&self, id: &str) -> Result<crate::FieldRef, String> {
-        let entry = self
-            .table
-            .ids
-            .get(id)
-            .ok_or_else(|| format!("ID '{id}' is not defined in the mock ID table"))?;
-        let spec = entry
-            .field
-            .as_ref()
-            .ok_or_else(|| format!("'{id}' is not a field_offset ID"))?;
-        let offset = self
-            .resolution
-            .rva(id)
-            .ok_or_else(|| format!("field ID '{id}' did not resolve on the mock build"))?;
-        Ok(crate::FieldRef {
-            offset: offset.0,
-            value_type: spec.value_type,
-        })
+        if let Some(entry) = self.table.ids.get(id) {
+            let spec = entry
+                .field
+                .as_ref()
+                .ok_or_else(|| format!("'{id}' is not a field_offset ID"))?;
+            let offset = self
+                .resolution
+                .rva(id)
+                .ok_or_else(|| format!("field ID '{id}' did not resolve on the mock build"))?;
+            return Ok(crate::FieldRef {
+                offset: offset.0,
+                value_type: spec.value_type,
+            });
+        }
+        if let Some(&(kind, offset, value_type)) = self.extra_ids.get(id) {
+            if kind != crate::IdKind::FieldOffset {
+                return Err(format!("'{id}' is not a field_offset ID"));
+            }
+            let value_type = value_type.ok_or_else(|| format!("'{id}' has no field value type"))?;
+            return Ok(crate::FieldRef { offset, value_type });
+        }
+        Err(format!("ID '{id}' is not defined in the mock ID table"))
     }
 
     fn memory(&self) -> Option<std::sync::Arc<dyn MemoryAccess>> {

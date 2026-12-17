@@ -279,9 +279,10 @@ fn cli_inspect_bxml_trace_provenance_and_error_handling() {
         .as_array()
         .expect("provenance chain");
     assert_eq!(chain.len(), 2);
-    assert_eq!(chain[0]["mod_id"], "mod_a");
-    assert_eq!(chain[1]["mod_id"], "mod_b");
-    assert_eq!(chain[1]["after"], "40");
+    // Phased value law: Additive (mod_b +10) runs before Multiplicative (mod_a *1.2) -> (25+10)*1.2 = 42.
+    assert_eq!(chain[0]["mod_id"], "mod_b");
+    assert_eq!(chain[1]["mod_id"], "mod_a");
+    assert_eq!(chain[1]["after"], "42");
 
     // Empty / truncated files fail cleanly without panics
     let empty_file = tmp.path().join("empty.modelbin");

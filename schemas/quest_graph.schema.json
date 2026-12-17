@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fable-ext.dev/schemas/quest_graph.schema.json",
+  "title": "FableExt quest graph (DRAFT)",
+  "description": "DRAFT specification (`fablex.quest-graph/1`). No runtime reads this format yet; it reserves thin-hook quest attachment and co-save state machine semantics for post-launch quests.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "id", "initial_state", "attach", "states"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema": {
+      "const": "fablex.quest-graph/1",
+      "description": "Format identifier."
+    },
+    "id": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[a-z0-9][a-z0-9_-]*:[a-z0-9][a-z0-9_./-]*$",
+      "description": "Unique quest graph ID in this mod's namespace (`<mod_id>:<name>`)."
+    },
+    "initial_state": {
+      "$ref": "#/$defs/state_name",
+      "description": "Starting state stored in the co-save when the graph first activates."
+    },
+    "attach": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/attachment" },
+      "description": "Named points in base-game quests or dialogue that enter or advance this graph."
+    },
+    "states": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 256,
+      "propertyNames": { "$ref": "#/$defs/state_name" },
+      "additionalProperties": { "$ref": "#/$defs/state_spec" },
+      "description": "Graph states, keyed by state name. Current state lives in the mod's co-save."
+    }
+  },
+  "$defs": {
+    "state_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "attachment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["quest", "on", "point", "event"],
+      "properties": {
+        "quest": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9_-]*:[a-z0-9][a-z0-9_./-]*$",
+          "description": "Base-game (`fable:<quest>`) or dependency quest ID."
+        },
+        "on": {
+          "type": "string",
+          "enum": ["stage_entered", "objective_done", "line_chosen"],
+          "description": "Kind of quest hook point."
+        },
+        "point": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Named stage, objective, or dialogue line ID."
+        },
+        "event": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9_.-]{0,63}$",
+          "description": "Graph event emitted when this point fires."
+        }
+      }
+    },
+    "actuator_call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actuator", "args"],
+      "properties": {
+        "actuator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[A-Z][A-Za-z0-9]{0,63}$",
+          "description": "Actuator name (for example `AdjustGold`, `SpawnItem`, `SetWorldFlag`, `ShowToast`)."
+        },
+        "args": {
+          "type": "object",
+          "description": "Typed arguments validated by the actuator door."
+        }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event", "to"],
+      "properties": {
+        "event": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+        },
+        "to": { "$ref": "#/$defs/state_name" },
+        "effects": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/actuator_call" }
+        }
+      }
+    },
+    "state_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on_enter": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/actuator_call" }
+        },
+        "transitions": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/transition" }
+        },
+        "terminal": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  }
+}

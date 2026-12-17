@@ -70,12 +70,13 @@ FableExt strictly **forbids brittle positional selectors** like `Items/Weapon[3]
 
 | Operation | Payload (`value` / bounds) | Conflict Behavior |
 | :--- | :--- | :--- |
-| `set` | `scalarOrVec3` | Last-writer-wins by load order (`FX-E205` info diagnostic unless `exclusive: true` -> `FX-E209`) |
-| `add`, `multiply` | `numericOrVec3` | **Auto-composes** cleanly across multiple mods in load-order sequence |
-| `clamp` | `min` and/or `max` (no `value`) | Constrains numeric/vec3 field in place |
-| `append`, `prepend`, `insert_before`, `insert_after`, `upsert` | `dataNode` (`{ tag, attrs, children }`) | **Auto-composes** when `@id` keys are distinct |
-| `merge_attrs` | Non-empty `attrMap` | Merges attributes into matched elements |
-| `remove` | *(no payload)* | Removes matched node/attribute; later patches targeting that subtree emit `FX-E216` |
+| `set` | `scalarOrVec3` | Strong base override; load order breaks ties (`FX-E205` info diagnostic unless `exclusive: true` -> `FX-E209`) |
+| `set_if_default` | `scalarOrVec3` | Weak base override: applies only when no strong `set` touches the cell, yielding silently without `FX-E205` (requires `"patch.set_if_default"` in `manifest.json` `required_capabilities`) |
+| `add`, `multiply` | `numericOrVec3` | **Auto-composes** independently of load order in fixed phases: `(override or base + sum of adds) * product of multipliers` |
+| `clamp` | `min` and/or `max` (no `value`) | Intersects all clamp ranges after multiply (independently of load order); if crossed, minimum wins |
+| `append`, `prepend`, `insert_before`, `insert_after`, `upsert` | `dataNode` (`{ tag, attrs, children }`) | Structural edits run in Pass 1; `upsert` on an existing node resolves its attributes as overrides in Pass 2 |
+| `merge_attrs` | Non-empty `attrMap` | Resolves each attribute as a strong override in Pass 2 |
+| `remove` | *(no payload)* | Element `remove` runs in Pass 1 (attribute patches targeting that subtree emit `FX-E216` in either load order); attribute `remove` competes as a strong override to absent |
 
 ### Selector & Guard Controls
 

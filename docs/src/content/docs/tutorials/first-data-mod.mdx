@@ -48,10 +48,10 @@ attribute) and changes it:
 
 | `op` | What it does | Stacks with other mods |
 | :--- | :--- | :--- |
-| `multiply` | Multiplies a number (`value_type` says how to round). | Yes: 1.25 and 1.10 from two mods give 1.375. |
-| `add` | Adds to a number. | Yes: both amounts are added. |
-| `set` | Replaces a value. | The mod later in the load order wins, and `fablex check` notes it (`FX-E205`). |
-| `upsert` | Adds an element, or updates its attributes if it is already there. | Yes, per attribute. |
+| `multiply` | Multiplies a number (`value_type` says how to round). | Yes, in any load order: all `add`s run before all `multiply`s, and 1.25 and 1.10 from two mods multiply to 1.375. |
+| `add` | Adds to a number. | Yes, in any load order: every mod's amount is summed before multipliers apply. |
+| `set` | Replaces the base value. | The mod later in the load order wins the override, `fablex check` notes it (`FX-E205`), and other mods' `add`/`multiply`/`clamp` still apply on top. |
+| `upsert` | Adds an element in Pass 1, or updates its attributes as overrides in Pass 2 if it is already there. | Yes, per attribute. |
 
 `comment` is optional and shows up in traces, so players and other authors can see why a
 value changed. The full list of operations is in [Tier 1: Patches & Assets](/cookbook/tier1-patches-and-assets/).

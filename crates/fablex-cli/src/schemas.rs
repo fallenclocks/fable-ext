@@ -48,6 +48,13 @@ pub const CHARACTER_MORPHS_SCHEMA_JSON: &str =
 pub const CHARACTER_EXCLUSIONS_SCHEMA_JSON: &str =
     include_str!("../../../schemas/character_exclusions.schema.json");
 
+/// Raw source of `schemas/spatial_delta.schema.json` (draft).
+pub const SPATIAL_DELTA_SCHEMA_JSON: &str =
+    include_str!("../../../schemas/spatial_delta.schema.json");
+
+/// Raw source of `schemas/quest_graph.schema.json` (draft).
+pub const QUEST_GRAPH_SCHEMA_JSON: &str = include_str!("../../../schemas/quest_graph.schema.json");
+
 /// Which locked schema contract to validate against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SchemaKind {
@@ -77,6 +84,10 @@ pub enum SchemaKind {
     CharacterExclusions,
     /// `schemas/content.schema.json` (a mod's `content/*.json`)
     Content,
+    /// `schemas/spatial_delta.schema.json` (draft `fablex.spatial-delta/1`)
+    SpatialDelta,
+    /// `schemas/quest_graph.schema.json` (draft `fablex.quest-graph/1`)
+    QuestGraph,
 }
 
 impl SchemaKind {
@@ -97,6 +108,8 @@ impl SchemaKind {
             Self::CharacterMorphs => CHARACTER_MORPHS_SCHEMA_JSON,
             Self::CharacterExclusions => CHARACTER_EXCLUSIONS_SCHEMA_JSON,
             Self::Content => CONTENT_SCHEMA_JSON,
+            Self::SpatialDelta => SPATIAL_DELTA_SCHEMA_JSON,
+            Self::QuestGraph => QUEST_GRAPH_SCHEMA_JSON,
         }
     }
 
@@ -117,6 +130,8 @@ impl SchemaKind {
             Self::CharacterMorphs => "schemas/character_morphs.schema.json",
             Self::CharacterExclusions => "schemas/character_exclusions.schema.json",
             Self::Content => "schemas/content.schema.json",
+            Self::SpatialDelta => "schemas/spatial_delta.schema.json",
+            Self::QuestGraph => "schemas/quest_graph.schema.json",
         }
     }
 }
@@ -136,6 +151,8 @@ pub struct SchemaSuite {
     character_morphs: Validator,
     character_exclusions: Validator,
     content: Validator,
+    spatial_delta: Validator,
+    quest_graph: Validator,
 }
 
 impl fmt::Debug for SchemaSuite {
@@ -161,6 +178,8 @@ impl SchemaSuite {
             character_morphs: compile_one(SchemaKind::CharacterMorphs)?,
             character_exclusions: compile_one(SchemaKind::CharacterExclusions)?,
             content: compile_one(SchemaKind::Content)?,
+            spatial_delta: compile_one(SchemaKind::SpatialDelta)?,
+            quest_graph: compile_one(SchemaKind::QuestGraph)?,
         })
     }
 
@@ -181,6 +200,8 @@ impl SchemaSuite {
             SchemaKind::CharacterMorphs => &self.character_morphs,
             SchemaKind::CharacterExclusions => &self.character_exclusions,
             SchemaKind::Content => &self.content,
+            SchemaKind::SpatialDelta => &self.spatial_delta,
+            SchemaKind::QuestGraph => &self.quest_graph,
         };
         validator
             .iter_errors(instance)

@@ -166,6 +166,12 @@ impl OverlayUiRegistry {
         read_lock(&self.panels).len()
     }
 
+    /// Returns the count of currently subscribed native menu event listeners.
+    #[must_use]
+    pub fn menu_listener_count(&self) -> usize {
+        read_lock(&self.menu_listeners).len()
+    }
+
     /// Returns registered panel titles in deterministic handle order.
     #[must_use]
     pub fn panel_titles(&self) -> Vec<String> {

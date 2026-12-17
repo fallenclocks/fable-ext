@@ -2544,7 +2544,7 @@
     {
       "name": "on_save",
       "type": "fun()?",
-      "description": "Optional callback invoked just before the game writes a save (co-save values set here are included)."
+      "description": "Optional callback invoked before the co-save snapshot is taken (co-save values set here are included). It is not promised to run before the game writes its own file."
     },
     {
       "name": "on_load",

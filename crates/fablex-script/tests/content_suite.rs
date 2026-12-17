@@ -38,7 +38,8 @@ fn registry_and_bridge() -> (ContentRegistry, Arc<MockEngineBridge>) {
     let bridge = Arc::new(
         MockEngineBridge::new()
             .with_mock_gameplay()
-            .with_mock_content(),
+            .with_mock_content()
+            .with_cosave_isolation(),
     );
     register_content(&mut reg, bridge.as_ref(), &mut ContentIdLedger::new());
     (reg, bridge)
@@ -141,5 +142,37 @@ fn bad_arguments_raise_and_no_registry_is_empty() {
     assert_eq!(
         eval(&bare, "return fablex.content.get('arms:flame')"),
         JsonValue::Null
+    );
+}
+
+#[test]
+fn cosave_isolation_gate_refuses_mod_items_until_capability_is_on() {
+    let (reg, bridge) = registry_and_bridge();
+    bridge.set_cosave_isolation(false);
+    let h = host(Some(reg), Arc::clone(&bridge));
+    // Base-game items remain allowed when cosave.isolation is off.
+    assert_eq!(
+        eval(
+            &h,
+            "return fablex.inventory.add_item('fable:health_potion', 2)"
+        ),
+        json!(2)
+    );
+    // Mod-range items are refused while cosave.isolation is off (Rule 9).
+    let err = eval(
+        &h,
+        "local ok, e = pcall(fablex.inventory.add_item, 'arms:plain', 2)\n\
+         assert(not ok, 'mod item must be refused while cosave.isolation is off')\n\
+         return tostring(e)",
+    );
+    assert!(
+        err.as_str().unwrap().contains("cosave.isolation"),
+        "expected cosave.isolation gate message, got {err}"
+    );
+    // Turning cosave.isolation back on allows adding the mod-range item.
+    bridge.set_cosave_isolation(true);
+    assert_eq!(
+        eval(&h, "return fablex.inventory.add_item('arms:plain', 2)"),
+        json!(2)
     );
 }

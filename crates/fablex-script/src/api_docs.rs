@@ -58,7 +58,7 @@ static PAGES: &[PageSpec] = &[
         label: "fablex: timers, tasks & lifecycle",
         title: "fablex: timers, tasks and lifecycle",
         prefix: "fablex.",
-        intro: "Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script; there is nothing to `require`.",
+        intro: "Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script; there is nothing to `require`.\n\n**Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.\n\n**A mod's callbacks run one at a time, on a thread the core chooses.** A mod must not keep a game pointer from one callback to the next.",
     },
     PageSpec {
         file: "log",
@@ -79,7 +79,7 @@ static PAGES: &[PageSpec] = &[
         label: "fablex.cosave",
         title: "fablex.cosave",
         prefix: "fablex.cosave.",
-        intro: "Data kept with each game save, in a `.fablex` file next to it. Values are JSON-like: nil, booleans, numbers, strings and tables of those.",
+        intro: "Data kept with each game save, in a `.fablex` file next to it. Values are JSON-like: nil, booleans, numbers, strings and tables of those. Writes live in memory until the next game save checkpoint and roll back with the game's save; nothing is flushed on shutdown.",
     },
     PageSpec {
         file: "events",
@@ -94,6 +94,13 @@ static PAGES: &[PageSpec] = &[
         title: "fablex.hooks",
         prefix: "fablex.hooks.",
         intro: "Runs a function at a named point in the game loop. Most hook points belong to the parked RPG domains and do not fire on today's builds; `tick`, `world_pre_init` and `world_ready` do.",
+    },
+    PageSpec {
+        file: "pipeline",
+        label: "fablex.pipeline",
+        title: "fablex.pipeline",
+        prefix: "fablex.pipeline",
+        intro: "Phase-ordered value pipelines for composable numbers (`Validate -> BaseOverride -> Additive -> Multiplicative -> Clamp -> PostCommit`). Additive, Multiplicative, and Clamp handlers compose independently of load order. Pure phases (`validate`, `override`, `add`, `multiply`, `clamp`) must not perform side effects; use `after` (`PostCommit`) to act on the final value.",
     },
     PageSpec {
         file: "mod",
@@ -213,20 +220,36 @@ fn page_of(path: &str) -> &'static PageSpec {
         .expect("every path starts with fablex.")
 }
 
-/// Every function a page documents, including `:` methods of classes returned on it.
+/// Every function a page documents, including `:` methods of classes returned on it
+/// (expanded transitively, e.g. `fablex.pipeline` -> `FablexPipeline` -> `FablexPipelineHandle`).
 fn page_functions<'a>(api: &'a LuaApi, spec: &PageSpec) -> Vec<&'a LuaFunction> {
     let mut out: Vec<&LuaFunction> = api
         .functions
         .iter()
         .filter(|f| page_of(&f.path).file == spec.file)
         .collect();
-    let returned: BTreeSet<String> = out
+    let mut returned: BTreeSet<String> = out
         .iter()
         .flat_map(|f| f.returns.iter().flat_map(|r| class_names(&r.ty)))
         .collect();
-    for class in &api.classes {
-        if returned.contains(&class.name) {
-            out.extend(class.methods.iter());
+    let mut added_classes: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let mut grew = false;
+        for class in &api.classes {
+            if returned.contains(&class.name) && added_classes.insert(class.name.clone()) {
+                for method in &class.methods {
+                    out.push(method);
+                    for r in &method.returns {
+                        for name in class_names(&r.ty) {
+                            returned.insert(name);
+                        }
+                    }
+                }
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
         }
     }
     out

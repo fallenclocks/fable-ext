@@ -914,8 +914,8 @@ on_world_ready = nil
 ---@type fun()?
 on_reload = nil
 
----Optional callback invoked just before the game writes a save (co-save values set here
----are included).
+---Optional callback invoked before the co-save snapshot is taken (co-save values set
+---here are included). It is not promised to run before the game writes its own file.
 ---@type fun()?
 on_save = nil
 

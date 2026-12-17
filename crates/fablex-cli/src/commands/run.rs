@@ -67,6 +67,9 @@ pub fn execute(args: &RunArgs) -> Result<ExitCode, String> {
     if args.json {
         cmd.arg("--json");
     }
+    if let Some(ref table) = args.id_table {
+        cmd.arg("--id-table").arg(table);
+    }
     let status = cmd
         .status()
         .map_err(|e| format!("failed to start {MOCK_EXE}: {e}"))?;

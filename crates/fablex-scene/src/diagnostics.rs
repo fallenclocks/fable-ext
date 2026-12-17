@@ -147,6 +147,12 @@ pub enum ErrorCode {
     FxW243,
     /// An `assets/` file replaces another mod's new file.
     FxW244,
+    /// Two mods declare an override on the same value pipeline seam; load order decides unless pinned.
+    FxW250,
+    /// One mod's declared pipeline override shadows another (higher priority or `[pipelines.winners]`).
+    FxI251,
+    /// A mod tried to register a strong override on a seam not listed in `manifest.json` `pipeline_overrides`.
+    FxE252,
     /// Byte-pattern signature unresolved on current game build; domain degraded.
     FxE302,
     /// Byte-pattern signature matched more than once; no address is trusted.
@@ -192,7 +198,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 66] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -236,6 +242,9 @@ impl ErrorCode {
         Self::FxE242,
         Self::FxW243,
         Self::FxW244,
+        Self::FxW250,
+        Self::FxI251,
+        Self::FxE252,
         Self::FxE302,
         Self::FxE303,
         Self::FxE304,
@@ -305,6 +314,9 @@ impl ErrorCode {
             Self::FxE242 => "FX-E242",
             Self::FxW243 => "FX-W243",
             Self::FxW244 => "FX-W244",
+            Self::FxW250 => "FX-W250",
+            Self::FxI251 => "FX-I251",
+            Self::FxE252 => "FX-E252",
             Self::FxE302 => "FX-E302",
             Self::FxE303 => "FX-E303",
             Self::FxE304 => "FX-E304",
@@ -374,7 +386,10 @@ impl ErrorCode {
             | Self::FxE241
             | Self::FxE242
             | Self::FxW243
-            | Self::FxW244 => ErrorCategory::VfsAndPatchEngine,
+            | Self::FxW244
+            | Self::FxW250
+            | Self::FxI251
+            | Self::FxE252 => ErrorCategory::VfsAndPatchEngine,
             Self::FxE302
             | Self::FxE303
             | Self::FxE304
@@ -402,10 +417,13 @@ impl ErrorCode {
     #[must_use]
     pub const fn default_severity(self) -> Severity {
         match self {
-            Self::FxE205 | Self::FxE310 | Self::FxI613 => Severity::Info,
-            Self::FxW243 | Self::FxW244 | Self::FxW604 | Self::FxW610 | Self::FxW612 => {
-                Severity::Warning
-            }
+            Self::FxE205 | Self::FxE310 | Self::FxI251 | Self::FxI613 => Severity::Info,
+            Self::FxW243
+            | Self::FxW244
+            | Self::FxW250
+            | Self::FxW604
+            | Self::FxW610
+            | Self::FxW612 => Severity::Warning,
             Self::FxE210
             | Self::FxE216
             | Self::FxE223
@@ -451,6 +469,7 @@ impl ErrorCode {
             | Self::FxE240
             | Self::FxE241
             | Self::FxE242
+            | Self::FxE252
             | Self::FxE312
             | Self::FxE401
             | Self::FxE402
@@ -511,6 +530,9 @@ impl ErrorCode {
             Self::FxE242 => "Content reference does not resolve",
             Self::FxW243 => "Two mods set the same ext key on a content record",
             Self::FxW244 => "A mod replaces another mod's new file",
+            Self::FxW250 => "Two mods declare an override on the same pipeline seam (tie)",
+            Self::FxI251 => "One mod's pipeline override shadows another",
+            Self::FxE252 => "Mod registered an override on a pipeline seam it did not declare",
             Self::FxE302 => "Byte-pattern signature unresolved; RPG domain degraded",
             Self::FxE303 => "Byte-pattern signature ambiguous (matched more than once)",
             Self::FxE304 => "Mod disabled: a required address-library ID did not resolve",
@@ -615,6 +637,9 @@ impl FromStr for ErrorCode {
             "FX-E242" => Ok(Self::FxE242),
             "FX-W243" => Ok(Self::FxW243),
             "FX-W244" => Ok(Self::FxW244),
+            "FX-W250" => Ok(Self::FxW250),
+            "FX-I251" => Ok(Self::FxI251),
+            "FX-E252" => Ok(Self::FxE252),
             "FX-E302" => Ok(Self::FxE302),
             "FX-E303" => Ok(Self::FxE303),
             "FX-E304" => Ok(Self::FxE304),

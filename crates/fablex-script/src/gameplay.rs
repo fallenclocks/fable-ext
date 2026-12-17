@@ -19,7 +19,7 @@ use fablex_bridge_api::gameplay::{
     validate_max_health, validate_stat_value, GameplayBridge, MAX_DAMAGE_MULTIPLIER,
     MAX_ITEM_COUNT_PER_CALL,
 };
-use fablex_bridge_api::{BridgeError, BridgeResult, ValuePipeline};
+use fablex_bridge_api::{ensure_not_in_pure_phase, BridgeError, BridgeResult, ValuePipeline};
 use mlua::{Error as LuaError, FromLuaMulti, IntoLuaMulti, Lua, Result as LuaResult, Table, Value};
 
 use crate::runtime::HostShared;
@@ -198,6 +198,38 @@ where
     )
 }
 
+fn bind_mut<A, R>(
+    lua: &Lua,
+    tbl: &Table,
+    host: &Arc<HostShared>,
+    func: &'static str,
+    body: impl Fn(&Lua, &dyn GameplayBridge, A) -> LuaResult<R> + Send + 'static,
+) -> LuaResult<()>
+where
+    A: FromLuaMulti,
+    R: IntoLuaMulti,
+{
+    let host = Arc::clone(host);
+    let name = func.rsplit('.').next().unwrap_or(func);
+    tbl.raw_set(
+        name,
+        lua.create_function(move |lua_ref, args: A| {
+            ensure_not_in_pure_phase(func).map_err(LuaError::RuntimeError)?;
+            let Some(bridge) = host.engine_bridge.query_gameplay() else {
+                let table = func.rsplit_once('.').map_or(func, |(t, _)| t);
+                return Err(fail(
+                    func,
+                    format!(
+                        "unavailable: gameplay functions are not mapped for this game build yet \
+                         (check {table}.is_available() first)"
+                    ),
+                ));
+            };
+            body(lua_ref, bridge, args)
+        })?,
+    )
+}
+
 fn new_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
     let tbl = lua.create_table()?;
     let host = Arc::clone(host);
@@ -225,7 +257,7 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaRes
     })?;
 
     const SET_HEALTH: &str = "fablex.player.set_health";
-    bind(lua, &tbl, host, SET_HEALTH, |_, g, v: Value| {
+    bind_mut(lua, &tbl, host, SET_HEALTH, |_, g, v: Value| {
         let health = number_arg(SET_HEALTH, "health", &v)?;
         let health = validate_health(health).map_err(bridge_err(SET_HEALTH))?;
         g.set_player_health(health).map_err(bridge_err(SET_HEALTH))
@@ -237,7 +269,7 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaRes
     })?;
 
     const SET_MAX: &str = "fablex.player.set_max_health";
-    bind(lua, &tbl, host, SET_MAX, |_, g, v: Value| {
+    bind_mut(lua, &tbl, host, SET_MAX, |_, g, v: Value| {
         let max = number_arg(SET_MAX, "max_health", &v)?;
         let max = validate_max_health(max).map_err(bridge_err(SET_MAX))?;
         g.set_player_max_health(max).map_err(bridge_err(SET_MAX))
@@ -250,7 +282,7 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaRes
 
     const SET_DMG: &str = "fablex.player.set_damage_multiplier";
     let (arb_host, owner) = (Arc::clone(host), mod_id.to_owned());
-    bind(lua, &tbl, host, SET_DMG, move |_, g, v: Value| {
+    bind_mut(lua, &tbl, host, SET_DMG, move |_, g, v: Value| {
         let mult = number_arg(SET_DMG, "multiplier", &v)?;
         let mult = validate_damage_multiplier(mult).map_err(bridge_err(SET_DMG))?;
         arb_host
@@ -268,7 +300,7 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaRes
 
     const SET_GOD: &str = "fablex.player.set_god_mode";
     let (arb_host, owner) = (Arc::clone(host), mod_id.to_owned());
-    bind(lua, &tbl, host, SET_GOD, move |_, g, v: Value| {
+    bind_mut(lua, &tbl, host, SET_GOD, move |_, g, v: Value| {
         let Value::Boolean(enabled) = v else {
             return Err(fail(
                 SET_GOD,
@@ -290,14 +322,35 @@ fn build_inventory_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> 
     let tbl = new_table(lua, host)?;
 
     const ADD: &str = "fablex.inventory.add_item";
-    bind(lua, &tbl, host, ADD, |_, g, (id, count): (Value, Value)| {
-        let id = id_arg(ADD, "item_id", &id)?;
-        let count = count_arg(ADD, &count)?;
-        g.add_item(&id, count).map_err(bridge_err(ADD))
-    })?;
+    let add_host = Arc::clone(host);
+    bind_mut(
+        lua,
+        &tbl,
+        host,
+        ADD,
+        move |_, g, (id, count): (Value, Value)| {
+            let id = id_arg(ADD, "item_id", &id)?;
+            let count = count_arg(ADD, &count)?;
+            if !id.starts_with("fable:")
+                && !add_host
+                    .engine_bridge
+                    .capabilities()
+                    .has(fablex_bridge_api::CAPABILITY_COSAVE_ISOLATION)
+            {
+                return Err(fail(
+                ADD,
+                format!(
+                    "cannot add mod-range item '{id}' to saved inventory while capability '{}' is off",
+                    fablex_bridge_api::CAPABILITY_COSAVE_ISOLATION
+                ),
+            ));
+            }
+            g.add_item(&id, count).map_err(bridge_err(ADD))
+        },
+    )?;
 
     const REMOVE: &str = "fablex.inventory.remove_item";
-    bind(
+    bind_mut(
         lua,
         &tbl,
         host,
@@ -333,7 +386,7 @@ fn build_stats_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
     })?;
 
     const SET: &str = "fablex.stats.set";
-    bind(lua, &tbl, host, SET, |_, g, (id, value): (Value, Value)| {
+    bind_mut(lua, &tbl, host, SET, |_, g, (id, value): (Value, Value)| {
         let id = id_arg(SET, "stat_id", &id)?;
         let value = number_arg(SET, "value", &value)?;
         let value = validate_stat_value(value).map_err(bridge_err(SET))?;

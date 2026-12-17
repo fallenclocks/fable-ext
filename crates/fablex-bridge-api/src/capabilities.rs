@@ -24,7 +24,14 @@ pub struct CapabilityInfo {
 }
 
 /// Capabilities the core provides on every build, engine or not.
-pub const CORE_CAPABILITIES: &[&str] = &["core.interop", "core.leases", "cosave.actor"];
+pub const CORE_CAPABILITIES: &[&str] = &[
+    "core.interop",
+    "core.leases",
+    "cosave.actor",
+    "cosave.pairing",
+    "patch.set_if_default",
+    "pipeline.v1",
+];
 
 /// Every documented capability name. The reference page's table is checked against this list.
 pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
@@ -81,6 +88,46 @@ pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
     CapabilityInfo {
         name: "leases.equipment_hide",
         meaning: "`equipment_hide` leases hide an equipment slot from drawing in game (inventory unchanged).",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "patch.set_if_default",
+        meaning: "Data patches support the weak override operation `set_if_default`.",
+        always: true,
+    },
+    CapabilityInfo {
+        name: "pipeline.v1",
+        meaning: "Phase-ordered value pipelines (`fablex.pipeline`) are active.",
+        always: true,
+    },
+    CapabilityInfo {
+        name: "pipeline.economy.price",
+        meaning: "The `economy.price` value seam is wired on this game build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "pipeline.economy.property_income",
+        meaning: "The `economy.property_income` value seam is wired on this game build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "pipeline.economy.job_reward",
+        meaning: "The `economy.job_reward` value seam is wired on this game build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "pipeline.combat.damage",
+        meaning: "The `combat.damage` value seam is wired on this game build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "cosave.pairing",
+        meaning: "Co-save files are bound by SHA-256 hash to their save file bytes.",
+        always: true,
+    },
+    CapabilityInfo {
+        name: "cosave.isolation",
+        meaning: "Mod-range content is stripped before the game writes its save and restored afterwards.",
         always: false,
     },
 ];
@@ -212,7 +259,7 @@ mod tests {
         assert!(set.has("bodies.assign"));
         assert_eq!(
             serde_json::to_string(&set).unwrap(),
-            r#"["bodies.assign","core.interop","core.leases","cosave.actor"]"#
+            r#"["bodies.assign","core.interop","core.leases","cosave.actor","cosave.pairing","patch.set_if_default","pipeline.v1"]"#
         );
     }
 }

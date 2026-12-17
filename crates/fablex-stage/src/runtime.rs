@@ -31,14 +31,19 @@ use fablex_bridge_api::{DomainId, EngineBridge, HookContext, HookPoint, Override
 use fablex_scene::data_doc::DataDocument;
 use fablex_scene::{ErrorCode, LoadOrderFile, ResolvedMod, SceneCheckOptions, TransactionLog};
 use fablex_script::{ScriptHost, ScriptHostOptions};
-use fablex_sdk::{cosave_path_for_save, CoSaveError, CoSaveStore};
+use fablex_sdk::{
+    bind_pending_file, cosave_path_for_save, file_modified_unix_ms, hash_file_sha256, pairing,
+    pending_cosave_path_for_save, unix_now_ms, CoSaveError, CoSaveMeta, CoSaveStore, Finalize,
+    Pairing, PairingInputs, PairingState, SaveHash, SaveSweepPolicy, DEFAULT_CLOCK_SLACK_MS,
+    DEFAULT_MAX_SAVE_DELAY_MS,
+};
 use forzatech_bridge::{
     detect_safe_mode_from_env_and_args, frame, gating_build_string, probe_current_process,
     BridgeConfig, BuildIdentity, ForzaTechBridge, FX_E310_CODE,
 };
 use tracing::{error, info, warn};
 
-use crate::boot::{current_exe_file_name, exe_allowed, BootConfig};
+use crate::boot::{current_exe_file_name, exe_allowed, BootConfig, UnpairedPolicy};
 use crate::crashwatch_session::CrashWatch;
 use crate::hot_reload::HotReloader;
 use crate::isolation::{check_with_isolation, dependents_closure};
@@ -93,6 +98,18 @@ struct LiveRuntime {
     hot_reloader: Option<HotReloader>,
 }
 
+/// Tracked `.fablex.pending` snapshot waiting for the game's save file to finish writing.
+struct PendingSaveRecord {
+    save_path: PathBuf,
+    pending_path: PathBuf,
+    sidecar_path: PathBuf,
+    replaces: Option<SaveHash>,
+    /// Last observed `(byte_len, modified_unix_ms)` of `save_path` for reconciler stability.
+    last_stat: Option<(u64, u64)>,
+    /// Mod-range items stripped by `PersistenceBridge` before save, to restore after save.
+    stripped_mod_items: Vec<fablex_bridge_api::PersistedModItem>,
+}
+
 /// Complete active runtime instance managed by `fablex_core.dll`.
 pub struct StageRuntime {
     /// Active mods root directory.
@@ -128,6 +145,12 @@ pub struct StageRuntime {
     current_save: Option<PathBuf>,
     /// A co-save that failed to read this session (I/O error); moved aside before the next save.
     unread_cosave: Option<PathBuf>,
+    /// Pending before-save snapshots waiting to be bound or discarded once the save settles.
+    pending_saves: BTreeMap<PathBuf, PendingSaveRecord>,
+    /// Mods disabled for the currently loaded save due to `FX-E409` (saved co-save schema newer
+    /// than installed mod). Their data stays parked and untouched until the mod is updated or
+    /// another save is loaded.
+    cosave_disabled_mods: BTreeSet<String>,
     crashwatch: Option<CrashWatch>,
     /// What started Stage 1 (`present`, `tick`, `fallback-timer`, ...), for the self-test.
     stage1_trigger: String,
@@ -629,6 +652,7 @@ pub(crate) fn stage0_armed(
             .game_build_override
             .clone()
             .or_else(|| gating_build_string(&identity.info)),
+        pipeline_winners: boot_cfg.pipeline_winners.clone(),
         ..SceneCheckOptions::default()
     };
     let isolated = check_with_isolation(&mods_dir, &check_opts);
@@ -826,6 +850,8 @@ pub(crate) fn stage0_armed(
         lifecycle,
         current_save: None,
         unread_cosave: None,
+        pending_saves: BTreeMap::new(),
+        cosave_disabled_mods: BTreeSet::new(),
         crashwatch,
         stage1_trigger: String::new(),
         safety,
@@ -970,10 +996,23 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         script_host.set_overlay_ui(Some(Arc::clone(rt.bridge.overlay_ui())));
     }
     script_host.set_content(Some(Arc::new(rt.content.without_mods(&rt.disabled_mods))));
+    script_host
+        .pipelines()
+        .set_pinned_winners(rt.boot_cfg.pipeline_winners.clone());
+    script_host
+        .pipelines()
+        .set_dev_mode(rt.boot_cfg.dev_hot_reload);
     script_host.set_frame_settings(fablex_script::FrameSettings {
         budget: std::time::Duration::from_micros(rt.boot_cfg.lua_frame_budget_us),
         slow_mod: std::time::Duration::from_micros(rt.boot_cfg.lua_slow_mod_us),
         throttle_slow_mods: rt.boot_cfg.lua_throttle_slow_mods,
+    });
+    script_host.set_supervisor_policy(fablex_script::SupervisorPolicy {
+        window_frames: rt.boot_cfg.supervisor.window_frames,
+        strikes_to_suspend: rt.boot_cfg.supervisor.strikes_to_suspend,
+        suspend_frames: rt.boot_cfg.supervisor.suspend_frames,
+        max_suspensions: rt.boot_cfg.supervisor.max_suspensions,
+        forgive_frames: rt.boot_cfg.supervisor.forgive_frames,
     });
     let mut console = fablex_script::Console::new(Arc::clone(&script_host))
         .with_id_source(Arc::new(crate::console_window::AddressingIds));
@@ -1144,6 +1183,13 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             warn!("Failed writing recon_report.json during boot: {err}");
         }
     }
+    // Reconcile any `.fablex.pending` co-saves left behind in `lifecycle.save_dir` from an
+    // interrupted previous session.
+    if let Some(save_dir) = rt.boot_cfg.lifecycle_save_dir.clone() {
+        let expanded = PathBuf::from(crate::lifecycle::expand_env(&save_dir));
+        discover_pending_cosaves_in_dir(rt, &expanded);
+        reconcile_pending_cosaves_locked(rt, true);
+    }
     set_stage(BootStage::Running);
     info!("FableExt Stage 1 complete ({trigger})");
 }
@@ -1264,6 +1310,9 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         return;
     }
     apply_lifecycle_events_locked(rt);
+    if !rt.pending_saves.is_empty() {
+        reconcile_pending_cosaves_locked(rt, false);
+    }
     let Some(live) = rt.live.as_mut() else {
         return;
     };
@@ -1567,6 +1616,24 @@ fn frame_event_log_line(ev: &fablex_script::FrameEvent) -> String {
             "deferred_runs": deferred_runs,
             "budget_ms": budget_ms,
         }),
+        FrameEvent::ModSuspended {
+            mod_id,
+            until_frame,
+            cause,
+        } => serde_json::json!({
+            "level": "warn",
+            "component": "fablex-supervisor",
+            "mod_id": mod_id,
+            "until_frame": until_frame,
+            "cause": cause.as_str(),
+            "message": format!("Lua mod '{mod_id}' suspended until frame {until_frame} after repeated {} faults", cause.as_str()),
+        }),
+        FrameEvent::ModResumed { mod_id } => serde_json::json!({
+            "level": "info",
+            "component": "fablex-supervisor",
+            "mod_id": mod_id,
+            "message": format!("Lua mod '{mod_id}' resumed after temporary fault suspension"),
+        }),
     };
     line.to_string()
 }
@@ -1623,8 +1690,266 @@ pub const TOPIC_GAME_SAVING: &str = "fablex.game.saving";
 /// "had_cosave": bool}`.
 pub const TOPIC_GAME_LOADED: &str = "fablex.game.loaded";
 
-/// The game wrote `save_path`: lets mods update their co-save data (Lua `on_save`,
-/// `fablex.game.saving`), then atomically writes `<save>.fablex` next to it.
+/// Parses a 64-character hex SHA-256 string into raw bytes, returning `[0; 32]` if absent/invalid.
+fn parse_hex_sha256(hex: Option<&str>) -> [u8; 32] {
+    let Some(s) = hex.map(str::trim) else {
+        return [0u8; 32];
+    };
+    if s.len() != 64 {
+        return [0u8; 32];
+    }
+    let mut out = [0u8; 32];
+    for (i, chunk) in s.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        let Ok(pair) = std::str::from_utf8(chunk) else {
+            return [0u8; 32];
+        };
+        let Ok(byte) = u8::from_str_radix(pair, 16) else {
+            return [0u8; 32];
+        };
+        out[i] = byte;
+    }
+    out
+}
+
+/// Computes a save file's SHA-256 digest on a dedicated worker thread so large saves never
+/// block or blow the caller's stack.
+fn hash_file_on_worker(path: PathBuf) -> Option<SaveHash> {
+    std::thread::Builder::new()
+        .name("fablex-cosave-hash".to_owned())
+        .spawn(move || hash_file_sha256(&path).ok())
+        .ok()
+        .and_then(|handle| handle.join().ok().flatten())
+}
+
+fn file_stat_key(path: &Path) -> Option<(u64, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = file_modified_unix_ms(path).ok()?;
+    Some((meta.len(), mtime))
+}
+
+/// Scans `save_dir` for leftover `*.fablex.pending` files and queues any whose matching save
+/// file exists on disk so the reconciler can bind or discard them at boot.
+fn discover_pending_cosaves_in_dir(rt: &mut StageRuntime, save_dir: &Path) {
+    let Ok(entries) = fs::read_dir(save_dir) else {
+        return;
+    };
+    let mut all_files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    all_files.sort();
+    for pending_path in &all_files {
+        let Some(name) = pending_path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(sidecar_name) = name.strip_suffix(".pending") else {
+            continue;
+        };
+        if !sidecar_name.ends_with(".fablex") {
+            continue;
+        }
+        let sidecar_path = save_dir.join(sidecar_name);
+        let Ok(hdr) = CoSaveStore::read_header_from_file(pending_path) else {
+            continue;
+        };
+        // Find a sibling non-sidecar save file whose derived sidecar matches `sidecar_path`.
+        let save_candidate = all_files.iter().find(|p| {
+            let p_name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            !p_name.ends_with(".fablex")
+                && !p_name.ends_with(".fablex.pending")
+                && !p_name.ends_with(".fablex.corrupt")
+                && !p_name.ends_with(".fablex.unread")
+                && cosave_path_for_save(p) == sidecar_path
+        });
+        if let Some(save_path) = save_candidate {
+            rt.pending_saves
+                .entry(save_path.clone())
+                .or_insert(PendingSaveRecord {
+                    save_path: save_path.clone(),
+                    pending_path: pending_path.clone(),
+                    sidecar_path,
+                    replaces: hdr.replaces,
+                    last_stat: None,
+                    stripped_mod_items: Vec::new(),
+                });
+        }
+    }
+}
+
+/// Reconciles tracked `.fablex.pending` co-saves whose target game save has settled on disk.
+/// When `assume_settled` is `true` (boot reconciliation), binds or discards on the first look;
+/// during live ticks it waits for two identical `(len, mtime)` observations before hashing.
+fn reconcile_pending_cosaves_locked(rt: &mut StageRuntime, assume_settled: bool) -> usize {
+    let keys: Vec<PathBuf> = rt.pending_saves.keys().cloned().collect();
+    let mut reconciled = 0usize;
+    for key in keys {
+        let Some(mut rec) = rt.pending_saves.remove(&key) else {
+            continue;
+        };
+        if !rec.pending_path.is_file() {
+            continue;
+        }
+        let stat = file_stat_key(&rec.save_path);
+        let settled = if assume_settled {
+            stat.is_some()
+        } else {
+            match (rec.last_stat, stat) {
+                (Some(prev), Some(curr)) if prev == curr => true,
+                (_, curr) => {
+                    rec.last_stat = curr;
+                    false
+                }
+            }
+        };
+        if !settled {
+            rt.pending_saves.insert(key, rec);
+            continue;
+        }
+        let now_hash = hash_file_on_worker(rec.save_path.clone());
+        match pairing::finalize(rec.replaces, now_hash) {
+            Finalize::Bind(save_hash) => {
+                match bind_pending_file(&rec.pending_path, &rec.sidecar_path, save_hash) {
+                    Ok(()) => {
+                        reconciled += 1;
+                        if let Some(live) = rt.live.as_ref() {
+                            if rt.current_save.as_deref() == Some(rec.save_path.as_path()) {
+                                let mut store =
+                                    live.cosave.lock().unwrap_or_else(|e| e.into_inner());
+                                store.set_save_hash(Some(save_hash));
+                                store.set_pending(false);
+                                live.script_host.set_cosave_pairing(PairingState::Paired);
+                            }
+                        }
+                        rt.log(
+                            &serde_json::json!({
+                                "code": "FX-I030",
+                                "level": "info",
+                                "component": "fablex-cosave",
+                                "message": "Pending co-save bound by reconciler",
+                                "path": rec.sidecar_path.to_string_lossy(),
+                            })
+                            .to_string(),
+                        );
+                    }
+                    Err(err) => {
+                        rt.log(
+                            &serde_json::json!({
+                                "code": "FX-E403",
+                                "level": "error",
+                                "component": "fablex-cosave",
+                                "message": format!("Pending co-save bind failed: {err}"),
+                                "path": rec.pending_path.to_string_lossy(),
+                            })
+                            .to_string(),
+                        );
+                    }
+                }
+            }
+            Finalize::Discard => {
+                let _ = fs::remove_file(&rec.pending_path);
+                reconciled += 1;
+            }
+            Finalize::Wait => {
+                rt.pending_saves.insert(key, rec);
+            }
+        }
+    }
+    reconciled
+}
+
+/// Runs one reconciliation pass over pending `.fablex.pending` co-saves (returns count bound or
+/// discarded).
+pub fn reconcile_pending_cosaves() -> usize {
+    let mut slot = lock_runtime();
+    let Some(rt) = slot.as_mut() else {
+        return 0;
+    };
+    reconcile_pending_cosaves_locked(rt, true)
+}
+
+/// Step 1 of the two-step save protocol (Rule 4): called *before* the game writes `save_path`.
+///
+/// Writes the current in-memory co-save to `<save>.fablex.pending` with no save hash and with
+/// `replaces` set to the SHA-256 of any save already in that slot. Runs **no Lua scripts**, so
+/// it is safe on whichever thread the game initiates saving from.
+pub fn notify_game_saving(save_path: &Path) -> Result<PathBuf, String> {
+    let mut slot = lock_runtime();
+    let Some(rt) = slot.as_mut() else {
+        return Err("runtime not booted".to_owned());
+    };
+    if rt.live.is_none() {
+        boot_stage1_locked(rt, "game-saving");
+    }
+    game_saving_locked(rt, save_path)
+}
+
+fn game_saving_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf, String> {
+    let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    let sidecar = cosave_path_for_save(save_path);
+    let pending_path = pending_cosave_path_for_save(save_path);
+    let replaces = if save_path.is_file() {
+        hash_file_on_worker(save_path.to_path_buf())
+    } else {
+        None
+    };
+    let game_build = parse_hex_sha256(rt.identity.info.exe_sha256.as_deref());
+    let now_ms = unix_now_ms();
+    let installed_for_isolation: BTreeSet<String> = rt
+        .resolved_mods
+        .iter()
+        .map(|m| m.mod_id.clone())
+        .chain(rt.disabled_mods.iter().cloned())
+        .filter(|m| !rt.cosave_disabled_mods.contains(m))
+        .collect();
+    let (snapshot, stripped_mod_items) = {
+        let mut store = live.cosave.lock().unwrap_or_else(|e| e.into_inner());
+        let stripped = if let Some(persistence) = rt.bridge.query_persistence() {
+            fablex_bridge_api::begin_isolated_save(
+                persistence,
+                &mut store,
+                &installed_for_isolation,
+            )
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        store.ensure_lineage();
+        let mut snap = store.clone();
+        let next_cp = snap
+            .checkpoint()
+            .saturating_add(1)
+            .max(snap.save_counter().saturating_add(1));
+        snap.set_checkpoint(next_cp);
+        snap.set_written_unix_ms(now_ms);
+        snap.set_replaces(replaces);
+        snap.set_game_build(game_build);
+        snap.set_pending(true);
+        (snap, stripped)
+    };
+    snapshot
+        .save_to_file(&pending_path)
+        .map_err(|e| e.to_string())?;
+    rt.pending_saves.insert(
+        save_path.to_path_buf(),
+        PendingSaveRecord {
+            save_path: save_path.to_path_buf(),
+            pending_path: pending_path.clone(),
+            sidecar_path: sidecar,
+            replaces,
+            last_stat: file_stat_key(save_path),
+            stripped_mod_items,
+        },
+    );
+    Ok(pending_path)
+}
+
+/// The game wrote `save_path`: step 2 of the two-step save protocol.
+///
+/// If a before-save `.fablex.pending` snapshot exists and the save file on disk did not change
+/// (cancelled or failed save), discards `.pending` and preserves the previous pair. Otherwise
+/// runs Lua `on_save` / `HookPoint::SaveWrite` / `fablex.game.saving`, hashes `save_path` on a
+/// worker thread, and atomically writes the bound v3 `<save>.fablex` sidecar.
 ///
 /// Called by the game's save hook once the address library locates it, and by
 /// `fablex_notify_game_saved`.
@@ -1640,15 +1965,90 @@ pub fn notify_game_saved(save_path: &Path) -> Result<PathBuf, String> {
 }
 
 fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf, String> {
+    let sidecar = cosave_path_for_save(save_path);
+    let pending_path = pending_cosave_path_for_save(save_path);
+    let pending_record = rt.pending_saves.remove(save_path);
+    let pending_hdr = if pending_path.is_file() {
+        CoSaveStore::read_header_from_file(&pending_path).ok()
+    } else {
+        None
+    };
+    let had_pending = pending_record.is_some() || pending_hdr.is_some();
+    let replaces = pending_record
+        .as_ref()
+        .and_then(|r| r.replaces)
+        .or_else(|| pending_hdr.and_then(|h| h.replaces));
+    let stripped_mod_items = pending_record
+        .as_ref()
+        .map(|r| r.stripped_mod_items.clone())
+        .unwrap_or_default();
+
+    // Always restore stripped mod content after the game's save finishes (success or failure).
+    if !stripped_mod_items.is_empty() {
+        if let Some(persistence) = rt.bridge.query_persistence() {
+            let _ = fablex_bridge_api::finish_isolated_save(persistence, &stripped_mod_items);
+        }
+    }
+
+    // Hash the game's save file on a worker thread before deciding whether to bind, discard,
+    // or wait (Rule 4 / `pairing::finalize`).
+    let now_hash = if save_path.is_file() {
+        hash_file_on_worker(save_path.to_path_buf())
+    } else {
+        None
+    };
+    let bound_hash = if had_pending {
+        match pairing::finalize(replaces, now_hash) {
+            Finalize::Discard => {
+                let _ = fs::remove_file(&pending_path);
+                rt.log(
+                    &serde_json::json!({
+                        "code": "FX-I030",
+                        "level": "info",
+                        "component": "fablex-cosave",
+                        "message": "Save did not change; pending co-save discarded and previous pair kept",
+                        "path": sidecar.to_string_lossy(),
+                    })
+                    .to_string(),
+                );
+                return Ok(sidecar);
+            }
+            Finalize::Wait => {
+                rt.pending_saves.insert(
+                    save_path.to_path_buf(),
+                    pending_record.unwrap_or(PendingSaveRecord {
+                        save_path: save_path.to_path_buf(),
+                        pending_path,
+                        sidecar_path: sidecar.clone(),
+                        replaces,
+                        last_stat: None,
+                        stripped_mod_items: Vec::new(),
+                    }),
+                );
+                return Ok(sidecar);
+            }
+            Finalize::Bind(h) => Some(h),
+        }
+    } else {
+        now_hash
+    };
+
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
     let payload = serde_json::json!({ "save_path": save_path.to_string_lossy() });
+    let mut save_ctx = HookContext::new(HookPoint::SaveWrite);
+    save_ctx.data.insert(
+        "save_path".to_owned(),
+        fablex_bridge_api::HookValue::String(save_path.to_string_lossy().into_owned()),
+    );
+    live.script_host
+        .dispatch_hook(&HookPoint::SaveWrite, &mut save_ctx);
+    rt.bridge.dispatch_hook(HookPoint::SaveWrite, &mut save_ctx);
     let _ = live.script_host.dispatch_lifecycle_global("on_save", None);
     let _ = live
         .script_host
         .event_bus()
         .emit(TOPIC_GAME_SAVING, &payload);
 
-    let sidecar = cosave_path_for_save(save_path);
     if rt.unread_cosave.as_deref() == Some(sidecar.as_path()) && sidecar.exists() {
         // This sidecar failed to load earlier; keep the original instead of overwriting it.
         let kept = sidecar.with_extension("fablex.unread");
@@ -1657,24 +2057,56 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
         }
     }
     // Save-time cleanup: drop per-actor data of actors known to be gone (only when the
-    // bridge can list live actors) and data of mods uninstalled for too many saves.
+    // bridge can list live actors) and park data of absent or schema-downgraded mods.
     let installed: BTreeSet<String> = rt
         .resolved_mods
         .iter()
         .map(|m| m.mod_id.clone())
         .chain(rt.disabled_mods.iter().cloned())
+        .filter(|m| !rt.cosave_disabled_mods.contains(m))
+        .collect();
+    let active_schemas: BTreeMap<String, u32> = rt
+        .resolved_mods
+        .iter()
+        .filter(|m| {
+            !rt.disabled_mods.contains(&m.mod_id) && !rt.cosave_disabled_mods.contains(&m.mod_id)
+        })
+        .map(|m| {
+            (
+                m.mod_id.clone(),
+                m.manifest.cosave.map_or(1, |c| c.schema.max(1)),
+            )
+        })
         .collect();
     let live_actors: Option<BTreeSet<u64>> = rt
         .bridge
         .live_actor_ids()
         .map(|ids| ids.into_iter().map(|id| id.raw()).collect());
+    let game_build = parse_hex_sha256(rt.identity.info.exe_sha256.as_deref());
+    let now_ms = unix_now_ms();
     let (sweep, result) = {
         let mut store = live.cosave.lock().unwrap_or_else(|e| e.into_inner());
-        let sweep = store.prepare_for_save(
+        let sweep = store.prepare_for_save_with_policy(
             &installed,
             live_actors.as_ref(),
-            rt.boot_cfg.cosave_orphan_keep_saves,
+            SaveSweepPolicy {
+                parked_bytes_max: rt.boot_cfg.cosave_parked_bytes_max,
+                orphan_keep_saves: rt.boot_cfg.cosave_orphan_keep_saves_override,
+            },
         );
+        // Record declared `cosave.schema` version for every active mod holding data or a ledger row.
+        let with_data = store.mods_with_data();
+        for (mod_id, schema_ver) in &active_schemas {
+            if with_data.contains(mod_id) || store.mod_schema_version(mod_id).is_some() {
+                let _ = store.set_mod_schema_version(mod_id, *schema_ver);
+            }
+        }
+        store.ensure_lineage();
+        store.set_written_unix_ms(now_ms);
+        store.set_replaces(replaces);
+        store.set_game_build(game_build);
+        store.set_pending(false);
+        store.set_save_hash(bound_hash);
         // Engine numbers of the new items this save may hold, so another machine (or a
         // rebuilt ledger) maps them back to the same items on load.
         if let Some(ledger) = &rt.content_ledger {
@@ -1691,6 +2123,15 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
         }
         (sweep, store.save_to_file(&sidecar))
     };
+    if result.is_ok() {
+        let _ = fs::remove_file(&pending_path);
+        live.script_host
+            .set_cosave_pairing(if bound_hash.is_some() {
+                PairingState::Paired
+            } else {
+                PairingState::Fresh
+            });
+    }
     let mut sweep_lines = Vec::new();
     if sweep.dropped_actor_entries > 0 {
         sweep_lines.push(serde_json::json!({
@@ -1712,6 +2153,21 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
             "message": format!(
                 "Dropped co-save data of uninstalled mod '{mod_id}' ({entries} entries) after {} saves without it",
                 rt.boot_cfg.cosave_orphan_keep_saves
+            ),
+        }));
+    }
+    for (mod_id, evicted) in &sweep.evicted_parked_mods {
+        sweep_lines.push(serde_json::json!({
+            "code": "FX-W037",
+            "level": "warn",
+            "component": "fablex-cosave",
+            "mod_id": mod_id,
+            "entries": evicted.entries,
+            "bytes": evicted.bytes,
+            "parked_bytes_max": rt.boot_cfg.cosave_parked_bytes_max,
+            "message": format!(
+                "Evicted parked co-save data of uninstalled mod '{mod_id}' ({} entries, {} bytes) because parked data exceeded [cosave] parked_bytes_max ({} bytes)",
+                evicted.entries, evicted.bytes, rt.boot_cfg.cosave_parked_bytes_max
             ),
         }));
     }
@@ -1740,8 +2196,84 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     Ok(sidecar)
 }
 
-/// The game loaded `save_path`: replaces the in-memory co-save with `<save>.fablex` (or an
-/// empty one when the save has none), then fires Lua `on_load` and `fablex.game.loaded`.
+/// Scans sibling `*.fablex` headers in `save_path`'s folder (excluding `own_sidecar`), sorted
+/// stably by path, reading at most 160 bytes per file.
+fn scan_sibling_cosave_headers(save_path: &Path, own_sidecar: &Path) -> Vec<(PathBuf, CoSaveMeta)> {
+    let Some(dir) = save_path.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p != own_sidecar
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case(fablex_sdk::COSAVE_EXTENSION))
+        })
+        .collect();
+    paths.sort();
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        if let Ok(hdr) = CoSaveStore::read_header_from_file(&path) {
+            out.push((path, hdr.to_meta()));
+        }
+    }
+    out
+}
+
+/// Loads `source_path` with retry, turning I/O or body-corruption failures into the standard
+/// `FX-E403` fallback so a bad co-save never blocks loading a game save.
+fn load_chosen_cosave(
+    rt: &mut StageRuntime,
+    source_path: &Path,
+    intended_state: PairingState,
+    success_line: serde_json::Value,
+) -> (CoSaveStore, bool, PairingState, serde_json::Value) {
+    match load_cosave_with_retry(source_path) {
+        Ok(store) => (store, true, intended_state, success_line),
+        Err(CoSaveError::Io { source, .. }) => {
+            rt.unread_cosave = Some(source_path.to_path_buf());
+            (
+                CoSaveStore::new(),
+                false,
+                PairingState::Fresh,
+                serde_json::json!({
+                    "code": "FX-E403",
+                    "level": "error",
+                    "component": "fablex-cosave",
+                    "message": format!("Co-save could not be read, left in place; starting empty this session: {source}"),
+                    "path": source_path.to_string_lossy(),
+                }),
+            )
+        }
+        Err(err) => {
+            let quarantine = source_path.with_extension("fablex.corrupt");
+            let _ = fs::rename(source_path, &quarantine);
+            (
+                CoSaveStore::new(),
+                false,
+                PairingState::Fresh,
+                serde_json::json!({
+                    "code": "FX-E403",
+                    "level": "error",
+                    "component": "fablex-cosave",
+                    "message": format!("Co-save corrupt, moved aside and starting empty: {err}"),
+                    "path": source_path.to_string_lossy(),
+                    "moved_to": quarantine.to_string_lossy(),
+                }),
+            )
+        }
+    }
+}
+
+/// The game loaded `save_path`: chooses the matching co-save using SHA-256 content pairing
+/// (`pairing::decide`), replaces the in-memory co-save, then fires `HookPoint::SaveLoad`,
+/// `fablex.game.loaded` (including `"pairing"`), and Lua `on_load`.
 ///
 /// A corrupt sidecar is renamed to `<save>.fablex.corrupt` and an empty store is used, so a
 /// bad file never blocks loading the game.
@@ -1758,56 +2290,262 @@ pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
 
 fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), String> {
     let sidecar = cosave_path_for_save(save_path);
-    let file_present = sidecar.is_file();
+    let pending_path = pending_cosave_path_for_save(save_path);
+    rt.pending_saves.remove(save_path);
     rt.unread_cosave = None;
-    let mut had_cosave = false;
-    let (store, line) = match load_cosave_with_retry(&sidecar) {
-        Ok(store) => {
-            had_cosave = file_present;
-            (
-                store,
+
+    let save_hash_opt = if save_path.is_file() {
+        hash_file_on_worker(save_path.to_path_buf())
+    } else {
+        None
+    };
+
+    let (store, had_cosave, pairing_state, line) = if let Some(save_hash) = save_hash_opt {
+        let save_mtime = file_modified_unix_ms(save_path).unwrap_or_else(|_| unix_now_ms());
+        let mut sidecar_io_err: Option<std::io::Error> = None;
+        let mut sidecar_corrupt_err: Option<CoSaveError> = None;
+        let finalized_meta = match CoSaveStore::read_header_from_file(&sidecar) {
+            Ok(hdr) => Some(hdr.to_meta()),
+            Err(CoSaveError::Io { ref source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound =>
+            {
+                None
+            }
+            Err(CoSaveError::Io { source, .. }) => {
+                sidecar_io_err = Some(source);
+                None
+            }
+            Err(err) => {
+                sidecar_corrupt_err = Some(err);
+                None
+            }
+        };
+        let pending_meta = if pending_path.is_file() {
+            CoSaveStore::read_header_from_file(&pending_path)
+                .ok()
+                .map(|h| h.to_meta())
+        } else {
+            None
+        };
+        let siblings = scan_sibling_cosave_headers(save_path, &sidecar);
+        let sibling_metas: Vec<CoSaveMeta> = siblings.iter().map(|(_, m)| *m).collect();
+        let decision = pairing::decide(&PairingInputs {
+            save_hash,
+            save_modified_unix_ms: save_mtime,
+            finalized: finalized_meta,
+            pending: pending_meta,
+            others: &sibling_metas,
+            clock_slack_ms: DEFAULT_CLOCK_SLACK_MS,
+            max_save_delay_ms: DEFAULT_MAX_SAVE_DELAY_MS,
+        });
+
+        match decision {
+            Pairing::Paired => load_chosen_cosave(
+                rt,
+                &sidecar,
+                PairingState::Paired,
                 serde_json::json!({
                     "code": "FX-I031",
                     "level": "info",
                     "component": "fablex-cosave",
-                    "message": if had_cosave { "Co-save loaded" } else { "Save has no co-save; starting empty" },
+                    "message": "Co-save loaded",
+                    "pairing": "paired",
                     "path": sidecar.to_string_lossy(),
                 }),
-            )
+            ),
+            Pairing::Repaired { index } => {
+                let matched_path = &siblings[index].0;
+                load_chosen_cosave(
+                    rt,
+                    matched_path,
+                    PairingState::Repaired,
+                    serde_json::json!({
+                        "code": "FX-I034",
+                        "level": "info",
+                        "component": "fablex-cosave",
+                        "message": format!(
+                            "Co-save re-paired by save content from '{}'",
+                            matched_path.display()
+                        ),
+                        "pairing": "repaired",
+                        "path": matched_path.to_string_lossy(),
+                        "slot_sidecar": sidecar.to_string_lossy(),
+                    }),
+                )
+            }
+            Pairing::AdoptPending => match bind_pending_file(&pending_path, &sidecar, save_hash) {
+                Ok(()) => load_chosen_cosave(
+                    rt,
+                    &sidecar,
+                    PairingState::Adopted,
+                    serde_json::json!({
+                        "code": "FX-I035",
+                        "level": "info",
+                        "component": "fablex-cosave",
+                        "message": "Adopted and bound pending co-save from interrupted save",
+                        "pairing": "adopted",
+                        "path": sidecar.to_string_lossy(),
+                    }),
+                ),
+                Err(err) => (
+                    CoSaveStore::new(),
+                    false,
+                    PairingState::Fresh,
+                    serde_json::json!({
+                        "code": "FX-E403",
+                        "level": "error",
+                        "component": "fablex-cosave",
+                        "message": format!("Failed to adopt pending co-save; starting empty: {err}"),
+                        "path": pending_path.to_string_lossy(),
+                    }),
+                ),
+            },
+            Pairing::Stale { checkpoint } => match rt.boot_cfg.cosave_on_unpaired {
+                UnpairedPolicy::Warn => load_chosen_cosave(
+                    rt,
+                    &sidecar,
+                    PairingState::Stale,
+                    serde_json::json!({
+                        "code": "FX-W036",
+                        "level": "warn",
+                        "component": "fablex-cosave",
+                        "message": "Co-save hash does not match this save's bytes; loaded stale co-save",
+                        "pairing": "stale",
+                        "action": "warn",
+                        "checkpoint": checkpoint,
+                        "path": sidecar.to_string_lossy(),
+                    }),
+                ),
+                UnpairedPolicy::StartEmpty => (
+                    CoSaveStore::new(),
+                    false,
+                    PairingState::Fresh,
+                    serde_json::json!({
+                        "code": "FX-W036",
+                        "level": "warn",
+                        "component": "fablex-cosave",
+                        "message": "Co-save hash does not match this save's bytes; starting empty per [cosave] on_unpaired = \"start_empty\"",
+                        "pairing": "fresh",
+                        "action": "start_empty",
+                        "checkpoint": checkpoint,
+                        "path": sidecar.to_string_lossy(),
+                    }),
+                ),
+            },
+            Pairing::Fresh => {
+                if let Some(source) = sidecar_io_err {
+                    rt.unread_cosave = Some(sidecar.clone());
+                    (
+                        CoSaveStore::new(),
+                        false,
+                        PairingState::Fresh,
+                        serde_json::json!({
+                            "code": "FX-E403",
+                            "level": "error",
+                            "component": "fablex-cosave",
+                            "message": format!("Co-save could not be read, left in place; starting empty this session: {source}"),
+                            "path": sidecar.to_string_lossy(),
+                        }),
+                    )
+                } else if let Some(err) = sidecar_corrupt_err {
+                    let quarantine = sidecar.with_extension("fablex.corrupt");
+                    let _ = fs::rename(&sidecar, &quarantine);
+                    (
+                        CoSaveStore::new(),
+                        false,
+                        PairingState::Fresh,
+                        serde_json::json!({
+                            "code": "FX-E403",
+                            "level": "error",
+                            "component": "fablex-cosave",
+                            "message": format!("Co-save corrupt, moved aside and starting empty: {err}"),
+                            "path": sidecar.to_string_lossy(),
+                            "moved_to": quarantine.to_string_lossy(),
+                        }),
+                    )
+                } else {
+                    (
+                        CoSaveStore::new(),
+                        false,
+                        PairingState::Fresh,
+                        serde_json::json!({
+                            "code": "FX-I031",
+                            "level": "info",
+                            "component": "fablex-cosave",
+                            "message": "Save has no co-save; starting empty",
+                            "pairing": "fresh",
+                            "path": sidecar.to_string_lossy(),
+                        }),
+                    )
+                }
+            }
         }
-        Err(CoSaveError::Io { source, .. }) => {
-            // Locked or unreadable right now (antivirus scan, sharing violation): the file
-            // may be fine, so leave it where it is. The next save moves it aside before
-            // writing, so the player's data is never overwritten with an empty store.
-            rt.unread_cosave = Some(sidecar.clone());
-            (
-                CoSaveStore::new(),
-                serde_json::json!({
-                    "code": "FX-E403",
-                    "level": "error",
-                    "component": "fablex-cosave",
-                    "message": format!("Co-save could not be read, left in place; starting empty this session: {source}"),
-                    "path": sidecar.to_string_lossy(),
-                }),
-            )
-        }
-        Err(err) => {
-            let quarantine = sidecar.with_extension("fablex.corrupt");
-            let _ = fs::rename(&sidecar, &quarantine);
-            (
-                CoSaveStore::new(),
-                serde_json::json!({
-                    "code": "FX-E403",
-                    "level": "error",
-                    "component": "fablex-cosave",
-                    "message": format!("Co-save corrupt, moved aside and starting empty: {err}"),
-                    "path": sidecar.to_string_lossy(),
-                    "moved_to": quarantine.to_string_lossy(),
-                }),
-            )
-        }
+    } else if sidecar.is_file() {
+        load_chosen_cosave(
+            rt,
+            &sidecar,
+            PairingState::Stale,
+            serde_json::json!({
+                "code": "FX-I031",
+                "level": "info",
+                "component": "fablex-cosave",
+                "message": "Co-save loaded",
+                "pairing": "stale",
+                "path": sidecar.to_string_lossy(),
+            }),
+        )
+    } else {
+        (
+            CoSaveStore::new(),
+            false,
+            PairingState::Fresh,
+            serde_json::json!({
+                "code": "FX-I031",
+                "level": "info",
+                "component": "fablex-cosave",
+                "message": "Save has no co-save; starting empty",
+                "pairing": "fresh",
+                "path": sidecar.to_string_lossy(),
+            }),
+        )
     };
+
     rt.log(&line.to_string());
+    let mut store = store;
+    // Rule 10 (F-25): if a loaded save carries data from a higher `cosave.schema` version
+    // than the installed mod, disable that mod for this save and keep its data parked.
+    let installed_schemas: BTreeMap<String, u32> = rt
+        .resolved_mods
+        .iter()
+        .filter(|m| !rt.disabled_mods.contains(&m.mod_id))
+        .map(|m| {
+            (
+                m.mod_id.clone(),
+                m.manifest.cosave.map_or(1, |c| c.schema.max(1)),
+            )
+        })
+        .collect();
+    let downgrades = store.check_schema_downgrades(&installed_schemas);
+    let mut save_disabled = BTreeSet::new();
+    for dg in &downgrades {
+        save_disabled.insert(dg.mod_id.clone());
+        rt.log(
+            &serde_json::json!({
+                "code": "FX-E409",
+                "level": "error",
+                "component": "fablex-cosave",
+                "mod_id": dg.mod_id,
+                "saved_schema": dg.saved_schema,
+                "installed_schema": dg.installed_schema,
+                "message": format!(
+                    "Save contains co-save schema v{} for mod '{}', which is newer than installed schema v{}; disabled for this save and kept its data parked",
+                    dg.saved_schema, dg.mod_id, dg.installed_schema
+                ),
+            })
+            .to_string(),
+        );
+    }
+    rt.cosave_disabled_mods = save_disabled.clone();
     for line in reconcile_content_ids(rt, &store.content_ids()) {
         rt.log(&line);
     }
@@ -1815,13 +2553,35 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
     // Leases are never saved: a loaded save starts with none (holders are told).
     live.script_host.reset_actor_state();
-    let mut store = store;
+    // Rule 9: restore isolated mod content for installed mods; absent mods' items stay parked.
+    if let Some(persistence) = rt.bridge.query_persistence() {
+        let _ = fablex_bridge_api::restore_isolated_on_load(persistence, &store);
+    }
     store.set_actor_limits(rt.boot_cfg.cosave_actor_limits);
     *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;
+    live.script_host.set_cosave_pairing(pairing_state);
+    live.script_host.set_save_disabled_mods(save_disabled);
     let payload = serde_json::json!({
         "save_path": save_path.to_string_lossy(),
         "had_cosave": had_cosave,
+        "pairing": pairing_state.as_str(),
     });
+    let mut load_ctx = HookContext::new(HookPoint::SaveLoad);
+    load_ctx.data.insert(
+        "save_path".to_owned(),
+        fablex_bridge_api::HookValue::String(save_path.to_string_lossy().into_owned()),
+    );
+    load_ctx.data.insert(
+        "had_cosave".to_owned(),
+        fablex_bridge_api::HookValue::Bool(had_cosave),
+    );
+    load_ctx.data.insert(
+        "pairing".to_owned(),
+        fablex_bridge_api::HookValue::String(pairing_state.as_str().to_owned()),
+    );
+    live.script_host
+        .dispatch_hook(&HookPoint::SaveLoad, &mut load_ctx);
+    rt.bridge.dispatch_hook(HookPoint::SaveLoad, &mut load_ctx);
     let _ = live
         .script_host
         .event_bus()
@@ -2029,6 +2789,23 @@ unsafe fn path_from_utf8(ptr: *const u8, len: usize) -> Option<PathBuf> {
     std::str::from_utf8(slice).ok().map(PathBuf::from)
 }
 
+/// C ABI "the game is about to write this save file" notification (UTF-8 path); writes the
+/// pending co-save without running scripts.
+///
+/// # Safety
+///
+/// `save_path_utf8` must point to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fablex_notify_game_saving(save_path_utf8: *const u8, len: usize) -> i32 {
+    let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
+        return FablexStatus::ErrInvalidArg.as_i32();
+    };
+    match notify_game_saving(&path) {
+        Ok(_) => FablexStatus::Ok.as_i32(),
+        Err(_) => FablexStatus::ErrInternal.as_i32(),
+    }
+}
+
 /// C ABI "the game wrote this save file" notification (UTF-8 path); writes the co-save.
 ///
 /// # Safety
@@ -2215,6 +2992,24 @@ fn register_mod_content(
             );
         }
         return (content, Some(ledger));
+    }
+    if let Some(ref realloc) = outcome.reallocated_scheme {
+        emit_log(
+            mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-W248",
+                "level": "warn",
+                "component": "fablex-content",
+                "kind": realloc.kind,
+                "reallocated_count": realloc.reallocated_count,
+                "message": format!(
+                    "Content ID scheme for '{}' changed; reallocated {} ledger row(s) cleanly",
+                    realloc.kind, realloc.reallocated_count
+                ),
+            })
+            .to_string(),
+        );
     }
     for failure in &outcome.failed {
         emit_log(

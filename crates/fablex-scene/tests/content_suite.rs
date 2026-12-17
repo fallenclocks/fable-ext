@@ -1,6 +1,6 @@
 //! New content: `content/*.json` records, `new_assets/`, conflicts and engine registration.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
@@ -377,6 +377,46 @@ fn example_mod_checks_clean() {
     let o = check(tmp.path());
     assert!(o.report.diagnostics.is_empty(), "{:?}", codes(&o));
     assert!(o.content.get("flame-sword:flame_sword").is_some());
+}
+
+#[test]
+fn register_content_reallocates_ledger_when_bridge_range_changes() {
+    let dir = TempDir::new().unwrap();
+    write_mod(
+        dir.path(),
+        "arms",
+        &[],
+        Some(json!({
+            "schema_version": 1,
+            "items": [{ "id": "blade", "template": "fable:health_potion" }]
+        })),
+        &[],
+    );
+    let mut o = check(dir.path());
+    // Seed ledger with an old placeholder range completely disjoint from PLACEHOLDER_CONTENT_RANGE.
+    let old_range = fablex_scene::RawIdRange {
+        first: 0x1000_0000,
+        last: 0x1000_FFFF,
+    };
+    let mut ledger = ContentIdLedger::new();
+    ledger
+        .allocate(["arms:blade"], old_range, &BTreeSet::new())
+        .unwrap();
+    let old_raw = ledger.get("arms:blade").unwrap();
+    assert!(old_range.contains(old_raw));
+
+    let bridge = MockEngineBridge::new()
+        .with_mock_gameplay()
+        .with_mock_content();
+    let reg = register_content(&mut o.content, &bridge, &mut ledger);
+    let realloc = reg
+        .reallocated_scheme
+        .expect("range change must trigger reallocation");
+    assert_eq!(realloc.reallocated_count, 1);
+    let new_raw = ledger.get("arms:blade").unwrap();
+    assert_ne!(new_raw, old_raw);
+    assert!(fablex_bridge_api::PLACEHOLDER_CONTENT_RANGE.contains(new_raw));
+    assert_eq!(reg.created.get("arms:blade"), Some(&new_raw));
 }
 
 fn copy_dir(from: &Path, to: &Path) {

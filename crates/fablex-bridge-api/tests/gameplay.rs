@@ -84,6 +84,63 @@ fn gameplay_id_syntax_is_validated() {
 }
 
 #[test]
+fn gameplay_id_grammar_is_frozen() {
+    // FROZEN CONTRACT (0.1.0, architecture plan 5.4 rule 1):
+    // `<namespace>:<name>`, max 128 bytes total.
+    // - namespace: `^[a-z0-9][a-z0-9_-]*$` (`fable` for base game, `<mod_id>` for mods)
+    // - name:      `^[a-z0-9][a-z0-9_./-]*$`
+    // Changing what this test accepts or rejects is a breaking contract change.
+    let exact_max = format!("fable:{}", "a".repeat(MAX_GAMEPLAY_ID_BYTES - 6));
+    assert_eq!(exact_max.len(), MAX_GAMEPLAY_ID_BYTES);
+    let one_over = format!("fable:{}", "a".repeat(MAX_GAMEPLAY_ID_BYTES - 5));
+    assert_eq!(one_over.len(), MAX_GAMEPLAY_ID_BYTES + 1);
+
+    let accepted = [
+        "fable:gold",
+        "fable:health_potion",
+        "oakvale_armory:obsidian_blade",
+        "a:b",
+        "0:0",
+        "mod-1_2:items/tier.1/sword-v2_alpha",
+        "z9_-:a0_.-/z",
+        exact_max.as_str(),
+    ];
+    for id in accepted {
+        validate_gameplay_id("id", id)
+            .unwrap_or_else(|e| panic!("frozen grammar must accept '{id}': {e}"));
+    }
+
+    let rejected = [
+        "",
+        ":",
+        "no_colon",
+        ":leading_colon",
+        "trailing_colon:",
+        "Fable:gold",
+        "fable:Gold",
+        "-bad:item",
+        "_bad:item",
+        "bad.ns:item",
+        "bad/ns:item",
+        "fable:-item",
+        "fable:_item",
+        "fable:.item",
+        "fable:/item",
+        "fable:two:colons",
+        "fable:has space",
+        "fable:has\ttab",
+        "fable:has\nnewline",
+        "fable:has\0nul",
+        "fable:back\\slash",
+        "fable:caf\u{e9}",
+        one_over.as_str(),
+    ];
+    for id in rejected {
+        assert_invalid(validate_gameplay_id("id", id), "id");
+    }
+}
+
+#[test]
 fn numeric_validators_enforce_finite_bounded_values() {
     assert_eq!(validate_health(0.0).unwrap(), 0.0);
     assert_eq!(validate_health(MAX_HEALTH_VALUE).unwrap(), MAX_HEALTH_VALUE);

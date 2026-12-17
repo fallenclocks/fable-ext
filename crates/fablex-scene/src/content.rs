@@ -979,6 +979,9 @@ pub struct ContentRegistration {
     pub failed: Vec<ContentFailure>,
     /// Set when no number could be given out at all (for example a full range).
     pub ledger_error: Option<String>,
+    /// Populated when the bridge's content ID range or scheme changed and the ledger
+    /// reallocated existing rows (`FX-W248`).
+    pub reallocated_scheme: Option<crate::content_ids::SchemeReallocation>,
 }
 
 /// Gives every record an engine number from `ledger` and creates it through the bridge, in
@@ -998,10 +1001,35 @@ pub fn register_content(
         return out;
     }
     let ids: Vec<String> = registry.order.clone();
+    let scheme = content.id_scheme(crate::content_ids::KIND_ITEM);
+    let reserved_u32 = content.reserved_item_ids();
+    let reserved_u64: BTreeSet<u64> = reserved_u32.iter().map(|&r| u64::from(r)).collect();
+    match ledger.reconcile_scheme(
+        crate::content_ids::KIND_ITEM,
+        &scheme,
+        ids.iter().map(String::as_str),
+        &reserved_u64,
+    ) {
+        Ok(realloc) => out.reallocated_scheme = realloc,
+        Err(err) => {
+            out.ledger_error = Some(err.to_string());
+            for id in ids {
+                if let Some(rec) = registry.records.remove(&id) {
+                    out.failed.push(ContentFailure {
+                        id,
+                        mod_id: rec.mod_id,
+                        reason: err.to_string(),
+                    });
+                }
+            }
+            registry.order.clear();
+            return out;
+        }
+    }
     let numbers = match ledger.allocate(
         ids.iter().map(String::as_str),
         content.item_id_range(),
-        &content.reserved_item_ids(),
+        &reserved_u32,
     ) {
         Ok(n) => n,
         Err(err) => {

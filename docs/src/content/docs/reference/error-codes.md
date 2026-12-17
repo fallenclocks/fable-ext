@@ -83,6 +83,17 @@ Reported by `fablex check` (`FX-E240` to `FX-W244`) and in the runtime log (`FX-
 | `FX-W245` | `warning` | A loaded save holds a content ID row that disagrees with `_runtime/content_ids.json`, or the ledger could not be written. | Keep the ledger with the saves; copy it with saves moved between PCs. |
 | `FX-E246` | `error` | The engine refused a new item, its template is missing on this build, or the ledger could not be read or is full. The item and its copies are skipped. | Read the log line's reason; check the template exists. |
 | `FX-I247` | `info` | The game's item table is not mapped on this build, so declared items wait (capability `content.items` is off). | None. |
+| `FX-W248` | `warning` | The engine bridge's content ID range or scheme changed; FableExt reallocated `_runtime/content_ids.json` under the new scheme. | None (expected when migrating from placeholder ranges to a live game build's range). |
+
+## `FX-?25x` — Value Pipelines
+
+Reported by `fablex check` and the runtime value pipeline registry ([`fablex.pipeline`](/reference/lua/pipeline/)).
+
+| Code | Severity | Meaning | How to Fix |
+| :--- | :--- | :--- | :--- |
+| `FX-W250` | `warning` | Two or more mods declare an override on the same value pipeline seam; equal-priority ties fall back to load order unless pinned. | Pin a winner under `[pipelines.winners]` in `_config/fablex.toml`, or use `add`/`multiply` instead of `override`. |
+| `FX-I251` | `info` | One mod's pipeline override shadows another via higher priority or a `[pipelines.winners]` pin. | None; adjust `[pipelines.winners]` if you want a different mod to win. |
+| `FX-E252` | `error` | A mod attempted to register a strong override on a seam not declared in its manifest's `pipeline_overrides`. | Declare the seam in `manifest.json` `pipeline_overrides`, or use `add`/`multiply` or a weak override. |
 
 ## `FX-E3xx` — Engine Bridge & DX12 Overlay
 
@@ -107,6 +118,7 @@ Reported by `fablex check` (`FX-E240` to `FX-W244`) and in the runtime log (`FX-
 | `FX-E406` | `error` / `warning` | Tier 3 native plugin returned a logical `FablexStatus::Err*` error code. | Check structured logs for the `FablexStatus` code and plugin `mod_id`. |
 | `FX-E407` | `warning` / `error` | Either a transactional boot rollback (preflight or `on_world_pre_init` failure), or a single mod disabled at boot. Disabled-mod entries carry `"disabled": true` and `cause_codes` (for example `FX-E102`, `FX-E209`). Only the culprit and the mods that depend on it are disabled; the rest boot normally. | Fix the cause code listed for the disabled mod. For `FX-E209` the mod latest in load order is the one disabled; reorder or remove one side of the conflict. |
 | `FX-E408` | `error` | `[core] runtime = "sledgehammer"` only: a panic inside one of FableExt's boot stages or its per-frame tick was caught by Sledgehammer's staged boot. FableExt stops for the session (no mods run) and the game keeps going. The log line's `callback` names the stage (`stage0`, `stage1`, `tick`, `disarm`). | Restart the game. Remove `runtime` under `[core]` to go back to FableExt's own runtime, and report the log. |
+| `FX-E409` | `error` | A loaded save holds co-save data from a newer `cosave.schema` version of a mod than the version currently installed. That mod is disabled for this save and its data stays parked untouched. | Update the mod to the version that wrote the save, or load an older save. |
 | `FX-E501` | `error` | Kill switch engaged (`FABLEX_DISABLE=1`, `FableExtMods/_config/DISABLE_FABLEX`, or `[safety] kill_switch = true`). fable-ext stays disabled for this launch. | Remove the kill switch. |
 | `FX-E502` | `error` | Microsoft Store / Game Pass (GDK) build detected (package identity, `WindowsApps`/`XboxGames` install path, or `MicrosoftGame.Config` next to the EXE). Refuses to arm; passive recon only if `[fablex] recon = true`. | Use the Steam build. |
 | `FX-E503` | `error` | Anti-cheat module loaded in the game process (EasyAntiCheat, BattlEye, ...). fable-ext disables itself completely, recon included. | Launch the game offline without anti-cheat; fable-ext is single-player only. |
@@ -149,6 +161,10 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-I050` | `info` | The in-game console is registered; the message names the key that opens it. |
 | `FX-I032` | `info` | Before a co-save was written, per-actor data for actors that no longer exist in the world was dropped (counts of entries and actors). |
 | `FX-I033` | `info` | Co-save data of a mod that has been uninstalled for more than `cosave.orphan_keep_saves` saves was dropped. |
+| `FX-I034` | `info` | A renamed, copied, or rotated save was matched to another co-save in the same folder by SHA-256 content hash (`pairing = "repaired"`). |
+| `FX-I035` | `info` | A `.fablex.pending` file left behind by an interrupted save was adopted and bound to the loaded save (`pairing = "adopted"`). |
+| `FX-W036` | `warn` | The slot's `.fablex` co-save did not match the loaded save's SHA-256 hash; loaded as stale (`pairing = "stale"`) or skipped (`on_unpaired = "start_empty"`). |
+| `FX-W037` | `warn` | Parked co-save data of uninstalled mods exceeded `[cosave] parked_bytes_max` (default 16 MiB); least-recently-seen parked mod data was evicted. |
 | `FX-W001` | `warn` | This executable is not in `boot.allowed_exes` (or is a known crash reporter/launcher); FableExt stays passive. |
 | `FX-W002` | `warn` | No file version in the game executable; `game_build_range` checks are skipped (any hash or Steam build id is still logged). |
 | `FX-W003` | `warn` | No DX12 Present was seen within `boot.stage1_fallback_seconds`; Stage 1 ran without a frame hook and scripts will not tick. |

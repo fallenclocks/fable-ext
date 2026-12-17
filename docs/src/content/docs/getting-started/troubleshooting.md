@@ -44,6 +44,7 @@ Run `fablex doctor --json > doctor.json` (or copy the text from the window) and 
 Every FableExt message carries a code such as `FX-E304`. Run `fablex explain FX-E304` for the same text as below. Mod authors: the technical details are in the [error code catalog](/reference/error-codes/).
 
 <!-- BEGIN GENERATED: fablex explain --all --markdown -->
+
 ### `FX-E101`: A mod's manifest.json is broken or missing
 
 FableExt could not read one mod's manifest.json, or the folder name does not match the mod's id. That mod is not loaded.
@@ -462,6 +463,32 @@ The game refused a new item, or the item it copies does not exist in this game v
 
 Mods declare new items, but FableExt cannot create items on this game version yet. Mods can still read them with fablex.content.
 
+### `FX-W248`: Mod content IDs were reallocated for a new engine ID range
+
+The engine bridge's content ID range or scheme changed since the last run, so FableExt assigned fresh engine numbers in _runtime/content_ids.json. Co-saves store full namespaced IDs and remain valid.
+
+### `FX-W250`: Two mods both override the same game formula
+
+More than one active mod replaces the base value on the same pipeline seam (for example shop prices). By default the mod later in load order wins.
+
+1. Nothing to do if the later mod's formula is the one you want.
+2. Otherwise pin the winner under `[pipelines.winners]` in FableExtMods/_config/fablex.toml, or disable one of the mods.
+
+*For the mod's author:* Prefer `add` and `multiply` over `override` so mods compose without conflicting.
+
+### `FX-I251`: One mod's pipeline override takes precedence over another
+
+More than one mod declares an override on the same pipeline seam, and either priority or `[pipelines.winners]` picks the winner.
+
+### `FX-E252`: A mod tried to override a pipeline seam it did not declare
+
+A mod attempted to register a strong override on a value pipeline without listing that seam in manifest.json `pipeline_overrides`. That registration was refused.
+
+1. Check the mod's Nexus page for an update.
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+*For the mod's author:* Add the seam name to `pipeline_overrides` in manifest.json, or switch to `add`, `multiply`, or a weak override.
+
 ### `FX-E302`: FableExt could not find part of the game on this version
 
 The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.
@@ -583,6 +610,15 @@ Something inside FableExt itself failed while the game started or ran, so FableE
 1. Restart the game.
 2. Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml to go back to FableExt's own runtime.
 3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+
+### `FX-E409`: A save holds newer mod data than the installed version of that mod
+
+This save was written by a newer version of the named mod (`cosave.schema` is higher than the version currently installed). FableExt disabled that mod for this save and kept its saved data parked and untouched.
+
+1. Update the named mod to the version that wrote this save.
+2. Or load an older save made before you upgraded that mod.
+
+*For the mod's author:* Increment `cosave.schema` in `manifest.json` whenever your co-save layout changes in a way older versions of your mod cannot read.
 
 ### `FX-E501`: FableExt is switched off by its kill switch
 
@@ -734,6 +770,31 @@ Normal. Mods' notes about characters that no longer exist in your world were rem
 ### `FX-I033`: Saved data of an uninstalled mod was removed
 
 Normal. A mod you removed some time ago left data in your saves; after enough saves without it, that data was cleaned up.
+
+### `FX-I034`: Mod save data re-paired by save content
+
+The save file was renamed, copied, or rotated, so FableExt matched it to the co-save in the same folder written for those exact save bytes.
+
+### `FX-I035`: Interrupted mod save data adopted on load
+
+A previous save was interrupted after writing its pending co-save. FableExt verified the timestamps and bound that pending co-save to this save on load.
+
+### `FX-W036`: Mod save data does not match this save's bytes
+
+The slot's .fablex co-save was written for different save bytes (for example, the save was replaced or copied without its matching co-save). FableExt followed `[cosave] on_unpaired` and notified mods via `fablex.cosave.pairing()`.
+
+1. When moving or backing up saves manually, copy the matching `.fablex` file beside the game save.
+2. Set `on_unpaired = "start_empty"` under `[cosave]` in FableExtMods/_config/fablex.toml if you prefer fresh mod state instead of loading stale data.
+
+*For the mod's author:* Check `fablex.cosave.pairing()` or the `pairing` field of `fablex.game.loaded` to handle `"stale"` co-saves safely.
+
+### `FX-W037`: Old parked mod save data was evicted to stay under the size limit
+
+Uninstalled mods' parked co-save data grew past `[cosave] parked_bytes_max` (16 MiB by default), so FableExt evicted the least-recently-seen uninstalled mod's parked data.
+
+1. If you plan to reinstall removed mods later and want a larger buffer, raise `parked_bytes_max` under `[cosave]` in FableExtMods/_config/fablex.toml.
+
+*For the mod's author:* Keep co-save payloads compact so parked data stays well within the shared 16 MiB budget.
 
 ### `FX-I040`: The in-game self-test is on
 

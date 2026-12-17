@@ -588,9 +588,10 @@ fn patch_engine_all_11_ops_coercion_and_when_guards() {
     );
 
     let iron = &doc.root.children[0];
+    // Phased value law: (25 + 10) * 1.2 = 42.0 (Additive before Multiplicative).
     assert_eq!(
         iron.attributes.get("base_damage"),
-        Some(&TypedValue::F32(40.0))
+        Some(&TypedValue::F32(42.0))
     );
     assert_eq!(
         iron.attributes.get("durability"),
@@ -606,13 +607,21 @@ fn patch_engine_all_11_ops_coercion_and_when_guards() {
     );
     assert!(!steel.attributes.contains_key("crit_chance"));
 
-    // Verify provenance trace chain
+    // Verify phase-ordered provenance trace chain (Additive -> Multiplicative).
     let chain = res
         .provenance
         .format_chain("Weapons/Weapon[@id='sword_iron']/@base_damage");
     assert!(chain.contains("base(25.0)"), "chain={chain}");
-    assert!(chain.contains("mod_alpha(*1.2 => 30.0)"), "chain={chain}");
-    assert!(chain.contains("mod_alpha(+10.0 => 40.0)"), "chain={chain}");
+    let add_pos = chain
+        .find("mod_alpha(+10.0 => 35.0)")
+        .expect("missing additive step");
+    let mul_pos = chain
+        .find("mod_alpha(*1.2 => 42.0)")
+        .expect("missing multiplicative step");
+    assert!(
+        add_pos < mul_pos,
+        "expected Additive before Multiplicative: {chain}"
+    );
 
     // Coercion error test (FX-E202)
     assert!(coerce_json_value(&json!("not_a_number"), Some(ValueType::I32), None).is_err());
@@ -739,10 +748,10 @@ fn patch_conflict_matrix_and_missing_multi_match_diagnostics() {
 
     let out = res.document.unwrap();
     let iron = &out.root.children[0];
-    // 25 * 1.2 + 10 = 40.0 composed!
+    // Phased value law: (25 + 10) * 1.2 = 42.0!
     assert_eq!(
         iron.attributes.get("base_damage"),
-        Some(&TypedValue::F32(40.0))
+        Some(&TypedValue::F32(42.0))
     );
     // LWW won for durability
     assert_eq!(
@@ -776,6 +785,326 @@ fn patch_conflict_matrix_and_missing_multi_match_diagnostics() {
     assert!(
         codes.contains(&ErrorCode::FxE202),
         "missing FX-E202 in {codes:?}"
+    );
+}
+
+#[test]
+fn ten_mods_with_mixed_ops_give_byte_identical_documents_across_shuffled_load_orders() {
+    let base_doc = DataDocument::new(
+        DataNode::new("Weapons").with_child(
+            DataNode::new("Weapon")
+                .with_attr("id", TypedValue::String("sword_iron".to_owned()))
+                .with_attr("damage", TypedValue::F32(25.0))
+                .with_attr("price", TypedValue::I32(100))
+                .with_attr("offset", TypedValue::Vec3([1.0, 2.0, 3.0])),
+        ),
+    );
+    let vpath = VPath::new("data/weapons.bxml").unwrap();
+
+    // Ten distinct mods performing mixed add, multiply, clamp (and one single override) on
+    // shared scalar, integer, and vec3 cells.
+    let raw_specs: [(&str, serde_json::Value); 10] = [
+        (
+            "m0",
+            json!([{"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 3.5}]),
+        ),
+        (
+            "m1",
+            json!([{"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 1.15}]),
+        ),
+        (
+            "m2",
+            json!([{"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 6.5}]),
+        ),
+        (
+            "m3",
+            json!([{"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 1.1}]),
+        ),
+        (
+            "m4",
+            json!([{"op": "clamp", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "min": 10.0, "max": 100.0}]),
+        ),
+        (
+            "m5",
+            json!([
+                {"op": "set", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 120},
+                {"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@offset", "value": [0.5, -0.5, 1.0]}
+            ]),
+        ),
+        (
+            "m6",
+            json!([
+                {"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 15},
+                {"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@offset", "value": [2.0, 3.0, 0.5]}
+            ]),
+        ),
+        (
+            "m7",
+            json!([{"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 1.1}]),
+        ),
+        (
+            "m8",
+            json!([{"op": "clamp", "path": "Weapons/Weapon[@id='sword_iron']/@price", "min": 50, "max": 200}]),
+        ),
+        (
+            "m9",
+            json!([
+                {"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 5},
+                {"op": "clamp", "path": "Weapons/Weapon[@id='sword_iron']/@offset", "min": 0.0, "max": 5.0}
+            ]),
+        ),
+    ];
+
+    let all_patches: Vec<ModPatch> = raw_specs
+        .iter()
+        .map(|(id, ops)| ModPatch {
+            mod_id: (*id).to_owned(),
+            source_location: None,
+            document: PatchDocument::from_json_value(
+                json!({
+                    "schema_version": 1,
+                    "target": "data/weapons.bxml",
+                    "operations": ops
+                }),
+                id,
+                None,
+            )
+            .unwrap(),
+        })
+        .collect();
+    let loaded: BTreeSet<String> = all_patches.iter().map(|p| p.mod_id.clone()).collect();
+
+    // Deterministic LCG shuffles across 64 distinct permutations of the 10 mods.
+    let mut seed: u64 = 0x5EED_F010_1234_5678;
+    let mut baseline_bytes: Option<Vec<u8>> = None;
+    let mut indices: Vec<usize> = (0..10).collect();
+
+    for iter in 0..64 {
+        if iter > 0 {
+            for i in (1..indices.len()).rev() {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let j = ((seed >> 33) as usize) % (i + 1);
+                indices.swap(i, j);
+            }
+        }
+        let ordered: Vec<ModPatch> = indices.iter().map(|&i| all_patches[i].clone()).collect();
+        let res = PatchEngine::apply_to_document(&vpath, &base_doc, &ordered, &loaded, None);
+        assert!(
+            res.diagnostics.is_empty(),
+            "iter {iter}: {:?}",
+            res.diagnostics
+        );
+        let bytes = serde_json::to_vec(&res.document.unwrap()).unwrap();
+        if let Some(ref expected) = baseline_bytes {
+            assert_eq!(&bytes, expected, "permutation {indices:?} differed");
+        } else {
+            baseline_bytes = Some(bytes);
+        }
+    }
+}
+
+#[test]
+fn attribute_remove_wins_cleanly_and_node_remove_emits_fx_e216_in_either_order() {
+    let base_doc = make_weapons_doc();
+    let vpath = VPath::new("data/weapons.bxml").unwrap();
+    let loaded = BTreeSet::new();
+
+    // 1. Attribute remove + numeric add drops the add cleanly (with FX-E216) instead of fabricating 0+10.
+    let remover = ModPatch {
+        mod_id: "mod_rm".to_owned(),
+        source_location: None,
+        document: PatchDocument::from_json_value(
+            json!({
+                "schema_version": 1,
+                "target": "data/weapons.bxml",
+                "operations": [
+                    {"op": "remove", "path": "Weapons/Weapon[@id='sword_iron']/@base_damage"}
+                ]
+            }),
+            "mod_rm",
+            None,
+        )
+        .unwrap(),
+    };
+    let adder = ModPatch {
+        mod_id: "mod_add".to_owned(),
+        source_location: None,
+        document: PatchDocument::from_json_value(
+            json!({
+                "schema_version": 1,
+                "target": "data/weapons.bxml",
+                "operations": [
+                    {"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@base_damage", "value": 10.0}
+                ]
+            }),
+            "mod_add",
+            None,
+        )
+        .unwrap(),
+    };
+    for pair in [
+        vec![remover.clone(), adder.clone()],
+        vec![adder.clone(), remover.clone()],
+    ] {
+        let res = PatchEngine::apply_to_document(&vpath, &base_doc, &pair, &loaded, None);
+        let out = res.document.unwrap();
+        assert!(!out.root.children[0].attributes.contains_key("base_damage"));
+        assert!(res.diagnostics.iter().any(|d| d.code == ErrorCode::FxE216));
+    }
+
+    // 2. Node remove in Pass 1 reports FX-E216 against an attribute patch in EITHER load order.
+    let node_rm = ModPatch {
+        mod_id: "mod_del_node".to_owned(),
+        source_location: None,
+        document: PatchDocument::from_json_value(
+            json!({
+                "schema_version": 1,
+                "target": "data/weapons.bxml",
+                "operations": [
+                    {"op": "remove", "path": "Weapons/Weapon[@id='sword_steel']"}
+                ]
+            }),
+            "mod_del_node",
+            None,
+        )
+        .unwrap(),
+    };
+    let attr_patch = ModPatch {
+        mod_id: "mod_edit_steel".to_owned(),
+        source_location: None,
+        document: PatchDocument::from_json_value(
+            json!({
+                "schema_version": 1,
+                "target": "data/weapons.bxml",
+                "operations": [
+                    {"op": "add", "path": "Weapons/Weapon[@id='sword_steel']/@tier", "value": 2}
+                ]
+            }),
+            "mod_edit_steel",
+            None,
+        )
+        .unwrap(),
+    };
+    for pair in [
+        vec![node_rm.clone(), attr_patch.clone()],
+        vec![attr_patch.clone(), node_rm.clone()],
+    ] {
+        let res = PatchEngine::apply_to_document(&vpath, &base_doc, &pair, &loaded, None);
+        assert!(
+            res.diagnostics.iter().any(|d| d.code == ErrorCode::FxE216),
+            "expected FX-E216 regardless of load order, got {:?}",
+            res.diagnostics
+        );
+    }
+}
+
+#[test]
+fn set_if_default_yields_silently_to_strong_set_and_unknown_ops_mention_newer_fablex() {
+    let base_doc = make_weapons_doc();
+    let vpath = VPath::new("data/weapons.bxml").unwrap();
+    let loaded = BTreeSet::new();
+
+    let weak = ModPatch {
+        mod_id: "mod_weak".to_owned(),
+        source_location: None,
+        document: PatchDocument::from_json_value(
+            json!({
+                "schema_version": 1,
+                "target": "data/weapons.bxml",
+                "operations": [
+                    {"op": "set_if_default", "path": "Weapons/Weapon[@id='sword_iron']/@base_damage", "value": 50.0}
+                ]
+            }),
+            "mod_weak",
+            None,
+        )
+        .unwrap(),
+    };
+    let strong = ModPatch {
+        mod_id: "mod_strong".to_owned(),
+        source_location: None,
+        document: PatchDocument::from_json_value(
+            json!({
+                "schema_version": 1,
+                "target": "data/weapons.bxml",
+                "operations": [
+                    {"op": "set", "path": "Weapons/Weapon[@id='sword_iron']/@base_damage", "value": 30.0}
+                ]
+            }),
+            "mod_strong",
+            None,
+        )
+        .unwrap(),
+    };
+    let mult = ModPatch {
+        mod_id: "mod_mult".to_owned(),
+        source_location: None,
+        document: PatchDocument::from_json_value(
+            json!({
+                "schema_version": 1,
+                "target": "data/weapons.bxml",
+                "operations": [
+                    {"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@base_damage", "value": 2.0}
+                ]
+            }),
+            "mod_mult",
+            None,
+        )
+        .unwrap(),
+    };
+
+    // Alone + multiply: weak override applies (50 * 2 = 100).
+    let alone = PatchEngine::apply_to_document(
+        &vpath,
+        &base_doc,
+        &[weak.clone(), mult.clone()],
+        &loaded,
+        None,
+    );
+    assert!(alone.diagnostics.is_empty());
+    assert_eq!(
+        alone.document.unwrap().root.children[0]
+            .attributes
+            .get("base_damage"),
+        Some(&TypedValue::F32(100.0))
+    );
+
+    // Paired with strong `set` in EITHER load order: strong wins (30 * 2 = 60) with ZERO FX-E205!
+    for pair in [
+        vec![weak.clone(), strong.clone(), mult.clone()],
+        vec![strong.clone(), weak.clone(), mult.clone()],
+    ] {
+        let res = PatchEngine::apply_to_document(&vpath, &base_doc, &pair, &loaded, None);
+        assert!(
+            res.diagnostics.iter().all(|d| d.code != ErrorCode::FxE205),
+            "weak yielding to strong must not emit FX-E205: {:?}",
+            res.diagnostics
+        );
+        assert_eq!(
+            res.document.unwrap().root.children[0]
+                .attributes
+                .get("base_damage"),
+            Some(&TypedValue::F32(60.0))
+        );
+    }
+
+    // Unknown op / unknown field error mentions targeting a newer FableExt.
+    let bad_op = PatchDocument::from_json_value(
+        json!({
+            "schema_version": 1,
+            "target": "data/weapons.bxml",
+            "operations": [{"op": "add_tag", "path": "Weapons/Weapon[@id='sword_iron']/@tags", "value": "sharp"}]
+        }),
+        "future_mod",
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        bad_op.why.contains("newer version of FableExt"),
+        "why={}",
+        bad_op.why
     );
 }
 

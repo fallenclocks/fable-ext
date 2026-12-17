@@ -2,17 +2,20 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use fablex_bridge_api::{CallbackHandle, DomainId, EngineBridge, OverrideHandle};
-use fablex_scene::{CallbackMultiplexer, Diagnostic, ModManifest};
+use fablex_scene::{
+    CallbackMultiplexer, Diagnostic, ModManifest, PipelineHandle, PipelineRegistry,
+};
 use fablex_sdk::CoSaveStore;
 use mlua::{Function, Lua, Result as LuaResult, Table};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::events::EventBus;
+use crate::frame::{Fault, FrameState, SupervisorAction, SupervisorState};
 use crate::interop::{InteropError, InteropRegistry, ProviderKind};
 use crate::sandbox::{classify_lua_error, in_frame_mode, LuaExecOutcome, QuotaState};
 use crate::scheduler::ModScheduler;
@@ -33,7 +36,11 @@ pub struct ScriptLogEntry {
 pub enum ModVmStatus {
     /// VM is active and eligible to receive hooks, events, and domain callbacks.
     Active,
-    /// VM was quarantined due to `FX-E401` (error) or `FX-E402` (quota/OOM).
+    /// VM is temporarily suspended ("hot quarantine") by its [`crate::Supervisor`] after
+    /// repeated faults; registrations and state stay intact until the suspension expires.
+    Suspended,
+    /// VM was quarantined due to `FX-E401` (error), `FX-E402` (quota/OOM), or repeated
+    /// suspensions; all callbacks and handles are detached until reload.
     Quarantined,
 }
 
@@ -43,6 +50,7 @@ pub enum ModVmStatus {
 pub(crate) enum DomainCallbackHandle {
     Multiplexer(CallbackHandle),
     EventSub(u64),
+    Pipeline(PipelineHandle),
     UiMenu(CallbackHandle),
     Economy(CallbackHandle),
     NpcSocial(CallbackHandle),
@@ -98,6 +106,13 @@ impl ModVmHandle {
         let mut g = self.handles.lock().unwrap_or_else(|e| e.into_inner());
         g.items.retain(
             |h| !matches!(h, DomainCallbackHandle::Multiplexer(existing) if *existing == handle),
+        );
+    }
+
+    pub fn remove_pipeline_handle(&self, handle: PipelineHandle) {
+        let mut g = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        g.items.retain(
+            |h| !matches!(h, DomainCallbackHandle::Pipeline(existing) if *existing == handle),
         );
     }
 
@@ -158,13 +173,19 @@ pub(crate) struct HostShared {
     pub engine_bridge: Arc<dyn EngineBridge>,
     pub multiplexer: Arc<CallbackMultiplexer>,
     pub event_bus: Arc<EventBus>,
+    pub pipelines: Arc<PipelineRegistry>,
     pub interop: Arc<InteropRegistry>,
     /// Actor control leases, shared with native plugins.
     pub leases: Arc<fablex_bridge_api::LeaseService>,
     pub cosave: Arc<Mutex<CoSaveStore>>,
+    /// Certainty of how the loaded co-save was paired with the active save (`PairingState`).
+    pub cosave_pairing: AtomicU8,
     pub config_override_dir: Option<PathBuf>,
     pub active_load_order: RwLock<Vec<String>>,
     pub quarantined: RwLock<BTreeSet<String>>,
+    /// Mods disabled for the currently loaded save (for example due to `FX-E409` schema
+    /// downgrade). Skipped in callbacks, frames, and pipelines until another save loads.
+    pub save_disabled: RwLock<BTreeSet<String>>,
     pub diagnostics: Mutex<Vec<Diagnostic>>,
     /// Number of diagnostics removed by `take_diagnostics`. Only changed while the
     /// `diagnostics` lock is held, so `drained + len` is a monotonic sequence number.
@@ -179,6 +200,8 @@ pub(crate) struct HostShared {
     pub soft_overruns: Mutex<Vec<String>>,
     /// Lua time spent per mod in the current frame (hooks, events, `on_tick`, timers).
     pub frame_costs: Mutex<HashMap<String, Duration>>,
+    /// Per-frame scheduling state and per-mod fault supervisors.
+    pub frame: Mutex<FrameState>,
     /// Character data layer (actor events, tags, body packages).
     pub character: crate::character::CharacterRuntime,
     /// Morph channels (`fablex.morphs`), shared with native plugins.
@@ -223,12 +246,15 @@ impl HostShared {
             engine_bridge,
             multiplexer,
             event_bus,
+            pipelines: Arc::new(PipelineRegistry::new()),
             interop,
             leases,
             cosave,
+            cosave_pairing: AtomicU8::new(fablex_sdk::PairingState::Fresh.as_u8()),
             config_override_dir,
             active_load_order: RwLock::new(Vec::new()),
             quarantined: RwLock::new(BTreeSet::new()),
+            save_disabled: RwLock::new(BTreeSet::new()),
             diagnostics: Mutex::new(Vec::new()),
             diagnostics_drained: std::sync::atomic::AtomicU64::new(0),
             logs: Mutex::new(Vec::new()),
@@ -236,6 +262,7 @@ impl HostShared {
             clock_us: AtomicU64::new(0),
             soft_overruns: Mutex::new(Vec::new()),
             frame_costs: Mutex::new(HashMap::new()),
+            frame: Mutex::new(FrameState::default()),
             character: crate::character::CharacterRuntime::new(),
             morphs,
             deprecation_warned: Mutex::new(BTreeSet::new()),
@@ -243,6 +270,83 @@ impl HostShared {
             gameplay_arbiter: Mutex::new(crate::gameplay::GameplayArbiter::default()),
             content: RwLock::new(None),
         }
+    }
+
+    /// Returns `true` when `mod_id` is disabled for the currently loaded save (e.g. `FX-E409`).
+    pub fn is_save_disabled(&self, mod_id: &str) -> bool {
+        self.save_disabled
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(mod_id)
+    }
+
+    /// Returns `true` when `mod_id`'s supervisor allows its callbacks to run.
+    pub fn is_supervisor_running(&self, mod_id: &str) -> bool {
+        self.frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mods
+            .get(mod_id)
+            .is_none_or(|m| m.supervisor.may_run())
+    }
+
+    /// Returns the supervisor state of `mod_id`, defaulting to [`SupervisorState::Running`].
+    pub fn supervisor_state(&self, mod_id: &str) -> SupervisorState {
+        self.frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mods
+            .get(mod_id)
+            .map_or(SupervisorState::Running, |m| m.supervisor.state())
+    }
+
+    /// Suspends `mod_id` ("hot quarantine"): releases leases and suspends pipeline handlers
+    /// while leaving registrations and VM state intact.
+    pub fn suspend_mod_runtime(&self, mod_id: &str, until_frame: u64, cause: Fault) {
+        self.leases
+            .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Quarantine);
+        self.pipelines.set_mod_suspended(mod_id, true);
+        self.record_log(
+            mod_id,
+            "warn",
+            format!(
+                "Mod '{mod_id}' suspended until frame {until_frame} after repeated {} faults",
+                cause.as_str()
+            ),
+        );
+    }
+
+    /// Reports a fault on `vm` to its per-mod supervisor and executes the returned action.
+    pub fn report_mod_fault(
+        &self,
+        vm: &ModVmHandle,
+        fault: Fault,
+        diag: Diagnostic,
+    ) -> SupervisorAction {
+        let action = {
+            let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            let frame_no = fs.frame;
+            fs.mod_state(&vm.mod_id)
+                .supervisor
+                .on_fault(fault, frame_no)
+        };
+        match action {
+            SupervisorAction::Continue => {
+                self.record_log(
+                    &vm.mod_id,
+                    "error",
+                    format!("{}: {} ({})", diag.code, diag.what, diag.why),
+                );
+            }
+            SupervisorAction::Suspend { until_frame } => {
+                self.suspend_mod_runtime(&vm.mod_id, until_frame, fault);
+            }
+            SupervisorAction::Quarantine { .. } => {
+                self.quarantine_vm(vm, diag);
+            }
+            SupervisorAction::Resume => {}
+        }
+        action
     }
 
     /// Points the actor's morph base at its body package's `shape_defaults`.
@@ -311,8 +415,12 @@ impl HostShared {
             let mut guard = vm.handles.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut guard.items)
         };
+        // Clear pending timers and tasks immediately so quarantined/unloaded mods leave zero
+        // scheduler residue (F-41).
+        let _ = std::mem::take(&mut *vm.scheduler.lock().unwrap_or_else(|e| e.into_inner()));
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
+        let _ = self.pipelines.detach_mod(&vm.mod_id);
         let _ = self.interop.detach(&vm.mod_id, Some(ProviderKind::Lua));
         self.leases
             .release_mod(&vm.mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
@@ -322,44 +430,46 @@ impl HostShared {
             addressing.unhook_all(&vm.mod_id);
         }
 
-        if let Some(rpg) = self.engine_bridge.query_rpg_domain() {
-            for item in items {
-                match item {
-                    DomainCallbackHandle::Multiplexer(h) => {
-                        let _ = self.multiplexer.detach_handle(h);
+        let rpg = self.engine_bridge.query_rpg_domain();
+        for item in items {
+            match item {
+                DomainCallbackHandle::Multiplexer(h) => {
+                    let _ = self.multiplexer.detach_handle(h);
+                }
+                DomainCallbackHandle::EventSub(id) => {
+                    let _ = self.event_bus.unsubscribe(id);
+                }
+                DomainCallbackHandle::Pipeline(h) => {
+                    let _ = self.pipelines.detach_handle(h);
+                }
+                DomainCallbackHandle::UiMenu(h) => {
+                    if let Some(ui) = rpg.as_ref().and_then(|r| r.ui()) {
+                        let _ = ui.unsubscribe_menu_event(h);
                     }
-                    DomainCallbackHandle::EventSub(id) => {
-                        let _ = self.event_bus.unsubscribe(id);
+                }
+                DomainCallbackHandle::Economy(h) => {
+                    if let Some(econ) = rpg.as_ref().and_then(|r| r.economy()) {
+                        let _ = econ.unregister_hook(h);
                     }
-                    DomainCallbackHandle::UiMenu(h) => {
-                        if let Some(ui) = rpg.ui() {
-                            let _ = ui.unsubscribe_menu_event(h);
-                        }
+                }
+                DomainCallbackHandle::NpcSocial(h) => {
+                    if let Some(npc) = rpg.as_ref().and_then(|r| r.npc_social()) {
+                        let _ = npc.unregister_hook(h);
                     }
-                    DomainCallbackHandle::Economy(h) => {
-                        if let Some(econ) = rpg.economy() {
-                            let _ = econ.unregister_hook(h);
-                        }
+                }
+                DomainCallbackHandle::Combat(h) => {
+                    if let Some(combat) = rpg.as_ref().and_then(|r| r.combat()) {
+                        let _ = combat.unregister_hook(h);
                     }
-                    DomainCallbackHandle::NpcSocial(h) => {
-                        if let Some(npc) = rpg.npc_social() {
-                            let _ = npc.unregister_hook(h);
-                        }
+                }
+                DomainCallbackHandle::World(h) => {
+                    if let Some(world) = rpg.as_ref().and_then(|r| r.world()) {
+                        let _ = world.unregister_hook(h);
                     }
-                    DomainCallbackHandle::Combat(h) => {
-                        if let Some(combat) = rpg.combat() {
-                            let _ = combat.unregister_hook(h);
-                        }
-                    }
-                    DomainCallbackHandle::World(h) => {
-                        if let Some(world) = rpg.world() {
-                            let _ = world.unregister_hook(h);
-                        }
-                    }
-                    DomainCallbackHandle::WorldAudio(h) => {
-                        if let Some(world) = rpg.world() {
-                            let _ = world.unmount_audio_override(h);
-                        }
+                }
+                DomainCallbackHandle::WorldAudio(h) => {
+                    if let Some(world) = rpg.as_ref().and_then(|r| r.world()) {
+                        let _ = world.unmount_audio_override(h);
                     }
                 }
             }
@@ -413,7 +523,10 @@ impl HostShared {
     {
         let unavailable = || InteropError::ProviderUnavailable(full.to_owned());
         let vm = weak_vm.upgrade().ok_or_else(unavailable)?;
-        if !vm.alive.load(Ordering::Acquire) {
+        if !vm.alive.load(Ordering::Acquire)
+            || self.is_save_disabled(&vm.mod_id)
+            || !self.is_supervisor_running(&vm.mod_id)
+        {
             return Err(unavailable());
         }
         let timed = in_frame_mode().then(Instant::now);
@@ -487,7 +600,10 @@ impl HostShared {
         F: FnOnce(&ModVmHandle) -> LuaResult<R>,
     {
         let vm = weak_vm.upgrade()?;
-        if !vm.alive.load(Ordering::Acquire) {
+        if !vm.alive.load(Ordering::Acquire)
+            || self.is_save_disabled(&vm.mod_id)
+            || !self.is_supervisor_running(&vm.mod_id)
+        {
             return None;
         }
         let timed = in_frame_mode().then(Instant::now);
@@ -523,17 +639,85 @@ impl HostShared {
                     ));
                     let LuaExecOutcome::Quarantine { diagnostic } =
                         classify_lua_error(&vm.mod_id, None, &vm.quota, &dummy);
-                    self.quarantine_vm(&vm, diagnostic);
+                    self.report_mod_fault(&vm, Fault::HardLimit, diagnostic);
                     return None;
                 }
                 Some(val)
             }
             Err(err) => {
+                let fault = if vm.quota.is_tripped() {
+                    Fault::HardLimit
+                } else {
+                    Fault::ScriptError
+                };
                 let LuaExecOutcome::Quarantine { diagnostic } =
                     classify_lua_error(&vm.mod_id, None, &vm.quota, &err);
-                self.quarantine_vm(&vm, diagnostic);
+                self.report_mod_fault(&vm, fault, diagnostic);
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod quarantine_exhaustiveness_tests {
+    use super::*;
+
+    /// Compile-time exhaustiveness guard (`F-41`): every `DomainCallbackHandle` variant must
+    /// be listed explicitly without a wildcard arm. Adding a new handle kind fails compilation
+    /// here until `HostShared::detach_vm_external_handles` and `tests/quarantine_residue.rs`
+    /// both handle and verify it.
+    #[test]
+    fn domain_callback_handle_variants_are_exhaustively_tracked() {
+        let variants = [
+            DomainCallbackHandle::Multiplexer(CallbackHandle(1)),
+            DomainCallbackHandle::EventSub(1),
+            DomainCallbackHandle::Pipeline(PipelineHandle(1)),
+            DomainCallbackHandle::UiMenu(CallbackHandle(1)),
+            DomainCallbackHandle::Economy(CallbackHandle(1)),
+            DomainCallbackHandle::NpcSocial(CallbackHandle(1)),
+            DomainCallbackHandle::Combat(CallbackHandle(1)),
+            DomainCallbackHandle::World(CallbackHandle(1)),
+            DomainCallbackHandle::WorldAudio(OverrideHandle(1)),
+        ];
+        let mut tags = Vec::with_capacity(variants.len());
+        for handle in variants {
+            let tag = match handle {
+                DomainCallbackHandle::Multiplexer(_) => "multiplexer",
+                DomainCallbackHandle::EventSub(_) => "event_sub",
+                DomainCallbackHandle::Pipeline(_) => "pipeline",
+                DomainCallbackHandle::UiMenu(_) => "ui_menu",
+                DomainCallbackHandle::Economy(_) => "economy",
+                DomainCallbackHandle::NpcSocial(_) => "npc_social",
+                DomainCallbackHandle::Combat(_) => "combat",
+                DomainCallbackHandle::World(_) => "world",
+                DomainCallbackHandle::WorldAudio(_) => "world_audio",
+            };
+            tags.push(tag);
+        }
+        assert_eq!(tags.len(), 9);
+    }
+
+    /// Compile-time guard on `ModVmHandle` fields: adding a new per-VM state or handle field
+    /// forces an explicit review of `HostShared::detach_vm_external_handles` and quarantine
+    /// residue coverage in `tests/quarantine_residue.rs`.
+    #[allow(dead_code)]
+    fn assert_mod_vm_handle_fields_reviewed(vm: &ModVmHandle) {
+        let ModVmHandle {
+            mod_id: _,
+            mod_dir: _,
+            manifest: _,
+            load_order_index: _,
+            lua: _,
+            quota: _,
+            alive: _,
+            next_cb_token: _,
+            handles: _,
+            config: _,
+            config_source: _,
+            scheduler: _,
+            loading: _,
+            ui_windows: _,
+        } = vm;
     }
 }

@@ -41,6 +41,7 @@ fn compile_time_dyn_compatibility_and_send_sync_debug_proofs() {
     fn assert_dyn_npc(_: &dyn FableNpcSocialBridge) {}
     fn assert_dyn_combat(_: &dyn FableCombatBridge) {}
     fn assert_dyn_world(_: &dyn FableWorldBridge) {}
+    fn assert_dyn_persistence(_: &dyn fablex_bridge_api::PersistenceBridge) {}
 
     assert_send_sync_debug::<MockEngineBridge>();
     assert_send_sync_debug::<MockCharacterBridge>();
@@ -66,6 +67,10 @@ fn compile_time_dyn_compatibility_and_send_sync_debug_proofs() {
     assert_dyn_npc(rpg.npc_social().expect("npc"));
     assert_dyn_combat(rpg.combat().expect("combat"));
     assert_dyn_world(rpg.world().expect("world"));
+    let iso = MockEngineBridge::new()
+        .with_mock_gameplay()
+        .with_cosave_isolation();
+    assert_dyn_persistence(iso.query_persistence().expect("persistence enabled"));
 
     // Lossless DomainId <-> FablexDomainId & serde snake_case round-trip
     for domain in DomainId::ALL {
@@ -1267,4 +1272,138 @@ fn lease_reference_table_lists_every_builtin_kind() {
         documented, known,
         "docs lease kinds out of sync with BUILTIN_LEASE_KINDS"
     );
+}
+
+#[test]
+fn persistence_bridge_isolates_mod_content_across_successful_failed_and_uninstalled_saves() {
+    use std::collections::BTreeSet;
+
+    use fablex_bridge_api::{
+        restore_isolated_on_load, run_isolated_save, ItemRegistration, PersistedModItem,
+        CAPABILITY_COSAVE_ISOLATION, PLACEHOLDER_CONTENT_RANGE,
+    };
+    use fablex_sdk::{CoSaveStore, SaveSweepPolicy};
+
+    let bridge = MockEngineBridge::new()
+        .with_mock_gameplay()
+        .with_mock_content()
+        .with_cosave_isolation();
+    assert!(bridge.capabilities().has(CAPABILITY_COSAVE_ISOLATION));
+    let content = bridge.query_content().expect("content");
+    let persistence = bridge.query_persistence().expect("persistence");
+    let gameplay = bridge.query_gameplay().expect("gameplay");
+
+    let template_raw = content.item_raw_id("fable:iron_sword").unwrap();
+    let blade_raw = PLACEHOLDER_CONTENT_RANGE.first + 1;
+    let ring_raw = PLACEHOLDER_CONTENT_RANGE.first + 2;
+    let res = content.register_items(&[
+        ItemRegistration {
+            id: "arms:blade".to_owned(),
+            raw: blade_raw,
+            template_id: "fable:iron_sword".to_owned(),
+            template_raw,
+            name: Some("Blade".to_owned()),
+            assets: BTreeMap::new(),
+        },
+        ItemRegistration {
+            id: "jewelry:ring".to_owned(),
+            raw: ring_raw,
+            template_id: "fable:iron_sword".to_owned(),
+            template_raw,
+            name: Some("Ring".to_owned()),
+            assets: BTreeMap::new(),
+        },
+    ]);
+    assert!(res.iter().all(Result::is_ok));
+
+    gameplay.add_item("fable:gold", 100).unwrap();
+    gameplay.add_item("arms:blade", 2).unwrap();
+    gameplay.add_item("jewelry:ring", 1).unwrap();
+
+    let mut store = CoSaveStore::new();
+    let both: BTreeSet<String> = ["arms", "jewelry"].into_iter().map(str::to_owned).collect();
+
+    // 1. Successful save: mock "save" sees base-game gold only (zero mod-range items), and
+    //    both mod items are restored live immediately after the save finishes.
+    let mut mock_save_snapshot = BTreeMap::new();
+    let ok = run_isolated_save(persistence, &mut store, &both, || -> Result<(), &str> {
+        mock_save_snapshot = bridge.mock_gameplay().unwrap().items_by_raw_id();
+        assert_eq!(gameplay.item_count("fable:gold").unwrap(), 100);
+        assert_eq!(gameplay.item_count("arms:blade").unwrap(), 0);
+        assert_eq!(gameplay.item_count("jewelry:ring").unwrap(), 0);
+        Ok(())
+    })
+    .unwrap();
+    assert!(ok.is_ok());
+    assert!(
+        mock_save_snapshot
+            .keys()
+            .all(|raw| !PLACEHOLDER_CONTENT_RANGE.contains(*raw)),
+        "mock save must hold zero mod-range raw IDs: {mock_save_snapshot:?}"
+    );
+    assert_eq!(gameplay.item_count("arms:blade").unwrap(), 2);
+    assert_eq!(gameplay.item_count("jewelry:ring").unwrap(), 1);
+
+    // 2. Failed save: mod items are stripped during the failed write and restored afterwards.
+    let failed = run_isolated_save(persistence, &mut store, &both, || -> Result<(), &str> {
+        assert_eq!(gameplay.item_count("arms:blade").unwrap(), 0);
+        assert_eq!(gameplay.item_count("jewelry:ring").unwrap(), 0);
+        Err("disk full")
+    })
+    .unwrap();
+    assert_eq!(failed, Err("disk full"));
+    assert_eq!(gameplay.item_count("arms:blade").unwrap(), 2);
+    assert_eq!(gameplay.item_count("jewelry:ring").unwrap(), 1);
+
+    // 3. Uninstall `jewelry`, keep only `arms` across 10 consecutive saves: `jewelry:ring`
+    //    stays parked in the co-save untouched, and restores when `jewelry` returns.
+    let bytes = store.to_bytes().unwrap();
+    let mut store = CoSaveStore::from_bytes(&bytes).unwrap();
+    content.unregister_all_items();
+    let re = content.register_items(&[ItemRegistration {
+        id: "arms:blade".to_owned(),
+        raw: blade_raw,
+        template_id: "fable:iron_sword".to_owned(),
+        template_raw,
+        name: Some("Blade".to_owned()),
+        assets: BTreeMap::new(),
+    }]);
+    assert!(re[0].is_ok());
+    let parked = restore_isolated_on_load(persistence, &store).unwrap();
+    assert_eq!(
+        parked,
+        vec![PersistedModItem {
+            id: "jewelry:ring".to_owned(),
+            count: 1,
+        }]
+    );
+    assert_eq!(gameplay.item_count("arms:blade").unwrap(), 2);
+
+    let only_arms: BTreeSet<String> = ["arms".to_owned()].into_iter().collect();
+    for _ in 0..10 {
+        let r = run_isolated_save(persistence, &mut store, &only_arms, || -> Result<(), ()> {
+            assert_eq!(gameplay.item_count("arms:blade").unwrap(), 0);
+            Ok(())
+        })
+        .unwrap();
+        assert!(r.is_ok());
+        store.prepare_for_save_with_policy(&only_arms, None, SaveSweepPolicy::default());
+        store = CoSaveStore::from_bytes(&store.to_bytes().unwrap()).unwrap();
+    }
+    assert_eq!(store.isolated_mod_items().get("jewelry:ring"), Some(&1));
+
+    // Reinstall `jewelry` and reload: its item returns to live inventory!
+    let rereg = content.register_items(&[ItemRegistration {
+        id: "jewelry:ring".to_owned(),
+        raw: ring_raw,
+        template_id: "fable:iron_sword".to_owned(),
+        template_raw,
+        name: Some("Ring".to_owned()),
+        assets: BTreeMap::new(),
+    }]);
+    assert!(rereg[0].is_ok());
+    let still_parked = restore_isolated_on_load(persistence, &store).unwrap();
+    assert!(still_parked.is_empty());
+    assert_eq!(gameplay.item_count("arms:blade").unwrap(), 2);
+    assert_eq!(gameplay.item_count("jewelry:ring").unwrap(), 1);
 }

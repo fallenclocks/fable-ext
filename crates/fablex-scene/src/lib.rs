@@ -18,6 +18,7 @@ pub mod load_order;
 pub mod manifest;
 pub mod multiplexer;
 pub mod patch;
+pub mod pipeline;
 pub mod required_ids;
 pub mod rollback;
 pub mod selector;
@@ -40,7 +41,10 @@ pub use content::{
     additive_owner, additive_vpath, ContentKind, ContentRecord, ContentRegistry, ADDITIVE_ROOT,
     CONTENT_DIR, NEW_ASSETS_DIR,
 };
-pub use content_ids::{AllocError, ContentIdLedger, LedgerMismatch, RawIdRange, LEDGER_FILE};
+pub use content_ids::{
+    fnv1a64, AllocError, ContentIdLedger, IdScheme, LedgerEntry, LedgerMismatch, RawIdRange,
+    SchemeReallocation, KIND_ITEM, LEDGER_FILE, LEDGER_VERSION, LEDGER_VERSION_V1,
+};
 pub use data_doc::{
     apply_add, apply_clamp, apply_multiply, attr_map_from_patch_json, coerce_json_value,
     data_node_from_patch_json, is_numeric_or_vec3_json, is_scalar_or_vec3_json, is_valid_ident,
@@ -55,17 +59,23 @@ pub use load_order::{
     LoadOrderEntry, LoadOrderFile, LoadOrderGenerator, LOAD_ORDER_SCHEMA_VERSION,
 };
 pub use manifest::{
-    is_valid_interface_name, parse_semver_req, parse_strict_semver, split_interface_name,
-    AbiVersion, ContentRating, LuaLimits, ModManifest, TiersConfig,
-    DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL, DEFAULT_LUA_MAX_INSTRUCTIONS_PER_TICK,
-    DEFAULT_LUA_MAX_MEMORY_BYTES, MANIFEST_SCHEMA_VERSION, MAX_INTERFACE_ENTRIES,
-    MIN_LUA_MAX_INSTRUCTIONS_PER_CALL, MIN_LUA_MAX_INSTRUCTIONS_PER_TICK, MIN_LUA_MAX_MEMORY_BYTES,
+    is_valid_contract_name, is_valid_interface_name, parse_semver_req, parse_strict_semver,
+    split_interface_name, AbiVersion, CoSaveManifestConfig, ContentRating, ContractsManifestConfig,
+    LuaLimits, ModManifest, TiersConfig, DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL,
+    DEFAULT_LUA_MAX_INSTRUCTIONS_PER_TICK, DEFAULT_LUA_MAX_MEMORY_BYTES, MANIFEST_SCHEMA_VERSION,
+    MAX_INTERFACE_ENTRIES, MAX_LUA_RUN_MS, MIN_LUA_MAX_INSTRUCTIONS_PER_CALL,
+    MIN_LUA_MAX_INSTRUCTIONS_PER_TICK, MIN_LUA_MAX_MEMORY_BYTES,
 };
 pub use multiplexer::CallbackMultiplexer;
 pub use patch::{
     AttrEqualsGuard, ModIdOrList, ModPatch, OnMissing, PatchApplyResult, PatchDocument,
     PatchEngine, PatchOpKind, PatchOperation, ProvenanceStep, ProvenanceTrace, WhenGuard,
     PATCH_SCHEMA_VERSION,
+};
+pub use pipeline::{
+    ClampFn, NumberFn, PipelineCallback, PipelineError, PipelineHandle, PipelineOutcome,
+    PipelineRegistry, PipelineTraceEntry, PostCommitFn, ValidateDecision, ValidateFn,
+    MAX_TRACES_PER_SEAM, STACK_CONTRIBUTION_CAP,
 };
 pub use rollback::{RollbackReport, TransactionLog};
 pub use selector::{

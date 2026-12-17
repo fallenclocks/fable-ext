@@ -5,8 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fablex_sdk::{
-    cosave_path_for_save, crc32_ieee, ActorLimits, CoSaveError, CoSaveStore, COSAVE_FORMAT_VERSION,
-    COSAVE_FORMAT_VERSION_V1, COSAVE_MAGIC, MAX_COSAVE_FILE_BYTES,
+    cosave_path_for_save, crc32_ieee, ActorLimits, CoSaveError, CoSaveStore, SaveSweepPolicy,
+    COSAVE_FLAG_HAS_PARKED, COSAVE_FLAG_PENDING, COSAVE_FORMAT_VERSION, COSAVE_FORMAT_VERSION_V1,
+    COSAVE_FORMAT_VERSION_V2, COSAVE_HASH_ALG_SHA256, COSAVE_MAGIC, COSAVE_V3_HEADER_LEN,
+    MAX_COSAVE_FILE_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
@@ -245,14 +247,14 @@ fn adversarial_and_oom_safe_parser_rejections() {
         Err(CoSaveError::InvalidMagic { .. })
     ));
 
-    // 3. Unsupported versions (0 and 3)
+    // 3. Unsupported versions (0 and 4)
     assert!(matches!(
         CoSaveStore::from_bytes(&build_raw_fxcs(0, 0, 0, &[])),
         Err(CoSaveError::UnsupportedVersion { version: 0, .. })
     ));
     assert!(matches!(
-        CoSaveStore::from_bytes(&build_raw_fxcs(3, 0, 0, &[])),
-        Err(CoSaveError::UnsupportedVersion { version: 3, .. })
+        CoSaveStore::from_bytes(&build_raw_fxcs(4, 0, 0, &[])),
+        Err(CoSaveError::UnsupportedVersion { version: 4, .. })
     ));
 
     // 4. Non-zero flags
@@ -632,8 +634,16 @@ fn actor_limits_are_enforced() {
     assert_eq!(s.mod_actor_bytes("mod_a"), 13 + 11);
 }
 
+fn rehash_v3(buf: &mut [u8]) {
+    let header_len = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]) as usize;
+    let body_crc = crc32_ieee(&buf[header_len..]);
+    buf[152..156].copy_from_slice(&body_crc.to_le_bytes());
+    let header_crc = crc32_ieee(&buf[0..156]);
+    buf[156..160].copy_from_slice(&header_crc.to_le_bytes());
+}
+
 #[test]
-fn corrupt_version_2_sections_are_rejected() {
+fn corrupt_version_3_sections_are_rejected() {
     let mut s = CoSaveStore::new();
     s.scoped_mut("mod_a")
         .unwrap()
@@ -642,24 +652,189 @@ fn corrupt_version_2_sections_are_rejected() {
         .set("k", b"v")
         .unwrap();
     let good = s.to_bytes().unwrap();
-    // Truncate the payload and fix the CRC so only the structure is wrong.
+    // Truncate the payload and fix both CRCs so only the structure is wrong.
     let mut cut = good[..good.len() - 4].to_vec();
-    let crc = crc32_ieee(&cut[16..]);
-    cut[12..16].copy_from_slice(&crc.to_le_bytes());
+    rehash_v3(&mut cut);
     assert!(matches!(
         CoSaveStore::from_bytes(&cut),
         Err(CoSaveError::Truncated { .. })
     ));
     // Actor ID 0 is refused.
     let mut zero = good.clone();
-    let pos = 16 + 4; // header + global count (0 entries) + actor count
+    let pos = COSAVE_V3_HEADER_LEN + 4; // v3 header + actor count (0 global entries)
     zero[pos..pos + 8].copy_from_slice(&0u64.to_le_bytes());
-    let crc = crc32_ieee(&zero[16..]);
-    zero[12..16].copy_from_slice(&crc.to_le_bytes());
+    rehash_v3(&mut zero);
     assert!(matches!(
         CoSaveStore::from_bytes(&zero),
         Err(CoSaveError::InvalidActor)
     ));
+}
+
+#[test]
+fn v3_header_and_body_corruption_are_told_apart() {
+    let mut s = CoSaveStore::new();
+    s.set_lineage(0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210);
+    s.set_checkpoint(12);
+    s.set_written_unix_ms(1_735_000_000_000);
+    s.set_save_hash(Some([0xAA; 32]));
+    s.set_replaces(Some([0xBB; 32]));
+    s.set_game_build([0xCC; 32]);
+    s.scoped_mut("mod_a").unwrap().set("k", b"payload").unwrap();
+
+    let good = s.to_bytes().unwrap();
+    assert_eq!(
+        u16::from_le_bytes([good[4], good[5]]),
+        COSAVE_FORMAT_VERSION
+    );
+    assert_eq!(
+        u32::from_le_bytes([good[8], good[9], good[10], good[11]]) as usize,
+        COSAVE_V3_HEADER_LEN
+    );
+
+    // Flip a bit in the header (checkpoint field): distinct HeaderChecksumMismatch.
+    let mut bad_header = good.clone();
+    bad_header[32] ^= 0x01;
+    assert!(matches!(
+        CoSaveStore::from_bytes(&bad_header),
+        Err(CoSaveError::HeaderChecksumMismatch { .. })
+    ));
+    assert!(matches!(
+        CoSaveStore::read_header_from_bytes(&bad_header),
+        Err(CoSaveError::HeaderChecksumMismatch { .. })
+    ));
+
+    // Flip a bit in the body: header CRC still passes, body CRC fails with ChecksumMismatch.
+    let mut bad_body = good.clone();
+    let last = bad_body.len() - 1;
+    bad_body[last] ^= 0x01;
+    assert!(CoSaveStore::read_header_from_bytes(&bad_body).is_ok());
+    assert!(matches!(
+        CoSaveStore::from_bytes(&bad_body),
+        Err(CoSaveError::ChecksumMismatch { .. })
+    ));
+}
+
+#[test]
+fn v3_header_only_reader_forward_compat_and_ledger_fields() {
+    let mut s = CoSaveStore::new();
+    let lineage = s.ensure_lineage();
+    assert_ne!(lineage, 0);
+    assert_eq!(s.ensure_lineage(), lineage);
+    s.set_checkpoint(7);
+    s.set_written_unix_ms(1_700_000_001_234);
+    s.set_save_hash(Some([0x11; 32]));
+    s.set_replaces(Some([0x22; 32]));
+    s.set_game_build([0x33; 32]);
+    s.scoped_mut("mod_a").unwrap().set("gold", b"99").unwrap();
+    s.set_mod_schema_version("mod_a", 3).unwrap();
+    s.set_mod_parked("mod_b", true).unwrap();
+    s.set_mod_schema_version("mod_b", 2).unwrap();
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("slot.fablex");
+    s.save_to_file(&path).unwrap();
+
+    let hdr = CoSaveStore::read_header_from_file(&path).unwrap();
+    assert_eq!(hdr.version, 3);
+    assert_eq!(hdr.header_len as usize, COSAVE_V3_HEADER_LEN);
+    assert_eq!(hdr.flags, COSAVE_FLAG_HAS_PARKED);
+    assert!(!hdr.is_pending());
+    assert!(hdr.has_parked());
+    assert_eq!(hdr.lineage, lineage);
+    assert_eq!(hdr.checkpoint, 7);
+    assert_eq!(hdr.written_unix_ms, 1_700_000_001_234);
+    assert_eq!(hdr.hash_alg, COSAVE_HASH_ALG_SHA256);
+    assert_eq!(hdr.save_hash, Some([0x11; 32]));
+    assert_eq!(hdr.replaces, Some([0x22; 32]));
+    assert_eq!(hdr.game_build, [0x33; 32]);
+
+    let loaded = CoSaveStore::load_from_file(&path).unwrap();
+    assert_eq!(loaded, s);
+    assert_eq!(loaded.mod_schema_version("mod_a"), Some(3));
+    assert!(!loaded.is_mod_parked("mod_a"));
+    assert_eq!(loaded.mod_schema_version("mod_b"), Some(2));
+    assert!(loaded.is_mod_parked("mod_b"));
+
+    // Pending flag clears save_hash on write and read.
+    let mut pending = s.clone();
+    pending.set_pending(true);
+    let pending_bytes = pending.to_bytes().unwrap();
+    let pending_hdr = CoSaveStore::read_header_from_bytes(&pending_bytes).unwrap();
+    assert!(pending_hdr.is_pending());
+    assert_eq!(pending_hdr.flags & COSAVE_FLAG_PENDING, COSAVE_FLAG_PENDING);
+    assert_eq!(pending_hdr.save_hash, None);
+    let pending_back = CoSaveStore::from_bytes(&pending_bytes).unwrap();
+    assert!(pending_back.is_pending());
+    assert_eq!(pending_back.save_hash(), None);
+
+    // Forward-compatible larger header (header_len = 192 with 32 trailing extension bytes).
+    let raw = s.to_bytes().unwrap();
+    let mut extended = Vec::with_capacity(raw.len() + 32);
+    extended.extend_from_slice(&raw[..COSAVE_V3_HEADER_LEN]);
+    extended.extend_from_slice(&[0x5Au8; 32]);
+    extended.extend_from_slice(&raw[COSAVE_V3_HEADER_LEN..]);
+    extended[8..12].copy_from_slice(&(192u32).to_le_bytes());
+    rehash_v3(&mut extended);
+    let ext_loaded = CoSaveStore::from_bytes(&extended).unwrap();
+    assert_eq!(ext_loaded, s);
+}
+
+#[test]
+fn version_2_files_load_and_upgrade_to_version_3() {
+    // Hand-build a canonical FXCS v2 container (16-byte header + global + actor + ledger + issued).
+    let mut payload = encode_raw_record(b"mod_a:gold", b"77");
+    // 1 actor entry: (actor=42, mod_id="mod_a", slug="hp", val="100")
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.extend_from_slice(&42u64.to_le_bytes());
+    payload.push(5u8);
+    payload.extend_from_slice(b"mod_a");
+    payload.push(2u8);
+    payload.extend_from_slice(b"hp");
+    payload.extend_from_slice(&3u32.to_le_bytes());
+    payload.extend_from_slice(b"100");
+    // Mod ledger: save_counter=5, 1 entry ("mod_a", last_seen=5)
+    payload.extend_from_slice(&5u64.to_le_bytes());
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.push(5u8);
+    payload.extend_from_slice(b"mod_a");
+    payload.extend_from_slice(&5u64.to_le_bytes());
+    // Issued IDs: next_issued_id=2, 1 entry ("seed", 1<<63 | 1)
+    payload.extend_from_slice(&2u64.to_le_bytes());
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    payload.extend_from_slice(&4u16.to_le_bytes());
+    payload.extend_from_slice(b"seed");
+    payload.extend_from_slice(&((1u64 << 63) | 1).to_le_bytes());
+
+    let v2_bytes = build_raw_fxcs(COSAVE_FORMAT_VERSION_V2, 0, 1, &payload);
+    let hdr = CoSaveStore::read_header_from_bytes(&v2_bytes).unwrap();
+    assert_eq!(hdr.version, COSAVE_FORMAT_VERSION_V2);
+    assert_eq!(hdr.header_len, 16);
+
+    let loaded = CoSaveStore::from_bytes(&v2_bytes).expect("v2 must load");
+    assert_eq!(
+        loaded.scoped("mod_a").unwrap().get("gold").unwrap(),
+        Some(&b"77"[..])
+    );
+    assert_eq!(
+        loaded
+            .scoped("mod_a")
+            .unwrap()
+            .actor(42)
+            .unwrap()
+            .get("hp")
+            .unwrap(),
+        Some(&b"100"[..])
+    );
+    assert_eq!(loaded.save_counter(), 5);
+    assert_eq!(loaded.checkpoint(), 5);
+    assert_eq!(loaded.mod_schema_version("mod_a"), Some(1));
+    assert!(!loaded.is_mod_parked("mod_a"));
+
+    // Saving upgrades to version 3 and round-trips identically.
+    let v3_bytes = loaded.to_bytes().unwrap();
+    assert_eq!(u16::from_le_bytes([v3_bytes[4], v3_bytes[5]]), 3);
+    let reloaded = CoSaveStore::from_bytes(&v3_bytes).unwrap();
+    assert_eq!(reloaded, loaded);
 }
 
 #[test]
@@ -690,4 +865,140 @@ fn content_id_rows_round_trip_and_replace() {
     assert_eq!(back.content_ids().keys().collect::<Vec<_>>(), ["c:z"]);
     // The character seed shares the table and is untouched.
     assert_eq!(back.character_seed(), 7);
+}
+
+#[test]
+fn parked_mod_survives_50_saves_and_restores_on_reinstall() {
+    let mut store = CoSaveStore::new();
+    store
+        .scoped_mut("traveler")
+        .unwrap()
+        .set("journal", b"chapter-4")
+        .unwrap();
+    store
+        .scoped_mut("traveler")
+        .unwrap()
+        .actor(11)
+        .unwrap()
+        .set("bond", b"ally")
+        .unwrap();
+    store.scoped_mut("stay").unwrap().set("k", b"v").unwrap();
+
+    let both = installed(&["traveler", "stay"]);
+    let only_stay = installed(&["stay"]);
+    let policy = SaveSweepPolicy::default(); // orphan_keep_saves: None, parked_bytes_max: 16 MiB
+
+    store.prepare_for_save_with_policy(&both, None, policy);
+    assert!(!store.has_parked_data());
+
+    // Remove `traveler` for 50 consecutive saves, round-tripping through v3 bytes every 10 saves.
+    for save_idx in 0..50 {
+        let rep = store.prepare_for_save_with_policy(&only_stay, None, policy);
+        assert!(rep.dropped_orphan_mods.is_empty());
+        assert!(rep.evicted_parked_mods.is_empty());
+        assert!(rep.parked_mods.contains("traveler"));
+        assert!(store.is_mod_parked("traveler"));
+        assert!(store.has_parked_data());
+        if save_idx % 10 == 0 {
+            let bytes = store.to_bytes().unwrap();
+            let hdr = CoSaveStore::read_header_from_bytes(&bytes).unwrap();
+            assert!(hdr.has_parked());
+            store = CoSaveStore::from_bytes(&bytes).unwrap();
+        }
+    }
+
+    // Reinstall `traveler`: its global and per-actor data are completely intact and unparked.
+    let rep = store.prepare_for_save_with_policy(&both, None, policy);
+    assert!(!rep.parked_mods.contains("traveler"));
+    assert!(!store.is_mod_parked("traveler"));
+    assert!(!store.has_parked_data());
+    assert_eq!(
+        store.scoped("traveler").unwrap().get("journal").unwrap(),
+        Some(&b"chapter-4"[..])
+    );
+    assert_eq!(
+        store
+            .scoped("traveler")
+            .unwrap()
+            .actor(11)
+            .unwrap()
+            .get("bond")
+            .unwrap(),
+        Some(&b"ally"[..])
+    );
+}
+
+#[test]
+fn parked_bytes_max_evicts_least_recently_seen_mod_first() {
+    let mut store = CoSaveStore::new();
+    for m in ["mod_old", "mod_mid", "mod_new", "stay"] {
+        store
+            .scoped_mut(m)
+            .unwrap()
+            .set("blob", vec![b'x'; 40])
+            .unwrap();
+    }
+    let policy_big = SaveSweepPolicy {
+        parked_bytes_max: 1024,
+        orphan_keep_saves: None,
+    };
+    // Save 1: all 4 installed (last_seen = 1)
+    store.prepare_for_save_with_policy(
+        &installed(&["mod_old", "mod_mid", "mod_new", "stay"]),
+        None,
+        policy_big,
+    );
+    // Save 2: mod_old removed (last_seen stays 1)
+    store.prepare_for_save_with_policy(
+        &installed(&["mod_mid", "mod_new", "stay"]),
+        None,
+        policy_big,
+    );
+    // Save 3: mod_mid removed (last_seen = 2)
+    store.prepare_for_save_with_policy(&installed(&["mod_new", "stay"]), None, policy_big);
+    // Save 4: mod_new removed (last_seen = 3), now tighten cap so only 2 parked mods fit (~110 B)
+    let mod_size = store.mod_total_bytes("mod_new");
+    let tight = SaveSweepPolicy {
+        parked_bytes_max: mod_size * 2,
+        orphan_keep_saves: None,
+    };
+    let rep = store.prepare_for_save_with_policy(&installed(&["stay"]), None, tight);
+    assert_eq!(
+        rep.evicted_parked_mods.keys().collect::<Vec<_>>(),
+        vec!["mod_old"],
+        "oldest unseen parked mod must be evicted first"
+    );
+    assert_eq!(rep.evicted_parked_mods["mod_old"].entries, 1);
+    assert_eq!(store.scoped("mod_old").unwrap().get("blob").unwrap(), None);
+    assert!(store
+        .scoped("mod_mid")
+        .unwrap()
+        .get("blob")
+        .unwrap()
+        .is_some());
+    assert!(store
+        .scoped("mod_new")
+        .unwrap()
+        .get("blob")
+        .unwrap()
+        .is_some());
+}
+
+#[test]
+fn explicit_orphan_keep_saves_5_restores_age_based_eviction() {
+    let mut store = CoSaveStore::new();
+    store.scoped_mut("gone").unwrap().set("k", b"1").unwrap();
+    store.scoped_mut("stay").unwrap().set("k", b"1").unwrap();
+    let policy = SaveSweepPolicy {
+        parked_bytes_max: 16 * 1024 * 1024,
+        orphan_keep_saves: Some(5),
+    };
+    store.prepare_for_save_with_policy(&installed(&["gone", "stay"]), None, policy);
+    for _ in 0..5 {
+        let rep = store.prepare_for_save_with_policy(&installed(&["stay"]), None, policy);
+        assert!(rep.dropped_orphan_mods.is_empty());
+    }
+    let rep = store.prepare_for_save_with_policy(&installed(&["stay"]), None, policy);
+    assert_eq!(rep.dropped_orphan_mods.get("gone"), Some(&1));
+    assert_eq!(store.scoped("gone").unwrap().get("k").unwrap(), None);
 }

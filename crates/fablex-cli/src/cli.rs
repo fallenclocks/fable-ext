@@ -308,6 +308,9 @@ pub struct RunArgs {
     /// Print a JSON report on stdout at the end (progress lines go to stderr). Not with --watch.
     #[arg(long, conflicts_with = "watch")]
     pub json: bool,
+    /// Optional address-library ID table (`fablex-ids.json`) to seed mock addressing.
+    #[arg(long, value_name = "ID_TABLE")]
+    pub id_table: Option<PathBuf>,
 }
 
 /// Arguments for `fablex check`.
@@ -404,9 +407,12 @@ pub struct PackArgs {
 /// Arguments for `fablex codegen`.
 #[derive(Debug, Clone, Args)]
 pub struct CodegenArgs {
-    /// Destination directory for `fablex_sdk.h` and `fablex_api.lua` (defaults to `sdk-types`).
+    /// Destination directory for `fablex_sdk.h`, `fablex_api.lua`, `fablex_api.json` and ID catalogues (defaults to `sdk-types`).
     #[arg(long, value_name = "SDK_TYPES_DIR")]
     pub out_dir: Option<PathBuf>,
+    /// Address-library ID table used to generate `fablex_ids.{lua,h,rs}` (defaults to `data/addrlib/fablex-ids.json`).
+    #[arg(long, value_name = "ID_TABLE")]
+    pub id_table: Option<PathBuf>,
     /// Verify existing files match generated output byte-for-byte without writing.
     #[arg(long)]
     pub check: bool,

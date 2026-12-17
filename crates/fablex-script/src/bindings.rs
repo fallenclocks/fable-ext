@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fablex_bridge_api::{
-    CallbackHandle, CharacterSlot, CombatDamageEvent, DamageKind, DemonDoorEvent, DomainId,
-    EntityHandle, FableCharacterBridge, FableCombatBridge, FableEconomyBridge,
-    FableNpcSocialBridge, FableUiBridge, FableWorldBridge, HookContext, HookControl, HookPoint,
-    HookValue, InputCaptureState, MenuEvent, MenuEventKind, NpcRelationshipEvent, PriceCalcEvent,
-    QuestStageEvent, VPath, WardrobeItem,
+    ensure_not_in_pure_phase, CallbackHandle, CharacterSlot, CombatDamageEvent, DamageKind,
+    DemonDoorEvent, DomainId, EntityHandle, FableCharacterBridge, FableCombatBridge,
+    FableEconomyBridge, FableNpcSocialBridge, FableUiBridge, FableWorldBridge, HookContext,
+    HookControl, HookPoint, HookValue, InputCaptureState, MenuEvent, MenuEventKind,
+    NpcRelationshipEvent, PriceCalcEvent, QuestStageEvent, VPath, WardrobeItem,
 };
 use fablex_sdk::load_mod_config;
 use mlua::{Error as LuaError, Function, Result as LuaResult, Table, Value};
@@ -208,6 +208,10 @@ pub(crate) fn install_fablex_bindings(
     fablex_tbl.raw_set(
         "content",
         crate::content_lua::build_content_table(lua, host)?,
+    )?;
+    fablex_tbl.raw_set(
+        "pipeline",
+        crate::pipeline_lua::build_pipeline_function(vm, host)?,
     )?;
     install_scheduler_bindings(vm, host, &fablex_tbl)?;
 
@@ -443,6 +447,7 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     tbl.raw_set(
         "set",
         lua.create_function(move |lua_ref, (key, value): (String, Value)| {
+            ensure_not_in_pure_phase("fablex.config.set").map_err(LuaError::RuntimeError)?;
             if key.trim().is_empty() {
                 return Err(LuaError::RuntimeError(
                     "fablex.config.set key must not be empty".to_owned(),
@@ -584,6 +589,7 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     tbl.raw_set(
         "set",
         lua.create_function(move |_, (key, value): (String, Value)| {
+            ensure_not_in_pure_phase("fablex.cosave.set").map_err(LuaError::RuntimeError)?;
             if key.trim().is_empty() {
                 return Err(LuaError::RuntimeError(
                     "cosave.set key must not be empty".to_owned(),
@@ -612,6 +618,7 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     tbl.raw_set(
         "delete",
         lua.create_function(move |_, key: String| {
+            ensure_not_in_pure_phase("fablex.cosave.delete").map_err(LuaError::RuntimeError)?;
             let mut guard = host_del.cosave.lock().unwrap_or_else(|e| e.into_inner());
             let mut scoped = guard
                 .scoped_mut(&mod_id)
@@ -649,6 +656,19 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 out.raw_set(idx + 1, k.as_str())?;
             }
             Ok(out)
+        })?,
+    )?;
+
+    let host_pairing = Arc::clone(host);
+    tbl.raw_set(
+        "pairing",
+        lua.create_function(move |_, ()| {
+            let state = fablex_sdk::PairingState::from_u8(
+                host_pairing
+                    .cosave_pairing
+                    .load(std::sync::atomic::Ordering::Acquire),
+            );
+            Ok(state.as_str())
         })?,
     )?;
 
@@ -722,6 +742,7 @@ fn build_actor_cosave_table(
     tbl.raw_set(
         "set",
         lua.create_function(move |_, args: mlua::MultiValue| {
+            ensure_not_in_pure_phase("fablex.cosave.actor:set").map_err(LuaError::RuntimeError)?;
             let mut vals: Vec<Value> = args.into_iter().collect();
             if matches!(vals.first(), Some(Value::Table(_))) {
                 vals.remove(0); // colon-call: a:set(key, value)
@@ -753,6 +774,8 @@ fn build_actor_cosave_table(
     tbl.raw_set(
         "delete",
         lua.create_function(move |_, args: mlua::MultiValue| {
+            ensure_not_in_pure_phase("fablex.cosave.actor:delete")
+                .map_err(LuaError::RuntimeError)?;
             let key = last_string_arg(&args, "delete")?;
             let mut guard = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
             let mut scoped = guard.scoped_mut(&m).map_err(|e| cosave_err("delete", e))?;
@@ -881,6 +904,7 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     tbl.raw_set(
         "emit",
         lua.create_function(move |_, (topic, payload): (String, Option<Value>)| {
+            ensure_not_in_pure_phase("fablex.events.emit").map_err(LuaError::RuntimeError)?;
             if topic.starts_with(fablex_bridge_api::ACTOR_TOPIC_PREFIX) {
                 return Err(LuaError::RuntimeError(format!(
                     "fablex.events.emit: '{topic}' is reserved; actor events come from the game"
@@ -1218,10 +1242,12 @@ fn build_economy_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaRes
                         ev_tbl.raw_set("base_price", ev.base_price)?;
                         ev_tbl.raw_set("final_price", ev.final_price)?;
                         ev_tbl.raw_set("reputation_modifier", ev.reputation_modifier)?;
-                        let ctrl: Option<String> = f.call(ev_tbl.clone())?;
-                        if let Ok(updated) = ev_tbl.get::<i64>("final_price") {
-                            ev.final_price = updated;
-                        }
+                        let readonly_ev = crate::pipeline_lua::make_readonly_proxy(
+                            &v.lua,
+                            ev_tbl,
+                            "fablex.domains.economy.on_price_calc is a read-only observer; use fablex.pipeline(\"economy.price\") to modify prices",
+                        )?;
+                        let ctrl: Option<String> = f.call(readonly_ev)?;
                         Ok(parse_hook_control(ctrl.as_deref()))
                     })
                     .unwrap_or(HookControl::Continue)
@@ -1365,10 +1391,12 @@ fn build_combat_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResu
                         ev_tbl.raw_set("base_damage", ev.base_damage)?;
                         ev_tbl.raw_set("final_damage", ev.final_damage)?;
                         ev_tbl.raw_set("is_critical", ev.is_critical)?;
-                        let ctrl: Option<String> = f.call(ev_tbl.clone())?;
-                        if let Ok(updated) = ev_tbl.get::<f32>("final_damage") {
-                            ev.final_damage = updated;
-                        }
+                        let readonly_ev = crate::pipeline_lua::make_readonly_proxy(
+                            &v.lua,
+                            ev_tbl,
+                            "fablex.domains.combat.on_damage is a read-only observer; use fablex.pipeline(\"combat.damage\") to modify damage",
+                        )?;
+                        let ctrl: Option<String> = f.call(readonly_ev)?;
                         Ok(parse_hook_control(ctrl.as_deref()))
                     })
                     .unwrap_or(HookControl::Continue)

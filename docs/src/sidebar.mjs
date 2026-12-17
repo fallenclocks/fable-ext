@@ -60,6 +60,8 @@ export const sidebar = [
           { label: 'Settings Description (config.ui.toml)', slug: 'reference/settings-schema' },
           { label: 'Character Data (tags, rules, bodies)', slug: 'reference/character-data' },
           { label: 'Binary XML (.bxml) Format', slug: 'reference/bxml-format' },
+          { label: 'Spatial Deltas (Draft)', slug: 'reference/spatial-deltas' },
+          { label: 'Quest Graphs (Draft)', slug: 'reference/quest-graphs' },
         ],
       },
       {

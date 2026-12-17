@@ -7,6 +7,10 @@ description: "Lua API reference for fablex: timers, tasks and lifecycle."
 
 Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script; there is nothing to `require`.
 
+**Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.
+
+**A mod's callbacks run one at a time, on a thread the core chooses.** A mod must not keep a game pointer from one callback to the next.
+
 ## Lifecycle functions
 
 Define any of these as globals in your script and FableExt calls them:
@@ -17,7 +21,7 @@ Define any of these as globals in your script and FableExt calls them:
 | `on_world_pre_init` | Optional lifecycle callback invoked before world state finishes loading. |
 | `on_world_ready` | Optional lifecycle callback invoked once the world is ready. |
 | `on_reload` | Optional callback invoked after this mod is hot-reloaded. Before it runs, the new scripts get `on_init`, `on_world_pre_init` and `on_world_ready` again (only those the game has already reached), so most mods need nothing here. |
-| `on_save` | Optional callback invoked just before the game writes a save (co-save values set here are included). |
+| `on_save` | Optional callback invoked before the co-save snapshot is taken (co-save values set here are included). It is not promised to run before the game writes its own file. |
 | `on_load` | Optional callback invoked after the game loads a save and its co-save. |
 | `on_shutdown` | Optional callback invoked when the game exits. |
 | `on_tick` | Optional per-frame callback. Counts toward `lua_limits.max_instructions_per_tick` and the shared frame budget; `dt_seconds` covers every frame since the last call. |

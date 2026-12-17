@@ -168,6 +168,24 @@
       "maxItems": 64,
       "default": [],
       "description": "Capability flags (fablex.has) this mod needs. An absent capability disables the mod with FX-E111."
+    },
+    "pipeline_overrides": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/capabilityName"
+      },
+      "uniqueItems": true,
+      "maxItems": 64,
+      "default": [],
+      "description": "Value pipeline seams on which this mod may register a BaseOverride contribution (e.g. economy.price). Declared collisions are reported by fablex check."
+    },
+    "cosave": {
+      "$ref": "#/$defs/cosaveConfig",
+      "description": "Co-save data schema version declaration for this mod."
+    },
+    "contracts": {
+      "$ref": "#/$defs/contractsConfig",
+      "description": "Shared contracts this mod answers (provides) or queries (uses)."
     }
   },
   "$defs": {
@@ -294,6 +312,54 @@
           "minimum": 1000,
           "default": 100000,
           "description": "Maximum Lua VM instructions for one mod's work in a single frame (on_tick, timers, tasks, tick hooks), clamped to max_instructions_per_call. Going over stops that frame's work with FX-W410; three overruns close together quarantine the mod (FX-E402)."
+        },
+        "max_run_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000,
+          "description": "Optional hard wall-clock time limit per callback run in milliseconds (off by default)."
+        }
+      }
+    },
+    "cosaveConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Co-save data schema metadata. Reserved for post-0.1.0 (not yet accepted): an optional `migrations` array of `{ \"from\": integer, \"to\": integer, \"ops\": [...] }` steps describing declarative upgrades between schema versions.",
+      "properties": {
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "Monotonic version of this mod's saved co-save data (default 1). Loading a save written by a higher schema version disables the mod for that save (FX-E409) and keeps its data parked."
+        }
+      }
+    },
+    "contractName": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 128,
+      "pattern": "^(?:contract\\.[a-z0-9_]+(?:\\.[a-z0-9_]+)*|[a-z0-9][a-z0-9_-]{1,63}:[a-z0-9][a-z0-9_.-]{0,63})$",
+      "description": "Shared contract name: either a core contract (contract.economy.tax) or a mod-namespaced contract (<mod_id>:<name>)."
+    },
+    "contractsConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provides": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/contractName" },
+          "uniqueItems": true,
+          "maxItems": 64,
+          "default": [],
+          "description": "Shared contracts this mod answers."
+        },
+        "uses": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/contractName" },
+          "uniqueItems": true,
+          "maxItems": 64,
+          "default": [],
+          "description": "Shared contracts this mod queries."
         }
       }
     },

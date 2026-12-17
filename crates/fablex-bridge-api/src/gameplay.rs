@@ -644,6 +644,63 @@ impl GameplayBridge for InMemoryGameplayBridge {
     }
 }
 
+impl crate::content::PersistenceBridge for InMemoryGameplayBridge {
+    fn list_mod_content(&self) -> BridgeResult<Vec<crate::content::PersistedModItem>> {
+        let mod_ids = self.mod_item_ids.read().unwrap_or_else(|e| e.into_inner());
+        let state = self.lock();
+        let mut out = Vec::new();
+        for (id, &raw) in mod_ids.iter() {
+            if let Some(&count) = state.items.get(&raw) {
+                if count > 0 {
+                    out.push(crate::content::PersistedModItem {
+                        id: id.clone(),
+                        count,
+                    });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn strip_mod_content(&self) -> BridgeResult<Vec<crate::content::PersistedModItem>> {
+        let mod_ids = self.mod_item_ids.read().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.lock();
+        let mut stripped = Vec::new();
+        for (id, &raw) in mod_ids.iter() {
+            if let Some(count) = state.items.remove(&raw) {
+                if count > 0 {
+                    stripped.push(crate::content::PersistedModItem {
+                        id: id.clone(),
+                        count,
+                    });
+                }
+            }
+        }
+        Ok(stripped)
+    }
+
+    fn restore_mod_content(
+        &self,
+        items: &[crate::content::PersistedModItem],
+    ) -> BridgeResult<Vec<crate::content::PersistedModItem>> {
+        let mod_ids = self.mod_item_ids.read().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.lock();
+        let mut unrestored = Vec::new();
+        for item in items {
+            if item.count == 0 {
+                continue;
+            }
+            if let Some(&raw) = mod_ids.get(&item.id) {
+                let held = state.items.entry(raw).or_insert(0);
+                *held = held.saturating_add(item.count).min(MAX_ITEM_STACK);
+            } else {
+                unrestored.push(item.clone());
+            }
+        }
+        Ok(unrestored)
+    }
+}
+
 /// Where the mock clock starts: 08:00 on day 1.
 pub const MOCK_START_HOURS: f64 = 8.0;
 

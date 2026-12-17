@@ -154,6 +154,11 @@ function FablexCoSave.delete(key) end
 ---@return string[]
 function FablexCoSave.list_keys() end
 
+---How sure the core is that the loaded co-save belongs to the active game save:
+---`"paired"`, `"repaired"`, `"adopted"`, `"stale"`, or `"fresh"`.
+---@return "paired"|"repaired"|"adopted"|"stale"|"fresh"
+function FablexCoSave.pairing() end
+
 ---Data this mod keeps for one actor, saved with the game and dropped when the actor is gone.
 ---@class FablexActorCoSave
 ---@field id string the actor's persistent ID, as a decimal string
@@ -494,7 +499,7 @@ function FablexUiDomain.on_menu_event(callback) end
 ---@class FablexEconomyDomain
 local FablexEconomyDomain = {}
 
----Calls `callback` when a shop prices an item. Change `ev.final_price` to change the price.
+---Observes shop item pricing (read-only). To modify prices, use `fablex.pipeline("economy.price")`.
 ---@param callback fun(ev: FablexPriceCalcEvent): FablexHookControl?
 ---@param priority? integer
 ---@return integer handle
@@ -560,7 +565,7 @@ function FablexCombatDomain.override_weapon_stat(weapon_id, stat_name, value) en
 ---@return number?
 function FablexCombatDomain.get_weapon_stat_override(weapon_id, stat_name) end
 
----Calls `callback` before damage is applied. Change `ev.final_damage` to change it.
+---Observes combat damage before it is applied (read-only). To modify damage, use `fablex.pipeline("combat.damage")`.
 ---@param callback fun(ev: FablexCombatDamageEvent): FablexHookControl?
 ---@param priority? integer
 ---@return integer handle
@@ -860,6 +865,12 @@ fablex.leases = FablexLeases
 ---@return boolean
 function fablex.has(name) end
 
+---Returns a phase-ordered value pipeline handle for `seam` (for example `"economy.price"` or `"combat.damage"`).
+---Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.
+---@param seam string
+---@return FablexPipeline
+function fablex.pipeline(seam) end
+
 ---Runs `callback` once, `seconds` of game time from now (at the earliest next frame).
 ---Counts toward this mod's per-frame budget when it runs.
 ---@param seconds number 0 to 31536000
@@ -914,8 +925,8 @@ on_world_ready = nil
 ---@type fun()?
 on_reload = nil
 
----Optional callback invoked just before the game writes a save (co-save values set here
----are included).
+---Optional callback invoked before the co-save snapshot is taken (co-save values set
+---here are included). It is not promised to run before the game writes its own file.
 ---@type fun()?
 on_save = nil
 
@@ -1199,3 +1210,71 @@ function FablexContent.ext(id, key) end
 ---@class FablexApi
 ---@field content FablexContent
 fablex.content = FablexContent
+
+---@class FablexPipelineClamp
+---@field min? number
+---@field max? number
+
+---@class FablexPipelineOverrideOpts
+---@field priority? integer Higher wins among equal-strength overrides (default 0).
+---@field weak? boolean Yields to any strong override (default false).
+
+---@class FablexPipelineResult
+---@field value number Final resolved value.
+---@field base number Unmodified base value.
+---@field flags integer Bitmask of resolution flags.
+---@field reentrant boolean True if this evaluation was re-entrant.
+---@field vetoed? { mod_id: string, reason: string }
+---@field override_winner? string
+---@field override_rival? string
+---@field trace? string
+
+---@class FablexPipelineHandle
+---@field id integer
+local FablexPipelineHandle = {}
+
+---Detaches this pipeline handler or constant.
+---@return boolean removed
+function FablexPipelineHandle:remove() end
+
+---@class FablexPipeline
+---@field seam string
+local FablexPipeline = {}
+
+---Registers a pure Additive handler on this seam (`fn(ev) -> number?`).
+---@param fn fun(ev: table<string, any>): number?
+---@return FablexPipelineHandle
+function FablexPipeline:add(fn) end
+
+---Registers a pure Multiplicative handler on this seam (`fn(ev) -> number?`).
+---@param fn fun(ev: table<string, any>): number?
+---@return FablexPipelineHandle
+function FablexPipeline:multiply(fn) end
+
+---Registers a pure BaseOverride handler on this seam. Strong overrides require the seam in `manifest.json` `pipeline_overrides`.
+---@param fn fun(ev: table<string, any>): number?
+---@param opts? FablexPipelineOverrideOpts
+---@return FablexPipelineHandle
+function FablexPipeline:override(fn, opts) end
+
+---Registers a pure Clamp handler on this seam (`fn(ev) -> { min?: number, max?: number }?`).
+---@param fn fun(ev: table<string, any>): FablexPipelineClamp?
+---@return FablexPipelineHandle
+function FablexPipeline:clamp(fn) end
+
+---Registers a pure Validate handler on a vetoable seam (`fn(ev) -> false, reason` to veto).
+---@param fn fun(ev: table<string, any>): boolean?, string?
+---@return FablexPipelineHandle
+function FablexPipeline:validate(fn) end
+
+---Registers a PostCommit observer (`fn(ev, result)`). Side effects are permitted here.
+---@param fn fun(ev: table<string, any>, result: FablexPipelineResult)
+---@return FablexPipelineHandle
+function FablexPipeline:after(fn) end
+
+---Registers a standing constant contribution (`"add"`, `"multiply"`, `"override"`, or `"clamp"`).
+---@param kind "add"|"multiply"|"override"|"clamp"
+---@param value number|FablexPipelineClamp
+---@param opts? FablexPipelineOverrideOpts
+---@return FablexPipelineHandle
+function FablexPipeline:constant(kind, value, opts) end

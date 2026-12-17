@@ -86,7 +86,13 @@ my_retexture/assets/fablex_content/my_mod/ui/flame_sword_icon.dds
 
 ## Engine numbers (the ID ledger)
 
-The game names items by number. FableExt picks each new item's number from its full ID (a hash into a range reserved for mod content), so the same ID gets the same number on every PC and in any load order. A collision moves to the next free number and is written to `FableExtMods/_runtime/content_ids.json`, so a number never changes once given.
+The game names content by engine numbers, while mods and saves use full namespaced IDs:
+
+1. **Frozen ID grammar.** Every ID has the form `<mod_id>:<name>` (base-game content uses `fable:<name>`), up to 128 bytes total: lowercase ASCII letters, digits, `_` and `-` in the namespace, plus `.` and `/` in the name, starting with a letter or digit. A mod may only declare IDs in its own namespace (`FX-E241`).
+2. **Global uniqueness across kinds.** A full ID is unique across every content kind (items, world flags, and future kinds); the ledger stores the kind beside the ID so APIs taking an ID never need a separate kind argument.
+3. **Engine numbers stay internal.** Engine numbers never leave the ledger and the bridge. Co-saves, parked data, patches, settings, and cross-mod messages always store full namespaced IDs, and no stable Lua or native API returns a raw content number.
+
+FableExt picks each new item's number from its full ID (a hash into a range reserved for mod content), so the same ID gets the same number on every PC and in any load order. A collision moves to the next free number and is written to `FableExtMods/_runtime/content_ids.json`, so a number never changes once given.
 
 - Numbers of uninstalled mods stay reserved, so an old save never sees a different item in their place.
 - Each co-save records the numbers its save uses. Loading a save made with different numbers (another PC, a deleted ledger) logs `FX-W245`. Keep `content_ids.json` with your saves.

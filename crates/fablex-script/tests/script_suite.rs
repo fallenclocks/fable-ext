@@ -236,20 +236,41 @@ fn runtime_error_quarantines_only_offending_mod_and_detaches_callbacks() {
     )
     .unwrap();
 
-    // First ping triggers flaky_mod error -> flaky_mod quarantined, good_mod STILL receives ping!
+    // Configure a tight supervisor policy (no suspensions, 3 strikes -> quarantine) to verify
+    // single-strike survival and multi-strike quarantine isolation.
+    host.set_supervisor_policy(fablex_script::SupervisorPolicy {
+        window_frames: 600,
+        strikes_to_suspend: 3,
+        suspend_frames: 600,
+        max_suspensions: 0,
+        forgive_frames: 36_000,
+    });
+
+    // First ping triggers flaky_mod error -> 1 strike does NOT quarantine flaky_mod; good_mod
+    // STILL receives ping!
     host.exec_in_mod(
         "good_mod",
         "emit",
         r#"fablex.events.emit("ping", { val = 5 })"#,
     )
     .unwrap();
-    assert!(host.is_quarantined("flaky_mod"));
+    assert!(!host.is_quarantined("flaky_mod"));
     assert_eq!(host.mod_status("good_mod"), Some(ModVmStatus::Active));
     assert_eq!(
         host.eval_json_in_mod("good_mod", "check", "return seen")
             .unwrap(),
         json!(5)
     );
+
+    // Two more faults inside the window quarantine ONLY flaky_mod and detach its callbacks.
+    host.exec_in_mod(
+        "good_mod",
+        "emit2",
+        r#"fablex.events.emit("ping", { val = 0 }); fablex.events.emit("ping", { val = 0 })"#,
+    )
+    .unwrap();
+    assert!(host.is_quarantined("flaky_mod"));
+    assert_eq!(host.mod_status("good_mod"), Some(ModVmStatus::Active));
 
     // Flaky mod's multiplexer callbacks and events were completely detached!
     let mut ctx = HookContext::tick(0.016);
@@ -322,15 +343,25 @@ fn cross_vm_event_bus_isolates_values_and_caps_recursion_at_16() {
         json!(["hello"])
     );
 
-    // Recursion cap MAX_EVENT_DISPATCH_DEPTH == 16 triggers cleanly without stack overflow,
-    // quarantining receiver_mod while leaving sender_mod intact!
-    let _ = host
-        .exec_in_mod(
-            "sender_mod",
-            "boom_recurse",
-            r#"fablex.events.emit("recurse", 1)"#,
-        )
-        .unwrap();
+    // Recursion cap MAX_EVENT_DISPATCH_DEPTH == 16 triggers cleanly without stack overflow.
+    // Under supervision, repeated recursion errors quarantine receiver_mod while leaving
+    // sender_mod intact!
+    host.set_supervisor_policy(fablex_script::SupervisorPolicy {
+        window_frames: 600,
+        strikes_to_suspend: 3,
+        suspend_frames: 600,
+        max_suspensions: 0,
+        forgive_frames: 36_000,
+    });
+    for _ in 0..3 {
+        let _ = host
+            .exec_in_mod(
+                "sender_mod",
+                "boom_recurse",
+                r#"fablex.events.emit("recurse", 1)"#,
+            )
+            .unwrap();
+    }
     assert!(!host.is_quarantined("sender_mod"));
     assert!(host.is_quarantined("receiver_mod"));
     let diags = host.diagnostics();
@@ -448,9 +479,10 @@ fn six_domains_and_degraded_nil_domain_isolation() {
             seen_menu = nil
             fablex.domains.ui.on_menu_event(function(ev) seen_menu = ev.menu_id .. ":" .. ev.kind end)
 
-            -- Economy
+            -- Economy (read-only observer; modifications use fablex.pipeline)
+            seen_price = 0
             fablex.domains.economy.on_price_calc(function(ev)
-                ev.final_price = ev.base_price * 2
+                seen_price = ev.base_price
             end)
 
             -- NPC Social
@@ -459,11 +491,12 @@ fn six_domains_and_degraded_nil_domain_isolation() {
             fablex.domains.npc_social.set_settlement_reputation("bowerstone", 50.0)
             assert(fablex.domains.npc_social.get_settlement_reputation("bowerstone") == 50.0)
 
-            -- Combat
+            -- Combat (read-only observer; modifications use fablex.pipeline)
             fablex.domains.combat.override_weapon_stat("sword_iron", "damage", 99.0)
             assert(fablex.domains.combat.get_weapon_stat_override("sword_iron", "damage") == 99.0)
+            seen_damage = 0
             fablex.domains.combat.on_damage(function(ev)
-                ev.final_damage = ev.base_damage + 15.0
+                seen_damage = ev.base_damage
             end)
 
             -- World
@@ -490,7 +523,12 @@ fn six_domains_and_degraded_nil_domain_isolation() {
         reputation_modifier: 1.0,
     };
     let _ = bridge.mock_economy().trigger_price_calc(&mut price_ev);
-    assert_eq!(price_ev.final_price, 100);
+    assert_eq!(price_ev.final_price, 50);
+    assert_eq!(
+        host.eval_json_in_mod("domain_mod", "chk_price", "return seen_price")
+            .unwrap(),
+        json!(50)
+    );
 
     let mut dmg_ev = CombatDamageEvent {
         attacker: EntityHandle(1),
@@ -501,7 +539,12 @@ fn six_domains_and_degraded_nil_domain_isolation() {
         is_critical: false,
     };
     let _ = bridge.mock_combat().trigger_damage(&mut dmg_ev);
-    assert_eq!(dmg_ev.final_damage, 40.0);
+    assert_eq!(dmg_ev.final_damage, 25.0);
+    assert_eq!(
+        host.eval_json_in_mod("domain_mod", "chk_damage", "return seen_damage")
+            .unwrap(),
+        json!(25.0)
+    );
 
     bridge.mock_ui().emit_menu_event(&MenuEvent {
         menu_id: "inventory".to_owned(),
@@ -552,7 +595,7 @@ fn atomic_hot_reload_and_transaction_rollback_leave_zero_leaks() {
             leaked_global = "v1"
             fablex.hooks.on("tick", function(ctx) ctx.data.ver = "v1" end)
             fablex.events.on("ping", function() fablex.log.info("v1_ping") end)
-            fablex.domains.combat.on_damage(function(ev) ev.final_damage = ev.final_damage + 10.0 end)
+            fablex.pipeline("combat.damage"):add(function() return 10.0 end)
         "#,
     )
     .unwrap();
@@ -592,16 +635,12 @@ fn atomic_hot_reload_and_transaction_rollback_leave_zero_leaks() {
     tx.commit();
 
     // Verify v1 works
-    let mut dmg = CombatDamageEvent {
-        attacker: EntityHandle(1),
-        defender: EntityHandle(2),
-        damage_kind: DamageKind::Melee,
-        base_damage: 20.0,
-        final_damage: 20.0,
-        is_critical: false,
-    };
-    let _ = bridge.mock_combat().trigger_damage(&mut dmg);
-    assert_eq!(dmg.final_damage, 30.0);
+    let dmg_ctx = HookContext::new(HookPoint::CombatDamage);
+    assert_eq!(
+        host.evaluate_pipeline("combat.damage", 20.0, &dmg_ctx)
+            .value,
+        30.0
+    );
 
     // Update main.lua on disk to v2 WITHOUT setting `leaked_global`
     std::fs::write(
@@ -610,16 +649,17 @@ fn atomic_hot_reload_and_transaction_rollback_leave_zero_leaks() {
             assert(leaked_global == nil, "hot-reload must drop old VM globals cleanly")
             fablex.hooks.on("tick", function(ctx) ctx.data.ver = "v2" end)
             fablex.events.on("ping", function() fablex.log.info("v2_ping") end)
-            fablex.domains.combat.on_damage(function(ev) ev.final_damage = ev.final_damage + 50.0 end)
+            fablex.pipeline("combat.damage"):add(function() return 50.0 end)
         "#,
     )
     .unwrap();
 
     host.reload_mod("reloadable").expect("hot-reload v2");
 
-    // Only ONE tick callback, ONE event handler, and ONE damage callback exist (zero v1 duplicates!)
+    // Only ONE tick callback, ONE event handler, and ONE pipeline handler exist (zero v1 duplicates!)
     assert_eq!(host.multiplexer().count_for(&HookPoint::Tick), 1);
     assert_eq!(host.event_bus().subscriber_count("ping"), 1);
+    assert_eq!(host.pipelines().count_for("combat.damage"), 1);
 
     let mut tick_ctx = HookContext::tick(0.016);
     host.dispatch_hook(&HookPoint::Tick, &mut tick_ctx);
@@ -628,16 +668,11 @@ fn atomic_hot_reload_and_transaction_rollback_leave_zero_leaks() {
         Some(&HookValue::String("v2".to_owned()))
     );
 
-    let mut dmg2 = CombatDamageEvent {
-        attacker: EntityHandle(1),
-        defender: EntityHandle(2),
-        damage_kind: DamageKind::Melee,
-        base_damage: 20.0,
-        final_damage: 20.0,
-        is_critical: false,
-    };
-    let _ = bridge.mock_combat().trigger_damage(&mut dmg2);
-    assert_eq!(dmg2.final_damage, 70.0);
+    assert_eq!(
+        host.evaluate_pipeline("combat.damage", 20.0, &dmg_ctx)
+            .value,
+        70.0
+    );
 
     let _ = host.event_bus().emit("ping", &json!(null)).unwrap();
     assert!(!host.logs().iter().any(|l| l.message == "v1_ping"));
@@ -662,6 +697,7 @@ fn atomic_hot_reload_and_transaction_rollback_leave_zero_leaks() {
     assert_eq!(rb.diagnostic.code, ErrorCode::FxE407);
     assert_eq!(host2.multiplexer().count_for(&HookPoint::Tick), 0);
     assert_eq!(host2.event_bus().total_subscriptions(), 0);
+    assert_eq!(host2.pipelines().total_count(), 0);
 }
 
 #[test]

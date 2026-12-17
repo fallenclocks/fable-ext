@@ -41,6 +41,9 @@ struct Args {
     /// Print a JSON report on stdout at the end (progress lines go to stderr). Not with --watch.
     #[arg(long, conflicts_with = "watch")]
     json: bool,
+    /// Optional address-library ID table (`fablex-ids.json`) to seed mock addressing.
+    #[arg(long, value_name = "ID_TABLE")]
+    id_table: Option<PathBuf>,
 }
 
 fn main() -> ExitCode {
@@ -59,6 +62,7 @@ fn main() -> ExitCode {
         config_dir: args.config_dir,
         verbose: args.verbose,
         json: args.json,
+        id_table: args.id_table,
         ..MockOptions::default()
     });
     if args.json {
