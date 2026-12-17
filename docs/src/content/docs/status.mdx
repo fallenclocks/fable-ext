@@ -23,6 +23,16 @@ If your game version is not listed, FableExt still starts: it searches for what 
 
 This part updates by itself: when a Fable patch comes out, FableExt's patch-day tooling opens a pull request with the new ID table, and it shows up here until the table is published.
 
+## Core contracts & readiness
+
+| Area | Status | Notes |
+| :--- | :--- | :--- |
+| Value pipelines & data patches | Locked (mock-verified) | `fablex.pipeline(seam)` (`pipeline.v1`), two-pass order-independent patches, `set_if_default` (`patch.set_if_default`), and `[pipelines.winners]` overrides. Engine seams (`pipeline.economy.*`, `pipeline.combat.damage`) activate as mapped. |
+| Co-save v3 & save isolation | Locked (mock-verified) | 160-byte FXCS v3 header, SHA-256 save-bytes pairing (`cosave.pairing`), parked mod data with 16 MiB LRU bound (`FX-W037`), `cosave.schema` downgrade guard (`FX-E409`), and strip/restore isolation protocol (`cosave.isolation` on mock). |
+| Content ID ledger v2 | Locked (mock-verified) | Stable `range_u32` + `hash_u64` ledger with range reallocation (`FX-W248`) and zero raw numeric IDs on the Lua/C API surface. |
+| Mod fault supervisor & quarantine | Locked (mock-verified) | Rolling-window suspension (`[supervisor]`) before full quarantine, with exhaustive zero-residue teardown verified across all registries and co-save data preserved. |
+| Crash breadcrumbs & address codegen | Locked (offline-verified) | Lock-free per-thread breadcrumb ring buffer and `fablex codegen` ID/table artifacts ready for Sledgehammer launch-day sync. |
+
 ## Notices
 
 <Notices />

@@ -44,7 +44,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `cosave()` and per-actor `cosave().actor(id)`
 - **Layered TOML Config:** Reads immutable `<mod_id>/config.defaults.toml` merged with mutable `FableExtMods/_config/<mod_id>.toml` (atomic temp-file write + rename for MO2 Overwrite safety).
 - **Keybinds:** `KeybindDescriptor` matching `manifest.schema.json` keybind definitions.
-- **Co-Save Persistence (`CoSaveStore`):** Sidecar `<save_slot>.fablex` format (`FXCS` magic, format v2 with per-actor entries; v1 still loads; CRC32 integrity, atomic temp+rename) storing namespaced `<mod_id>:<slug>` binary entries without touching vanilla save files.
+- **Co-Save Persistence (`CoSaveStore`):** Sidecar `<save_slot>.fablex` format (`FXCS` magic, format v3 with a 160-byte header, SHA-256 save-bytes pairing, per-actor entries, and per-mod schema ledger; v1 and v2 still load and upgrade to v3; CRC32 integrity, atomic temp+rename) storing namespaced `<mod_id>:<slug>` binary entries without touching vanilla save files.
 
 ## LuaLS Stubs (`fablex_api.lua`)
 
@@ -53,7 +53,8 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
 - Exposes typed LuaCATS annotations for:
   - `fablex.log.{trace,debug,info,warn,error}`
   - `fablex.config.{get,get_all,set,reload,on_change}` (dotted keys; see [Mod settings menu](/reference/settings-menu/#for-mod-authors))
-  - `fablex.cosave.{get,set,delete,list_keys}` and `fablex.cosave.actor(id)`
+  - `fablex.cosave.{get,set,delete,list_keys,pairing}` and `fablex.cosave.actor(id)`
+  - `fablex.pipeline(seam)` (phase-ordered value pipelines: `validate`, `override`, `add`, `multiply`, `clamp`, `post_commit`)
   - `fablex.hooks.{on,off}` and `fablex.mod.{active_mods,is_mod_loaded,has_domain}`
   - `fablex.interop.{provide,call,get,version}` and `fablex.has(capability)`
   - `fablex.events.{on,off,emit}`, with an optional actor filter for `actor.*` topics
@@ -119,7 +120,7 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `cosave.pairing` | Co-save files are bound by SHA-256 hash to their save file bytes. Always on. |
 | `cosave.isolation` | Mod-range content is stripped before the game writes its save and restored afterwards. |
 
-Only `core.interop`, `core.leases` and `cosave.actor` are on today; the others turn on as the game is mapped. The mock game (`fablex run`) also turns on `content.items`, the two `leases.*` effects and, with one player actor, `actors.*`, `bodies.assign` and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
+Today `core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, and `pipeline.v1` are always on; the remaining engine-backed capabilities turn on as the game is mapped. The mock game (`fablex run`) also turns on `content.items`, `cosave.isolation`, the two `leases.*` effects, and, with one player actor, `actors.*`, `bodies.assign`, and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
 
 ## Per-actor co-saves
 
