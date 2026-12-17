@@ -11,6 +11,7 @@
 #![deny(missing_docs)]
 
 pub mod actors;
+pub mod breadcrumbs;
 pub mod bridge;
 pub mod capabilities;
 pub mod content;
