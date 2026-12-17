@@ -7,9 +7,10 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Once;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use windows::core::{s, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{HMODULE, MAX_PATH};
+use windows::Win32::Foundation::{GetLastError, HMODULE, MAX_PATH};
 use windows::Win32::System::Environment::{GetEnvironmentVariableW, SetEnvironmentVariableW};
 use windows::Win32::System::LibraryLoader::{
     DisableThreadLibraryCalls, GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW,
@@ -20,6 +21,7 @@ use windows::Win32::System::Memory::{VirtualProtect, PAGE_PROTECTION_FLAGS, PAGE
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{CreateThread, GetCurrentThreadId, THREAD_CREATION_FLAGS};
 
+use crate::breadcrumb::{proxy_breadcrumb_path, BootstrapOutcome, ProxyBreadcrumb};
 use crate::chain::{
     classify_host_exe, core_dll_path, force_fallback_marker_path, plan_bootstrap,
     proxy_chain_candidates, BootPath, BootstrapPlan, HostVerdict, ProxyVariant, BOOT_PATH_ENV,
@@ -275,18 +277,66 @@ pub(crate) fn ensure_core_bootstrapped(path: BootPath) {
 
         // Load `<exe_dir>\FableExtMods\_bin\fablex_core.dll` (or proxy dir fallback).
         if CORE_HMODULE.load(Ordering::Acquire) == 0 {
-            if let Some(core_mod) = load_core_library() {
-                CORE_HMODULE.store(core_mod.0 as usize, Ordering::Release);
-                // SAFETY: `core_mod` is a valid loaded module; query `fablex_bootstrap`.
-                if let Some(proc_addr) = unsafe { GetProcAddress(core_mod, s!("fablex_bootstrap")) }
-                {
-                    // SAFETY: `fablex_bootstrap` uses the C ABI `extern "C" fn() -> i32`.
-                    let bootstrap_fn = unsafe {
-                        core::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(
-                            proc_addr as usize,
-                        )
-                    };
-                    let _ = unsafe { bootstrap_fn() };
+            match load_core_library() {
+                CoreLoadResult::Loaded {
+                    module: core_mod,
+                    base_dir,
+                    core_path,
+                } => {
+                    CORE_HMODULE.store(core_mod.0 as usize, Ordering::Release);
+                    // SAFETY: `core_mod` is a valid loaded module; query `fablex_bootstrap`.
+                    if let Some(proc_addr) =
+                        unsafe { GetProcAddress(core_mod, s!("fablex_bootstrap")) }
+                    {
+                        write_proxy_breadcrumb(
+                            &base_dir,
+                            path,
+                            0,
+                            true,
+                            BootstrapOutcome::Running,
+                            &core_path,
+                        );
+                        // SAFETY: `fablex_bootstrap` uses the C ABI `extern "C" fn() -> i32`.
+                        let bootstrap_fn = unsafe {
+                            core::mem::transmute::<usize, unsafe extern "C" fn() -> i32>(
+                                proc_addr as usize,
+                            )
+                        };
+                        let rc = unsafe { bootstrap_fn() };
+                        write_proxy_breadcrumb(
+                            &base_dir,
+                            path,
+                            0,
+                            true,
+                            BootstrapOutcome::Returned(rc),
+                            &core_path,
+                        );
+                    } else {
+                        write_proxy_breadcrumb(
+                            &base_dir,
+                            path,
+                            0,
+                            false,
+                            BootstrapOutcome::NotCalled,
+                            &core_path,
+                        );
+                    }
+                }
+                CoreLoadResult::Failed {
+                    base_dir,
+                    core_path,
+                    win32_err,
+                } => {
+                    if let Some(base) = base_dir {
+                        write_proxy_breadcrumb(
+                            &base,
+                            path,
+                            win32_err,
+                            false,
+                            BootstrapOutcome::NotCalled,
+                            &core_path,
+                        );
+                    }
                 }
             }
         }
@@ -336,7 +386,20 @@ pub(crate) fn resolve_upstream_export(name: &str) -> usize {
     proc_opt.map(|f| f as usize).unwrap_or(0)
 }
 
-fn load_core_library() -> Option<HMODULE> {
+enum CoreLoadResult {
+    Loaded {
+        module: HMODULE,
+        base_dir: PathBuf,
+        core_path: PathBuf,
+    },
+    Failed {
+        base_dir: Option<PathBuf>,
+        core_path: PathBuf,
+        win32_err: u32,
+    },
+}
+
+fn load_core_library() -> CoreLoadResult {
     let mut dirs = Vec::with_capacity(2);
     if let Some(exe_dir) = exe_module_dir() {
         dirs.push(exe_dir);
@@ -346,17 +409,66 @@ fn load_core_library() -> Option<HMODULE> {
             dirs.push(proxy_dir);
         }
     }
+    let mut first_attempt: Option<(PathBuf, PathBuf, u32)> = None;
     for base in dirs {
         let candidate = core_dll_path(&base);
         let wide = to_wide_null(&candidate);
         // SAFETY: `wide` is NUL-terminated UTF-16 pointing to `FableExtMods\_bin\fablex_core.dll`.
-        if let Ok(hmod) = unsafe { LoadLibraryW(PCWSTR::from_raw(wide.as_ptr())) } {
-            if !hmod.is_invalid() {
-                return Some(hmod);
+        match unsafe { LoadLibraryW(PCWSTR::from_raw(wide.as_ptr())) } {
+            Ok(hmod) if !hmod.is_invalid() => {
+                return CoreLoadResult::Loaded {
+                    module: hmod,
+                    base_dir: base,
+                    core_path: candidate,
+                };
+            }
+            _ => {
+                // SAFETY: `GetLastError` reads the calling thread's last-error slot.
+                let err = unsafe { GetLastError() }.0;
+                if first_attempt.is_none() {
+                    first_attempt = Some((base, candidate, err));
+                }
             }
         }
     }
-    None
+    match first_attempt {
+        Some((base, path, err)) => CoreLoadResult::Failed {
+            base_dir: Some(base),
+            core_path: path,
+            win32_err: err,
+        },
+        None => CoreLoadResult::Failed {
+            base_dir: None,
+            core_path: PathBuf::from("FableExtMods\\_bin\\fablex_core.dll"),
+            win32_err: 2,
+        },
+    }
+}
+
+fn write_proxy_breadcrumb(
+    base_dir: &Path,
+    boot_path: BootPath,
+    load_err: u32,
+    bootstrap_found: bool,
+    bootstrap_rc: BootstrapOutcome,
+    core_path: &Path,
+) {
+    let dest = proxy_breadcrumb_path(base_dir);
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let ts_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let bc = ProxyBreadcrumb {
+        ts_unix,
+        boot_path: boot_path.id().to_owned(),
+        load_err,
+        bootstrap_found,
+        bootstrap_rc,
+        core_path: core_path.display().to_string(),
+    };
+    let _ = std::fs::write(&dest, bc.format_line());
 }
 
 fn module_dir(hmod: Option<HMODULE>) -> Option<PathBuf> {

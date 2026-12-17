@@ -155,6 +155,7 @@ def test_fx_e108_unsupported_abi_version(
         manifest=make_manifest(
             "future_abi_mod",
             abi_version=make_unsupported_abi_version(manifest_schema, major=99),
+            tiers={"plugins": ["plugins/future_abi_mod.dll"]},
             schema=manifest_schema,
         ),
     )

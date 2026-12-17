@@ -11,6 +11,7 @@ compile_error!(
 ))]
 compile_error!("fablex-proxy requires either `proxy-version` or `proxy-winhttp` on Windows");
 
+pub mod breadcrumb;
 pub mod chain;
 
 #[cfg(all(windows, target_arch = "x86_64"))]

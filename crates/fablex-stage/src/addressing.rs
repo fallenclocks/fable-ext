@@ -17,10 +17,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use fablex_addrlib::{
-    resolve, select_installed_table, Addressing, FieldRef, FieldSpec, HookError, IdKind, IdTable,
-    PathArg, PeImage, Resolution, ResolveOptions, ScriptedHookFn, BUNDLED_ID_TABLE_FILE,
-    ID_TABLE_FILE,
+    resolve_with_policy, select_installed_table, Addressing, FieldRef, FieldSpec, HookError,
+    IdKind, IdTable, PathArg, PeImage, Resolution, ResolveOptions, ResolvePolicy, ScriptedHookFn,
+    BUNDLED_ID_TABLE_FILE, ID_TABLE_FILE,
 };
+
+/// Maximum scoped worker threads used by startup signature scans inside the game's first
+/// call (`#289` / `sledgehammer#140`). Kept low so game initialization is not starved.
+pub const DEFAULT_RESOLVE_MAX_THREADS: usize = 4;
 use fablex_bridge_api::{GameBuildInfo, MemoryAccess};
 use fablex_scene::required_ids::{apply_required_ids, RequiredIdsOutcome};
 use fablex_scene::ResolvedMod;
@@ -391,12 +395,26 @@ impl AddressingHost {
                             runtime_dir: Some(input.mods_dir.join("_runtime")),
                             ignore_cache: false,
                         };
-                        let res = resolve(table, &sha, &image, &opts);
+                        let started = std::time::Instant::now();
+                        let (res, stats) = resolve_with_policy(
+                            table,
+                            &sha,
+                            &image,
+                            &opts,
+                            ResolvePolicy::VerifiedOnce,
+                            DEFAULT_RESOLVE_MAX_THREADS,
+                        );
+                        let elapsed_ms = started.elapsed().as_millis();
                         log.push(format!(
-                            "address library: {}: {} resolved, {} failed",
+                            "address library: {}: {} resolved, {} failed in {} ms (full_passes={}, table={}, cache={}, scanned={})",
                             res.build_label(),
                             res.resolved.len(),
-                            res.failed.len()
+                            res.failed.len(),
+                            elapsed_ms,
+                            stats.total_full_passes(),
+                            stats.table_hits,
+                            stats.cache_hits,
+                            stats.scanned,
                         ));
                         for (id, failure) in &res.failed {
                             log.push(format!(

@@ -560,10 +560,13 @@ pub enum AddrlibCommand {
         #[arg(long)]
         review: PathBuf,
     },
-    /// Validate an ID table file.
+    /// Validate an ID table file (and optionally check listed function rows against an EXE's `.pdata`).
     Validate {
         /// Path to `fablex-ids.json`.
         table: PathBuf,
+        /// Optional game executable: verify every listed `function` row for this build is a real function start (`#297`).
+        #[arg(long)]
+        exe: Option<PathBuf>,
     },
     /// Resolve every ID against a game EXE on disk and print where each came from.
     Scan {

@@ -655,6 +655,7 @@ def test_t4_s08_game_patch_day_graceful_degradation_and_safe_mode(
         manifest=make_manifest(
             "future_abi_mod",
             abi_version=make_unsupported_abi_version(manifest_schema, major=2),
+            tiers={"plugins": ["plugins/future_abi_mod.dll"]},
             schema=manifest_schema,
         ),
     )

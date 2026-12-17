@@ -55,6 +55,7 @@ def runtime_files() -> dict[str, bytes]:
         "FableExtMods/_bin/fablex-ids.bundled.json": b'{"format": 1, "game": "fable", "table_version": 2, "ids": {}, "builds": {}}',
         "FableExtMods/_config/fablex.toml": b"[ui]\noverlay_enabled = false\n[fablex]\nrecon = false\n",
         "FableExtMods/Run-FableExt-Doctor.cmd": b"@echo off",
+        "FableExtMods/Start-FableExt-SafeMode.cmd": b"@echo off",
         "FableExtMods/licenses/LICENSE-MPL-2.0": b"mpl",
         "FableExtMods/licenses/LICENSE-MIT": b"mit",
         "FableExtMods/licenses/THIRD-PARTY-NOTICES.html": b"<html>",

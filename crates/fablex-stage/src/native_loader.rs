@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fablex_abi::{
-    is_abi_compatible, FablexBytes, FablexCallbackHandle, FablexDomainId, FablexEventCallbackFn,
-    FablexHostApi, FablexLogLevel, FablexPluginVTable, FablexStatus, FablexStr, FABLEX_ABI_MAJOR,
-    FABLEX_ABI_MINOR, FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
+    check_abi_for_host, AbiCompatibility, FablexBytes, FablexCallbackHandle, FablexDomainId,
+    FablexEventCallbackFn, FablexHostApi, FablexLogLevel, FablexPluginVTable, FablexStatus,
+    FablexStr, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR, FABLEX_ABI_MIN_MAJOR, FABLEX_ABI_MIN_MINOR,
+    FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
 };
 use fablex_script::{
     EventBus, Fault, Supervisor, SupervisorAction, SupervisorPolicy, SupervisorState,
@@ -265,13 +266,17 @@ impl NativePluginManager {
 
     /// Loads and initializes a Tier 3 plugin DLL attributed to `mod_id`.
     ///
+    /// On Windows, loads via `LoadLibraryExW` with
+    /// `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS` (`#279`) so
+    /// helper DLLs placed beside the plugin resolve regardless of the process working
+    /// directory. On load failure (such as Win32 error 126), inspects the plugin's PE64
+    /// import table (`#280`) so the error and log name any missing DLL dependency.
+    ///
     /// On failure the DLL is unloaded and any event subscriptions it made during
     /// `fablex_plugin_entry` / `on_register` are removed first, so nothing keeps pointing
     /// into unloaded code. Other loaded plugins are untouched.
     pub fn load_plugin(&mut self, mod_id: &str, dll_path: &Path) -> Result<(), String> {
-        // SAFETY: `dll_path` points to a plugin DLL validated in the mod load order.
-        let lib = unsafe { Library::new(dll_path) }
-            .map_err(|e| format!("failed loading plugin '{}': {e}", dll_path.display()))?;
+        let lib = load_plugin_library(dll_path)?;
         self.set_loading(Some(mod_id));
         let init = self.init_plugin(mod_id, dll_path, &lib);
         self.set_loading(None);
@@ -380,18 +385,37 @@ impl NativePluginManager {
             ));
         }
 
-        if (vtable.struct_size as usize) < core::mem::size_of::<FablexPluginVTable>()
-            || !is_abi_compatible(
-                vtable.abi_major,
-                vtable.abi_minor,
-                FABLEX_ABI_MAJOR,
-                FABLEX_ABI_MINOR,
-            )
-        {
+        if (vtable.struct_size as usize) < core::mem::size_of::<FablexPluginVTable>() {
             return Err(format!(
-                "incompatible plugin ABI {}.{} for '{mod_id}'",
-                vtable.abi_major, vtable.abi_minor
+                "plugin vtable struct_size {} is too small for '{mod_id}' (expected >= {})",
+                vtable.struct_size,
+                core::mem::size_of::<FablexPluginVTable>()
             ));
+        }
+        match check_abi_for_host(vtable.abi_major, vtable.abi_minor) {
+            AbiCompatibility::Compatible => {}
+            AbiCompatibility::PluginTooOld => {
+                return Err(format!(
+                    "incompatible plugin ABI {}.{} for '{mod_id}' (host supports {}.{}..={}.{}): update the mod",
+                    vtable.abi_major,
+                    vtable.abi_minor,
+                    FABLEX_ABI_MIN_MAJOR,
+                    FABLEX_ABI_MIN_MINOR,
+                    FABLEX_ABI_MAJOR,
+                    FABLEX_ABI_MINOR
+                ));
+            }
+            AbiCompatibility::HostTooOld => {
+                return Err(format!(
+                    "incompatible plugin ABI {}.{} for '{mod_id}' (host supports {}.{}..={}.{}): update FableExt",
+                    vtable.abi_major,
+                    vtable.abi_minor,
+                    FABLEX_ABI_MIN_MAJOR,
+                    FABLEX_ABI_MIN_MINOR,
+                    FABLEX_ABI_MAJOR,
+                    FABLEX_ABI_MINOR
+                ));
+            }
         }
 
         if let Some(on_reg) = vtable.on_register {
@@ -754,6 +778,104 @@ impl Drop for NativePluginManager {
     }
 }
 
+/// Win32 `LoadLibraryExW` flags placing the plugin's own directory first on the dependency
+/// search path (`#279`) without relying on the process's current working directory.
+#[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;
+#[cfg(windows)]
+const LOAD_LIBRARY_SEARCH_DEFAULT_DIRS: u32 = 0x0000_1000;
+#[cfg(windows)]
+const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+
+/// Returns an absolute path suitable for Win32 `LoadLibraryExW` (stripping the `\\?\`
+/// verbatim prefix that `fs::canonicalize` adds on Windows, because `LoadLibraryExW` with
+/// `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` expects a normal Win32 path).
+fn absolute_plugin_path(dll_path: &Path) -> std::path::PathBuf {
+    let abs = std::fs::canonicalize(dll_path).unwrap_or_else(|_| {
+        if dll_path.is_absolute() {
+            dll_path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(dll_path))
+                .unwrap_or_else(|_| dll_path.to_path_buf())
+        }
+    });
+    #[cfg(windows)]
+    {
+        if let Some(s) = abs.to_str() {
+            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                return std::path::PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = s.strip_prefix(r"\\?\") {
+                return std::path::PathBuf::from(rest);
+            }
+        }
+    }
+    abs
+}
+
+/// Loads a Tier 3 native plugin DLL with its own directory on the dependency search path
+/// (`#279`) and attaches PE64 missing-DLL diagnostics on load failure (`#280`).
+fn load_plugin_library(dll_path: &Path) -> Result<Library, String> {
+    let abs_path = absolute_plugin_path(dll_path);
+
+    #[cfg(windows)]
+    let loaded: Result<Library, libloading::Error> = {
+        let primary_flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+        // SAFETY: `abs_path` points to a validated mod plugin DLL path; `LoadLibraryExW`
+        // searches the plugin's own folder before default system/application directories.
+        match unsafe { libloading::os::windows::Library::load_with_flags(&abs_path, primary_flags) }
+        {
+            Ok(win_lib) => Ok(Library::from(win_lib)),
+            Err(first_err) => {
+                // Fallback for environments that reject the modern search flags (ERROR_INVALID_PARAMETER = 87).
+                let is_invalid_param = std::io::Error::last_os_error().raw_os_error() == Some(87);
+                if is_invalid_param {
+                    // SAFETY: Fallback search flag with absolute plugin path.
+                    unsafe {
+                        libloading::os::windows::Library::load_with_flags(
+                            &abs_path,
+                            LOAD_WITH_ALTERED_SEARCH_PATH,
+                        )
+                    }
+                    .map(Library::from)
+                } else {
+                    Err(first_err)
+                }
+            }
+        }
+    };
+
+    #[cfg(not(windows))]
+    let loaded: Result<Library, libloading::Error> = {
+        // SAFETY: `abs_path` points to a validated mod plugin library path.
+        unsafe { Library::new(&abs_path) }
+    };
+
+    loaded.map_err(|e| format_plugin_load_error(dll_path, &abs_path, &e))
+}
+
+/// Formats a plugin load failure, inspecting PE64 imports (`#280`) so Win32 error 126
+/// ("The specified module could not be found") names the missing DLL(s) and hints.
+fn format_plugin_load_error(
+    original_path: &Path,
+    abs_path: &Path,
+    err: &libloading::Error,
+) -> String {
+    let mut msg = format!("failed loading plugin '{}': {err}", original_path.display());
+    if abs_path.is_file() {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let extra: Vec<&Path> = exe_dir.as_deref().into_iter().collect();
+        let dep_report = fablex_scene::dll_deps::check_plugin_dependencies(abs_path, &extra);
+        if let Some(missing) = dep_report.format_missing_summary() {
+            msg.push_str(&format!(" — missing DLL dependency: {missing}"));
+        }
+    }
+    msg
+}
+
 /// What FableExt's C guard returns for a missing callback; Sledgehammer's guards take a
 /// function, so the loader returns the same value itself.
 #[cfg(windows)]
@@ -901,12 +1023,29 @@ unsafe extern "C" fn host_log(
     let Ok(text) = (unsafe { msg.as_str() }) else {
         return FablexStatus::ErrInvalidArg;
     };
-    match level {
-        FablexLogLevel::Trace | FablexLogLevel::Debug => info!(mod_id = m, "{text}"),
-        FablexLogLevel::Info => info!(mod_id = m, "{text}"),
-        FablexLogLevel::Warn => warn!(mod_id = m, "{text}"),
-        FablexLogLevel::Error => error!(mod_id = m, "{text}"),
-    }
+    let level_str = match level {
+        FablexLogLevel::Trace => {
+            info!(target: "fablex_native_mod_log", mod_id = m, "{text}");
+            "trace"
+        }
+        FablexLogLevel::Debug => {
+            info!(target: "fablex_native_mod_log", mod_id = m, "{text}");
+            "debug"
+        }
+        FablexLogLevel::Info => {
+            info!(target: "fablex_native_mod_log", mod_id = m, "{text}");
+            "info"
+        }
+        FablexLogLevel::Warn => {
+            warn!(target: "fablex_native_mod_log", mod_id = m, "{text}");
+            "warn"
+        }
+        FablexLogLevel::Error => {
+            error!(target: "fablex_native_mod_log", mod_id = m, "{text}");
+            "error"
+        }
+    };
+    crate::runtime_log::enqueue_mod_log("native", m, level_str, text);
     FablexStatus::Ok
 }
 
@@ -1682,5 +1821,108 @@ mod config_merge_tests {
         assert_eq!(parsed["status"], "accepted");
         assert_eq!(parsed["persistence"], "vanilla_state");
         assert_eq!(parsed["result"]["applied"], 100);
+    }
+
+    #[test]
+    fn load_plugin_library_error_names_missing_pe64_dependency() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dll = tmp.path().join("broken_280.dll");
+        std::fs::write(
+            &dll,
+            fablex_scene::dll_deps::build_synthetic_pe64_with_imports(&[
+                "KERNEL32.dll",
+                "missing_runtime_dep_280.dll",
+            ]),
+        )
+        .unwrap();
+        let err = super::load_plugin_library(&dll).unwrap_err();
+        assert!(
+            err.contains("missing_runtime_dep_280.dll"),
+            "runtime load error should name missing DLL: {err}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_plugin_loads_helper_dll_from_own_folder_regardless_of_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin_dir = tmp.path().join("mod_with_helper").join("plugins");
+        let other_cwd = tmp.path().join("unrelated_cwd");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::create_dir_all(&other_cwd).unwrap();
+
+        let helper_rs = tmp.path().join("fablex_test_helper_279.rs");
+        let plugin_rs = tmp.path().join("fablex_test_plugin_279.rs");
+        std::fs::write(
+            &helper_rs,
+            "#[no_mangle]\npub extern \"C\" fn helper_add_279(a: i32, b: i32) -> i32 { a + b }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &plugin_rs,
+            "#[link(name = \"fablex_test_helper_279.dll\")]\n\
+             extern \"C\" { fn helper_add_279(a: i32, b: i32) -> i32; }\n\
+             #[no_mangle]\n\
+             pub extern \"C\" fn call_helper_279() -> i32 { unsafe { helper_add_279(19, 23) } }\n",
+        )
+        .unwrap();
+
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let helper_dll = plugin_dir.join("fablex_test_helper_279.dll");
+        let plugin_dll = plugin_dir.join("fablex_test_plugin_279.dll");
+
+        let out_helper = std::process::Command::new(&rustc)
+            .args(["--crate-type=cdylib", "-o"])
+            .arg(&helper_dll)
+            .arg(&helper_rs)
+            .output()
+            .expect("invoke rustc for helper DLL");
+        assert!(
+            out_helper.status.success(),
+            "rustc helper failed: {}",
+            String::from_utf8_lossy(&out_helper.stderr)
+        );
+
+        let out_plugin = std::process::Command::new(&rustc)
+            .args(["--crate-type=cdylib", "-L"])
+            .arg(&plugin_dir)
+            .arg("-o")
+            .arg(&plugin_dll)
+            .arg(&plugin_rs)
+            .output()
+            .expect("invoke rustc for plugin DLL");
+        assert!(
+            out_plugin.status.success(),
+            "rustc plugin failed: {}",
+            String::from_utf8_lossy(&out_plugin.stderr)
+        );
+
+        // Even with CWD elsewhere (never the plugin folder), `load_plugin_library` must find
+        // `fablex_test_helper_279.dll` via `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`.
+        let prev_cwd = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&other_cwd).unwrap();
+        let load_res = super::load_plugin_library(&plugin_dll);
+        let _ = std::env::set_current_dir(&prev_cwd);
+
+        let lib = load_res.expect("plugin with sibling helper DLL must load from plugin folder");
+        unsafe {
+            let sym: libloading::Symbol<'_, unsafe extern "C" fn() -> i32> = lib
+                .get(b"call_helper_279\0")
+                .expect("export call_helper_279");
+            assert_eq!(sym(), 42);
+        }
+        drop(lib);
+
+        // Copy the plugin into a separate folder WITHOUT the helper DLL: loading must fail
+        // with Win32 error 126 and name `fablex_test_helper_279.dll` (`#280`).
+        let isolated_dir = tmp.path().join("mod_missing_helper").join("plugins");
+        std::fs::create_dir_all(&isolated_dir).unwrap();
+        let isolated_plugin = isolated_dir.join("fablex_test_plugin_279.dll");
+        std::fs::copy(&plugin_dll, &isolated_plugin).unwrap();
+        let missing_err = super::load_plugin_library(&isolated_plugin).unwrap_err();
+        assert!(
+            missing_err.contains("fablex_test_helper_279.dll"),
+            "missing helper error must name the helper DLL: {missing_err}"
+        );
     }
 }

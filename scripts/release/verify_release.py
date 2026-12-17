@@ -74,6 +74,7 @@ RUNTIME_REQUIRED = (
     "FableExtMods/_bin/fablex-ids.bundled.json",
     "FableExtMods/_config/fablex.toml",
     "FableExtMods/Run-FableExt-Doctor.cmd",
+    "FableExtMods/Start-FableExt-SafeMode.cmd",
     "FableExtMods/SHA256SUMS.txt",
     "FableExtMods/licenses/LICENSE-MPL-2.0",
     "FableExtMods/licenses/LICENSE-MIT",

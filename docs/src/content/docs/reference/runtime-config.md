@@ -3,7 +3,7 @@ title: Runtime Boot & Config
 description: How fablex_core boots inside the game, and the keys in FableExtMods/_config/fablex.toml that control it.
 ---
 
-All runtime settings live in `FableExtMods/_config/fablex.toml`. Use the file: Steam often relaunches the game itself and drops environment variables you set for it. A few environment variables are also read, as overrides for test beds and support: `FABLEX_DISABLE=1` (kill switch, `FX-E501`), `FABLEX_SAFE_MODE=1` (safe mode, same as the `--mode safe-mode` launch option), `FABLEX_RECON=1` (same as `[fablex] recon = true`) and `FABLEX_MODS_DIR` (another `FableExtMods` folder). The file settings work whether or not these reach the game.
+All runtime settings live in `FableExtMods/_config/fablex.toml`. Use the file: Steam often relaunches the game itself and drops environment variables you set for it. A few environment variables are also read, as overrides for test beds and support: `FABLEX_DISABLE=1` (kill switch, `FX-E501`), `FABLEX_SAFE_MODE=1` (overlay safe mode — turns off only the DX12 overlay, same as `--mode safe-mode`; mods still load), `FABLEX_RECON=1` (same as `[fablex] recon = true`) and `FABLEX_MODS_DIR` (another `FableExtMods` folder). To start **without mods**, use `[boot] safe_mode` or `FableExtMods/Start-FableExt-SafeMode.cmd` below. The file settings work whether or not environment variables reach the game.
 
 ## Two-stage boot
 
@@ -13,7 +13,7 @@ The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starti
 2. **Stage 1** (on the first DX12 Present, on the render thread): re-runs the safety gate (an anti-cheat module may have loaded since Stage 0; a stricter verdict means no mods load this session), opens the co-save store, loads native plugins, then Lua mods, then runs `on_init` and `on_world_pre_init`. Logs `FX-I003`.
 3. **Every frame**: each Present ticks the runtime with the real frame time (clamped to 0.25 s). Scripts never tick from a timer.
 4. **World ready**: fires once when the game reports the world is loaded (`FX-I004`).
-5. **Exit**: an `ExitProcess` hook runs `on_shutdown` and unloads mods (bounded to 2 seconds). It does not write a co-save: co-saves are written only when the game saves, so a co-save always matches its save file.
+5. **Exit**: an `ExitProcess` hook applies any queued lifecycle events (so a save written on the game's last frame still runs `on_save` and writes its co-save), dispatches `on_shutdown`, flushes `fablex.jsonl` and co-saves (bounded to 2 seconds), and returns without unhooking or unloading native DLLs while Windows terminates other threads. Full teardown (unhooking and DLL unload) is reserved for in-process restarts in tests and the mock game.
 
 Stage 0 starts by clearing `FableExtMods/_runtime/cache/`: everything in it is rebuilt each start, so files left by removed mods or a crash never pile up. Only `build_identity.json` is kept, which saves hashing the game executable on every start.
 
@@ -48,6 +48,11 @@ recon = false
 allowed_exes = ["Fable.exe"]
 # Seconds to wait for the first Present before running Stage 1 anyway. 0 disables.
 stage1_fallback_seconds = 30
+# Boot safe mode: "off" (default), "no_mods" (FableExt starts and logs with zero mods
+# loaded), or "no_native" (Lua and data mods load, native DLL plugins are skipped).
+# Distinct from FABLEX_SAFE_MODE=1, which only turns the DX12 overlay off.
+# For a one-shot launch without mods, double-click FableExtMods/Start-FableExt-SafeMode.cmd.
+safe_mode = "off"
 
 [ui]
 overlay_enabled = false   # off by default; FX-E310 only when turned off on purpose

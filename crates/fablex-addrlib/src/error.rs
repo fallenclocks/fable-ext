@@ -44,7 +44,7 @@ pub fn with_fx_code(attempt: String) -> String {
     }
     let code = if attempt.contains(" is ambiguous (") {
         "FX-E303"
-    } else if attempt.ends_with(" not found") {
+    } else if attempt.ends_with(" not found") || attempt.contains("not a function start") {
         "FX-E302"
     } else {
         return attempt;

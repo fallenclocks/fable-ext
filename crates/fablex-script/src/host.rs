@@ -1702,23 +1702,22 @@ impl ScriptHost {
         (g[start..].to_vec(), drained + g.len() as u64)
     }
 
-    /// `fablex.log.*` entries from index `cursor` on, and the cursor for the next call.
-    /// A cursor past the end (the log was reset) starts again from the beginning.
+    /// `fablex.log.*` entries from monotonic sequence `cursor` on, and the cursor for the
+    /// next call. Oldest entries roll off once [`crate::MAX_CONSOLE_LOG_LINES`] is reached.
     #[must_use]
     pub fn logs_since(&self, cursor: usize) -> (Vec<ScriptLogEntry>, usize) {
         let g = self.shared.logs.lock().unwrap_or_else(|e| e.into_inner());
-        let start = if cursor > g.len() { 0 } else { cursor };
-        (g[start..].to_vec(), g.len())
+        g.since(cursor)
     }
 
-    /// All `fablex.log.*` entries recorded so far, oldest first.
+    /// Retained `fablex.log.*` entries (bounded at [`crate::MAX_CONSOLE_LOG_LINES`]), oldest first.
     #[must_use]
     pub fn logs(&self) -> Vec<ScriptLogEntry> {
         self.shared
             .logs
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .all()
     }
 }
 

@@ -107,27 +107,75 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
     let mut diagnostics = Vec::new();
     validate_manifest_json_schema(&schemas, &mf_path, &manifest.mod_id, &mut diagnostics);
 
-    if let Ok(abi) = manifest.parsed_abi_version() {
-        if !abi.is_compatible_with_host() {
+    if manifest.has_native_plugins() {
+        let abi_issue = match manifest.parsed_abi_version() {
+            None => Some((
+                format!(
+                    "Native mod '{}' is missing required abi_version",
+                    manifest.mod_id
+                ),
+                format!(
+                    "Mod '{}' ships native plugin DLLs but omits abi_version (host supports {}.{}..={}.{}).",
+                    manifest.mod_id,
+                    fablex_abi::FABLEX_ABI_MIN_MAJOR,
+                    fablex_abi::FABLEX_ABI_MIN_MINOR,
+                    fablex_abi::FABLEX_ABI_MAJOR,
+                    fablex_abi::FABLEX_ABI_MINOR
+                ),
+                format!(
+                    "Update mod '{}' to declare abi_version \"{}.{}\".",
+                    manifest.mod_id,
+                    fablex_abi::FABLEX_ABI_MAJOR,
+                    fablex_abi::FABLEX_ABI_MINOR
+                ),
+            )),
+            Some(Ok(abi)) => match abi.compatibility_with_host() {
+                fablex_abi::AbiCompatibility::Compatible => None,
+                fablex_abi::AbiCompatibility::PluginTooOld => Some((
+                    format!(
+                        "Native mod '{}' targets an older FableExt ABI version '{abi}'",
+                        manifest.mod_id
+                    ),
+                    format!(
+                        "Host FableExt ABI supports {}.{}..={}.{}, and mod targets older '{abi}'.",
+                        fablex_abi::FABLEX_ABI_MIN_MAJOR,
+                        fablex_abi::FABLEX_ABI_MIN_MINOR,
+                        fablex_abi::FABLEX_ABI_MAJOR,
+                        fablex_abi::FABLEX_ABI_MINOR
+                    ),
+                    format!(
+                        "Update mod '{}' to target ABI {}.{}.",
+                        manifest.mod_id,
+                        fablex_abi::FABLEX_ABI_MAJOR,
+                        fablex_abi::FABLEX_ABI_MINOR
+                    ),
+                )),
+                fablex_abi::AbiCompatibility::HostTooOld => Some((
+                    format!(
+                        "Native mod '{}' targets a newer FableExt ABI version '{abi}'",
+                        manifest.mod_id
+                    ),
+                    format!(
+                        "Host FableExt ABI supports {}.{}..={}.{}, which is older than '{abi}'.",
+                        fablex_abi::FABLEX_ABI_MIN_MAJOR,
+                        fablex_abi::FABLEX_ABI_MIN_MINOR,
+                        fablex_abi::FABLEX_ABI_MAJOR,
+                        fablex_abi::FABLEX_ABI_MINOR
+                    ),
+                    format!("Update FableExt to support ABI '{abi}'."),
+                )),
+            },
+            Some(Err(_)) => None,
+        };
+        if let Some((what, why, fix)) = abi_issue {
             diagnostics.push(
                 Diagnostic::new(
                     fablex_scene::ErrorCode::FxE108,
                     Severity::Error,
-                    format!(
-                        "Mod '{}' targets unsupported FableExt ABI version '{abi}'",
-                        manifest.mod_id
-                    ),
+                    what,
                     vec![manifest.mod_id.clone()],
-                    format!(
-                        "Host FableExt ABI is {}.{}, incompatible with '{abi}'.",
-                        fablex_abi::FABLEX_ABI_MAJOR,
-                        fablex_abi::FABLEX_ABI_MINOR
-                    ),
-                    format!(
-                        "Update manifest.abi_version to match host ABI {}.{}.",
-                        fablex_abi::FABLEX_ABI_MAJOR,
-                        fablex_abi::FABLEX_ABI_MINOR
-                    ),
+                    why,
+                    fix,
                 )
                 .with_location(mf_path.display().to_string()),
             );

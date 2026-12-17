@@ -168,7 +168,7 @@ fn patch_day_pipeline_on_the_sample_pair() {
     assert_eq!(r0["needs_attention"], 5);
     assert_eq!(std::fs::read_to_string(&table).unwrap(), original);
 
-    // Automatic: the three sure repairs are applied.
+    // Automatic: the four sure repairs (including game.zeta) are applied; only game.delta needs review.
     let code = run(&[
         "addrlib",
         "patch",
@@ -188,8 +188,8 @@ fn patch_day_pipeline_on_the_sample_pair() {
     ]);
     assert_eq!(code, ExitCode::from(2));
     let r1 = check(&s("r1.json"));
-    assert_eq!(r1["counts"]["repaired"], 3);
-    assert_eq!(r1["needs_attention"], 2);
+    assert_eq!(r1["counts"]["repaired"], 4);
+    assert_eq!(r1["needs_attention"], 1);
 
     // With accepts (what the agent writes to accept.txt), from the original table.
     std::fs::write(&table, &original).unwrap();

@@ -37,6 +37,61 @@ pub enum UnpairedPolicy {
     StartEmpty,
 }
 
+/// One-shot marker file under `<mods_dir>/_config/` created by `Start-FableExt-SafeMode.cmd`
+/// (`#277`). Consumed and deleted on the very next launch.
+pub const SAFE_MODE_ONCE_FILE: &str = "safe_mode_once";
+
+/// Boot-time mod loading safe mode (`[boot] safe_mode` in `fablex.toml`, `#277`).
+///
+/// Separate from `FABLEX_SAFE_MODE` / `--mode safe-mode` (which only disables the DX12 overlay).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BootSafeMode {
+    /// Load all enabled mods normally.
+    #[default]
+    Off,
+    /// Start FableExt and write logs, but load zero mods (no VFS/patches, Lua, or native plugins).
+    NoMods,
+    /// Load data and Lua mods, but skip native (DLL) plugins.
+    NoNative,
+}
+
+impl BootSafeMode {
+    /// Canonical string representation used in `fablex.toml` and `last_boot.json`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::NoMods => "no_mods",
+            Self::NoNative => "no_native",
+        }
+    }
+
+    /// Parses a string value from `[boot] safe_mode` or `_config/safe_mode_once`.
+    #[must_use]
+    pub fn parse_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" | "false" | "none" | "0" => Some(Self::Off),
+            "no_mods" | "no-mods" | "nomods" | "all" | "true" | "1" | "" => Some(Self::NoMods),
+            "no_native" | "no-native" | "nonative" => Some(Self::NoNative),
+            _ => None,
+        }
+    }
+}
+
+/// Reads and deletes `<mods_dir>/_config/safe_mode_once` if present (`#277`).
+///
+/// An empty marker file defaults to [`BootSafeMode::NoMods`].
+#[must_use]
+pub fn consume_safe_mode_once(mods_dir: &Path) -> Option<BootSafeMode> {
+    let path = mods_dir.join("_config").join(SAFE_MODE_ONCE_FILE);
+    if !path.is_file() {
+        return None;
+    }
+    let raw = fs::read_to_string(&path).unwrap_or_default();
+    let _ = fs::remove_file(&path);
+    Some(BootSafeMode::parse_str(&raw).unwrap_or(BootSafeMode::NoMods))
+}
+
 /// Mod supervisor policy settings (`[supervisor]` in `fablex.toml`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SupervisorConfig {
@@ -89,6 +144,8 @@ pub struct BootConfig {
     pub allowed_exes: Option<Vec<String>>,
     /// `boot.stage1_fallback_seconds` (`0` disables the fallback).
     pub stage1_fallback_seconds: u64,
+    /// `boot.safe_mode`: skip all mods (`no_mods`) or native plugins (`no_native`) for debugging (`#277`).
+    pub safe_mode: BootSafeMode,
     /// `dev.world_ready_after_frames`: synthetic world-ready for test beds.
     pub dev_world_ready_after_frames: Option<u64>,
     /// `dev.hot_reload`: watch `scripts/` and `_config/` and reload Lua on change.
@@ -142,6 +199,7 @@ impl Default for BootConfig {
         Self {
             allowed_exes: None,
             stage1_fallback_seconds: DEFAULT_STAGE1_FALLBACK_SECONDS,
+            safe_mode: BootSafeMode::Off,
             dev_world_ready_after_frames: None,
             dev_hot_reload: false,
             lua_frame_budget_us: DEFAULT_LUA_FRAME_BUDGET_US,
@@ -189,6 +247,19 @@ impl BootConfig {
                 .and_then(toml::Value::as_integer)
             {
                 cfg.stage1_fallback_seconds = u64::try_from(secs).unwrap_or(0);
+            }
+            if let Some(sm) = boot.get("safe_mode") {
+                if let Some(b) = sm.as_bool() {
+                    cfg.safe_mode = if b {
+                        BootSafeMode::NoMods
+                    } else {
+                        BootSafeMode::Off
+                    };
+                } else if let Some(s) = sm.as_str() {
+                    if let Some(parsed) = BootSafeMode::parse_str(s) {
+                        cfg.safe_mode = parsed;
+                    }
+                }
             }
         }
         cfg.lifecycle_save_dir = val
@@ -365,5 +436,38 @@ mod tests {
         assert_eq!(bad.lua_slow_mod_us, 100_000);
         let neg = BootConfig::parse("[boot]\nstage1_fallback_seconds = -3\n");
         assert_eq!(neg.stage1_fallback_seconds, 0);
+    }
+
+    #[test]
+    fn parses_boot_safe_mode_and_consumes_one_shot_marker() {
+        assert_eq!(BootConfig::default().safe_mode, BootSafeMode::Off);
+        assert_eq!(
+            BootConfig::parse("[boot]\nsafe_mode = \"no_mods\"\n").safe_mode,
+            BootSafeMode::NoMods
+        );
+        assert_eq!(
+            BootConfig::parse("[boot]\nsafe_mode = true\n").safe_mode,
+            BootSafeMode::NoMods
+        );
+        assert_eq!(
+            BootConfig::parse("[boot]\nsafe_mode = \"no_native\"\n").safe_mode,
+            BootSafeMode::NoNative
+        );
+        assert_eq!(
+            BootConfig::parse("[boot]\nsafe_mode = \"off\"\n").safe_mode,
+            BootSafeMode::Off
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_dir = tmp.path().join("_config");
+        fs::create_dir_all(&cfg_dir).unwrap();
+        let marker = cfg_dir.join(SAFE_MODE_ONCE_FILE);
+        fs::write(&marker, "no_native\n").unwrap();
+        assert_eq!(
+            consume_safe_mode_once(tmp.path()),
+            Some(BootSafeMode::NoNative)
+        );
+        assert!(!marker.exists(), "one-shot marker must be deleted on read");
+        assert_eq!(consume_safe_mode_once(tmp.path()), None);
     }
 }

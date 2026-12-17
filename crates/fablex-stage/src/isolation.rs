@@ -44,6 +44,7 @@ pub struct IsolatedScene {
 #[must_use]
 pub fn check_with_isolation(mods_dir: &Path, base: &SceneCheckOptions) -> IsolatedScene {
     let mut options = base.clone();
+    options.runtime_manifest_mode = true;
     let mut disabled: Vec<DisabledMod> = Vec::new();
     // Bounded: every pass disables at least one new mod, and there are finitely many.
     let mut passes = 0usize;

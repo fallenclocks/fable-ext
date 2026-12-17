@@ -85,6 +85,10 @@ pub enum ErrorCode {
     FxE114,
     /// Two mods (or a mod and FableExt) bind the same key by default.
     FxE115,
+    /// Mod's `requires_fablex` version requirement is newer than the installed FableExt release.
+    FxE116,
+    /// Mod's `manifest.json` contains a field this FableExt version does not recognize (may need a newer FableExt).
+    FxE117,
     /// Invalid `.patch.json` schema or forbidden positional selector (`[N]`).
     FxE201,
     /// Typed value coercion or arithmetic type mismatch against ForzaTech field type.
@@ -174,8 +178,10 @@ pub enum ErrorCode {
     FxE404,
     /// Tier 3 native SEH hardware exception attributed at the FFI boundary.
     FxE405,
-    /// Tier 3 native plugin returned a logical `FablexStatus` error.
+    /// Tier 3 native plugin returned a logical `FablexStatus` error or failed to load.
     FxE406,
+    /// Tier 3 native plugin dynamically imports the Visual C++ runtime (`VCRUNTIME140*` / `MSVCP140*`).
+    FxW406,
     /// Transactional boot rollback reverted staged mounts, callbacks, and VMs.
     FxE407,
     /// Invalid character data file (`character/*.json` or the exclusion list).
@@ -198,7 +204,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 66] = [
+    pub const ALL: [Self; 69] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -211,6 +217,8 @@ impl ErrorCode {
         Self::FxE113,
         Self::FxE114,
         Self::FxE115,
+        Self::FxE116,
+        Self::FxE117,
         Self::FxE201,
         Self::FxE202,
         Self::FxE203,
@@ -256,6 +264,7 @@ impl ErrorCode {
         Self::FxE404,
         Self::FxE405,
         Self::FxE406,
+        Self::FxW406,
         Self::FxE407,
         Self::FxE601,
         Self::FxE602,
@@ -283,6 +292,8 @@ impl ErrorCode {
             Self::FxE113 => "FX-E113",
             Self::FxE114 => "FX-E114",
             Self::FxE115 => "FX-E115",
+            Self::FxE116 => "FX-E116",
+            Self::FxE117 => "FX-E117",
             Self::FxE201 => "FX-E201",
             Self::FxE202 => "FX-E202",
             Self::FxE203 => "FX-E203",
@@ -328,6 +339,7 @@ impl ErrorCode {
             Self::FxE404 => "FX-E404",
             Self::FxE405 => "FX-E405",
             Self::FxE406 => "FX-E406",
+            Self::FxW406 => "FX-W406",
             Self::FxE407 => "FX-E407",
             Self::FxE601 => "FX-E601",
             Self::FxE602 => "FX-E602",
@@ -355,7 +367,9 @@ impl ErrorCode {
             | Self::FxE112
             | Self::FxE113
             | Self::FxE114
-            | Self::FxE115 => ErrorCategory::ManifestAndLoadOrder,
+            | Self::FxE115
+            | Self::FxE116
+            | Self::FxE117 => ErrorCategory::ManifestAndLoadOrder,
             Self::FxE201
             | Self::FxE202
             | Self::FxE203
@@ -401,6 +415,7 @@ impl ErrorCode {
             | Self::FxE404
             | Self::FxE405
             | Self::FxE406
+            | Self::FxW406
             | Self::FxE407 => ErrorCategory::RuntimeAndRollback,
             Self::FxE601
             | Self::FxE602
@@ -421,6 +436,7 @@ impl ErrorCode {
             Self::FxW243
             | Self::FxW244
             | Self::FxW250
+            | Self::FxW406
             | Self::FxW604
             | Self::FxW610
             | Self::FxW612 => Severity::Warning,
@@ -450,6 +466,8 @@ impl ErrorCode {
             | Self::FxE112
             | Self::FxE113
             | Self::FxE114
+            | Self::FxE116
+            | Self::FxE117
             | Self::FxE201
             | Self::FxE202
             | Self::FxE203
@@ -499,6 +517,8 @@ impl ErrorCode {
             Self::FxE113 => "Invalid config.ui.toml settings description",
             Self::FxE114 => "config.ui.toml setting disagrees with config.defaults.toml",
             Self::FxE115 => "Two mods bind the same key by default",
+            Self::FxE116 => "Mod requires a newer FableExt version",
+            Self::FxE117 => "Mod manifest uses an unrecognized field (may need a newer FableExt)",
             Self::FxE201 => "Invalid patch schema or forbidden positional selector [N]",
             Self::FxE202 => "Typed coercion or arithmetic mismatch in patch operation",
             Self::FxE203 => "Invalid or corrupt ForzaTech binary asset header",
@@ -543,7 +563,12 @@ impl ErrorCode {
             Self::FxE402 => "Lua 5.4 memory or instruction quota exceeded; mod quarantined",
             Self::FxE404 => "Lua mod uses a deprecated fablex function (still works)",
             Self::FxE405 => "Tier 3 native SEH hardware fault attributed at FFI boundary",
-            Self::FxE406 => "Tier 3 native plugin returned logical FablexStatus error",
+            Self::FxE406 => {
+                "Tier 3 native plugin returned logical FablexStatus error or failed to load"
+            }
+            Self::FxW406 => {
+                "Native plugin links the Visual C++ runtime dynamically instead of statically"
+            }
             Self::FxE407 => "Transactional boot rollback reverted staged registrations",
             Self::FxE601 => "Invalid character data file",
             Self::FxE602 => "Unknown family, package, tag, file or condition in character data",
@@ -606,6 +631,8 @@ impl FromStr for ErrorCode {
             "FX-E113" => Ok(Self::FxE113),
             "FX-E114" => Ok(Self::FxE114),
             "FX-E115" => Ok(Self::FxE115),
+            "FX-E116" => Ok(Self::FxE116),
+            "FX-E117" => Ok(Self::FxE117),
             "FX-E201" => Ok(Self::FxE201),
             "FX-E202" => Ok(Self::FxE202),
             "FX-E203" => Ok(Self::FxE203),
@@ -651,6 +678,7 @@ impl FromStr for ErrorCode {
             "FX-E404" => Ok(Self::FxE404),
             "FX-E405" => Ok(Self::FxE405),
             "FX-E406" => Ok(Self::FxE406),
+            "FX-W406" => Ok(Self::FxW406),
             "FX-E407" => Ok(Self::FxE407),
             "FX-E601" => Ok(Self::FxE601),
             "FX-E602" => Ok(Self::FxE602),

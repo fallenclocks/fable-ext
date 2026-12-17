@@ -82,7 +82,7 @@ jobs:
           work="$(mktemp -d)"
           "$fx" addrlib sample --pair --out "$work"
           "$fx" addrlib regen --table "$work/fablex-ids.json" --exe "$work/patch_old.exe" --steam-build-id 100 --write
-          # Without an agent: repairs it is sure of are applied, two IDs are left for review.
+          # Without an agent: repairs it is sure of are applied, one ID (game.delta) is left for review.
           set +e
           pwsh -NoProfile -File scripts/patchday/patch-day.ps1 -Exe "$work/patch_new.exe" \
             -OldExe "$work/patch_old.exe" -SteamBuildId 200 -Table "$work/fablex-ids.json" \
@@ -91,7 +91,7 @@ jobs:
           set -e
           test "$code" -eq 2 || { echo "expected exit 2 (IDs need review), got $code"; exit 1; }
           run="$(ls -d local/patchday/* | tail -1)"
-          jq -e '.needs_attention == 2 and .counts.repaired == 3' "$run/patch-report.json"
+          jq -e '.needs_attention == 1 and .counts.repaired == 4' "$run/patch-report.json"
           test -f "$work/store/builds/"*/patch_new.exe
           # With the stand-in agent (tests/patchday/claude): its accepts are applied and
           # its edit to the table is undone.

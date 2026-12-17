@@ -843,6 +843,14 @@ pub mod win_shm {
         ) {
             let _ = std::fs::write(ctx.bundle_dir.join("causal.json"), causal_json);
         }
+        if let Some(runtime_dir) = ctx.args.crash_dir.parent() {
+            let logs_dir = runtime_dir.join("logs");
+            for file_name in ["proxy_boot.txt", "last_boot.json"] {
+                if let Ok(bytes) = std::fs::read(logs_dir.join(file_name)) {
+                    let _ = std::fs::write(ctx.bundle_dir.join(file_name), bytes);
+                }
+            }
+        }
     }
 
     fn to_wide_null(s: &str) -> Vec<u16> {

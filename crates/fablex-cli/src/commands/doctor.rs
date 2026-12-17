@@ -166,6 +166,12 @@ pub struct DoctorReport {
     pub game_version: Option<String>,
     /// Counts per status.
     pub summary: DoctorSummary,
+    /// Parsed proxy boot breadcrumb (`_runtime/logs/proxy_boot.txt`), when present (`#276`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_boot: Option<serde_json::Value>,
+    /// Last completed Stage 1 summary (`_runtime/logs/last_boot.json`), when present (`#276`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_boot: Option<serde_json::Value>,
     /// Every check, in the order it ran.
     pub checks: Vec<DoctorCheck>,
 }
@@ -221,7 +227,7 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
                 .fix("Run it again and say where the game is: fablex doctor --game-dir \"<the folder that has the game's .exe>\"")
                 .fix("Or double-click Run-FableExt-Doctor.cmd inside FableExtMods."),
         );
-        return finish(None, None, None, None, checks);
+        return finish(None, None, None, None, None, None, checks);
     };
     let mods_dir = opts
         .mods_dir
@@ -257,7 +263,14 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
         manager,
     ));
     checks.push(check_native_mods(&mods_dir, manager));
+    if let Some(c) = check_native_dll_deps(&game_dir, &mods_dir, manager) {
+        checks.push(c);
+    }
     if let Some(c) = config.save_dir.as_deref().and_then(check_cosave_sync) {
+        checks.push(c);
+    }
+    let (boot_check, proxy_boot_val, last_boot_val) = check_boot_status(&mods_dir);
+    if let Some(c) = boot_check {
         checks.push(c);
     }
     checks.push(check_logs(&mods_dir, proxy_ok));
@@ -281,6 +294,8 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
         Some(mods_dir.display().to_string()),
         game_exe,
         version,
+        proxy_boot_val,
+        last_boot_val,
         checks,
     )
 }
@@ -290,6 +305,8 @@ fn finish(
     mods_dir: Option<String>,
     game_exe: Option<String>,
     game_version: Option<String>,
+    proxy_boot: Option<serde_json::Value>,
+    last_boot: Option<serde_json::Value>,
     checks: Vec<DoctorCheck>,
 ) -> DoctorReport {
     let mut summary = DoctorSummary::default();
@@ -309,6 +326,8 @@ fn finish(
         game_exe,
         game_version,
         summary,
+        proxy_boot,
+        last_boot,
         checks,
     }
 }
@@ -1699,6 +1718,60 @@ fn check_native_mods(mods_dir: &Path, manager: ModManager) -> DoctorCheck {
     c.fix("Only install native mods from authors you trust, and check the Nexus page's virus scan. Remove any you don't recognize.")
 }
 
+/// Inspects every native plugin DLL's PE64 import table for missing dependencies (`#280`).
+fn check_native_dll_deps(
+    game_dir: &Path,
+    mods_dir: &Path,
+    manager: ModManager,
+) -> Option<DoctorCheck> {
+    if manager == ModManager::Mo2 || !mods_dir.is_dir() {
+        return None;
+    }
+    let mut missing_items: Vec<(String, String, fablex_scene::dll_deps::MissingDll)> = Vec::new();
+    let mut needs_vc_redist = false;
+    for dir in list_dir(mods_dir) {
+        let name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !dir.is_dir() || is_reserved_mods_entry(&name) {
+            continue;
+        }
+        let mod_id = read_mod_id(&dir).unwrap_or(name);
+        for rel_dll in native_dlls(&dir) {
+            let full_dll = dir.join(&rel_dll);
+            let rep = fablex_scene::dll_deps::check_plugin_dependencies(&full_dll, &[game_dir]);
+            for miss in rep.missing {
+                if fablex_scene::dll_deps::is_dynamic_vc_runtime(&miss.name) {
+                    needs_vc_redist = true;
+                }
+                missing_items.push((mod_id.clone(), rel_dll.clone(), miss));
+            }
+        }
+    }
+    if missing_items.is_empty() {
+        return None;
+    }
+    let mut c = DoctorCheck::new(
+        "native_dll_deps",
+        Status::Fail,
+        format!(
+            "{} missing DLL dependency(ies) needed by native plugin mods",
+            missing_items.len()
+        ),
+    )
+    .code("FX-E406");
+    for (mod_id, rel_dll, miss) in missing_items.iter().take(16) {
+        let hint = miss.hint.map(|h| format!(" — {h}")).unwrap_or_default();
+        c = c.detail(format!("{mod_id} ({rel_dll}): missing {}{hint}", miss.name));
+    }
+    if needs_vc_redist {
+        c = c.fix("Install the Microsoft Visual C++ 2015-2022 Redistributable (x64) from Microsoft, or ask the mod author to rebuild with static CRT (/MT).");
+    }
+    c = c.fix("Reinstall the mod and make sure any helper DLLs it ships sit next to its plugin DLL in the mod's plugins/ folder.");
+    Some(c)
+}
+
 /// A co-save written more than this long before its save means the two came from different
 /// sessions (normally the co-save is written right after the game saves).
 const COSAVE_SYNC_SLACK_SECS: u64 = 120;
@@ -1830,12 +1903,336 @@ fn read_tail(path: &Path, max: u64) -> Option<String> {
 fn age_text(path: &Path) -> Option<String> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
     let secs = SystemTime::now().duration_since(modified).ok()?.as_secs();
-    Some(match secs {
+    Some(format_age_secs(secs))
+}
+
+fn format_age_secs(secs: u64) -> String {
+    match secs {
         0..=119 => "just now".to_owned(),
         120..=7199 => format!("{} minutes ago", secs / 60),
         7200..=172_799 => format!("{} hours ago", secs / 3600),
         _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+fn age_from_unix_secs(ts_unix: u64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if ts_unix == 0 || ts_unix > now {
+        return format!("unix {ts_unix}");
+    }
+    format_age_secs(now.saturating_sub(ts_unix))
+}
+
+/// Parsed one-line proxy breadcrumb (`_runtime/logs/proxy_boot.txt`, `#276`).
+#[derive(Debug, Clone, Serialize)]
+struct ParsedProxyBreadcrumb {
+    ts_unix: u64,
+    boot_path: String,
+    load_err: u32,
+    bootstrap_found: bool,
+    bootstrap_rc: String,
+    core_path: String,
+}
+
+fn parse_proxy_breadcrumb(text: &str) -> Option<ParsedProxyBreadcrumb> {
+    let line = text.lines().next()?.trim();
+    let (head, core_path) = line.split_once(" core_path=")?;
+    let mut ts_unix: Option<u64> = None;
+    let mut boot_path: Option<String> = None;
+    let mut load_err: Option<u32> = None;
+    let mut bootstrap_found: Option<bool> = None;
+    let mut bootstrap_rc: Option<String> = None;
+    for part in head.split_ascii_whitespace() {
+        let (k, v) = part.split_once('=')?;
+        match k {
+            "ts_unix" => ts_unix = v.parse().ok(),
+            "boot_path" => boot_path = Some(v.to_owned()),
+            "load_err" => load_err = v.parse().ok(),
+            "bootstrap_found" => {
+                bootstrap_found = match v {
+                    "0" => Some(false),
+                    "1" => Some(true),
+                    _ => None,
+                };
+            }
+            "bootstrap_rc" => bootstrap_rc = Some(v.to_owned()),
+            _ => {}
+        }
+    }
+    Some(ParsedProxyBreadcrumb {
+        ts_unix: ts_unix?,
+        boot_path: boot_path?,
+        load_err: load_err?,
+        bootstrap_found: bootstrap_found?,
+        bootstrap_rc: bootstrap_rc?,
+        core_path: core_path.to_owned(),
     })
+}
+
+const fn explain_win32_load_error(code: u32) -> &'static str {
+    match code {
+        0 => "loaded cleanly",
+        2 => "the core DLL file was not found",
+        3 => "the folder containing the core DLL was not found",
+        5 => "access denied (check folder permissions or antivirus)",
+        126 => "a DLL it needs is missing (or fablex_core.dll itself is missing)",
+        127 => "a required exported procedure was not found",
+        193 => "the file is not a valid 64-bit Windows DLL",
+        225 => "removed as malware by antivirus software",
+        4551 => "blocked by a Windows code integrity policy such as Smart App Control",
+        _ => "Windows refused to load the core DLL",
+    }
+}
+
+/// Summary of the last completed Stage 1 boot (`_runtime/logs/last_boot.json`, `#276` / `#277`).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct DoctorLastBoot {
+    #[serde(default)]
+    schema: String,
+    #[serde(default)]
+    ts_unix: u64,
+    #[serde(default)]
+    fablex_version: String,
+    #[serde(default)]
+    fablex_commit: Option<String>,
+    #[serde(default)]
+    runtime: String,
+    #[serde(default)]
+    exe: String,
+    #[serde(default)]
+    game_version: Option<String>,
+    #[serde(default)]
+    stage1_trigger: String,
+    #[serde(default)]
+    safe_mode: String,
+    #[serde(default)]
+    boot_loop_guarded: bool,
+    #[serde(default)]
+    boot_loop_unfinished_starts: u32,
+    #[serde(default)]
+    loaded_mods: Vec<String>,
+    #[serde(default)]
+    disabled_mods: BTreeMap<String, Vec<String>>,
+}
+
+/// Returns the blamed mod ID from the newest crash report zip, if any (`#277`).
+fn latest_crash_blamed_mod(mods_dir: &Path) -> Option<String> {
+    let dir = mods_dir.join("_runtime").join("crash_reports");
+    let mut zips: Vec<(SystemTime, PathBuf)> = list_dir(&dir)
+        .into_iter()
+        .filter(|p| {
+            let n = file_name_lower(p);
+            p.is_file() && n.starts_with("crash_report_") && n.ends_with(".zip")
+        })
+        .map(|p| {
+            let t = fs::metadata(&p)
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH);
+            (t, p)
+        })
+        .collect();
+    zips.sort_by_key(|z| std::cmp::Reverse(z.0));
+    zips.first()
+        .and_then(|(_, zip)| read_attribution(zip).1)
+        .filter(|m| !m.is_empty())
+}
+
+/// Reads `_runtime/logs/proxy_boot.txt` and `_runtime/logs/last_boot.json` (`#276`, `#277`).
+fn check_boot_status(
+    mods_dir: &Path,
+) -> (
+    Option<DoctorCheck>,
+    Option<serde_json::Value>,
+    Option<serde_json::Value>,
+) {
+    let logs_dir = mods_dir.join("_runtime").join("logs");
+    let proxy_path = logs_dir.join("proxy_boot.txt");
+    let last_boot_path = logs_dir.join("last_boot.json");
+
+    let proxy_bc = fs::read_to_string(&proxy_path)
+        .ok()
+        .and_then(|raw| parse_proxy_breadcrumb(&raw));
+    let last_boot = fs::read_to_string(&last_boot_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<DoctorLastBoot>(&raw).ok());
+
+    let proxy_val = proxy_bc.as_ref().and_then(|p| serde_json::to_value(p).ok());
+    let last_val = last_boot
+        .as_ref()
+        .and_then(|l| serde_json::to_value(l).ok());
+
+    let Some(check) = build_boot_status_check(mods_dir, proxy_bc.as_ref(), last_boot.as_ref())
+    else {
+        return (None, proxy_val, last_val);
+    };
+    (Some(check), proxy_val, last_val)
+}
+
+fn build_boot_status_check(
+    mods_dir: &Path,
+    proxy_bc: Option<&ParsedProxyBreadcrumb>,
+    last_boot: Option<&DoctorLastBoot>,
+) -> Option<DoctorCheck> {
+    if proxy_bc.is_none() && last_boot.is_none() {
+        return None;
+    }
+
+    if let Some(bc) = proxy_bc {
+        let rc_failed =
+            bc.bootstrap_rc == "running" || (bc.bootstrap_rc != "0" && bc.bootstrap_rc != "none");
+        let newer_than_last_boot = match last_boot {
+            None => true,
+            Some(lb) => bc.ts_unix > lb.ts_unix,
+        };
+        if bc.load_err != 0 || !bc.bootstrap_found || rc_failed || newer_than_last_boot {
+            let mut c = DoctorCheck::new(
+                "boot_status",
+                Status::Fail,
+                "The proxy ran but the core did not start",
+            )
+            .detail(format!(
+                "Proxy tried: {} (path: {}, {}).",
+                bc.core_path,
+                bc.boot_path,
+                age_from_unix_secs(bc.ts_unix)
+            ));
+            if bc.load_err != 0 {
+                c = c.detail(format!(
+                    "Windows error {}: {}.",
+                    bc.load_err,
+                    explain_win32_load_error(bc.load_err)
+                ));
+                match bc.load_err {
+                    126 | 2 | 3 => {
+                        c = c
+                            .fix("Reinstall the FableExt runtime archive so FableExtMods/_bin/fablex_core.dll is present.")
+                            .fix("Check whether antivirus removed fablex_core.dll or a dependency is missing.");
+                    }
+                    5 | 225 => {
+                        c = c.fix("Check your antivirus quarantine (Windows Security > Protection history), restore fablex_core.dll, and add an exclusion for the game folder.");
+                    }
+                    4551 => {
+                        c = c.fix("Windows Smart App Control or a code integrity policy blocked the unsigned DLL; see docs/getting-started/verifying-downloads.");
+                    }
+                    _ => {
+                        c = c.fix("Reinstall FableExt and check Windows Event Viewer or antivirus logs for the blocked DLL.");
+                    }
+                }
+            } else if !bc.bootstrap_found {
+                c = c
+                    .detail("fablex_core.dll loaded, but the fablex_bootstrap export was not found.")
+                    .fix("Reinstall the matching FableExt runtime archive so version.dll and fablex_core.dll come from the same release.");
+            } else if bc.bootstrap_rc == "running" {
+                c = c
+                    .detail("fablex_bootstrap started but never returned (the process exited or crashed during Stage 0).")
+                    .fix("Check crash reports below and try Start-FableExt-SafeMode.cmd.");
+            } else if rc_failed {
+                c = c
+                    .detail(format!(
+                        "fablex_bootstrap returned error code {}.",
+                        bc.bootstrap_rc
+                    ))
+                    .fix(
+                        "Check the log check below for the FX code explaining why Stage 0 stopped.",
+                    );
+            } else {
+                c = c
+                    .detail("The proxy ran more recently than last_boot.json, so Stage 1 did not finish.")
+                    .fix("Start the game to the title screen, or check crash reports below if the game closed during startup.");
+            }
+            if let Some(lb) = last_boot {
+                c = c.detail(format!(
+                    "Previous successful start: {} (FableExt {}, runtime {}).",
+                    age_from_unix_secs(lb.ts_unix),
+                    lb.fablex_version,
+                    lb.runtime
+                ));
+            }
+            return Some(c);
+        }
+    }
+
+    let lb = last_boot?;
+    let when = age_from_unix_secs(lb.ts_unix);
+    let commit_suffix = lb
+        .fablex_commit
+        .as_deref()
+        .map(|sha| format!(" ({sha})"))
+        .unwrap_or_default();
+
+    if lb.boot_loop_guarded {
+        let mut c = DoctorCheck::new(
+            "boot_status",
+            Status::Warn,
+            "FableExt started without native mods because the last starts did not finish",
+        )
+        .code("FX-W080")
+        .detail(format!(
+            "Last start: {when} (unix {}), FableExt {}{commit_suffix}, runtime {}.",
+            lb.ts_unix, lb.fablex_version, lb.runtime
+        ))
+        .detail(format!(
+            "{} consecutive previous start(s) did not finish before the first frame.",
+            lb.boot_loop_unfinished_starts
+        ));
+        if let Some(blamed) = latest_crash_blamed_mod(mods_dir) {
+            c = c
+                .detail(format!("Latest crash report blamed mod: {blamed}."))
+                .fix(format!(
+                    "Disable or update '{blamed}', then start the game once to clear the guard automatically."
+                ));
+        } else {
+            c = c.fix("Disable recently added native (DLL) mods, or run `fablex bisect`, then start the game cleanly to clear the guard.");
+        }
+        return Some(c);
+    }
+
+    if !lb.safe_mode.is_empty() && lb.safe_mode != "off" {
+        return Some(
+            DoctorCheck::new(
+                "boot_status",
+                Status::Info,
+                format!("Last start ({when}) ran in boot safe mode ({})", lb.safe_mode),
+            )
+            .code("FX-W081")
+            .detail(format!(
+                "FableExt {}{commit_suffix}, runtime {}, {} mod(s) loaded.",
+                lb.fablex_version,
+                lb.runtime,
+                lb.loaded_mods.len()
+            ))
+            .fix("To load mods normally again, remove `safe_mode` under `[boot]` in FableExtMods/_config/fablex.toml (Start-FableExt-SafeMode.cmd clears itself automatically)."),
+        );
+    }
+
+    let mut c = DoctorCheck::new(
+        "boot_status",
+        Status::Ok,
+        format!(
+            "Last successful start: {when} (FableExt {}{commit_suffix}, runtime {}, {} mod(s) loaded)",
+            lb.fablex_version,
+            lb.runtime,
+            lb.loaded_mods.len()
+        ),
+    )
+    .detail(format!(
+        "Timestamp: unix {}, exe: {}, trigger: {}.",
+        lb.ts_unix, lb.exe, lb.stage1_trigger
+    ));
+    if !lb.disabled_mods.is_empty() {
+        let summary: Vec<String> = lb
+            .disabled_mods
+            .iter()
+            .map(|(m, codes)| format!("{m} ({})", codes.join(", ")))
+            .collect();
+        c = c.detail(format!(
+            "Disabled mods on last start: {}.",
+            summary.join("; ")
+        ));
+    }
+    Some(c)
 }
 
 fn check_logs(mods_dir: &Path, proxy_ok: bool) -> DoctorCheck {

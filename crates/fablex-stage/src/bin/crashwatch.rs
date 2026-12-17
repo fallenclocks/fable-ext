@@ -209,6 +209,11 @@ mod win_crashwatch {
                 if let Some(runtime_dir) = args.crash_dir.parent() {
                     bundle.flight_chunks =
                         fablex_core::flight_recorder::collect_flight_chunks(runtime_dir);
+                    let logs_dir = runtime_dir.join("logs");
+                    bundle.proxy_boot_txt =
+                        std::fs::read_to_string(logs_dir.join("proxy_boot.txt")).ok();
+                    bundle.last_boot_json =
+                        std::fs::read_to_string(logs_dir.join("last_boot.json")).ok();
                 }
 
                 let dmp_bytes = std::fs::read(&tmp_dmp).unwrap_or_default();

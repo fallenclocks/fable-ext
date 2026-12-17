@@ -26,11 +26,24 @@ extern "C" {
 /**
  * Minor version of the FableExt Tier 3 C ABI.
  *
- * While the major version is `0`, a minor bump is a breaking change and plugins must match it
- * exactly. Purely additive fields need no bump: they are detected through `struct_size`.
- * From `1.x` on, minor bumps are additive and older plugins keep working.
+ * Purely additive host functions are appended at the end of `FablexHostApi` and detected
+ * via `struct_size`. The host accepts native plugins within the inclusive supported range
+ * [`FABLEX_ABI_MIN_MAJOR`].[`FABLEX_ABI_MIN_MINOR`]..=[`FABLEX_ABI_MAJOR`].[`FABLEX_ABI_MINOR`].
  */
 #define FABLEX_ABI_MINOR 3
+
+/**
+ * Oldest Tier 3 C ABI major version this host still accepts.
+ *
+ * Keeping a declared minimum allows `1.0` to continue accepting plugins built for the last
+ * `0.x` ABI without forcing rebuilds.
+ */
+#define FABLEX_ABI_MIN_MAJOR 0
+
+/**
+ * Oldest Tier 3 C ABI minor version this host still accepts (paired with [`FABLEX_ABI_MIN_MAJOR`]).
+ */
+#define FABLEX_ABI_MIN_MINOR 3
 
 /**
  * Packed `0.1` version (`(0 << 16) | 1`) for `0.x-experimental` RPG domain vtables.

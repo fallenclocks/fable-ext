@@ -169,6 +169,7 @@ fn run_explain_template(args: &CheckArgs, template: &str) -> Result<bool, String
             excluded_mods: Default::default(),
             known_base_items: None,
             pipeline_winners: load_pipeline_winners(&args.mods_dir),
+            ..SceneCheckOptions::default()
         },
     );
     let (data, _) = load_character_data(&args.mods_dir, &outcome.resolved_mods);
@@ -537,6 +538,7 @@ pub fn run_check_permutations(
         excluded_mods: Default::default(),
         known_base_items: None,
         pipeline_winners: pipeline_winners.clone(),
+        ..SceneCheckOptions::default()
     };
     let outcome = check_mods_dir(mods_dir, &opts);
     if outcome.resolved_mods.len() < 2 {
@@ -649,6 +651,7 @@ pub fn run_check_pipeline_with(
         excluded_mods: Default::default(),
         known_base_items: None,
         pipeline_winners: load_pipeline_winners(mods_dir),
+        ..SceneCheckOptions::default()
     };
 
     let initial_outcome = check_mods_dir(mods_dir, &base_opts);
@@ -732,6 +735,20 @@ pub fn run_check_pipeline_with(
         ));
     }
     diagnostics.extend(keybind_conflict_diagnostics(&key_uses));
+
+    // 4d. Native plugin PE64 import-table checks: missing DLLs (FX-E406) and dynamic
+    // Visual C++ runtime warnings (FX-W406, `#280`).
+    let game_dir_opt = mods_dir.parent();
+    for resolved in &outcome.resolved_mods {
+        if let Some(ref mod_dir) = resolved.mod_dir {
+            diagnostics.extend(check_native_plugin_dll_deps(
+                &resolved.mod_id,
+                mod_dir,
+                &resolved.manifest,
+                game_dir_opt,
+            ));
+        }
+    }
 
     // 5. Asset paths that differ only by letter case (FX-E233).
     diagnostics.extend(crate::mesh::lint::case_only_path_collisions(
@@ -1356,6 +1373,100 @@ pub fn keybind_conflict_diagnostics(uses: &[fablex_bridge_api::KeyUse]) -> Vec<D
         .collect()
 }
 
+/// Inspects native plugin DLLs in a mod for missing DLL dependencies (`FX-E406`) and
+/// dynamic Visual C++ runtime linkage (`FX-W406`, `#280`).
+fn check_native_plugin_dll_deps(
+    mod_id: &str,
+    mod_dir: &Path,
+    manifest: &ModManifest,
+    game_dir: Option<&Path>,
+) -> Vec<Diagnostic> {
+    let mut dll_paths: BTreeSet<PathBuf> = BTreeSet::new();
+    if let Some(ref tiers) = manifest.tiers {
+        for rel in &tiers.plugins {
+            let p = mod_dir.join(rel.as_str());
+            if p.is_file() {
+                dll_paths.insert(p);
+            }
+        }
+    }
+    let extra: Vec<&Path> = game_dir.into_iter().collect();
+    let mut out = Vec::new();
+    for dll_path in dll_paths {
+        let rep = fablex_scene::dll_deps::check_plugin_dependencies(&dll_path, &extra);
+        if !rep.parsed {
+            continue;
+        }
+        let loc = dll_path.display().to_string();
+        for miss in &rep.missing {
+            let fix = match miss.hint {
+                Some(h) => format!(
+                    "Ship '{}' beside '{}' in the mod's plugins/ folder, or follow: {h}",
+                    miss.name,
+                    dll_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("plugin.dll")
+                ),
+                None => format!(
+                    "Ship '{}' beside '{}' in the mod's plugins/ folder (or link it statically).",
+                    miss.name,
+                    dll_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("plugin.dll")
+                ),
+            };
+            let why = match miss.hint {
+                Some(h) => format!(
+                    "Plugin '{}' imports '{}', which was not found in the plugin folder, game folder, or Windows system directories ({h}).",
+                    dll_path.display(),
+                    miss.name
+                ),
+                None => format!(
+                    "Plugin '{}' imports '{}', which was not found in the plugin folder, game folder, or Windows system directories.",
+                    dll_path.display(),
+                    miss.name
+                ),
+            };
+            out.push(
+                Diagnostic::new(
+                    ErrorCode::FxE406,
+                    Severity::Error,
+                    format!(
+                        "Native plugin in mod '{mod_id}' is missing DLL dependency '{}'",
+                        miss.name
+                    ),
+                    vec![mod_id.to_owned()],
+                    why,
+                    fix,
+                )
+                .with_location(loc.clone()),
+            );
+        }
+        if !rep.dynamic_vc_runtime.is_empty() {
+            let list = rep.dynamic_vc_runtime.join(", ");
+            out.push(
+                Diagnostic::new(
+                    ErrorCode::FxW406,
+                    Severity::Warning,
+                    format!(
+                        "Native plugin in mod '{mod_id}' links the Visual C++ runtime dynamically ({list})"
+                    ),
+                    vec![mod_id.to_owned()],
+                    format!(
+                        "Plugin '{}' imports {list}; players without the matching Visual C++ Redistributable installed will fail to load this plugin with Windows error 126.",
+                        dll_path.display()
+                    ),
+                    "Link the CRT statically: use `/MT` (`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`) for C++ plugins or `-C target-feature=+crt-static` for Rust plugins.",
+                )
+                .with_location(loc),
+            );
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod field_id_tests {
     use super::*;
@@ -1523,5 +1634,88 @@ mod field_id_tests {
         .unwrap();
         let ok_report = run_check_pipeline(mods_dir, None, None, false).unwrap();
         assert!(ok_report.ok, "{:?}", ok_report.diagnostics);
+    }
+
+    #[test]
+    fn issue280_check_reports_missing_dll_and_dynamic_vc_runtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods_dir = tmp.path();
+        let mod_dir = mods_dir.join("native_dep_mod");
+        let plugins_dir = mod_dir.join("plugins");
+        fs::create_dir_all(&plugins_dir).unwrap();
+        fs::write(
+            mod_dir.join("manifest.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "mod_id": "native_dep_mod",
+                "name": "Native Dep Mod",
+                "version": "1.0.0",
+                "abi_version": "0.3",
+                "tiers": {
+                    "plugins": ["plugins/native_dep_mod.dll"]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // 1. Missing helper DLL + dynamic VCRUNTIME140.dll -> FX-E406 error + FX-W406 warning.
+        fs::write(
+            plugins_dir.join("native_dep_mod.dll"),
+            fablex_scene::dll_deps::build_synthetic_pe64_with_imports(&[
+                "KERNEL32.dll",
+                "custom_missing_helper.dll",
+                "VCRUNTIME140.dll",
+            ]),
+        )
+        .unwrap();
+        let report = run_check_pipeline(mods_dir, None, None, false).unwrap();
+        assert!(!report.ok);
+        assert!(
+            report.diagnostics.iter().any(
+                |d| d.code == ErrorCode::FxE406 && d.what.contains("custom_missing_helper.dll")
+            ),
+            "expected FX-E406 naming custom_missing_helper.dll, got {:?}",
+            report.diagnostics
+        );
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.code == ErrorCode::FxW406 && d.what.contains("VCRUNTIME140.dll")),
+            "expected FX-W406 warning for VCRUNTIME140.dll, got {:?}",
+            report.diagnostics
+        );
+
+        // 2. Placing the helper DLL beside the plugin clears its FX-E406 error.
+        fs::write(plugins_dir.join("custom_missing_helper.dll"), b"helper").unwrap();
+        let report2 = run_check_pipeline(mods_dir, None, None, false).unwrap();
+        assert!(
+            !report2.diagnostics.iter().any(
+                |d| d.code == ErrorCode::FxE406 && d.what.contains("custom_missing_helper.dll")
+            ),
+            "helper beside plugin should satisfy check: {:?}",
+            report2.diagnostics
+        );
+
+        // 3. System-only DLLs report zero errors and zero FX-W406 warnings.
+        fs::write(
+            plugins_dir.join("native_dep_mod.dll"),
+            fablex_scene::dll_deps::build_synthetic_pe64_with_imports(&[
+                "KERNEL32.dll",
+                "api-ms-win-crt-runtime-l1-1-0.dll",
+            ]),
+        )
+        .unwrap();
+        let report3 = run_check_pipeline(mods_dir, None, None, false).unwrap();
+        assert!(report3.ok, "{:?}", report3.diagnostics);
+        assert!(
+            !report3
+                .diagnostics
+                .iter()
+                .any(|d| d.code == ErrorCode::FxW406),
+            "system-only plugin should not warn: {:?}",
+            report3.diagnostics
+        );
     }
 }

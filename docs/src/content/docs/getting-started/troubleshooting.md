@@ -28,10 +28,19 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 | Mod folders | Mods unpacked one folder too deep, mod files dropped straight into `FableExtMods`, or mods put in the game folder instead of `FableExtMods`. |
 | Mod manager | Files Vortex says it deployed that are now gone, and Mod Organizer 2 mods that only exist when the game is started from MO2. |
 | Mods | The same checks as `fablex check`: missing requirements, conflicts, wrong game version, with plain-language help for each code. |
-| Native mods | Lists the installed mods that ship DLLs. These run with full access to your PC, unlike Lua mods (see the [Player FAQ](/getting-started/faq/#are-native-mods-as-safe-as-lua-mods)). |
+| Native mods | Lists the installed mods that ship DLLs and checks their PE64 import tables for missing helper DLLs or Visual C++ redistributable dependencies (`FX-E406`). Native mods run with full access to your PC, unlike Lua mods (see the [Player FAQ](/getting-started/faq/#are-native-mods-as-safe-as-lua-mods)). |
 | Co-saves | When `[lifecycle] save_dir` is set: saves that are newer than their `.fablex` co-save, usually from Steam Cloud on another PC (see the [Player FAQ](/getting-started/faq/#does-steam-cloud-sync-my-mod-data)). |
+| Boot status | Reads `_runtime/logs/proxy_boot.txt` and `_runtime/logs/last_boot.json`: detects when `version.dll` ran but `fablex_core.dll` failed to start (explaining Windows errors 126, 5, 225, 4551 in plain words) and reports when the automatic boot-loop guard skipped native plugins (`FX-W080`). |
 | Last game start | Reads `_runtime/logs/fablex.jsonl`: how far FableExt got and which problems it logged. No log at all usually means FableExt never loaded. |
 | Crash reports | Recent `crash_report_*.zip` files and which mod each one blames. |
+
+### Safe modes and the boot-loop guard
+
+FableExt has two separate safe modes so you can isolate overlay issues and mod crashes independently:
+
+- **Start without mods (`[boot] safe_mode` / `Start-FableExt-SafeMode.cmd`):** Double-click **`FableExtMods\Start-FableExt-SafeMode.cmd`** to start your **next** launch with zero mods loaded (`FX-W081`); the launch after that loads your mods normally again. To keep it on across launches, set `safe_mode = "no_mods"` (zero mods) or `safe_mode = "no_native"` (Lua and data mods only, no native DLL plugins) under `[boot]` in `FableExtMods/_config/fablex.toml`.
+- **Automatic boot-loop guard (`FX-W080`):** If two consecutive starts crash or exit before the first frame finishes with mods loaded, the third start automatically switches to `no_native` (skipping native DLL plugins) so you can reach the game and run `fablex doctor`. One healthy start clears the guard automatically.
+- **Overlay safe mode (`FABLEX_SAFE_MODE=1` or `--mode safe-mode`):** Turns off only the DX12 ImGui overlay (`FX-E310`). Mods still load and run normally.
 
 ### Asking for help
 
@@ -85,15 +94,15 @@ The listed mods have a circular "load after" or dependency rule, so FableExt can
 
 *For the mod's author:* Remove the circular `dependencies` / `load_after` edge between the listed mods.
 
-### `FX-E108`: A mod was built for a different version of FableExt
+### `FX-E108`: A native plugin mod was built for a different FableExt ABI
 
-The mod needs a newer (or older) FableExt than the one installed. It is turned off.
+The native plugin's C ABI version falls outside the range this FableExt build supports. Lua and data mods are unaffected. The mod is turned off.
 
-1. Update FableExt to the latest release from its Nexus page.
-2. If FableExt is already up to date, the mod needs an update; check its Nexus page.
+1. If the message says to update FableExt, install the latest FableExt release.
+2. If the message says to update the mod, check the mod's Nexus page for a rebuild.
 3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
-*For the mod's author:* Rebuild against the current SDK and set `abi_version` to the host's ABI (while the ABI is 0.x the minor must match).
+*For the mod's author:* Only native plugin mods need `abi_version`; rebuild against a supported SDK ABI within the host's supported range.
 
 ### `FX-E109`: A mod needs a part of the game FableExt cannot reach on this game version
 
@@ -159,6 +168,24 @@ Two mods (or a mod and FableExt itself) start with the same key binding, so one 
 2. If a mod has no setting for its key, ask its author to add one.
 
 *For the mod's author:* Pick a less common default key, or add a `keybind` setting in config.ui.toml so players can change it.
+
+### `FX-E116`: A mod needs a newer version of FableExt
+
+The mod's manifest declares `requires_fablex` for a newer FableExt release than the one installed. The mod is skipped for this session and is not broken.
+
+1. Update FableExt to the latest release.
+2. Until you update, keep the mod disabled if other mods depend on it.
+
+*For the mod's author:* Set `requires_fablex` to the oldest FableExt release that provides the features your mod calls.
+
+### `FX-E117`: A mod manifest uses a field this FableExt version does not know yet
+
+The mod's manifest.json contains a field added in a newer FableExt release. The mod stays disabled for this session because the runtime does not know what that field requires.
+
+1. Update FableExt to the latest release.
+2. If FableExt is already up to date, report the unknown field name to the mod author.
+
+*For the mod's author:* Run `fablex check` before publishing to catch typos in manifest.json and declare `requires_fablex` when adopting new manifest fields.
 
 ### `FX-E201`: A mod's data patch file is broken
 
@@ -863,6 +890,36 @@ Fable updated itself to a version this FableExt release does not list yet. Fable
 2. Install the new ID table (or FableExt update) when it is out; you do not need to reinstall your mods.
 3. To avoid this next time, set Steam to update Fable only when you launch it, and launch through Steam offline mode until FableExt supports the update.
 
+### `FX-W080`: FableExt skipped native mods because the last starts did not finish
+
+The last two game starts crashed or closed before the first frame finished with mods loaded, so FableExt's boot-loop guard automatically skipped native (DLL) plugins on this launch to get you back into the game. One healthy start clears the guard.
+
+1. Run `fablex doctor` to see if a crash report blames a specific native mod.
+2. Disable or update recently installed native (DLL) mods, then start the game once to clear the guard automatically.
+
+### `FX-W081`: Boot safe mode is active (mods or native plugins skipped)
+
+FableExt started with `[boot] safe_mode` or `Start-FableExt-SafeMode.cmd` active, so all mods (`no_mods`) or native plugins (`no_native`) were skipped for this session.
+
+1. If you used Start-FableExt-SafeMode.cmd, nothing to do: the next launch loads mods normally again.
+2. Otherwise set `safe_mode = "off"` under `[boot]` in FableExtMods/_config/fablex.toml.
+
+### `FX-W090`: Some log lines were dropped during a logging burst
+
+The background log writer queue filled up while mods or the runtime logged heavily, so excess lines were dropped instead of stalling the game's render thread.
+
+1. Nothing to do unless you are debugging a chatty mod.
+
+*For the mod's author:* Avoid logging every frame inside `on_tick`; log state transitions or gate debug logging behind a config flag.
+
+### `FX-W091`: The session log reached its size cap
+
+FableExtMods/_runtime/logs/fablex.jsonl reached its per-session byte limit, so further log lines are suppressed until the next launch.
+
+1. Check earlier lines in fablex.jsonl to see which mod is logging repeatedly.
+
+*For the mod's author:* Avoid logging every frame inside `on_tick`.
+
 ### `FX-W110`: A mod published an API it did not declare
 
 The API works, but other mods cannot list it as a requirement. Nothing changes for your game.
@@ -879,6 +936,14 @@ One mod asked another for something and the answering mod hit an error. Both kee
 2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
 *For the mod's author:* Check the error in the log; validate arguments in your handlers and return clear errors.
+
+### `FX-W406`: A native plugin links the Visual C++ runtime dynamically
+
+The native plugin imports `VCRUNTIME140*.dll` or `MSVCP140*.dll`. Players without the matching Visual C++ Redistributable installed will fail to load it with Windows error 126.
+
+1. If this mod fails to load, install the Microsoft Visual C++ 2015-2022 Redistributable (x64), or ask the mod author to rebuild with static CRT.
+
+*For the mod's author:* Link the CRT statically: use `/MT` (`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`) for C++ plugins or `-C target-feature=+crt-static` for Rust plugins.
 
 ### `FX-W410`: A Lua mod took too long in one frame
 

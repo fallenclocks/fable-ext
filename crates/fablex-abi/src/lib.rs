@@ -39,6 +39,32 @@ mod tests {
         assert!(!is_abi_compatible(0, 1, 0, 2));
         assert!(!is_abi_compatible(0, 2, 0, 1));
         assert!(!is_abi_compatible(1, 0, 0, 1));
+
+        // Supported range check (including 0.x -> 1.0 transition without rebuilds).
+        assert_eq!(
+            check_abi_range(0, 3, 0, 3, 1, 0),
+            AbiCompatibility::Compatible
+        );
+        assert_eq!(
+            check_abi_range(1, 0, 0, 3, 1, 0),
+            AbiCompatibility::Compatible
+        );
+        assert_eq!(
+            check_abi_range(0, 2, 0, 3, 1, 0),
+            AbiCompatibility::PluginTooOld
+        );
+        assert_eq!(
+            check_abi_range(1, 1, 0, 3, 1, 0),
+            AbiCompatibility::HostTooOld
+        );
+        assert_eq!(
+            check_abi_for_host(FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR),
+            AbiCompatibility::Compatible
+        );
+        assert!(is_abi_compatible_for_host(
+            FABLEX_ABI_MAJOR,
+            FABLEX_ABI_MINOR
+        ));
     }
 
     #[test]
