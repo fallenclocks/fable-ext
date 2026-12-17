@@ -176,6 +176,9 @@ pub(crate) struct HostShared {
     pub config_override_dir: Option<PathBuf>,
     pub active_load_order: RwLock<Vec<String>>,
     pub quarantined: RwLock<BTreeSet<String>>,
+    /// Mods disabled for the currently loaded save (for example due to `FX-E409` schema
+    /// downgrade). Skipped in callbacks, frames, and pipelines until another save loads.
+    pub save_disabled: RwLock<BTreeSet<String>>,
     pub diagnostics: Mutex<Vec<Diagnostic>>,
     /// Number of diagnostics removed by `take_diagnostics`. Only changed while the
     /// `diagnostics` lock is held, so `drained + len` is a monotonic sequence number.
@@ -242,6 +245,7 @@ impl HostShared {
             config_override_dir,
             active_load_order: RwLock::new(Vec::new()),
             quarantined: RwLock::new(BTreeSet::new()),
+            save_disabled: RwLock::new(BTreeSet::new()),
             diagnostics: Mutex::new(Vec::new()),
             diagnostics_drained: std::sync::atomic::AtomicU64::new(0),
             logs: Mutex::new(Vec::new()),
@@ -256,6 +260,14 @@ impl HostShared {
             gameplay_arbiter: Mutex::new(crate::gameplay::GameplayArbiter::default()),
             content: RwLock::new(None),
         }
+    }
+
+    /// Returns `true` when `mod_id` is disabled for the currently loaded save (e.g. `FX-E409`).
+    pub fn is_save_disabled(&self, mod_id: &str) -> bool {
+        self.save_disabled
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(mod_id)
     }
 
     /// Points the actor's morph base at its body package's `shape_defaults`.
@@ -429,7 +441,7 @@ impl HostShared {
     {
         let unavailable = || InteropError::ProviderUnavailable(full.to_owned());
         let vm = weak_vm.upgrade().ok_or_else(unavailable)?;
-        if !vm.alive.load(Ordering::Acquire) {
+        if !vm.alive.load(Ordering::Acquire) || self.is_save_disabled(&vm.mod_id) {
             return Err(unavailable());
         }
         let timed = in_frame_mode().then(Instant::now);
@@ -503,7 +515,7 @@ impl HostShared {
         F: FnOnce(&ModVmHandle) -> LuaResult<R>,
     {
         let vm = weak_vm.upgrade()?;
-        if !vm.alive.load(Ordering::Acquire) {
+        if !vm.alive.load(Ordering::Acquire) || self.is_save_disabled(&vm.mod_id) {
             return None;
         }
         let timed = in_frame_mode().then(Instant::now);

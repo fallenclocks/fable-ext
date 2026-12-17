@@ -259,6 +259,40 @@ impl ScriptHost {
             .store(state.as_u8(), std::sync::atomic::Ordering::Release);
     }
 
+    /// Disables the given mods for the active save (e.g. `FX-E409` co-save schema downgrade),
+    /// suspending their pipeline handlers and releasing their leases while keeping their state
+    /// and parked co-save data intact. Calling again on another save load re-enables mods that
+    /// are no longer in `mods`.
+    pub fn set_save_disabled_mods(&self, mods: BTreeSet<String>) {
+        let prev = {
+            let mut guard = self
+                .shared
+                .save_disabled
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *guard, mods.clone())
+        };
+        for mod_id in prev.difference(&mods) {
+            self.shared.pipelines.set_mod_suspended(mod_id, false);
+        }
+        for mod_id in mods.difference(&prev) {
+            self.shared.pipelines.set_mod_suspended(mod_id, true);
+            self.shared
+                .leases
+                .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::SaveLoad);
+        }
+    }
+
+    /// Returns the set of mods currently disabled for the active save (e.g. `FX-E409`).
+    #[must_use]
+    pub fn save_disabled_mods(&self) -> BTreeSet<String> {
+        self.shared
+            .save_disabled
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// Boots isolated Lua 5.4 VMs for every mod in `resolved_mods` that declares or
     /// provides Lua scripts, optionally recording cleanup handles on `tx` for `FX-E407` rollback.
     ///
@@ -792,7 +826,7 @@ impl ScriptHost {
             let Some(vm) = vm_opt else {
                 continue;
             };
-            if !vm.alive.load(Ordering::Acquire) {
+            if !vm.alive.load(Ordering::Acquire) || self.shared.is_save_disabled(&vm.mod_id) {
                 continue;
             }
             let diag_before = self
@@ -926,7 +960,10 @@ impl ScriptHost {
                 else {
                     continue;
                 };
-                if !vm.alive.load(Ordering::Acquire) || !self.mod_has_frame_work(&vm, now) {
+                if !vm.alive.load(Ordering::Acquire)
+                    || self.shared.is_save_disabled(&vm.mod_id)
+                    || !self.mod_has_frame_work(&vm, now)
+                {
                     // Mods with nothing to do this frame are never called or charged.
                     continue;
                 }

@@ -145,6 +145,10 @@ pub struct StageRuntime {
     unread_cosave: Option<PathBuf>,
     /// Pending before-save snapshots waiting to be bound or discarded once the save settles.
     pending_saves: BTreeMap<PathBuf, PendingSaveRecord>,
+    /// Mods disabled for the currently loaded save due to `FX-E409` (saved co-save schema newer
+    /// than installed mod). Their data stays parked and untouched until the mod is updated or
+    /// another save is loaded.
+    cosave_disabled_mods: BTreeSet<String>,
     crashwatch: Option<CrashWatch>,
     /// What started Stage 1 (`present`, `tick`, `fallback-timer`, ...), for the self-test.
     stage1_trigger: String,
@@ -845,6 +849,7 @@ pub(crate) fn stage0_armed(
         current_save: None,
         unread_cosave: None,
         pending_saves: BTreeMap::new(),
+        cosave_disabled_mods: BTreeSet::new(),
         crashwatch,
         stage1_trigger: String::new(),
         safety,
@@ -1991,12 +1996,24 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
         }
     }
     // Save-time cleanup: drop per-actor data of actors known to be gone (only when the
-    // bridge can list live actors) and data of mods uninstalled for too many saves.
+    // bridge can list live actors) and park data of absent or schema-downgraded mods.
     let installed: BTreeSet<String> = rt
         .resolved_mods
         .iter()
         .map(|m| m.mod_id.clone())
         .chain(rt.disabled_mods.iter().cloned())
+        .filter(|m| !rt.cosave_disabled_mods.contains(m))
+        .collect();
+    let active_schemas: BTreeMap<String, u32> = rt
+        .resolved_mods
+        .iter()
+        .filter(|m| !rt.disabled_mods.contains(&m.mod_id) && !rt.cosave_disabled_mods.contains(&m.mod_id))
+        .map(|m| {
+            (
+                m.mod_id.clone(),
+                m.manifest.cosave.map_or(1, |c| c.schema.max(1)),
+            )
+        })
         .collect();
     let live_actors: Option<BTreeSet<u64>> = rt
         .bridge
@@ -2014,6 +2031,13 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
                 orphan_keep_saves: rt.boot_cfg.cosave_orphan_keep_saves_override,
             },
         );
+        // Record declared `cosave.schema` version for every active mod holding data or a ledger row.
+        let with_data = store.mods_with_data();
+        for (mod_id, schema_ver) in &active_schemas {
+            if with_data.contains(mod_id) || store.mod_schema_version(mod_id).is_some() {
+                let _ = store.set_mod_schema_version(mod_id, *schema_ver);
+            }
+        }
         store.ensure_lineage();
         store.set_written_unix_ms(now_ms);
         store.set_replaces(replaces);
@@ -2423,6 +2447,41 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     };
 
     rt.log(&line.to_string());
+    let mut store = store;
+    // Rule 10 (F-25): if a loaded save carries data from a higher `cosave.schema` version
+    // than the installed mod, disable that mod for this save and keep its data parked.
+    let installed_schemas: BTreeMap<String, u32> = rt
+        .resolved_mods
+        .iter()
+        .filter(|m| !rt.disabled_mods.contains(&m.mod_id))
+        .map(|m| {
+            (
+                m.mod_id.clone(),
+                m.manifest.cosave.map_or(1, |c| c.schema.max(1)),
+            )
+        })
+        .collect();
+    let downgrades = store.check_schema_downgrades(&installed_schemas);
+    let mut save_disabled = BTreeSet::new();
+    for dg in &downgrades {
+        save_disabled.insert(dg.mod_id.clone());
+        rt.log(
+            &serde_json::json!({
+                "code": "FX-E409",
+                "level": "error",
+                "component": "fablex-cosave",
+                "mod_id": dg.mod_id,
+                "saved_schema": dg.saved_schema,
+                "installed_schema": dg.installed_schema,
+                "message": format!(
+                    "Save contains co-save schema v{} for mod '{}', which is newer than installed schema v{}; disabled for this save and kept its data parked",
+                    dg.saved_schema, dg.mod_id, dg.installed_schema
+                ),
+            })
+            .to_string(),
+        );
+    }
+    rt.cosave_disabled_mods = save_disabled.clone();
     for line in reconcile_content_ids(rt, &store.content_ids()) {
         rt.log(&line);
     }
@@ -2430,10 +2489,10 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
     // Leases are never saved: a loaded save starts with none (holders are told).
     live.script_host.reset_actor_state();
-    let mut store = store;
     store.set_actor_limits(rt.boot_cfg.cosave_actor_limits);
     *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;
     live.script_host.set_cosave_pairing(pairing_state);
+    live.script_host.set_save_disabled_mods(save_disabled);
     let payload = serde_json::json!({
         "save_path": save_path.to_string_lossy(),
         "had_cosave": had_cosave,

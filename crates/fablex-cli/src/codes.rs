@@ -360,6 +360,11 @@ pub const CATALOG: &[CodeHelp] = &[
          "Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml to go back to FableExt's own runtime.",
          REPORT],
         ""),
+    help!("FX-E409", Player, "A save holds newer mod data than the installed version of that mod",
+        "This save was written by a newer version of the named mod (`cosave.schema` is higher than the version currently installed). FableExt disabled that mod for this save and kept its saved data parked and untouched.",
+        ["Update the named mod to the version that wrote this save.",
+         "Or load an older save made before you upgraded that mod."],
+        "Increment `cosave.schema` in `manifest.json` whenever your co-save layout changes in a way older versions of your mod cannot read."),
     // FX-E5xx: safety gate.
     help!("FX-E501", Player, "FableExt is switched off by its kill switch",
         "Someone (maybe you, maybe a troubleshooting guide) turned FableExt off. No mods load.",

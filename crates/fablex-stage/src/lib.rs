@@ -1051,4 +1051,110 @@ mod tests {
             shutdown_runtime();
         });
     }
+
+    #[test]
+    fn cosave_schema_downgrade_disables_mod_for_save_and_preserves_parked_data() {
+        run_isolated("stage_cosave_schema_downgrade", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            let saves = tmp.path().join("saves");
+            fs::create_dir_all(&saves).unwrap();
+
+            let write_mod_with_schema = |schema: u32| {
+                let dir = mods_dir.join("quest_mod");
+                fs::create_dir_all(dir.join("scripts")).unwrap();
+                fs::write(
+                    dir.join("manifest.json"),
+                    serde_json::json!({
+                        "schema_version": 1,
+                        "mod_id": "quest_mod",
+                        "name": "Quest Mod",
+                        "version": format!("{schema}.0.0"),
+                        "author": "Test",
+                        "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
+                        "cosave": { "schema": schema },
+                        "tiers": { "scripts": ["scripts/main.lua"] }
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+                fs::write(
+                    dir.join("scripts/main.lua"),
+                    "LOADS = 0\nSAVES = 0\nSTAGE = ''\n\
+                     function on_save() SAVES = SAVES + 1; fablex.cosave.set('stage', STAGE) end\n\
+                     function on_load() LOADS = LOADS + 1; STAGE = fablex.cosave.get('stage') or '' end\n",
+                )
+                .unwrap();
+            };
+
+            let save = saves.join("hero.sav");
+            fs::write(&save, b"save written with schema v3").unwrap();
+
+            // 1. Save written by schema version 3.
+            write_mod_with_schema(3);
+            let _ = shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let host = active_script_host().unwrap();
+            host.exec_in_mod("quest_mod", "set_v3", "STAGE = 'v3_endgame'")
+                .unwrap();
+            let sidecar = notify_game_saved(&save).unwrap();
+            let saved_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
+            assert_eq!(saved_store.mod_schema_version("quest_mod"), Some(3));
+            shutdown_runtime();
+
+            // 2. Downgrade mod to schema version 2 and load the v3 save.
+            write_mod_with_schema(2);
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let host = active_script_host().unwrap();
+            notify_game_loaded(&save).unwrap();
+            assert!(
+                host.save_disabled_mods().contains("quest_mod"),
+                "downgraded mod must be disabled for this save"
+            );
+            assert_eq!(
+                host.eval_json_in_mod("quest_mod", "check", "return {LOADS, STAGE}")
+                    .unwrap(),
+                serde_json::json!([0, ""]),
+                "downgraded mod's on_load must not run"
+            );
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-E409"), "expected FX-E409 in log");
+
+            // Saving again while downgraded must keep the v3 data parked and schema_version == 3.
+            fs::write(&save, b"save written while v2 disabled").unwrap();
+            let sidecar2 = notify_game_saved(&save).unwrap();
+            assert_eq!(
+                host.eval_json_in_mod("quest_mod", "saves", "return SAVES")
+                    .unwrap(),
+                serde_json::json!(0),
+                "downgraded mod's on_save must not run"
+            );
+            let parked_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar2).unwrap();
+            assert!(parked_store.is_mod_parked("quest_mod"));
+            assert_eq!(parked_store.mod_schema_version("quest_mod"), Some(3));
+            assert_eq!(
+                parked_store
+                    .scoped("quest_mod")
+                    .unwrap()
+                    .get_json::<String>("stage")
+                    .unwrap()
+                    .as_deref(),
+                Some("v3_endgame")
+            );
+            shutdown_runtime();
+
+            // 3. Upgrade back to schema version 3: mod re-enables and reads its preserved data!
+            write_mod_with_schema(3);
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let host = active_script_host().unwrap();
+            notify_game_loaded(&save).unwrap();
+            assert!(!host.save_disabled_mods().contains("quest_mod"));
+            assert_eq!(
+                host.eval_json_in_mod("quest_mod", "restored", "return {LOADS, STAGE}")
+                    .unwrap(),
+                serde_json::json!([1, "v3_endgame"])
+            );
+            shutdown_runtime();
+        });
+    }
 }

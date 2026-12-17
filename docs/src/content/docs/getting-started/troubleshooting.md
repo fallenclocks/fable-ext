@@ -611,6 +611,15 @@ Something inside FableExt itself failed while the game started or ran, so FableE
 2. Remove `runtime` under `[core]` in FableExtMods/_config/fablex.toml to go back to FableExt's own runtime.
 3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
+### `FX-E409`: A save holds newer mod data than the installed version of that mod
+
+This save was written by a newer version of the named mod (`cosave.schema` is higher than the version currently installed). FableExt disabled that mod for this save and kept its saved data parked and untouched.
+
+1. Update the named mod to the version that wrote this save.
+2. Or load an older save made before you upgraded that mod.
+
+*For the mod's author:* Increment `cosave.schema` in `manifest.json` whenever your co-save layout changes in a way older versions of your mod cannot read.
+
 ### `FX-E501`: FableExt is switched off by its kill switch
 
 Someone (maybe you, maybe a troubleshooting guide) turned FableExt off. No mods load.

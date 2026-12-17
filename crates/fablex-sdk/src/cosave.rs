@@ -586,6 +586,18 @@ pub struct EvictedParkedMod {
     pub bytes: usize,
 }
 
+/// One mod whose saved co-save data was written by a newer `cosave.schema` version than the
+/// version currently installed (`FX-E409`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaDowngrade {
+    /// The downgraded mod identifier.
+    pub mod_id: String,
+    /// Schema version recorded in the loaded co-save.
+    pub saved_schema: u32,
+    /// Schema version declared by the currently installed mod.
+    pub installed_schema: u32,
+}
+
 /// What [`CoSaveStore::prepare_for_save_with_policy`] (and [`CoSaveStore::prepare_for_save`])
 /// cleaned up or parked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1411,6 +1423,32 @@ impl CoSaveStore {
     #[must_use]
     pub fn is_mod_parked(&self, mod_id: &str) -> bool {
         self.mod_ledger.get(mod_id).is_some_and(|e| e.parked)
+    }
+
+    /// Checks installed mods' declared `cosave.schema` versions against this co-save's ledger.
+    ///
+    /// Any mod whose saved schema version is newer than the installed version is marked
+    /// `parked = true` (leaving its saved data and schema version untouched) and returned so the
+    /// runtime can disable that mod for this save and log `FX-E409`.
+    pub fn check_schema_downgrades(
+        &mut self,
+        installed_schemas: &BTreeMap<String, u32>,
+    ) -> Vec<SchemaDowngrade> {
+        let mut downgrades = Vec::new();
+        for (mod_id, &installed_raw) in installed_schemas {
+            let installed_schema = installed_raw.max(1);
+            if let Some(entry) = self.mod_ledger.get_mut(mod_id) {
+                if entry.schema_version > installed_schema {
+                    entry.parked = true;
+                    downgrades.push(SchemaDowngrade {
+                        mod_id: mod_id.clone(),
+                        saved_schema: entry.schema_version,
+                        installed_schema,
+                    });
+                }
+            }
+        }
+        downgrades
     }
 
     /// Marks or unmarks `mod_id`'s data as parked in the ledger.

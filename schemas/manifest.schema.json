@@ -324,12 +324,13 @@
     "cosaveConfig": {
       "type": "object",
       "additionalProperties": false,
+      "description": "Co-save data schema metadata. Reserved for post-0.1.0 (not yet accepted): an optional `migrations` array of `{ \"from\": integer, \"to\": integer, \"ops\": [...] }` steps describing declarative upgrades between schema versions.",
       "properties": {
         "schema": {
           "type": "integer",
           "minimum": 1,
           "default": 1,
-          "description": "Monotonic version of this mod's saved co-save data (default 1)."
+          "description": "Monotonic version of this mod's saved co-save data (default 1). Loading a save written by a higher schema version disables the mod for that save (FX-E409) and keeps its data parked."
         }
       }
     },

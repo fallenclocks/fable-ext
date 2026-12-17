@@ -716,6 +716,17 @@
     "audience": "player"
   },
   {
+    "code": "FX-E409",
+    "title": "A save holds newer mod data than the installed version of that mod",
+    "meaning": "This save was written by a newer version of the named mod (`cosave.schema` is higher than the version currently installed). FableExt disabled that mod for this save and kept its saved data parked and untouched.",
+    "player_steps": [
+      "Update the named mod to the version that wrote this save.",
+      "Or load an older save made before you upgraded that mod."
+    ],
+    "author_fix": "Increment `cosave.schema` in `manifest.json` whenever your co-save layout changes in a way older versions of your mod cannot read.",
+    "audience": "player"
+  },
+  {
     "code": "FX-E501",
     "title": "FableExt is switched off by its kill switch",
     "meaning": "Someone (maybe you, maybe a troubleshooting guide) turned FableExt off. No mods load.",
