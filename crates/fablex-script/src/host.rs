@@ -959,6 +959,7 @@ impl ScriptHost {
             .clear();
 
         let mut report = FrameReport::default();
+        report.events.extend(self.shared.take_pending_frame_events());
         for mod_id in resumed_mods {
             if !self.shared.is_save_disabled(&mod_id) {
                 self.shared.pipelines.set_mod_suspended(&mod_id, false);
@@ -1412,6 +1413,12 @@ impl ScriptHost {
             return Ok(());
         };
         if !vm.alive.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if !matches!(
+            vm.lua.globals().get::<Value>(func_name),
+            Ok(Value::Function(_))
+        ) {
             return Ok(());
         }
         let diag_before = self

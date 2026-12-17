@@ -507,6 +507,20 @@ impl ModFrameState {
         None
     }
 
+    /// Records a callback run outside frame mode so non-frame timing is still tracked (`F-45`).
+    pub fn record_non_frame_call(&mut self, took: Duration) {
+        let ms = took.as_secs_f64() * 1000.0;
+        let st = &mut self.stats;
+        st.last = took;
+        st.peak = st.peak.max(took);
+        st.avg_ms = if st.runs == 0 {
+            ms
+        } else {
+            st.avg_ms + AVG_WEIGHT * (ms - st.avg_ms)
+        };
+        st.runs += 1;
+    }
+
     /// Records a per-tick instruction overrun in `frame` through the mod's [`Supervisor`].
     pub fn record_overrun(&mut self, frame: u64) -> (SupervisorAction, u32) {
         self.stats.overruns += 1;

@@ -22,7 +22,7 @@ use fablex_bridge_api::gameplay::{
 use fablex_bridge_api::{ensure_not_in_pure_phase, BridgeError, BridgeResult, ValuePipeline};
 use mlua::{Error as LuaError, FromLuaMulti, IntoLuaMulti, Lua, Result as LuaResult, Table, Value};
 
-use crate::runtime::HostShared;
+use crate::runtime::{HostShared, ModVmHandle};
 
 fn fail(func: &str, detail: impl std::fmt::Display) -> LuaError {
     LuaError::RuntimeError(format!("{func}: {detail}"))
@@ -202,6 +202,7 @@ fn bind_mut<A, R>(
     lua: &Lua,
     tbl: &Table,
     host: &Arc<HostShared>,
+    vm: &Arc<ModVmHandle>,
     func: &'static str,
     body: impl Fn(&Lua, &dyn GameplayBridge, A) -> LuaResult<R> + Send + 'static,
 ) -> LuaResult<()>
@@ -210,11 +211,17 @@ where
     R: IntoLuaMulti,
 {
     let host = Arc::clone(host);
+    let weak_vm = Arc::downgrade(vm);
     let name = func.rsplit('.').next().unwrap_or(func);
     tbl.raw_set(
         name,
         lua.create_function(move |lua_ref, args: A| {
-            ensure_not_in_pure_phase(func).map_err(LuaError::RuntimeError)?;
+            if let Err(msg) = ensure_not_in_pure_phase(func) {
+                if let Some(vm_ref) = weak_vm.upgrade() {
+                    host.report_invalid_call(&vm_ref, func, &msg);
+                }
+                return Err(LuaError::RuntimeError(msg));
+            }
             let Some(bridge) = host.engine_bridge.query_gameplay() else {
                 let table = func.rsplit_once('.').map_or(func, |(t, _)| t);
                 return Err(fail(
@@ -248,7 +255,12 @@ fn string_list(lua: &Lua, ids: Vec<String>) -> LuaResult<Table> {
     Ok(out)
 }
 
-fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaResult<Table> {
+fn build_player_table(
+    lua: &Lua,
+    host: &Arc<HostShared>,
+    vm: &Arc<ModVmHandle>,
+) -> LuaResult<Table> {
+    let mod_id = vm.mod_id.as_str();
     let tbl = new_table(lua, host)?;
 
     const GET_HEALTH: &str = "fablex.player.get_health";
@@ -257,7 +269,7 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaRes
     })?;
 
     const SET_HEALTH: &str = "fablex.player.set_health";
-    bind_mut(lua, &tbl, host, SET_HEALTH, |_, g, v: Value| {
+    bind_mut(lua, &tbl, host, vm, SET_HEALTH, |_, g, v: Value| {
         let health = number_arg(SET_HEALTH, "health", &v)?;
         let health = validate_health(health).map_err(bridge_err(SET_HEALTH))?;
         g.set_player_health(health).map_err(bridge_err(SET_HEALTH))
@@ -269,7 +281,7 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaRes
     })?;
 
     const SET_MAX: &str = "fablex.player.set_max_health";
-    bind_mut(lua, &tbl, host, SET_MAX, |_, g, v: Value| {
+    bind_mut(lua, &tbl, host, vm, SET_MAX, |_, g, v: Value| {
         let max = number_arg(SET_MAX, "max_health", &v)?;
         let max = validate_max_health(max).map_err(bridge_err(SET_MAX))?;
         g.set_player_max_health(max).map_err(bridge_err(SET_MAX))
@@ -282,7 +294,7 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaRes
 
     const SET_DMG: &str = "fablex.player.set_damage_multiplier";
     let (arb_host, owner) = (Arc::clone(host), mod_id.to_owned());
-    bind_mut(lua, &tbl, host, SET_DMG, move |_, g, v: Value| {
+    bind_mut(lua, &tbl, host, vm, SET_DMG, move |_, g, v: Value| {
         let mult = number_arg(SET_DMG, "multiplier", &v)?;
         let mult = validate_damage_multiplier(mult).map_err(bridge_err(SET_DMG))?;
         arb_host
@@ -300,7 +312,7 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaRes
 
     const SET_GOD: &str = "fablex.player.set_god_mode";
     let (arb_host, owner) = (Arc::clone(host), mod_id.to_owned());
-    bind_mut(lua, &tbl, host, SET_GOD, move |_, g, v: Value| {
+    bind_mut(lua, &tbl, host, vm, SET_GOD, move |_, g, v: Value| {
         let Value::Boolean(enabled) = v else {
             return Err(fail(
                 SET_GOD,
@@ -318,7 +330,11 @@ fn build_player_table(lua: &Lua, host: &Arc<HostShared>, mod_id: &str) -> LuaRes
     Ok(tbl)
 }
 
-fn build_inventory_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
+fn build_inventory_table(
+    lua: &Lua,
+    host: &Arc<HostShared>,
+    vm: &Arc<ModVmHandle>,
+) -> LuaResult<Table> {
     let tbl = new_table(lua, host)?;
 
     const ADD: &str = "fablex.inventory.add_item";
@@ -327,6 +343,7 @@ fn build_inventory_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> 
         lua,
         &tbl,
         host,
+        vm,
         ADD,
         move |_, g, (id, count): (Value, Value)| {
             let id = id_arg(ADD, "item_id", &id)?;
@@ -354,6 +371,7 @@ fn build_inventory_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> 
         lua,
         &tbl,
         host,
+        vm,
         REMOVE,
         |_, g, (id, count): (Value, Value)| {
             let id = id_arg(REMOVE, "item_id", &id)?;
@@ -376,7 +394,11 @@ fn build_inventory_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> 
     Ok(tbl)
 }
 
-fn build_stats_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
+fn build_stats_table(
+    lua: &Lua,
+    host: &Arc<HostShared>,
+    vm: &Arc<ModVmHandle>,
+) -> LuaResult<Table> {
     let tbl = new_table(lua, host)?;
 
     const GET: &str = "fablex.stats.get";
@@ -386,7 +408,7 @@ fn build_stats_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
     })?;
 
     const SET: &str = "fablex.stats.set";
-    bind_mut(lua, &tbl, host, SET, |_, g, (id, value): (Value, Value)| {
+    bind_mut(lua, &tbl, host, vm, SET, |_, g, (id, value): (Value, Value)| {
         let id = id_arg(SET, "stat_id", &id)?;
         let value = number_arg(SET, "value", &value)?;
         let value = validate_stat_value(value).map_err(bridge_err(SET))?;
@@ -457,11 +479,11 @@ pub(crate) fn install_gameplay_bindings(
     lua: &Lua,
     fablex_tbl: &Table,
     host: &Arc<HostShared>,
-    mod_id: &str,
+    vm: &Arc<ModVmHandle>,
 ) -> LuaResult<()> {
-    fablex_tbl.raw_set("player", build_player_table(lua, host, mod_id)?)?;
-    fablex_tbl.raw_set("inventory", build_inventory_table(lua, host)?)?;
-    fablex_tbl.raw_set("stats", build_stats_table(lua, host)?)?;
+    fablex_tbl.raw_set("player", build_player_table(lua, host, vm)?)?;
+    fablex_tbl.raw_set("inventory", build_inventory_table(lua, host, vm)?)?;
+    fablex_tbl.raw_set("stats", build_stats_table(lua, host, vm)?)?;
     let events: Table = fablex_tbl.raw_get("events")?;
     fablex_tbl.raw_set("world", build_world_table(lua, host, &events)?)?;
     Ok(())

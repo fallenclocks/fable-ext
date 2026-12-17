@@ -4,7 +4,8 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use fablex_scene::{Diagnostic, ErrorCode, LuaLimits, Severity};
 use mlua::{
@@ -42,6 +43,16 @@ pub(crate) fn in_frame_mode() -> bool {
     FRAME_MODE.with(std::cell::Cell::get)
 }
 
+static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+#[inline]
+fn monotonic_now_ns() -> u64 {
+    MONOTONIC_EPOCH
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_nanos() as u64
+}
+
 /// Shared resource-limit state for one isolated mod Lua 5.4 VM.
 #[derive(Debug)]
 pub(crate) struct QuotaState {
@@ -50,6 +61,8 @@ pub(crate) struct QuotaState {
     pub max_instructions: u64,
     /// Limit for per-frame work (`max_instructions_per_tick`, clamped to `max_instructions`).
     pub max_instructions_per_tick: u64,
+    /// Hard wall-clock time limit per run in milliseconds (`0` = disabled; `F-45`).
+    pub max_run_ms: u64,
     /// Limit of the current outermost call: per-call, or per-tick inside frame work.
     pub call_limit: AtomicU64,
     /// True while the current outermost call is per-frame work.
@@ -57,11 +70,18 @@ pub(crate) struct QuotaState {
     pub step: u32,
     pub active_calls: AtomicUsize,
     pub instructions: AtomicU64,
+    /// Monotonic timestamp (nanoseconds since [`MONOTONIC_EPOCH`]) when the active call began.
+    pub call_start_ns: AtomicU64,
     pub tripped_instructions: AtomicBool,
     pub tripped_memory: AtomicBool,
     /// Per-frame work went over the per-tick limit: the call is stopped, but the mod is not
     /// quarantined for it unless it keeps happening.
     pub tripped_tick: AtomicBool,
+    /// Active call exceeded `max_run_ms` (`Fault::SlowRun`).
+    pub tripped_slow_run: AtomicBool,
+    /// A host binding already reported `Fault::InvalidCall` during the current callback so
+    /// `invoke_mod_callback` drops the call without double-striking as `Fault::ScriptError`.
+    pub invalid_call_reported: AtomicBool,
 }
 
 impl QuotaState {
@@ -76,14 +96,18 @@ impl QuotaState {
             effective_memory_bytes: AtomicUsize::new(limits.max_memory_bytes),
             max_instructions,
             max_instructions_per_tick,
+            max_run_ms: u64::from(limits.max_run_ms.unwrap_or(0)),
             call_limit: AtomicU64::new(max_instructions),
             frame_call: AtomicBool::new(false),
             step,
             active_calls: AtomicUsize::new(0),
             instructions: AtomicU64::new(0),
+            call_start_ns: AtomicU64::new(0),
             tripped_instructions: AtomicBool::new(false),
             tripped_memory: AtomicBool::new(false),
             tripped_tick: AtomicBool::new(false),
+            tripped_slow_run: AtomicBool::new(false),
+            invalid_call_reported: AtomicBool::new(false),
         }
     }
 
@@ -165,11 +189,38 @@ impl QuotaState {
         self.tripped_tick.swap(false, Ordering::AcqRel)
     }
 
+    /// Consumes a `max_run_ms` wall-clock trip (`Fault::SlowRun`).
+    pub fn take_slow_run_trip(&self) -> bool {
+        self.tripped_slow_run.swap(false, Ordering::AcqRel)
+    }
+
+    /// Records that a host binding already reported `Fault::InvalidCall` during this call.
+    pub fn mark_invalid_call_reported(&self) {
+        self.invalid_call_reported.store(true, Ordering::Release);
+    }
+
+    /// Consumes the `invalid_call_reported` flag for the current callback.
+    pub fn take_invalid_call_reported(&self) -> bool {
+        self.invalid_call_reported.swap(false, Ordering::AcqRel)
+    }
+
+    /// Error raised when a call exceeds `lua_limits.max_run_ms`.
+    pub fn slow_run_error(&self) -> LuaError {
+        LuaError::RuntimeError(format!(
+            "{QUOTA_SENTINEL}: run time limit ({} ms) exceeded",
+            self.max_run_ms
+        ))
+    }
+
     pub fn enter_call(&self) -> QuotaCallGuard<'_> {
         let prev_depth = self.active_calls.fetch_add(1, Ordering::AcqRel);
         if prev_depth == 0 {
             let frame = FRAME_MODE.with(std::cell::Cell::get);
             self.instructions.store(0, Ordering::Release);
+            self.call_start_ns
+                .store(monotonic_now_ns(), Ordering::Release);
+            self.tripped_slow_run.store(false, Ordering::Release);
+            self.invalid_call_reported.store(false, Ordering::Release);
             self.frame_call.store(frame, Ordering::Release);
             self.call_limit.store(
                 if frame {
@@ -232,6 +283,9 @@ fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState) -> LuaResult<VmState> {
             "{QUOTA_SENTINEL}: memory limit ({mem_cap} bytes) exceeded"
         )));
     }
+    if q.tripped_slow_run.load(Ordering::Acquire) {
+        return Err(q.slow_run_error());
+    }
     if q.tripped_instructions.load(Ordering::Acquire) || q.tripped_tick.load(Ordering::Acquire) {
         return Err(q.instruction_error(""));
     }
@@ -244,6 +298,14 @@ fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState) -> LuaResult<VmState> {
     }
 
     if q.active_calls.load(Ordering::Acquire) > 0 {
+        if q.max_run_ms > 0 {
+            let elapsed_ns =
+                monotonic_now_ns().saturating_sub(q.call_start_ns.load(Ordering::Acquire));
+            if elapsed_ns >= q.max_run_ms.saturating_mul(1_000_000) {
+                q.tripped_slow_run.store(true, Ordering::Release);
+                return Err(q.slow_run_error());
+            }
+        }
         let step = u64::from(q.step);
         let prev = q.instructions.fetch_add(step, Ordering::AcqRel);
         if prev.saturating_add(step) > q.call_limit.load(Ordering::Acquire) {

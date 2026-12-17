@@ -8,14 +8,15 @@ use std::time::{Duration, Instant};
 
 use fablex_bridge_api::{CallbackHandle, DomainId, EngineBridge, OverrideHandle};
 use fablex_scene::{
-    CallbackMultiplexer, Diagnostic, ModManifest, PipelineHandle, PipelineRegistry,
+    CallbackMultiplexer, Diagnostic, ErrorCode, ModManifest, PipelineHandle, PipelineRegistry,
+    Severity,
 };
 use fablex_sdk::CoSaveStore;
 use mlua::{Function, Lua, Result as LuaResult, Table};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::events::EventBus;
-use crate::frame::{Fault, FrameState, SupervisorAction, SupervisorState};
+use crate::frame::{Fault, FrameEvent, FrameState, SupervisorAction, SupervisorState};
 use crate::interop::{InteropError, InteropRegistry, ProviderKind};
 use crate::sandbox::{classify_lua_error, in_frame_mode, LuaExecOutcome, QuotaState};
 use crate::scheduler::ModScheduler;
@@ -216,6 +217,9 @@ pub(crate) struct HostShared {
     pub gameplay_arbiter: Mutex<crate::gameplay::GameplayArbiter>,
     /// New content records behind `fablex.content` (none until the runtime installs them).
     pub content: RwLock<Option<Arc<fablex_scene::ContentRegistry>>>,
+    /// Supervisor lifecycle events (`ModSuspended`) queued outside `run_frame` to be drained
+    /// into the next [`crate::FrameReport`] (`F-43`).
+    pub pending_frame_events: Mutex<Vec<FrameEvent>>,
 }
 
 impl HostShared {
@@ -269,6 +273,7 @@ impl HostShared {
             overlay_ui: RwLock::new(None),
             gameplay_arbiter: Mutex::new(crate::gameplay::GameplayArbiter::default()),
             content: RwLock::new(None),
+            pending_frame_events: Mutex::new(Vec::new()),
         }
     }
 
@@ -316,6 +321,36 @@ impl HostShared {
         );
     }
 
+    /// Drains supervisor events recorded since the last `run_frame`.
+    pub fn take_pending_frame_events(&self) -> Vec<FrameEvent> {
+        std::mem::take(
+            &mut *self
+                .pending_frame_events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
+    /// Reports a refused host call (actuator inside pure pipeline phase, undeclared strong
+    /// override, or invalid pipeline operand) as `Fault::InvalidCall` (`F-44`).
+    pub fn report_invalid_call(
+        &self,
+        vm: &ModVmHandle,
+        func: &str,
+        reason: &str,
+    ) -> SupervisorAction {
+        vm.quota.mark_invalid_call_reported();
+        let diag = Diagnostic::new(
+            ErrorCode::FxE401,
+            Severity::Error,
+            format!("Refused host call '{func}' from mod '{}'", vm.mod_id),
+            vec![vm.mod_id.clone()],
+            reason.to_owned(),
+            "Fix the invalid call or manifest declaration in the mod script.",
+        );
+        self.report_mod_fault(vm, Fault::InvalidCall, diag)
+    }
+
     /// Reports a fault on `vm` to its per-mod supervisor and executes the returned action.
     pub fn report_mod_fault(
         &self,
@@ -340,6 +375,14 @@ impl HostShared {
             }
             SupervisorAction::Suspend { until_frame } => {
                 self.suspend_mod_runtime(&vm.mod_id, until_frame, fault);
+                self.pending_frame_events
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(FrameEvent::ModSuspended {
+                        mod_id: vm.mod_id.clone(),
+                        until_frame,
+                        cause: fault,
+                    });
             }
             SupervisorAction::Quarantine { .. } => {
                 self.quarantine_vm(vm, diag);
@@ -606,13 +649,14 @@ impl HostShared {
         {
             return None;
         }
-        let timed = in_frame_mode().then(Instant::now);
+        let start = Instant::now();
+        let in_frame = in_frame_mode();
         let result = {
             let _guard = vm.quota.enter_call();
             call(&vm)
         };
-        if let Some(start) = timed {
-            let took = start.elapsed();
+        let took = start.elapsed();
+        if in_frame {
             let mut costs = self.frame_costs.lock().unwrap_or_else(|e| e.into_inner());
             match costs.get_mut(&vm.mod_id) {
                 Some(total) => *total += took,
@@ -620,6 +664,33 @@ impl HostShared {
                     costs.insert(vm.mod_id.clone(), took);
                 }
             }
+        } else {
+            let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            fs.mod_state(&vm.mod_id).record_non_frame_call(took);
+        }
+        let slow_run = vm.quota.take_slow_run_trip()
+            || (vm.quota.max_run_ms > 0
+                && took >= std::time::Duration::from_millis(vm.quota.max_run_ms));
+        if slow_run {
+            let diag = Diagnostic::new(
+                ErrorCode::FxE402,
+                Severity::Error,
+                format!(
+                    "Lua mod '{}' exceeded lua_limits.max_run_ms ({} ms; took {:.1} ms)",
+                    vm.mod_id,
+                    vm.quota.max_run_ms,
+                    took.as_secs_f64() * 1000.0
+                ),
+                vec![vm.mod_id.clone()],
+                format!(
+                    "Callback ran for {:.1} ms, exceeding hard per-run limit {} ms.",
+                    took.as_secs_f64() * 1000.0,
+                    vm.quota.max_run_ms
+                ),
+                "Avoid blocking host calls or long synchronous loops inside callbacks.",
+            );
+            self.report_mod_fault(&vm, Fault::SlowRun, diag);
+            return None;
         }
         if vm.quota.take_soft_trip() {
             // Per-frame work went over `max_instructions_per_tick`: this call is stopped,
@@ -630,6 +701,7 @@ impl HostShared {
                 .push(vm.mod_id.clone());
             return None;
         }
+        let invalid_call = vm.quota.take_invalid_call_reported();
         match result {
             Ok(val) => {
                 if vm.quota.is_tripped() {
@@ -645,6 +717,10 @@ impl HostShared {
                 Some(val)
             }
             Err(err) => {
+                if invalid_call && !vm.quota.is_tripped() {
+                    // Already counted once as `Fault::InvalidCall` at the refused host call.
+                    return None;
+                }
                 let fault = if vm.quota.is_tripped() {
                     Fault::HardLimit
                 } else {
