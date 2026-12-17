@@ -17,6 +17,11 @@ use fablex_scene::{DataDocument, DataNode, TypedValue};
 use forzatech_formats::bxml::BxmlAttribute;
 use forzatech_formats::{BxmlDocument, BxmlNode, FormatError};
 
+pub mod slt_target;
+pub mod str_target;
+pub use slt_target::patch_plan_to_slt_plan;
+pub use str_target::StrTableTarget;
+
 /// Converts a [`BxmlDocument`] into an engine-agnostic [`DataDocument`] iteratively.
 pub fn bxml_to_data_document(doc: &BxmlDocument) -> Result<DataDocument, FormatError> {
     Ok(DataDocument {

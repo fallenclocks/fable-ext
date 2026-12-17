@@ -134,12 +134,10 @@ pub enum StructuralOutcome {
     /// `upsert` matched existing element(s) whose attributes should resolve as `merge_attrs`
     /// in Pass 2 (Rule 8).
     ExistingUpsert {
-        /// Matched target cells for each attribute in the upserted node.
+        /// Number of existing elements matched before Pass 2 attribute resolution.
         matched_count: usize,
-        /// Attribute values to merge in Pass 2 (`attr_name -> TypedValue`).
-        attributes: BTreeMap<String, TypedValue>,
-        /// Node paths of matched existing nodes (for `DataDocument`).
-        matched_nodes: Vec<Vec<usize>>,
+        /// Target-specific `(cell, attr_name, value)` contributions to merge in Pass 2.
+        cell_updates: Vec<(CellRef, String, TypedValue)>,
     },
     /// Operation matched zero targets and was not applied (`on_missing` handled by planner).
     NoMatch,
@@ -433,8 +431,7 @@ impl PatchPlan {
                 }
                 Ok(StructuralOutcome::ExistingUpsert {
                     matched_count,
-                    attributes,
-                    matched_nodes,
+                    cell_updates,
                 }) => {
                     if !check_bounds(
                         matched_count,
@@ -449,7 +446,7 @@ impl PatchPlan {
                     ) {
                         continue;
                     }
-                    if attributes.is_empty() {
+                    if cell_updates.is_empty() {
                         let canon = op.selector.canonical_key();
                         provenance.push_step(
                             canon,
@@ -464,23 +461,20 @@ impl PatchPlan {
                             },
                         );
                     } else {
-                        for np in matched_nodes {
-                            for (attr_name, val) in &attributes {
-                                seq_counter = seq_counter.saturating_add(1);
-                                let cell = CellRef::document_attr(np.clone(), attr_name.clone());
-                                let key = format!("{}/@{attr_name}", op.selector.canonical_key());
-                                upsert_contribs.push(ExtraCellContrib {
-                                    cell,
-                                    canon_key: key.clone(),
-                                    display_target: key,
-                                    mod_id: op.mod_id.clone(),
-                                    load_index: op.load_index,
-                                    op_seq: seq_counter,
-                                    value: val.clone(),
-                                    comment: op.comment.clone(),
-                                    loc: op.source_location.clone(),
-                                });
-                            }
+                        for (cell, attr_name, val) in cell_updates {
+                            seq_counter = seq_counter.saturating_add(1);
+                            let key = format!("{}/@{attr_name}", op.selector.canonical_key());
+                            upsert_contribs.push(ExtraCellContrib {
+                                cell,
+                                canon_key: key.clone(),
+                                display_target: key,
+                                mod_id: op.mod_id.clone(),
+                                load_index: op.load_index,
+                                op_seq: seq_counter,
+                                value: val,
+                                comment: op.comment.clone(),
+                                loc: op.source_location.clone(),
+                            });
                         }
                     }
                 }
@@ -1417,10 +1411,19 @@ impl PatchTarget for DataDocument {
                             }
                         }
                     }
+                    let mut cell_updates = Vec::new();
+                    for np in &existing {
+                        for (attr_name, val) in &new_node.attributes {
+                            cell_updates.push((
+                                CellRef::document_attr(np.clone(), attr_name.clone()),
+                                attr_name.clone(),
+                                val.clone(),
+                            ));
+                        }
+                    }
                     Ok(StructuralOutcome::ExistingUpsert {
                         matched_count: existing.len(),
-                        attributes: new_node.attributes,
-                        matched_nodes: existing,
+                        cell_updates,
                     })
                 }
             }
