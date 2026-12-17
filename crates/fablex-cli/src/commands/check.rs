@@ -259,13 +259,32 @@ pub fn execute(args: &CheckArgs) -> Result<bool, String> {
         return run_explain_template(args, template);
     }
     let capabilities = args.capabilities.as_deref().map(parse_capability_list);
-    let report = run_check_pipeline_with(
+    let mut report = run_check_pipeline_with(
         &args.mods_dir,
         args.load_order.as_deref(),
         args.game_build.as_deref(),
         args.strict,
-        capabilities,
+        capabilities.clone(),
     )?;
+
+    if let Some(perm_count) = args.permute.filter(|&n| n > 0) {
+        let seed = args.seed.unwrap_or(1);
+        let perm_diags = run_check_permutations(
+            &args.mods_dir,
+            args.load_order.as_deref(),
+            args.game_build.as_deref(),
+            capabilities,
+            perm_count,
+            seed,
+        )?;
+        if !perm_diags.is_empty() {
+            let mut all_diags = report.diagnostics;
+            all_diags.extend(perm_diags);
+            let ratings = report.content_ratings;
+            report = CheckReport::from_parts(report.load_order, all_diags, args.strict)
+                .with_content_ratings(ratings.iter().map(|(id, r)| (id.as_str(), *r)));
+        }
+    }
 
     if args.json {
         let json_out = serde_json::to_string_pretty(&report)
@@ -276,6 +295,285 @@ pub fn execute(args: &CheckArgs) -> Result<bool, String> {
     }
 
     Ok(report.ok)
+}
+
+/// Evaluates a compiled `PatchPlan`'s cells over a deterministic probe base value (`100.0`)
+/// so load-order-dependent override ties surface across permutations (`F-78`).
+fn evaluate_plan_cells(plan: &fablex_scene::PatchPlan) -> BTreeMap<String, String> {
+    use fablex_bridge_api::{resolve_value, FixedTrace, Op, PhasedContribution, ValueDomain};
+    use fablex_scene::PlannedOp;
+
+    const PROBE_BASE: f64 = 100.0;
+    let mut out = BTreeMap::new();
+    for cell in &plan.cells {
+        let selector_key = cell.selector.canonical_key().to_owned();
+        let all_numeric = cell.contributions.iter().all(|c| match &c.op {
+            PlannedOp::Override { value, .. } => value.as_f64().is_some(),
+            PlannedOp::Add(v) | PlannedOp::Multiply(v) => v.as_f64().is_some(),
+            PlannedOp::Clamp { .. } => true,
+            PlannedOp::Remove => false,
+        });
+        if all_numeric {
+            let mut phased = Vec::with_capacity(cell.contributions.len());
+            for c in &cell.contributions {
+                let op = match &c.op {
+                    PlannedOp::Override {
+                        value,
+                        priority,
+                        weak,
+                    } => Op::Override {
+                        value: value.as_f64().unwrap_or(PROBE_BASE),
+                        priority: *priority,
+                        weak: *weak,
+                    },
+                    PlannedOp::Add(v) => Op::Add(v.as_f64().unwrap_or(0.0)),
+                    PlannedOp::Multiply(v) => Op::Multiply(v.as_f64().unwrap_or(1.0)),
+                    PlannedOp::Clamp { min, max } => Op::Clamp {
+                        min: *min,
+                        max: *max,
+                    },
+                    PlannedOp::Remove => continue,
+                };
+                phased.push(PhasedContribution {
+                    owner: c.mod_id.as_str(),
+                    load_index: c.load_index,
+                    op,
+                });
+            }
+            let mut trace = FixedTrace::<64>::default();
+            let res = resolve_value(
+                PROBE_BASE,
+                ValueDomain::FLOAT,
+                &mut phased,
+                Some(&mut trace),
+            );
+            out.insert(selector_key, format!("num:{:.12}", res.value));
+        } else {
+            // Non-numeric override / remove: pick winning override by (strong, priority, load_index, op_seq).
+            let mut winner: Option<((bool, i32, u32, u32), String)> = None;
+            for c in &cell.contributions {
+                let cand = match &c.op {
+                    PlannedOp::Override {
+                        value,
+                        priority,
+                        weak,
+                    } => Some((
+                        (!*weak, *priority, c.load_index, c.op_seq),
+                        value.to_string(),
+                    )),
+                    PlannedOp::Remove => {
+                        Some(((true, 0, c.load_index, c.op_seq), "<removed>".to_owned()))
+                    }
+                    _ => None,
+                };
+                if let Some((rank, repr)) = cand {
+                    if winner.as_ref().is_none_or(|(best, _)| rank > *best) {
+                        winner = Some((rank, repr));
+                    }
+                }
+            }
+            if let Some((_, repr)) = winner {
+                out.insert(selector_key, format!("val:{repr}"));
+            }
+        }
+    }
+    out
+}
+
+/// Minimal no-op [`fablex_bridge_api::EngineBridge`] for evaluating standing Lua value
+/// pipelines during `fablex check --permute` without linking the mock feature.
+struct PermuteProbeBridge;
+
+impl fablex_bridge_api::EngineBridge for PermuteProbeBridge {
+    fn build_info(&self) -> fablex_bridge_api::GameBuildInfo {
+        fablex_bridge_api::GameBuildInfo::default()
+    }
+
+    fn mount_virtual_override(
+        &self,
+        _vpath: &VPath,
+        _source: fablex_bridge_api::OverrideSource,
+    ) -> fablex_bridge_api::BridgeResult<fablex_bridge_api::OverrideHandle> {
+        Ok(fablex_bridge_api::OverrideHandle(1))
+    }
+
+    fn unmount_virtual_override(
+        &self,
+        _handle: fablex_bridge_api::OverrideHandle,
+    ) -> fablex_bridge_api::BridgeResult<()> {
+        Ok(())
+    }
+
+    fn resolve_signature(
+        &self,
+        pattern: &fablex_bridge_api::BytePattern,
+    ) -> fablex_bridge_api::BridgeResult<usize> {
+        Err(fablex_bridge_api::BridgeError::SignatureUnresolved {
+            pattern: pattern.to_string(),
+        })
+    }
+
+    fn register_callback(
+        &self,
+        _hook_point: fablex_bridge_api::HookPoint,
+        _priority: i32,
+        _cb: fablex_bridge_api::CallbackFn,
+    ) -> fablex_bridge_api::BridgeResult<fablex_bridge_api::CallbackHandle> {
+        Ok(fablex_bridge_api::CallbackHandle(1))
+    }
+
+    fn unregister_callback(
+        &self,
+        _handle: fablex_bridge_api::CallbackHandle,
+    ) -> fablex_bridge_api::BridgeResult<()> {
+        Ok(())
+    }
+
+    fn query_rpg_domain(&self) -> Option<&dyn fablex_bridge_api::FableRpgBridge> {
+        None
+    }
+}
+
+/// Evaluates all patch targets and standing Lua value pipelines under `order`.
+fn snapshot_order_outcomes(
+    order: &[fablex_scene::ResolvedMod],
+    game_build: Option<&str>,
+    pipeline_winners: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut outcomes = BTreeMap::new();
+    let loaded_mods: BTreeSet<String> = order.iter().map(|m| m.mod_id.clone()).collect();
+
+    // 1. Collect and plan every `.patch.json` target in this load order.
+    let mut patches_by_target: BTreeMap<VPath, Vec<fablex_scene::ModPatch>> = BTreeMap::new();
+    for resolved in order {
+        let Some(ref mod_dir) = resolved.mod_dir else {
+            continue;
+        };
+        let Some(ref tiers) = resolved.manifest.tiers else {
+            continue;
+        };
+        for rel in &tiers.patches {
+            let path = mod_dir.join(rel.as_str());
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let loc = path.display().to_string();
+            let Ok(doc) = PatchDocument::from_json_str(&raw, &resolved.mod_id, Some(&loc)) else {
+                continue;
+            };
+            let vpath = doc.target.clone();
+            patches_by_target
+                .entry(vpath)
+                .or_default()
+                .push(fablex_scene::ModPatch {
+                    mod_id: resolved.mod_id.clone(),
+                    document: doc,
+                    source_location: Some(loc),
+                });
+        }
+    }
+    for (target, patches) in &patches_by_target {
+        let (plan, _) = fablex_scene::PatchEngine::plan(target, patches, &loaded_mods, game_build);
+        for (selector, val) in evaluate_plan_cells(&plan) {
+            outcomes.insert(format!("patch:{}::{selector}", target.as_str()), val);
+        }
+    }
+
+    // 2. Evaluate standing Lua value pipelines if any mod ships scripts.
+    let has_scripts = order.iter().any(|m| {
+        m.manifest
+            .tiers
+            .as_ref()
+            .is_some_and(|t| !t.scripts.is_empty())
+    });
+    if has_scripts {
+        let host = fablex_script::ScriptHost::new(fablex_script::ScriptHostOptions {
+            engine_bridge: std::sync::Arc::new(PermuteProbeBridge),
+            multiplexer: std::sync::Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: std::sync::Arc::new(std::sync::Mutex::new(fablex_sdk::CoSaveStore::new())),
+            config_override_dir: None,
+        });
+        host.pipelines()
+            .set_pinned_winners(pipeline_winners.clone());
+        let order_ids: Vec<String> = order.iter().map(|m| m.mod_id.clone()).collect();
+        host.pipelines().set_load_order(&order_ids);
+        for m in order {
+            host.pipelines()
+                .set_declared_overrides(&m.mod_id, m.manifest.pipeline_overrides.iter().cloned());
+        }
+        host.load_resolved_mods(order, None);
+        let ctx = fablex_bridge_api::HookContext::new(fablex_bridge_api::HookPoint::Tick);
+        for seam in fablex_bridge_api::BUILTIN_SEAMS {
+            let res = host.evaluate_pipeline(seam.id, 100.0, &ctx);
+            outcomes.insert(
+                format!("pipeline:{}", seam.id),
+                format!("num:{:.12}", res.value),
+            );
+        }
+    }
+
+    outcomes
+}
+
+/// Runs `fablex check --permute N --seed S` (`F-78`): shuffles valid load orders inside solver
+/// constraints and reports any patch target cell or standing value pipeline seam whose result
+/// depends on load order.
+pub fn run_check_permutations(
+    mods_dir: &Path,
+    load_order_path: Option<&Path>,
+    game_build: Option<&str>,
+    capabilities: Option<BTreeSet<String>>,
+    perm_count: usize,
+    seed: u64,
+) -> Result<Vec<Diagnostic>, String> {
+    let pipeline_winners = load_pipeline_winners(mods_dir);
+    let opts = SceneCheckOptions {
+        load_order_path: load_order_path.map(Path::to_path_buf),
+        game_build: game_build.map(str::to_owned),
+        available_domains: None,
+        available_capabilities: capabilities,
+        base_documents: BTreeMap::new(),
+        strict: false,
+        excluded_mods: Default::default(),
+        known_base_items: None,
+        pipeline_winners: pipeline_winners.clone(),
+    };
+    let outcome = check_mods_dir(mods_dir, &opts);
+    if outcome.resolved_mods.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let orders = fablex_scene::generate_valid_load_orders(&outcome.resolved_mods, perm_count, seed);
+    if orders.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let baseline_order: Vec<String> = orders[0].iter().map(|m| m.mod_id.clone()).collect();
+    let baseline = snapshot_order_outcomes(&orders[0], game_build, &pipeline_winners);
+
+    let mut reported_keys: BTreeSet<String> = BTreeSet::new();
+    let mut diagnostics = Vec::new();
+    for (idx, order) in orders.iter().enumerate().skip(1) {
+        let cur_order: Vec<String> = order.iter().map(|m| m.mod_id.clone()).collect();
+        let snap = snapshot_order_outcomes(order, game_build, &pipeline_winners);
+        for (key, base_val) in &baseline {
+            if let Some(cur_val) = snap.get(key) {
+                if cur_val != base_val && reported_keys.insert(key.clone()) {
+                    diagnostics.push(Diagnostic::new(
+                        ErrorCode::FxE210,
+                        Severity::Error,
+                        format!(
+                            "Load-order dependent result on '{key}' across --permute {perm_count} (seed={seed})"
+                        ),
+                        cur_order.clone(),
+                        format!(
+                            "Permutation #{idx} ({cur_order:?}) produced {cur_val}, whereas baseline order ({baseline_order:?}) produced {base_val}."
+                        ),
+                        "Replace competing `set` overrides with commutative `add` / `multiply` / `clamp` or `set_if_default`, add an explicit priority / `load_after` constraint, or pin a winner under `[pipelines.winners]`.",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(diagnostics)
 }
 
 /// Reads `[pipelines.winners]` from `<mods_dir>/_config/fablex.toml` if present.

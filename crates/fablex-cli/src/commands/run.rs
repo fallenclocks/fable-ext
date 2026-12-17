@@ -70,6 +70,24 @@ pub fn execute(args: &RunArgs) -> Result<ExitCode, String> {
     if let Some(ref table) = args.id_table {
         cmd.arg("--id-table").arg(table);
     }
+    if let Some(seed) = args.seed {
+        cmd.arg("--seed").arg(seed.to_string());
+    }
+    if let Some(ref repro) = args.repro {
+        cmd.arg("--repro").arg(repro);
+    }
+    if let Some(ref record) = args.record_repro {
+        cmd.arg("--record-repro").arg(record);
+    }
+    if let Some(n) = args.permute {
+        cmd.arg("--permute").arg(n.to_string());
+    }
+    if let Some(ref canary_out) = args.canary_out {
+        cmd.arg("--canary-out").arg(canary_out);
+    }
+    if let Some(ref sha) = args.exe_sha256 {
+        cmd.arg("--exe-sha256").arg(sha);
+    }
     let status = cmd
         .status()
         .map_err(|e| format!("failed to start {MOCK_EXE}: {e}"))?;

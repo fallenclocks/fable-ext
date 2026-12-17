@@ -12,6 +12,7 @@ pub mod core_runtime;
 pub mod crash_protocol;
 pub mod crashwatch_session;
 pub mod explorer_window;
+pub mod flight_recorder;
 pub mod hot_reload;
 pub mod isolation;
 pub mod lifecycle;
@@ -66,6 +67,9 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     "forzatech-bridge",
     "fablex-bxml",
 ];
+
+#[cfg(test)]
+pub(crate) static RUNTIME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -188,8 +192,6 @@ mod tests {
         assert_eq!(roots.len(), 1);
         assert_eq!(roots[0].watch_root, real_mod_dir);
     }
-
-    static RUNTIME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn stage_bootstrap_hot_reload_and_safe_mode_end_to_end() {

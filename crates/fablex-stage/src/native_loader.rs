@@ -1502,6 +1502,9 @@ mod config_merge_tests {
     #[test]
     #[allow(unsafe_code)]
     fn failing_native_plugin_is_suspended_then_quarantined_and_its_detour_is_removed() {
+        let _runtime_guard = crate::RUNTIME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         use std::collections::BTreeMap;
         use std::ffi::c_void;
         use std::sync::atomic::{AtomicUsize, Ordering};

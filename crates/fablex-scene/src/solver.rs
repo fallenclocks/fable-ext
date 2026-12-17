@@ -963,3 +963,129 @@ fn nested_manifest_dir(dir: &Path) -> Option<PathBuf> {
     }
     None
 }
+
+/// Generates `count` deterministic topological load-order permutations of `resolved` that
+/// respect every `dependencies`, `optional_dependencies`, `load_after`, and
+/// `requires_interfaces` constraint (`F-78`).
+///
+/// Permutation `0` uses ascending alphabetical tie-breaking; when `count >= 2`, permutation `1`
+/// uses descending tie-breaking so every unconstrained pair is guaranteed to flip immediately;
+/// subsequent permutations pick uniformly from the currently ready set using SplitMix64 seeded
+/// from `(seed, permutation_index)`.
+#[must_use]
+pub fn generate_valid_load_orders(
+    resolved: &[ResolvedMod],
+    count: usize,
+    seed: u64,
+) -> Vec<Vec<ResolvedMod>> {
+    if count == 0 || resolved.is_empty() {
+        return Vec::new();
+    }
+
+    let by_id: BTreeMap<&str, &ResolvedMod> =
+        resolved.iter().map(|m| (m.mod_id.as_str(), m)).collect();
+    let active_set: BTreeSet<&str> = by_id.keys().copied().collect();
+
+    let mut adj: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut base_in_degree: BTreeMap<&str, usize> = BTreeMap::new();
+    for &id in &active_set {
+        adj.insert(id, BTreeSet::new());
+        base_in_degree.insert(id, 0);
+    }
+
+    for &id in &active_set {
+        let mf = &by_id[id].manifest;
+        let mut predecessors: BTreeSet<&str> = BTreeSet::new();
+        for dep in mf.dependencies.keys() {
+            if active_set.contains(dep.as_str()) && dep.as_str() != id {
+                predecessors.insert(dep.as_str());
+            }
+        }
+        for opt in mf.optional_dependencies.keys() {
+            if active_set.contains(opt.as_str()) && opt.as_str() != id {
+                predecessors.insert(opt.as_str());
+            }
+        }
+        for after in &mf.load_after {
+            if active_set.contains(after.as_str()) && after.as_str() != id {
+                predecessors.insert(after.as_str());
+            }
+        }
+        for full in mf.requires_interfaces.keys() {
+            if let Ok((provider, _)) = split_interface_name(full) {
+                if provider != id && active_set.contains(provider) {
+                    predecessors.insert(provider);
+                }
+            }
+        }
+        for pred in predecessors {
+            if let Some(targets) = adj.get_mut(pred) {
+                if targets.insert(id) {
+                    if let Some(deg) = base_in_degree.get_mut(id) {
+                        *deg += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(count);
+    for perm_idx in 0..count {
+        let mut in_deg = base_in_degree.clone();
+        let mut ready: Vec<&str> = in_deg
+            .iter()
+            .filter_map(|(&id, &d)| (d == 0).then_some(id))
+            .collect();
+        ready.sort_unstable();
+
+        // Seeded SplitMix64 state for randomized Kahn selection.
+        let mut rng_state = seed
+            .wrapping_add((perm_idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            ^ 0xD1B5_4A32_D192_ED03;
+        let mut next_u64 = || {
+            rng_state = rng_state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = rng_state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        };
+
+        let mut order: Vec<ResolvedMod> = Vec::with_capacity(resolved.len());
+        while !ready.is_empty() {
+            let pick_idx = match perm_idx {
+                0 => 0,
+                1 => ready.len() - 1,
+                _ => (next_u64() as usize) % ready.len(),
+            };
+            let id = ready.remove(pick_idx);
+            let mut cloned = (*by_id[id]).clone();
+            cloned.priority = order.len() as u64;
+            order.push(cloned);
+
+            if let Some(neighbors) = adj.get(id) {
+                for &next in neighbors {
+                    if let Some(deg) = in_deg.get_mut(next) {
+                        *deg = deg.saturating_sub(1);
+                        if *deg == 0 {
+                            let pos = ready.binary_search(&next).unwrap_or_else(|i| i);
+                            ready.insert(pos, next);
+                        }
+                    }
+                }
+            }
+        }
+        // Fallback if input somehow contained a cycle: append remaining in original order.
+        if order.len() < resolved.len() {
+            let seen: BTreeSet<String> = order.iter().map(|m| m.mod_id.clone()).collect();
+            for m in resolved {
+                if !seen.contains(&m.mod_id) {
+                    let mut cloned = m.clone();
+                    cloned.priority = order.len() as u64;
+                    order.push(cloned);
+                }
+            }
+        }
+        out.push(order);
+    }
+    out
+}

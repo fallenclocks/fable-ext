@@ -45,6 +45,7 @@ export const sidebar = [
       { label: 'Add a new item', slug: 'cookbook/add-a-new-item' },
       { label: 'Replace a body mesh (preview)', slug: 'cookbook/replace-a-body-mesh' },
       { label: 'Smooth body morphing', slug: 'cookbook/smooth-body-morphing' },
+      { label: 'Permutation testing & repros', slug: 'cookbook/permutation-testing' },
       { label: 'RPG domain recipes (parked)', slug: 'cookbook/rpg-recipes' },
     ],
   },

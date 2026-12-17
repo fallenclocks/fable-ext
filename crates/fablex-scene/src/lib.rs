@@ -87,7 +87,8 @@ pub use selector::{
     get_node_by_indices, get_node_by_indices_mut, AttrPredicate, KeyedPath, PathSegment,
 };
 pub use solver::{
-    discover_mods_dir, parse_game_build_semver, DiscoveredMods, LoadOrderInput, LoadOrderSolver,
-    ModCandidate, ResolvedMod, SolveOptions, SolvedLoadOrder, PHASE0_DOMAIN_VERSION,
+    discover_mods_dir, generate_valid_load_orders, parse_game_build_semver, DiscoveredMods,
+    LoadOrderInput, LoadOrderSolver, ModCandidate, ResolvedMod, SolveOptions, SolvedLoadOrder,
+    PHASE0_DOMAIN_VERSION,
 };
 pub use vfs::{VfsLayer, VfsRegistry};

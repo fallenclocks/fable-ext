@@ -267,9 +267,9 @@ impl ActuatorOutcome {
     }
 }
 
-fn require_object<'a>(
-    args: &'a JsonValue,
-) -> Result<&'a serde_json::Map<String, JsonValue>, (ActuatorRefusalReason, String)> {
+fn require_object(
+    args: &JsonValue,
+) -> Result<&serde_json::Map<String, JsonValue>, (ActuatorRefusalReason, String)> {
     args.as_object().ok_or_else(|| {
         (
             ActuatorRefusalReason::InvalidArgument,

@@ -1,7 +1,7 @@
 //! Single actuator door for Lua (`fablex.act.*`) and native plugins (`FablexHostApi::actuate`)
 //! (`F-75`, §6.4).
 //!
-//! Every world-mutating request passes through [`execute_actuator`]:
+//! Every world-mutating request passes through `execute_actuator`:
 //! 1. Parses the actuator name ([`ActuatorKind`]).
 //! 2. Refuses inside a pure value pipeline phase or shared contract handler (`pure_phase`).
 //! 3. Refuses while the calling mod is suspended (`suspended`).
@@ -150,20 +150,20 @@ pub(crate) fn execute_actuator(
                 ),
             };
         }
-        ActuatorKind::SpawnItem if persistence == PersistenceClass::ModState => {
-            if !host
-                .engine_bridge
-                .capabilities()
-                .has(CAPABILITY_COSAVE_ISOLATION)
-            {
-                return ActuatorOutcome::refused(
-                    PersistenceClass::ModState,
-                    ActuatorRefusalReason::Isolation,
-                    format!(
-                        "cannot spawn mod-range item while capability '{CAPABILITY_COSAVE_ISOLATION}' is off"
-                    ),
-                );
-            }
+        ActuatorKind::SpawnItem
+            if persistence == PersistenceClass::ModState
+                && !host
+                    .engine_bridge
+                    .capabilities()
+                    .has(CAPABILITY_COSAVE_ISOLATION) =>
+        {
+            return ActuatorOutcome::refused(
+                PersistenceClass::ModState,
+                ActuatorRefusalReason::Isolation,
+                format!(
+                    "cannot spawn mod-range item while capability '{CAPABILITY_COSAVE_ISOLATION}' is off"
+                ),
+            );
         }
         _ => {}
     }

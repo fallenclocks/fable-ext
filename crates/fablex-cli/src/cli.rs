@@ -377,6 +377,24 @@ pub struct RunArgs {
     /// Optional address-library ID table (`fablex-ids.json`) to seed mock addressing.
     #[arg(long, value_name = "ID_TABLE")]
     pub id_table: Option<PathBuf>,
+    /// Deterministic PRNG seed for `math.random` (`F-77`) and `--permute` (`F-78`).
+    #[arg(long, value_name = "SEED")]
+    pub seed: Option<u64>,
+    /// Replay a recorded `.fablex-repro` archive (`F-77`).
+    #[arg(long, value_name = "FILE", conflicts_with = "watch")]
+    pub repro: Option<PathBuf>,
+    /// Record this session into a `.fablex-repro` archive (`F-77`).
+    #[arg(long, value_name = "FILE", conflicts_with = "watch")]
+    pub record_repro: Option<PathBuf>,
+    /// Run N constrained valid load-order permutations and verify identical final co-save (`F-78`).
+    #[arg(long, value_name = "N", conflicts_with = "watch")]
+    pub permute: Option<usize>,
+    /// Write a `fablex.canary-report/1` JSON report after running the canary mod (`§8.4`, `F-82`).
+    #[arg(long, value_name = "FILE", conflicts_with = "watch")]
+    pub canary_out: Option<PathBuf>,
+    /// Optional lowercase 64-hex EXE SHA-256 recorded in `--canary-out`.
+    #[arg(long, value_name = "HEX")]
+    pub exe_sha256: Option<String>,
 }
 
 /// Arguments for `fablex check`.
@@ -427,6 +445,13 @@ pub struct CheckArgs {
     /// With `--explain-template`: the save's character seed (default 0).
     #[arg(long, value_name = "SEED", requires = "explain_template")]
     pub explain_seed: Option<u64>,
+    /// Shuffle valid load orders N times inside solver constraints and report any patch target
+    /// or standing value pipeline seam whose result depends on load order (`F-78`).
+    #[arg(long, value_name = "N")]
+    pub permute: Option<usize>,
+    /// Deterministic RNG seed for `--permute` (`F-78`, defaults to `1`).
+    #[arg(long, value_name = "SEED")]
+    pub seed: Option<u64>,
 }
 
 /// Arguments for `fablex inspect`.
@@ -648,6 +673,23 @@ pub enum AddrlibCommand {
         /// Output path.
         #[arg(long)]
         out: PathBuf,
+    },
+    /// Verify a `fablex.canary-report/1` file against an ID table (`§8.4`, `F-82`): checks
+    /// schema, `passed == true`, all four required checks, `table_digest` SHA-256 match, and
+    /// `exe_sha256` presence in `table.builds`.
+    VerifyCanary {
+        /// Path to `fablex-ids.json`.
+        #[arg(long)]
+        table: PathBuf,
+        /// Path to the `fablex.canary-report/1` JSON report.
+        #[arg(long)]
+        report: PathBuf,
+        /// Optional expected lowercase 64-hex executable SHA-256 (e.g. newest build in CI).
+        #[arg(long)]
+        exe_sha256: Option<String>,
+        /// Emit JSON verification output.
+        #[arg(long)]
+        json: bool,
     },
     /// Write a local-only ID table for a stand-in test game (for the in-game
     /// self-test): its entry point as `selftest.entry_by_offset` (stored offset) and

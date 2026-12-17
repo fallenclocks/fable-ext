@@ -162,6 +162,18 @@ impl ScriptHost {
         self.shared.pipelines.evaluate(seam, base, ctx)
     }
 
+    /// Sets the deterministic session PRNG seed used to derive each mod VM's `math.random`
+    /// stream (`F-77`). Call before loading mods so every mod starts from the recorded seed.
+    pub fn set_session_seed(&self, seed: u64) {
+        self.shared.session_seed.store(seed, Ordering::Release);
+    }
+
+    /// Returns the active session PRNG seed (`F-77`).
+    #[must_use]
+    pub fn session_seed(&self) -> u64 {
+        self.shared.session_seed.load(Ordering::Acquire)
+    }
+
     /// Installs the address library and hook provider behind `fablex.addr`.
     ///
     /// Call before loading mods. Scripts may only resolve or hook IDs listed in their
@@ -645,7 +657,9 @@ impl ScriptHost {
         let scripts_root = spec.mod_dir.as_ref().map(|d| d.join("scripts"));
         let quota = Arc::new(QuotaState::from_optional(spec.manifest.lua_limits.as_ref()));
 
-        let lua = match create_sandboxed_lua(&mod_id, scripts_root.as_deref(), &quota) {
+        let session_seed = self.shared.session_seed.load(Ordering::Acquire);
+        let lua = match create_sandboxed_lua(&mod_id, scripts_root.as_deref(), &quota, session_seed)
+        {
             Ok(l) => l,
             Err(err) => {
                 let diag = Diagnostic::new(

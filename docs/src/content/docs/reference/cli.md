@@ -30,7 +30,9 @@ Run mods in a headless mock game: no game install, no Windows needed.
 
 ```bash
 fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame <n>]
-           [--expect <text>]... [--config-dir <dir>] [--verbose] [--json]
+           [--expect <text>]... [--config-dir <dir>] [--id-table <path>]
+           [--seed <u64>] [--repro <file>] [--record-repro <file>] [--permute <n>]
+           [--canary-out <file> [--exe-sha256 <hex>]] [--verbose] [--json]
 ```
 
 - Each input is a mod folder (with `manifest.json`) or a mods folder holding several; the default is the current folder. Several mods run together, so cross-mod events work.
@@ -63,7 +65,7 @@ fablex dev [<mod_dir>] --game <game_dir> --stop
 Validate manifests, load order, `.patch.json` selectors/types, Lua 5.4 syntax, ForzaTech asset headers, and simulated `.bxml` conflict merges:
 
 ```bash
-fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict] [--capabilities <list>]
+fablex check <mods_dir> [--json] [--load-order <path>] [--game-build <ver>] [--strict] [--capabilities <list>] [--permute <n> [--seed <u64>]]
 ```
 
 `--capabilities` takes a comma-separated list of capability flags to treat as present, so each mod's `required_capabilities` can be checked as if the game offered them (`FX-E111` otherwise; the core's own capabilities are always included).
@@ -249,6 +251,7 @@ fablex addrlib sample --out <dir> [--variant 0|1|2]
 fablex addrlib patch --table <table> --exe <new.exe> [--old-exe <old.exe>] [--apply high|none] [--accept ID=#N|ID=0xRVA] [--write] [--report-json <file>] [--report-md <file>]
 fablex addrlib drill --old-exe <old.exe> --new-exe <new.exe> [--samples N] [--json] [--table-out <file>]
 fablex addrlib manifest --table <table> --out supported-builds.json
+fablex addrlib verify-canary --table <table> --report <canary.json> [--exe-sha256 <hex>] [--json]
 fablex addrlib sample --pair --out <dir>
 ```
 
@@ -286,7 +289,7 @@ The [Game Object Explorer](/reference/explorer/) from the command line, with `--
 For players: checks a FableExt install and explains, in plain words, why it is not working. It only reads files.
 
 ```bash
-fablex doctor [--game-dir <path>] [--mods-dir <path>] [--exe <name>] [--mod-manager <auto|mo2|vortex|none>] [--no-hash] [--json]
+fablex doctor [--game-dir <path>] [--mods-dir <path>] [--exe <name>] [--mod-manager <auto|mo2|vortex|none>] [--no-hash] [--reset-asset-strikes] [--json]
 ```
 
 - Finds the game folder on its own when run from `FableExtMods/_bin/` (as `Run-FableExt-Doctor.cmd` does), from the game folder, or from `FableExtMods`. `--game-dir` may also point at `FableExtMods`.

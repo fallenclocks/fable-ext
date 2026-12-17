@@ -222,6 +222,8 @@ pub(crate) struct HostShared {
     pub pending_frame_events: Mutex<Vec<FrameEvent>>,
     /// Core toast sink backing the `ShowToast` actuator (`F-75`, wired to `NoticeQueue` in runtime).
     pub toast_sink: RwLock<Option<crate::actuators::ToastSink>>,
+    /// Deterministic session PRNG seed used to seed each mod's `math.random` (`F-77`).
+    pub session_seed: AtomicU64,
 }
 
 impl HostShared {
@@ -277,6 +279,7 @@ impl HostShared {
             content: RwLock::new(None),
             pending_frame_events: Mutex::new(Vec::new()),
             toast_sink: RwLock::new(None),
+            session_seed: AtomicU64::new(crate::sandbox::DEFAULT_SESSION_SEED),
         }
     }
 

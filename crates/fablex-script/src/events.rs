@@ -73,6 +73,7 @@ pub struct EventBus {
     next_id: AtomicU64,
     subs_by_topic: RwLock<BTreeMap<String, SubList>>,
     actor_payloads_built: AtomicU64,
+    tap: RwLock<Option<EventHandlerFn>>,
 }
 
 impl fmt::Debug for EventBus {
@@ -160,7 +161,13 @@ impl EventBus {
             next_id: AtomicU64::new(1),
             subs_by_topic: RwLock::new(BTreeMap::new()),
             actor_payloads_built: AtomicU64::new(0),
+            tap: RwLock::new(None),
         }
+    }
+
+    /// Installs or clears an observer invoked for every emitted `(topic, payload)` (`F-77`).
+    pub fn set_tap(&self, tap: Option<EventHandlerFn>) {
+        *self.tap.write().unwrap_or_else(|e| e.into_inner()) = tap;
     }
 
     /// Subscribes `mod_id` to an actor topic with a native [`ActorFilter`]. The subscription
@@ -294,6 +301,9 @@ impl EventBus {
             return Err(EventEmitError::EmptyTopic);
         }
         let _depth = DispatchDepthGuard::enter(topic)?;
+        if let Some(tap) = self.tap.read().unwrap_or_else(|e| e.into_inner()).clone() {
+            tap(topic, payload);
+        }
         // Handlers run without the lock held (they may subscribe or emit); the `Arc`
         // keeps this snapshot alive even if the topic changes meanwhile.
         let Some(snapshot) = self

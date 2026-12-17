@@ -206,6 +206,10 @@ mod win_crashwatch {
                     &bundle.load_order_json,
                     &bundle.environment_json,
                 );
+                if let Some(runtime_dir) = args.crash_dir.parent() {
+                    bundle.flight_chunks =
+                        fablex_core::flight_recorder::collect_flight_chunks(runtime_dir);
+                }
 
                 let dmp_bytes = std::fs::read(&tmp_dmp).unwrap_or_default();
                 let _ = std::fs::remove_file(&tmp_dmp);

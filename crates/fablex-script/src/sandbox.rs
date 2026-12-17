@@ -317,16 +317,172 @@ fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState) -> LuaResult<VmState> {
     Ok(VmState::Continue)
 }
 
+/// Default deterministic session seed when a caller does not supply an explicit seed (`F-77`).
+pub const DEFAULT_SESSION_SEED: u64 = 0x5EED_FAB1_E000_0001;
+
+/// Pure-Rust deterministic `xoshiro256**` PRNG backing Lua `math.random` / `math.randomseed`
+/// so flight replays produce identical draws across OSes (`F-77`).
+#[derive(Debug, Clone)]
+struct DeterministicRng {
+    s: [u64; 4],
+}
+
+impl DeterministicRng {
+    fn from_seed(seed: u64) -> Self {
+        let mut z = seed;
+        let mut splitmix64 = || {
+            z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut x = z;
+            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            x ^ (x >> 31)
+        };
+        let mut s = [splitmix64(), splitmix64(), splitmix64(), splitmix64()];
+        if s == [0; 4] {
+            s[0] = 1;
+        }
+        Self { s }
+    }
+
+    fn from_session_and_mod(session_seed: u64, mod_id: &str) -> Self {
+        // FNV-1a mix of session seed + mod_id for independent per-mod streams.
+        let mut h = 0xCBF2_9CE4_8422_2325u64 ^ session_seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        for &b in mod_id.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+        Self::from_seed(h)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let result = (self.s[1].wrapping_mul(5)).rotate_left(7).wrapping_mul(9);
+        let t = self.s[1] << 17;
+        self.s[2] ^= self.s[0];
+        self.s[3] ^= self.s[1];
+        self.s[1] ^= self.s[2];
+        self.s[0] ^= self.s[3];
+        self.s[2] ^= t;
+        self.s[3] = self.s[3].rotate_left(45);
+        result
+    }
+
+    fn next_f64_unit(&mut self) -> f64 {
+        const SCALE: f64 = 1.0 / ((1u64 << 53) as f64);
+        ((self.next_u64() >> 11) as f64) * SCALE
+    }
+
+    /// Unbiased integer in `[low, high]` (inclusive) using Lemire/rejection sampling.
+    fn next_range_i64(&mut self, low: i64, high: i64) -> i64 {
+        let span = high.wrapping_sub(low) as u64;
+        if span == u64::MAX {
+            return self.next_u64() as i64;
+        }
+        let range = span + 1;
+        let threshold = range.wrapping_neg() % range;
+        loop {
+            let r = self.next_u64();
+            if r >= threshold {
+                return low.wrapping_add((r % range) as i64);
+            }
+        }
+    }
+}
+
+fn install_seeded_math_random(lua: &Lua, session_seed: u64, mod_id: &str) -> LuaResult<()> {
+    let globals = lua.globals();
+    let Ok(math) = globals.get::<Table>("math") else {
+        return Ok(());
+    };
+    let rng = Arc::new(std::sync::Mutex::new(
+        DeterministicRng::from_session_and_mod(session_seed, mod_id),
+    ));
+
+    let rng_draw = Arc::clone(&rng);
+    let random_fn = lua.create_function(move |_, args: Variadic<Value>| {
+        let mut g = rng_draw.lock().unwrap_or_else(|e| e.into_inner());
+        match args.len() {
+            0 => Ok(Value::Number(g.next_f64_unit())),
+            1 => {
+                let u = match &args[0] {
+                    Value::Integer(n) => *n,
+                    Value::Number(f) if f.fract() == 0.0 => *f as i64,
+                    other => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "bad argument #1 to 'math.random' (integer expected, got {})",
+                            other.type_name()
+                        )));
+                    }
+                };
+                if u == 0 {
+                    Ok(Value::Integer(g.next_u64() as i64))
+                } else if u < 0 {
+                    Err(LuaError::RuntimeError(
+                        "bad argument #1 to 'math.random' (interval is empty)".to_owned(),
+                    ))
+                } else {
+                    Ok(Value::Integer(g.next_range_i64(1, u)))
+                }
+            }
+            2 => {
+                let parse_int = |idx: usize, v: &Value| -> LuaResult<i64> {
+                    match v {
+                        Value::Integer(n) => Ok(*n),
+                        Value::Number(f) if f.fract() == 0.0 => Ok(*f as i64),
+                        other => Err(LuaError::RuntimeError(format!(
+                            "bad argument #{idx} to 'math.random' (integer expected, got {})",
+                            other.type_name()
+                        ))),
+                    }
+                };
+                let low = parse_int(1, &args[0])?;
+                let high = parse_int(2, &args[1])?;
+                if low > high {
+                    return Err(LuaError::RuntimeError(
+                        "bad argument #2 to 'math.random' (interval is empty)".to_owned(),
+                    ));
+                }
+                Ok(Value::Integer(g.next_range_i64(low, high)))
+            }
+            _ => Err(LuaError::RuntimeError(
+                "wrong number of arguments to 'math.random'".to_owned(),
+            )),
+        }
+    })?;
+
+    let rng_seed = Arc::clone(&rng);
+    let randomseed_fn = lua.create_function(move |_, (x, y): (Option<i64>, Option<i64>)| {
+        let mut g = rng_seed.lock().unwrap_or_else(|e| e.into_inner());
+        let (sx, sy) = match (x, y) {
+            (Some(a), Some(b)) => (a as u64, b as u64),
+            (Some(a), None) => (a as u64, 0u64),
+            (None, _) => {
+                // Deterministic reseed derived from current stream so replays stay reproducible.
+                let a = g.next_u64();
+                let b = g.next_u64();
+                (a, b)
+            }
+        };
+        let combined = sx ^ sy.rotate_left(31).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        *g = DeterministicRng::from_seed(combined);
+        Ok((sx as i64, sy as i64))
+    })?;
+
+    math.raw_set("random", random_fn)?;
+    math.raw_set("randomseed", randomseed_fn)?;
+    Ok(())
+}
+
 /// Creates a strictly sandboxed Lua 5.4 VM (`StdLib` excluding `IO`, `OS`, `DEBUG`,
 /// `FFI`, `JIT`), installs `package.searchers` restricted to `scripts_root`, enforces
-/// text-only `load`, wraps `pcall`/`xpcall`/`coroutine` against quota bypass, and
-/// attaches instruction quota hooks.
+/// text-only `load`, wraps `pcall`/`xpcall`/`coroutine` against quota bypass, installs a
+/// deterministic per-mod seeded `math.random` (`F-77`), and attaches instruction quota hooks.
 ///
 /// Call [`activate_memory_limit`] after host `fablex.*` bindings are registered.
 pub(crate) fn create_sandboxed_lua(
     mod_id: &str,
     scripts_root: Option<&Path>,
     quota: &Arc<QuotaState>,
+    session_seed: u64,
 ) -> LuaResult<Lua> {
     let libs = StdLib::COROUTINE
         | StdLib::TABLE
@@ -341,6 +497,9 @@ pub(crate) fn create_sandboxed_lua(
     for forbidden in ["io", "os", "debug", "dofile", "loadfile"] {
         globals.raw_set(forbidden, Value::Nil)?;
     }
+
+    // Install deterministic per-mod seeded `math.random` / `math.randomseed` (`F-77`).
+    install_seeded_math_random(&lua, session_seed, mod_id)?;
 
     // Sanitize `package` table and enforce mod-directory-scoped `require`.
     if let Ok(package) = globals.get::<Table>("package") {

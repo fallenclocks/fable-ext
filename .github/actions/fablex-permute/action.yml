@@ -1,0 +1,49 @@
+name: "FableExt Load-Order Permutation Check"
+description: "Shuffles valid load orders inside solver constraints with `fablex check --permute` (and optionally `fablex run --permute`) to catch load-order-dependent overrides before publishing."
+
+inputs:
+  mods-dir:
+    description: "Directory containing the mod (or multiple mods) to test across load-order permutations."
+    required: false
+    default: "."
+  permutations:
+    description: "Number of valid topological load-order permutations to test."
+    required: false
+    default: "100"
+  seed:
+    description: "Deterministic PRNG seed for reproducible permutation runs."
+    required: false
+    default: "1"
+  run-mock:
+    description: "Also run `fablex run --permute` against the headless mock game to verify identical final co-save state."
+    required: false
+    default: "false"
+  frames:
+    description: "Number of frames to simulate when `run-mock` is true."
+    required: false
+    default: "60"
+  fablex-bin:
+    description: "Path to the `fablex` executable (defaults to `fablex` on PATH, or builds from source when inside a FableExt checkout)."
+    required: false
+    default: "fablex"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run fablex check --permute
+      shell: bash
+      run: |
+        set -euo pipefail
+        "${{ inputs.fablex-bin }}" check "${{ inputs.mods-dir }}" \
+          --permute "${{ inputs.permutations }}" \
+          --seed "${{ inputs.seed }}"
+
+    - name: Run fablex run --permute (optional mock session)
+      if: inputs.run-mock == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        "${{ inputs.fablex-bin }}" run "${{ inputs.mods-dir }}" \
+          --frames "${{ inputs.frames }}" \
+          --permute "${{ inputs.permutations }}" \
+          --seed "${{ inputs.seed }}"
