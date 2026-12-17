@@ -11,7 +11,7 @@ pub const FABLEX_ABI_MAJOR: u32 = 0;
 /// While the major version is `0`, a minor bump is a breaking change and plugins must match it
 /// exactly. Purely additive fields need no bump: they are detected through `struct_size`.
 /// From `1.x` on, minor bumps are additive and older plugins keep working.
-pub const FABLEX_ABI_MINOR: u32 = 2;
+pub const FABLEX_ABI_MINOR: u32 = 3;
 
 /// Packed `0.1` version (`(0 << 16) | 1`) for `0.x-experimental` RPG domain vtables.
 ///
@@ -87,6 +87,33 @@ pub const FABLEX_MORPH_PENDING: u32 = 1;
 /// `morph_set` result: the engine side is not live on this build (`morphs.apply` absent); the
 /// value is kept and saved.
 pub const FABLEX_MORPH_NOT_APPLIED_YET: u32 = 2;
+
+/// Value pipeline phase 0: `Validate` (may veto on vetoable seams; cannot change the value).
+pub const FABLEX_PIPELINE_PHASE_VALIDATE: u32 = 0;
+
+/// Value pipeline phase 1: `BaseOverride` (replaces base value; at most one takes effect).
+pub const FABLEX_PIPELINE_PHASE_BASE_OVERRIDE: u32 = 1;
+
+/// Value pipeline phase 2: `Additive` (flat delta summed before multiplication).
+pub const FABLEX_PIPELINE_PHASE_ADDITIVE: u32 = 2;
+
+/// Value pipeline phase 3: `Multiplicative` (factor multiplied after additive sum).
+pub const FABLEX_PIPELINE_PHASE_MULTIPLICATIVE: u32 = 3;
+
+/// Value pipeline phase 4: `Clamp` (intersects min/max bounds).
+pub const FABLEX_PIPELINE_PHASE_CLAMP: u32 = 4;
+
+/// Value pipeline phase 5: `PostCommit` (observes final committed value; side effects permitted).
+pub const FABLEX_PIPELINE_PHASE_POST_COMMIT: u32 = 5;
+
+/// `pipeline_register` / `pipeline_constant` flag for `BaseOverride`: weak override (`set_if_default`).
+pub const FABLEX_PIPELINE_FLAG_WEAK: u32 = 1;
+
+/// `FablexPipelineOutput::clamp_mask` / `pipeline_constant` flag: lower bound is present.
+pub const FABLEX_PIPELINE_CLAMP_HAS_MIN: u32 = 1;
+
+/// `FablexPipelineOutput::clamp_mask` / `pipeline_constant` flag: upper bound is present.
+pub const FABLEX_PIPELINE_CLAMP_HAS_MAX: u32 = 2;
 
 /// Exported C symbol name required on Tier 3 native plugin dynamic libraries.
 pub const FABLEX_PLUGIN_ENTRY_SYMBOL: &str = "fablex_plugin_entry";

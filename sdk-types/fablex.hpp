@@ -204,6 +204,40 @@ class Host {
     return offset;
   }
 
+  // ---- value pipelines (ABI 0.3) ------------------------------------------------------
+
+  /// Registers a dynamic pipeline callback for `phase` (`FABLEX_PIPELINE_PHASE_*`) on `seam`.
+  std::optional<uint64_t> pipeline_register(std::string_view seam, uint32_t phase,
+                                            FablexPipelineCallbackFn cb, void* user_data = nullptr,
+                                            int32_t priority = 0, uint32_t flags = 0) const {
+    if (!FABLEX_HOST_HAS(api_, pipeline_register)) return std::nullopt;
+    uint64_t handle = 0;
+    if (api_->pipeline_register(api_->host_ctx, str(mod_id_), str(seam), phase, priority, flags,
+                                cb, user_data, &handle) != FablexStatus_Ok) {
+      return std::nullopt;
+    }
+    return handle;
+  }
+
+  /// Registers a standing constant contribution on `seam` (no callback overhead).
+  std::optional<uint64_t> pipeline_constant(std::string_view seam, uint32_t phase, double value,
+                                            double max_value = 0.0, int32_t priority = 0,
+                                            uint32_t flags = 0) const {
+    if (!FABLEX_HOST_HAS(api_, pipeline_constant)) return std::nullopt;
+    uint64_t handle = 0;
+    if (api_->pipeline_constant(api_->host_ctx, str(mod_id_), str(seam), phase, priority, flags,
+                                value, max_value, &handle) != FablexStatus_Ok) {
+      return std::nullopt;
+    }
+    return handle;
+  }
+
+  /// Removes a pipeline handler or constant registered by this plugin.
+  FablexStatus pipeline_remove(uint64_t handle) const {
+    if (!FABLEX_HOST_HAS(api_, pipeline_remove)) return FablexStatus_ErrNotFound;
+    return api_->pipeline_remove(api_->host_ctx, str(mod_id_), handle);
+  }
+
   // Implementation detail, public only so it can be tested.
   static std::optional<std::string> detail_find_top_level(std::string_view text,
                                                           std::string_view key) {

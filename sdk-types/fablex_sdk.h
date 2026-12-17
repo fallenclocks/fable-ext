@@ -30,7 +30,7 @@ extern "C" {
  * exactly. Purely additive fields need no bump: they are detected through `struct_size`.
  * From `1.x` on, minor bumps are additive and older plugins keep working.
  */
-#define FABLEX_ABI_MINOR 2
+#define FABLEX_ABI_MINOR 3
 
 /**
  * Packed `0.1` version (`(0 << 16) | 1`) for `0.x-experimental` RPG domain vtables.
@@ -154,6 +154,51 @@ extern "C" {
  * value is kept and saved.
  */
 #define FABLEX_MORPH_NOT_APPLIED_YET 2
+
+/**
+ * Value pipeline phase 0: `Validate` (may veto on vetoable seams; cannot change the value).
+ */
+#define FABLEX_PIPELINE_PHASE_VALIDATE 0
+
+/**
+ * Value pipeline phase 1: `BaseOverride` (replaces base value; at most one takes effect).
+ */
+#define FABLEX_PIPELINE_PHASE_BASE_OVERRIDE 1
+
+/**
+ * Value pipeline phase 2: `Additive` (flat delta summed before multiplication).
+ */
+#define FABLEX_PIPELINE_PHASE_ADDITIVE 2
+
+/**
+ * Value pipeline phase 3: `Multiplicative` (factor multiplied after additive sum).
+ */
+#define FABLEX_PIPELINE_PHASE_MULTIPLICATIVE 3
+
+/**
+ * Value pipeline phase 4: `Clamp` (intersects min/max bounds).
+ */
+#define FABLEX_PIPELINE_PHASE_CLAMP 4
+
+/**
+ * Value pipeline phase 5: `PostCommit` (observes final committed value; side effects permitted).
+ */
+#define FABLEX_PIPELINE_PHASE_POST_COMMIT 5
+
+/**
+ * `pipeline_register` / `pipeline_constant` flag for `BaseOverride`: weak override (`set_if_default`).
+ */
+#define FABLEX_PIPELINE_FLAG_WEAK 1
+
+/**
+ * `FablexPipelineOutput::clamp_mask` / `pipeline_constant` flag: lower bound is present.
+ */
+#define FABLEX_PIPELINE_CLAMP_HAS_MIN 1
+
+/**
+ * `FablexPipelineOutput::clamp_mask` / `pipeline_constant` flag: upper bound is present.
+ */
+#define FABLEX_PIPELINE_CLAMP_HAS_MAX 2
 
 /**
  * Status code returned by FableExt C ABI host and plugin functions.
@@ -540,6 +585,61 @@ typedef FablexStatus (*FablexInterfaceInvokeFn)(void *invoke_ctx,
 typedef void (*FablexLeaseReleasedFn)(void *user_data, uint64_t token, struct FablexStr event_json);
 
 /**
+ * Output filled by a native [`FablexPipelineCallbackFn`] for one seam evaluation (ABI 0.3).
+ *
+ * Leave `contributed` as `false` to contribute nothing for this evaluation.
+ * - `Validate` (`0`): set `veto = true` to refuse the action (and optionally `veto_reason`).
+ * - `BaseOverride` (`1`), `Additive` (`2`), `Multiplicative` (`3`): set `contributed = true`
+ *   and `value`.
+ * - `Clamp` (`4`): set `contributed = true`, `clamp_mask` (`FABLEX_PIPELINE_CLAMP_HAS_MIN` /
+ *   `FABLEX_PIPELINE_CLAMP_HAS_MAX`), and `clamp_min` / `clamp_max`.
+ * - `PostCommit` (`5`): output fields are ignored; `final_value` holds the committed result.
+ */
+typedef struct FablexPipelineOutput {
+  /**
+   * Set `true` when this handler produced an operand for this evaluation.
+   */
+  bool contributed;
+  /**
+   * For `Validate`: set `true` to veto the action (ignored on other phases).
+   */
+  bool veto;
+  /**
+   * For `Clamp`: bitmask of `FABLEX_PIPELINE_CLAMP_HAS_MIN` and `FABLEX_PIPELINE_CLAMP_HAS_MAX`.
+   */
+  uint32_t clamp_mask;
+  /**
+   * Operand value for `BaseOverride`, `Additive`, or `Multiplicative`.
+   */
+  double value;
+  /**
+   * Lower clamp bound when `clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MIN != 0`.
+   */
+  double clamp_min;
+  /**
+   * Upper clamp bound when `clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MAX != 0`.
+   */
+  double clamp_max;
+  /**
+   * Optional UTF-8 veto reason string (borrowed for the callback; copied by host).
+   */
+  struct FablexStr veto_reason;
+} FablexPipelineOutput;
+
+/**
+ * Callback invoked when a value pipeline seam evaluates a registered native handler (ABI 0.3).
+ *
+ * `context_json` is a read-only UTF-8 JSON object of `HookContext::data`.
+ * `base_value` is the seam's base value; for `PostCommit`, `final_value` is the committed result.
+ */
+typedef void (*FablexPipelineCallbackFn)(void *user_data,
+                                         struct FablexStr seam,
+                                         double base_value,
+                                         double final_value,
+                                         struct FablexStr context_json,
+                                         struct FablexPipelineOutput *out);
+
+/**
  * Stable `1.0` host API vtable supplied by `fablex-stage` to Tier 3 native plugins.
  *
  * Consumers MUST validate `struct_size >= sizeof(FablexHostApi)` at offset 0 and
@@ -847,6 +947,46 @@ typedef struct FablexHostApi {
                               struct FablexStr mod_id,
                               uint64_t actor_id,
                               struct FablexStr channel);
+  /**
+   * Registers a native callback on value pipeline `seam` for `phase` (`FABLEX_PIPELINE_PHASE_*`)
+   * and writes its handle to `*out_handle` (appended in 0.3; check `struct_size`).
+   *
+   * For `BaseOverride`, `priority` breaks ties among same-strength overrides and
+   * `FABLEX_PIPELINE_FLAG_WEAK` marks a weak override; strong overrides require `seam` in
+   * manifest `pipeline_overrides` (`FablexStatus::ErrPermissionDenied` if undeclared).
+   */
+  FablexStatus (*pipeline_register)(void *host_ctx,
+                                    struct FablexStr mod_id,
+                                    struct FablexStr seam,
+                                    uint32_t phase,
+                                    int32_t priority,
+                                    uint32_t flags,
+                                    FablexPipelineCallbackFn cb,
+                                    void *user_data,
+                                    uint64_t *out_handle);
+  /**
+   * Removes a pipeline handler or constant registered by `mod_id` with `pipeline_register`
+   * or `pipeline_constant` (appended in 0.3).
+   */
+  FablexStatus (*pipeline_remove)(void *host_ctx, struct FablexStr mod_id, uint64_t handle);
+  /**
+   * Registers a standing numeric contribution (no callback) on `seam` for `phase`
+   * (`BaseOverride`, `Additive`, `Multiplicative`, or `Clamp`) and writes its handle to
+   * `*out_handle` (appended in 0.3; check `struct_size`).
+   *
+   * For `Clamp`, `flags` carries `FABLEX_PIPELINE_CLAMP_HAS_MIN` / `FABLEX_PIPELINE_CLAMP_HAS_MAX`
+   * with bounds in `value` (min) and `max_value` (max). For `BaseOverride`, `flags` may set
+   * `FABLEX_PIPELINE_FLAG_WEAK`.
+   */
+  FablexStatus (*pipeline_constant)(void *host_ctx,
+                                    struct FablexStr mod_id,
+                                    struct FablexStr seam,
+                                    uint32_t phase,
+                                    int32_t priority,
+                                    uint32_t flags,
+                                    double value,
+                                    double max_value,
+                                    uint64_t *out_handle);
 } FablexHostApi;
 
 /**

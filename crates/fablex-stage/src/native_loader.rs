@@ -60,8 +60,12 @@ pub struct NativeHostContext {
     pub leases: Arc<fablex_bridge_api::LeaseService>,
     /// Morph channels shared with the Lua script host.
     pub morphs: Arc<fablex_script::MorphHost>,
+    /// Phase-ordered value pipelines shared with the Lua script host (ABI 0.3).
+    pub pipelines: Arc<fablex_scene::PipelineRegistry>,
     /// Native interop bookkeeping (which plugin is loading, pending call results).
     pub interop_state: crate::native_interop::NativeInteropState,
+    /// Native pipeline handle ownership bookkeeping (`handle -> mod_id`).
+    pub pipeline_state: crate::native_pipelines::NativePipelineState,
 }
 
 /// The config TOML a native plugin reads through `get_config_toml`: the mod's
@@ -161,6 +165,9 @@ impl NativePluginManager {
             morph_get: Some(crate::native_morphs::host_morph_get),
             morph_value: Some(crate::native_morphs::host_morph_value),
             morph_clear: Some(crate::native_morphs::host_morph_clear),
+            pipeline_register: Some(crate::native_pipelines::host_pipeline_register),
+            pipeline_remove: Some(crate::native_pipelines::host_pipeline_remove),
+            pipeline_constant: Some(crate::native_pipelines::host_pipeline_constant),
         });
         Self {
             plugins: Vec::new(),
@@ -218,6 +225,7 @@ impl NativePluginManager {
                 .detach(mod_id, Some(fablex_script::ProviderKind::Native));
             ctx.leases
                 .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
+            crate::native_pipelines::detach_mod(ctx, mod_id);
         }
     }
 
@@ -834,7 +842,9 @@ mod interop_tests {
             interop: Arc::clone(&interop),
             leases: Arc::new(fablex_bridge_api::LeaseService::new()),
             morphs: crate::native_morphs::test_morph_host(),
+            pipelines: Arc::new(fablex_scene::PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
+            pipeline_state: crate::native_pipelines::NativePipelineState::default(),
         });
         (mgr, interop)
     }

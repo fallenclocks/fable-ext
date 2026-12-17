@@ -41,6 +41,71 @@ pub type FablexInterfaceInvokeFn = Option<
 pub type FablexLeaseReleasedFn =
     Option<unsafe extern "C" fn(user_data: *mut c_void, token: u64, event_json: FablexStr)>;
 
+/// Output filled by a native [`FablexPipelineCallbackFn`] for one seam evaluation (ABI 0.3).
+///
+/// Leave `contributed` as `false` to contribute nothing for this evaluation.
+/// - `Validate` (`0`): set `veto = true` to refuse the action (and optionally `veto_reason`).
+/// - `BaseOverride` (`1`), `Additive` (`2`), `Multiplicative` (`3`): set `contributed = true`
+///   and `value`.
+/// - `Clamp` (`4`): set `contributed = true`, `clamp_mask` (`FABLEX_PIPELINE_CLAMP_HAS_MIN` /
+///   `FABLEX_PIPELINE_CLAMP_HAS_MAX`), and `clamp_min` / `clamp_max`.
+/// - `PostCommit` (`5`): output fields are ignored; `final_value` holds the committed result.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct FablexPipelineOutput {
+    /// Set `true` when this handler produced an operand for this evaluation.
+    pub contributed: bool,
+    /// For `Validate`: set `true` to veto the action (ignored on other phases).
+    pub veto: bool,
+    /// For `Clamp`: bitmask of `FABLEX_PIPELINE_CLAMP_HAS_MIN` and `FABLEX_PIPELINE_CLAMP_HAS_MAX`.
+    pub clamp_mask: u32,
+    /// Operand value for `BaseOverride`, `Additive`, or `Multiplicative`.
+    pub value: f64,
+    /// Lower clamp bound when `clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MIN != 0`.
+    pub clamp_min: f64,
+    /// Upper clamp bound when `clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MAX != 0`.
+    pub clamp_max: f64,
+    /// Optional UTF-8 veto reason string (borrowed for the callback; copied by host).
+    pub veto_reason: FablexStr,
+}
+
+impl FablexPipelineOutput {
+    /// Zeroed output representing "no contribution / no veto".
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            contributed: false,
+            veto: false,
+            clamp_mask: 0,
+            value: 0.0,
+            clamp_min: 0.0,
+            clamp_max: 0.0,
+            veto_reason: FablexStr::empty(),
+        }
+    }
+}
+
+impl Default for FablexPipelineOutput {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+/// Callback invoked when a value pipeline seam evaluates a registered native handler (ABI 0.3).
+///
+/// `context_json` is a read-only UTF-8 JSON object of `HookContext::data`.
+/// `base_value` is the seam's base value; for `PostCommit`, `final_value` is the committed result.
+pub type FablexPipelineCallbackFn = Option<
+    unsafe extern "C" fn(
+        user_data: *mut c_void,
+        seam: FablexStr,
+        base_value: f64,
+        final_value: f64,
+        context_json: FablexStr,
+        out: *mut FablexPipelineOutput,
+    ),
+>;
+
 /// Stable `1.0` host API vtable supplied by `fablex-stage` to Tier 3 native plugins.
 ///
 /// Consumers MUST validate `struct_size >= sizeof(FablexHostApi)` at offset 0 and
@@ -399,6 +464,52 @@ pub struct FablexHostApi {
             channel: FablexStr,
         ) -> FablexStatus,
     >,
+    /// Registers a native callback on value pipeline `seam` for `phase` (`FABLEX_PIPELINE_PHASE_*`)
+    /// and writes its handle to `*out_handle` (appended in 0.3; check `struct_size`).
+    ///
+    /// For `BaseOverride`, `priority` breaks ties among same-strength overrides and
+    /// `FABLEX_PIPELINE_FLAG_WEAK` marks a weak override; strong overrides require `seam` in
+    /// manifest `pipeline_overrides` (`FablexStatus::ErrPermissionDenied` if undeclared).
+    #[allow(clippy::type_complexity)]
+    pub pipeline_register: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            seam: FablexStr,
+            phase: u32,
+            priority: i32,
+            flags: u32,
+            cb: FablexPipelineCallbackFn,
+            user_data: *mut c_void,
+            out_handle: *mut u64,
+        ) -> FablexStatus,
+    >,
+    /// Removes a pipeline handler or constant registered by `mod_id` with `pipeline_register`
+    /// or `pipeline_constant` (appended in 0.3).
+    pub pipeline_remove: Option<
+        unsafe extern "C" fn(host_ctx: *mut c_void, mod_id: FablexStr, handle: u64) -> FablexStatus,
+    >,
+    /// Registers a standing numeric contribution (no callback) on `seam` for `phase`
+    /// (`BaseOverride`, `Additive`, `Multiplicative`, or `Clamp`) and writes its handle to
+    /// `*out_handle` (appended in 0.3; check `struct_size`).
+    ///
+    /// For `Clamp`, `flags` carries `FABLEX_PIPELINE_CLAMP_HAS_MIN` / `FABLEX_PIPELINE_CLAMP_HAS_MAX`
+    /// with bounds in `value` (min) and `max_value` (max). For `BaseOverride`, `flags` may set
+    /// `FABLEX_PIPELINE_FLAG_WEAK`.
+    #[allow(clippy::type_complexity)]
+    pub pipeline_constant: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            seam: FablexStr,
+            phase: u32,
+            priority: i32,
+            flags: u32,
+            value: f64,
+            max_value: f64,
+            out_handle: *mut u64,
+        ) -> FablexStatus,
+    >,
 }
 
 impl FablexHostApi {
@@ -438,6 +549,9 @@ impl FablexHostApi {
             morph_get: None,
             morph_value: None,
             morph_clear: None,
+            pipeline_register: None,
+            pipeline_remove: None,
+            pipeline_constant: None,
         }
     }
 }

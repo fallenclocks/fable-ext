@@ -107,7 +107,7 @@ fn setup(model: &MeshModel) -> Setup {
     fs::create_dir_all(&mod_dir).unwrap();
     fs::write(
         mod_dir.join("manifest.json"),
-        json!({"schema_version": 1, "mod_id": MOD_ID, "name": "t", "version": "1.0.0", "abi_version": "0.2"})
+        json!({"schema_version": 1, "mod_id": MOD_ID, "name": "t", "version": "1.0.0", "abi_version": "0.3"})
             .to_string(),
     )
     .unwrap();

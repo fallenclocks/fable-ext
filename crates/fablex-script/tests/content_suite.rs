@@ -15,7 +15,7 @@ fn registry_and_bridge() -> (ContentRegistry, Arc<MockEngineBridge>) {
     std::fs::write(
         dir.join("manifest.json"),
         json!({"schema_version": 1, "mod_id": "arms", "name": "Arms", "version": "1.0.0",
-               "author": "T", "abi_version": "0.2"})
+               "author": "T", "abi_version": "0.3"})
         .to_string(),
     )
     .unwrap();

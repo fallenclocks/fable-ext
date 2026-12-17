@@ -1046,10 +1046,23 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         interop: Arc::clone(script_host.interop()),
         leases: Arc::clone(script_host.leases()),
         morphs: Arc::clone(script_host.morphs()),
+        pipelines: Arc::clone(script_host.pipelines()),
         interop_state: crate::native_interop::NativeInteropState::default(),
+        pipeline_state: crate::native_pipelines::NativePipelineState::default(),
     });
-    // Declared `provides` of every mod, so undeclared interfaces get FX-W110 for native too.
+    // Declared `provides` and `pipeline_overrides` of every mod, so native plugins can
+    // register interfaces and declared strong overrides during `on_register`.
     script_host.declare_interfaces(&rt.resolved_mods);
+    {
+        let order: Vec<String> = rt.resolved_mods.iter().map(|m| m.mod_id.clone()).collect();
+        script_host.pipelines().set_load_order(&order);
+        for m in &rt.resolved_mods {
+            script_host.pipelines().set_declared_overrides(
+                &m.mod_id,
+                m.manifest.pipeline_overrides.iter().cloned(),
+            );
+        }
+    }
     let resolved_mods = rt.resolved_mods.clone();
     let disabled_before_plugins = rt.disabled_mods.len();
     for resolved in &resolved_mods {

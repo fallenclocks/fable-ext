@@ -169,7 +169,7 @@ fn schema_parity_valid_and_invalid_fixtures() {
         "name": "Combat Overhaul",
         "version": "1.2.3",
         "author": "Author",
-        "abi_version": "0.2",
+        "abi_version": "0.3",
         "required_domains": {
             "combat": "0.1.0",
             "character": "0.1.0"
@@ -208,7 +208,7 @@ fn schema_parity_valid_and_invalid_fixtures() {
         "name": "Bad",
         "version": "1.0.0",
         "author": "A",
-        "abi_version": "0.2"
+        "abi_version": "0.3"
     });
     assert!(!manifest_validator.is_valid(&bad_mod_id));
     let err = ModManifest::from_json_value(bad_mod_id, None, None).unwrap_err();
