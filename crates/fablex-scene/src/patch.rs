@@ -5,13 +5,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
+use fablex_bridge_api::value_pipeline::{
+    resolve as resolve_phased_value, FixedTrace, Op as ValueOp, Phase as ValuePhase,
+    PhasedContribution, ValueDomain,
+};
 use fablex_bridge_api::VPath;
 use serde::{Deserialize, Serialize};
 
 use crate::data_doc::{
-    apply_add, apply_clamp, apply_multiply, attr_map_from_patch_json, coerce_json_value,
-    data_node_from_patch_json, is_numeric_or_vec3_json, is_scalar_or_vec3_json,
-    parse_numeric_operand, DataDocument, DataNode, TypedValue, ValueType,
+    attr_map_from_patch_json, coerce_json_value, data_node_from_patch_json,
+    is_numeric_or_vec3_json, is_scalar_or_vec3_json, parse_numeric_operand, DataDocument, DataNode,
+    NumericOperand, TypedValue, ValueType,
 };
 use crate::diagnostics::{Diagnostic, ErrorCode, Severity};
 use crate::manifest::is_canonical_uint;
@@ -882,8 +886,8 @@ struct TargetConflictTracker {
     target_vpath: VPath,
     file_exclusive_owner: Option<String>,
     file_patchers: BTreeSet<String>,
-    op_exclusive_claims: Vec<(String, KeyedPath)>,
-    op_touches: Vec<(String, KeyedPath)>,
+    op_exclusive_claims: Vec<(usize, String, KeyedPath)>,
+    op_touches: Vec<(usize, String, KeyedPath)>,
     last_set_writers: BTreeMap<String, String>,
     removed_subtrees: Vec<(String, KeyedPath)>,
     appended_keys: BTreeMap<String, Vec<(String, String)>>,
@@ -982,13 +986,14 @@ impl TargetConflictTracker {
 
     fn check_and_record_op_ownership(
         &mut self,
+        load_index: usize,
         mod_id: &str,
         op: &PatchOperation,
         loc: Option<&str>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> bool {
         // 1. Check against prior exclusive op claims by another mod.
-        for (owner, claim_path) in &self.op_exclusive_claims {
+        for (_, owner, claim_path) in &self.op_exclusive_claims {
             if owner != mod_id && op.path.overlaps(claim_path) {
                 diagnostics.push(make_e209(
                     owner,
@@ -1001,10 +1006,10 @@ impl TargetConflictTracker {
             }
         }
 
-        // 2. If this op is exclusive, check against prior touches by another mod.
+        // 2. If this op is exclusive, check against earlier-or-equal load-order touches by another mod.
         if op.exclusive {
-            for (earlier, prev_path) in &self.op_touches {
-                if earlier != mod_id && op.path.overlaps(prev_path) {
+            for (earlier_idx, earlier, prev_path) in &self.op_touches {
+                if *earlier_idx <= load_index && earlier != mod_id && op.path.overlaps(prev_path) {
                     diagnostics.push(make_e209(
                         earlier,
                         mod_id,
@@ -1013,15 +1018,16 @@ impl TargetConflictTracker {
                         loc,
                     ));
                     self.op_exclusive_claims
-                        .push((mod_id.to_owned(), op.path.clone()));
+                        .push((load_index, mod_id.to_owned(), op.path.clone()));
                     return false;
                 }
             }
             self.op_exclusive_claims
-                .push((mod_id.to_owned(), op.path.clone()));
+                .push((load_index, mod_id.to_owned(), op.path.clone()));
         }
 
-        self.op_touches.push((mod_id.to_owned(), op.path.clone()));
+        self.op_touches
+            .push((load_index, mod_id.to_owned(), op.path.clone()));
         true
     }
 
@@ -1078,12 +1084,22 @@ impl TargetConflictTracker {
 }
 
 /// Composable keyed-path patch engine and conflict analyzer (`fablex-scene`).
+///
+/// Applies patches in two passes (§5.2):
+/// 1. **Pass 1 (Structural):** `append`, `prepend`, `insert_before`, `insert_after`,
+///    element `remove`, and creating `upsert` run in load order.
+/// 2. **Pass 2 (Attributes):** every selector and `when` guard runs against the Pass 1
+///    document snapshot with untouched attribute values, and each `(node, attribute)` cell
+///    is resolved by the phased value law (`BaseOverride -> Additive -> Multiplicative ->
+///    Clamp`, via [`fablex_bridge_api::value_pipeline::resolve`]).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct PatchEngine;
 
 impl PatchEngine {
-    /// Applies ordered `patches` onto a concrete `base_doc`, tracking conflicts (`FX-E202`,
-    /// `FX-E205`, `FX-E209`, `FX-E214`, `FX-E215`, `FX-E216`) and building full [`ProvenanceTrace`].
+    /// Applies ordered `patches` onto a concrete `base_doc` in two passes (structural then
+    /// phase-ordered attribute resolution), tracking conflicts (`FX-E202`, `FX-E205`,
+    /// `FX-E209`, `FX-E214`, `FX-E215`, `FX-E216`) and building phase-ordered
+    /// [`ProvenanceTrace`]s.
     #[must_use]
     pub fn apply_to_document(
         target_vpath: &VPath,
@@ -1097,7 +1113,9 @@ impl PatchEngine {
         let mut diagnostics = Vec::new();
         let mut tracker = TargetConflictTracker::new(target_vpath.clone());
 
-        for patch in patches {
+        // Validate documents and check file-level exclusivity once in load order.
+        let mut accepted: Vec<(usize, &ModPatch)> = Vec::new();
+        for (p_idx, patch) in patches.iter().enumerate() {
             let loc = patch.source_location.as_deref();
             if let Err((code, msg)) = patch.document.validate() {
                 let mut diag = Diagnostic::new(
@@ -1123,27 +1141,122 @@ impl PatchEngine {
             ) {
                 continue;
             }
+            accepted.push((p_idx, patch));
+        }
 
-            for op in &patch.document.operations {
+        // ---------------------------------------------------------------------
+        // Pass 1: Structural operations in load order.
+        // ---------------------------------------------------------------------
+        let mut handled_in_pass1: BTreeSet<(usize, usize)> = BTreeSet::new();
+        let mut existing_upserts: BTreeSet<(usize, usize)> = BTreeSet::new();
+
+        for &(p_idx, patch) in &accepted {
+            let loc = patch.source_location.as_deref();
+            for (op_idx, op) in patch.document.operations.iter().enumerate() {
+                let is_structural = match op.op {
+                    PatchOpKind::Append
+                    | PatchOpKind::Prepend
+                    | PatchOpKind::InsertBefore
+                    | PatchOpKind::InsertAfter
+                    | PatchOpKind::Upsert => true,
+                    PatchOpKind::Remove => op.path.target_attr().is_none(),
+                    PatchOpKind::Set
+                    | PatchOpKind::Add
+                    | PatchOpKind::Multiply
+                    | PatchOpKind::Clamp
+                    | PatchOpKind::MergeAttrs => false,
+                };
+                if !is_structural {
+                    continue;
+                }
+
                 if let Some(ref guard) = op.when {
                     if !guard
                         .eval_against_doc(loaded_mods, game_build, &doc)
                         .may_execute()
                     {
+                        handled_in_pass1.insert((p_idx, op_idx));
                         continue;
                     }
                 }
 
                 if !tracker.check_removed_subtree(&patch.mod_id, op, loc, &mut diagnostics) {
+                    handled_in_pass1.insert((p_idx, op_idx));
                     continue;
                 }
 
-                if !tracker.check_and_record_op_ownership(&patch.mod_id, op, loc, &mut diagnostics)
-                {
+                if !tracker.check_and_record_op_ownership(
+                    p_idx,
+                    &patch.mod_id,
+                    op,
+                    loc,
+                    &mut diagnostics,
+                ) {
+                    handled_in_pass1.insert((p_idx, op_idx));
                     continue;
                 }
 
-                apply_single_op_to_doc(
+                if op.op == PatchOpKind::Upsert {
+                    let existing_matches = op.path.resolve_node_paths(&doc);
+                    if existing_matches.is_empty() {
+                        apply_creating_upsert_pass1(
+                            &mut doc,
+                            &patch.mod_id,
+                            op,
+                            loc,
+                            &tracker,
+                            &mut provenance,
+                            &mut diagnostics,
+                        );
+                        handled_in_pass1.insert((p_idx, op_idx));
+                    } else {
+                        let match_count = existing_matches.len();
+                        if !check_match_bounds(
+                            match_count,
+                            &patch.mod_id,
+                            op,
+                            tracker.target_vpath.as_str(),
+                            loc,
+                            &mut diagnostics,
+                        ) {
+                            handled_in_pass1.insert((p_idx, op_idx));
+                            continue;
+                        }
+                        let new_node =
+                            data_node_from_patch_json(op.value.as_ref().expect("validated"))
+                                .expect("validated");
+                        for path in &existing_matches {
+                            if let Some(node) = get_node_by_indices_mut(&mut doc.root, path) {
+                                node.tag = new_node.tag.clone();
+                                if !new_node.children.is_empty() {
+                                    node.children = new_node.children.clone();
+                                }
+                            }
+                        }
+                        if new_node.attributes.is_empty() {
+                            let canon = op.path.canonical_key();
+                            provenance.push_step(
+                                canon,
+                                ProvenanceStep {
+                                    mod_id: patch.mod_id.clone(),
+                                    op: PatchOpKind::Upsert,
+                                    path: canon.to_owned(),
+                                    transform: format!("upsert-update <{}>", new_node.tag),
+                                    before: None,
+                                    after: None,
+                                    comment: op.comment.clone(),
+                                },
+                            );
+                            handled_in_pass1.insert((p_idx, op_idx));
+                        } else {
+                            // Attributes of an existing-node upsert resolve as merge_attrs in Pass 2 (Rule 8).
+                            existing_upserts.insert((p_idx, op_idx));
+                        }
+                    }
+                    continue;
+                }
+
+                apply_structural_op_pass1(
                     &mut doc,
                     &patch.mod_id,
                     op,
@@ -1152,7 +1265,344 @@ impl PatchEngine {
                     &mut provenance,
                     &mut diagnostics,
                 );
+                handled_in_pass1.insert((p_idx, op_idx));
             }
+        }
+
+        // ---------------------------------------------------------------------
+        // Pass 2: Attribute operations evaluated against frozen Pass 1 snapshot.
+        // ---------------------------------------------------------------------
+        let snapshot = doc.clone();
+
+        struct StagedAttrOp<'a> {
+            mod_id: &'a str,
+            load_index: u32,
+            op_seq: u32,
+            op: &'a PatchOperation,
+            loc: Option<&'a str>,
+            matched_nodes: Vec<Vec<usize>>,
+        }
+
+        let mut staged: Vec<StagedAttrOp<'_>> = Vec::new();
+        let mut override_target_cells: BTreeSet<(Vec<usize>, String)> = BTreeSet::new();
+        let mut op_seq: u32 = 0;
+
+        for &(p_idx, patch) in &accepted {
+            let loc = patch.source_location.as_deref();
+            for (op_idx, op) in patch.document.operations.iter().enumerate() {
+                if handled_in_pass1.contains(&(p_idx, op_idx)) {
+                    continue;
+                }
+                let from_existing_upsert = existing_upserts.contains(&(p_idx, op_idx));
+
+                if !from_existing_upsert {
+                    if let Some(ref guard) = op.when {
+                        if !guard
+                            .eval_against_doc(loaded_mods, game_build, &snapshot)
+                            .may_execute()
+                        {
+                            continue;
+                        }
+                    }
+
+                    // Check against ALL Pass 1 node removals -> FX-E216 in either load order (Rule 5).
+                    if !tracker.check_removed_subtree(&patch.mod_id, op, loc, &mut diagnostics) {
+                        continue;
+                    }
+
+                    if !tracker.check_and_record_op_ownership(
+                        p_idx,
+                        &patch.mod_id,
+                        op,
+                        loc,
+                        &mut diagnostics,
+                    ) {
+                        continue;
+                    }
+                }
+
+                let matched_nodes = op.path.resolve_node_paths(&snapshot);
+
+                // Record which (node, attr) cells will receive an override in Pass 2 so
+                // arithmetic/remove ops on newly introduced attributes still find them.
+                match op.op {
+                    PatchOpKind::Set => {
+                        if let Some(attr) = op.path.target_attr() {
+                            for np in &matched_nodes {
+                                override_target_cells.insert((np.clone(), attr.to_owned()));
+                            }
+                        }
+                    }
+                    PatchOpKind::MergeAttrs => {
+                        if let Some(ref raw) = op.value {
+                            if let Ok(map) = attr_map_from_patch_json(raw) {
+                                for np in &matched_nodes {
+                                    for k in map.keys() {
+                                        override_target_cells.insert((np.clone(), k.clone()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    PatchOpKind::Upsert => {
+                        if let Some(ref raw) = op.value {
+                            if let Ok(node) = data_node_from_patch_json(raw) {
+                                for np in &matched_nodes {
+                                    for k in node.attributes.keys() {
+                                        override_target_cells.insert((np.clone(), k.clone()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+
+                op_seq = op_seq.saturating_add(1);
+                staged.push(StagedAttrOp {
+                    mod_id: &patch.mod_id,
+                    load_index: p_idx as u32,
+                    op_seq,
+                    op,
+                    loc,
+                    matched_nodes,
+                });
+            }
+        }
+
+        // Gather cell contributions after checking match bounds on the Pass 1 snapshot.
+        let mut cells: BTreeMap<(Vec<usize>, String), CellBucket<'_>> = BTreeMap::new();
+
+        for item in staged {
+            let op = item.op;
+            let effective_matches: Vec<Vec<usize>> = if let Some(attr_name) = op.path.target_attr()
+            {
+                if matches!(
+                    op.op,
+                    PatchOpKind::Add
+                        | PatchOpKind::Multiply
+                        | PatchOpKind::Clamp
+                        | PatchOpKind::Remove
+                ) {
+                    item.matched_nodes
+                        .into_iter()
+                        .filter(|p| {
+                            get_node_by_indices(&snapshot.root, p)
+                                .is_some_and(|n| n.attributes.contains_key(attr_name))
+                                || override_target_cells.contains(&(p.clone(), attr_name.to_owned()))
+                        })
+                        .collect()
+                } else {
+                    item.matched_nodes
+                }
+            } else {
+                item.matched_nodes
+            };
+
+            if !check_match_bounds(
+                effective_matches.len(),
+                item.mod_id,
+                op,
+                tracker.target_vpath.as_str(),
+                item.loc,
+                &mut diagnostics,
+            ) {
+                continue;
+            }
+
+            let canon = op.path.canonical_key().to_owned();
+            match op.op {
+                PatchOpKind::Set => {
+                    let attr = op.path.target_attr().expect("validated");
+                    let raw = op.value.as_ref().expect("validated").clone();
+                    for np in effective_matches {
+                        let bucket = cells
+                            .entry((np, attr.to_owned()))
+                            .or_insert_with(|| CellBucket::new(&canon, op.path.as_str()));
+                        bucket.contribs.push(CellContrib {
+                            mod_id: item.mod_id,
+                            load_index: item.load_index,
+                            op_seq: item.op_seq,
+                            op_kind: PatchOpKind::Set,
+                            op_ref: op,
+                            loc: item.loc,
+                            value_type: op.value_type,
+                            comment: op.comment.as_deref(),
+                            payload: CellPayload::Override {
+                                raw: raw.clone(),
+                                weak: false,
+                            },
+                        });
+                    }
+                }
+                PatchOpKind::MergeAttrs => {
+                    let map = attr_map_from_patch_json(op.value.as_ref().expect("validated"))
+                        .expect("validated");
+                    for np in effective_matches {
+                        for (k, raw_v) in &map {
+                            let attr_key = format!("{canon}/@{k}");
+                            let bucket = cells
+                                .entry((np.clone(), k.clone()))
+                                .or_insert_with(|| CellBucket::new(&attr_key, &attr_key));
+                            bucket.contribs.push(CellContrib {
+                                mod_id: item.mod_id,
+                                load_index: item.load_index,
+                                op_seq: item.op_seq,
+                                op_kind: PatchOpKind::MergeAttrs,
+                                op_ref: op,
+                                loc: item.loc,
+                                value_type: None,
+                                comment: op.comment.as_deref(),
+                                payload: CellPayload::Override {
+                                    raw: raw_v.clone(),
+                                    weak: false,
+                                },
+                            });
+                        }
+                    }
+                }
+                PatchOpKind::Upsert => {
+                    let node = data_node_from_patch_json(op.value.as_ref().expect("validated"))
+                        .expect("validated");
+                    for np in effective_matches {
+                        for (k, typed_v) in &node.attributes {
+                            let attr_key = format!("{canon}/@{k}");
+                            let bucket = cells
+                                .entry((np.clone(), k.clone()))
+                                .or_insert_with(|| CellBucket::new(&attr_key, &attr_key));
+                            bucket.contribs.push(CellContrib {
+                                mod_id: item.mod_id,
+                                load_index: item.load_index,
+                                op_seq: item.op_seq,
+                                op_kind: PatchOpKind::Upsert,
+                                op_ref: op,
+                                loc: item.loc,
+                                value_type: Some(typed_v.value_type()),
+                                comment: op.comment.as_deref(),
+                                payload: CellPayload::TypedOverride {
+                                    value: typed_v.clone(),
+                                    weak: false,
+                                },
+                            });
+                        }
+                    }
+                }
+                PatchOpKind::Remove => {
+                    let attr = op.path.target_attr().expect("attribute remove in pass 2");
+                    for np in effective_matches {
+                        let bucket = cells
+                            .entry((np, attr.to_owned()))
+                            .or_insert_with(|| CellBucket::new(&canon, op.path.as_str()));
+                        bucket.contribs.push(CellContrib {
+                            mod_id: item.mod_id,
+                            load_index: item.load_index,
+                            op_seq: item.op_seq,
+                            op_kind: PatchOpKind::Remove,
+                            op_ref: op,
+                            loc: item.loc,
+                            value_type: None,
+                            comment: op.comment.as_deref(),
+                            payload: CellPayload::RemoveAttr,
+                        });
+                    }
+                }
+                PatchOpKind::Add => {
+                    let attr = op.path.target_attr().expect("validated");
+                    let raw = op.value.as_ref().expect("validated");
+                    let operand = match parse_numeric_operand(raw) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            diagnostics.push(make_e202(item.mod_id, op, &e.to_string(), item.loc));
+                            continue;
+                        }
+                    };
+                    for np in effective_matches {
+                        let bucket = cells
+                            .entry((np, attr.to_owned()))
+                            .or_insert_with(|| CellBucket::new(&canon, op.path.as_str()));
+                        bucket.contribs.push(CellContrib {
+                            mod_id: item.mod_id,
+                            load_index: item.load_index,
+                            op_seq: item.op_seq,
+                            op_kind: PatchOpKind::Add,
+                            op_ref: op,
+                            loc: item.loc,
+                            value_type: op.value_type,
+                            comment: op.comment.as_deref(),
+                            payload: CellPayload::Add(operand, raw.clone()),
+                        });
+                    }
+                }
+                PatchOpKind::Multiply => {
+                    let attr = op.path.target_attr().expect("validated");
+                    let raw = op.value.as_ref().expect("validated");
+                    let operand = match parse_numeric_operand(raw) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            diagnostics.push(make_e202(item.mod_id, op, &e.to_string(), item.loc));
+                            continue;
+                        }
+                    };
+                    for np in effective_matches {
+                        let bucket = cells
+                            .entry((np, attr.to_owned()))
+                            .or_insert_with(|| CellBucket::new(&canon, op.path.as_str()));
+                        bucket.contribs.push(CellContrib {
+                            mod_id: item.mod_id,
+                            load_index: item.load_index,
+                            op_seq: item.op_seq,
+                            op_kind: PatchOpKind::Multiply,
+                            op_ref: op,
+                            loc: item.loc,
+                            value_type: op.value_type,
+                            comment: op.comment.as_deref(),
+                            payload: CellPayload::Multiply(operand, raw.clone()),
+                        });
+                    }
+                }
+                PatchOpKind::Clamp => {
+                    let attr = op.path.target_attr().expect("validated");
+                    for np in effective_matches {
+                        let bucket = cells
+                            .entry((np, attr.to_owned()))
+                            .or_insert_with(|| CellBucket::new(&canon, op.path.as_str()));
+                        bucket.contribs.push(CellContrib {
+                            mod_id: item.mod_id,
+                            load_index: item.load_index,
+                            op_seq: item.op_seq,
+                            op_kind: PatchOpKind::Clamp,
+                            op_ref: op,
+                            loc: item.loc,
+                            value_type: op.value_type,
+                            comment: op.comment.as_deref(),
+                            payload: CellPayload::Clamp {
+                                min: op.min,
+                                max: op.max,
+                            },
+                        });
+                    }
+                }
+                PatchOpKind::Append
+                | PatchOpKind::Prepend
+                | PatchOpKind::InsertBefore
+                | PatchOpKind::InsertAfter => unreachable!("handled in pass 1"),
+            }
+        }
+
+        // Resolve every cell through the phased value law.
+        for ((node_path, attr_name), bucket) in cells {
+            let base_val = get_node_by_indices(&snapshot.root, &node_path)
+                .and_then(|n| n.attributes.get(&attr_name).cloned());
+            resolve_cell(
+                &mut doc,
+                &node_path,
+                &attr_name,
+                base_val,
+                bucket,
+                target_vpath.as_str(),
+                &mut provenance,
+                &mut diagnostics,
+            );
         }
 
         PatchApplyResult {
@@ -1164,7 +1614,7 @@ impl PatchEngine {
 
     /// Simulates ordered `patches` symbolically when no base `.bxml` file is present on disk
     /// (used by `fablex check` to verify `FX-E201`, `FX-E202`, `FX-E205`, `FX-E209`, `FX-E216`,
-    /// and record symbolic provenance).
+    /// and record phase-ordered symbolic provenance).
     #[must_use]
     pub fn simulate_without_base(
         target_vpath: &VPath,
@@ -1176,6 +1626,7 @@ impl PatchEngine {
         let mut diagnostics = Vec::new();
         let mut tracker = TargetConflictTracker::new(target_vpath.clone());
 
+        let mut accepted: Vec<&ModPatch> = Vec::new();
         for patch in patches {
             let loc = patch.source_location.as_deref();
             if let Err((code, msg)) = patch.document.validate() {
@@ -1202,24 +1653,127 @@ impl PatchEngine {
             ) {
                 continue;
             }
+            accepted.push(patch);
+        }
 
+        // Pass 1: Structural operations.
+        for (p_idx, patch) in accepted.iter().enumerate() {
+            let loc = patch.source_location.as_deref();
             for op in &patch.document.operations {
+                let is_structural = match op.op {
+                    PatchOpKind::Append
+                    | PatchOpKind::Prepend
+                    | PatchOpKind::InsertBefore
+                    | PatchOpKind::InsertAfter
+                    | PatchOpKind::Upsert => true,
+                    PatchOpKind::Remove => op.path.target_attr().is_none(),
+                    PatchOpKind::Set
+                    | PatchOpKind::Add
+                    | PatchOpKind::Multiply
+                    | PatchOpKind::Clamp
+                    | PatchOpKind::MergeAttrs => false,
+                };
+                if !is_structural {
+                    continue;
+                }
                 if let Some(ref guard) = op.when {
                     if !guard.eval_symbolic(loaded_mods, game_build).may_execute() {
                         continue;
                     }
                 }
-
                 if !tracker.check_removed_subtree(&patch.mod_id, op, loc, &mut diagnostics) {
                     continue;
                 }
-
-                if !tracker.check_and_record_op_ownership(&patch.mod_id, op, loc, &mut diagnostics)
-                {
+                if !tracker.check_and_record_op_ownership(
+                    p_idx,
+                    &patch.mod_id,
+                    op,
+                    loc,
+                    &mut diagnostics,
+                ) {
                     continue;
                 }
 
                 let canon = op.path.canonical_key().to_owned();
+                if op.op == PatchOpKind::Remove {
+                    tracker.record_remove(&patch.mod_id, op.path.clone());
+                    provenance.push_step(
+                        &canon,
+                        ProvenanceStep {
+                            mod_id: patch.mod_id.clone(),
+                            op: PatchOpKind::Remove,
+                            path: canon.clone(),
+                            transform: "remove".to_owned(),
+                            before: None,
+                            after: None,
+                            comment: op.comment.clone(),
+                        },
+                    );
+                } else if let Some(ref val) = op.value {
+                    if let Ok(node) = data_node_from_patch_json(val) {
+                        if op.op == PatchOpKind::Append {
+                            tracker.record_append(&canon, &patch.mod_id, &node);
+                        }
+                        provenance.push_step(
+                            &canon,
+                            ProvenanceStep {
+                                mod_id: patch.mod_id.clone(),
+                                op: op.op,
+                                path: canon.clone(),
+                                transform: format!("{} <{}>", op.op, node.tag),
+                                before: None,
+                                after: None,
+                                comment: op.comment.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Attribute operations (with phase-ordered symbolic provenance).
+        let mut sym_steps: BTreeMap<String, Vec<(u8, usize, ProvenanceStep)>> = BTreeMap::new();
+        let mut seq = 0usize;
+
+        for (p_idx, patch) in accepted.iter().enumerate() {
+            let loc = patch.source_location.as_deref();
+            for op in &patch.document.operations {
+                let is_attr = match op.op {
+                    PatchOpKind::Set
+                    | PatchOpKind::Add
+                    | PatchOpKind::Multiply
+                    | PatchOpKind::Clamp
+                    | PatchOpKind::MergeAttrs => true,
+                    PatchOpKind::Remove => op.path.target_attr().is_some(),
+                    PatchOpKind::Append
+                    | PatchOpKind::Prepend
+                    | PatchOpKind::InsertBefore
+                    | PatchOpKind::InsertAfter
+                    | PatchOpKind::Upsert => false,
+                };
+                if !is_attr {
+                    continue;
+                }
+                if let Some(ref guard) = op.when {
+                    if !guard.eval_symbolic(loaded_mods, game_build).may_execute() {
+                        continue;
+                    }
+                }
+                if !tracker.check_removed_subtree(&patch.mod_id, op, loc, &mut diagnostics) {
+                    continue;
+                }
+                if !tracker.check_and_record_op_ownership(
+                    p_idx,
+                    &patch.mod_id,
+                    op,
+                    loc,
+                    &mut diagnostics,
+                ) {
+                    continue;
+                }
+
+                let canon = op.path.canonical_key().to_owned();
+                seq += 1;
                 match op.op {
                     PatchOpKind::Set => {
                         tracker.record_set_or_merge_lww(
@@ -1234,18 +1788,19 @@ impl PatchEngine {
                             .as_ref()
                             .map(|v| format!("set {v}"))
                             .unwrap_or_else(|| "set".to_owned());
-                        provenance.push_step(
-                            &canon,
+                        sym_steps.entry(canon.clone()).or_default().push((
+                            ValuePhase::BaseOverride as u8,
+                            seq,
                             ProvenanceStep {
                                 mod_id: patch.mod_id.clone(),
                                 op: op.op,
-                                path: canon.clone(),
+                                path: canon,
                                 transform: desc,
                                 before: None,
                                 after: op.value.as_ref().map(ToString::to_string),
                                 comment: op.comment.clone(),
                             },
-                        );
+                        ));
                     }
                     PatchOpKind::MergeAttrs => {
                         if let Some(ref val) = op.value {
@@ -1259,95 +1814,96 @@ impl PatchEngine {
                                         loc,
                                         &mut diagnostics,
                                     );
-                                    provenance.push_step(
-                                        &attr_key,
+                                    sym_steps.entry(attr_key.clone()).or_default().push((
+                                        ValuePhase::BaseOverride as u8,
+                                        seq,
                                         ProvenanceStep {
                                             mod_id: patch.mod_id.clone(),
                                             op: PatchOpKind::MergeAttrs,
-                                            path: attr_key.clone(),
+                                            path: attr_key,
                                             transform: format!("merge @{k}={v}"),
                                             before: None,
                                             after: Some(v.to_string()),
                                             comment: op.comment.clone(),
                                         },
-                                    );
+                                    ));
                                 }
                             }
                         }
                     }
                     PatchOpKind::Remove => {
-                        tracker.record_remove(&patch.mod_id, op.path.clone());
-                        provenance.push_step(
+                        tracker.record_set_or_merge_lww(
+                            &patch.mod_id,
                             &canon,
+                            op.path.as_str(),
+                            loc,
+                            &mut diagnostics,
+                        );
+                        sym_steps.entry(canon.clone()).or_default().push((
+                            ValuePhase::BaseOverride as u8,
+                            seq,
                             ProvenanceStep {
                                 mod_id: patch.mod_id.clone(),
                                 op: PatchOpKind::Remove,
-                                path: canon.clone(),
+                                path: canon,
                                 transform: "remove".to_owned(),
                                 before: None,
                                 after: None,
                                 comment: op.comment.clone(),
                             },
-                        );
-                    }
-                    PatchOpKind::Append
-                    | PatchOpKind::Prepend
-                    | PatchOpKind::InsertBefore
-                    | PatchOpKind::InsertAfter
-                    | PatchOpKind::Upsert => {
-                        if let Some(ref val) = op.value {
-                            if let Ok(node) = data_node_from_patch_json(val) {
-                                if op.op == PatchOpKind::Append {
-                                    tracker.record_append(&canon, &patch.mod_id, &node);
-                                }
-                                provenance.push_step(
-                                    &canon,
-                                    ProvenanceStep {
-                                        mod_id: patch.mod_id.clone(),
-                                        op: op.op,
-                                        path: canon.clone(),
-                                        transform: format!("{} <{}>", op.op, node.tag),
-                                        before: None,
-                                        after: None,
-                                        comment: op.comment.clone(),
-                                    },
-                                );
-                            }
-                        }
+                        ));
                     }
                     PatchOpKind::Add | PatchOpKind::Multiply | PatchOpKind::Clamp => {
-                        let transform = match op.op {
-                            PatchOpKind::Add => format!(
-                                "+{}",
-                                op.value
-                                    .as_ref()
-                                    .map(ToString::to_string)
-                                    .unwrap_or_default()
+                        let (phase, transform) = match op.op {
+                            PatchOpKind::Add => (
+                                ValuePhase::Additive as u8,
+                                format!(
+                                    "+{}",
+                                    op.value
+                                        .as_ref()
+                                        .map(ToString::to_string)
+                                        .unwrap_or_default()
+                                ),
                             ),
-                            PatchOpKind::Multiply => format!(
-                                "*{}",
-                                op.value
-                                    .as_ref()
-                                    .map(ToString::to_string)
-                                    .unwrap_or_default()
+                            PatchOpKind::Multiply => (
+                                ValuePhase::Multiplicative as u8,
+                                format!(
+                                    "*{}",
+                                    op.value
+                                        .as_ref()
+                                        .map(ToString::to_string)
+                                        .unwrap_or_default()
+                                ),
                             ),
-                            PatchOpKind::Clamp => format!("clamp({:?}..={:?})", op.min, op.max),
+                            PatchOpKind::Clamp => (
+                                ValuePhase::Clamp as u8,
+                                format!("clamp({:?}..={:?})", op.min, op.max),
+                            ),
                             _ => unreachable!(),
                         };
-                        provenance.push_step(
-                            &canon,
+                        sym_steps.entry(canon.clone()).or_default().push((
+                            phase,
+                            seq,
                             ProvenanceStep {
                                 mod_id: patch.mod_id.clone(),
                                 op: op.op,
-                                path: canon.clone(),
+                                path: canon,
                                 transform,
                                 before: None,
                                 after: None,
                                 comment: op.comment.clone(),
                             },
-                        );
+                        ));
                     }
+                    _ => {}
                 }
+            }
+        }
+
+        for (key, mut list) in sym_steps {
+            list.sort_by_key(|(phase, s, _)| (*phase, *s));
+            for (_, _, step) in list {
+                provenance.push_step(&key, step);
             }
         }
 
@@ -1359,7 +1915,724 @@ impl PatchEngine {
     }
 }
 
-fn apply_single_op_to_doc(
+enum CellPayload {
+    Override { raw: serde_json::Value, weak: bool },
+    TypedOverride { value: TypedValue, weak: bool },
+    RemoveAttr,
+    Add(NumericOperand, serde_json::Value),
+    Multiply(NumericOperand, serde_json::Value),
+    Clamp { min: Option<f64>, max: Option<f64> },
+}
+
+struct CellContrib<'a> {
+    mod_id: &'a str,
+    load_index: u32,
+    op_seq: u32,
+    op_kind: PatchOpKind,
+    op_ref: &'a PatchOperation,
+    loc: Option<&'a str>,
+    value_type: Option<ValueType>,
+    comment: Option<&'a str>,
+    payload: CellPayload,
+}
+
+struct CellBucket<'a> {
+    canon_key: String,
+    display_target: String,
+    contribs: Vec<CellContrib<'a>>,
+}
+
+impl<'a> CellBucket<'a> {
+    fn new(canon_key: &str, display_target: &str) -> Self {
+        Self {
+            canon_key: canon_key.to_owned(),
+            display_target: display_target.to_owned(),
+            contribs: Vec::new(),
+        }
+    }
+}
+
+enum CoercedOverride {
+    Value(TypedValue),
+    Absent,
+}
+
+struct ValidOverride<'a> {
+    mod_id: &'a str,
+    load_index: u32,
+    op_seq: u32,
+    weak: bool,
+    op_kind: PatchOpKind,
+    loc: Option<&'a str>,
+    comment: Option<&'a str>,
+    outcome: CoercedOverride,
+}
+
+impl ValidOverride<'_> {
+    fn vec3_lanes(&self) -> Option<[f32; 3]> {
+        match self.outcome {
+            CoercedOverride::Value(TypedValue::Vec3(v)) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_cell(
+    doc: &mut DataDocument,
+    node_path: &[usize],
+    attr_name: &str,
+    base_val: Option<TypedValue>,
+    bucket: CellBucket<'_>,
+    target_vpath: &str,
+    provenance: &mut ProvenanceTrace,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    provenance.record_base(&bucket.canon_key, base_val.as_ref());
+    let base_type = base_val.as_ref().map(TypedValue::value_type);
+
+    let mut overrides: Vec<ValidOverride<'_>> = Vec::new();
+    let mut modifiers: Vec<usize> = Vec::new();
+
+    for (idx, c) in bucket.contribs.iter().enumerate() {
+        match &c.payload {
+            CellPayload::Override { raw, weak } => {
+                match coerce_json_value(raw, c.value_type, base_type) {
+                    Ok(tv) => overrides.push(ValidOverride {
+                        mod_id: c.mod_id,
+                        load_index: c.load_index,
+                        op_seq: c.op_seq,
+                        weak: *weak,
+                        op_kind: c.op_kind,
+                        loc: c.loc,
+                        comment: c.comment,
+                        outcome: CoercedOverride::Value(tv),
+                    }),
+                    Err(e) => {
+                        diagnostics.push(make_e202(c.mod_id, c.op_ref, &e.to_string(), c.loc));
+                    }
+                }
+            }
+            CellPayload::TypedOverride { value, weak } => {
+                overrides.push(ValidOverride {
+                    mod_id: c.mod_id,
+                    load_index: c.load_index,
+                    op_seq: c.op_seq,
+                    weak: *weak,
+                    op_kind: c.op_kind,
+                    loc: c.loc,
+                    comment: c.comment,
+                    outcome: CoercedOverride::Value(value.clone()),
+                });
+            }
+            CellPayload::RemoveAttr => {
+                overrides.push(ValidOverride {
+                    mod_id: c.mod_id,
+                    load_index: c.load_index,
+                    op_seq: c.op_seq,
+                    weak: false,
+                    op_kind: c.op_kind,
+                    loc: c.loc,
+                    comment: c.comment,
+                    outcome: CoercedOverride::Absent,
+                });
+            }
+            CellPayload::Add(..) | CellPayload::Multiply(..) | CellPayload::Clamp { .. } => {
+                modifiers.push(idx);
+            }
+        }
+    }
+
+    // Pick winning override: strong beats weak, then later (load_index, op_seq) wins.
+    let winner_pos = overrides
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, o)| (!o.weak, o.load_index, o.op_seq))
+        .map(|(i, _)| i);
+
+    // Emit FX-E205 (Info) for distinct rival mods whose equal-strength override lost to winner.
+    if let Some(w_idx) = winner_pos {
+        let winner = &overrides[w_idx];
+        let mut reported_rivals: BTreeSet<&str> = BTreeSet::new();
+        for o in &overrides {
+            if o.weak == winner.weak
+                && o.mod_id != winner.mod_id
+                && reported_rivals.insert(o.mod_id)
+            {
+                let mut diag = Diagnostic::new(
+                    ErrorCode::FxE205,
+                    Severity::Info,
+                    format!(
+                        "Last-Writer-Wins override on '{}': '{}' overrides '{}'",
+                        bucket.display_target, winner.mod_id, o.mod_id
+                    ),
+                    vec![o.mod_id.to_owned(), winner.mod_id.to_owned()],
+                    format!(
+                        "Both '{}' and '{}' override '{}' in '{target_vpath}'; '{}' wins because it loads later.",
+                        o.mod_id, winner.mod_id, bucket.display_target, winner.mod_id
+                    ),
+                    format!(
+                        "No action required if '{}' should take precedence; otherwise adjust load-order priority or use composable add/multiply patches.",
+                        winner.mod_id
+                    ),
+                );
+                if let Some(l) = winner.loc {
+                    diag = diag.with_location(l);
+                }
+                diagnostics.push(diag);
+            }
+        }
+    }
+
+    // Case 1: Winning override is `remove` -> attribute becomes absent; drop numeric ops cleanly.
+    if let Some(w_idx) = winner_pos {
+        let winner = &overrides[w_idx];
+        if matches!(winner.outcome, CoercedOverride::Absent) {
+            if let Some(node) = get_node_by_indices_mut(&mut doc.root, node_path) {
+                node.attributes.remove(attr_name);
+            }
+            provenance.push_step(
+                &bucket.canon_key,
+                ProvenanceStep {
+                    mod_id: winner.mod_id.to_owned(),
+                    op: PatchOpKind::Remove,
+                    path: bucket.canon_key.clone(),
+                    transform: "remove".to_owned(),
+                    before: base_val.as_ref().map(TypedValue::display_compact),
+                    after: None,
+                    comment: winner.comment.map(str::to_owned),
+                },
+            );
+            for &m_idx in &modifiers {
+                let mc = &bucket.contribs[m_idx];
+                if mc.mod_id != winner.mod_id {
+                    let mut diag = Diagnostic::new(
+                        ErrorCode::FxE216,
+                        Severity::Warning,
+                        format!(
+                            "Numeric op '{}' in '{}' dropped because '{}' removed '{}'",
+                            mc.op_kind, mc.mod_id, winner.mod_id, bucket.display_target
+                        ),
+                        vec![winner.mod_id.to_owned(), mc.mod_id.to_owned()],
+                        format!(
+                            "Mod '{}' removed attribute '{}' in '{target_vpath}', so '{}' cannot apply '{}' (skipped without fabricating a base).",
+                            winner.mod_id, bucket.display_target, mc.mod_id, mc.op_kind
+                        ),
+                        "Adjust load order, guard with `when`, or disable one of the conflicting mods.",
+                    );
+                    if let Some(l) = mc.loc {
+                        diag = diag.with_location(l);
+                    }
+                    diagnostics.push(diag);
+                }
+            }
+            return;
+        }
+    }
+
+    // Determine effective starting value (winning override or base) and target type.
+    let winning_tv: Option<&TypedValue> = winner_pos.and_then(|i| match &overrides[i].outcome {
+        CoercedOverride::Value(v) => Some(v),
+        CoercedOverride::Absent => None,
+    });
+    let Some(effective_start) = winning_tv.or(base_val.as_ref()) else {
+        // Every override failed coercion and there was no base attribute.
+        return;
+    };
+
+    let mut target_type = effective_start.value_type();
+    if target_type == ValueType::I32
+        && modifiers
+            .iter()
+            .any(|&i| bucket.contribs[i].value_type == Some(ValueType::F32))
+    {
+        target_type = ValueType::F32;
+    }
+
+    // Case 2: Non-numeric cell accepts only overrides; numeric ops emit FX-E202.
+    if matches!(
+        target_type,
+        ValueType::Bool | ValueType::String | ValueType::Hash
+    ) {
+        if let Some(w_idx) = winner_pos {
+            let winner = &overrides[w_idx];
+            if let CoercedOverride::Value(ref tv) = winner.outcome {
+                let after_str = tv.display_compact();
+                if let Some(node) = get_node_by_indices_mut(&mut doc.root, node_path) {
+                    node.attributes.insert(attr_name.to_owned(), tv.clone());
+                }
+                let transform = override_transform(winner.op_kind, attr_name, &after_str);
+                provenance.push_step(
+                    &bucket.canon_key,
+                    ProvenanceStep {
+                        mod_id: winner.mod_id.to_owned(),
+                        op: winner.op_kind,
+                        path: bucket.canon_key.clone(),
+                        transform,
+                        before: base_val.as_ref().map(TypedValue::display_compact),
+                        after: Some(after_str),
+                        comment: winner.comment.map(str::to_owned),
+                    },
+                );
+            }
+        }
+        for &m_idx in &modifiers {
+            let mc = &bucket.contribs[m_idx];
+            diagnostics.push(make_e202(
+                mc.mod_id,
+                mc.op_ref,
+                &format!(
+                    "cannot apply numeric '{}' to non-numeric attribute of type {target_type}",
+                    mc.op_kind
+                ),
+                mc.loc,
+            ));
+        }
+        return;
+    }
+
+    // Case 3: Numeric cell (`I32`, `F32`, or `Vec3`) resolved via `value_pipeline::resolve`.
+    let mut valid_modifiers: Vec<usize> = Vec::with_capacity(modifiers.len());
+    for m_idx in modifiers {
+        let mc = &bucket.contribs[m_idx];
+        if let Some(h) = mc.value_type {
+            let compat = h == target_type
+                || (h == ValueType::F32 && target_type == ValueType::I32)
+                || (h == ValueType::I32
+                    && target_type == ValueType::F32
+                    && base_type == Some(ValueType::I32));
+            if !compat {
+                diagnostics.push(make_e202(
+                    mc.mod_id,
+                    mc.op_ref,
+                    &format!("field has type {target_type}, incompatible with explicit value_type {h}"),
+                    mc.loc,
+                ));
+                continue;
+            }
+        }
+        match &mc.payload {
+            CellPayload::Add(NumericOperand::Vec3(_), _)
+            | CellPayload::Multiply(NumericOperand::Vec3(_), _)
+                if target_type != ValueType::Vec3 =>
+            {
+                diagnostics.push(make_e202(
+                    mc.mod_id,
+                    mc.op_ref,
+                    &format!(
+                        "cannot apply vec3 operand '{}' to scalar attribute of type {target_type}",
+                        mc.op_kind
+                    ),
+                    mc.loc,
+                ));
+                continue;
+            }
+            CellPayload::Add(NumericOperand::Scalar(d), _)
+                if target_type == ValueType::I32
+                    && mc.value_type == Some(ValueType::I32)
+                    && d.fract() != 0.0 =>
+            {
+                diagnostics.push(make_e202(
+                    mc.mod_id,
+                    mc.op_ref,
+                    &format!("cannot add non-integral delta {d} to i32 attribute"),
+                    mc.loc,
+                ));
+                continue;
+            }
+            _ => {}
+        }
+        valid_modifiers.push(m_idx);
+    }
+
+    if target_type == ValueType::Vec3 {
+        resolve_vec3_cell(
+            doc,
+            node_path,
+            attr_name,
+            base_val.as_ref(),
+            winner_pos.map(|i| &overrides[i]),
+            &valid_modifiers,
+            &bucket,
+            provenance,
+        );
+        return;
+    }
+
+    // Scalar numeric cell (`I32` or `F32`).
+    let domain = match target_type {
+        ValueType::I32 => ValueDomain::integer(i32::MIN as i64, i32::MAX as i64),
+        ValueType::F32 => ValueDomain::float(f64::from(f32::MIN), f64::from(f32::MAX)),
+        _ => unreachable!(),
+    };
+    let base_num = match base_val.as_ref() {
+        Some(TypedValue::I32(i)) => f64::from(*i),
+        Some(TypedValue::F32(f)) => f64::from(*f),
+        _ => 0.0,
+    };
+
+    struct StepMeta<'a> {
+        mod_id: &'a str,
+        op_kind: PatchOpKind,
+        comment: Option<&'a str>,
+        op_value: ValueOp,
+        load_index: u32,
+        raw_label: String,
+    }
+
+    let mut metas: Vec<StepMeta<'_>> = Vec::new();
+    for o in &overrides {
+        if let CoercedOverride::Value(ref tv) = o.outcome {
+            let num = match tv {
+                TypedValue::I32(i) => f64::from(*i),
+                TypedValue::F32(f) => f64::from(*f),
+                _ => continue,
+            };
+            metas.push(StepMeta {
+                mod_id: o.mod_id,
+                op_kind: o.op_kind,
+                comment: o.comment,
+                op_value: ValueOp::Override {
+                    value: num,
+                    priority: 0,
+                    weak: o.weak,
+                },
+                load_index: o.op_seq,
+                raw_label: override_transform(o.op_kind, attr_name, &tv.display_compact()),
+            });
+        }
+    }
+    for &m_idx in &valid_modifiers {
+        let mc = &bucket.contribs[m_idx];
+        let (op_value, raw_label) = match &mc.payload {
+            CellPayload::Add(NumericOperand::Scalar(d), raw) => (ValueOp::Add(*d), format!("+{raw}")),
+            CellPayload::Multiply(NumericOperand::Scalar(f), raw) => {
+                (ValueOp::Multiply(*f), format!("*{raw}"))
+            }
+            CellPayload::Clamp { min, max } => (
+                ValueOp::Clamp {
+                    min: *min,
+                    max: *max,
+                },
+                format!("clamp({min:?}..={max:?})"),
+            ),
+            _ => continue,
+        };
+        metas.push(StepMeta {
+            mod_id: mc.mod_id,
+            op_kind: mc.op_kind,
+            comment: mc.comment,
+            op_value,
+            load_index: mc.op_seq,
+            raw_label,
+        });
+    }
+
+    // Pre-sort `metas` in the exact canonical order that `resolve_phased_value` uses,
+    // so `trace.steps()` indices line up 1-to-1 with `metas` even for duplicate ops.
+    metas.sort_by(|a, b| {
+        a.mod_id
+            .cmp(b.mod_id)
+            .then_with(|| canonical_op_key(a.op_value).cmp(&canonical_op_key(b.op_value)))
+            .then_with(|| a.load_index.cmp(&b.load_index))
+    });
+
+    let mut phased: Vec<PhasedContribution<'_>> = metas
+        .iter()
+        .map(|m| PhasedContribution {
+            owner: m.mod_id,
+            load_index: m.load_index,
+            op: m.op_value,
+        })
+        .collect();
+
+    let mut trace = FixedTrace::<64>::default();
+    let res = resolve_phased_value(base_num, domain, &mut phased, Some(&mut trace));
+
+    let final_tv = match target_type {
+        ValueType::I32 => TypedValue::I32(res.value as i32),
+        ValueType::F32 => TypedValue::F32(res.value as f32),
+        _ => unreachable!(),
+    };
+    if let Some(node) = get_node_by_indices_mut(&mut doc.root, node_path) {
+        node.attributes.insert(attr_name.to_owned(), final_tv.clone());
+    }
+
+    // Record phase-ordered provenance steps.
+    let fmt_step_val = |v: f64| -> String {
+        match target_type {
+            ValueType::I32 => TypedValue::I32(v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32).display_compact(),
+            ValueType::F32 => TypedValue::F32(v as f32).display_compact(),
+            _ => v.to_string(),
+        }
+    };
+
+    let mut prev_str = base_val.as_ref().map(TypedValue::display_compact);
+    for &(step_idx, applied, value_after) in trace.steps() {
+        let meta = &metas[usize::from(step_idx)];
+        if !applied && meta.op_value.phase() == ValuePhase::BaseOverride {
+            continue;
+        }
+        let after_str = fmt_step_val(value_after);
+        let transform = match meta.op_value {
+            ValueOp::Override { .. } => meta.raw_label.clone(),
+            _ => format!("{} => {after_str}", meta.raw_label),
+        };
+        provenance.push_step(
+            &bucket.canon_key,
+            ProvenanceStep {
+                mod_id: meta.mod_id.to_owned(),
+                op: meta.op_kind,
+                path: bucket.canon_key.clone(),
+                transform,
+                before: prev_str.clone(),
+                after: Some(after_str.clone()),
+                comment: meta.comment.map(str::to_owned),
+            },
+        );
+        prev_str = Some(after_str);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_vec3_cell(
+    doc: &mut DataDocument,
+    node_path: &[usize],
+    attr_name: &str,
+    base_val: Option<&TypedValue>,
+    winning_override: Option<&ValidOverride<'_>>,
+    valid_modifiers: &[usize],
+    bucket: &CellBucket<'_>,
+    provenance: &mut ProvenanceTrace,
+) {
+    let base_lanes = match base_val {
+        Some(TypedValue::Vec3(v)) => [f64::from(v[0]), f64::from(v[1]), f64::from(v[2])],
+        _ => [0.0, 0.0, 0.0],
+    };
+    let domain = ValueDomain::float(f64::from(f32::MIN), f64::from(f32::MAX));
+    let mut final_lanes = [0.0f32; 3];
+
+    for lane in 0..3 {
+        let mut contribs: Vec<PhasedContribution<'_>> = Vec::new();
+        if let Some(ov) = winning_override {
+            if let Some(v) = ov.vec3_lanes() {
+                contribs.push(PhasedContribution {
+                    owner: ov.mod_id,
+                    load_index: ov.op_seq,
+                    op: ValueOp::Override {
+                        value: f64::from(v[lane]),
+                        priority: 0,
+                        weak: ov.weak,
+                    },
+                });
+            }
+        }
+        for &m_idx in valid_modifiers {
+            let mc = &bucket.contribs[m_idx];
+            let op = match &mc.payload {
+                CellPayload::Add(NumericOperand::Scalar(d), _) => ValueOp::Add(*d),
+                CellPayload::Add(NumericOperand::Vec3(v), _) => ValueOp::Add(f64::from(v[lane])),
+                CellPayload::Multiply(NumericOperand::Scalar(f), _) => ValueOp::Multiply(*f),
+                CellPayload::Multiply(NumericOperand::Vec3(v), _) => {
+                    ValueOp::Multiply(f64::from(v[lane]))
+                }
+                CellPayload::Clamp { min, max } => ValueOp::Clamp {
+                    min: *min,
+                    max: *max,
+                },
+                _ => continue,
+            };
+            contribs.push(PhasedContribution {
+                owner: mc.mod_id,
+                load_index: mc.op_seq,
+                op,
+            });
+        }
+        let r = resolve_phased_value(base_lanes[lane], domain, &mut contribs, None);
+        final_lanes[lane] = r.value as f32;
+    }
+
+    let final_tv = TypedValue::Vec3(final_lanes);
+    if let Some(node) = get_node_by_indices_mut(&mut doc.root, node_path) {
+        node.attributes
+            .insert(attr_name.to_owned(), final_tv.clone());
+    }
+
+    // Record provenance steps in phase order (BaseOverride -> Additive -> Multiplicative -> Clamp).
+    let after_str = final_tv.display_compact();
+    let mut prev = base_val.map(TypedValue::display_compact);
+    if let Some(ov) = winning_override {
+        let ov_str = ov
+            .vec3_lanes()
+            .map(|v| TypedValue::Vec3(v).display_compact())
+            .unwrap_or_else(|| after_str.clone());
+        provenance.push_step(
+            &bucket.canon_key,
+            ProvenanceStep {
+                mod_id: ov.mod_id.to_owned(),
+                op: ov.op_kind,
+                path: bucket.canon_key.clone(),
+                transform: override_transform(ov.op_kind, attr_name, &ov_str),
+                before: prev.clone(),
+                after: Some(ov_str.clone()),
+                comment: ov.comment.map(str::to_owned),
+            },
+        );
+        prev = Some(ov_str);
+    }
+
+    let mut ordered_mods: Vec<&CellContrib<'_>> = valid_modifiers
+        .iter()
+        .map(|&i| &bucket.contribs[i])
+        .collect();
+    ordered_mods.sort_by(|a, b| {
+        payload_phase(&a.payload)
+            .cmp(&payload_phase(&b.payload))
+            .then_with(|| a.mod_id.cmp(b.mod_id))
+            .then_with(|| a.op_seq.cmp(&b.op_seq))
+    });
+    for mc in ordered_mods {
+        let label = match &mc.payload {
+            CellPayload::Add(_, raw) => format!("+{raw} => {after_str}"),
+            CellPayload::Multiply(_, raw) => format!("*{raw} => {after_str}"),
+            CellPayload::Clamp { min, max } => format!("clamp({min:?}..={max:?}) => {after_str}"),
+            _ => continue,
+        };
+        provenance.push_step(
+            &bucket.canon_key,
+            ProvenanceStep {
+                mod_id: mc.mod_id.to_owned(),
+                op: mc.op_kind,
+                path: bucket.canon_key.clone(),
+                transform: label,
+                before: prev.clone(),
+                after: Some(after_str.clone()),
+                comment: mc.comment.map(str::to_owned),
+            },
+        );
+    }
+}
+
+fn payload_phase(p: &CellPayload) -> u8 {
+    match p {
+        CellPayload::Override { .. }
+        | CellPayload::TypedOverride { .. }
+        | CellPayload::RemoveAttr => ValuePhase::BaseOverride as u8,
+        CellPayload::Add(..) => ValuePhase::Additive as u8,
+        CellPayload::Multiply(..) => ValuePhase::Multiplicative as u8,
+        CellPayload::Clamp { .. } => ValuePhase::Clamp as u8,
+    }
+}
+
+fn canonical_op_key(op: ValueOp) -> (u8, u64, u64) {
+    match op {
+        ValueOp::Override {
+            value,
+            priority,
+            weak,
+        } => (
+            ValuePhase::BaseOverride as u8,
+            (u64::from(!weak) << 32) | u64::from(priority as u32),
+            value.to_bits(),
+        ),
+        ValueOp::Add(v) => (ValuePhase::Additive as u8, v.to_bits(), 0),
+        ValueOp::Multiply(v) => (ValuePhase::Multiplicative as u8, v.to_bits(), 0),
+        ValueOp::Clamp { min, max } => (
+            ValuePhase::Clamp as u8,
+            min.map_or(u64::MAX, f64::to_bits),
+            max.map_or(u64::MAX, f64::to_bits),
+        ),
+    }
+}
+
+fn override_transform(op: PatchOpKind, attr_name: &str, after_str: &str) -> String {
+    match op {
+        PatchOpKind::MergeAttrs => format!("merge @{attr_name}={after_str}"),
+        PatchOpKind::Upsert => format!("upsert @{attr_name}={after_str}"),
+        _ => format!("={after_str}"),
+    }
+}
+
+fn check_match_bounds(
+    match_count: usize,
+    mod_id: &str,
+    op: &PatchOperation,
+    target_vpath: &str,
+    loc: Option<&str>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    if match_count == 0 {
+        if op.expect_matches > 0 {
+            emit_missing_match_diag(mod_id, op, target_vpath, loc, diagnostics);
+        }
+        return false;
+    }
+    if (match_count > 1 && !op.allow_multi_match)
+        || (op.expect_matches > 1 && match_count != op.expect_matches)
+    {
+        if match_count < op.expect_matches {
+            emit_missing_match_diag(mod_id, op, target_vpath, loc, diagnostics);
+        } else {
+            diagnostics.push(make_e215(mod_id, op, match_count, target_vpath, loc));
+        }
+        return false;
+    }
+    true
+}
+
+fn apply_creating_upsert_pass1(
+    doc: &mut DataDocument,
+    mod_id: &str,
+    op: &PatchOperation,
+    loc: Option<&str>,
+    tracker: &TargetConflictTracker,
+    provenance: &mut ProvenanceTrace,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if let Some(parent_path) = op.path.parent_node_path() {
+        let parent_matches = parent_path.resolve_node_paths(doc);
+        if parent_matches.len() > 1 && !op.allow_multi_match {
+            diagnostics.push(make_e215(
+                mod_id,
+                op,
+                parent_matches.len(),
+                tracker.target_vpath.as_str(),
+                loc,
+            ));
+            return;
+        }
+        if !parent_matches.is_empty() {
+            if let Some(ref raw_node) = op.value {
+                if let Ok(new_node) = data_node_from_patch_json(raw_node) {
+                    for p in &parent_matches {
+                        if let Some(parent) = get_node_by_indices_mut(&mut doc.root, p) {
+                            parent.children.push(new_node.clone());
+                        }
+                    }
+                    let canon = op.path.canonical_key();
+                    provenance.push_step(
+                        canon,
+                        ProvenanceStep {
+                            mod_id: mod_id.to_owned(),
+                            op: PatchOpKind::Upsert,
+                            path: canon.to_owned(),
+                            transform: format!("upsert-insert <{}>", new_node.tag),
+                            before: None,
+                            after: None,
+                            comment: op.comment.clone(),
+                        },
+                    );
+                    return;
+                }
+            }
+        }
+    }
+    if op.expect_matches > 0 {
+        emit_missing_match_diag(mod_id, op, tracker.target_vpath.as_str(), loc, diagnostics);
+    }
+}
+
+fn apply_structural_op_pass1(
     doc: &mut DataDocument,
     mod_id: &str,
     op: &PatchOperation,
@@ -1368,244 +2641,20 @@ fn apply_single_op_to_doc(
     provenance: &mut ProvenanceTrace,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let matched_node_paths = op.path.resolve_node_paths(doc);
-
-    // Determine effective match count: for arithmetic/remove on `@attr`, count only nodes that have `@attr`.
-    let effective_matches: Vec<Vec<usize>> = if let Some(attr_name) = op.path.target_attr() {
-        if matches!(
-            op.op,
-            PatchOpKind::Add | PatchOpKind::Multiply | PatchOpKind::Clamp | PatchOpKind::Remove
-        ) {
-            matched_node_paths
-                .into_iter()
-                .filter(|p| {
-                    get_node_by_indices(&doc.root, p)
-                        .is_some_and(|n| n.attributes.contains_key(attr_name))
-                })
-                .collect()
-        } else {
-            matched_node_paths
-        }
-    } else {
-        matched_node_paths
-    };
-
-    let match_count = effective_matches.len();
-
-    // Upsert falls back to inserting under parent if leaf selector matched zero nodes.
-    if op.op == PatchOpKind::Upsert && match_count == 0 {
-        if let Some(parent_path) = op.path.parent_node_path() {
-            let parent_matches = parent_path.resolve_node_paths(doc);
-            if parent_matches.len() > 1 && !op.allow_multi_match {
-                diagnostics.push(make_e215(
-                    mod_id,
-                    op,
-                    parent_matches.len(),
-                    tracker.target_vpath.as_str(),
-                    loc,
-                ));
-                return;
-            }
-            if !parent_matches.is_empty() {
-                if let Some(ref raw_node) = op.value {
-                    if let Ok(new_node) = data_node_from_patch_json(raw_node) {
-                        for p in &parent_matches {
-                            if let Some(parent) = get_node_by_indices_mut(&mut doc.root, p) {
-                                parent.children.push(new_node.clone());
-                            }
-                        }
-                        let canon = op.path.canonical_key();
-                        provenance.push_step(
-                            canon,
-                            ProvenanceStep {
-                                mod_id: mod_id.to_owned(),
-                                op: PatchOpKind::Upsert,
-                                path: canon.to_owned(),
-                                transform: format!("upsert-insert <{}>", new_node.tag),
-                                before: None,
-                                after: None,
-                                comment: op.comment.clone(),
-                            },
-                        );
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    if match_count == 0 {
-        if op.expect_matches > 0 {
-            emit_missing_match_diag(mod_id, op, tracker.target_vpath.as_str(), loc, diagnostics);
-        }
-        return;
-    }
-
-    if (match_count > 1 && !op.allow_multi_match)
-        || (op.expect_matches > 1 && match_count != op.expect_matches)
-    {
-        if match_count < op.expect_matches {
-            emit_missing_match_diag(mod_id, op, tracker.target_vpath.as_str(), loc, diagnostics);
-        } else {
-            diagnostics.push(make_e215(
-                mod_id,
-                op,
-                match_count,
-                tracker.target_vpath.as_str(),
-                loc,
-            ));
-        }
+    let effective_matches = op.path.resolve_node_paths(doc);
+    if !check_match_bounds(
+        effective_matches.len(),
+        mod_id,
+        op,
+        tracker.target_vpath.as_str(),
+        loc,
+        diagnostics,
+    ) {
         return;
     }
 
     let canon = op.path.canonical_key().to_owned();
     match op.op {
-        PatchOpKind::Set => {
-            let attr_name = op.path.target_attr().expect("validated above");
-            let raw_val = op.value.as_ref().expect("validated above");
-            tracker.record_set_or_merge_lww(mod_id, &canon, op.path.as_str(), loc, diagnostics);
-            for path in &effective_matches {
-                let Some(node) = get_node_by_indices_mut(&mut doc.root, path) else {
-                    continue;
-                };
-                let existing = node.attributes.get(attr_name).cloned();
-                provenance.record_base(&canon, existing.as_ref());
-                let existing_type = existing.as_ref().map(TypedValue::value_type);
-                match coerce_json_value(raw_val, op.value_type, existing_type) {
-                    Ok(new_val) => {
-                        let after_str = new_val.display_compact();
-                        node.attributes.insert(attr_name.to_owned(), new_val);
-                        provenance.push_step(
-                            &canon,
-                            ProvenanceStep {
-                                mod_id: mod_id.to_owned(),
-                                op: PatchOpKind::Set,
-                                path: canon.clone(),
-                                transform: format!("={after_str}"),
-                                before: existing.as_ref().map(TypedValue::display_compact),
-                                after: Some(after_str),
-                                comment: op.comment.clone(),
-                            },
-                        );
-                    }
-                    Err(e) => {
-                        diagnostics.push(make_e202(mod_id, op, &e.to_string(), loc));
-                    }
-                }
-            }
-        }
-        PatchOpKind::Add => {
-            let attr_name = op.path.target_attr().expect("validated above");
-            let raw_val = op.value.as_ref().expect("validated above");
-            let operand = match parse_numeric_operand(raw_val) {
-                Ok(v) => v,
-                Err(e) => {
-                    diagnostics.push(make_e202(mod_id, op, &e.to_string(), loc));
-                    return;
-                }
-            };
-            for path in &effective_matches {
-                let Some(node) = get_node_by_indices_mut(&mut doc.root, path) else {
-                    continue;
-                };
-                let Some(existing) = node.attributes.get(attr_name).cloned() else {
-                    continue;
-                };
-                provenance.record_base(&canon, Some(&existing));
-                match apply_add(&existing, operand, op.value_type) {
-                    Ok(new_val) => {
-                        let after_str = new_val.display_compact();
-                        node.attributes.insert(attr_name.to_owned(), new_val);
-                        provenance.push_step(
-                            &canon,
-                            ProvenanceStep {
-                                mod_id: mod_id.to_owned(),
-                                op: PatchOpKind::Add,
-                                path: canon.clone(),
-                                transform: format!("+{raw_val} => {after_str}"),
-                                before: Some(existing.display_compact()),
-                                after: Some(after_str),
-                                comment: op.comment.clone(),
-                            },
-                        );
-                    }
-                    Err(e) => diagnostics.push(make_e202(mod_id, op, &e.to_string(), loc)),
-                }
-            }
-        }
-        PatchOpKind::Multiply => {
-            let attr_name = op.path.target_attr().expect("validated above");
-            let raw_val = op.value.as_ref().expect("validated above");
-            let operand = match parse_numeric_operand(raw_val) {
-                Ok(v) => v,
-                Err(e) => {
-                    diagnostics.push(make_e202(mod_id, op, &e.to_string(), loc));
-                    return;
-                }
-            };
-            for path in &effective_matches {
-                let Some(node) = get_node_by_indices_mut(&mut doc.root, path) else {
-                    continue;
-                };
-                let Some(existing) = node.attributes.get(attr_name).cloned() else {
-                    continue;
-                };
-                provenance.record_base(&canon, Some(&existing));
-                match apply_multiply(&existing, operand, op.value_type) {
-                    Ok(new_val) => {
-                        let after_str = new_val.display_compact();
-                        node.attributes.insert(attr_name.to_owned(), new_val);
-                        provenance.push_step(
-                            &canon,
-                            ProvenanceStep {
-                                mod_id: mod_id.to_owned(),
-                                op: PatchOpKind::Multiply,
-                                path: canon.clone(),
-                                transform: format!("*{raw_val} => {after_str}"),
-                                before: Some(existing.display_compact()),
-                                after: Some(after_str),
-                                comment: op.comment.clone(),
-                            },
-                        );
-                    }
-                    Err(e) => diagnostics.push(make_e202(mod_id, op, &e.to_string(), loc)),
-                }
-            }
-        }
-        PatchOpKind::Clamp => {
-            let attr_name = op.path.target_attr().expect("validated above");
-            for path in &effective_matches {
-                let Some(node) = get_node_by_indices_mut(&mut doc.root, path) else {
-                    continue;
-                };
-                let Some(existing) = node.attributes.get(attr_name).cloned() else {
-                    continue;
-                };
-                provenance.record_base(&canon, Some(&existing));
-                match apply_clamp(&existing, op.min, op.max) {
-                    Ok(new_val) => {
-                        let after_str = new_val.display_compact();
-                        node.attributes.insert(attr_name.to_owned(), new_val);
-                        provenance.push_step(
-                            &canon,
-                            ProvenanceStep {
-                                mod_id: mod_id.to_owned(),
-                                op: PatchOpKind::Clamp,
-                                path: canon.clone(),
-                                transform: format!(
-                                    "clamp({:?}..={:?}) => {after_str}",
-                                    op.min, op.max
-                                ),
-                                before: Some(existing.display_compact()),
-                                after: Some(after_str),
-                                comment: op.comment.clone(),
-                            },
-                        );
-                    }
-                    Err(e) => diagnostics.push(make_e202(mod_id, op, &e.to_string(), loc)),
-                }
-            }
-        }
         PatchOpKind::Append => {
             let new_node = data_node_from_patch_json(op.value.as_ref().expect("validated"))
                 .expect("validated");
@@ -1652,7 +2701,6 @@ fn apply_single_op_to_doc(
         PatchOpKind::InsertBefore | PatchOpKind::InsertAfter => {
             let new_node = data_node_from_patch_json(op.value.as_ref().expect("validated"))
                 .expect("validated");
-            // Insert in reverse index order so earlier child indices remain valid across siblings.
             let mut sorted_paths = effective_matches;
             sorted_paths.sort();
             sorted_paths.reverse();
@@ -1696,100 +2744,29 @@ fn apply_single_op_to_doc(
                 },
             );
         }
-        PatchOpKind::Upsert => {
-            let new_node = data_node_from_patch_json(op.value.as_ref().expect("validated"))
-                .expect("validated");
-            for path in &effective_matches {
-                if let Some(node) = get_node_by_indices_mut(&mut doc.root, path) {
-                    node.tag = new_node.tag.clone();
-                    for (k, v) in &new_node.attributes {
-                        node.attributes.insert(k.clone(), v.clone());
-                    }
-                    if !new_node.children.is_empty() {
-                        node.children = new_node.children.clone();
-                    }
-                }
-            }
-            provenance.push_step(
-                &canon,
-                ProvenanceStep {
-                    mod_id: mod_id.to_owned(),
-                    op: PatchOpKind::Upsert,
-                    path: canon.clone(),
-                    transform: format!("upsert-update <{}>", new_node.tag),
-                    before: None,
-                    after: None,
-                    comment: op.comment.clone(),
-                },
-            );
-        }
-        PatchOpKind::MergeAttrs => {
-            let map =
-                attr_map_from_patch_json(op.value.as_ref().expect("validated")).expect("validated");
-            for path in &effective_matches {
-                let Some(node) = get_node_by_indices_mut(&mut doc.root, path) else {
-                    continue;
-                };
-                for (k, raw_v) in &map {
-                    let attr_key = format!("{canon}/@{k}");
-                    tracker.record_set_or_merge_lww(mod_id, &attr_key, &attr_key, loc, diagnostics);
-                    let existing = node.attributes.get(k).cloned();
-                    provenance.record_base(&attr_key, existing.as_ref());
-                    let existing_type = existing.as_ref().map(TypedValue::value_type);
-                    match coerce_json_value(raw_v, None, existing_type) {
-                        Ok(typed) => {
-                            let after_str = typed.display_compact();
-                            node.attributes.insert(k.clone(), typed);
-                            provenance.push_step(
-                                &attr_key,
-                                ProvenanceStep {
-                                    mod_id: mod_id.to_owned(),
-                                    op: PatchOpKind::MergeAttrs,
-                                    path: attr_key.clone(),
-                                    transform: format!("merge @{k}={after_str}"),
-                                    before: existing.as_ref().map(TypedValue::display_compact),
-                                    after: Some(after_str),
-                                    comment: op.comment.clone(),
-                                },
-                            );
-                        }
-                        Err(e) => diagnostics.push(make_e202(mod_id, op, &e.to_string(), loc)),
-                    }
-                }
-            }
-        }
         PatchOpKind::Remove => {
-            if let Some(attr_name) = op.path.target_attr() {
-                for path in &effective_matches {
-                    if let Some(node) = get_node_by_indices_mut(&mut doc.root, path) {
-                        let prev = node.attributes.remove(attr_name);
-                        provenance.record_base(&canon, prev.as_ref());
+            let mut sorted_paths = effective_matches;
+            sorted_paths.sort();
+            sorted_paths.reverse();
+            for path in sorted_paths {
+                let Some((&child_idx, parent_path)) = path.split_last() else {
+                    let mut diag = Diagnostic::new(
+                        ErrorCode::FxE201,
+                        Severity::Error,
+                        "Cannot remove document root element",
+                        vec![mod_id.to_owned()],
+                        "Op 'remove' cannot delete the document's root element.",
+                        "Target a child element or attribute below the root.",
+                    );
+                    if let Some(l) = loc {
+                        diag = diag.with_location(l);
                     }
-                }
-            } else {
-                let mut sorted_paths = effective_matches;
-                sorted_paths.sort();
-                sorted_paths.reverse();
-                for path in sorted_paths {
-                    let Some((&child_idx, parent_path)) = path.split_last() else {
-                        let mut diag = Diagnostic::new(
-                            ErrorCode::FxE201,
-                            Severity::Error,
-                            "Cannot remove document root element",
-                            vec![mod_id.to_owned()],
-                            "Op 'remove' cannot delete the document's root element.",
-                            "Target a child element or attribute below the root.",
-                        );
-                        if let Some(l) = loc {
-                            diag = diag.with_location(l);
-                        }
-                        diagnostics.push(diag);
-                        return;
-                    };
-                    if let Some(parent) = get_node_by_indices_mut(&mut doc.root, parent_path) {
-                        if child_idx < parent.children.len() {
-                            parent.children.remove(child_idx);
-                        }
+                    diagnostics.push(diag);
+                    return;
+                };
+                if let Some(parent) = get_node_by_indices_mut(&mut doc.root, parent_path) {
+                    if child_idx < parent.children.len() {
+                        parent.children.remove(child_idx);
                     }
                 }
             }
@@ -1807,6 +2784,7 @@ fn apply_single_op_to_doc(
                 },
             );
         }
+        _ => unreachable!("non-structural op in pass 1"),
     }
 }
 
