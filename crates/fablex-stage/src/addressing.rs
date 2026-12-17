@@ -323,6 +323,7 @@ mod x64_thunk {
 
 /// One script callback in a target's load-ordered hook chain (`#270`).
 #[derive(Clone)]
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 struct ScriptChainEntry {
     handle: u64,
     mod_id: String,
@@ -342,6 +343,7 @@ impl std::fmt::Debug for ScriptChainEntry {
 
 /// Lock-free snapshot read on every hooked call (`#270`).
 #[derive(Clone)]
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 struct SlotSnapshot {
     prototype: FunctionPrototype,
     entries: Vec<ScriptChainEntry>,
@@ -349,6 +351,7 @@ struct SlotSnapshot {
 
 /// One dynamic script hook slot permanently associated with a hooked target so in-flight
 /// game threads always see a valid trampoline even after unhooking.
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 struct SlotState {
     original: usize,
     snapshot: ArcSwap<SlotSnapshot>,
@@ -431,6 +434,7 @@ extern "C" fn fablex_script_hook_dispatch(slot: usize, frame: *mut RawCallFrame)
     });
 }
 
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 fn dispatch_slot_with_frame(
     slot: usize,
     frame: &mut RawCallFrame,
@@ -459,6 +463,7 @@ fn dispatch_slot_with_frame(
     frame.encode_return(proto, final_ret);
 }
 
+#[cfg_attr(not(all(windows, target_arch = "x86_64")), allow(dead_code))]
 fn run_script_chain(
     idx: usize,
     args: &[HookArgValue],

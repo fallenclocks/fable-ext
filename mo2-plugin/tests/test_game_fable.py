@@ -264,7 +264,7 @@ def test_data_checker_accepts_runtime_zip_with_example_toml_only(mo2_env: dict[s
 
     checker = FableModDataChecker()
     mobase = mo2_env["mobase"]
-    tree = mo2_env["build_file_tree"](
+    tree = mo2_env["build_tree"](
         [
             "version.dll",
             "INSTALL.txt",
@@ -282,7 +282,6 @@ def test_data_checker_accepts_runtime_zip_with_example_toml_only(mo2_env: dict[s
     fixed = checker.fix(tree)
     assert fixed is not None
     assert checker.dataLooksValid(fixed) == mobase.ModDataChecker.VALID
-    paths = set(fixed.collect_paths())
-    assert "_config/fablex.example.toml" in paths
-    assert "_config/fablex.toml" not in paths
-    assert "version.dll" not in paths
+    assert fixed.exists("_config/fablex.example.toml")
+    assert not fixed.exists("_config/fablex.toml")
+    assert not fixed.exists("version.dll")

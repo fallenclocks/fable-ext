@@ -153,7 +153,7 @@ pub struct FunctionPrototype {
     #[serde(default)]
     pub args: Vec<ParamType>,
     /// Return type (`void` when omitted).
-    #[serde(default)]
+    #[serde(default, rename = "return", alias = "ret")]
     pub ret: ReturnType,
 }
 

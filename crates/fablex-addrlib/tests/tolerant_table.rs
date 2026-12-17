@@ -255,3 +255,41 @@ fn a_held_id_never_resolves_on_its_build() {
     assert!(!table.builds.contains_key(SHA_A));
     assert!(report.skipped_builds.contains_key(SHA_A));
 }
+
+#[test]
+fn prototype_and_success_return_round_trip_in_both_readers() {
+    let mut t = sample();
+    t["ids"]["player.apply_damage"]["prototype"] = json!({
+        "args": ["ptr", "f32"],
+        "return": "f32"
+    });
+    t["ids"]["player.get_health"]["prototype"] = json!({
+        "args": ["ptr"],
+        "ret": "int"
+    });
+    t["ids"]["player.get_health"]["success_return"] = json!("non_zero");
+
+    let text = t.to_string();
+    let strict = IdTable::from_json(&text).expect("strict parse");
+    let (tolerant, report) = IdTable::from_json_tolerant(&text).expect("tolerant parse");
+    assert!(report.skipped_ids.is_empty(), "{report:?}");
+    assert!(report.ignored_keys.is_empty(), "{report:?}");
+    assert_eq!(strict, tolerant);
+    let dmg_proto = tolerant.ids["player.apply_damage"]
+        .prototype
+        .as_ref()
+        .expect("damage prototype");
+    assert_eq!(dmg_proto.args.len(), 2);
+    assert_eq!(dmg_proto.ret, fablex_addrlib::ReturnType::F32);
+    let hp_proto = tolerant.ids["player.get_health"]
+        .prototype
+        .as_ref()
+        .expect("health prototype");
+    assert_eq!(hp_proto.ret, fablex_addrlib::ReturnType::Int);
+    assert_eq!(
+        tolerant.ids["player.get_health"].success_return,
+        Some(fablex_addrlib::SuccessReturn::NonZero)
+    );
+    let round = IdTable::from_json(&strict.to_json().unwrap()).unwrap();
+    assert_eq!(round, strict);
+}
