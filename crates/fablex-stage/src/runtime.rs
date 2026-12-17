@@ -108,6 +108,9 @@ struct PendingSaveRecord {
     last_stat: Option<(u64, u64)>,
     /// Mod-range items stripped by `PersistenceBridge` before save, to restore after save.
     stripped_mod_items: Vec<fablex_bridge_api::PersistedModItem>,
+    /// True for live Level 0 file-hook writes that should execute `on_save` via `game_saved_locked`
+    /// once the written save file settles (false for crash leftovers reconciled at boot).
+    run_on_save_when_settled: bool,
 }
 
 /// Complete active runtime instance managed by `fablex_core.dll`.
@@ -1198,11 +1201,14 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         }
     }
     // Reconcile any `.fablex.pending` co-saves left behind in `lifecycle.save_dir` from an
-    // interrupted previous session.
+    // interrupted previous session, and activate the Level 0 zero-alloc save-folder observer.
     if let Some(save_dir) = rt.boot_cfg.lifecycle_save_dir.clone() {
         let expanded = PathBuf::from(crate::lifecycle::expand_env(&save_dir));
+        fablex_bridge_api::level0_save_observer().set_save_dir(Some(&expanded));
         discover_pending_cosaves_in_dir(rt, &expanded);
         reconcile_pending_cosaves_locked(rt, true);
+    } else {
+        fablex_bridge_api::level0_save_observer().set_save_dir(None);
     }
     set_stage(BootStage::Running);
     info!("FableExt Stage 1 complete ({trigger})");
@@ -1793,6 +1799,7 @@ fn discover_pending_cosaves_in_dir(rt: &mut StageRuntime, save_dir: &Path) {
                     replaces: hdr.replaces,
                     last_stat: None,
                     stripped_mod_items: Vec::new(),
+                    run_on_save_when_settled: false,
                 });
         }
     }
@@ -1825,6 +1832,14 @@ fn reconcile_pending_cosaves_locked(rt: &mut StageRuntime, assume_settled: bool)
         };
         if !settled {
             rt.pending_saves.insert(key, rec);
+            continue;
+        }
+        if rec.run_on_save_when_settled && !assume_settled {
+            let save_path = rec.save_path.clone();
+            rt.pending_saves.insert(key, rec);
+            if game_saved_locked(rt, &save_path).is_ok() {
+                reconciled += 1;
+            }
             continue;
         }
         let now_hash = hash_file_on_worker(rec.save_path.clone());
@@ -1906,14 +1921,23 @@ pub fn notify_game_saving(save_path: &Path) -> Result<PathBuf, String> {
 }
 
 fn game_saving_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf, String> {
-    let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
-    let sidecar = cosave_path_for_save(save_path);
-    let pending_path = pending_cosave_path_for_save(save_path);
     let replaces = if save_path.is_file() {
         hash_file_on_worker(save_path.to_path_buf())
     } else {
         None
     };
+    game_saving_locked_with_replaces(rt, save_path, replaces, false)
+}
+
+fn game_saving_locked_with_replaces(
+    rt: &mut StageRuntime,
+    save_path: &Path,
+    replaces: Option<SaveHash>,
+    run_on_save_when_settled: bool,
+) -> Result<PathBuf, String> {
+    let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    let sidecar = cosave_path_for_save(save_path);
+    let pending_path = pending_cosave_path_for_save(save_path);
     let game_build = parse_hex_sha256(rt.identity.info.exe_sha256.as_deref());
     let now_ms = unix_now_ms();
     let installed_for_isolation: BTreeSet<String> = rt
@@ -1958,8 +1982,13 @@ fn game_saving_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf
             pending_path: pending_path.clone(),
             sidecar_path: sidecar,
             replaces,
-            last_stat: file_stat_key(save_path),
+            last_stat: if run_on_save_when_settled {
+                None
+            } else {
+                file_stat_key(save_path)
+            },
             stripped_mod_items,
+            run_on_save_when_settled,
         },
     );
     Ok(pending_path)
@@ -2044,6 +2073,7 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
                         replaces,
                         last_stat: None,
                         stripped_mod_items: Vec::new(),
+                        run_on_save_when_settled: false,
                     }),
                 );
                 return Ok(sidecar);
@@ -2621,6 +2651,21 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
 /// (`game.world_loaded`, `game.save_game`, `game.load_game`), in order.
 fn apply_lifecycle_events_locked(rt: &mut StageRuntime) {
     use crate::lifecycle::{LifecycleKind, ID_WORLD_LOADED};
+
+    // Level 0 save-folder trigger (F-27): drain write opens classified by the zero-alloc
+    // `CreateFileW` / `RedirectPolicy` observer under `[lifecycle] save_dir` and kick off a
+    // pending snapshot even when no `game.save_game` function hook is installed.
+    for (kind, path) in fablex_bridge_api::level0_save_observer().drain_events() {
+        if kind == fablex_bridge_api::SaveFileEventKind::Write
+            && !rt.pending_saves.contains_key(&path)
+        {
+            let existing_hash = CoSaveStore::read_header_from_file(&cosave_path_for_save(&path))
+                .ok()
+                .and_then(|h| h.save_hash);
+            let _ = game_saving_locked_with_replaces(rt, &path, existing_hash, true);
+        }
+    }
+
     for ev in crate::lifecycle::drain_events() {
         match ev.kind {
             LifecycleKind::WorldLoaded => {
@@ -2703,6 +2748,7 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
     // Under the lock, so a Stage 1 already running cannot set Running after this.
     BOOT_GENERATION.fetch_add(1, Ordering::AcqRel);
     set_stage(BootStage::NotBooted);
+    fablex_bridge_api::level0_save_observer().set_save_dir(None);
     crate::selftest::stop();
     if let Some(mut rt) = slot.take() {
         crate::settings_menu::uninstall();

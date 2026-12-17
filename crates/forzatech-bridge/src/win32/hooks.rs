@@ -681,6 +681,24 @@ unsafe extern "system" fn create_file_w_detour(
 
     // Hot path: no heap allocation unless recon logging is switched on.
     if let Some(raw) = unsafe { pcwstr_as_slice(lp_filename) } {
+        const GENERIC_WRITE_MASK: u32 = 0x4000_0000;
+        const GENERIC_ALL_MASK: u32 = 0x1000_0000;
+        const FILE_WRITE_DATA_MASK: u32 = 0x0002;
+        const FILE_APPEND_DATA_MASK: u32 = 0x0004;
+        const CREATE_ALWAYS_VAL: u32 = 2;
+        const TRUNCATE_EXISTING_VAL: u32 = 5;
+        let is_write = (dw_desired_access
+            & (GENERIC_WRITE_MASK
+                | GENERIC_ALL_MASK
+                | FILE_WRITE_DATA_MASK
+                | FILE_APPEND_DATA_MASK))
+            != 0
+            || matches!(
+                dw_creation_disposition.0,
+                CREATE_ALWAYS_VAL | TRUNCATE_EXISTING_VAL
+            );
+        let _ = fablex_bridge_api::level0_save_observer().observe_wide(raw, is_write);
+
         let recon = RECON_HOOK_CONTEXT.get().filter(|r| r.is_enabled());
         if let Some(recon) = recon {
             recon.record_vfs(format!(

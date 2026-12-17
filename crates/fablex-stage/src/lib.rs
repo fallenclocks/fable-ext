@@ -765,6 +765,65 @@ mod tests {
     }
 
     #[test]
+    fn level0_file_hook_writes_paired_cosave_without_save_function_hook() {
+        run_isolated("stage_level0_save", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            let saves = tmp.path().join("Saves");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::create_dir_all(&saves).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                format!(
+                    "[boot]\nstage1_fallback_seconds = 0\n[lifecycle]\nsave_dir = '{}'\n",
+                    saves.display()
+                ),
+            )
+            .unwrap();
+            lua_mod(
+                &mods_dir,
+                "level0_mod",
+                "function on_save() fablex.cosave.set('note', 'from_level0') end\n",
+            );
+
+            let _ = shutdown_runtime();
+            let _ = crate::lifecycle::drain_events();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+
+            // Simulate the game writing a save inside `save_dir` through the file hook only
+            // (no `game.save_game` hook installed, no `notify_game_saved` called).
+            let slot = saves.join("slot1.sav");
+            let observed = fablex_bridge_api::level0_save_observer().observe_path(&slot, true);
+            assert_eq!(observed, Some(fablex_bridge_api::SaveFileEventKind::Write));
+            fs::write(&slot, b"level0-mock-save-bytes").unwrap();
+
+            // Tick frames so the Level 0 observer starts `.pending` and the reconciler binds it
+            // once the file's stat settles.
+            forzatech_bridge::frame::on_present();
+            forzatech_bridge::frame::on_present();
+
+            let sidecar = saves.join("slot1.fablex");
+            assert!(sidecar.is_file(), "Level 0 trigger must produce slot1.fablex");
+            let expected_hash = fablex_sdk::hash_file_sha256(&slot).unwrap();
+            let hdr = fablex_sdk::CoSaveStore::read_header_from_file(&sidecar).unwrap();
+            assert_eq!(hdr.save_hash, Some(expected_hash));
+            let store = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
+            assert_eq!(
+                store
+                    .scoped("level0_mod")
+                    .unwrap()
+                    .get_json::<String>("note")
+                    .unwrap()
+                    .as_deref(),
+                Some("from_level0")
+            );
+
+            forzatech_bridge::frame::on_process_exit();
+        });
+    }
+
+    #[test]
     fn stage1_fallback_runs_without_present() {
         run_isolated("stage_fallback", || {
             let tmp = tempdir().unwrap();

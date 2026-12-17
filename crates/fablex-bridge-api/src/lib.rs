@@ -27,6 +27,7 @@ pub mod mock;
 pub mod mock_actors;
 pub mod overlay_ui;
 pub mod pattern;
+pub mod save_boundary;
 pub mod seams;
 pub mod types;
 pub mod value_pipeline;
@@ -92,6 +93,11 @@ pub use mock::{
 pub use mock_actors::{MockActorSpec, MockActorWorld, MockWorldSave};
 pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;
+pub use save_boundary::{
+    level0_save_observer, save_boundary, AfterSaveCallback, AfterSaveContext, BeforeSaveCallback,
+    SaveBoundary, SaveBoundaryContext, SaveBoundaryGuard, SaveBoundaryHandle, SaveDirMatcher,
+    SaveDirObserver, SaveFileEventKind, SaveKind,
+};
 pub use seams::{
     active_pure_seam, builtin_seam, ensure_not_in_pure_phase, enter_pure_phase, is_in_pure_phase,
     is_valid_seam_id, PurePhaseGuard, SeamSpec, SeamStability, BUILTIN_SEAMS, MAX_SEAM_ID_BYTES,
