@@ -2243,6 +2243,24 @@ fn register_mod_content(
         }
         return (content, Some(ledger));
     }
+    if let Some(ref realloc) = outcome.reallocated_scheme {
+        emit_log(
+            mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-W248",
+                "level": "warn",
+                "component": "fablex-content",
+                "kind": realloc.kind,
+                "reallocated_count": realloc.reallocated_count,
+                "message": format!(
+                    "Content ID scheme for '{}' changed; reallocated {} ledger row(s) cleanly",
+                    realloc.kind, realloc.reallocated_count
+                ),
+            })
+            .to_string(),
+        );
+    }
     for failure in &outcome.failed {
         emit_log(
             mods_dir,

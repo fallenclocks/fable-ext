@@ -83,6 +83,7 @@ Reported by `fablex check` (`FX-E240` to `FX-W244`) and in the runtime log (`FX-
 | `FX-W245` | `warning` | A loaded save holds a content ID row that disagrees with `_runtime/content_ids.json`, or the ledger could not be written. | Keep the ledger with the saves; copy it with saves moved between PCs. |
 | `FX-E246` | `error` | The engine refused a new item, its template is missing on this build, or the ledger could not be read or is full. The item and its copies are skipped. | Read the log line's reason; check the template exists. |
 | `FX-I247` | `info` | The game's item table is not mapped on this build, so declared items wait (capability `content.items` is off). | None. |
+| `FX-W248` | `warning` | The engine bridge's content ID range or scheme changed; FableExt reallocated `_runtime/content_ids.json` under the new scheme. | None (expected when migrating from placeholder ranges to a live game build's range). |
 
 ## `FX-?25x` — Value Pipelines
 

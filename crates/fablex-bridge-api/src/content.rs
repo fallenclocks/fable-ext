@@ -9,6 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::BridgeResult;
 use crate::VPath;
 
@@ -55,6 +57,53 @@ pub const PLACEHOLDER_CONTENT_RANGE: RawIdRange = RawIdRange {
     last: 0xF3FF_FFFF,
 };
 
+/// How the engine assigns numeric identifiers for one content kind (items, world flags, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "scheme", rename_all = "snake_case")]
+pub enum IdScheme {
+    /// 32-bit range allocator using frozen FNV-1a32 first choice + linear probing.
+    RangeU32 {
+        /// First usable engine number (inclusive).
+        first: u32,
+        /// Last usable engine number (inclusive).
+        last: u32,
+    },
+    /// 64-bit hash-derived engine identifier (computed directly from the full ID; collisions
+    /// are reported as errors rather than probed).
+    HashU64 {
+        /// Hash algorithm identifier (currently `"fnv1a64"`).
+        algorithm: String,
+    },
+}
+
+impl IdScheme {
+    /// Builds a [`Self::RangeU32`] scheme from a [`RawIdRange`].
+    #[must_use]
+    pub const fn range_u32(range: RawIdRange) -> Self {
+        Self::RangeU32 {
+            first: range.first,
+            last: range.last,
+        }
+    }
+
+    /// Builds the standard 64-bit FNV-1a hash scheme (`"fnv1a64"`).
+    #[must_use]
+    pub fn fnv1a64() -> Self {
+        Self::HashU64 {
+            algorithm: "fnv1a64".to_owned(),
+        }
+    }
+
+    /// Returns the underlying [`RawIdRange`] when this scheme is [`Self::RangeU32`].
+    #[must_use]
+    pub const fn as_range_u32(&self) -> Option<RawIdRange> {
+        match *self {
+            Self::RangeU32 { first, last } => Some(RawIdRange { first, last }),
+            Self::HashU64 { .. } => None,
+        }
+    }
+}
+
 /// One new item to create.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemRegistration {
@@ -77,6 +126,12 @@ pub struct ItemRegistration {
 pub trait ContentBridge: Send + Sync {
     /// Range of engine numbers new items may use.
     fn item_id_range(&self) -> RawIdRange;
+
+    /// Numbering scheme the engine uses for content `kind` (for example `"item"` or
+    /// `"world_flag"`). Defaults to [`IdScheme::RangeU32`] over [`Self::item_id_range`].
+    fn id_scheme(&self, _kind: &str) -> IdScheme {
+        IdScheme::range_u32(self.item_id_range())
+    }
 
     /// Engine numbers inside [`Self::item_id_range`] that the game already uses.
     fn reserved_item_ids(&self) -> BTreeSet<u32> {

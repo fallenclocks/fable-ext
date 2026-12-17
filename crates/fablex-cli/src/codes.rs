@@ -270,6 +270,10 @@ pub const CATALOG: &[CodeHelp] = &[
         "Mods declare new items, but FableExt cannot create items on this game version yet. Mods can still read them with fablex.content.",
         [],
         ""),
+    help!("FX-W248", Status, "Mod content IDs were reallocated for a new engine ID range",
+        "The engine bridge's content ID range or scheme changed since the last run, so FableExt assigned fresh engine numbers in _runtime/content_ids.json. Co-saves store full namespaced IDs and remain valid.",
+        [],
+        ""),
     // FX-?25x: value pipelines.
     help!("FX-W250", Player, "Two mods both override the same game formula",
         "More than one active mod replaces the base value on the same pipeline seam (for example shop prices). By default the mod later in load order wins.",

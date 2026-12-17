@@ -516,6 +516,14 @@
     "audience": "status"
   },
   {
+    "code": "FX-W248",
+    "title": "Mod content IDs were reallocated for a new engine ID range",
+    "meaning": "The engine bridge's content ID range or scheme changed since the last run, so FableExt assigned fresh engine numbers in _runtime/content_ids.json. Co-saves store full namespaced IDs and remain valid.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
     "code": "FX-W250",
     "title": "Two mods both override the same game formula",
     "meaning": "More than one active mod replaces the base value on the same pipeline seam (for example shop prices). By default the mod later in load order wins.",

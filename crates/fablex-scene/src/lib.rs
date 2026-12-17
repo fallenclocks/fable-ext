@@ -41,7 +41,10 @@ pub use content::{
     additive_owner, additive_vpath, ContentKind, ContentRecord, ContentRegistry, ADDITIVE_ROOT,
     CONTENT_DIR, NEW_ASSETS_DIR,
 };
-pub use content_ids::{AllocError, ContentIdLedger, LedgerMismatch, RawIdRange, LEDGER_FILE};
+pub use content_ids::{
+    fnv1a64, AllocError, ContentIdLedger, IdScheme, LedgerEntry, LedgerMismatch, RawIdRange,
+    SchemeReallocation, KIND_ITEM, LEDGER_FILE, LEDGER_VERSION, LEDGER_VERSION_V1,
+};
 pub use data_doc::{
     apply_add, apply_clamp, apply_multiply, attr_map_from_patch_json, coerce_json_value,
     data_node_from_patch_json, is_numeric_or_vec3_json, is_scalar_or_vec3_json, is_valid_ident,

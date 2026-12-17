@@ -47,7 +47,7 @@ pub use capabilities::{
 #[cfg(any(test, feature = "mock"))]
 pub use content::MockContentBridge;
 pub use content::{
-    ContentBridge, ItemRegistration, RawIdRange, CAPABILITY_CONTENT_ITEMS,
+    ContentBridge, IdScheme, ItemRegistration, RawIdRange, CAPABILITY_CONTENT_ITEMS,
     PLACEHOLDER_CONTENT_RANGE,
 };
 pub use domains::{
