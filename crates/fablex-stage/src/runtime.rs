@@ -161,6 +161,8 @@ pub struct StageRuntime {
     safety: SafetyVerdict,
     /// Stage 1's re-check found a stricter verdict: no mods load this session.
     disarmed: bool,
+    /// Core notices queue (supervisor suspensions/resumes/quarantines, toasts; `F-43`).
+    notices: Arc<crate::notices::NoticeQueue>,
 }
 
 impl std::fmt::Debug for StageRuntime {
@@ -859,6 +861,7 @@ pub(crate) fn stage0_armed(
         stage1_trigger: String::new(),
         safety,
         disarmed: false,
+        notices: Arc::new(crate::notices::NoticeQueue::new()),
     };
     for line in safety_log_lines(&rt.safety, "stage0") {
         rt.log(&line); // Warnings only (for example FX-W503); blocking verdicts returned above.
@@ -998,6 +1001,10 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     // `fablex.ui` windows for Lua mods; without the overlay they stay inert objects.
     if rt.flags.overlay_enabled {
         script_host.set_overlay_ui(Some(Arc::clone(rt.bridge.overlay_ui())));
+        let _ = crate::notices::NoticeQueue::register_overlay_panel(
+            Arc::clone(&rt.notices),
+            rt.bridge.overlay_ui(),
+        );
     }
     script_host.set_content(Some(Arc::new(rt.content.without_mods(&rt.disabled_mods))));
     script_host
@@ -1054,6 +1061,14 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         interop_state: crate::native_interop::NativeInteropState::default(),
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
     });
+    native_plugins.set_supervisor_policy(fablex_script::SupervisorPolicy {
+        window_frames: rt.boot_cfg.supervisor.window_frames,
+        strikes_to_suspend: rt.boot_cfg.supervisor.strikes_to_suspend,
+        suspend_frames: rt.boot_cfg.supervisor.suspend_frames,
+        max_suspensions: rt.boot_cfg.supervisor.max_suspensions,
+        forgive_frames: rt.boot_cfg.supervisor.forgive_frames,
+    });
+    native_plugins.set_notices(Arc::clone(&rt.notices));
     // Declared `provides` and `pipeline_overrides` of every mod, so native plugins can
     // register interfaces and declared strong overrides during `on_register`.
     script_host.declare_interfaces(&rt.resolved_mods);
@@ -1379,6 +1394,7 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     }
 
     // Lua: `tick` hooks, `on_tick`, timers and tasks, inside the shared frame budget.
+    rt.notices.set_frame(rt.frames_ticked);
     let frame = live.script_host.run_frame(dt_seconds);
     for ev in &frame.events {
         emit_log(
@@ -1386,10 +1402,52 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
             rt.crashwatch.as_ref(),
             &frame_event_log_line(ev),
         );
+        match ev {
+            fablex_script::FrameEvent::ModSuspended {
+                mod_id,
+                until_frame,
+                cause,
+            } => {
+                rt.notices.push(
+                    "FX-W430",
+                    Some(mod_id.clone()),
+                    crate::notices::NoticeSeverity::Warn,
+                    format!(
+                        "Mod '{mod_id}' suspended until frame {until_frame} after repeated {} faults",
+                        cause.as_str()
+                    ),
+                    rt.frames_ticked,
+                );
+            }
+            fablex_script::FrameEvent::ModResumed { mod_id } => {
+                rt.notices.push(
+                    "FX-I430",
+                    Some(mod_id.clone()),
+                    crate::notices::NoticeSeverity::Info,
+                    format!("Mod '{mod_id}' resumed after temporary fault suspension"),
+                    rt.frames_ticked,
+                );
+            }
+            fablex_script::FrameEvent::TickOverBudget {
+                mod_id,
+                quarantined: true,
+                ..
+            } => {
+                rt.notices.push(
+                    "FX-E402",
+                    Some(mod_id.clone()),
+                    crate::notices::NoticeSeverity::Error,
+                    format!("Mod '{mod_id}' quarantined after repeated per-tick budget overruns"),
+                    rt.frames_ticked,
+                );
+            }
+            _ => {}
+        }
     }
     let mut hook_ctx = HookContext::tick(dt_seconds);
     rt.bridge.dispatch_hook(HookPoint::Tick, &mut hook_ctx);
-    live.native_plugins.tick_all(dt_seconds);
+    live.native_plugins
+        .tick_all_at_frame(rt.frames_ticked, dt_seconds);
 
     // Who holds which lease, so a crash bundle's recent log shows it. At most once a second.
     if rt.frames_ticked.is_multiple_of(60) {
@@ -1648,6 +1706,7 @@ fn frame_event_log_line(ev: &fablex_script::FrameEvent) -> String {
             until_frame,
             cause,
         } => serde_json::json!({
+            "code": "FX-W430",
             "level": "warn",
             "component": "fablex-supervisor",
             "mod_id": mod_id,
@@ -1656,6 +1715,7 @@ fn frame_event_log_line(ev: &fablex_script::FrameEvent) -> String {
             "message": format!("Lua mod '{mod_id}' suspended until frame {until_frame} after repeated {} faults", cause.as_str()),
         }),
         FrameEvent::ModResumed { mod_id } => serde_json::json!({
+            "code": "FX-I430",
             "level": "info",
             "component": "fablex-supervisor",
             "mod_id": mod_id,
@@ -2735,6 +2795,14 @@ pub fn frames_ticked() -> u64 {
 }
 
 /// Shuts down the active runtime: `on_shutdown`, native plugins, Lua VMs, bridge hooks.
+/// Returns all core notices recorded during the active session (`F-43`).
+#[must_use]
+pub fn notice_history() -> Vec<crate::notices::CoreNotice> {
+    let slot = lock_runtime();
+    slot.as_ref()
+        .map_or_else(Vec::new, |rt| rt.notices.history())
+}
+
 /// Safe to call more than once.
 pub fn shutdown_runtime() -> FablexStatus {
     crate::sledgehammer_boot::shutdown();

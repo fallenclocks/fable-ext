@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{c_void, CString};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fablex_abi::{
@@ -12,10 +13,12 @@ use fablex_abi::{
     FablexHostApi, FablexLogLevel, FablexPluginVTable, FablexStatus, FablexStr, FABLEX_ABI_MAJOR,
     FABLEX_ABI_MINOR, FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
 };
-use fablex_script::EventBus;
+use fablex_script::{EventBus, Fault, Supervisor, SupervisorAction, SupervisorPolicy, SupervisorState};
 use fablex_sdk::CoSaveStore;
 use libloading::Library;
 use tracing::{error, info, warn};
+
+use crate::notices::{NoticeQueue, NoticeSeverity};
 
 #[cfg(windows)]
 extern "C" {
@@ -97,13 +100,16 @@ pub fn merged_config_toml(
     }
 }
 
-/// Single loaded Tier 3 native plugin instance + its C SEH attribution strings.
+/// Single loaded Tier 3 native plugin instance + its C SEH attribution strings and supervisor.
 pub struct LoadedNativePlugin {
     /// Owning mod identifier.
     pub mod_id: String,
     mod_id_c: CString,
     vtable: FablexPluginVTable,
-    _library: Library,
+    supervisor: Mutex<Supervisor>,
+    /// Loaded DLL handle. Kept mapped if the plugin is quarantined (Rule 5: never `FreeLibrary`
+    /// code another thread could still be executing inside).
+    library: Option<Library>,
 }
 
 impl std::fmt::Debug for LoadedNativePlugin {
@@ -120,6 +126,9 @@ pub struct NativePluginManager {
     plugins: Vec<LoadedNativePlugin>,
     host_ctx: Option<Box<NativeHostContext>>,
     host_api: Option<Box<FablexHostApi>>,
+    supervisor_policy: Mutex<SupervisorPolicy>,
+    frame_counter: AtomicU64,
+    notices: Option<Arc<NoticeQueue>>,
 }
 
 // SAFETY: `NativePluginManager` owns its boxed FFI state and is synchronized via `RUNTIME_CELL`.
@@ -173,7 +182,62 @@ impl NativePluginManager {
             plugins: Vec::new(),
             host_ctx: Some(ctx_box),
             host_api: Some(host_api),
+            supervisor_policy: Mutex::new(SupervisorPolicy::default()),
+            frame_counter: AtomicU64::new(0),
+            notices: None,
         }
+    }
+
+    /// Configures the [`SupervisorPolicy`] applied to all native plugins (`F-42`).
+    pub fn set_supervisor_policy(&self, policy: SupervisorPolicy) {
+        *self
+            .supervisor_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = policy;
+        for plugin in &self.plugins {
+            plugin
+                .supervisor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_policy(policy);
+        }
+    }
+
+    /// Attaches the core [`NoticeQueue`] so native plugin suspensions, resumes, and quarantines
+    /// emit user-visible notices (`F-42`, `F-43`).
+    pub fn set_notices(&mut self, notices: Arc<NoticeQueue>) {
+        self.notices = Some(notices);
+    }
+
+    /// Returns the supervisor state of the first loaded native plugin belonging to `mod_id`.
+    #[must_use]
+    pub fn plugin_supervisor_state(&self, mod_id: &str) -> Option<SupervisorState> {
+        self.plugins.iter().find(|p| p.mod_id == mod_id).map(|p| {
+            p.supervisor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .state()
+        })
+    }
+
+    /// Registers an in-memory plugin vtable without loading a DLL (for supervision tests).
+    #[cfg(test)]
+    pub(crate) fn register_in_memory_plugin_for_tests(
+        &mut self,
+        mod_id: &str,
+        vtable: FablexPluginVTable,
+    ) {
+        let policy = *self
+            .supervisor_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.plugins.push(LoadedNativePlugin {
+            mod_id: mod_id.to_owned(),
+            mod_id_c: CString::new(mod_id).expect("valid mod_id"),
+            vtable,
+            supervisor: Mutex::new(Supervisor::new(policy)),
+            library: None,
+        });
     }
 
     /// Loads and initializes a Tier 3 plugin DLL attributed to `mod_id`.
@@ -190,11 +254,16 @@ impl NativePluginManager {
         self.set_loading(None);
         match init {
             Ok((mod_id_c, vtable)) => {
+                let policy = *self
+                    .supervisor_policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
                 self.plugins.push(LoadedNativePlugin {
                     mod_id: mod_id.to_string(),
                     mod_id_c,
                     vtable,
-                    _library: lib,
+                    supervisor: Mutex::new(Supervisor::new(policy)),
+                    library: Some(lib),
                 });
                 Ok(())
             }
@@ -325,9 +394,13 @@ impl NativePluginManager {
         Ok((mod_id_c, vtable))
     }
 
-    /// Fires `on_world_pre_init` on every loaded plugin (Stage 1, after all plugins load).
+    /// Fires `on_world_pre_init` on every running loaded plugin (Stage 1, after all plugins load).
     pub fn fire_world_pre_init(&self) {
+        let frame = self.frame_counter.load(Ordering::Acquire);
         for plugin in &self.plugins {
+            if !self.is_plugin_running(plugin) {
+                continue;
+            }
             if let Some(cb) = plugin.vtable.on_world_pre_init {
                 let f = unsafe {
                     core::mem::transmute::<
@@ -335,19 +408,32 @@ impl NativePluginManager {
                         unsafe extern "C" fn(*mut c_void) -> i32,
                     >(cb)
                 };
-                let _ = call_ptr1_guarded(
+                let rc = call_ptr1_guarded(
                     &plugin.mod_id_c,
                     c"on_world_pre_init",
                     Some(f),
                     plugin.vtable.plugin_ctx,
                 );
+                if rc != FablexStatus::Ok.as_i32() {
+                    self.handle_native_fault(
+                        plugin,
+                        "on_world_pre_init",
+                        rc,
+                        Fault::NativeStatus,
+                        frame,
+                    );
+                }
             }
         }
     }
 
-    /// Fires `on_world_ready` on every loaded plugin (when the game reports a loaded world).
+    /// Fires `on_world_ready` on every running loaded plugin (when the game reports a loaded world).
     pub fn fire_world_ready(&self) {
+        let frame = self.frame_counter.load(Ordering::Acquire);
         for plugin in &self.plugins {
+            if !self.is_plugin_running(plugin) {
+                continue;
+            }
             if let Some(cb) = plugin.vtable.on_world_ready {
                 let f = unsafe {
                     core::mem::transmute::<
@@ -355,19 +441,65 @@ impl NativePluginManager {
                         unsafe extern "C" fn(*mut c_void) -> i32,
                     >(cb)
                 };
-                let _ = call_ptr1_guarded(
+                let rc = call_ptr1_guarded(
                     &plugin.mod_id_c,
                     c"on_world_ready",
                     Some(f),
                     plugin.vtable.plugin_ctx,
                 );
+                if rc != FablexStatus::Ok.as_i32() {
+                    self.handle_native_fault(
+                        plugin,
+                        "on_world_ready",
+                        rc,
+                        Fault::NativeStatus,
+                        frame,
+                    );
+                }
             }
         }
     }
 
-    /// Invokes `on_tick` on every loaded Tier 3 native plugin under the MSVC C SEH attribution shim.
+    /// Invokes `on_tick` on every loaded Tier 3 native plugin under the MSVC C SEH attribution shim,
+    /// supervising failure statuses (`F-42`).
     pub fn tick_all(&self, dt_seconds: f32) {
+        let frame = self.frame_counter.fetch_add(1, Ordering::AcqRel) + 1;
+        self.tick_all_at_frame(frame, dt_seconds);
+    }
+
+    /// Invokes `on_tick` on every loaded Tier 3 native plugin at explicit runtime `frame`,
+    /// advancing per-plugin supervisors, skipping suspended/quarantined plugins, and detaching
+    /// hooks on quarantine without unloading the DLL (`F-42`).
+    pub fn tick_all_at_frame(&self, frame: u64, dt_seconds: f32) {
+        self.frame_counter.store(frame, Ordering::Release);
         for plugin in &self.plugins {
+            let resumed = {
+                let mut sup = plugin.supervisor.lock().unwrap_or_else(|e| e.into_inner());
+                sup.on_frame(frame) == SupervisorAction::Resume
+            };
+            if resumed {
+                if let Some(ref ctx) = self.host_ctx {
+                    ctx.pipelines.set_mod_suspended(&plugin.mod_id, false);
+                }
+                let msg = format!(
+                    "Native plugin '{}' resumed after temporary fault suspension",
+                    plugin.mod_id
+                );
+                if let Some(ref notices) = self.notices {
+                    notices.push(
+                        "FX-I430",
+                        Some(plugin.mod_id.clone()),
+                        NoticeSeverity::Info,
+                        msg,
+                        frame,
+                    );
+                } else {
+                    info!(code = "FX-I430", mod_id = %plugin.mod_id, "{msg}");
+                }
+            }
+            if !self.is_plugin_running(plugin) {
+                continue;
+            }
             if let Some(on_tick) = plugin.vtable.on_tick {
                 let tick_fn = unsafe {
                     core::mem::transmute::<
@@ -375,14 +507,98 @@ impl NativePluginManager {
                         unsafe extern "C" fn(*mut c_void, f32) -> i32,
                     >(on_tick)
                 };
-                let _ = call_tick_guarded(
+                let rc = call_tick_guarded(
                     &plugin.mod_id_c,
                     c"on_tick",
                     Some(tick_fn),
                     plugin.vtable.plugin_ctx,
                     dt_seconds,
                 );
+                if rc != FablexStatus::Ok.as_i32() {
+                    self.handle_native_fault(plugin, "on_tick", rc, Fault::NativeStatus, frame);
+                }
             }
+        }
+    }
+
+    fn is_plugin_running(&self, plugin: &LoadedNativePlugin) -> bool {
+        plugin
+            .supervisor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state()
+            == SupervisorState::Running
+    }
+
+    fn handle_native_fault(
+        &self,
+        plugin: &LoadedNativePlugin,
+        site: &str,
+        status: i32,
+        fault: Fault,
+        frame: u64,
+    ) {
+        let action = {
+            let mut sup = plugin.supervisor.lock().unwrap_or_else(|e| e.into_inner());
+            sup.on_fault(fault, frame)
+        };
+        match action {
+            SupervisorAction::Continue => {
+                warn!(
+                    mod_id = %plugin.mod_id,
+                    site,
+                    status,
+                    "Native plugin callback returned failure status"
+                );
+            }
+            SupervisorAction::Suspend { until_frame } => {
+                if let Some(ref ctx) = self.host_ctx {
+                    ctx.leases.release_mod(
+                        &plugin.mod_id,
+                        fablex_bridge_api::LeaseReleaseReason::Quarantine,
+                    );
+                    ctx.pipelines.set_mod_suspended(&plugin.mod_id, true);
+                }
+                let msg = format!(
+                    "Native plugin '{}' suspended until frame {until_frame} after repeated {} faults (last: {site} status {status})",
+                    plugin.mod_id,
+                    fault.as_str()
+                );
+                if let Some(ref notices) = self.notices {
+                    notices.push(
+                        "FX-W430",
+                        Some(plugin.mod_id.clone()),
+                        NoticeSeverity::Warn,
+                        msg,
+                        frame,
+                    );
+                } else {
+                    warn!(code = "FX-W430", mod_id = %plugin.mod_id, "{msg}");
+                }
+            }
+            SupervisorAction::Quarantine { cause } => {
+                // Rule 5: stop calling and detach every registration + detour, keeping the DLL
+                // mapped in memory (`plugin.library` is NOT dropped).
+                self.detach_mod_subscriptions(&plugin.mod_id);
+                crate::addressing::unhook_mod(&plugin.mod_id);
+                let msg = format!(
+                    "Native plugin '{}' quarantined after {} faults (last: {site} status {status}); hooks detached and DLL kept mapped",
+                    plugin.mod_id,
+                    cause.as_str()
+                );
+                if let Some(ref notices) = self.notices {
+                    notices.push(
+                        "FX-E401",
+                        Some(plugin.mod_id.clone()),
+                        NoticeSeverity::Error,
+                        msg,
+                        frame,
+                    );
+                } else {
+                    error!(code = "FX-E401", mod_id = %plugin.mod_id, "{msg}");
+                }
+            }
+            SupervisorAction::Resume => {}
         }
     }
 
@@ -405,27 +621,41 @@ impl NativePluginManager {
         }
     }
 
-    fn unload_one(&self, plugin: LoadedNativePlugin) {
+    fn unload_one(&self, mut plugin: LoadedNativePlugin) {
+        let quarantined = plugin
+            .supervisor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state()
+            == SupervisorState::Quarantined;
         // Interfaces and leases go first: `on_unload` may free the handler state they point to,
         // and lease callbacks must never run after it.
         self.detach_mod_interfaces(&plugin.mod_id);
-        if let Some(on_unload) = plugin.vtable.on_unload {
-            let unload_fn = unsafe {
-                core::mem::transmute::<
-                    unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                    unsafe extern "C" fn(*mut c_void) -> i32,
-                >(on_unload)
-            };
-            let _ = call_ptr1_guarded(
-                &plugin.mod_id_c,
-                c"on_unload",
-                Some(unload_fn),
-                plugin.vtable.plugin_ctx,
-            );
+        if !quarantined {
+            if let Some(on_unload) = plugin.vtable.on_unload {
+                let unload_fn = unsafe {
+                    core::mem::transmute::<
+                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
+                        unsafe extern "C" fn(*mut c_void) -> i32,
+                    >(on_unload)
+                };
+                let _ = call_ptr1_guarded(
+                    &plugin.mod_id_c,
+                    c"on_unload",
+                    Some(unload_fn),
+                    plugin.vtable.plugin_ctx,
+                );
+            }
         }
         // Drop subscriptions before the library goes away so nothing calls into unloaded code.
         self.detach_mod_subscriptions(&plugin.mod_id);
         crate::addressing::unhook_mod(&plugin.mod_id);
+        if quarantined {
+            // Rule 5: never call `FreeLibrary` on a quarantined plugin DLL.
+            if let Some(lib) = plugin.library.take() {
+                core::mem::forget(lib);
+            }
+        }
         drop(plugin);
     }
 
@@ -1131,5 +1361,127 @@ mod config_merge_tests {
             Some("[s]\nc = 30\n"),
             "without a defaults file the override is passed through unchanged"
         );
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn failing_native_plugin_is_suspended_then_quarantined_and_its_detour_is_removed() {
+        use std::collections::BTreeMap;
+        use std::ffi::c_void;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        use fablex_abi::{FablexPluginVTable, FablexStatus};
+        use fablex_addrlib::Addressing as _;
+        use fablex_bridge_api::{GameBuildInfo, LeaseService};
+        use fablex_scene::PipelineRegistry;
+        use fablex_script::{EventBus, InteropRegistry, SupervisorPolicy, SupervisorState};
+        use fablex_sdk::CoSaveStore;
+
+        use crate::addressing::{set_active, AddressingHost, HookBackend};
+        use crate::native_loader::{NativeHostContext, NativePluginManager};
+        use crate::notices::NoticeQueue;
+
+        struct TestHookBackend;
+        impl HookBackend for TestHookBackend {
+            fn create(&self, target: usize, _detour: usize) -> Result<usize, String> {
+                Ok(target)
+            }
+            fn enable(&self, _target: usize) -> Result<(), String> {
+                Ok(())
+            }
+            fn disable(&self, _target: usize) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        static TICK_CALLS: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn failing_tick(_ctx: *mut c_void, _dt: f32) -> FablexStatus {
+            TICK_CALLS.fetch_add(1, Ordering::AcqRel);
+            FablexStatus::ErrInternal
+        }
+
+        // Install a mock addressing host and a native hook owned by `bad_native`.
+        let addr_host = Arc::new(AddressingHost::from_parts(
+            None,
+            0x1_4000_0000,
+            GameBuildInfo::default(),
+            Box::new(TestHookBackend),
+        ));
+        let target_addr: u64 = 0x1_4000_1234;
+        addr_host
+            .hook_native("bad_native", target_addr, 0xDEAD_BEEF)
+            .expect("install native detour");
+        assert_eq!(addr_host.active_hooks().len(), 1);
+        set_active(Some(Arc::clone(&addr_host)));
+
+        let notices = Arc::new(NoticeQueue::new());
+        let mut mgr = NativePluginManager::new(NativeHostContext {
+            event_bus: Arc::new(EventBus::new()),
+            cosave: Arc::new(Mutex::new(CoSaveStore::new())),
+            merged_configs: Mutex::new(BTreeMap::new()),
+            domain_available: [false; 6],
+            interop: Arc::new(InteropRegistry::new()),
+            leases: Arc::new(LeaseService::new()),
+            morphs: crate::native_morphs::test_morph_host(),
+            pipelines: Arc::new(PipelineRegistry::new()),
+            interop_state: crate::native_interop::NativeInteropState::default(),
+            pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+        });
+        mgr.set_notices(Arc::clone(&notices));
+        mgr.set_supervisor_policy(SupervisorPolicy {
+            window_frames: 600,
+            strikes_to_suspend: 3,
+            suspend_frames: 2,
+            max_suspensions: 1,
+            forgive_frames: 36_000,
+        });
+
+        let mut vtable = FablexPluginVTable::empty();
+        vtable.on_tick = Some(failing_tick);
+        TICK_CALLS.store(0, Ordering::Release);
+        mgr.register_in_memory_plugin_for_tests("bad_native", vtable);
+
+        // Frames 1..=3: 3 strikes -> Suspended until frame 5.
+        for f in 1..=3 {
+            mgr.tick_all_at_frame(f, 1.0 / 60.0);
+        }
+        assert_eq!(TICK_CALLS.load(Ordering::Acquire), 3);
+        assert_eq!(
+            mgr.plugin_supervisor_state("bad_native"),
+            Some(SupervisorState::Suspended { until_frame: 5 })
+        );
+
+        // Frame 4: skipped while suspended.
+        mgr.tick_all_at_frame(4, 1.0 / 60.0);
+        assert_eq!(TICK_CALLS.load(Ordering::Acquire), 3);
+
+        // Frames 5..=7: resumes on frame 5, fails 3 more times -> Quarantined on frame 7.
+        for f in 5..=7 {
+            mgr.tick_all_at_frame(f, 1.0 / 60.0);
+        }
+        assert_eq!(TICK_CALLS.load(Ordering::Acquire), 6);
+        assert_eq!(
+            mgr.plugin_supervisor_state("bad_native"),
+            Some(SupervisorState::Quarantined)
+        );
+        // Detour must be gone from AddressingHost and subsequent ticks must never call it again.
+        assert!(
+            addr_host.active_hooks().is_empty(),
+            "quarantined native plugin detour must be removed"
+        );
+        mgr.tick_all_at_frame(8, 1.0 / 60.0);
+        assert_eq!(TICK_CALLS.load(Ordering::Acquire), 6);
+        assert!(
+            notices.history().iter().any(|n| n.code == "FX-W430" && n.mod_id.as_deref() == Some("bad_native")),
+            "expected FX-W430 suspension notice: {:?}",
+            notices.history()
+        );
+        assert!(
+            notices.history().iter().any(|n| n.code == "FX-I430" && n.mod_id.as_deref() == Some("bad_native")),
+            "expected FX-I430 resume notice: {:?}",
+            notices.history()
+        );
+        set_active(None);
     }
 }

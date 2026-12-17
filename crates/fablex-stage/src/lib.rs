@@ -20,6 +20,7 @@ pub mod native_leases;
 pub mod native_loader;
 pub mod native_morphs;
 pub mod native_pipelines;
+pub mod notices;
 pub mod runtime;
 pub mod safety_gate;
 pub mod selftest;
@@ -37,15 +38,16 @@ pub use crash_protocol::{
 pub use hot_reload::{HotReloader, WatchedModRoot};
 pub use isolation::{check_with_isolation, dependents_closure, DisabledMod, IsolatedScene};
 pub use native_loader::{NativeHostContext, NativePluginManager};
+pub use notices::{CoreNotice, NoticeQueue, NoticeSeverity};
 pub use runtime::{
     active_script_host, boot_stage, boot_stage0, boot_stage1, bootstrap_runtime_with_dir,
     disabled_mods, fablex_boot_stage, fablex_bootstrap, fablex_bootstrap_with_mods_dir,
     fablex_frames_ticked, fablex_is_bootstrapped, fablex_notify_game_loaded,
     fablex_notify_game_saved, fablex_notify_game_saving, fablex_notify_world_ready,
-    fablex_shutdown, fablex_tick, frames_ticked, notify_game_loaded, notify_game_saved,
-    notify_game_saving, notify_world_ready, poll_hot_reloads_now, reconcile_pending_cosaves,
-    resolve_mods_dir, shutdown_runtime, tick_runtime, BootStage, FablexUserFlags, StageRuntime,
-    TOPIC_GAME_LOADED, TOPIC_GAME_SAVING,
+    fablex_shutdown, fablex_tick, frames_ticked, notice_history, notify_game_loaded,
+    notify_game_saved, notify_game_saving, notify_world_ready, poll_hot_reloads_now,
+    reconcile_pending_cosaves, resolve_mods_dir, shutdown_runtime, tick_runtime, BootStage,
+    FablexUserFlags, StageRuntime, TOPIC_GAME_LOADED, TOPIC_GAME_SAVING,
 };
 
 /// Crate identifier constant.
@@ -819,6 +821,57 @@ mod tests {
                 Some("from_level0")
             );
 
+            forzatech_bridge::frame::on_process_exit();
+        });
+    }
+
+    #[test]
+    fn suspension_produces_exactly_one_core_notice() {
+        run_isolated("stage_suspend_notice", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\n\
+                 [supervisor]\nstrikes_to_suspend = 3\nsuspend_frames = 4\nmax_suspensions = 2\n",
+            )
+            .unwrap();
+            lua_mod(
+                &mods_dir,
+                "noisy_mod",
+                "function on_tick(dt) error('boom') end\n",
+            );
+
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            // Frame 1 boots Stage 1; ticks 1..=3 trigger 3 script errors -> suspension on tick 3.
+            for _ in 0..4 {
+                forzatech_bridge::frame::on_present();
+            }
+            let susp: Vec<_> = notice_history()
+                .into_iter()
+                .filter(|n| n.code == "FX-W430" && n.mod_id.as_deref() == Some("noisy_mod"))
+                .collect();
+            assert_eq!(
+                susp.len(),
+                1,
+                "a suspension must produce exactly one FX-W430 notice, got {susp:?}"
+            );
+
+            // Advance past suspend_frames so it resumes cleanly and emits one FX-I430 notice.
+            for _ in 0..5 {
+                forzatech_bridge::frame::on_present();
+            }
+            let resumed: Vec<_> = notice_history()
+                .into_iter()
+                .filter(|n| n.code == "FX-I430" && n.mod_id.as_deref() == Some("noisy_mod"))
+                .collect();
+            assert_eq!(
+                resumed.len(),
+                1,
+                "resuming must produce exactly one FX-I430 notice, got {resumed:?}"
+            );
             forzatech_bridge::frame::on_process_exit();
         });
     }
