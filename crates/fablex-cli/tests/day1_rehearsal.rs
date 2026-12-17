@@ -1,0 +1,762 @@
+//! Clean-room ForzaTech Day-1 + Day-2 release rehearsal fixture suite.
+//!
+//! Validates all shipped Fable-EXT Day-1 artifacts together against synthetic ForzaTech-shaped
+//! x64 PE builds (`Build v1 -> Build v2`) with zero real game files:
+//!
+//! 1. `sledgehammer.toml`, `engine-packs/forzatech.json`, and `run-directions/fable.json`
+//!    parse, cross-validate (`Directions::check_pack`), recognize synthetic ForzaTech installs
+//!    (`.modelbin` / `.swatchbin` / `.materialbin`) with zero false positives, and enforce
+//!    hazard gating (`fh6` refuses discovery probes + requires firewall block; `fable` warns;
+//!    unlisted titles refuse discovery probes).
+//! 2. `fablex recon <Fable_v1.exe> --json` runs cleanly offline on a synthetic PE32+ image.
+//! 3. Day-1 `fablex sync-preview --field-specs` applies onto the real empty
+//!    `data/addrlib/fablex-ids.json` baseline (without mutating it), adding core lifecycle
+//!    functions (`game.world_loaded`, `game.save_game`, `game.load_game`, `ui.pause_menu.open`)
+//!    and a typed Day-1 `field_offset` (`character.health`, `f32`, `0x74`), resolving cleanly
+//!    with `0` wrong bindings on Build v1.
+//! 4. Day-2 Build v1 -> Build v2 patch rehearsal (`fablex sync-preview --parent-manifest` +
+//!    `--field-specs`) handles moved functions, a `disp8 (0x74) -> disp32 (0x90)` shifted
+//!    `field_offset`, and a fail-closed `held` tombstone (`ui.pause_menu.open`, `min_reader = 2`),
+//!    preserving historical Build v1 resolution while resolving Build v2 with `0` wrong bindings.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use fablex_addrlib::testing::{section_rva, Blob, PeBuilder, SCN_CODE, SCN_DATA, SCN_RDATA};
+use fablex_addrlib::{resolve, IdKind, IdTable, PeImage, ResolveOptions, Rva};
+use fablex_bridge_api::ValueType;
+use fablex_cli::commands::addrlib::sha256_hex;
+use serde_json::{json, Value};
+use sledgehammer_discover::engine_pack::identify::{identify, InstallFacts};
+use sledgehammer_discover::engine_pack::pack::{Effect, Pack};
+use sledgehammer_discover::shrt_writer::pack;
+use sledgehammer_scan::{PeImage as ScanPeImage, RuntimeEntry, RuntimeTable, RUNTIME_TABLE_SCHEMA};
+use tempfile::TempDir;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("fable-ext repo root")
+}
+
+fn fablex_exe() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_fablex"))
+}
+
+struct SymbolSpec<'a> {
+    key: &'a str,
+    id: u64,
+    kind: IdKind,
+    domain: &'a str,
+    contract_revision: u32,
+    status: &'a str,
+    rva: u32,
+    owner: Option<&'a str>,
+    width: Option<u64>,
+    contract_sha256: Option<String>,
+    record_sha256: Option<String>,
+}
+
+fn encode_mov_eax_rcx(disp: u32) -> Vec<u8> {
+    if disp <= 0x7F {
+        vec![0x8B, 0x41, disp as u8]
+    } else {
+        let mut v = vec![0x8B, 0x81];
+        v.extend_from_slice(&disp.to_le_bytes());
+        v
+    }
+}
+
+struct SyntheticForzaBuild {
+    bytes: Vec<u8>,
+    sha256: String,
+    world_loaded: u32,
+    save_game: u32,
+    load_game: u32,
+    pause_open: u32,
+    health_offset: u32,
+}
+
+/// Builds a synthetic ForzaTech-shaped PE32+ executable with 4 distinct gameplay functions
+/// plus a `PlayerCharacter::health` field access that crosses `disp8 (0x74) -> disp32 (0x90)`
+/// between Build v1 (`build2 == false`) and Build v2 (`build2 == true`).
+fn build_synthetic_forzatech_exe(build2: bool) -> SyntheticForzaBuild {
+    let text_rva = section_rva(0);
+    let rdata_rva = section_rva(1);
+    let data_rva = section_rva(2);
+
+    let mut text = Blob::code(text_rva, 0x1000);
+    let mut rdata = Blob::data(rdata_rva, 0x800);
+    let data = Blob::data(data_rva, 0x400);
+
+    let s_world = rdata.put_cstr(0x20, "ForzaTech::WorldLoaded");
+    let s_save = rdata.put_cstr(0x60, "ForzaTech::SaveGame");
+    let s_load = rdata.put_cstr(0xA0, "ForzaTech::LoadGame");
+    let s_pause = rdata.put_cstr(
+        0xE0,
+        if build2 {
+            "ForzaTech::PauseMenuRewritten"
+        } else {
+            "ForzaTech::PauseMenuOpen"
+        },
+    );
+
+    let shift = if build2 { 0x80 } else { 0x00 };
+    let health_offset: u32 = if build2 { 0x90 } else { 0x74 };
+
+    // 1. game.world_loaded — references "ForzaTech::WorldLoaded" + reads PlayerCharacter::health
+    let world_off = 0x40 + shift;
+    let world_loaded = text.put(world_off, &[0x48, 0x83, 0xEC, 0x28]);
+    text.put_lea_rcx(world_off + 4, s_world);
+    // insn 0 (at lea): lea rcx, [rip + s_world]
+    // insn 1: xor r8d, r8d
+    // insn 2: mov r9d, 0x2468ACE0
+    // insn 3: mov eax, [rcx + health_offset]
+    let mut world_tail = vec![0x45, 0x31, 0xC0, 0x41, 0xB9, 0xE0, 0xAC, 0x68, 0x24];
+    world_tail.extend_from_slice(&encode_mov_eax_rcx(health_offset));
+    world_tail.extend_from_slice(&[0x48, 0x83, 0xC4, 0x28, 0xC3]);
+    text.put(world_off + 11, &world_tail);
+
+    // 2. game.save_game
+    let save_off = 0x180 + shift;
+    let save_game = text.put(save_off, &[0x40, 0x53, 0x48, 0x83, 0xEC, 0x20]);
+    text.put_lea_rcx(save_off + 6, s_save);
+    text.put(
+        save_off + 13,
+        &[
+            0xB8, 0x01, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3,
+        ],
+    );
+
+    // 3. game.load_game
+    let load_off = 0x280 + shift;
+    let load_game = text.put(load_off, &[0x40, 0x55, 0x48, 0x83, 0xEC, 0x20]);
+    text.put_lea_rcx(load_off + 6, s_load);
+    text.put(
+        load_off + 13,
+        &[
+            0xB8, 0x02, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x20, 0x5D, 0xC3,
+        ],
+    );
+
+    // 4. ui.pause_menu.open (present in Build v1, rewritten/held in Build v2)
+    let pause_off = 0x380 + shift;
+    let pause_open = text.put(pause_off, &[0x40, 0x57, 0x48, 0x83, 0xEC, 0x20]);
+    text.put_lea_rcx(pause_off + 6, s_pause);
+    text.put(
+        pause_off + 13,
+        &[
+            0xB8, 0x03, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4, 0x20, 0x5F, 0xC3,
+        ],
+    );
+
+    let bytes = PeBuilder::new()
+        .section(".text", SCN_CODE, text.bytes)
+        .section(".rdata", SCN_RDATA, rdata.bytes)
+        .section(".data", SCN_DATA, data.bytes)
+        .build_file();
+    let sha256 = sha256_hex(&bytes);
+
+    SyntheticForzaBuild {
+        bytes,
+        sha256,
+        world_loaded,
+        save_game,
+        load_game,
+        pause_open,
+        health_offset,
+    }
+}
+
+fn write_package(
+    dir: &Path,
+    library: &str,
+    release: u32,
+    build: &str,
+    parent_sha256: Option<&str>,
+    symbols: &[SymbolSpec<'_>],
+) -> (String, String) {
+    fs::create_dir_all(dir).expect("mkdir package");
+
+    let mut entries = BTreeMap::new();
+    let mut manifest_symbols = Vec::new();
+    for s in symbols {
+        let quarantined = s.status != "available";
+        entries.insert(
+            s.key.to_owned(),
+            RuntimeEntry {
+                kind: s.kind,
+                value: if quarantined { 0 } else { s.rva },
+                quarantined,
+                prologue: None,
+                domain: Some(s.domain.to_owned()),
+                icf_shared: false,
+                hook_mechanism: None,
+            },
+        );
+        let default_contract =
+            sha256_hex(format!("contract:{}:{}", s.key, s.contract_revision).as_bytes());
+        let contract_sha = if quarantined {
+            s.contract_sha256.clone()
+        } else {
+            Some(s.contract_sha256.clone().unwrap_or(default_contract))
+        };
+        let record_sha =
+            if matches!(s.kind, IdKind::Function | IdKind::Vtable) && contract_sha.is_some() {
+                Some(
+                    s.record_sha256
+                        .clone()
+                        .unwrap_or_else(|| sha256_hex(format!("record:{}", s.key).as_bytes())),
+                )
+            } else {
+                None
+            };
+        manifest_symbols.push(json!({
+            "key": s.key,
+            "id": s.id,
+            "kind": s.kind,
+            "domain": s.domain,
+            "contract_revision": s.contract_revision,
+            "status": s.status,
+            "owner": s.owner,
+            "width": s.width,
+            "record_sha256": record_sha,
+            "contract_sha256": contract_sha,
+        }));
+    }
+
+    let shrt_bytes = pack(&RuntimeTable {
+        schema: RUNTIME_TABLE_SCHEMA.to_owned(),
+        build: build.to_owned(),
+        table_version: release,
+        entries,
+    })
+    .expect("pack shrt");
+    let payload_sha256 = sha256_hex(&shrt_bytes);
+
+    let manifest = json!({
+        "schema": "sledgehammer.address-package/1",
+        "library": library,
+        "release": release,
+        "parent_sha256": parent_sha256,
+        "build": build,
+        "database_sha256": sha256_hex(format!("db:{build}:{release}").as_bytes()),
+        "target": "x86_64-pc-windows-msvc",
+        "payload_sha256": payload_sha256,
+        "symbols": manifest_symbols,
+    });
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("manifest json");
+    let manifest_sha256 = sha256_hex(&manifest_bytes);
+
+    fs::write(dir.join("manifest.json"), &manifest_bytes).expect("write manifest");
+    fs::write(dir.join("table.shrt"), &shrt_bytes).expect("write shrt");
+    (manifest_sha256, payload_sha256)
+}
+
+#[test]
+fn forzatech_pack_directions_and_manifest_rehearsal() {
+    let root = repo_root();
+
+    // 1. Validate real sledgehammer.toml wiring.
+    let manifest_raw = fs::read_to_string(root.join("sledgehammer.toml")).expect("read manifest");
+    let manifest: toml::Value = toml::from_str(&manifest_raw).expect("parse sledgehammer.toml");
+    assert_eq!(manifest["id"].as_str(), Some("fable-ext"));
+    let profile = &manifest["profiles"].as_array().expect("profiles")[0];
+    assert_eq!(profile["id"].as_str(), Some("fable"));
+    assert_eq!(profile["exe"].as_str(), Some("Fable.exe"));
+    assert_eq!(
+        profile["engine_pack"].as_str(),
+        Some("engine-packs/forzatech.json")
+    );
+    assert_eq!(
+        profile["directions"].as_str(),
+        Some("run-directions/fable.json")
+    );
+    assert_eq!(
+        profile["sync"]["protocol"].as_str(),
+        Some("package-sync-v1")
+    );
+    assert_eq!(profile["sync"]["library"].as_str(), Some("fablex.core"));
+    assert_eq!(
+        profile["sync"]["table_path"].as_str(),
+        Some("data/addrlib/fablex-ids.json")
+    );
+
+    // 2. Parse real engine-packs/forzatech.json and run-directions/fable.json together.
+    let pack_bytes =
+        fs::read(root.join("engine-packs/forzatech.json")).expect("read forzatech.json");
+    let pack = Pack::parse(&pack_bytes).expect("forzatech.json must pass Pack::parse");
+    assert_eq!(pack.id, "forzatech");
+
+    let dir_bytes = fs::read(root.join("run-directions/fable.json")).expect("read fable.json");
+    let directions: Value =
+        serde_json::from_slice(&dir_bytes).expect("fable.json must parse as valid JSON");
+    assert_eq!(
+        directions["schema"].as_str(),
+        Some("sledgehammer.run-directions/1")
+    );
+    assert_eq!(directions["game"]["pack"].as_str(), Some(pack.id.as_str()));
+    assert_eq!(directions["game"]["title"].as_str(), Some("fable"));
+    assert_eq!(directions["game"]["exe"].as_str(), Some("Fable.exe"));
+    assert!(pack.titles.iter().any(|t| t.id == "fable"));
+    assert_eq!(
+        directions["wishes"].as_array().expect("wishes array").len(),
+        4
+    );
+
+    // 3. Verify ForzaTech recognition + hazard gating on synthetic install folders.
+    let b1 = build_synthetic_forzatech_exe(false);
+    let scan_img = ScanPeImage::from_file_bytes(&b1.bytes).expect("scan pe");
+    let cat = sledgehammer_discover::catalog::harvest(&scan_img);
+
+    let ft_dir = TempDir::new().expect("tempdir");
+    let assets = ft_dir.path().join("media");
+    fs::create_dir_all(&assets).expect("mkdir media");
+    for i in 0..20 {
+        fs::write(assets.join(format!("mesh_{i}.modelbin")), b"placeholder").expect("modelbin");
+        fs::write(assets.join(format!("tex_{i}.swatchbin")), b"placeholder").expect("swatchbin");
+    }
+    for i in 0..5 {
+        fs::write(assets.join(format!("mat_{i}.materialbin")), b"placeholder")
+            .expect("materialbin");
+    }
+
+    let mut ft_facts = InstallFacts::from_image(&scan_img, &cat);
+    ft_facts.add_install(ft_dir.path()).expect("add install");
+
+    // Listed target `fable`: recognizes ForzaTech (score 5/3), emits Warn, does NOT refuse probes.
+    let fable_id = identify(
+        &b1.bytes,
+        &scan_img,
+        &ft_facts,
+        true,
+        std::slice::from_ref(&pack),
+        "Fable.exe",
+        Some("fable"),
+    )
+    .expect("identify fable");
+    assert_eq!(fable_id.applies, vec!["forzatech"]);
+    assert_eq!(fable_id.packs[0].score, 5);
+    assert!(fable_id.packs[0].effects.contains(&Effect::Warn));
+    assert!(!fable_id.packs[0]
+        .effects
+        .contains(&Effect::RefuseDiscoveryProbes));
+
+    // Listed gate-only `fh6`: enforces BOTH RefuseDiscoveryProbes and RequireFirewallBlock.
+    let fh6_id = identify(
+        &b1.bytes,
+        &scan_img,
+        &ft_facts,
+        true,
+        std::slice::from_ref(&pack),
+        "ForzaHorizon6.exe",
+        Some("fh6"),
+    )
+    .expect("identify fh6");
+    assert!(fh6_id.packs[0]
+        .effects
+        .contains(&Effect::RefuseDiscoveryProbes));
+    assert!(fh6_id.packs[0]
+        .effects
+        .contains(&Effect::RequireFirewallBlock));
+
+    // Unlisted ForzaTech title: refuses discovery probes by default.
+    let unlisted_id = identify(
+        &b1.bytes,
+        &scan_img,
+        &ft_facts,
+        true,
+        std::slice::from_ref(&pack),
+        "UnknownForzaTech.exe",
+        None,
+    )
+    .expect("identify unlisted");
+    assert_eq!(unlisted_id.applies, vec!["forzatech"]);
+    assert!(unlisted_id.packs[0]
+        .effects
+        .contains(&Effect::RefuseDiscoveryProbes));
+
+    // Non-ForzaTech install (only 3 .modelbin files) must NOT false-positive.
+    let other_dir = TempDir::new().expect("tempdir");
+    for i in 0..3 {
+        fs::write(other_dir.path().join(format!("m_{i}.modelbin")), b"x").expect("write");
+    }
+    let mut other_facts = InstallFacts::from_image(&scan_img, &cat);
+    other_facts
+        .add_install(other_dir.path())
+        .expect("add other");
+    let non_ft = identify(
+        &b1.bytes,
+        &scan_img,
+        &other_facts,
+        true,
+        std::slice::from_ref(&pack),
+        "OtherGame.exe",
+        None,
+    )
+    .expect("identify non-ft");
+    assert!(non_ft.applies.is_empty());
+}
+
+#[test]
+fn forzatech_day1_and_day2_patch_rehearsal_end_to_end() {
+    let repo = repo_root();
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+
+    let b1 = build_synthetic_forzatech_exe(false);
+    let b2 = build_synthetic_forzatech_exe(true);
+    let exe1_path = root.join("Fable_v1.exe");
+    let exe2_path = root.join("Fable_v2.exe");
+    fs::write(&exe1_path, &b1.bytes).expect("write v1 exe");
+    fs::write(&exe2_path, &b2.bytes).expect("write v2 exe");
+
+    // 1. Day-1 offline PE32+ triage via `fablex recon`.
+    let recon = Command::new(fablex_exe())
+        .args(["recon"])
+        .arg(&exe1_path)
+        .arg("--json")
+        .output()
+        .expect("run fablex recon");
+    assert!(
+        recon.status.success(),
+        "fablex recon failed: {}",
+        String::from_utf8_lossy(&recon.stderr)
+    );
+    let recon_json: Value = serde_json::from_slice(&recon.stdout).expect("recon json");
+    assert!(recon_json.is_object());
+
+    // 2. Copy the REAL shipped empty Day-1 baseline `data/addrlib/fablex-ids.json`.
+    let real_empty_bytes =
+        fs::read(repo.join("data/addrlib/fablex-ids.json")).expect("read real fablex-ids.json");
+    let base_before_sha = sha256_hex(&real_empty_bytes);
+    let baseline_path = root.join("fablex-ids.json");
+    fs::write(&baseline_path, &real_empty_bytes).expect("copy baseline");
+
+    // Displacement-width-resilient FieldInsn signature surviving 0x74 (disp8) -> 0x90 (disp32).
+    let health_sig = json!({
+        "kind": "field_insn",
+        "string": "ForzaTech::WorldLoaded",
+        "offset": 0,
+        "insn_index": 3,
+        "base_reg": 1
+    });
+
+    // --- Day 1 (Release 1 on Build v1): empty baseline -> 4 functions + 1 typed field_offset ---
+    let pkg1_dir = root.join("pkg-r1");
+    let pause_contract = sha256_hex(b"contract:ui.pause_menu.open:1");
+    let pause_record = sha256_hex(b"record:ui.pause_menu.open");
+    let (m1_sha, _) = write_package(
+        &pkg1_dir,
+        "fablex.core",
+        1,
+        &b1.sha256,
+        None,
+        &[
+            SymbolSpec {
+                key: "game.world_loaded",
+                id: 1,
+                kind: IdKind::Function,
+                domain: "cap.world",
+                contract_revision: 1,
+                status: "available",
+                rva: b1.world_loaded,
+                owner: None,
+                width: None,
+                contract_sha256: None,
+                record_sha256: None,
+            },
+            SymbolSpec {
+                key: "game.save_game",
+                id: 2,
+                kind: IdKind::Function,
+                domain: "cap.save",
+                contract_revision: 1,
+                status: "available",
+                rva: b1.save_game,
+                owner: None,
+                width: None,
+                contract_sha256: None,
+                record_sha256: None,
+            },
+            SymbolSpec {
+                key: "game.load_game",
+                id: 3,
+                kind: IdKind::Function,
+                domain: "cap.save",
+                contract_revision: 1,
+                status: "available",
+                rva: b1.load_game,
+                owner: None,
+                width: None,
+                contract_sha256: None,
+                record_sha256: None,
+            },
+            SymbolSpec {
+                key: "ui.pause_menu.open",
+                id: 4,
+                kind: IdKind::Function,
+                domain: "cap.ui",
+                contract_revision: 1,
+                status: "available",
+                rva: b1.pause_open,
+                owner: None,
+                width: None,
+                contract_sha256: Some(pause_contract.clone()),
+                record_sha256: Some(pause_record.clone()),
+            },
+            SymbolSpec {
+                key: "character.health",
+                id: 5,
+                kind: IdKind::FieldOffset,
+                domain: "cap.character",
+                contract_revision: 1,
+                status: "available",
+                rva: b1.health_offset,
+                owner: Some("PlayerCharacter"),
+                width: Some(4),
+                contract_sha256: None,
+                record_sha256: None,
+            },
+        ],
+    );
+
+    let specs1_bytes = serde_json::to_vec_pretty(&json!({
+        "schema": "sledgehammer.field-specs/1",
+        "library": "fablex.core",
+        "build": b1.sha256,
+        "fields": {
+            "character.health": {
+                "owner": "PlayerCharacter",
+                "type": "f32",
+                "width": 4,
+                "offset": b1.health_offset,
+                "signatures": [health_sig]
+            }
+        }
+    }))
+    .expect("specs1 json");
+    let specs1_sha = sha256_hex(&specs1_bytes);
+    let specs1_path = root.join("field-specs-v1.json");
+    fs::write(&specs1_path, &specs1_bytes).expect("write specs1");
+
+    let cand1_path = root.join("candidate-day1.json");
+    let r1_out = Command::new(fablex_exe())
+        .args(["sync-preview", "--json", "--exe"])
+        .arg(&exe1_path)
+        .arg("--baseline")
+        .arg(&baseline_path)
+        .arg("--package")
+        .arg(&pkg1_dir)
+        .args(["--library", "fablex.core", "--manifest-sha256", &m1_sha])
+        .arg("--field-specs")
+        .arg(&specs1_path)
+        .args(["--field-specs-sha256", &specs1_sha])
+        .arg("--out-candidate")
+        .arg(&cand1_path)
+        .output()
+        .expect("run Day-1 sync-preview");
+    assert!(
+        r1_out.status.success(),
+        "Day-1 sync-preview failed: {}",
+        String::from_utf8_lossy(&r1_out.stderr)
+    );
+    // Baseline must remain untouched!
+    assert_eq!(
+        sha256_hex(&fs::read(&baseline_path).expect("re-read baseline")),
+        base_before_sha
+    );
+
+    let r1_summary: Value = serde_json::from_slice(&r1_out.stdout).expect("r1 summary");
+    assert_eq!(
+        r1_summary["diff"]["added"],
+        json!([
+            "character.health",
+            "game.load_game",
+            "game.save_game",
+            "game.world_loaded",
+            "ui.pause_menu.open"
+        ])
+    );
+
+    let table1 = IdTable::load(&cand1_path).expect("load Day-1 candidate table");
+    assert_eq!(
+        table1.ids["character.health"]
+            .field
+            .as_ref()
+            .expect("field metadata")
+            .value_type,
+        ValueType::F32
+    );
+    let img1 = PeImage::from_file_bytes(&b1.bytes).expect("img1");
+    let res1 = resolve(&table1, &b1.sha256, &img1, &ResolveOptions::default());
+    assert!(res1.failed.is_empty());
+    assert_eq!(res1.resolved["game.world_loaded"].rva, Rva(b1.world_loaded));
+    assert_eq!(res1.resolved["game.save_game"].rva, Rva(b1.save_game));
+    assert_eq!(res1.resolved["game.load_game"].rva, Rva(b1.load_game));
+    assert_eq!(res1.resolved["ui.pause_menu.open"].rva, Rva(b1.pause_open));
+    assert_eq!(res1.resolved["character.health"].rva, Rva(b1.health_offset));
+
+    // --- Day 2 (Release 2 on Build v2): moved lifecycle fns + disp8->disp32 health + held pause ---
+    let pkg2_dir = root.join("pkg-r2");
+    let (m2_sha, _) = write_package(
+        &pkg2_dir,
+        "fablex.core",
+        2,
+        &b2.sha256,
+        Some(&m1_sha),
+        &[
+            SymbolSpec {
+                key: "game.world_loaded",
+                id: 1,
+                kind: IdKind::Function,
+                domain: "cap.world",
+                contract_revision: 1,
+                status: "available",
+                rva: b2.world_loaded,
+                owner: None,
+                width: None,
+                contract_sha256: None,
+                record_sha256: None,
+            },
+            SymbolSpec {
+                key: "game.save_game",
+                id: 2,
+                kind: IdKind::Function,
+                domain: "cap.save",
+                contract_revision: 1,
+                status: "available",
+                rva: b2.save_game,
+                owner: None,
+                width: None,
+                contract_sha256: None,
+                record_sha256: None,
+            },
+            SymbolSpec {
+                key: "game.load_game",
+                id: 3,
+                kind: IdKind::Function,
+                domain: "cap.save",
+                contract_revision: 1,
+                status: "available",
+                rva: b2.load_game,
+                owner: None,
+                width: None,
+                contract_sha256: None,
+                record_sha256: None,
+            },
+            SymbolSpec {
+                key: "ui.pause_menu.open",
+                id: 4,
+                kind: IdKind::Function,
+                domain: "cap.ui",
+                contract_revision: 1,
+                status: "held",
+                rva: 0,
+                owner: None,
+                width: None,
+                contract_sha256: Some(pause_contract),
+                record_sha256: Some(pause_record),
+            },
+            SymbolSpec {
+                key: "character.health",
+                id: 5,
+                kind: IdKind::FieldOffset,
+                domain: "cap.character",
+                contract_revision: 1,
+                status: "available",
+                rva: b2.health_offset,
+                owner: Some("PlayerCharacter"),
+                width: Some(4),
+                contract_sha256: None,
+                record_sha256: None,
+            },
+        ],
+    );
+
+    let specs2_bytes = serde_json::to_vec_pretty(&json!({
+        "schema": "sledgehammer.field-specs/1",
+        "library": "fablex.core",
+        "build": b2.sha256,
+        "fields": {
+            "character.health": {
+                "owner": "PlayerCharacter",
+                "type": "f32",
+                "width": 4,
+                "offset": b2.health_offset,
+                "signatures": [health_sig]
+            }
+        }
+    }))
+    .expect("specs2 json");
+    let specs2_sha = sha256_hex(&specs2_bytes);
+    let specs2_path = root.join("field-specs-v2.json");
+    fs::write(&specs2_path, &specs2_bytes).expect("write specs2");
+
+    let cand2_path = root.join("candidate-day2.json");
+    let r2_out = Command::new(fablex_exe())
+        .args(["sync-preview", "--json", "--exe"])
+        .arg(&exe2_path)
+        .arg("--baseline")
+        .arg(&cand1_path)
+        .arg("--package")
+        .arg(&pkg2_dir)
+        .args(["--library", "fablex.core", "--manifest-sha256", &m2_sha])
+        .arg("--parent-manifest")
+        .arg(pkg1_dir.join("manifest.json"))
+        .arg("--field-specs")
+        .arg(&specs2_path)
+        .args(["--field-specs-sha256", &specs2_sha])
+        .arg("--out-candidate")
+        .arg(&cand2_path)
+        .output()
+        .expect("run Day-2 sync-preview");
+    assert!(
+        r2_out.status.success(),
+        "Day-2 sync-preview failed: {}",
+        String::from_utf8_lossy(&r2_out.stderr)
+    );
+    let r2_summary: Value = serde_json::from_slice(&r2_out.stdout).expect("r2 summary");
+    assert_eq!(r2_summary["min_reader"], 2);
+    assert_eq!(
+        r2_summary["diff"]["moved"],
+        json!([
+            "character.health",
+            "game.load_game",
+            "game.save_game",
+            "game.world_loaded"
+        ])
+    );
+    assert_eq!(r2_summary["diff"]["held"], json!(["ui.pause_menu.open"]));
+
+    // Resolve candidate-day2.json against BOTH Build v2 and historical Build v1 (0 wrong bindings!).
+    let table2 = IdTable::load(&cand2_path).expect("load Day-2 candidate table");
+    let img2 = PeImage::from_file_bytes(&b2.bytes).expect("img2");
+    let res2 = resolve(&table2, &b2.sha256, &img2, &ResolveOptions::default());
+    assert_eq!(res2.resolved["game.world_loaded"].rva, Rva(b2.world_loaded));
+    assert_eq!(res2.resolved["game.save_game"].rva, Rva(b2.save_game));
+    assert_eq!(res2.resolved["game.load_game"].rva, Rva(b2.load_game));
+    assert_eq!(res2.resolved["character.health"].rva, Rva(b2.health_offset));
+    assert!(
+        res2.failed.contains_key("ui.pause_menu.open"),
+        "held ID must be quarantined on Build v2"
+    );
+
+    // Historical Build v1 must stay 100% intact!
+    let res1_after = resolve(&table2, &b1.sha256, &img1, &ResolveOptions::default());
+    assert!(res1_after.failed.is_empty());
+    assert_eq!(
+        res1_after.resolved["ui.pause_menu.open"].rva,
+        Rva(b1.pause_open)
+    );
+    assert_eq!(
+        res1_after.resolved["character.health"].rva,
+        Rva(b1.health_offset)
+    );
+    assert_ne!(b1.pause_open, b2.pause_open);
+}
