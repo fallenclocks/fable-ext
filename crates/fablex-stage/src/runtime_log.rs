@@ -36,6 +36,7 @@ pub const DEFAULT_MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
 const FLUSH_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 /// Short bounded wait used on the unhandled-exception crash path (never blocks on a held lock).
+#[cfg(windows)]
 const CRASH_FLUSH_TIMEOUT: Duration = Duration::from_millis(250);
 
 fn send_control_with_timeout(
