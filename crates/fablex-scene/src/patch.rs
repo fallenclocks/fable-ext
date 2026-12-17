@@ -230,12 +230,78 @@ impl WhenGuard {
         Ok(())
     }
 
-    fn eval_symbolic(
+    pub(crate) fn eval_symbolic(
         &self,
         loaded_mods: &BTreeSet<String>,
         game_build: Option<&str>,
     ) -> GuardTruth {
         self.eval_internal(loaded_mods, game_build, None)
+    }
+
+    pub(crate) fn eval_with_attr_checker(
+        &self,
+        loaded_mods: &BTreeSet<String>,
+        game_build: Option<&str>,
+        attr_matches: &dyn Fn(&AttrEqualsGuard) -> bool,
+    ) -> bool {
+        let mut acc = GuardTruth::True;
+        if let Some(ref ml) = self.mod_loaded {
+            let t = ml
+                .as_slice_vec()
+                .into_iter()
+                .all(|id| loaded_mods.contains(id));
+            acc = acc.and(GuardTruth::from_bool(t));
+        }
+        if let Some(ref mnl) = self.mod_not_loaded {
+            let t = mnl
+                .as_slice_vec()
+                .into_iter()
+                .all(|id| !loaded_mods.contains(id));
+            acc = acc.and(GuardTruth::from_bool(t));
+        }
+        if let Some(ref min_build) = self.build_gte {
+            let b_truth = match game_build {
+                Some(active) => match (
+                    parse_build_version_parts(active),
+                    parse_build_version_parts(min_build),
+                ) {
+                    (Ok(a), Ok(b)) => GuardTruth::from_bool(a >= b),
+                    _ => GuardTruth::False,
+                },
+                None => GuardTruth::Unknown,
+            };
+            acc = acc.and(b_truth);
+        }
+        if let Some(ref eq) = self.attr_equals {
+            acc = acc.and(GuardTruth::from_bool(attr_matches(eq)));
+        }
+        if let Some(ref all) = self.all {
+            let mut sub = GuardTruth::True;
+            for g in all {
+                sub = sub.and(GuardTruth::from_bool(g.eval_with_attr_checker(
+                    loaded_mods,
+                    game_build,
+                    attr_matches,
+                )));
+            }
+            acc = acc.and(sub);
+        }
+        if let Some(ref any) = self.any {
+            let mut sub = GuardTruth::False;
+            for g in any {
+                sub = sub.or(GuardTruth::from_bool(g.eval_with_attr_checker(
+                    loaded_mods,
+                    game_build,
+                    attr_matches,
+                )));
+            }
+            acc = acc.and(sub);
+        }
+        if let Some(ref neg) = self.not {
+            let inner = neg.eval_with_attr_checker(loaded_mods, game_build, attr_matches);
+            acc = acc.and(GuardTruth::from_bool(!inner));
+        }
+        acc.may_execute()
     }
 
     fn eval_against_doc(
@@ -326,7 +392,7 @@ impl WhenGuard {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GuardTruth {
+pub(crate) enum GuardTruth {
     True,
     False,
     Unknown,
@@ -365,7 +431,7 @@ impl GuardTruth {
         }
     }
 
-    const fn may_execute(self) -> bool {
+    pub(crate) const fn may_execute(self) -> bool {
         !matches!(self, Self::False)
     }
 }
@@ -850,7 +916,7 @@ impl ProvenanceTrace {
         }
     }
 
-    fn record_base(&mut self, key: &str, val: Option<&TypedValue>) {
+    pub(crate) fn record_base(&mut self, key: &str, val: Option<&TypedValue>) {
         if !self.base_values.contains_key(key) {
             if let Some(v) = val {
                 self.base_values.insert(key.to_owned(), v.display_compact());
@@ -858,7 +924,7 @@ impl ProvenanceTrace {
         }
     }
 
-    fn push_step(&mut self, key: &str, step: ProvenanceStep) {
+    pub(crate) fn push_step(&mut self, key: &str, step: ProvenanceStep) {
         self.chains.entry(key.to_owned()).or_default().push(step);
     }
 
@@ -1130,6 +1196,19 @@ impl TargetConflictTracker {
 pub struct PatchEngine;
 
 impl PatchEngine {
+    /// Compiles a target-agnostic [`crate::patch_plan::PatchPlan`] (`fablex.patch-plan/1`)
+    /// containing only selectors and mod-authored operands (zero game data), ready to cache
+    /// on disk or apply to any [`crate::patch_plan::PatchTarget`] (`.bxml`, `.str`, `.slt`).
+    #[must_use]
+    pub fn plan(
+        target_vpath: &VPath,
+        patches: &[ModPatch],
+        loaded_mods: &BTreeSet<String>,
+        game_build: Option<&str>,
+    ) -> (crate::patch_plan::PatchPlan, Vec<Diagnostic>) {
+        crate::patch_plan::build_patch_plan(target_vpath, patches, loaded_mods, game_build)
+    }
+
     /// Applies ordered `patches` onto a concrete `base_doc` in two passes (structural then
     /// phase-ordered attribute resolution), tracking conflicts (`FX-E202`, `FX-E205`,
     /// `FX-E209`, `FX-E214`, `FX-E215`, `FX-E216`) and building phase-ordered
