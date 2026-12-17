@@ -181,6 +181,11 @@ pub(crate) fn install_fablex_bindings(
         "interop",
         crate::interop_lua::build_interop_table(vm, host)?,
     )?;
+    fablex_tbl.raw_set(
+        "contracts",
+        crate::interop_lua::build_contracts_table(vm, host)?,
+    )?;
+    fablex_tbl.raw_set("act", crate::actuators::build_act_table(vm, host)?)?;
     fablex_tbl.raw_set("leases", crate::leases_lua::build_leases_table(vm, host)?)?;
     fablex_tbl.raw_set(
         "actors",

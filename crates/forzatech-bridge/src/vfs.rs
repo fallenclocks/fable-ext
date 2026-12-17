@@ -22,7 +22,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
-use fablex_bridge_api::{BridgeError, BridgeResult, OverrideHandle, OverrideSource, VPath};
+use fablex_bridge_api::{
+    BridgeError, BridgeResult, OverrideHandle, OverrideSource, SpillPolicy, VPath,
+};
 
 thread_local! {
     /// Per-thread re-entrancy guard protecting `CreateFileW` / DirectStorage hook paths
@@ -316,7 +318,16 @@ impl VfsOverrideTable {
             let handle = OverrideHandle(id);
             let disk_path = match source {
                 OverrideSource::FilePath(p) => p.clone(),
-                OverrideSource::InMemory(bytes) => {
+                OverrideSource::InMemory { bytes, spill } => {
+                    if matches!(spill, SpillPolicy::Never) {
+                        for path in &written {
+                            let _ = fs::remove_file(path);
+                        }
+                        return Err(BridgeError::MountFailed {
+                            vpath: key,
+                            reason: "in-memory override carries SpillPolicy::Never and cannot be spilled to disk by the loose-file VFS layer; requires the in-memory engine mount layer".to_owned(),
+                        });
+                    }
                     match self.materialize_bytes_override(id, &key, bytes) {
                         Ok(path) => {
                             written.push(path.clone());
@@ -534,6 +545,61 @@ pub fn validate_bxml_payload(bytes: &[u8]) -> BridgeResult<usize> {
     Ok(doc.root.tag.len())
 }
 
+/// Validates that `bytes` match the ForzaTech container magic claimed by `vpath`'s extension
+/// (`F-72` asset breaker mount-time check).
+///
+/// Unknown extensions pass unconditionally; known ForzaTech extensions whose bytes do not
+/// match the expected [`forzatech_formats::AssetFormat`] return a descriptive error so the
+/// caller refuses to mount that single file and falls back to the game's own asset.
+pub fn validate_asset_magic(vpath: &str, bytes: &[u8]) -> Result<(), String> {
+    use forzatech_formats::{detect_format, AssetFormat};
+
+    let Some(ext) = vpath.rsplit('.').next().filter(|_| vpath.contains('.')) else {
+        return Ok(());
+    };
+    let ext_lower = ext.to_ascii_lowercase();
+    let (expected, detected) = match ext_lower.as_str() {
+        "bxml" => (AssetFormat::Bxml, detect_format(bytes, None)),
+        "str" => (AssetFormat::StrTable, detect_format(bytes, None)),
+        "slt" => (AssetFormat::SltSqlite, detect_format(bytes, None)),
+        "minizip" => (AssetFormat::MiniZip, detect_format(bytes, None)),
+        "zip" => (AssetFormat::ZipArchive, detect_format(bytes, Some(vpath))),
+        "modelbin" => (AssetFormat::ModelBin, detect_format(bytes, Some(vpath))),
+        "swatchbin" => (AssetFormat::SwatchBin, detect_format(bytes, Some(vpath))),
+        "materialbin" => (AssetFormat::MaterialBin, detect_format(bytes, Some(vpath))),
+        "shaderbin" => (AssetFormat::ShaderBin, detect_format(bytes, Some(vpath))),
+        "pb" => {
+            if bytes.len() < 16 {
+                return Err(format!(
+                    "asset '{vpath}' is too short ({} bytes) for a ForzaTech .pb swatchbin",
+                    bytes.len()
+                ));
+            }
+            (AssetFormat::SwatchBin, detect_format(bytes, Some(vpath)))
+        }
+        _ => return Ok(()),
+    };
+    if detected != expected {
+        return Err(format!(
+            "asset '{vpath}' claims '.{ext_lower}' ({expected:?}) but content detected as {detected:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Reads the header prefix of `disk_path` (up to 4 KiB) and runs [`validate_asset_magic`].
+pub fn validate_asset_file_format(vpath: &str, disk_path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let mut file = fs::File::open(disk_path)
+        .map_err(|e| format!("unable to open asset '{}': {e}", disk_path.display()))?;
+    let mut buf = vec![0u8; 4096];
+    let n = file
+        .read(&mut buf)
+        .map_err(|e| format!("unable to read asset '{}': {e}", disk_path.display()))?;
+    buf.truncate(n);
+    validate_asset_magic(vpath, &buf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -652,5 +718,30 @@ mod tests {
             Some(PathBuf::from("/m/low"))
         );
         vfs.unmount(low).unwrap();
+    }
+
+    #[test]
+    fn spill_policy_never_is_refused_without_writing_to_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let vfs = VfsOverrideTable::new(Some(dir.path().to_path_buf()));
+        let vp = VPath::new("data/world/derived.bxml").unwrap();
+        let err = vfs
+            .mount(&vp, &OverrideSource::in_memory_no_spill(&b"secret"[..]))
+            .expect_err("loose-file layer must refuse SpillPolicy::Never");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("SpillPolicy::Never"),
+            "unexpected error: {msg}"
+        );
+        assert!(
+            fs::read_dir(dir.path()).unwrap().next().is_none(),
+            "SpillPolicy::Never must never write to cache dir"
+        );
+        // Allowed still materializes cleanly.
+        let handle = vfs
+            .mount(&vp, &OverrideSource::in_memory(&b"authored"[..]))
+            .expect("SpillPolicy::Allowed must succeed");
+        assert!(vfs.resolve_open_path("data/world/derived.bxml").is_some());
+        vfs.unmount(handle).unwrap();
     }
 }

@@ -20,6 +20,8 @@ The shape of these functions is stable from launch, except `fablex.ui` and `fabl
 | [fablex.pipeline](/reference/lua/pipeline/) | 9 |
 | [fablex.mod](/reference/lua/mod/) | 3 |
 | [fablex.interop](/reference/lua/interop/) | 4 |
+| [fablex.contracts](/reference/lua/contracts/) | 3 |
+| [fablex.act](/reference/lua/act/) | 9 |
 | [fablex.player](/reference/lua/player/) | 9 |
 | [fablex.inventory](/reference/lua/inventory/) | 5 |
 | [fablex.content](/reference/lua/content/) | 4 |

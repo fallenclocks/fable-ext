@@ -90,6 +90,9 @@ throttle_slow_mods = true
 # file version in the game executable, build gating is skipped (FX-W002); Steam build
 # ids are logged but never compared against game_build_range.
 # game_build_override = "1.0.0.0"
+# Optional hotkey driving console action-mark recording (`mark <action>`) into
+# `_runtime/marks/<session>.jsonl` for Sledgehammer differential discovery. Unset by default.
+# mark_key = "F8"
 
 [lifecycle]
 # The game's save folder (%VAR% expanded). Used to find the save file when the

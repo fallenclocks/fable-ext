@@ -45,6 +45,7 @@ export const sidebar = [
       { label: 'Add a new item', slug: 'cookbook/add-a-new-item' },
       { label: 'Replace a body mesh (preview)', slug: 'cookbook/replace-a-body-mesh' },
       { label: 'Smooth body morphing', slug: 'cookbook/smooth-body-morphing' },
+      { label: 'Permutation testing & repros', slug: 'cookbook/permutation-testing' },
       { label: 'RPG domain recipes (parked)', slug: 'cookbook/rpg-recipes' },
     ],
   },
@@ -77,6 +78,7 @@ export const sidebar = [
         label: 'Native SDK & runtime',
         items: [
           { label: 'ABI, C/C++/Rust SDK & LuaLS API', slug: 'reference/abi-sdk-lua' },
+          { label: 'Shared Contracts & Actuators', slug: 'reference/contracts' },
           { label: 'Address Library & Hooks', slug: 'reference/address-library' },
           { label: 'Actor control leases', slug: 'reference/leases' },
           { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },

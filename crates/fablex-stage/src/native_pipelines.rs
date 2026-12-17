@@ -355,6 +355,7 @@ mod tests {
             pipelines: Arc::clone(&pipelines),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: NativePipelineState::default(),
+            actuator: None,
         });
         (mgr, pipelines)
     }

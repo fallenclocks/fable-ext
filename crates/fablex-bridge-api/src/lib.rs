@@ -11,6 +11,7 @@
 #![deny(missing_docs)]
 
 pub mod actors;
+pub mod actuators;
 pub mod breadcrumbs;
 pub mod bridge;
 pub mod capabilities;
@@ -27,6 +28,7 @@ pub mod mock;
 pub mod mock_actors;
 pub mod overlay_ui;
 pub mod pattern;
+pub mod recording;
 pub mod save_boundary;
 pub mod seams;
 pub mod types;
@@ -40,6 +42,11 @@ pub const CRATE_NAME: &str = "fablex-bridge-api";
 pub use actors::{
     ActorEvent, ActorEventKind, ActorFacts, ActorHandle, ActorWorld, AgeClass, EquippedItem,
     ACTOR_TOPIC_PREFIX,
+};
+pub use actuators::{
+    adjust_gold_result, validate_actuator_request, ActuatorBridge, ActuatorKind, ActuatorOutcome,
+    ActuatorRefusalReason, ActuatorRequest, ActuatorStatus, PersistenceClass, MAX_GOLD_DELTA,
+    MAX_TOAST_BYTES,
 };
 pub use bridge::{EngineBridge, FableRpgBridge};
 pub use capabilities::{
@@ -93,6 +100,10 @@ pub use mock::{
 pub use mock_actors::{MockActorSpec, MockActorWorld, MockWorldSave};
 pub use overlay_ui::{OpenWindow, OverlayUiRegistry};
 pub use pattern::BytePattern;
+pub use recording::{
+    encode_flight_records, parse_flight_records, BridgeEvent, FlightRecord, MemoryRecordSink,
+    RecordSink, RecordedTimeSkip, RecordingBridge, ReplayBridge, ReplayStep, FLIGHT_RECORD_SCHEMA,
+};
 pub use save_boundary::{
     level0_save_observer, save_boundary, AfterSaveCallback, AfterSaveContext, BeforeSaveCallback,
     SaveBoundary, SaveBoundaryContext, SaveBoundaryGuard, SaveBoundaryHandle, SaveDirMatcher,
@@ -105,7 +116,8 @@ pub use seams::{
 };
 pub use types::{
     CallbackFn, CallbackHandle, DomainId, EntityHandle, GameBuildInfo, HookContext, HookControl,
-    HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, UiPanelHandle,
+    HookPoint, HookValue, OverrideHandle, OverrideSource, PersistentActorId, SpillPolicy,
+    UiPanelHandle,
 };
 pub use value_pipeline::{
     format_chain, resolve as resolve_value, Contribution, FixedTrace, Op, Phase,

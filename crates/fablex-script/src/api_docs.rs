@@ -117,6 +117,20 @@ static PAGES: &[PageSpec] = &[
         intro: "Versioned interfaces that framework mods publish and other mods call. See [Expose a framework API](/cookbook/expose-a-framework-api/).",
     },
     PageSpec {
+        file: "contracts",
+        label: "fablex.contracts",
+        title: "fablex.contracts",
+        prefix: "fablex.contracts.",
+        intro: "Shared multi-provider contracts: ask a named question to whichever mods are installed, gathered by a fixed rule with a neutral value when no provider is present. See [Shared Contracts & Actuators](/reference/contracts/).",
+    },
+    PageSpec {
+        file: "act",
+        label: "fablex.act",
+        title: "fablex.act",
+        prefix: "fablex.act.",
+        intro: "Single validated, capability-gated, save-state-classified actuator door for mutating world state. See [Shared Contracts & Actuators](/reference/contracts/).",
+    },
+    PageSpec {
         file: "player",
         label: "fablex.player",
         title: "fablex.player",

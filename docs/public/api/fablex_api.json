@@ -302,6 +302,19 @@
       ]
     },
     {
+      "path": "fablex.cosave.pairing",
+      "signature": "fablex.cosave.pairing()",
+      "description": "How sure the core is that the loaded co-save belongs to the active game save: `\"paired\"`, `\"repaired\"`, `\"adopted\"`, `\"stale\"`, or `\"fresh\"`.",
+      "params": [],
+      "returns": [
+        {
+          "type": "\"paired\"|\"repaired\"|\"adopted\"|\"stale\"|\"fresh\"",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.cosave.actor",
       "signature": "fablex.cosave.actor(actor)",
       "description": "Opens this mod's per-actor co-save for `actor`: a persistent actor ID (integer or decimal string) or a table with a `persistent_id` field. Needs the `cosave.actor` capability.",
@@ -1050,7 +1063,7 @@
     {
       "path": "fablex.domains.economy.on_price_calc",
       "signature": "fablex.domains.economy.on_price_calc(callback, priority)",
-      "description": "Calls `callback` when a shop prices an item. Change `ev.final_price` to change the price.",
+      "description": "Observes shop item pricing (read-only). To modify prices, use `fablex.pipeline(\"economy.price\")`.",
       "params": [
         {
           "name": "callback",
@@ -1246,7 +1259,7 @@
     {
       "path": "fablex.domains.combat.on_damage",
       "signature": "fablex.domains.combat.on_damage(callback, priority)",
-      "description": "Calls `callback` before damage is applied. Change `ev.final_damage` to change it.",
+      "description": "Observes combat damage before it is applied (read-only). To modify damage, use `fablex.pipeline(\"combat.damage\")`.",
       "params": [
         {
           "name": "callback",
@@ -1919,6 +1932,26 @@
       ]
     },
     {
+      "path": "fablex.pipeline",
+      "signature": "fablex.pipeline(seam)",
+      "description": "Returns a phase-ordered value pipeline handle for `seam` (for example `\"economy.price\"` or `\"combat.damage\"`). Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.",
+      "params": [
+        {
+          "name": "seam",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexPipeline",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.after",
       "signature": "fablex.after(seconds, callback)",
       "description": "Runs `callback` once, `seconds` of game time from now (at the earliest next frame). Counts toward this mod's per-frame budget when it runs.",
@@ -2514,6 +2547,311 @@
       "returns": [
         {
           "type": "any",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.contracts.provide",
+      "signature": "fablex.contracts.provide(name, handler)",
+      "description": "Registers a pure handler answering a shared contract (`contract.<name>` or `<mod_id>:<name>`). For custom contracts, pass the gather rule as the second argument.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "handler",
+          "type": "fun(query: FablexJsonValue): FablexJsonValue",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexGatherRule",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.contracts.ask",
+      "signature": "fablex.contracts.ask(name, query, default_gather)",
+      "description": "Asks a shared contract and returns the gathered result. With no providers, returns the rule's neutral value.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "query",
+          "type": "FablexJsonValue",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "default_gather",
+          "type": "FablexGatherRule",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexJsonValue",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.contracts.list",
+      "signature": "fablex.contracts.list()",
+      "description": "Lists active shared contracts and their providing mods.",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexContractInfo[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.act.call",
+      "signature": "fablex.act.call(name, args)",
+      "description": "Invokes any named actuator through the validated, capability-gated actuator door.",
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "args",
+          "type": "table<string, FablexJsonValue>",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActuatorOutcome",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.act.adjust_gold",
+      "signature": "fablex.act.adjust_gold(amount, reason)",
+      "description": "Adjusts player gold by a non-zero integer delta (`vanilla_state`).",
+      "params": [
+        {
+          "name": "amount",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "reason",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActuatorOutcome",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.act.spawn_item",
+      "signature": "fablex.act.spawn_item(item_id, count)",
+      "description": "Spawns an item into inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).",
+      "params": [
+        {
+          "name": "item_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "count",
+          "type": "integer",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActuatorOutcome",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.act.modify_stat",
+      "signature": "fablex.act.modify_stat(stat_id, value)",
+      "description": "Sets a permanent player stat (`vanilla_state`).",
+      "params": [
+        {
+          "name": "stat_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActuatorOutcome",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.act.set_npc_attitude",
+      "signature": "fablex.act.set_npc_attitude(npc_id, attitude)",
+      "description": "Adjusts an NPC's attitude (`vanilla_state`).",
+      "params": [
+        {
+          "name": "npc_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "attitude",
+          "type": "number",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActuatorOutcome",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.act.show_toast",
+      "signature": "fablex.act.show_toast(message, title)",
+      "description": "Displays a short core runtime toast notification (`ephemeral`, always available).",
+      "params": [
+        {
+          "name": "message",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "title",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActuatorOutcome",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.act.play_stock_emote",
+      "signature": "fablex.act.play_stock_emote(actor, emote_id)",
+      "description": "Plays a stock animation/emote by ID on an actor (`ephemeral`).",
+      "params": [
+        {
+          "name": "actor",
+          "type": "FablexActorRef",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "emote_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActuatorOutcome",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.act.set_world_flag",
+      "signature": "fablex.act.set_world_flag(flag, value)",
+      "description": "Sets a world flag (`mod_state` in co-save for `<mod_id>:<flag>`, `vanilla_state` for `fable:<flag>`).",
+      "params": [
+        {
+          "name": "flag",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "value",
+          "type": "boolean|integer|string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActuatorOutcome",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.act.register_interact_prompt",
+      "signature": "fablex.act.register_interact_prompt(target_id, label)",
+      "description": "Registers a transient interaction prompt on a target (`ephemeral`).",
+      "params": [
+        {
+          "name": "target_id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexActuatorOutcome",
           "name": "",
           "description": ""
         }
@@ -4219,6 +4557,367 @@
           "description": ""
         }
       ]
+    },
+    {
+      "name": "FablexPipelineClamp",
+      "description": "",
+      "fields": [
+        {
+          "name": "min",
+          "type": "number",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "max",
+          "type": "number",
+          "optional": true,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexPipelineOverrideOpts",
+      "description": "",
+      "fields": [
+        {
+          "name": "priority",
+          "type": "integer",
+          "optional": true,
+          "description": "Higher wins among equal-strength overrides (default 0)."
+        },
+        {
+          "name": "weak",
+          "type": "boolean",
+          "optional": true,
+          "description": "Yields to any strong override (default false)."
+        }
+      ]
+    },
+    {
+      "name": "FablexPipelineResult",
+      "description": "",
+      "fields": [
+        {
+          "name": "value",
+          "type": "number",
+          "optional": false,
+          "description": "Final resolved value."
+        },
+        {
+          "name": "base",
+          "type": "number",
+          "optional": false,
+          "description": "Unmodified base value."
+        },
+        {
+          "name": "flags",
+          "type": "integer",
+          "optional": false,
+          "description": "Bitmask of resolution flags."
+        },
+        {
+          "name": "reentrant",
+          "type": "boolean",
+          "optional": false,
+          "description": "True if this evaluation was re-entrant."
+        },
+        {
+          "name": "vetoed",
+          "type": "{ mod_id: string, reason: string }",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "override_winner",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "override_rival",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "trace",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexPipelineHandle",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "methods": [
+        {
+          "path": "FablexPipelineHandle:remove",
+          "signature": "FablexPipelineHandle:remove()",
+          "description": "Detaches this pipeline handler or constant.",
+          "params": [],
+          "returns": [
+            {
+              "type": "boolean",
+              "name": "removed",
+              "description": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "FablexPipeline",
+      "description": "",
+      "fields": [
+        {
+          "name": "seam",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "methods": [
+        {
+          "path": "FablexPipeline:add",
+          "signature": "FablexPipeline:add(fn)",
+          "description": "Registers a pure Additive handler on this seam (`fn(ev) -> number?`).",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>): number?",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:multiply",
+          "signature": "FablexPipeline:multiply(fn)",
+          "description": "Registers a pure Multiplicative handler on this seam (`fn(ev) -> number?`).",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>): number?",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:override",
+          "signature": "FablexPipeline:override(fn, opts)",
+          "description": "Registers a pure BaseOverride handler on this seam. Strong overrides require the seam in `manifest.json` `pipeline_overrides`.",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>): number?",
+              "optional": false,
+              "description": ""
+            },
+            {
+              "name": "opts",
+              "type": "FablexPipelineOverrideOpts",
+              "optional": true,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:clamp",
+          "signature": "FablexPipeline:clamp(fn)",
+          "description": "Registers a pure Clamp handler on this seam (`fn(ev) -> { min?: number, max?: number }?`).",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>): FablexPipelineClamp?",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:validate",
+          "signature": "FablexPipeline:validate(fn)",
+          "description": "Registers a pure Validate handler on a vetoable seam (`fn(ev) -> false, reason` to veto).",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>): boolean?, string?",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:after",
+          "signature": "FablexPipeline:after(fn)",
+          "description": "Registers a PostCommit observer (`fn(ev, result)`). Side effects are permitted here.",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>, result: FablexPipelineResult)",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:constant",
+          "signature": "FablexPipeline:constant(kind, value, opts)",
+          "description": "Registers a standing constant contribution (`\"add\"`, `\"multiply\"`, `\"override\"`, or `\"clamp\"`).",
+          "params": [
+            {
+              "name": "kind",
+              "type": "\"add\"|\"multiply\"|\"override\"|\"clamp\"",
+              "optional": false,
+              "description": ""
+            },
+            {
+              "name": "value",
+              "type": "number|FablexPipelineClamp",
+              "optional": false,
+              "description": ""
+            },
+            {
+              "name": "opts",
+              "type": "FablexPipelineOverrideOpts",
+              "optional": true,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "FablexContractInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "gather",
+          "type": "FablexGatherRule",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "providers",
+          "type": "string[]",
+          "optional": false,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexContracts",
+      "path": "fablex.contracts",
+      "description": "",
+      "fields": []
+    },
+    {
+      "name": "FablexActuatorOutcome",
+      "description": "",
+      "fields": [
+        {
+          "name": "status",
+          "type": "\"accepted\"|\"unavailable\"|\"refused\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "persistence",
+          "type": "\"ephemeral\"|\"vanilla_state\"|\"mod_state\"",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "reason",
+          "type": "\"invalid_argument\"|\"pure_phase\"|\"suspended\"|\"isolation\"",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "detail",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "result",
+          "type": "FablexJsonValue",
+          "optional": true,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexAct",
+      "path": "fablex.act",
+      "description": "",
+      "fields": []
     }
   ],
   "aliases": [
@@ -4303,6 +5002,11 @@
     {
       "name": "FablexActorRef",
       "type": "integer|string|FablexActorFacts|{handle?: integer, id?: integer|string, persistent_id?: integer|string}",
+      "values": []
+    },
+    {
+      "name": "FablexGatherRule",
+      "type": "\"any\"|\"all\"|\"sum\"|\"min\"|\"max\"|\"list\"|\"first\"",
       "values": []
     }
   ]

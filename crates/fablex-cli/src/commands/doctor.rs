@@ -183,6 +183,8 @@ pub struct DoctorOptions {
     pub mod_manager: Option<ModManager>,
     /// Skip hashing the game executable (faster, but the game version check is skipped).
     pub no_hash: bool,
+    /// Clear `_runtime/asset_strikes.json` before running checks (`F-72`).
+    pub reset_asset_strikes: bool,
 }
 
 /// Executes `fablex doctor`. Returns `Ok(true)` when no check failed.
@@ -193,6 +195,7 @@ pub fn execute(args: &DoctorArgs) -> Result<bool, String> {
         exe: args.exe.clone(),
         mod_manager: args.mod_manager,
         no_hash: args.no_hash,
+        reset_asset_strikes: args.reset_asset_strikes,
     };
     let report = run_doctor(&opts);
     if args.json {
@@ -259,6 +262,9 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
     }
     checks.push(check_logs(&mods_dir, proxy_ok));
     checks.push(check_crash_reports(&mods_dir));
+    if let Some(c) = check_asset_strikes(&mods_dir, opts.reset_asset_strikes) {
+        checks.push(c);
+    }
     if cfg!(target_os = "linux") {
         checks.push(
             DoctorCheck::new("proton", Status::Info, "On Steam Deck / Linux, Proton needs a launch option")
@@ -2037,6 +2043,82 @@ fn read_attribution(zip_path: &Path) -> (Option<String>, Option<String>) {
         .or_else(|| s("owner"))
         .filter(|m| m != "unknown");
     (s("error_code").or_else(|| s("code")), owner)
+}
+
+#[derive(Debug, Deserialize)]
+struct DoctorAssetStrikesFile {
+    schema: String,
+    #[serde(default)]
+    files: BTreeMap<String, DoctorAssetStrikeEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DoctorAssetStrikeEntry {
+    mod_id: String,
+    vpath: String,
+    consecutive_crashes: u32,
+    disabled: bool,
+}
+
+fn check_asset_strikes(mods_dir: &Path, reset: bool) -> Option<DoctorCheck> {
+    let path = mods_dir.join("_runtime").join("asset_strikes.json");
+    if reset {
+        if path.is_file() {
+            return match fs::remove_file(&path) {
+                Ok(()) => Some(
+                    DoctorCheck::new(
+                        "asset_strikes",
+                        Status::Ok,
+                        "Cleared asset crash strikes; previously disabled files will load again on the next launch",
+                    )
+                    .detail(format!("Removed {}", rel(mods_dir, &path))),
+                ),
+                Err(e) => Some(
+                    DoctorCheck::new(
+                        "asset_strikes",
+                        Status::Fail,
+                        format!("Could not reset asset strikes: {e}"),
+                    )
+                    .detail(format!("File: {}", path.display())),
+                ),
+            };
+        }
+        return Some(DoctorCheck::new(
+            "asset_strikes",
+            Status::Ok,
+            "No asset strikes were recorded",
+        ));
+    }
+
+    let raw = fs::read_to_string(&path).ok()?;
+    let parsed: DoctorAssetStrikesFile = serde_json::from_str(&raw).ok()?;
+    if parsed.schema != "fablex.asset-strikes/1" {
+        return None;
+    }
+    let disabled: Vec<&DoctorAssetStrikeEntry> =
+        parsed.files.values().filter(|e| e.disabled).collect();
+    if disabled.is_empty() {
+        return None;
+    }
+    let mut c = DoctorCheck::new(
+        "asset_strikes",
+        Status::Warn,
+        format!(
+            "{} suspected asset file(s) disabled after repeated crashes",
+            disabled.len()
+        ),
+    )
+    .code("FX-W431");
+    for entry in disabled {
+        c = c.detail(format!(
+            "{} (mod '{}'): suspected after {} consecutive crashes",
+            entry.vpath, entry.mod_id, entry.consecutive_crashes
+        ));
+    }
+    Some(
+        c.fix("Update or remove the mod whose asset is listed above (a changed file clears its strikes automatically).")
+            .fix("Or re-enable every disabled file with: fablex doctor --reset-asset-strikes"),
+    )
 }
 
 #[cfg(test)]

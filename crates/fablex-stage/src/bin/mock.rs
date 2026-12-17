@@ -44,6 +44,24 @@ struct Args {
     /// Optional address-library ID table (`fablex-ids.json`) to seed mock addressing.
     #[arg(long, value_name = "ID_TABLE")]
     id_table: Option<PathBuf>,
+    /// Deterministic PRNG seed for `math.random` (`F-77`) and `--permute` (`F-78`).
+    #[arg(long, value_name = "SEED")]
+    seed: Option<u64>,
+    /// Replay a recorded `.fablex-repro` archive (`F-77`).
+    #[arg(long, value_name = "FILE", conflicts_with = "watch")]
+    repro: Option<PathBuf>,
+    /// Record this session into a `.fablex-repro` archive (`F-77`).
+    #[arg(long, value_name = "FILE", conflicts_with = "watch")]
+    record_repro: Option<PathBuf>,
+    /// Run N constrained valid load-order permutations and verify identical final co-save (`F-78`).
+    #[arg(long, value_name = "N", conflicts_with = "watch")]
+    permute: Option<usize>,
+    /// Write a `fablex.canary-report/1` JSON report after running the canary mod (`§8.4`, `F-82`).
+    #[arg(long, value_name = "FILE", conflicts_with = "watch")]
+    canary_out: Option<PathBuf>,
+    /// Optional lowercase 64-hex EXE SHA-256 recorded in `--canary-out`.
+    #[arg(long, value_name = "HEX")]
+    exe_sha256: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -63,6 +81,12 @@ fn main() -> ExitCode {
         verbose: args.verbose,
         json: args.json,
         id_table: args.id_table,
+        seed: args.seed,
+        repro: args.repro,
+        record_repro: args.record_repro,
+        permute: args.permute,
+        canary_out: args.canary_out,
+        exe_sha256: args.exe_sha256,
         ..MockOptions::default()
     });
     if args.json {

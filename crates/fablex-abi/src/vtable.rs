@@ -510,6 +510,24 @@ pub struct FablexHostApi {
             out_handle: *mut u64,
         ) -> FablexStatus,
     >,
+    /// Invokes a named actuator (`AdjustGold`, `SpawnItem`, `ModifyStat`, `SetNpcAttitude`,
+    /// `ShowToast`, `PlayStockEmote`, `SetWorldFlag`, `RegisterInteractPrompt`) through the
+    /// core's validated, capability-gated actuator door (`F-75`).
+    ///
+    /// Writes the UTF-8 JSON `ActuatorOutcome` (`status`, `persistence`, optional `reason`,
+    /// `detail`, `result`) into `out_buf` using the two-call buffer convention of `cosave_get`.
+    /// Purely additive: check `struct_size` before calling.
+    pub actuate: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            name: FablexStr,
+            args_json: FablexStr,
+            out_buf: *mut u8,
+            buf_cap: usize,
+            out_len: *mut usize,
+        ) -> FablexStatus,
+    >,
 }
 
 impl FablexHostApi {
@@ -552,6 +570,7 @@ impl FablexHostApi {
             pipeline_register: None,
             pipeline_remove: None,
             pipeline_constant: None,
+            actuate: None,
         }
     }
 }

@@ -926,4 +926,12 @@ The supervisor paused the named mod for a short window after repeated faults so 
 
 The mod's temporary suspension window ended and the supervisor resumed its callbacks and pipeline handlers.
 
+### `FX-W431`: A mod asset file was refused or disabled as suspected
+
+FableExt skipped mounting one asset file because its content did not match its file extension or because it was served right before three consecutive crashes. The rest of the mod keeps running and the game reads its own copy of that file.
+
+1. Update the mod, or run `fablex doctor --reset-asset-strikes` to try the file again.
+
+*For the mod's author:* Re-export the named asset in the expected ForzaTech format and verify it with `fablex check`.
+
 <!-- END GENERATED -->

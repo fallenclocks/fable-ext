@@ -162,6 +162,18 @@ impl ScriptHost {
         self.shared.pipelines.evaluate(seam, base, ctx)
     }
 
+    /// Sets the deterministic session PRNG seed used to derive each mod VM's `math.random`
+    /// stream (`F-77`). Call before loading mods so every mod starts from the recorded seed.
+    pub fn set_session_seed(&self, seed: u64) {
+        self.shared.session_seed.store(seed, Ordering::Release);
+    }
+
+    /// Returns the active session PRNG seed (`F-77`).
+    #[must_use]
+    pub fn session_seed(&self) -> u64 {
+        self.shared.session_seed.load(Ordering::Acquire)
+    }
+
     /// Installs the address library and hook provider behind `fablex.addr`.
     ///
     /// Call before loading mods. Scripts may only resolve or hook IDs listed in their
@@ -255,6 +267,28 @@ impl ScriptHost {
         self.shared
             .cosave_pairing
             .store(state.as_u8(), std::sync::atomic::Ordering::Release);
+    }
+
+    /// Installs the core toast sink invoked by the `ShowToast` actuator (`F-75`).
+    pub fn set_toast_sink(&self, sink: Option<crate::actuators::ToastSink>) {
+        *self
+            .shared
+            .toast_sink
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = sink;
+    }
+
+    /// Executes an actuator request on behalf of `mod_id` through the single actuator door
+    /// (shared by Lua `fablex.act.*` and native C ABI `FablexHostApi::actuate`; `F-75`).
+    #[must_use]
+    pub fn actuate(
+        &self,
+        mod_id: &str,
+        name: &str,
+        args: &JsonValue,
+    ) -> fablex_bridge_api::ActuatorOutcome {
+        let mod_ix = fablex_bridge_api::breadcrumbs::mod_index(mod_id);
+        crate::actuators::execute_actuator(&self.shared, mod_id, mod_ix, name, args)
     }
 
     /// Disables the given mods for the active save (e.g. `FX-E409` co-save schema downgrade),
@@ -623,7 +657,9 @@ impl ScriptHost {
         let scripts_root = spec.mod_dir.as_ref().map(|d| d.join("scripts"));
         let quota = Arc::new(QuotaState::from_optional(spec.manifest.lua_limits.as_ref()));
 
-        let lua = match create_sandboxed_lua(&mod_id, scripts_root.as_deref(), &quota) {
+        let session_seed = self.shared.session_seed.load(Ordering::Acquire);
+        let lua = match create_sandboxed_lua(&mod_id, scripts_root.as_deref(), &quota, session_seed)
+        {
             Ok(l) => l,
             Err(err) => {
                 let diag = Diagnostic::new(

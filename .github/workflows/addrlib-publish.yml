@@ -20,6 +20,7 @@ on:
     branches: [main]
     paths:
       - "data/addrlib/fablex-ids.json"
+      - "data/addrlib/canary/*.json"
   workflow_dispatch:
 
 permissions:
@@ -74,6 +75,23 @@ jobs:
           echo "package=$pkg" >> "$GITHUB_OUTPUT"
           (cd _ids && sha256sum fablex-ids.json supported-builds.json "$pkg" > SHA256SUMS.txt)
           cat _ids/SHA256SUMS.txt
+          newest_sha=$(jq -r '.builds | sort_by(.steam_build_id // 0) | last | .exe_sha256 // empty' _ids/supported-builds.json)
+          echo "newest_sha=$newest_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Verify canary gate (§8.4)
+        if: steps.table.outputs.builds != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fx=target/debug/fablex
+          table=data/addrlib/fablex-ids.json
+          sha="${{ steps.table.outputs.newest_sha }}"
+          report="data/addrlib/canary/${sha}.json"
+          if [[ ! -f "$report" ]]; then
+            echo "::error::Missing canary report $report for newest build $sha (see §8.4)."
+            exit 1
+          fi
+          "$fx" addrlib verify-canary --table "$table" --report "$report" --exe-sha256 "$sha"
 
       - name: Publish the release
         if: steps.table.outputs.builds != '0'

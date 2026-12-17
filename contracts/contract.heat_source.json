@@ -1,0 +1,20 @@
+{
+  "schema": "fablex.contract-spec/1",
+  "name": "contract.heat_source",
+  "status": "experimental-draft",
+  "gather": "any",
+  "neutral": false,
+  "description": "Asks whether any mod provides a heat source near a world position (for survival, camping, or weather mods).",
+  "query": {
+    "type": "object",
+    "required": ["position", "radius"],
+    "properties": {
+      "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+      "radius": { "type": "number", "minimum": 0 }
+    }
+  },
+  "answer": {
+    "type": "boolean",
+    "description": "true if this mod provides an active heat source within radius of position."
+  }
+}

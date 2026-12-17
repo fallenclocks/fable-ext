@@ -913,5 +913,6 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
     out.push_str(crate::lua_windows::UI_LUALS_STUBS);
     out.push_str(crate::content_lua::CONTENT_LUALS_STUBS);
     out.push_str(crate::pipeline_lua::PIPELINE_LUALS_STUBS);
+    out.push_str(crate::actuators::CONTRACTS_AND_ACTUATORS_LUALS_STUBS);
     out
 }

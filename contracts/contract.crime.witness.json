@@ -1,0 +1,22 @@
+{
+  "schema": "fablex.contract-spec/1",
+  "name": "contract.crime.witness",
+  "status": "experimental-draft",
+  "gather": "list",
+  "neutral": [],
+  "description": "Collects actors who witnessed a crime or prohibited act.",
+  "query": {
+    "type": "object",
+    "required": ["act", "position"],
+    "properties": {
+      "act": { "type": "string", "minLength": 1 },
+      "actor": { "type": "string" },
+      "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 }
+    }
+  },
+  "answer": {
+    "type": "array",
+    "items": { "type": "string" },
+    "description": "List of persistent actor IDs (decimal strings) who witnessed the act."
+  }
+}

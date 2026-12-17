@@ -87,6 +87,18 @@ pub struct MockOptions {
     /// Optional address-library ID table (`fablex-ids.json`) used to seed mock addressing.
     /// When `None`, `data/addrlib/fablex-ids.json` is loaded if found from the current directory.
     pub id_table: Option<PathBuf>,
+    /// Deterministic PRNG seed for `math.random` (`F-77`) and `--permute` (`F-78`).
+    pub seed: Option<u64>,
+    /// Replay a previously recorded `.fablex-repro` archive (`F-77`, `fablex run --repro`).
+    pub repro: Option<PathBuf>,
+    /// Record this mock session via `RecordingBridge` and pack a `.fablex-repro` archive (`F-77`).
+    pub record_repro: Option<PathBuf>,
+    /// Run `N` constrained valid load-order permutations and verify identical final co-save (`F-78`).
+    pub permute: Option<usize>,
+    /// Write a `fablex.canary-report/1` JSON report for §8.4 / `F-82` after running the canary mod.
+    pub canary_out: Option<PathBuf>,
+    /// Expected lowercase 64-hex EXE SHA-256 recorded in `--canary-out` (defaults to newest build in `--id-table`).
+    pub exe_sha256: Option<String>,
 }
 
 impl Default for MockOptions {
@@ -102,6 +114,12 @@ impl Default for MockOptions {
             verbose: false,
             json: false,
             id_table: None,
+            seed: None,
+            repro: None,
+            record_repro: None,
+            permute: None,
+            canary_out: None,
+            exe_sha256: None,
         }
     }
 }
@@ -134,6 +152,12 @@ pub struct MockReport {
     pub missing_expectations: Vec<String>,
     /// Frames run.
     pub frames: u64,
+    /// Deterministic serialized co-save bytes at the end of the session (`F-77`, `F-78`).
+    pub final_cosave_bytes: Vec<u8>,
+    /// Supervisor lifecycle decisions recorded during the session (`F-77`).
+    pub supervisor_events: Vec<String>,
+    /// Cross-VM events emitted during the session (`(frame, topic, payload)`, `F-77`).
+    pub event_log: Vec<(u64, String, serde_json::Value)>,
 }
 
 impl MockReport {
@@ -453,6 +477,9 @@ impl Printer {
             out
         };
         for (mod_id, level, message) in native {
+            if !report.loaded.iter().any(|id| id == &mod_id) {
+                continue;
+            }
             self.emit(
                 report,
                 MockLogLine {
@@ -488,13 +515,108 @@ impl Printer {
 /// Runs one mock session and returns what happened. Prints progress to stdout/stderr.
 #[must_use]
 pub fn run(options: &MockOptions) -> MockReport {
+    #[cfg(test)]
+    let _runtime_guard = crate::RUNTIME_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     PROGRESS_TO_STDERR.store(options.json, std::sync::atomic::Ordering::Relaxed);
     let _ = tracing::subscriber::set_global_default(MockTracing {
         verbose: options.verbose,
     });
-    let mut report = MockReport::default();
+
+    if let Some(perm_count) = options.permute.filter(|&n| n > 0) {
+        return run_permuted(options, perm_count);
+    }
 
     let (mods, solve_errors) = resolve_inputs(&options.inputs);
+    run_with_mods(options, mods, solve_errors)
+}
+
+fn run_permuted(options: &MockOptions, perm_count: usize) -> MockReport {
+    let mut report = MockReport::default();
+    let (mods, solve_errors) = resolve_inputs(&options.inputs);
+    for e in solve_errors {
+        eprintln!("  error  {e}");
+        report.errors.push(e);
+    }
+    if mods.is_empty() {
+        report
+            .errors
+            .push("no mods to run: pass a mod folder (with manifest.json) or a mods folder".into());
+        return report;
+    }
+    let seed = options.seed.unwrap_or(0x5EED_FAB1_E000_0001);
+    let orders = fablex_scene::generate_valid_load_orders(&mods, perm_count, seed);
+    let mut single_opts = options.clone();
+    single_opts.permute = None;
+    single_opts.watch = false;
+    single_opts.seed = Some(seed);
+
+    let baseline_ids: Vec<String> = orders[0].iter().map(|m| m.mod_id.clone()).collect();
+    say!(
+        "fablex mock game: checking {} valid load-order permutation(s) (seed={seed})",
+        orders.len()
+    );
+    let baseline = run_with_mods(&single_opts, orders[0].clone(), Vec::new());
+    report.loaded = baseline.loaded.clone();
+    report.frames = baseline.frames;
+    report.final_cosave_bytes = baseline.final_cosave_bytes.clone();
+    report.errors.extend(baseline.errors.iter().cloned());
+    report
+        .missing_expectations
+        .extend(baseline.missing_expectations.iter().cloned());
+
+    for (idx, order) in orders.iter().enumerate().skip(1) {
+        let cur_ids: Vec<String> = order.iter().map(|m| m.mod_id.clone()).collect();
+        let res = run_with_mods(&single_opts, order.clone(), Vec::new());
+        if res.final_cosave_bytes != baseline.final_cosave_bytes {
+            let msg = format!(
+                "load-order permutation #{idx} ({cur_ids:?}) diverged in final co-save state from baseline ({baseline_ids:?})"
+            );
+            eprintln!("  error  {msg}");
+            report.errors.push(msg);
+        }
+        if !res.errors.is_empty() && baseline.errors.is_empty() {
+            let msg = format!(
+                "load-order permutation #{idx} ({cur_ids:?}) failed while baseline succeeded: {}",
+                res.errors.join("; ")
+            );
+            eprintln!("  error  {msg}");
+            report.errors.push(msg);
+        }
+    }
+    if report.passed() {
+        say!(
+            "  PASS   all {} load-order permutation(s) produced identical co-save state",
+            orders.len()
+        );
+    }
+    report
+}
+
+fn format_frame_event(frame: u64, ev: &fablex_script::FrameEvent) -> Option<String> {
+    match ev {
+        fablex_script::FrameEvent::ModSuspended {
+            mod_id,
+            until_frame,
+            cause,
+        } => Some(format!(
+            "f{frame}:suspended:{mod_id}:until={until_frame}:{cause:?}"
+        )),
+        fablex_script::FrameEvent::ModResumed { mod_id } => {
+            Some(format!("f{frame}:resumed:{mod_id}"))
+        }
+        _ => None,
+    }
+}
+
+fn run_with_mods(
+    options: &MockOptions,
+    mut mods: Vec<ResolvedMod>,
+    solve_errors: Vec<String>,
+) -> MockReport {
+    let mut report = MockReport::default();
+
     for e in solve_errors {
         eprintln!("  error  {e}");
         report.errors.push(e);
@@ -510,38 +632,175 @@ pub fn run(options: &MockOptions) -> MockReport {
         return report;
     }
 
+    // If replaying a `.fablex-repro`, load it and order mods to match the recorded load order.
+    let loaded_repro = if let Some(ref repro_path) = options.repro {
+        match crate::flight_recorder::load_repro_zip(repro_path) {
+            Ok(loaded) => {
+                let mut by_id: BTreeMap<String, ResolvedMod> =
+                    mods.into_iter().map(|m| (m.mod_id.clone(), m)).collect();
+                let mut ordered = Vec::with_capacity(loaded.manifest.load_order.len());
+                for (prio, entry) in loaded.manifest.load_order.iter().enumerate() {
+                    let Some(mut rm) = by_id.remove(&entry.mod_id) else {
+                        let msg = format!(
+                            "repro requires mod '{}' ({}), which was not found in inputs",
+                            entry.mod_id, entry.version
+                        );
+                        eprintln!("  error  {msg}");
+                        report.errors.push(msg);
+                        return report;
+                    };
+                    if let Some(ref dir) = rm.mod_dir {
+                        if let Ok(actual_digest) = crate::flight_recorder::digest_mod_dir(dir) {
+                            if actual_digest != entry.digest {
+                                say!(
+                                    "  warn   mod '{}' digest differs from repro ({} != {})",
+                                    entry.mod_id,
+                                    actual_digest,
+                                    entry.digest
+                                );
+                            }
+                        }
+                    }
+                    rm.priority = prio as u64;
+                    ordered.push(rm);
+                }
+                mods = ordered;
+                Some(loaded)
+            }
+            Err(err) => {
+                eprintln!("  error  {err}");
+                report.errors.push(err);
+                return report;
+            }
+        }
+    } else {
+        None
+    };
+
     let config_dir = options
         .config_dir
         .clone()
         .or_else(|| default_config_dir(&options.inputs));
-    let mock_bridge = Arc::new(
-        MockEngineBridge::new()
-            .with_all_mock_domains()
-            .with_mock_gameplay()
-            .with_capabilities([
-                fablex_bridge_api::CAPABILITY_LEASE_AI_PAUSE,
-                fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,
-            ])
-            .with_mock_content()
-            .with_cosave_isolation()
-            .with_mock_actors(),
-    );
-    // One player actor, so `fablex.actors.player()`, bodies and morphs have someone to act on.
-    if let Some(world) = mock_bridge.mock_actors() {
-        world.spawn_player(
-            fablex_bridge_api::MockActorSpec::template("hero")
-                .species("human")
-                .body_type("standard"),
+
+    let mock_bridge: Option<Arc<MockEngineBridge>>;
+    let recording_sink: Option<Arc<fablex_bridge_api::MemoryRecordSink>>;
+    let recording_bridge: Option<Arc<fablex_bridge_api::RecordingBridge<MockEngineBridge>>>;
+    let replay_bridge: Option<Arc<fablex_bridge_api::ReplayBridge>>;
+    let bridge: Arc<dyn EngineBridge>;
+
+    if let Some(ref repro) = loaded_repro {
+        let rb = match fablex_bridge_api::ReplayBridge::from_jsonl(&repro.bridge_jsonl) {
+            Ok(b) => Arc::new(b),
+            Err(err) => {
+                eprintln!("  error  {err}");
+                report.errors.push(err);
+                return report;
+            }
+        };
+        bridge = Arc::clone(&rb) as Arc<dyn EngineBridge>;
+        replay_bridge = Some(rb);
+        mock_bridge = None;
+        recording_sink = None;
+        recording_bridge = None;
+    } else {
+        let mb = Arc::new(
+            MockEngineBridge::new()
+                .with_all_mock_domains()
+                .with_mock_gameplay()
+                .with_capabilities([
+                    fablex_bridge_api::CAPABILITY_LEASE_AI_PAUSE,
+                    fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,
+                ])
+                .with_mock_actuators()
+                .with_mock_content()
+                .with_cosave_isolation()
+                .with_mock_actors(),
         );
+        // One player actor, so `fablex.actors.player()`, bodies and morphs have someone to act on.
+        if let Some(world) = mb.mock_actors() {
+            world.spawn_player(
+                fablex_bridge_api::MockActorSpec::template("hero")
+                    .species("human")
+                    .body_type("standard"),
+            );
+        }
+        if options.record_repro.is_some() {
+            let sink = Arc::new(fablex_bridge_api::MemoryRecordSink::new());
+            let rec = Arc::new(fablex_bridge_api::RecordingBridge::new(
+                Arc::clone(&mb),
+                Arc::clone(&sink) as Arc<dyn fablex_bridge_api::RecordSink>,
+            ));
+            bridge = Arc::clone(&rec) as Arc<dyn EngineBridge>;
+            recording_sink = Some(sink);
+            recording_bridge = Some(rec);
+        } else {
+            bridge = Arc::clone(&mb) as Arc<dyn EngineBridge>;
+            recording_sink = None;
+            recording_bridge = None;
+        }
+        mock_bridge = Some(mb);
+        replay_bridge = None;
     }
-    let bridge: Arc<dyn EngineBridge> = Arc::clone(&mock_bridge) as Arc<dyn EngineBridge>;
-    let cosave = Arc::new(Mutex::new(CoSaveStore::new()));
+
+    let session_seed = loaded_repro
+        .as_ref()
+        .map(|r| r.manifest.seed)
+        .or(options.seed)
+        .unwrap_or(0x5EED_FAB1_E000_0001);
+    let initial_store = if let Some(ref repro) = loaded_repro {
+        if repro.cosave_bytes.is_empty() {
+            CoSaveStore::new()
+        } else {
+            match CoSaveStore::from_bytes(&repro.cosave_bytes) {
+                Ok(s) => s,
+                Err(err) => {
+                    let msg = format!("failed reading repro cosave.fablex: {err}");
+                    eprintln!("  error  {msg}");
+                    report.errors.push(msg);
+                    return report;
+                }
+            }
+        }
+    } else {
+        let mut s = CoSaveStore::new();
+        // Seed the character pick RNG deterministically so replays and permutations never
+        // diverge on wall-clock `SystemTime::now()` entropy (`F-77`, `F-78`).
+        s.set_character_seed(session_seed);
+        s
+    };
+    let initial_cosave_bytes = initial_store.to_bytes().unwrap_or_default();
+    let cosave = Arc::new(Mutex::new(initial_store));
     let host = Arc::new(ScriptHost::new(ScriptHostOptions {
         engine_bridge: bridge,
         multiplexer: Arc::new(CallbackMultiplexer::new()),
         cosave: Arc::clone(&cosave),
         config_override_dir: config_dir.clone(),
     }));
+    host.set_session_seed(session_seed);
+
+    // Tap all emitted events so recorded and replayed sessions can be compared deterministically.
+    let current_frame_num = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let event_log_buf: Arc<Mutex<Vec<(u64, String, serde_json::Value)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    {
+        let f_ref = Arc::clone(&current_frame_num);
+        let ev_buf = Arc::clone(&event_log_buf);
+        host.event_bus()
+            .set_tap(Some(Arc::new(move |topic, payload| {
+                let f = f_ref.load(std::sync::atomic::Ordering::Acquire);
+                ev_buf.lock().unwrap_or_else(|e| e.into_inner()).push((
+                    f,
+                    topic.to_owned(),
+                    payload.clone(),
+                ));
+            })));
+    }
+    // Keep headless mock-game runs deterministic regardless of host CPU load.
+    host.set_frame_settings(fablex_script::FrameSettings {
+        budget: std::time::Duration::ZERO,
+        slow_mod: std::time::Duration::ZERO,
+        throttle_slow_mods: false,
+    });
     // Lua mod windows register here; nothing draws them, but ids, hotkeys and errors show.
     let overlay = Arc::new(fablex_bridge_api::OverlayUiRegistry::default());
     host.set_overlay_ui(Some(Arc::clone(&overlay)));
@@ -566,6 +825,7 @@ pub fn run(options: &MockOptions) -> MockReport {
         None => fablex_addrlib::MockAddressing::new(mock_world),
     };
     let addressing: Arc<dyn fablex_addrlib::Addressing> = Arc::new(mock_addressing);
+    let addressing_for_canary = Arc::clone(&addressing);
     let build_label = match &extra_table {
         Some(t) => format!("mock build (table v{})", t.table_version),
         None => "mock build".to_owned(),
@@ -611,11 +871,13 @@ pub fn run(options: &MockOptions) -> MockReport {
         say!("  load   {} {}", m.mod_id, m.manifest.version);
         report.loaded.push(m.mod_id.clone());
     }
-    host.set_content(Some(Arc::new(load_mock_content(
-        &mods,
-        mock_bridge.as_ref(),
-        &mut report,
-    ))));
+    if let Some(ref mb) = mock_bridge {
+        host.set_content(Some(Arc::new(load_mock_content(
+            &mods,
+            mb.as_ref(),
+            &mut report,
+        ))));
+    }
 
     // Native plugins first, as in the game.
     let mut merged_configs = BTreeMap::new();
@@ -629,6 +891,7 @@ pub fn run(options: &MockOptions) -> MockReport {
             merged_configs.insert(m.mod_id.clone(), merged);
         }
     }
+    let host_for_act = Arc::clone(&host);
     let mut natives = NativePluginManager::new(NativeHostContext {
         event_bus: Arc::clone(host.event_bus()),
         cosave: Arc::clone(&cosave),
@@ -640,6 +903,9 @@ pub fn run(options: &MockOptions) -> MockReport {
         pipelines: Arc::clone(host.pipelines()),
         interop_state: crate::native_interop::NativeInteropState::default(),
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+        actuator: Some(Arc::new(move |mod_id, name, args| {
+            host_for_act.actuate(mod_id, name, args)
+        })),
     });
     // Declared `provides` and `pipeline_overrides` of every mod, so native plugins can
     // register interfaces and declared strong overrides during `on_register`.
@@ -683,40 +949,6 @@ pub fn run(options: &MockOptions) -> MockReport {
 
     host.load_resolved_mods(&mods, None);
     printer.drain(&host, 0, &mut report);
-    let _ = host.dispatch_lifecycle_global("on_init", None);
-    let _ = host.dispatch_lifecycle_global("on_world_pre_init", None);
-    natives.fire_world_pre_init();
-    printer.drain(&host, 0, &mut report);
-
-    let mut reloader = if options.watch {
-        let roots: Vec<WatchedModRoot> = mods
-            .iter()
-            .filter_map(|m| {
-                m.mod_dir.as_ref().map(|d| WatchedModRoot {
-                    mod_id: m.mod_id.clone(),
-                    watch_root: d.clone(),
-                })
-            })
-            .collect();
-        let anchor = config_dir
-            .as_ref()
-            .and_then(|d| d.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."));
-        match HotReloader::start(&anchor, roots) {
-            Ok(r) => Some(r),
-            Err(err) => {
-                eprintln!("  error  could not start the file watcher: {err}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    if options.watch {
-        say!(
-            "  watch  hot reload on: save a .lua or .toml file to reload its mod (Ctrl+C to stop)"
-        );
-    }
 
     let world_ready = |host: &ScriptHost, natives: &NativePluginManager| {
         let mut ctx = HookContext::new(HookPoint::WorldReady);
@@ -724,60 +956,352 @@ pub fn run(options: &MockOptions) -> MockReport {
         let _ = host.dispatch_lifecycle_global("on_world_ready", None);
         natives.fire_world_ready();
     };
-    if options.world_ready_frame == 0 {
-        world_ready(&host, &natives);
-        print_windows(&overlay);
-        printer.drain(&host, 0, &mut report);
-    }
 
-    let frame_time = Duration::from_secs_f32(options.dt_seconds.max(0.001));
     let mut frame: u64 = 0;
-    loop {
-        if !options.watch && frame >= u64::from(options.frames) {
-            break;
-        }
-        frame += 1;
-        let started = Instant::now();
-        if let Some(ref mut r) = reloader {
-            for (mod_id, ok) in r.process_reloads(&host) {
-                if ok {
-                    say!("  reload {mod_id}: ok");
-                } else {
-                    say!("  reload {mod_id}: failed, the previous version keeps running");
+    if let Some(ref rb) = replay_bridge {
+        for step in rb.replay_steps() {
+            match step {
+                fablex_bridge_api::ReplayStep::Lifecycle { frame: f, stage } => {
+                    current_frame_num.store(*f, std::sync::atomic::Ordering::Release);
+                    match stage.as_str() {
+                        "on_init" => {
+                            let _ = host.dispatch_lifecycle_global("on_init", None);
+                        }
+                        "on_world_pre_init" => {
+                            let _ = host.dispatch_lifecycle_global("on_world_pre_init", None);
+                            natives.fire_world_pre_init();
+                        }
+                        "on_world_ready" => {
+                            world_ready(&host, &natives);
+                            print_windows(&overlay);
+                        }
+                        "on_shutdown" => {
+                            let _ = host.dispatch_lifecycle_global("on_shutdown", None);
+                            natives.unload_all();
+                        }
+                        _ => {}
+                    }
+                    printer.drain(&host, *f, &mut report);
+                }
+                fablex_bridge_api::ReplayStep::Frame {
+                    frame: f,
+                    dt_seconds,
+                } => {
+                    frame = *f;
+                    current_frame_num.store(frame, std::sync::atomic::Ordering::Release);
+                    let fr = host.run_frame(*dt_seconds);
+                    for ev in &fr.events {
+                        if let Some(line) = format_frame_event(frame, ev) {
+                            report.supervisor_events.push(line);
+                        }
+                    }
+                    natives.tick_all(*dt_seconds);
+                    printer.drain(&host, frame, &mut report);
+                }
+                fablex_bridge_api::ReplayStep::ExternalEvent {
+                    frame: f,
+                    topic,
+                    payload,
+                } => {
+                    current_frame_num.store(*f, std::sync::atomic::Ordering::Release);
+                    let _ = host.event_bus().emit(topic, payload);
+                    printer.drain(&host, *f, &mut report);
                 }
             }
         }
-        if let Some(g) = mock_bridge.mock_gameplay() {
-            let _ = g.advance_game_time(f64::from(options.dt_seconds) * MOCK_GAME_HOURS_PER_SECOND);
-            if frame == u64::from(options.world_ready_frame) + MOCK_SLEEP_AFTER_FRAMES {
-                if let Ok(now) = g.skip_game_time(8.0, fablex_bridge_api::TimeSkipReason::Sleep) {
-                    say!(
-                        "  mock   [{frame:>4}] the player sleeps 8 hours (day {}, {:05.2} h): world.time_skipped",
-                        (now / 24.0).floor() as i64 + 1,
-                        now.rem_euclid(24.0)
-                    );
+        report.frames = frame;
+    } else {
+        if let Some(ref rec) = recording_bridge {
+            rec.record_lifecycle("on_init");
+        }
+        let _ = host.dispatch_lifecycle_global("on_init", None);
+        if let Some(ref rec) = recording_bridge {
+            rec.record_lifecycle("on_world_pre_init");
+        }
+        let _ = host.dispatch_lifecycle_global("on_world_pre_init", None);
+        natives.fire_world_pre_init();
+        printer.drain(&host, 0, &mut report);
+
+        let mut reloader = if options.watch {
+            let roots: Vec<WatchedModRoot> = mods
+                .iter()
+                .filter_map(|m| {
+                    m.mod_dir.as_ref().map(|d| WatchedModRoot {
+                        mod_id: m.mod_id.clone(),
+                        watch_root: d.clone(),
+                    })
+                })
+                .collect();
+            let anchor = config_dir
+                .as_ref()
+                .and_then(|d| d.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| PathBuf::from("."));
+            match HotReloader::start(&anchor, roots) {
+                Ok(r) => Some(r),
+                Err(err) => {
+                    eprintln!("  error  could not start the file watcher: {err}");
+                    None
                 }
             }
+        } else {
+            None
+        };
+        if options.watch {
+            say!(
+                "  watch  hot reload on: save a .lua or .toml file to reload its mod (Ctrl+C to stop)"
+            );
         }
-        let _ = host.run_frame(options.dt_seconds);
-        natives.tick_all(options.dt_seconds);
-        if frame == u64::from(options.world_ready_frame) {
+
+        if options.world_ready_frame == 0 {
+            if let Some(ref rec) = recording_bridge {
+                rec.record_lifecycle("on_world_ready");
+            }
             world_ready(&host, &natives);
             print_windows(&overlay);
+            printer.drain(&host, 0, &mut report);
         }
-        printer.drain(&host, frame, &mut report);
-        if options.watch {
-            if let Some(rest) = frame_time.checked_sub(started.elapsed()) {
-                std::thread::sleep(rest);
+
+        let frame_time = Duration::from_secs_f32(options.dt_seconds.max(0.001));
+        loop {
+            if !options.watch && frame >= u64::from(options.frames) {
+                break;
+            }
+            frame += 1;
+            current_frame_num.store(frame, std::sync::atomic::Ordering::Release);
+            let started = Instant::now();
+            if let Some(ref mut r) = reloader {
+                for (mod_id, ok) in r.process_reloads(&host) {
+                    if ok {
+                        say!("  reload {mod_id}: ok");
+                    } else {
+                        say!("  reload {mod_id}: failed, the previous version keeps running");
+                    }
+                }
+            }
+            if let Some(g) = mock_bridge.as_ref().and_then(|mb| mb.mock_gameplay()) {
+                let _ =
+                    g.advance_game_time(f64::from(options.dt_seconds) * MOCK_GAME_HOURS_PER_SECOND);
+                if frame == u64::from(options.world_ready_frame) + MOCK_SLEEP_AFTER_FRAMES {
+                    if let Ok(now) = g.skip_game_time(8.0, fablex_bridge_api::TimeSkipReason::Sleep)
+                    {
+                        say!(
+                            "  mock   [{frame:>4}] the player sleeps 8 hours (day {}, {:05.2} h): world.time_skipped",
+                            (now / 24.0).floor() as i64 + 1,
+                            now.rem_euclid(24.0)
+                        );
+                    }
+                }
+            }
+            if let Some(ref rec) = recording_bridge {
+                rec.record_frame(frame, options.dt_seconds);
+            }
+            let fr = host.run_frame(options.dt_seconds);
+            for ev in &fr.events {
+                if let Some(line) = format_frame_event(frame, ev) {
+                    report.supervisor_events.push(line);
+                }
+            }
+            natives.tick_all(options.dt_seconds);
+            if frame == u64::from(options.world_ready_frame) {
+                if let Some(ref rec) = recording_bridge {
+                    rec.record_lifecycle("on_world_ready");
+                }
+                world_ready(&host, &natives);
+                print_windows(&overlay);
+            }
+            printer.drain(&host, frame, &mut report);
+            if options.watch {
+                if let Some(rest) = frame_time.checked_sub(started.elapsed()) {
+                    std::thread::sleep(rest);
+                }
             }
         }
-    }
-    report.frames = frame;
+        report.frames = frame;
 
-    let _ = host.dispatch_lifecycle_global("on_shutdown", None);
-    printer.drain(&host, frame, &mut report);
-    natives.unload_all();
-    printer.drain(&host, frame, &mut report);
+        if let Some(ref rec) = recording_bridge {
+            rec.record_lifecycle("on_shutdown");
+        }
+        let _ = host.dispatch_lifecycle_global("on_shutdown", None);
+        printer.drain(&host, frame, &mut report);
+        natives.unload_all();
+        printer.drain(&host, frame, &mut report);
+    }
+
+    report.final_cosave_bytes = cosave
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .to_bytes()
+        .unwrap_or_default();
+    report.event_log = event_log_buf
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    if let (Some(ref out_repro), Some(ref sink)) = (&options.record_repro, &recording_sink) {
+        let mut load_order = Vec::with_capacity(mods.len());
+        for m in &mods {
+            let digest = m
+                .mod_dir
+                .as_deref()
+                .and_then(|d| crate::flight_recorder::digest_mod_dir(d).ok())
+                .unwrap_or_else(|| format!("blake3:{}", "0".repeat(64)));
+            load_order.push(crate::flight_recorder::ReproModEntry {
+                mod_id: m.mod_id.clone(),
+                version: m.manifest.version.clone(),
+                digest,
+            });
+        }
+        let mut log_jsonl = String::new();
+        for l in &report.logs {
+            if let Ok(line) = serde_json::to_string(l) {
+                log_jsonl.push_str(&line);
+                log_jsonl.push('\n');
+            }
+        }
+        let manifest = crate::flight_recorder::ReproManifest {
+            schema: crate::flight_recorder::REPRO_SCHEMA.to_owned(),
+            fablex_version: env!("CARGO_PKG_VERSION").to_owned(),
+            exe_sha256: "0".repeat(64),
+            seed: session_seed,
+            frames: crate::flight_recorder::ReproFrames {
+                first: if frame > 0 { 1 } else { 0 },
+                last: frame,
+            },
+            load_order,
+            files: Vec::new(),
+        };
+        if let Err(err) = crate::flight_recorder::pack_repro_zip(
+            out_repro,
+            manifest,
+            &sink.to_jsonl(),
+            &initial_cosave_bytes,
+            &log_jsonl,
+            "",
+            None,
+        ) {
+            let msg = format!("failed writing repro '{}': {err}", out_repro.display());
+            eprintln!("  error  {msg}");
+            report.errors.push(msg);
+        }
+    }
+
+    // If `--canary-out` is requested (§8.4, F-82), run the four canary checks and emit
+    // `fablex.canary-report/1` (failing the run if any check fails).
+    if let Some(ref canary_out) = options.canary_out {
+        use sha2::{Digest, Sha256};
+
+        let table_path = options.id_table.clone().or_else(discover_default_id_table);
+        let (table_digest, exe_sha256, ids_total, ids_resolved) = match (&table_path, &extra_table)
+        {
+            (Some(tp), Some(t)) => {
+                let bytes = std::fs::read(tp).unwrap_or_default();
+                let hex: String = Sha256::digest(&bytes)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let exe = options.exe_sha256.clone().unwrap_or_else(|| {
+                    t.builds
+                        .iter()
+                        .max_by_key(|(_, b)| b.steam_build_id.unwrap_or(0))
+                        .map(|(k, _)| k.clone())
+                        .unwrap_or_else(|| "0".repeat(64))
+                });
+                let mut total = 0usize;
+                let mut resolved_n = 0usize;
+                let build_entry = t.builds.get(&exe);
+                for id_name in t.ids.keys() {
+                    if build_entry.is_some_and(|b| b.held.contains(id_name)) {
+                        continue;
+                    }
+                    total += 1;
+                    if addressing_for_canary.is_resolved(id_name).is_ok() {
+                        resolved_n += 1;
+                    }
+                }
+                (format!("sha256:{hex}"), exe, total, resolved_n)
+            }
+            _ => (
+                format!("sha256:{}", "0".repeat(64)),
+                options.exe_sha256.clone().unwrap_or_else(|| "0".repeat(64)),
+                0usize,
+                0usize,
+            ),
+        };
+
+        let ids_ok = ids_resolved == ids_total;
+        let canary_ev = report
+            .event_log
+            .iter()
+            .rev()
+            .find(|(_, topic, _)| topic == "fablex_canary:result")
+            .map(|(_, _, payload)| payload);
+        let hero_health_ok = canary_ev
+            .and_then(|p| p.get("hero_health_ok"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let gold_ok = canary_ev
+            .and_then(|p| p.get("gold_round_trip_ok"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+
+        let vfs_ok = mock_bridge.as_ref().is_some_and(|mb| {
+            let Ok(vp) = fablex_bridge_api::VPath::new("media/canary/probe.txt") else {
+                return false;
+            };
+            let src = fablex_bridge_api::OverrideSource::in_memory(
+                b"fablex-canary-override-v1".as_slice(),
+            );
+            mb.mount_virtual_override(&vp, src)
+                .ok()
+                .is_some_and(|h| mb.mounted_overrides().iter().any(|m| m.handle == h))
+        });
+
+        let all_passed = ids_ok && hero_health_ok && gold_ok && vfs_ok;
+        let canary_json = serde_json::json!({
+            "schema": "fablex.canary-report/1",
+            "exe_sha256": exe_sha256,
+            "table_digest": table_digest,
+            "passed": all_passed,
+            "checks": [
+                {
+                    "id": "ids.resolve_all",
+                    "passed": ids_ok,
+                    "detail": format!("{ids_resolved} of {ids_total}"),
+                },
+                {
+                    "id": "hero.health.read",
+                    "passed": hero_health_ok,
+                },
+                {
+                    "id": "gold.adjust_round_trip",
+                    "passed": gold_ok,
+                },
+                {
+                    "id": "vfs.override_served",
+                    "passed": vfs_ok,
+                }
+            ]
+        });
+        if let Some(parent) = canary_out.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(err) = serde_json::to_string_pretty(&canary_json)
+            .map_err(std::io::Error::other)
+            .and_then(|s| std::fs::write(canary_out, format!("{s}\n")))
+        {
+            let msg = format!(
+                "failed writing canary report '{}': {err}",
+                canary_out.display()
+            );
+            eprintln!("  error  {msg}");
+            report.errors.push(msg);
+        }
+        if !all_passed {
+            report
+                .errors
+                .push("canary suite failed one or more §8.4 checks".to_owned());
+        }
+    }
 
     for q in host.quarantined_mods() {
         let msg = format!("[{q}] scripts were stopped after an error (see above)");
@@ -1112,5 +1636,192 @@ mod tests {
                 .any(|e| e.contains("FX-E304") && e.contains("custom.missing_sixth")),
             "{report_bad:?}"
         );
+    }
+
+    #[test]
+    fn f77_600_frame_recorded_session_replays_to_identical_events_cosave_and_supervisor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods_root = tmp.path().join("mods");
+        std::fs::create_dir_all(&mods_root).unwrap();
+
+        // Mod A: uses seeded `math.random`, emits cross-mod events, calls gameplay + AdjustGold,
+        // and stores state in co-save across 600 frames.
+        lua_mod(
+            &mods_root,
+            "roller",
+            r#"
+            local tick = 0
+            local total = 0
+            function on_tick()
+                tick = tick + 1
+                local r = math.random(1, 100)
+                total = total + r
+                if tick % 50 == 0 then
+                    local h = fablex.player.get_health()
+                    local g = fablex.act.adjust_gold(r, "roller:tick")
+                    fablex.events.emit("roller:milestone", { tick = tick, roll = r, health = h, gold_status = g.status })
+                    fablex.cosave.set("total", total)
+                end
+            end
+            "#,
+        );
+        // Mod B: listens to `roller:milestone`, records events into its own co-save, and
+        // intentionally throws 3 times early to trigger a supervisor suspension + recovery!
+        lua_mod(
+            &mods_root,
+            "listener_flaky",
+            r#"
+            local seen = 0
+            local ticks = 0
+            fablex.events.on("roller:milestone", function(ev)
+                seen = seen + 1
+                fablex.cosave.set("seen", seen)
+                fablex.cosave.set("last_roll", ev.roll)
+                fablex.log.info("milestone #" .. seen .. " roll=" .. ev.roll)
+            end)
+            function on_tick()
+                ticks = ticks + 1
+                if ticks <= 3 then
+                    error("transient fault #" .. ticks)
+                end
+            end
+            "#,
+        );
+
+        let repro_path = tmp.path().join("session_600.fablex-repro");
+        let rec_report = run(&MockOptions {
+            inputs: vec![mods_root.clone()],
+            frames: 600,
+            world_ready_frame: 1,
+            seed: Some(7_719_283_744),
+            record_repro: Some(repro_path.clone()),
+            ..MockOptions::default()
+        });
+        assert_eq!(rec_report.frames, 600);
+        assert!(
+            !rec_report.final_cosave_bytes.is_empty(),
+            "recorded session must write co-save state"
+        );
+        assert!(
+            !rec_report.event_log.is_empty(),
+            "recorded session must emit events"
+        );
+        assert!(
+            rec_report
+                .supervisor_events
+                .iter()
+                .any(|e| e.contains("suspended:listener_flaky")),
+            "expected supervisor suspension event: {:?}",
+            rec_report.supervisor_events
+        );
+
+        // Replay the `.fablex-repro` file without touching MockEngineBridge.
+        let replay_report = run(&MockOptions {
+            inputs: vec![mods_root],
+            repro: Some(repro_path),
+            ..MockOptions::default()
+        });
+        assert_eq!(replay_report.frames, rec_report.frames);
+        assert_eq!(replay_report.event_log, rec_report.event_log);
+        assert_eq!(
+            replay_report.final_cosave_bytes,
+            rec_report.final_cosave_bytes
+        );
+        assert_eq!(
+            replay_report.supervisor_events,
+            rec_report.supervisor_events
+        );
+        assert_eq!(replay_report.logs, rec_report.logs);
+    }
+
+    #[test]
+    fn f78_mock_run_permute_detects_order_dependent_cosave_and_passes_commutative() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods_ok = tmp.path().join("ok_mods");
+        std::fs::create_dir_all(&mods_ok).unwrap();
+        lua_mod(
+            &mods_ok,
+            "mod_alpha",
+            r#"
+            fablex.pipeline("economy.price"):add(function() return 10 end)
+            function on_world_ready()
+                fablex.cosave.set("alpha_ran", true)
+            end
+            "#,
+        );
+        lua_mod(
+            &mods_ok,
+            "mod_beta",
+            r#"
+            fablex.pipeline("economy.price"):multiply(function() return 1.5 end)
+            function on_world_ready()
+                fablex.cosave.set("beta_ran", true)
+            end
+            "#,
+        );
+        let ok = run(&MockOptions {
+            inputs: vec![mods_ok],
+            frames: 5,
+            seed: Some(42),
+            permute: Some(8),
+            ..MockOptions::default()
+        });
+        assert!(ok.passed(), "{ok:?}");
+
+        // Order-dependent mods: whoever loads last overwrites shared gameplay gold, which mod_reader saves.
+        let mods_bad = tmp.path().join("bad_mods");
+        std::fs::create_dir_all(&mods_bad).unwrap();
+        lua_mod(
+            &mods_bad,
+            "writer_a",
+            r#"
+            function on_init()
+                fablex.player.set_health(50)
+            end
+            "#,
+        );
+        lua_mod(
+            &mods_bad,
+            "writer_b",
+            r#"
+            function on_init()
+                fablex.player.set_health(90)
+            end
+            function on_world_ready()
+                fablex.cosave.set("seen_health", fablex.player.get_health())
+            end
+            "#,
+        );
+        let bad = run(&MockOptions {
+            inputs: vec![mods_bad],
+            frames: 5,
+            seed: Some(42),
+            permute: Some(4),
+            ..MockOptions::default()
+        });
+        assert!(!bad.passed(), "expected permutation divergence failure");
+        assert!(bad.errors.iter().any(|e| e.contains("diverged")), "{bad:?}");
+    }
+
+    #[test]
+    fn f82_mock_run_canary_out_runs_real_canary_mod_and_writes_b10_report() {
+        let tmp = tempfile::tempdir().unwrap();
+        let canary_mod = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/canary-mod");
+        let canary_out = tmp.path().join("canary.json");
+        let report = run(&MockOptions {
+            inputs: vec![canary_mod],
+            frames: 10,
+            world_ready_frame: 1,
+            canary_out: Some(canary_out.clone()),
+            ..MockOptions::default()
+        });
+        assert!(report.passed(), "{report:?}");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&canary_out).unwrap()).unwrap();
+        assert_eq!(parsed["schema"], "fablex.canary-report/1");
+        assert_eq!(parsed["passed"], true);
+        let checks = parsed["checks"].as_array().unwrap();
+        assert_eq!(checks.len(), 4);
+        assert!(checks.iter().all(|c| c["passed"] == true));
     }
 }

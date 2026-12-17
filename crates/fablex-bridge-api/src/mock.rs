@@ -980,6 +980,23 @@ pub struct MockEngineBridge {
     capabilities: RwLock<CapabilitySet>,
     live_actors: RwLock<Option<Vec<PersistentActorId>>>,
     actors: Option<crate::mock_actors::MockActorWorld>,
+    mock_actuators: RwLock<MockActuatorState>,
+}
+
+/// In-memory state for mock-backed actuators (`F-75`).
+#[derive(Debug, Default)]
+pub struct MockActuatorState {
+    /// Whether extended mock-only actuators (`SetNpcAttitude`, `PlayStockEmote`,
+    /// `RegisterInteractPrompt`, vanilla `SetWorldFlag`) are active.
+    pub extended_enabled: bool,
+    /// NPC attitudes set via `SetNpcAttitude`.
+    pub npc_attitudes: BTreeMap<String, f64>,
+    /// Stock emotes triggered via `PlayStockEmote`: `(mod_id, actor_json, emote_id)`.
+    pub emotes_played: Vec<(String, String, String)>,
+    /// Vanilla world flags set via `SetWorldFlag` (`fable:*`).
+    pub vanilla_flags: BTreeMap<String, serde_json::Value>,
+    /// Interaction prompts registered via `RegisterInteractPrompt`: `target_id -> (mod_id, label)`.
+    pub interact_prompts: BTreeMap<String, (String, String)>,
 }
 
 impl Default for MockEngineBridge {
@@ -1050,6 +1067,7 @@ impl MockEngineBridge {
             capabilities: RwLock::new(CapabilitySet::new()),
             live_actors: RwLock::new(None),
             actors: None,
+            mock_actuators: RwLock::new(MockActuatorState::default()),
         }
     }
 
@@ -1103,12 +1121,57 @@ impl MockEngineBridge {
     }
 
     /// Attaches an [`InMemoryGameplayBridge`] backed by the placeholder ID tables, so
-    /// [`EngineBridge::query_gameplay`] returns `Some`. Off by default, matching a
-    /// live build whose gameplay functions are not mapped yet.
+    /// [`EngineBridge::query_gameplay`] returns `Some`, and advertises gameplay actuator
+    /// capabilities (`actuator.adjust_gold`, `actuator.spawn_item`, `actuator.modify_stat`).
     #[must_use]
     pub fn with_mock_gameplay(mut self) -> Self {
         self.gameplay = Some(InMemoryGameplayBridge::new());
+        let mut caps = read_lock(&self.capabilities).clone();
+        caps.insert(crate::actuators::ActuatorKind::AdjustGold.capability_name());
+        caps.insert(crate::actuators::ActuatorKind::SpawnItem.capability_name());
+        caps.insert(crate::actuators::ActuatorKind::ModifyStat.capability_name());
+        self.set_capabilities(caps);
         self
+    }
+
+    /// Enables all eight mock actuators (`F-75`), attaching mock gameplay if absent and
+    /// advertising every `actuator.*` capability as live.
+    #[must_use]
+    pub fn with_mock_actuators(mut self) -> Self {
+        if self.gameplay.is_none() {
+            self.gameplay = Some(InMemoryGameplayBridge::new());
+        }
+        write_lock(&self.mock_actuators).extended_enabled = true;
+        let mut caps = read_lock(&self.capabilities).clone();
+        for kind in crate::actuators::ActuatorKind::ALL {
+            caps.insert(kind.capability_name());
+        }
+        self.set_capabilities(caps);
+        self
+    }
+
+    /// Returns a snapshot of NPC attitudes recorded via `SetNpcAttitude`.
+    #[must_use]
+    pub fn mock_npc_attitudes(&self) -> BTreeMap<String, f64> {
+        read_lock(&self.mock_actuators).npc_attitudes.clone()
+    }
+
+    /// Returns emotes recorded via `PlayStockEmote`.
+    #[must_use]
+    pub fn mock_emotes_played(&self) -> Vec<(String, String, String)> {
+        read_lock(&self.mock_actuators).emotes_played.clone()
+    }
+
+    /// Returns vanilla world flags recorded via `SetWorldFlag`.
+    #[must_use]
+    pub fn mock_vanilla_flags(&self) -> BTreeMap<String, serde_json::Value> {
+        read_lock(&self.mock_actuators).vanilla_flags.clone()
+    }
+
+    /// Returns interaction prompts recorded via `RegisterInteractPrompt`.
+    #[must_use]
+    pub fn mock_interact_prompts(&self) -> BTreeMap<String, (String, String)> {
+        read_lock(&self.mock_actuators).interact_prompts.clone()
     }
 
     /// Attaches a [`crate::content::MockContentBridge`] so [`EngineBridge::query_content`]
@@ -1465,6 +1528,167 @@ impl EngineBridge for MockEngineBridge {
             .as_ref()
             .map(|w| w as &dyn crate::actors::ActorWorld)
     }
+
+    fn query_actuators(&self) -> Option<&dyn crate::actuators::ActuatorBridge> {
+        if self.gameplay.is_some() || read_lock(&self.mock_actuators).extended_enabled {
+            Some(self)
+        } else {
+            None
+        }
+    }
+}
+
+impl crate::actuators::ActuatorBridge for MockEngineBridge {
+    fn supported_actuators(&self) -> Vec<crate::actuators::ActuatorKind> {
+        use crate::actuators::ActuatorKind;
+        let mut out = Vec::new();
+        if self.gameplay.is_some() {
+            out.push(ActuatorKind::AdjustGold);
+            out.push(ActuatorKind::SpawnItem);
+            out.push(ActuatorKind::ModifyStat);
+        }
+        if read_lock(&self.mock_actuators).extended_enabled {
+            out.push(ActuatorKind::SetNpcAttitude);
+            out.push(ActuatorKind::ShowToast);
+            out.push(ActuatorKind::PlayStockEmote);
+            out.push(ActuatorKind::SetWorldFlag);
+            out.push(ActuatorKind::RegisterInteractPrompt);
+        }
+        out
+    }
+
+    fn execute_actuator(
+        &self,
+        mod_id: &str,
+        kind: crate::actuators::ActuatorKind,
+        args: &serde_json::Value,
+    ) -> BridgeResult<serde_json::Value> {
+        use crate::actuators::{adjust_gold_result, ActuatorKind};
+        match kind {
+            ActuatorKind::AdjustGold => {
+                let gp =
+                    self.gameplay
+                        .as_ref()
+                        .ok_or_else(|| BridgeError::GameplayUnavailable {
+                            feature: "actuator.adjust_gold",
+                            reason: "mock gameplay not attached".to_owned(),
+                        })?;
+                let amount = args
+                    .get("amount")
+                    .and_then(serde_json::Value::as_i64)
+                    .ok_or_else(|| BridgeError::InvalidArgument {
+                        param: "amount",
+                        reason: "expected integer".to_owned(),
+                    })?;
+                let balance = if amount > 0 {
+                    gp.add_item("fable:gold", u32::try_from(amount).unwrap_or(u32::MAX))?
+                } else {
+                    gp.remove_item(
+                        "fable:gold",
+                        u32::try_from(amount.unsigned_abs()).unwrap_or(u32::MAX),
+                    )?
+                };
+                Ok(adjust_gold_result(amount, balance))
+            }
+            ActuatorKind::SpawnItem => {
+                let gp =
+                    self.gameplay
+                        .as_ref()
+                        .ok_or_else(|| BridgeError::GameplayUnavailable {
+                            feature: "actuator.spawn_item",
+                            reason: "mock gameplay not attached".to_owned(),
+                        })?;
+                let item_id = args
+                    .get("item_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                let count = args
+                    .get("count")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .unwrap_or(1);
+                let total = gp.add_item(item_id, count)?;
+                Ok(serde_json::json!({ "item_id": item_id, "added": count, "total": total }))
+            }
+            ActuatorKind::ModifyStat => {
+                let gp =
+                    self.gameplay
+                        .as_ref()
+                        .ok_or_else(|| BridgeError::GameplayUnavailable {
+                            feature: "actuator.modify_stat",
+                            reason: "mock gameplay not attached".to_owned(),
+                        })?;
+                let stat_id = args
+                    .get("stat_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                let value = args
+                    .get("value")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0);
+                gp.set_stat(stat_id, value)?;
+                Ok(serde_json::json!({ "stat_id": stat_id, "value": value }))
+            }
+            ActuatorKind::SetNpcAttitude => {
+                let mut st = write_lock(&self.mock_actuators);
+                if !st.extended_enabled {
+                    return Err(BridgeError::GameplayUnavailable {
+                        feature: "actuator.set_npc_attitude",
+                        reason: "SetNpcAttitude not wired on this build".to_owned(),
+                    });
+                }
+                let npc = args["npc_id"].as_str().unwrap_or_default().to_owned();
+                let attitude = args["attitude"].as_f64().unwrap_or(0.0);
+                st.npc_attitudes.insert(npc.clone(), attitude);
+                Ok(serde_json::json!({ "npc_id": npc, "attitude": attitude }))
+            }
+            ActuatorKind::ShowToast => Ok(serde_json::json!({
+                "shown": true,
+                "message": args.get("message").and_then(serde_json::Value::as_str).unwrap_or("")
+            })),
+            ActuatorKind::PlayStockEmote => {
+                let mut st = write_lock(&self.mock_actuators);
+                if !st.extended_enabled {
+                    return Err(BridgeError::GameplayUnavailable {
+                        feature: "actuator.play_stock_emote",
+                        reason: "PlayStockEmote not wired on this build".to_owned(),
+                    });
+                }
+                let actor = args["actor"].to_string();
+                let emote = args["emote_id"].as_str().unwrap_or_default().to_owned();
+                st.emotes_played
+                    .push((mod_id.to_owned(), actor.clone(), emote.clone()));
+                Ok(serde_json::json!({ "actor": args["actor"], "emote_id": emote }))
+            }
+            ActuatorKind::SetWorldFlag => {
+                let mut st = write_lock(&self.mock_actuators);
+                if !st.extended_enabled {
+                    return Err(BridgeError::GameplayUnavailable {
+                        feature: "actuator.set_world_flag",
+                        reason: "vanilla SetWorldFlag not wired on this build".to_owned(),
+                    });
+                }
+                let flag = args["flag"].as_str().unwrap_or_default().to_owned();
+                let value = args["value"].clone();
+                st.vanilla_flags.insert(flag.clone(), value.clone());
+                Ok(serde_json::json!({ "flag": flag, "value": value }))
+            }
+            ActuatorKind::RegisterInteractPrompt => {
+                let mut st = write_lock(&self.mock_actuators);
+                if !st.extended_enabled {
+                    return Err(BridgeError::GameplayUnavailable {
+                        feature: "actuator.register_interact_prompt",
+                        reason: "RegisterInteractPrompt not wired on this build".to_owned(),
+                    });
+                }
+                let target = args["target_id"].as_str().unwrap_or_default().to_owned();
+                let label = args["label"].as_str().unwrap_or_default().to_owned();
+                st.interact_prompts
+                    .insert(target.clone(), (mod_id.to_owned(), label.clone()));
+                Ok(serde_json::json!({ "target_id": target, "label": label }))
+            }
+        }
+    }
 }
 
 impl FableRpgBridge for MockEngineBridge {
@@ -1615,5 +1839,32 @@ impl crate::content::ContentBridge for MockEngineBridge {
         if let Some(c) = &self.content {
             c.clear(self.gameplay.as_ref());
         }
+    }
+}
+
+#[cfg(test)]
+mod spill_policy_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::types::SpillPolicy;
+
+    #[test]
+    fn mock_mount_layer_accepts_spill_policy_never_in_memory() {
+        let bridge = MockEngineBridge::new();
+        let vp = VPath::new("data/world/derived.bxml").unwrap();
+        let handle = bridge
+            .mount_virtual_override(&vp, OverrideSource::in_memory_no_spill(&b"in-ram"[..]))
+            .expect("mock mount layer must accept SpillPolicy::Never");
+        let mounted = bridge.mounted_overrides();
+        assert_eq!(mounted.len(), 1);
+        assert_eq!(
+            mounted[0].source,
+            OverrideSource::InMemory {
+                bytes: Arc::from(&b"in-ram"[..]),
+                spill: SpillPolicy::Never,
+            }
+        );
+        bridge.unmount_virtual_override(handle).unwrap();
     }
 }

@@ -1278,3 +1278,100 @@ function FablexPipeline:after(fn) end
 ---@param opts? FablexPipelineOverrideOpts
 ---@return FablexPipelineHandle
 function FablexPipeline:constant(kind, value, opts) end
+
+---@alias FablexGatherRule "any"|"all"|"sum"|"min"|"max"|"list"|"first"
+
+---@class FablexContractInfo
+---@field name string
+---@field gather FablexGatherRule
+---@field providers string[]
+
+---@class FablexContracts
+local FablexContracts = {}
+
+---Registers a pure handler answering a shared contract (`contract.<name>` or `<mod_id>:<name>`).
+---For custom contracts, pass the gather rule as the second argument.
+---@param name string
+---@param handler fun(query: FablexJsonValue): FablexJsonValue
+---@return FablexGatherRule
+---@overload fun(name: string, gather: FablexGatherRule, handler: fun(query: FablexJsonValue): FablexJsonValue): FablexGatherRule
+function FablexContracts.provide(name, handler) end
+
+---Asks a shared contract and returns the gathered result. With no providers, returns the rule's neutral value.
+---@param name string
+---@param query? FablexJsonValue
+---@param default_gather? FablexGatherRule
+---@return FablexJsonValue
+function FablexContracts.ask(name, query, default_gather) end
+
+---Lists active shared contracts and their providing mods.
+---@return FablexContractInfo[]
+function FablexContracts.list() end
+
+fablex.contracts = FablexContracts
+
+---@class FablexActuatorOutcome
+---@field status "accepted"|"unavailable"|"refused"
+---@field persistence "ephemeral"|"vanilla_state"|"mod_state"
+---@field reason? "invalid_argument"|"pure_phase"|"suspended"|"isolation"
+---@field detail? string
+---@field result? FablexJsonValue
+
+---@class FablexAct
+local FablexAct = {}
+
+---Invokes any named actuator through the validated, capability-gated actuator door.
+---@param name string
+---@param args? table<string, FablexJsonValue>
+---@return FablexActuatorOutcome
+function FablexAct.call(name, args) end
+
+---Adjusts player gold by a non-zero integer delta (`vanilla_state`).
+---@param amount integer
+---@param reason? string
+---@return FablexActuatorOutcome
+function FablexAct.adjust_gold(amount, reason) end
+
+---Spawns an item into inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).
+---@param item_id string
+---@param count? integer
+---@return FablexActuatorOutcome
+function FablexAct.spawn_item(item_id, count) end
+
+---Sets a permanent player stat (`vanilla_state`).
+---@param stat_id string
+---@param value number
+---@return FablexActuatorOutcome
+function FablexAct.modify_stat(stat_id, value) end
+
+---Adjusts an NPC's attitude (`vanilla_state`).
+---@param npc_id string
+---@param attitude number
+---@return FablexActuatorOutcome
+function FablexAct.set_npc_attitude(npc_id, attitude) end
+
+---Displays a short core runtime toast notification (`ephemeral`, always available).
+---@param message string
+---@param title? string
+---@return FablexActuatorOutcome
+function FablexAct.show_toast(message, title) end
+
+---Plays a stock animation/emote by ID on an actor (`ephemeral`).
+---@param actor FablexActorRef
+---@param emote_id string
+---@return FablexActuatorOutcome
+function FablexAct.play_stock_emote(actor, emote_id) end
+
+---Sets a world flag (`mod_state` in co-save for `<mod_id>:<flag>`, `vanilla_state` for `fable:<flag>`).
+---@param flag string
+---@param value boolean|integer|string
+---@return FablexActuatorOutcome
+function FablexAct.set_world_flag(flag, value) end
+
+---Registers a transient interaction prompt on a target (`ephemeral`).
+---@param target_id string
+---@param label string
+---@return FablexActuatorOutcome
+function FablexAct.register_interact_prompt(target_id, label) end
+
+fablex.act = FablexAct

@@ -23,6 +23,118 @@ use crate::cli::{AddrlibArgs, AddrlibCommand};
 /// Exit code for `regen` when at least one ID is broken.
 pub const EXIT_BROKEN_IDS: u8 = 2;
 
+/// Schema identifier for Appendix B.10 canary reports (`§8.4`, `F-82`).
+pub const CANARY_REPORT_SCHEMA: &str = "fablex.canary-report/1";
+
+/// Required check IDs that every passing canary report must include (`§8.4`, Appendix B.10).
+pub const REQUIRED_CANARY_CHECKS: &[&str] = &[
+    "ids.resolve_all",
+    "hero.health.read",
+    "gold.adjust_round_trip",
+    "vfs.override_served",
+];
+
+/// One check row inside a [`CanaryReport`] (Appendix B.10).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CanaryCheck {
+    /// Stable check identifier (e.g. `"ids.resolve_all"`).
+    pub id: String,
+    /// Whether this check passed.
+    pub passed: bool,
+    /// Optional human-readable detail (e.g. `"212 of 212"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Appendix B.10 canary report (`fablex.canary-report/1`). Contains zero game data.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CanaryReport {
+    /// Must equal [`CANARY_REPORT_SCHEMA`].
+    pub schema: String,
+    /// Lowercase 64-hex SHA-256 of the verified game executable.
+    pub exe_sha256: String,
+    /// Lowercase `"sha256:<64hex>"` digest of the exact `fablex-ids.json` file bytes.
+    pub table_digest: String,
+    /// Overall pass/fail verdict.
+    pub passed: bool,
+    /// Individual check outcomes.
+    pub checks: Vec<CanaryCheck>,
+}
+
+/// Verifies a [`CanaryReport`] against `table_path` and optional `expected_exe_sha256`.
+pub fn verify_canary_report(
+    table_path: &Path,
+    report_path: &Path,
+    expected_exe_sha256: Option<&str>,
+) -> Result<CanaryReport, String> {
+    let table_bytes = read(table_path)?;
+    let table = load_table(table_path)?;
+    let actual_table_digest = format!("sha256:{}", sha256_hex(&table_bytes));
+
+    let report_bytes = read(report_path)?;
+    let report: CanaryReport = serde_json::from_slice(&report_bytes)
+        .map_err(|e| format!("{}: invalid canary report JSON: {e}", report_path.display()))?;
+
+    if report.schema != CANARY_REPORT_SCHEMA {
+        return Err(format!(
+            "unsupported canary report schema '{}' (expected '{CANARY_REPORT_SCHEMA}')",
+            report.schema
+        ));
+    }
+    if report.table_digest != actual_table_digest {
+        return Err(format!(
+            "canary report table_digest mismatch: report has '{}', table '{}' has '{actual_table_digest}'",
+            report.table_digest,
+            table_path.display()
+        ));
+    }
+    if !fablex_addrlib::table::is_valid_sha256(&report.exe_sha256) {
+        return Err(format!(
+            "canary report exe_sha256 '{}' is not a valid lowercase 64-hex SHA-256",
+            report.exe_sha256
+        ));
+    }
+    if let Some(expected) = expected_exe_sha256 {
+        if !report.exe_sha256.eq_ignore_ascii_case(expected) {
+            return Err(format!(
+                "canary report exe_sha256 '{}' does not match required build '{expected}'",
+                report.exe_sha256
+            ));
+        }
+    }
+    if !table.builds.contains_key(&report.exe_sha256) {
+        return Err(format!(
+            "canary report exe_sha256 '{}' is not listed in '{}'",
+            report.exe_sha256,
+            table_path.display()
+        ));
+    }
+    if !report.passed {
+        return Err("canary report has passed=false".to_owned());
+    }
+    for req_id in REQUIRED_CANARY_CHECKS {
+        let Some(check) = report.checks.iter().find(|c| c.id == *req_id) else {
+            return Err(format!(
+                "canary report is missing required check '{req_id}'"
+            ));
+        };
+        if !check.passed {
+            return Err(format!(
+                "canary check '{req_id}' failed{}",
+                check
+                    .detail
+                    .as_deref()
+                    .map(|d| format!(": {d}"))
+                    .unwrap_or_default()
+            ));
+        }
+    }
+    if let Some(failed) = report.checks.iter().find(|c| !c.passed) {
+        return Err(format!("canary check '{}' failed", failed.id));
+    }
+    Ok(report)
+}
+
 /// Lowercase hex SHA-256 of `bytes`.
 #[must_use]
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -248,6 +360,31 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
                 t.builds.len(),
                 t.table_version
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        AddrlibCommand::VerifyCanary {
+            table,
+            report,
+            exe_sha256,
+            json,
+        } => {
+            let verified = verify_canary_report(table, report, exe_sha256.as_deref())?;
+            if *json {
+                print_json(&serde_json::json!({
+                    "ok": true,
+                    "schema": verified.schema,
+                    "exe_sha256": verified.exe_sha256,
+                    "table_digest": verified.table_digest,
+                    "checks": verified.checks.len(),
+                }))?;
+            } else {
+                println!(
+                    "OK: canary report verified ({} checks, build {}, digest {})",
+                    verified.checks.len(),
+                    &verified.exe_sha256[..12],
+                    &verified.table_digest[..19],
+                );
+            }
             Ok(ExitCode::SUCCESS)
         }
         AddrlibCommand::Sample {

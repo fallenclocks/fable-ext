@@ -748,7 +748,11 @@ def test_t4_s10_prelaunch_windows_runtime_and_ci_acceptance_pipeline(
     resolved_names = {pkg["name"] for pkg in cargo_metadata.get("packages", [])}
     assert not (resolved_names & {"retour", "bindgen"})
     ws_test = run_cargo(repo_root, ["test", "--workspace"], timeout=300.0)
-    assert ws_test.returncode == 0, f"cargo test --workspace failed:\n{ws_test.stderr[-2000:]}"
+    assert ws_test.returncode == 0, (
+        f"cargo test --workspace failed:\n"
+        f"--- stdout ---\n{ws_test.stdout[-2000:]}\n"
+        f"--- stderr ---\n{ws_test.stderr[-2000:]}"
+    )
 
     # 3. Cross-platform: CI workflows wire dual-OS matrix, dumpbin, 4 WARP modes & secret-guarded docs deploy
     ci = load_workflow(repo_root / ".github" / "workflows" / "ci.yml")

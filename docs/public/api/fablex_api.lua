@@ -154,6 +154,11 @@ function FablexCoSave.delete(key) end
 ---@return string[]
 function FablexCoSave.list_keys() end
 
+---How sure the core is that the loaded co-save belongs to the active game save:
+---`"paired"`, `"repaired"`, `"adopted"`, `"stale"`, or `"fresh"`.
+---@return "paired"|"repaired"|"adopted"|"stale"|"fresh"
+function FablexCoSave.pairing() end
+
 ---Data this mod keeps for one actor, saved with the game and dropped when the actor is gone.
 ---@class FablexActorCoSave
 ---@field id string the actor's persistent ID, as a decimal string
@@ -494,7 +499,7 @@ function FablexUiDomain.on_menu_event(callback) end
 ---@class FablexEconomyDomain
 local FablexEconomyDomain = {}
 
----Calls `callback` when a shop prices an item. Change `ev.final_price` to change the price.
+---Observes shop item pricing (read-only). To modify prices, use `fablex.pipeline("economy.price")`.
 ---@param callback fun(ev: FablexPriceCalcEvent): FablexHookControl?
 ---@param priority? integer
 ---@return integer handle
@@ -560,7 +565,7 @@ function FablexCombatDomain.override_weapon_stat(weapon_id, stat_name, value) en
 ---@return number?
 function FablexCombatDomain.get_weapon_stat_override(weapon_id, stat_name) end
 
----Calls `callback` before damage is applied. Change `ev.final_damage` to change it.
+---Observes combat damage before it is applied (read-only). To modify damage, use `fablex.pipeline("combat.damage")`.
 ---@param callback fun(ev: FablexCombatDamageEvent): FablexHookControl?
 ---@param priority? integer
 ---@return integer handle
@@ -859,6 +864,12 @@ fablex.leases = FablexLeases
 ---@param name string
 ---@return boolean
 function fablex.has(name) end
+
+---Returns a phase-ordered value pipeline handle for `seam` (for example `"economy.price"` or `"combat.damage"`).
+---Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.
+---@param seam string
+---@return FablexPipeline
+function fablex.pipeline(seam) end
 
 ---Runs `callback` once, `seconds` of game time from now (at the earliest next frame).
 ---Counts toward this mod's per-frame budget when it runs.
@@ -1199,3 +1210,168 @@ function FablexContent.ext(id, key) end
 ---@class FablexApi
 ---@field content FablexContent
 fablex.content = FablexContent
+
+---@class FablexPipelineClamp
+---@field min? number
+---@field max? number
+
+---@class FablexPipelineOverrideOpts
+---@field priority? integer Higher wins among equal-strength overrides (default 0).
+---@field weak? boolean Yields to any strong override (default false).
+
+---@class FablexPipelineResult
+---@field value number Final resolved value.
+---@field base number Unmodified base value.
+---@field flags integer Bitmask of resolution flags.
+---@field reentrant boolean True if this evaluation was re-entrant.
+---@field vetoed? { mod_id: string, reason: string }
+---@field override_winner? string
+---@field override_rival? string
+---@field trace? string
+
+---@class FablexPipelineHandle
+---@field id integer
+local FablexPipelineHandle = {}
+
+---Detaches this pipeline handler or constant.
+---@return boolean removed
+function FablexPipelineHandle:remove() end
+
+---@class FablexPipeline
+---@field seam string
+local FablexPipeline = {}
+
+---Registers a pure Additive handler on this seam (`fn(ev) -> number?`).
+---@param fn fun(ev: table<string, any>): number?
+---@return FablexPipelineHandle
+function FablexPipeline:add(fn) end
+
+---Registers a pure Multiplicative handler on this seam (`fn(ev) -> number?`).
+---@param fn fun(ev: table<string, any>): number?
+---@return FablexPipelineHandle
+function FablexPipeline:multiply(fn) end
+
+---Registers a pure BaseOverride handler on this seam. Strong overrides require the seam in `manifest.json` `pipeline_overrides`.
+---@param fn fun(ev: table<string, any>): number?
+---@param opts? FablexPipelineOverrideOpts
+---@return FablexPipelineHandle
+function FablexPipeline:override(fn, opts) end
+
+---Registers a pure Clamp handler on this seam (`fn(ev) -> { min?: number, max?: number }?`).
+---@param fn fun(ev: table<string, any>): FablexPipelineClamp?
+---@return FablexPipelineHandle
+function FablexPipeline:clamp(fn) end
+
+---Registers a pure Validate handler on a vetoable seam (`fn(ev) -> false, reason` to veto).
+---@param fn fun(ev: table<string, any>): boolean?, string?
+---@return FablexPipelineHandle
+function FablexPipeline:validate(fn) end
+
+---Registers a PostCommit observer (`fn(ev, result)`). Side effects are permitted here.
+---@param fn fun(ev: table<string, any>, result: FablexPipelineResult)
+---@return FablexPipelineHandle
+function FablexPipeline:after(fn) end
+
+---Registers a standing constant contribution (`"add"`, `"multiply"`, `"override"`, or `"clamp"`).
+---@param kind "add"|"multiply"|"override"|"clamp"
+---@param value number|FablexPipelineClamp
+---@param opts? FablexPipelineOverrideOpts
+---@return FablexPipelineHandle
+function FablexPipeline:constant(kind, value, opts) end
+
+---@alias FablexGatherRule "any"|"all"|"sum"|"min"|"max"|"list"|"first"
+
+---@class FablexContractInfo
+---@field name string
+---@field gather FablexGatherRule
+---@field providers string[]
+
+---@class FablexContracts
+local FablexContracts = {}
+
+---Registers a pure handler answering a shared contract (`contract.<name>` or `<mod_id>:<name>`).
+---For custom contracts, pass the gather rule as the second argument.
+---@param name string
+---@param handler fun(query: FablexJsonValue): FablexJsonValue
+---@return FablexGatherRule
+---@overload fun(name: string, gather: FablexGatherRule, handler: fun(query: FablexJsonValue): FablexJsonValue): FablexGatherRule
+function FablexContracts.provide(name, handler) end
+
+---Asks a shared contract and returns the gathered result. With no providers, returns the rule's neutral value.
+---@param name string
+---@param query? FablexJsonValue
+---@param default_gather? FablexGatherRule
+---@return FablexJsonValue
+function FablexContracts.ask(name, query, default_gather) end
+
+---Lists active shared contracts and their providing mods.
+---@return FablexContractInfo[]
+function FablexContracts.list() end
+
+fablex.contracts = FablexContracts
+
+---@class FablexActuatorOutcome
+---@field status "accepted"|"unavailable"|"refused"
+---@field persistence "ephemeral"|"vanilla_state"|"mod_state"
+---@field reason? "invalid_argument"|"pure_phase"|"suspended"|"isolation"
+---@field detail? string
+---@field result? FablexJsonValue
+
+---@class FablexAct
+local FablexAct = {}
+
+---Invokes any named actuator through the validated, capability-gated actuator door.
+---@param name string
+---@param args? table<string, FablexJsonValue>
+---@return FablexActuatorOutcome
+function FablexAct.call(name, args) end
+
+---Adjusts player gold by a non-zero integer delta (`vanilla_state`).
+---@param amount integer
+---@param reason? string
+---@return FablexActuatorOutcome
+function FablexAct.adjust_gold(amount, reason) end
+
+---Spawns an item into inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).
+---@param item_id string
+---@param count? integer
+---@return FablexActuatorOutcome
+function FablexAct.spawn_item(item_id, count) end
+
+---Sets a permanent player stat (`vanilla_state`).
+---@param stat_id string
+---@param value number
+---@return FablexActuatorOutcome
+function FablexAct.modify_stat(stat_id, value) end
+
+---Adjusts an NPC's attitude (`vanilla_state`).
+---@param npc_id string
+---@param attitude number
+---@return FablexActuatorOutcome
+function FablexAct.set_npc_attitude(npc_id, attitude) end
+
+---Displays a short core runtime toast notification (`ephemeral`, always available).
+---@param message string
+---@param title? string
+---@return FablexActuatorOutcome
+function FablexAct.show_toast(message, title) end
+
+---Plays a stock animation/emote by ID on an actor (`ephemeral`).
+---@param actor FablexActorRef
+---@param emote_id string
+---@return FablexActuatorOutcome
+function FablexAct.play_stock_emote(actor, emote_id) end
+
+---Sets a world flag (`mod_state` in co-save for `<mod_id>:<flag>`, `vanilla_state` for `fable:<flag>`).
+---@param flag string
+---@param value boolean|integer|string
+---@return FablexActuatorOutcome
+function FablexAct.set_world_flag(flag, value) end
+
+---Registers a transient interaction prompt on a target (`ephemeral`).
+---@param target_id string
+---@param label string
+---@return FablexActuatorOutcome
+function FablexAct.register_interact_prompt(target_id, label) end
+
+fablex.act = FablexAct

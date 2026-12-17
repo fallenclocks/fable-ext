@@ -13,6 +13,8 @@ export const luaApiSidebar = {
     { label: 'fablex.pipeline', slug: 'reference/lua/pipeline' },
     { label: 'fablex.mod', slug: 'reference/lua/mod' },
     { label: 'fablex.interop', slug: 'reference/lua/interop' },
+    { label: 'fablex.contracts', slug: 'reference/lua/contracts' },
+    { label: 'fablex.act', slug: 'reference/lua/act' },
     { label: 'fablex.player', slug: 'reference/lua/player' },
     { label: 'fablex.inventory', slug: 'reference/lua/inventory' },
     { label: 'fablex.content', slug: 'reference/lua/content' },

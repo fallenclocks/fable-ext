@@ -356,6 +356,9 @@ fn build_inventory_table(
 
     const ADD: &str = "fablex.inventory.add_item";
     let add_host = Arc::clone(host);
+    let add_mod_id = vm.mod_id.clone();
+    let add_mod_ix =
+        u16::try_from(vm.load_order_index).unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE);
     bind_mut(
         lua,
         &tbl,
@@ -378,6 +381,31 @@ fn build_inventory_table(
                     fablex_bridge_api::CAPABILITY_COSAVE_ISOLATION
                 ),
             ));
+            }
+            if add_host
+                .interop
+                .has_capability(fablex_bridge_api::ActuatorKind::SpawnItem.capability_name())
+            {
+                let outcome = crate::actuators::execute_actuator(
+                    &add_host,
+                    &add_mod_id,
+                    add_mod_ix,
+                    "SpawnItem",
+                    &serde_json::json!({ "item_id": id, "count": count }),
+                );
+                return match outcome.status {
+                    fablex_bridge_api::ActuatorStatus::Accepted => outcome
+                        .result
+                        .and_then(|r| r.get("total").and_then(serde_json::Value::as_u64))
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| fail(ADD, "SpawnItem actuator returned no total")),
+                    _ => Err(fail(
+                        ADD,
+                        outcome
+                            .detail
+                            .unwrap_or_else(|| "SpawnItem refused".to_owned()),
+                    )),
+                };
             }
             g.add_item(&id, count).map_err(bridge_err(ADD))
         },
@@ -421,16 +449,41 @@ fn build_stats_table(lua: &Lua, host: &Arc<HostShared>, vm: &Arc<ModVmHandle>) -
     })?;
 
     const SET: &str = "fablex.stats.set";
+    let set_host = Arc::clone(host);
+    let set_mod_id = vm.mod_id.clone();
+    let set_mod_ix =
+        u16::try_from(vm.load_order_index).unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE);
     bind_mut(
         lua,
         &tbl,
         host,
         vm,
         SET,
-        |_, g, (id, value): (Value, Value)| {
+        move |_, g, (id, value): (Value, Value)| {
             let id = id_arg(SET, "stat_id", &id)?;
             let value = number_arg(SET, "value", &value)?;
             let value = validate_stat_value(value).map_err(bridge_err(SET))?;
+            if set_host
+                .interop
+                .has_capability(fablex_bridge_api::ActuatorKind::ModifyStat.capability_name())
+            {
+                let outcome = crate::actuators::execute_actuator(
+                    &set_host,
+                    &set_mod_id,
+                    set_mod_ix,
+                    "ModifyStat",
+                    &serde_json::json!({ "stat_id": id, "value": value }),
+                );
+                return match outcome.status {
+                    fablex_bridge_api::ActuatorStatus::Accepted => Ok(()),
+                    _ => Err(fail(
+                        SET,
+                        outcome
+                            .detail
+                            .unwrap_or_else(|| "ModifyStat refused".to_owned()),
+                    )),
+                };
+            }
             g.set_stat(&id, value).map_err(bridge_err(SET))
         },
     )?;

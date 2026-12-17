@@ -81,6 +81,8 @@ pub struct CrashBundleData {
     pub recent_logs: Vec<String>,
     /// Optional serialized `causal.json` (`fablex.causal-summary/1`, `F-52`).
     pub causal_json: Option<String>,
+    /// Optional flight recorder chunks (`chunk_*.jsonl`) collected from `_runtime/flight/` (`F-77`).
+    pub flight_chunks: Vec<(String, Vec<u8>)>,
 }
 
 /// Single fixed-size entry inside the lock-free shared-memory 250-log ring buffer.
@@ -466,6 +468,7 @@ impl CrashSharedMemory {
             environment_json: read_fixed(&self.environment_json, &self.environment_len, "{}"),
             recent_logs: logs,
             causal_json: None,
+            flight_chunks: Vec::new(),
         }
     }
 }
@@ -666,6 +669,17 @@ pub fn pack_crash_report_zip(
             .start_file("causal.json", opts)
             .map_err(io::Error::other)?;
         writer.write_all(causal_json.as_bytes())?;
+    }
+
+    for (chunk_name, chunk_bytes) in &data.flight_chunks {
+        let clean = Path::new(chunk_name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("chunk.jsonl");
+        writer
+            .start_file(format!("flight/{clean}"), opts)
+            .map_err(io::Error::other)?;
+        writer.write_all(chunk_bytes)?;
     }
 
     writer.finish().map_err(io::Error::other)?;

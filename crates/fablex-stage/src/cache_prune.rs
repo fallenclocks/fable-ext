@@ -9,8 +9,14 @@
 use std::fs;
 use std::path::Path;
 
-/// Files kept across boots.
-pub const KEEP: [&str; 1] = ["build_identity.json"];
+/// Entries kept across boots (`build_identity.json` plus the content-addressed BLAKE3
+/// cache managed by [`crate::content_cache`]).
+pub const KEEP: [&str; 4] = [
+    "build_identity.json",
+    crate::content_cache::OBJECTS_DIR_NAME,
+    crate::content_cache::CACHE_INDEX_FILE,
+    crate::content_cache::DIGEST_MEMO_FILE,
+];
 
 /// What [`prune_runtime_cache`] removed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +41,21 @@ pub fn prune_runtime_cache(cache_dir: &Path) -> PruneReport {
             continue;
         }
         remove_entry(&entry.path(), &mut report);
+    }
+    report
+}
+
+/// Removes ephemeral loose files (`vfs_mem/`, legacy cache files) AND prunes content-addressed
+/// objects under `objects/` that have been unused for more than `max_unused_boots` boots (`F-70`).
+#[must_use]
+pub fn prune_runtime_cache_by_age(cache_dir: &Path, max_unused_boots: u64) -> PruneReport {
+    let mut report = prune_runtime_cache(cache_dir);
+    let mut cache = crate::content_cache::ContentCache::load(cache_dir);
+    if cache.boot_seq() > 0 {
+        let aged = cache.prune_aged(max_unused_boots);
+        report.files += aged.files;
+        report.bytes += aged.bytes;
+        let _ = cache.save();
     }
     report
 }

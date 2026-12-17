@@ -987,6 +987,22 @@ typedef struct FablexHostApi {
                                     double value,
                                     double max_value,
                                     uint64_t *out_handle);
+  /**
+   * Invokes a named actuator (`AdjustGold`, `SpawnItem`, `ModifyStat`, `SetNpcAttitude`,
+   * `ShowToast`, `PlayStockEmote`, `SetWorldFlag`, `RegisterInteractPrompt`) through the
+   * core's validated, capability-gated actuator door (`F-75`).
+   *
+   * Writes the UTF-8 JSON `ActuatorOutcome` (`status`, `persistence`, optional `reason`,
+   * `detail`, `result`) into `out_buf` using the two-call buffer convention of `cosave_get`.
+   * Purely additive: check `struct_size` before calling.
+   */
+  FablexStatus (*actuate)(void *host_ctx,
+                          struct FablexStr mod_id,
+                          struct FablexStr name,
+                          struct FablexStr args_json,
+                          uint8_t *out_buf,
+                          size_t buf_cap,
+                          size_t *out_len);
 } FablexHostApi;
 
 /**
