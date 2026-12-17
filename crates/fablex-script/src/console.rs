@@ -702,6 +702,7 @@ impl Console {
         for id in &ids {
             let status = match host.mod_status(id) {
                 Some(ModVmStatus::Active) => "active",
+                Some(ModVmStatus::Suspended) => "suspended",
                 Some(ModVmStatus::Quarantined) => "quarantined",
                 None => "unknown",
             };

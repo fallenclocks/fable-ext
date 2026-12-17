@@ -59,7 +59,10 @@ pub use deprecation::{Deprecation, DEPRECATED_LUA_API};
 pub use events::{
     ActorFilter, ActorSubject, EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH,
 };
-pub use frame::{FrameEvent, FrameReport, FrameSettings, ModFrameStats};
+pub use frame::{
+    Fault, FrameEvent, FrameReport, FrameSettings, ModFrameStats, Supervisor, SupervisorAction,
+    SupervisorPolicy, SupervisorState,
+};
 pub use gameplay::TIME_SKIPPED_TOPIC;
 pub use host::{ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};

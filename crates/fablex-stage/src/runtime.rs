@@ -1007,6 +1007,13 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         slow_mod: std::time::Duration::from_micros(rt.boot_cfg.lua_slow_mod_us),
         throttle_slow_mods: rt.boot_cfg.lua_throttle_slow_mods,
     });
+    script_host.set_supervisor_policy(fablex_script::SupervisorPolicy {
+        window_frames: rt.boot_cfg.supervisor.window_frames,
+        strikes_to_suspend: rt.boot_cfg.supervisor.strikes_to_suspend,
+        suspend_frames: rt.boot_cfg.supervisor.suspend_frames,
+        max_suspensions: rt.boot_cfg.supervisor.max_suspensions,
+        forgive_frames: rt.boot_cfg.supervisor.forgive_frames,
+    });
     let mut console = fablex_script::Console::new(Arc::clone(&script_host))
         .with_id_source(Arc::new(crate::console_window::AddressingIds));
     if let Some(host) = crate::addressing::active() {
@@ -1608,6 +1615,24 @@ fn frame_event_log_line(ev: &fablex_script::FrameEvent) -> String {
             "frames_over": frames_over,
             "deferred_runs": deferred_runs,
             "budget_ms": budget_ms,
+        }),
+        FrameEvent::ModSuspended {
+            mod_id,
+            until_frame,
+            cause,
+        } => serde_json::json!({
+            "level": "warn",
+            "component": "fablex-supervisor",
+            "mod_id": mod_id,
+            "until_frame": until_frame,
+            "cause": cause.as_str(),
+            "message": format!("Lua mod '{mod_id}' suspended until frame {until_frame} after repeated {} faults", cause.as_str()),
+        }),
+        FrameEvent::ModResumed { mod_id } => serde_json::json!({
+            "level": "info",
+            "component": "fablex-supervisor",
+            "mod_id": mod_id,
+            "message": format!("Lua mod '{mod_id}' resumed after temporary fault suspension"),
         }),
     };
     line.to_string()

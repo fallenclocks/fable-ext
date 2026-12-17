@@ -16,8 +16,239 @@
 //!   cost stays above the threshold gets a warning (`FX-W411`) and then runs every 2nd,
 //!   4th, then 8th frame. It returns to every frame once it is fast again (`FX-I411`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
+
+/// Something a mod did wrong, reported to its [`Supervisor`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Fault {
+    /// A callback raised a Lua error (`FX-E401`).
+    ScriptError,
+    /// Per-frame work went over `max_instructions_per_tick` (`FX-W410`).
+    TickOverrun,
+    /// One run took longer than the hard per-run time limit (`lua_limits.max_run_ms`).
+    SlowRun,
+    /// A host API refused the call: bad operand, actuator inside a pure pipeline phase,
+    /// or undeclared override.
+    InvalidCall,
+    /// A native callback returned a failure status.
+    NativeStatus,
+    /// An asset or data file of the mod was refused or made a load fail.
+    AssetRefused,
+    /// Memory limit or per-call instruction limit: the VM can no longer be trusted.
+    HardLimit,
+}
+
+impl Fault {
+    /// Short lowercase label used in logs and diagnostics.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ScriptError => "script_error",
+            Self::TickOverrun => "tick_overrun",
+            Self::SlowRun => "slow_run",
+            Self::InvalidCall => "invalid_call",
+            Self::NativeStatus => "native_status",
+            Self::AssetRefused => "asset_refused",
+            Self::HardLimit => "hard_limit",
+        }
+    }
+}
+
+/// Tuning for the per-mod [`Supervisor`] (`[supervisor]` in `fablex.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupervisorPolicy {
+    /// A strike older than this many frames no longer counts in the rolling window.
+    pub window_frames: u64,
+    /// Strikes inside the rolling window that suspend the mod.
+    pub strikes_to_suspend: u32,
+    /// Length of the first suspension in frames. Each later suspension doubles.
+    pub suspend_frames: u64,
+    /// Suspensions allowed before the mod is quarantined.
+    pub max_suspensions: u32,
+    /// Clean frames without a fault after which earlier suspensions are forgotten.
+    pub forgive_frames: u64,
+}
+
+impl Default for SupervisorPolicy {
+    fn default() -> Self {
+        Self {
+            window_frames: 600,
+            strikes_to_suspend: 3,
+            suspend_frames: 600,
+            max_suspensions: 2,
+            forgive_frames: 36_000,
+        }
+    }
+}
+
+/// Where a mod stands under its [`Supervisor`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorState {
+    /// Callbacks run normally.
+    Running,
+    /// Callbacks, timers, and pipeline handlers are skipped until `until_frame`. Everything
+    /// the mod registered stays registered, and its leases are released.
+    Suspended {
+        /// First frame the mod runs again.
+        until_frame: u64,
+    },
+    /// Everything the mod registered is detached. Only a reload brings it back.
+    Quarantined,
+}
+
+/// What the host must do after reporting a fault or advancing a frame on [`Supervisor`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupervisorAction {
+    /// Nothing changes. The failed call is dropped; the mod keeps running.
+    Continue,
+    /// Skip the mod until `until_frame`, release its leases, and suspend its pipeline handlers.
+    Suspend {
+        /// First frame the mod runs again.
+        until_frame: u64,
+    },
+    /// The suspension period ended. Run the mod again.
+    Resume,
+    /// Detach everything (`quarantine_vm`), keeping co-save data intact.
+    Quarantine {
+        /// The fault that triggered quarantine.
+        cause: Fault,
+    },
+}
+
+/// Per-mod fault supervisor with true rolling-window strike tracking, exponential-backoff
+/// suspension ("hot quarantine"), and forgiveness after a long clean run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Supervisor {
+    policy: SupervisorPolicy,
+    state: SupervisorState,
+    /// Timestamps (in frame numbers) of faults still inside the rolling `window_frames`.
+    strike_frames: VecDeque<u64>,
+    last_fault_frame: u64,
+    has_fault: bool,
+    suspensions: u32,
+}
+
+impl Default for Supervisor {
+    fn default() -> Self {
+        Self::new(SupervisorPolicy::default())
+    }
+}
+
+impl Supervisor {
+    /// Creates a running supervisor with a clean record under `policy`.
+    #[must_use]
+    pub fn new(policy: SupervisorPolicy) -> Self {
+        Self {
+            policy,
+            state: SupervisorState::Running,
+            strike_frames: VecDeque::new(),
+            last_fault_frame: 0,
+            has_fault: false,
+            suspensions: 0,
+        }
+    }
+
+    /// Returns the active [`SupervisorPolicy`].
+    #[must_use]
+    pub const fn policy(&self) -> SupervisorPolicy {
+        self.policy
+    }
+
+    /// Updates the policy (used when runtime settings are applied after creation).
+    pub fn set_policy(&mut self, policy: SupervisorPolicy) {
+        self.policy = policy;
+    }
+
+    /// Current supervisor state.
+    #[must_use]
+    pub const fn state(&self) -> SupervisorState {
+        self.state
+    }
+
+    /// Whether the mod's callbacks may run in the current frame.
+    #[must_use]
+    pub const fn may_run(&self) -> bool {
+        matches!(self.state, SupervisorState::Running)
+    }
+
+    /// Number of strikes currently inside the rolling window.
+    #[must_use]
+    pub fn active_strikes(&self) -> u32 {
+        self.strike_frames.len() as u32
+    }
+
+    /// Number of suspensions recorded since the last forgiveness or reload.
+    #[must_use]
+    pub const fn suspensions(&self) -> u32 {
+        self.suspensions
+    }
+
+    /// Reports a fault seen in `frame`.
+    pub fn on_fault(&mut self, fault: Fault, frame: u64) -> SupervisorAction {
+        if self.state != SupervisorState::Running {
+            return SupervisorAction::Continue;
+        }
+        if fault == Fault::HardLimit {
+            self.strike_frames.clear();
+            self.state = SupervisorState::Quarantined;
+            return SupervisorAction::Quarantine { cause: fault };
+        }
+        if self.has_fault && frame.saturating_sub(self.last_fault_frame) > self.policy.forgive_frames
+        {
+            self.suspensions = 0;
+        }
+        // True rolling window: expire strikes strictly older than `window_frames` before `frame`.
+        while self
+            .strike_frames
+            .front()
+            .is_some_and(|&f| frame.saturating_sub(f) > self.policy.window_frames)
+        {
+            self.strike_frames.pop_front();
+        }
+        self.strike_frames.push_back(frame);
+        self.last_fault_frame = frame;
+        self.has_fault = true;
+
+        let threshold = self.policy.strikes_to_suspend.max(1);
+        if (self.strike_frames.len() as u32) < threshold {
+            return SupervisorAction::Continue;
+        }
+        self.strike_frames.clear();
+        if self.suspensions >= self.policy.max_suspensions {
+            self.state = SupervisorState::Quarantined;
+            return SupervisorAction::Quarantine { cause: fault };
+        }
+        let length = self
+            .policy
+            .suspend_frames
+            .saturating_mul(1u64 << self.suspensions.min(32));
+        self.suspensions += 1;
+        let until_frame = frame.saturating_add(length);
+        self.state = SupervisorState::Suspended { until_frame };
+        SupervisorAction::Suspend { until_frame }
+    }
+
+    /// Advances the supervisor to `frame`; returns [`SupervisorAction::Resume`] when a
+    /// suspension expires.
+    pub fn on_frame(&mut self, frame: u64) -> SupervisorAction {
+        match self.state {
+            SupervisorState::Suspended { until_frame } if frame >= until_frame => {
+                self.state = SupervisorState::Running;
+                // Restart the forgiveness clock when the mod resumes.
+                self.last_fault_frame = frame;
+                self.has_fault = true;
+                SupervisorAction::Resume
+            }
+            _ => SupervisorAction::Continue,
+        }
+    }
+
+    /// Resets the supervisor to a clean running state (called on mod reload).
+    pub fn on_reload(&mut self) {
+        *self = Self::new(self.policy);
+    }
+}
 
 /// Default shared Lua time budget per frame.
 pub const DEFAULT_FRAME_BUDGET: Duration = Duration::from_millis(2);
@@ -108,6 +339,20 @@ pub enum FrameEvent {
         /// The shared budget, in milliseconds.
         budget_ms: f64,
     },
+    /// Mod was temporarily suspended by its [`Supervisor`] until `until_frame`.
+    ModSuspended {
+        /// The suspended mod.
+        mod_id: String,
+        /// First frame the mod will run again.
+        until_frame: u64,
+        /// The fault that tripped suspension.
+        cause: Fault,
+    },
+    /// Mod resumed running after its suspension period elapsed.
+    ModResumed {
+        /// The resumed mod.
+        mod_id: String,
+    },
 }
 
 /// Outcome of one [`crate::ScriptHost::run_frame`].
@@ -161,18 +406,18 @@ pub(crate) struct ModFrameState {
     pub slow_runs: u32,
     pub fast_runs: u32,
     pub warned: bool,
-    pub strikes: u32,
-    pub last_strike_frame: u64,
+    pub supervisor: Supervisor,
 }
 
 impl ModFrameState {
-    pub fn new(mod_id: &str) -> Self {
+    pub fn new(mod_id: &str, policy: SupervisorPolicy) -> Self {
         Self {
             stats: ModFrameStats {
                 mod_id: mod_id.to_owned(),
                 interval: 1,
                 ..ModFrameStats::default()
             },
+            supervisor: Supervisor::new(policy),
             ..Self::default()
         }
     }
@@ -261,15 +506,18 @@ impl ModFrameState {
         None
     }
 
-    /// Records a per-tick instruction overrun in `frame`. Returns the strike count.
-    pub fn record_overrun(&mut self, frame: u64) -> u32 {
-        if frame.saturating_sub(self.last_strike_frame) > OVERRUN_STRIKE_WINDOW_FRAMES {
-            self.strikes = 0;
-        }
-        self.strikes += 1;
-        self.last_strike_frame = frame;
+    /// Records a per-tick instruction overrun in `frame` through the mod's [`Supervisor`].
+    pub fn record_overrun(&mut self, frame: u64) -> (SupervisorAction, u32) {
         self.stats.overruns += 1;
-        self.strikes
+        let action = self.supervisor.on_fault(Fault::TickOverrun, frame);
+        let strikes = match action {
+            SupervisorAction::Continue => self.supervisor.active_strikes(),
+            SupervisorAction::Suspend { .. } | SupervisorAction::Quarantine { .. } => {
+                self.supervisor.policy().strikes_to_suspend
+            }
+            SupervisorAction::Resume => 0,
+        };
+        (action, strikes)
     }
 }
 
@@ -277,6 +525,7 @@ impl ModFrameState {
 #[derive(Debug, Default)]
 pub(crate) struct FrameState {
     pub settings: FrameSettings,
+    pub supervisor_policy: SupervisorPolicy,
     pub frame: u64,
     /// Load-order index the next frame starts at (the first mod deferred last frame).
     pub cursor: usize,
@@ -288,11 +537,19 @@ pub(crate) struct FrameState {
 
 impl FrameState {
     pub fn mod_state(&mut self, mod_id: &str) -> &mut ModFrameState {
+        let policy = self.supervisor_policy;
         if !self.mods.contains_key(mod_id) {
             self.mods
-                .insert(mod_id.to_owned(), ModFrameState::new(mod_id));
+                .insert(mod_id.to_owned(), ModFrameState::new(mod_id, policy));
         }
         self.mods.get_mut(mod_id).expect("inserted above")
+    }
+
+    pub fn set_supervisor_policy(&mut self, policy: SupervisorPolicy) {
+        self.supervisor_policy = policy;
+        for m in self.mods.values_mut() {
+            m.supervisor.set_policy(policy);
+        }
     }
 }
 
@@ -307,7 +564,7 @@ mod tests {
     #[test]
     fn slow_mod_is_throttled_step_by_step_and_recovers() {
         let s = settings();
-        let mut m = ModFrameState::new("slow");
+        let mut m = ModFrameState::new("slow", SupervisorPolicy::default());
         let mut events = Vec::new();
         for _ in 0..SLOW_RUNS_BEFORE_ACTION * 3 {
             events.extend(m.record_run(Duration::from_millis(10), &s));
@@ -343,7 +600,7 @@ mod tests {
             throttle_slow_mods: false,
             ..settings()
         };
-        let mut m = ModFrameState::new("slow");
+        let mut m = ModFrameState::new("slow", SupervisorPolicy::default());
         let events: Vec<_> = (0..SLOW_RUNS_BEFORE_ACTION * 4)
             .filter_map(|_| m.record_run(Duration::from_millis(5), &s))
             .collect();
@@ -353,7 +610,7 @@ mod tests {
 
     #[test]
     fn throttle_runs_every_nth_frame() {
-        let mut m = ModFrameState::new("m");
+        let mut m = ModFrameState::new("m", SupervisorPolicy::default());
         m.stats.interval = 4;
         let runs = (0..16).filter(|_| m.throttle_allows_run()).count();
         assert_eq!(runs, 4);
@@ -361,9 +618,129 @@ mod tests {
 
     #[test]
     fn overrun_strikes_reset_after_a_quiet_window() {
-        let mut m = ModFrameState::new("m");
-        assert_eq!(m.record_overrun(10), 1);
-        assert_eq!(m.record_overrun(20), 2);
-        assert_eq!(m.record_overrun(20 + OVERRUN_STRIKE_WINDOW_FRAMES + 1), 1);
+        let mut m = ModFrameState::new("m", SupervisorPolicy::default());
+        assert_eq!(m.record_overrun(10), (SupervisorAction::Continue, 1));
+        assert_eq!(m.record_overrun(20), (SupervisorAction::Continue, 2));
+        assert_eq!(
+            m.record_overrun(20 + OVERRUN_STRIKE_WINDOW_FRAMES + 1),
+            (SupervisorAction::Continue, 1)
+        );
+    }
+
+    #[test]
+    fn a_rare_error_never_stops_a_mod() {
+        let mut s = Supervisor::new(SupervisorPolicy::default());
+        for n in 0..50u64 {
+            assert_eq!(
+                s.on_fault(Fault::ScriptError, n * 1_000),
+                SupervisorAction::Continue
+            );
+        }
+        assert!(s.may_run());
+    }
+
+    #[test]
+    fn strikes_spread_beyond_rolling_window_do_not_suspend() {
+        // Regression test for true rolling window: consecutive gaps of 500 frames are each
+        // <= 600, but strike 1 (frame 100) has expired by frame 1100 (1100 - 100 = 1000 > 600),
+        // leaving only 2 active strikes inside [500, 1100].
+        let mut s = Supervisor::new(SupervisorPolicy::default());
+        assert_eq!(s.on_fault(Fault::ScriptError, 100), SupervisorAction::Continue);
+        assert_eq!(s.on_fault(Fault::ScriptError, 600), SupervisorAction::Continue);
+        assert_eq!(
+            s.on_fault(Fault::ScriptError, 1_100),
+            SupervisorAction::Continue
+        );
+        assert_eq!(s.active_strikes(), 2);
+        assert!(s.may_run());
+        // A third strike still inside the 600-frame window (frame 1150: [600, 1100, 1150]) DOES suspend.
+        assert_eq!(
+            s.on_fault(Fault::ScriptError, 1_150),
+            SupervisorAction::Suspend {
+                until_frame: 1_150 + 600
+            }
+        );
+    }
+
+    #[test]
+    fn a_fault_storm_suspends_then_doubles_then_quarantines() {
+        let mut s = Supervisor::new(SupervisorPolicy::default());
+        assert_eq!(s.on_fault(Fault::TickOverrun, 10), SupervisorAction::Continue);
+        assert_eq!(s.on_fault(Fault::ScriptError, 11), SupervisorAction::Continue);
+        assert_eq!(
+            s.on_fault(Fault::TickOverrun, 12),
+            SupervisorAction::Suspend { until_frame: 612 }
+        );
+        assert!(!s.may_run());
+        assert_eq!(
+            s.on_fault(Fault::NativeStatus, 13),
+            SupervisorAction::Continue
+        );
+        assert_eq!(s.on_frame(611), SupervisorAction::Continue);
+        assert_eq!(s.on_frame(612), SupervisorAction::Resume);
+
+        for f in 620..622 {
+            assert_eq!(s.on_fault(Fault::SlowRun, f), SupervisorAction::Continue);
+        }
+        assert_eq!(
+            s.on_fault(Fault::SlowRun, 622),
+            SupervisorAction::Suspend {
+                until_frame: 622 + 1_200
+            }
+        );
+        assert_eq!(s.on_frame(1_822), SupervisorAction::Resume);
+
+        for f in 1_830..1_832 {
+            assert_eq!(
+                s.on_fault(Fault::InvalidCall, f),
+                SupervisorAction::Continue
+            );
+        }
+        assert_eq!(
+            s.on_fault(Fault::InvalidCall, 1_832),
+            SupervisorAction::Quarantine {
+                cause: Fault::InvalidCall
+            }
+        );
+        assert_eq!(s.state(), SupervisorState::Quarantined);
+        assert_eq!(s.on_frame(999_999), SupervisorAction::Continue);
+    }
+
+    #[test]
+    fn a_hard_limit_quarantines_at_once() {
+        let mut s = Supervisor::new(SupervisorPolicy::default());
+        assert_eq!(
+            s.on_fault(Fault::HardLimit, 5),
+            SupervisorAction::Quarantine {
+                cause: Fault::HardLimit
+            }
+        );
+    }
+
+    #[test]
+    fn a_long_clean_run_forgives_earlier_suspensions() {
+        let mut s = Supervisor::new(SupervisorPolicy::default());
+        for f in 0..3 {
+            s.on_fault(Fault::ScriptError, f);
+        }
+        assert_eq!(s.on_frame(602), SupervisorAction::Resume);
+        let later = 602 + 36_001;
+        s.on_fault(Fault::ScriptError, later);
+        s.on_fault(Fault::ScriptError, later + 1);
+        assert_eq!(
+            s.on_fault(Fault::ScriptError, later + 2),
+            SupervisorAction::Suspend {
+                until_frame: later + 2 + 600
+            }
+        );
+    }
+
+    #[test]
+    fn a_reload_clears_the_record() {
+        let mut s = Supervisor::new(SupervisorPolicy::default());
+        s.on_fault(Fault::HardLimit, 1);
+        s.on_reload();
+        assert_eq!(s.state(), SupervisorState::Running);
+        assert_eq!(s.on_fault(Fault::ScriptError, 2), SupervisorAction::Continue);
     }
 }

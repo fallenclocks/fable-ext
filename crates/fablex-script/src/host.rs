@@ -22,8 +22,8 @@ use serde_json::Value as JsonValue;
 use crate::bindings::{install_fablex_bindings, load_effective_config_map};
 use crate::events::EventBus;
 use crate::frame::{
-    FrameEvent, FrameReport, FrameSettings, FrameState, ModFrameStats,
-    BUDGET_REPORT_INTERVAL_FRAMES, OVERRUN_STRIKES_TO_QUARANTINE,
+    Fault, FrameEvent, FrameReport, FrameSettings, ModFrameStats, SupervisorAction,
+    SupervisorPolicy, SupervisorState, BUDGET_REPORT_INTERVAL_FRAMES,
 };
 use crate::interop::InteropRegistry;
 use crate::runtime::{HostShared, ModOwnedHandles, ModVmHandle, ModVmStatus, ScriptLogEntry};
@@ -83,7 +83,6 @@ pub struct ScriptHost {
     shared: Arc<HostShared>,
     vms: RwLock<BTreeMap<String, Arc<ModVmHandle>>>,
     specs: RwLock<BTreeMap<String, RegisteredModSpec>>,
-    frame: Mutex<FrameState>,
     /// Boot lifecycle callbacks already dispatched to every mod, in order. A hot-reloaded
     /// mod gets these again, then `on_reload`, so it ends up in the same state as at boot.
     lifecycle_seen: Mutex<Vec<&'static str>>,
@@ -122,7 +121,6 @@ impl ScriptHost {
             )),
             vms: RwLock::new(BTreeMap::new()),
             specs: RwLock::new(BTreeMap::new()),
-            frame: Mutex::new(FrameState::default()),
             lifecycle_seen: Mutex::new(Vec::new()),
         }
     }
@@ -273,7 +271,9 @@ impl ScriptHost {
             std::mem::replace(&mut *guard, mods.clone())
         };
         for mod_id in prev.difference(&mods) {
-            self.shared.pipelines.set_mod_suspended(mod_id, false);
+            if self.shared.is_supervisor_running(mod_id) {
+                self.shared.pipelines.set_mod_suspended(mod_id, false);
+            }
         }
         for mod_id in mods.difference(&prev) {
             self.shared.pipelines.set_mod_suspended(mod_id, true);
@@ -826,7 +826,10 @@ impl ScriptHost {
             let Some(vm) = vm_opt else {
                 continue;
             };
-            if !vm.alive.load(Ordering::Acquire) || self.shared.is_save_disabled(&vm.mod_id) {
+            if !vm.alive.load(Ordering::Acquire)
+                || self.shared.is_save_disabled(&vm.mod_id)
+                || !self.shared.is_supervisor_running(&vm.mod_id)
+            {
                 continue;
             }
             let diag_before = self
@@ -860,7 +863,8 @@ impl ScriptHost {
 
     /// Sets the shared frame budget and slow-mod rules (`[lua]` in `fablex.toml`).
     pub fn set_frame_settings(&self, settings: FrameSettings) {
-        self.frame
+        self.shared
+            .frame
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .settings = settings;
@@ -869,17 +873,43 @@ impl ScriptHost {
     /// Current frame budget and slow-mod rules.
     #[must_use]
     pub fn frame_settings(&self) -> FrameSettings {
-        self.frame
+        self.shared
+            .frame
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .settings
+    }
+
+    /// Sets the per-mod fault supervisor policy (`[supervisor]` in `fablex.toml`).
+    pub fn set_supervisor_policy(&self, policy: SupervisorPolicy) {
+        self.shared
+            .frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_supervisor_policy(policy);
+    }
+
+    /// Returns the active [`SupervisorPolicy`].
+    #[must_use]
+    pub fn supervisor_policy(&self) -> SupervisorPolicy {
+        self.shared
+            .frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .supervisor_policy
+    }
+
+    /// Returns the current supervisor state of `mod_id`.
+    #[must_use]
+    pub fn supervisor_state(&self, mod_id: &str) -> SupervisorState {
+        self.shared.supervisor_state(mod_id)
     }
 
     /// Per-mod frame timing, slowest average first (the console's `perf` command).
     #[must_use]
     pub fn frame_stats(&self) -> Vec<ModFrameStats> {
         let mut out: Vec<ModFrameStats> = {
-            let frame = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            let frame = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             frame.mods.values().map(|m| m.stats.clone()).collect()
         };
         let vms = self.vms.read().unwrap_or_else(|e| e.into_inner());
@@ -911,10 +941,17 @@ impl ScriptHost {
             .clock_us
             .fetch_add((dt * 1_000_000.0).round() as u64, Ordering::AcqRel)
             .saturating_add((dt * 1_000_000.0).round() as u64);
-        let (settings, frame_no, cursor) = {
-            let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+        let (settings, frame_no, cursor, resumed_mods) = {
+            let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             fs.frame += 1;
-            (fs.settings, fs.frame, fs.cursor)
+            let frame_no = fs.frame;
+            let mut resumed = Vec::new();
+            for (id, m) in &mut fs.mods {
+                if m.supervisor.on_frame(frame_no) == SupervisorAction::Resume {
+                    resumed.push(id.clone());
+                }
+            }
+            (fs.settings, frame_no, fs.cursor, resumed)
         };
         self.shared
             .frame_costs
@@ -923,6 +960,12 @@ impl ScriptHost {
             .clear();
 
         let mut report = FrameReport::default();
+        for mod_id in resumed_mods {
+            if !self.shared.is_save_disabled(&mod_id) {
+                self.shared.pipelines.set_mod_suspended(&mod_id, false);
+            }
+            report.events.push(FrameEvent::ModResumed { mod_id });
+        }
         let order = self
             .shared
             .active_load_order
@@ -962,13 +1005,14 @@ impl ScriptHost {
                 };
                 if !vm.alive.load(Ordering::Acquire)
                     || self.shared.is_save_disabled(&vm.mod_id)
+                    || !self.shared.is_supervisor_running(&vm.mod_id)
                     || !self.mod_has_frame_work(&vm, now)
                 {
-                    // Mods with nothing to do this frame are never called or charged.
+                    // Mods with nothing to do (or suspended/quarantined) are skipped.
                     continue;
                 }
                 let pending_dt = {
-                    let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
                     let m = fs.mod_state(mod_id);
                     m.pending_dt += dt;
                     if !m.throttle_allows_run() {
@@ -990,7 +1034,7 @@ impl ScriptHost {
                 self.shared
                     .invoke_mod_callback(&weak, |v| run_mod_frame(v, pending_dt, now));
             }
-            let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             fs.cursor = first_deferred.unwrap_or(0);
         });
 
@@ -1010,19 +1054,31 @@ impl ScriptHost {
                 .unwrap_or_else(|e| e.into_inner()),
         );
 
-        let mut to_quarantine = Vec::new();
+        let mut to_suspend: Vec<(String, u64)> = Vec::new();
+        let mut to_quarantine: Vec<String> = Vec::new();
         {
-            let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             for (mod_id, took) in costs {
                 if let Some(ev) = fs.mod_state(&mod_id).record_run(took, &settings) {
                     report.events.push(ev);
                 }
             }
             for mod_id in overruns {
-                let strikes = fs.mod_state(&mod_id).record_overrun(frame_no);
-                let quarantined = strikes >= OVERRUN_STRIKES_TO_QUARANTINE;
-                if quarantined {
-                    to_quarantine.push(mod_id.clone());
+                let (action, strikes) = fs.mod_state(&mod_id).record_overrun(frame_no);
+                let quarantined = matches!(action, SupervisorAction::Quarantine { .. });
+                match action {
+                    SupervisorAction::Suspend { until_frame } => {
+                        to_suspend.push((mod_id.clone(), until_frame));
+                        report.events.push(FrameEvent::ModSuspended {
+                            mod_id: mod_id.clone(),
+                            until_frame,
+                            cause: Fault::TickOverrun,
+                        });
+                    }
+                    SupervisorAction::Quarantine { .. } => {
+                        to_quarantine.push(mod_id.clone());
+                    }
+                    SupervisorAction::Continue | SupervisorAction::Resume => {}
                 }
                 let limit = self
                     .vms
@@ -1061,6 +1117,10 @@ impl ScriptHost {
             }
         }
 
+        for (mod_id, until_frame) in to_suspend {
+            self.shared
+                .suspend_mod_runtime(&mod_id, until_frame, Fault::TickOverrun);
+        }
         for mod_id in to_quarantine {
             self.quarantine_for_overruns(&mod_id);
         }
@@ -1120,14 +1180,17 @@ impl ScriptHost {
         else {
             return;
         };
+        let policy = self.supervisor_policy();
         let diag = Diagnostic::new(
             ErrorCode::FxE402,
             Severity::Error,
             format!("Lua mod '{mod_id}' kept going over its per-frame instruction budget and was quarantined"),
             vec![mod_id.to_owned()],
             format!(
-                "Mod '{mod_id}' went over `lua_limits.max_instructions_per_tick` ({}) {OVERRUN_STRIKES_TO_QUARANTINE} times within a few seconds.",
-                vm.quota.max_instructions_per_tick
+                "Mod '{mod_id}' repeatedly exceeded `lua_limits.max_instructions_per_tick` ({}) ({} strikes per window, {} suspensions).",
+                vm.quota.max_instructions_per_tick,
+                policy.strikes_to_suspend,
+                policy.max_suspensions,
             ),
             format!(
                 "Spread heavy work across frames with fablex.task and fablex.yield, or raise `lua_limits.max_instructions_per_tick` in '{mod_id}/manifest.json'."
@@ -1145,11 +1208,12 @@ impl ScriptHost {
                 quarantined,
             } => {
                 if !quarantined {
+                    let threshold = self.supervisor_policy().strikes_to_suspend;
                     self.shared.record_log(
                         mod_id,
                         "warn",
                         format!(
-                            "FX-W410: this frame's Lua work went over max_instructions_per_tick ({limit}) and was stopped ({strikes} of {OVERRUN_STRIKES_TO_QUARANTINE} before quarantine). Spread the work with fablex.task."
+                            "FX-W410: this frame's Lua work went over max_instructions_per_tick ({limit}) and was stopped ({strikes} of {threshold} before suspension). Spread the work with fablex.task."
                         ),
                     );
                 }
@@ -1181,7 +1245,14 @@ impl ScriptHost {
                     ),
                 );
             }
-            FrameEvent::BudgetExceeded { .. } => {}
+            FrameEvent::ModResumed { mod_id } => {
+                self.shared.record_log(
+                    mod_id,
+                    "info",
+                    format!("Mod '{mod_id}' resumed after temporary fault suspension."),
+                );
+            }
+            FrameEvent::BudgetExceeded { .. } | FrameEvent::ModSuspended { .. } => {}
         }
     }
 
@@ -1378,6 +1449,14 @@ impl ScriptHost {
     }
 
     fn teardown_existing_vm(&self, mod_id: &str) {
+        // Reset frame counters and supervisor state on reload/unload (rule 7).
+        self.shared
+            .frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mods
+            .remove(mod_id);
+        self.shared.pipelines.set_mod_suspended(mod_id, false);
         let old = self
             .vms
             .write()
@@ -1488,10 +1567,14 @@ impl ScriptHost {
         }
         let guard = self.vms.read().unwrap_or_else(|e| e.into_inner());
         guard.get(mod_id).map(|vm| {
-            if vm.alive.load(Ordering::Acquire) {
-                ModVmStatus::Active
-            } else {
+            if !vm.alive.load(Ordering::Acquire) {
                 ModVmStatus::Quarantined
+            } else {
+                match self.shared.supervisor_state(mod_id) {
+                    SupervisorState::Running => ModVmStatus::Active,
+                    SupervisorState::Suspended { .. } => ModVmStatus::Suspended,
+                    SupervisorState::Quarantined => ModVmStatus::Quarantined,
+                }
             }
         })
     }

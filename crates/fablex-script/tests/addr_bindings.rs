@@ -191,10 +191,17 @@ fn lua_hooks_resolve_and_build_info() {
 }
 
 #[test]
-fn erroring_hook_quarantines_mod_and_calls_original() {
+fn erroring_hook_supervises_then_quarantines_mod_and_calls_original() {
     let tmp = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAddressing::default());
     let host = ScriptHost::with_mock_bridge();
+    host.set_supervisor_policy(fablex_script::SupervisorPolicy {
+        window_frames: 600,
+        strikes_to_suspend: 3,
+        suspend_frames: 2,
+        max_suspensions: 1,
+        forgive_frames: 36_000,
+    });
     host.set_addressing(Some(fake.clone() as Arc<dyn Addressing>));
     let m = script_mod(
         tmp.path(),
@@ -203,7 +210,23 @@ fn erroring_hook_quarantines_mod_and_calls_original() {
         r#"fablex.addr.hook("player.get_health", function() error("oops") end)"#,
     );
     host.load_resolved_mods(&[m], None);
+    // Single error falls back to original without killing the mod.
     assert_eq!(fake.call(0x1_4000_1000, [0; 4], &|_| 55), 55);
+    assert_eq!(host.mod_status("buggy"), Some(fablex_script::ModVmStatus::Active));
+    // Two more strikes suspend the mod (hook stays registered, calls fall through to original).
+    assert_eq!(fake.call(0x1_4000_1000, [0; 4], &|_| 55), 55);
+    assert_eq!(fake.call(0x1_4000_1000, [0; 4], &|_| 55), 55);
+    assert_eq!(
+        host.mod_status("buggy"),
+        Some(fablex_script::ModVmStatus::Suspended)
+    );
+    // Advance frames so the suspension expires, then trigger the next fault burst -> quarantine.
+    host.run_frame(0.016);
+    host.run_frame(0.016);
+    assert_eq!(host.mod_status("buggy"), Some(fablex_script::ModVmStatus::Active));
+    for _ in 0..3 {
+        assert_eq!(fake.call(0x1_4000_1000, [0; 4], &|_| 55), 55);
+    }
     assert!(host.is_quarantined("buggy"));
     assert!(
         fake.hooks.lock().unwrap().is_empty(),

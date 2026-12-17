@@ -13,6 +13,7 @@ use mlua::{Function, Lua, Result as LuaResult, Table};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 
 use crate::events::EventBus;
+use crate::frame::{Fault, FrameState, SupervisorAction, SupervisorState};
 use crate::interop::{InteropError, InteropRegistry, ProviderKind};
 use crate::sandbox::{classify_lua_error, in_frame_mode, LuaExecOutcome, QuotaState};
 use crate::scheduler::ModScheduler;
@@ -33,7 +34,11 @@ pub struct ScriptLogEntry {
 pub enum ModVmStatus {
     /// VM is active and eligible to receive hooks, events, and domain callbacks.
     Active,
-    /// VM was quarantined due to `FX-E401` (error) or `FX-E402` (quota/OOM).
+    /// VM is temporarily suspended ("hot quarantine") by its [`crate::Supervisor`] after
+    /// repeated faults; registrations and state stay intact until the suspension expires.
+    Suspended,
+    /// VM was quarantined due to `FX-E401` (error), `FX-E402` (quota/OOM), or repeated
+    /// suspensions; all callbacks and handles are detached until reload.
     Quarantined,
 }
 
@@ -193,6 +198,8 @@ pub(crate) struct HostShared {
     pub soft_overruns: Mutex<Vec<String>>,
     /// Lua time spent per mod in the current frame (hooks, events, `on_tick`, timers).
     pub frame_costs: Mutex<HashMap<String, Duration>>,
+    /// Per-frame scheduling state and per-mod fault supervisors.
+    pub frame: Mutex<FrameState>,
     /// Character data layer (actor events, tags, body packages).
     pub character: crate::character::CharacterRuntime,
     /// Morph channels (`fablex.morphs`), shared with native plugins.
@@ -253,6 +260,7 @@ impl HostShared {
             clock_us: AtomicU64::new(0),
             soft_overruns: Mutex::new(Vec::new()),
             frame_costs: Mutex::new(HashMap::new()),
+            frame: Mutex::new(FrameState::default()),
             character: crate::character::CharacterRuntime::new(),
             morphs,
             deprecation_warned: Mutex::new(BTreeSet::new()),
@@ -268,6 +276,68 @@ impl HostShared {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .contains(mod_id)
+    }
+
+    /// Returns `true` when `mod_id`'s supervisor allows its callbacks to run.
+    pub fn is_supervisor_running(&self, mod_id: &str) -> bool {
+        self.frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mods
+            .get(mod_id)
+            .is_none_or(|m| m.supervisor.may_run())
+    }
+
+    /// Returns the supervisor state of `mod_id`, defaulting to [`SupervisorState::Running`].
+    pub fn supervisor_state(&self, mod_id: &str) -> SupervisorState {
+        self.frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mods
+            .get(mod_id)
+            .map_or(SupervisorState::Running, |m| m.supervisor.state())
+    }
+
+    /// Suspends `mod_id` ("hot quarantine"): releases leases and suspends pipeline handlers
+    /// while leaving registrations and VM state intact.
+    pub fn suspend_mod_runtime(&self, mod_id: &str, until_frame: u64, cause: Fault) {
+        self.leases
+            .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::Quarantine);
+        self.pipelines.set_mod_suspended(mod_id, true);
+        self.record_log(
+            mod_id,
+            "warn",
+            format!(
+                "Mod '{mod_id}' suspended until frame {until_frame} after repeated {} faults",
+                cause.as_str()
+            ),
+        );
+    }
+
+    /// Reports a fault on `vm` to its per-mod supervisor and executes the returned action.
+    pub fn report_mod_fault(&self, vm: &ModVmHandle, fault: Fault, diag: Diagnostic) -> SupervisorAction {
+        let action = {
+            let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            let frame_no = fs.frame;
+            fs.mod_state(&vm.mod_id).supervisor.on_fault(fault, frame_no)
+        };
+        match action {
+            SupervisorAction::Continue => {
+                self.record_log(
+                    &vm.mod_id,
+                    "error",
+                    format!("{}: {} ({})", diag.code, diag.what, diag.why),
+                );
+            }
+            SupervisorAction::Suspend { until_frame } => {
+                self.suspend_mod_runtime(&vm.mod_id, until_frame, fault);
+            }
+            SupervisorAction::Quarantine { .. } => {
+                self.quarantine_vm(vm, diag);
+            }
+            SupervisorAction::Resume => {}
+        }
+        action
     }
 
     /// Points the actor's morph base at its body package's `shape_defaults`.
@@ -441,7 +511,10 @@ impl HostShared {
     {
         let unavailable = || InteropError::ProviderUnavailable(full.to_owned());
         let vm = weak_vm.upgrade().ok_or_else(unavailable)?;
-        if !vm.alive.load(Ordering::Acquire) || self.is_save_disabled(&vm.mod_id) {
+        if !vm.alive.load(Ordering::Acquire)
+            || self.is_save_disabled(&vm.mod_id)
+            || !self.is_supervisor_running(&vm.mod_id)
+        {
             return Err(unavailable());
         }
         let timed = in_frame_mode().then(Instant::now);
@@ -515,7 +588,10 @@ impl HostShared {
         F: FnOnce(&ModVmHandle) -> LuaResult<R>,
     {
         let vm = weak_vm.upgrade()?;
-        if !vm.alive.load(Ordering::Acquire) || self.is_save_disabled(&vm.mod_id) {
+        if !vm.alive.load(Ordering::Acquire)
+            || self.is_save_disabled(&vm.mod_id)
+            || !self.is_supervisor_running(&vm.mod_id)
+        {
             return None;
         }
         let timed = in_frame_mode().then(Instant::now);
@@ -551,15 +627,20 @@ impl HostShared {
                     ));
                     let LuaExecOutcome::Quarantine { diagnostic } =
                         classify_lua_error(&vm.mod_id, None, &vm.quota, &dummy);
-                    self.quarantine_vm(&vm, diagnostic);
+                    self.report_mod_fault(&vm, Fault::HardLimit, diagnostic);
                     return None;
                 }
                 Some(val)
             }
             Err(err) => {
+                let fault = if vm.quota.is_tripped() {
+                    Fault::HardLimit
+                } else {
+                    Fault::ScriptError
+                };
                 let LuaExecOutcome::Quarantine { diagnostic } =
                     classify_lua_error(&vm.mod_id, None, &vm.quota, &err);
-                self.quarantine_vm(&vm, diagnostic);
+                self.report_mod_fault(&vm, fault, diagnostic);
                 None
             }
         }

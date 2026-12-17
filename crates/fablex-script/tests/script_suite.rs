@@ -236,20 +236,41 @@ fn runtime_error_quarantines_only_offending_mod_and_detaches_callbacks() {
     )
     .unwrap();
 
-    // First ping triggers flaky_mod error -> flaky_mod quarantined, good_mod STILL receives ping!
+    // Configure a tight supervisor policy (no suspensions, 3 strikes -> quarantine) to verify
+    // single-strike survival and multi-strike quarantine isolation.
+    host.set_supervisor_policy(fablex_script::SupervisorPolicy {
+        window_frames: 600,
+        strikes_to_suspend: 3,
+        suspend_frames: 600,
+        max_suspensions: 0,
+        forgive_frames: 36_000,
+    });
+
+    // First ping triggers flaky_mod error -> 1 strike does NOT quarantine flaky_mod; good_mod
+    // STILL receives ping!
     host.exec_in_mod(
         "good_mod",
         "emit",
         r#"fablex.events.emit("ping", { val = 5 })"#,
     )
     .unwrap();
-    assert!(host.is_quarantined("flaky_mod"));
+    assert!(!host.is_quarantined("flaky_mod"));
     assert_eq!(host.mod_status("good_mod"), Some(ModVmStatus::Active));
     assert_eq!(
         host.eval_json_in_mod("good_mod", "check", "return seen")
             .unwrap(),
         json!(5)
     );
+
+    // Two more faults inside the window quarantine ONLY flaky_mod and detach its callbacks.
+    host.exec_in_mod(
+        "good_mod",
+        "emit2",
+        r#"fablex.events.emit("ping", { val = 0 }); fablex.events.emit("ping", { val = 0 })"#,
+    )
+    .unwrap();
+    assert!(host.is_quarantined("flaky_mod"));
+    assert_eq!(host.mod_status("good_mod"), Some(ModVmStatus::Active));
 
     // Flaky mod's multiplexer callbacks and events were completely detached!
     let mut ctx = HookContext::tick(0.016);
@@ -322,15 +343,25 @@ fn cross_vm_event_bus_isolates_values_and_caps_recursion_at_16() {
         json!(["hello"])
     );
 
-    // Recursion cap MAX_EVENT_DISPATCH_DEPTH == 16 triggers cleanly without stack overflow,
-    // quarantining receiver_mod while leaving sender_mod intact!
-    let _ = host
-        .exec_in_mod(
-            "sender_mod",
-            "boom_recurse",
-            r#"fablex.events.emit("recurse", 1)"#,
-        )
-        .unwrap();
+    // Recursion cap MAX_EVENT_DISPATCH_DEPTH == 16 triggers cleanly without stack overflow.
+    // Under supervision, repeated recursion errors quarantine receiver_mod while leaving
+    // sender_mod intact!
+    host.set_supervisor_policy(fablex_script::SupervisorPolicy {
+        window_frames: 600,
+        strikes_to_suspend: 3,
+        suspend_frames: 600,
+        max_suspensions: 0,
+        forgive_frames: 36_000,
+    });
+    for _ in 0..3 {
+        let _ = host
+            .exec_in_mod(
+                "sender_mod",
+                "boom_recurse",
+                r#"fablex.events.emit("recurse", 1)"#,
+            )
+            .unwrap();
+    }
     assert!(!host.is_quarantined("sender_mod"));
     assert!(host.is_quarantined("receiver_mod"));
     let diags = host.diagnostics();
