@@ -5,6 +5,13 @@ description: Reference for sdk-types/fablex_sdk.h, crates/fablex-sdk (config, ke
 
 FableExt generates typed IDE and compiler contracts directly from Rust source so documentation and native/script bindings never drift.
 
+## Execution and commit-point rules
+
+These two rules apply across both Lua scripts and native plugins from `0.1.0` onward:
+
+- **Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.
+- **A mod's callbacks run one at a time, on a thread the core chooses.** A mod must not keep a game pointer from one callback to the next.
+
 ## C ABI Header (`fablex_sdk.h`)
 
 - **Artifact:** `sdk-types/fablex_sdk.h` (generated from `crates/fablex-abi` via `cbindgen = "0.29"` with LF line endings and verified against C11 `-std=c11` and C++17 `-std=c++17` in CI).
@@ -103,6 +110,14 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `content.items` | New items from `content/*.json` are created in game ([New items and files](/reference/new-content/)). |
 | `leases.ai_pause` | `ai_pause` leases pause the actor's AI in game. |
 | `leases.equipment_hide` | `equipment_hide` leases hide an equipment slot from drawing in game (inventory unchanged). |
+| `patch.set_if_default` | Data patches support the weak override operation `set_if_default`. |
+| `pipeline.v1` | Phase-ordered value pipelines (`fablex.pipeline`) are active. |
+| `pipeline.economy.price` | The `economy.price` value seam is wired on this game build. |
+| `pipeline.economy.property_income` | The `economy.property_income` value seam is wired on this game build. |
+| `pipeline.economy.job_reward` | The `economy.job_reward` value seam is wired on this game build. |
+| `pipeline.combat.damage` | The `combat.damage` value seam is wired on this game build. |
+| `cosave.pairing` | Co-save files are bound by SHA-256 hash to their save file bytes. |
+| `cosave.isolation` | Mod-range content is stripped before the game writes its save and restored afterwards. |
 
 Only `core.interop`, `core.leases` and `cosave.actor` are on today; the others turn on as the game is mapped. The mock game (`fablex run`) also turns on `content.items`, the two `leases.*` effects and, with one player actor, `actors.*`, `bodies.assign` and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
 

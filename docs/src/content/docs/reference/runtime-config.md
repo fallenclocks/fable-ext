@@ -98,13 +98,27 @@ throttle_slow_mods = true
 save_dir = "%LOCALAPPDATA%\\Fable\\Saves"
 
 [cosave]
-# Keep an uninstalled mod's co-save data for this many saves, in case it comes back
-# (FX-I033 when dropped). Disabled mods count as installed and are never dropped.
-orphan_keep_saves = 20
+# Keep an uninstalled mod's co-save data parked up to this total byte limit (16 MiB default).
+# Setting orphan_keep_saves opts into age-based eviction instead.
+parked_bytes_max = 16777216
+# What to do when a loaded save's co-save does not match the save's hash: "warn" or "start_empty".
+on_unpaired = "warn"
 # Per-actor data limits for each mod: per actor (KiB) and across all actors (MiB).
 # A write past either limit is refused (FX-W420).
 actor_limit_kib = 64
 mod_actor_limit_mib = 8
+
+[pipelines.winners]
+# Optional player-pinned override winner per value pipeline seam:
+# "economy.price" = "better_shops"
+
+[supervisor]
+# Per-mod fault supervision thresholds (counted in frames).
+window_frames = 600
+strikes_to_suspend = 3
+suspend_frames = 600
+max_suspensions = 2
+forgive_frames = 36000
 
 [selftest]
 # Test beds only: run the in-game self-test from _selftest/plan.json and write

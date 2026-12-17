@@ -58,7 +58,7 @@ static PAGES: &[PageSpec] = &[
         label: "fablex: timers, tasks & lifecycle",
         title: "fablex: timers, tasks and lifecycle",
         prefix: "fablex.",
-        intro: "Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script; there is nothing to `require`.",
+        intro: "Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script; there is nothing to `require`.\n\n**Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.\n\n**A mod's callbacks run one at a time, on a thread the core chooses.** A mod must not keep a game pointer from one callback to the next.",
     },
     PageSpec {
         file: "log",

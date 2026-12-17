@@ -208,6 +208,10 @@ pub struct LuaLimits {
     /// overruns close together quarantine it (`FX-E402`).
     #[serde(default = "default_lua_max_instructions_per_tick")]
     pub max_instructions_per_tick: u64,
+    /// Optional hard wall-clock time limit per callback run in milliseconds (`1..=60_000`).
+    /// Off (`None`) by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_run_ms: Option<u32>,
 }
 
 const fn default_lua_max_instructions_per_tick() -> u64 {
@@ -228,8 +232,65 @@ impl Default for LuaLimits {
             max_memory_bytes: DEFAULT_LUA_MAX_MEMORY_BYTES,
             max_instructions_per_call: DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL,
             max_instructions_per_tick: DEFAULT_LUA_MAX_INSTRUCTIONS_PER_TICK,
+            max_run_ms: None,
         }
     }
+}
+
+/// Optional co-save data schema declaration in `manifest.json` (`cosave`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoSaveManifestConfig {
+    /// Positive integer version of this mod's saved co-save schema (default `1`).
+    #[serde(default = "default_cosave_schema")]
+    pub schema: u32,
+}
+
+const fn default_cosave_schema() -> u32 {
+    1
+}
+
+impl Default for CoSaveManifestConfig {
+    fn default() -> Self {
+        Self { schema: 1 }
+    }
+}
+
+/// Shared contract declarations in `manifest.json` (`contracts`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContractsManifestConfig {
+    /// Shared contracts this mod answers (`contract.<name>` or `<mod_id>:<name>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provides: Vec<String>,
+    /// Shared contracts this mod queries (`contract.<name>` or `<mod_id>:<name>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
+}
+
+/// Maximum wall-clock limit accepted for `lua_limits.max_run_ms` (60 seconds).
+pub const MAX_LUA_RUN_MS: u32 = 60_000;
+
+/// Returns `true` when `name` is a valid shared contract name: either a core contract
+/// (`contract.<seg>[.<seg>...]`) or a mod-namespaced contract (`<mod_id>:<name>`).
+#[must_use]
+pub fn is_valid_contract_name(name: &str) -> bool {
+    if name.len() < 4 || name.len() > 128 {
+        return false;
+    }
+    if let Some(rest) = name.strip_prefix("contract.") {
+        return !rest.is_empty()
+            && rest.split('.').all(|seg| {
+                !seg.is_empty()
+                    && seg
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            });
+    }
+    if let Some((mod_id, short)) = name.split_once(':') {
+        return validate_mod_id(mod_id).is_ok() && is_valid_interface_name(short);
+    }
+    false
 }
 
 /// Canonical deserialized FableExt mod manifest (`<mod_id>/manifest.json`).
@@ -307,6 +368,16 @@ pub struct ModManifest {
     /// `FX-E111`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_capabilities: Vec<String>,
+    /// Value pipeline seams on which this mod is allowed to register an override (e.g.
+    /// `economy.price`). Collisions are reported by `fablex check` before launch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipeline_overrides: Vec<String>,
+    /// Co-save data schema version declaration (default schema `1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cosave: Option<CoSaveManifestConfig>,
+    /// Shared contracts this mod answers (`provides`) or queries (`uses`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contracts: Option<ContractsManifestConfig>,
 }
 
 impl ModManifest {
@@ -546,6 +617,13 @@ impl ModManifest {
                     limits.max_instructions_per_tick
                 ));
             }
+            if let Some(ms) = limits.max_run_ms {
+                if ms == 0 || ms > MAX_LUA_RUN_MS {
+                    return Err(format!(
+                        "lua_limits.max_run_ms ({ms}) must be in 1..={MAX_LUA_RUN_MS}"
+                    ));
+                }
+            }
         }
 
         if self.provides.len() > MAX_INTERFACE_ENTRIES {
@@ -587,6 +665,55 @@ impl ModManifest {
             }
             if !seen_caps.insert(cap.as_str()) {
                 return Err(format!("duplicate entry '{cap}' in required_capabilities"));
+            }
+        }
+
+        if self.pipeline_overrides.len() > MAX_INTERFACE_ENTRIES {
+            return Err(format!(
+                "pipeline_overrides lists {} seams (maximum {MAX_INTERFACE_ENTRIES})",
+                self.pipeline_overrides.len()
+            ));
+        }
+        let mut seen_seams = HashSet::with_capacity(self.pipeline_overrides.len());
+        for seam in &self.pipeline_overrides {
+            if !is_valid_capability_name(seam) {
+                return Err(format!(
+                    "invalid pipeline_overrides entry '{seam}' (expected lowercase dotted seam like 'economy.price')"
+                ));
+            }
+            if !seen_seams.insert(seam.as_str()) {
+                return Err(format!("duplicate entry '{seam}' in pipeline_overrides"));
+            }
+        }
+
+        if let Some(cosave) = self.cosave {
+            if cosave.schema == 0 {
+                return Err("cosave.schema must be >= 1".to_owned());
+            }
+        }
+
+        if let Some(ref contracts) = self.contracts {
+            for (field, list) in [
+                ("contracts.provides", &contracts.provides),
+                ("contracts.uses", &contracts.uses),
+            ] {
+                if list.len() > MAX_INTERFACE_ENTRIES {
+                    return Err(format!(
+                        "{field} lists {} contracts (maximum {MAX_INTERFACE_ENTRIES})",
+                        list.len()
+                    ));
+                }
+                let mut seen = HashSet::with_capacity(list.len());
+                for name in list {
+                    if !is_valid_contract_name(name) {
+                        return Err(format!(
+                            "invalid {field} entry '{name}' (expected 'contract.<name>' or '<mod_id>:<name>')"
+                        ));
+                    }
+                    if !seen.insert(name.as_str()) {
+                        return Err(format!("duplicate entry '{name}' in {field}"));
+                    }
+                }
             }
         }
 

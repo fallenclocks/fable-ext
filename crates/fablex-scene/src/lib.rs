@@ -55,10 +55,11 @@ pub use load_order::{
     LoadOrderEntry, LoadOrderFile, LoadOrderGenerator, LOAD_ORDER_SCHEMA_VERSION,
 };
 pub use manifest::{
-    is_valid_interface_name, parse_semver_req, parse_strict_semver, split_interface_name,
-    AbiVersion, ContentRating, LuaLimits, ModManifest, TiersConfig,
+    is_valid_contract_name, is_valid_interface_name, parse_semver_req, parse_strict_semver,
+    split_interface_name, AbiVersion, CoSaveManifestConfig, ContentRating,
+    ContractsManifestConfig, LuaLimits, ModManifest, TiersConfig,
     DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL, DEFAULT_LUA_MAX_INSTRUCTIONS_PER_TICK,
-    DEFAULT_LUA_MAX_MEMORY_BYTES, MANIFEST_SCHEMA_VERSION, MAX_INTERFACE_ENTRIES,
+    DEFAULT_LUA_MAX_MEMORY_BYTES, MANIFEST_SCHEMA_VERSION, MAX_INTERFACE_ENTRIES, MAX_LUA_RUN_MS,
     MIN_LUA_MAX_INSTRUCTIONS_PER_CALL, MIN_LUA_MAX_INSTRUCTIONS_PER_TICK, MIN_LUA_MAX_MEMORY_BYTES,
 };
 pub use multiplexer::CallbackMultiplexer;

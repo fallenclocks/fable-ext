@@ -20,8 +20,49 @@
 //! Settings are read from the file only (not environment variables) because Steam drops the
 //! environment when it relaunches a game.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+
+/// Default maximum bytes kept for parked (uninstalled) mod co-save data (16 MiB).
+pub const DEFAULT_COSAVE_PARKED_BYTES_MAX: usize = 16 * 1024 * 1024;
+
+/// Policy when a save is loaded with a stale/unpaired co-save (`[cosave] on_unpaired`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnpairedPolicy {
+    /// Load the slot's stale co-save and warn (`FX-W036`). Default.
+    #[default]
+    Warn,
+    /// Ignore the stale co-save and start with empty mod data for this save.
+    StartEmpty,
+}
+
+/// Mod supervisor policy settings (`[supervisor]` in `fablex.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupervisorConfig {
+    /// Rolling strike window in frames (default `600`).
+    pub window_frames: u64,
+    /// Strikes inside the window that suspend the mod (default `3`).
+    pub strikes_to_suspend: u32,
+    /// First suspension length in frames; each later suspension doubles (default `600`).
+    pub suspend_frames: u64,
+    /// Suspensions allowed before the mod is quarantined (default `2`).
+    pub max_suspensions: u32,
+    /// Clean frames after which earlier suspensions are forgiven (default `36_000`).
+    pub forgive_frames: u64,
+}
+
+impl Default for SupervisorConfig {
+    fn default() -> Self {
+        Self {
+            window_frames: 600,
+            strikes_to_suspend: 3,
+            suspend_frames: 600,
+            max_suspensions: 2,
+            forgive_frames: 36_000,
+        }
+    }
+}
 
 /// Default for [`BootConfig::stage1_fallback_seconds`].
 pub const DEFAULT_STAGE1_FALLBACK_SECONDS: u64 = 30;
@@ -63,8 +104,18 @@ pub struct BootConfig {
     pub lifecycle_save_dir: Option<String>,
     /// `cosave.orphan_keep_saves`: saves an uninstalled mod's co-save data is kept for.
     pub cosave_orphan_keep_saves: u64,
+    /// Explicit `cosave.orphan_keep_saves` setting when configured by the player (`None` = park by size limit).
+    pub cosave_orphan_keep_saves_override: Option<u64>,
+    /// `cosave.parked_bytes_max`: maximum bytes kept for uninstalled mods' parked data (default 16 MiB).
+    pub cosave_parked_bytes_max: usize,
+    /// `cosave.on_unpaired`: action when a loaded save's co-save is stale (`warn` or `start_empty`).
+    pub cosave_on_unpaired: UnpairedPolicy,
     /// `cosave.actor_limit_kib` and `cosave.mod_actor_limit_mib`: per-actor data limits.
     pub cosave_actor_limits: fablex_sdk::ActorLimits,
+    /// `[pipelines.winners]`: player-pinned winning `mod_id` per seam (e.g. `"economy.price" => "better_shops"`).
+    pub pipeline_winners: BTreeMap<String, String>,
+    /// `[supervisor]`: mod fault supervision policy.
+    pub supervisor: SupervisorConfig,
 }
 
 /// Default for [`BootConfig::lua_frame_budget_us`] (2 ms).
@@ -98,7 +149,12 @@ impl Default for BootConfig {
             lua_throttle_slow_mods: true,
             lifecycle_save_dir: None,
             cosave_orphan_keep_saves: fablex_sdk::DEFAULT_ORPHAN_KEEP_SAVES,
+            cosave_orphan_keep_saves_override: None,
+            cosave_parked_bytes_max: DEFAULT_COSAVE_PARKED_BYTES_MAX,
+            cosave_on_unpaired: UnpairedPolicy::Warn,
             cosave_actor_limits: fablex_sdk::ActorLimits::default(),
+            pipeline_winners: BTreeMap::new(),
+            supervisor: SupervisorConfig::default(),
         }
     }
 }
@@ -171,13 +227,59 @@ impl BootConfig {
                     .and_then(|n| u64::try_from(n).ok())
             };
             if let Some(n) = positive("orphan_keep_saves") {
-                cfg.cosave_orphan_keep_saves = n.min(10_000);
+                let capped = n.min(10_000);
+                cfg.cosave_orphan_keep_saves = capped;
+                cfg.cosave_orphan_keep_saves_override = Some(capped);
+            }
+            if let Some(bytes) = positive("parked_bytes_max") {
+                cfg.cosave_parked_bytes_max = bytes.min(256 * 1024 * 1024) as usize;
+            }
+            if let Some(mode) = cosave.get("on_unpaired").and_then(toml::Value::as_str) {
+                match mode {
+                    "warn" => cfg.cosave_on_unpaired = UnpairedPolicy::Warn,
+                    "start_empty" => cfg.cosave_on_unpaired = UnpairedPolicy::StartEmpty,
+                    _ => {}
+                }
             }
             if let Some(kib) = positive("actor_limit_kib").filter(|n| *n > 0) {
                 cfg.cosave_actor_limits.bytes_per_actor = (kib.min(16 * 1024) * 1024) as usize;
             }
             if let Some(mib) = positive("mod_actor_limit_mib").filter(|n| *n > 0) {
                 cfg.cosave_actor_limits.bytes_per_mod = (mib.min(64) * 1024 * 1024) as usize;
+            }
+        }
+        if let Some(winners) = val
+            .get("pipelines")
+            .and_then(|p| p.get("winners"))
+            .and_then(toml::Value::as_table)
+        {
+            for (seam, winner) in winners {
+                if let Some(mod_id) = winner.as_str().filter(|s| !s.trim().is_empty()) {
+                    cfg.pipeline_winners
+                        .insert(seam.clone(), mod_id.to_owned());
+                }
+            }
+        }
+        if let Some(sup) = val.get("supervisor") {
+            let positive = |key: &str| {
+                sup.get(key)
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|n| u64::try_from(n).ok())
+            };
+            if let Some(v) = positive("window_frames").filter(|n| *n > 0) {
+                cfg.supervisor.window_frames = v;
+            }
+            if let Some(v) = positive("strikes_to_suspend").filter(|n| *n > 0) {
+                cfg.supervisor.strikes_to_suspend = u32::try_from(v).unwrap_or(u32::MAX);
+            }
+            if let Some(v) = positive("suspend_frames").filter(|n| *n > 0) {
+                cfg.supervisor.suspend_frames = v;
+            }
+            if let Some(v) = positive("max_suspensions") {
+                cfg.supervisor.max_suspensions = u32::try_from(v).unwrap_or(u32::MAX);
+            }
+            if let Some(v) = positive("forgive_frames").filter(|n| *n > 0) {
+                cfg.supervisor.forgive_frames = v;
             }
         }
         cfg

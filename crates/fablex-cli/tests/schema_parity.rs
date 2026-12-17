@@ -95,7 +95,14 @@ fn manifest_schema_and_rust_model_parity() {
         },
         "lua_limits": {
             "max_memory_bytes": 16777216,
-            "max_instructions_per_call": 1000000
+            "max_instructions_per_call": 1000000,
+            "max_run_ms": 4
+        },
+        "pipeline_overrides": ["economy.price"],
+        "cosave": { "schema": 2 },
+        "contracts": {
+            "provides": ["contract.economy.tax"],
+            "uses": ["contract.crime.witness", "oakvale_overhaul:reputation"]
         },
         "keybinds": [
             {

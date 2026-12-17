@@ -83,6 +83,46 @@ pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
         meaning: "`equipment_hide` leases hide an equipment slot from drawing in game (inventory unchanged).",
         always: false,
     },
+    CapabilityInfo {
+        name: "patch.set_if_default",
+        meaning: "Data patches support the weak override operation `set_if_default`.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "pipeline.v1",
+        meaning: "Phase-ordered value pipelines (`fablex.pipeline`) are active.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "pipeline.economy.price",
+        meaning: "The `economy.price` value seam is wired on this game build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "pipeline.economy.property_income",
+        meaning: "The `economy.property_income` value seam is wired on this game build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "pipeline.economy.job_reward",
+        meaning: "The `economy.job_reward` value seam is wired on this game build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "pipeline.combat.damage",
+        meaning: "The `combat.damage` value seam is wired on this game build.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "cosave.pairing",
+        meaning: "Co-save files are bound by SHA-256 hash to their save file bytes.",
+        always: false,
+    },
+    CapabilityInfo {
+        name: "cosave.isolation",
+        meaning: "Mod-range content is stripped before the game writes its save and restored afterwards.",
+        always: false,
+    },
 ];
 
 /// Returns `true` when `name` is a well-formed capability name (`^[a-z0-9_]+(\.[a-z0-9_]+)+$`,
