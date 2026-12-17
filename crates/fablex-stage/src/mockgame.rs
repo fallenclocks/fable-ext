@@ -795,6 +795,12 @@ fn run_with_mods(
                 ));
             })));
     }
+    // Keep headless mock-game runs deterministic regardless of host CPU load.
+    host.set_frame_settings(fablex_script::FrameSettings {
+        budget: std::time::Duration::ZERO,
+        slow_mod: std::time::Duration::ZERO,
+        throttle_slow_mods: false,
+    });
     // Lua mod windows register here; nothing draws them, but ids, hotkeys and errors show.
     let overlay = Arc::new(fablex_bridge_api::OverlayUiRegistry::default());
     host.set_overlay_ui(Some(Arc::clone(&overlay)));

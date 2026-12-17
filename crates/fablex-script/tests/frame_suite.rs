@@ -10,7 +10,15 @@ use serde_json::json;
 const DT: f32 = 1.0 / 60.0;
 
 fn host() -> ScriptHost {
-    ScriptHost::with_mock_bridge()
+    let host = ScriptHost::with_mock_bridge();
+    // Keep non-budget tests deterministic on CPU-contended CI runners; the
+    // budget and throttle tests below opt into explicit FrameSettings.
+    host.set_frame_settings(FrameSettings {
+        budget: Duration::ZERO,
+        slow_mod: Duration::ZERO,
+        throttle_slow_mods: false,
+    });
+    host
 }
 
 fn load(host: &ScriptHost, id: &str, src: &str) {
@@ -358,7 +366,8 @@ fn shared_budget_defers_mods_and_keeps_game_time() {
     let host = host();
     host.set_frame_settings(FrameSettings {
         budget: Duration::from_nanos(1),
-        ..FrameSettings::default()
+        slow_mod: Duration::ZERO,
+        throttle_slow_mods: false,
     });
     for id in ["mod_a", "mod_b", "mod_c"] {
         load(
@@ -389,8 +398,9 @@ fn shared_budget_defers_mods_and_keeps_game_time() {
 fn slow_mods_are_throttled_and_profiled() {
     let host = host();
     host.set_frame_settings(FrameSettings {
+        budget: Duration::ZERO,
         slow_mod: Duration::from_nanos(1),
-        ..FrameSettings::default()
+        throttle_slow_mods: true,
     });
     load(
         &host,
