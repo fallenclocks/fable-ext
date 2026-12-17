@@ -24,7 +24,7 @@ def _default_abi_version(schema: dict[str, Any] | None) -> str:
     if isinstance(abi_prop, dict):
         pat = abi_prop.get("pattern")
         if isinstance(pat, str) and pat.count(r"\.") >= 2:
-            return "0.2.0"
+            return "0.3.0"
     return "0.3"
 
 

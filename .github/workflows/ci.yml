@@ -563,7 +563,7 @@ jobs:
               "mod_id": "ci_faulty_native",
               "name": "CI Faulty Native Plugin",
               "version": "0.1.0",
-              "abi_version": "0.2",
+              "abi_version": "0.3",
               "tiers": {
                 "plugins": ["plugins/ci_faulty_native.dll"]
               }
@@ -590,10 +590,17 @@ jobs:
             $zip = [System.IO.Compression.ZipFile]::OpenRead($zips[0].FullName)
             try {
               $entryNames = @($zip.Entries | ForEach-Object { $_.Name })
-              foreach ($req in @("crash.dmp", "attribution.json", "load_order.json", "mod_graph.json", "domains.json", "environment.json", "recent_logs.jsonl")) {
+              foreach ($req in @("crash.dmp", "attribution.json", "causal.json", "load_order.json", "mod_graph.json", "domains.json", "environment.json", "recent_logs.jsonl")) {
                 if ($entryNames -notcontains $req) {
                   throw "Crash bundle $($zips[0].Name) missing required entry '$req' (found: $($entryNames -join ', '))"
                 }
+              }
+              $causalStream = $zip.GetEntry("causal.json").Open()
+              $causalReader = New-Object System.IO.StreamReader($causalStream)
+              $causalText = $causalReader.ReadToEnd()
+              $causalReader.Dispose()
+              if (($causalText -notmatch "fablex\.causal-summary/1") -or ($causalText -notmatch "ci_faulty_native")) {
+                throw "causal.json ($runtime) missing schema or ci_faulty_native: $causalText"
               }
               $dmpEntry = $zip.GetEntry("crash.dmp")
               $dmpStream = $dmpEntry.Open()
