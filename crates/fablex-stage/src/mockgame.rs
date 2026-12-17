@@ -84,6 +84,9 @@ pub struct MockOptions {
     /// Send progress lines to stderr, so the caller can print [`MockReport::to_json`] alone
     /// on stdout.
     pub json: bool,
+    /// Optional address-library ID table (`fablex-ids.json`) used to seed mock addressing.
+    /// When `None`, `data/addrlib/fablex-ids.json` is loaded if found from the current directory.
+    pub id_table: Option<PathBuf>,
 }
 
 impl Default for MockOptions {
@@ -98,6 +101,7 @@ impl Default for MockOptions {
             config_dir: None,
             verbose: false,
             json: false,
+            id_table: None,
         }
     }
 }
@@ -402,6 +406,17 @@ fn default_config_dir(inputs: &[PathBuf]) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+fn discover_default_id_table() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok()?;
+    for ancestor in cwd.ancestors() {
+        let candidate = ancestor.join("data").join("addrlib").join("fablex-ids.json");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// Prints lines as they arrive and keeps them for the report.
 struct Printer {
     script_cursor: usize,
@@ -527,10 +542,42 @@ pub fn run(options: &MockOptions) -> MockReport {
     let overlay = Arc::new(fablex_bridge_api::OverlayUiRegistry::default());
     host.set_overlay_ui(Some(Arc::clone(&overlay)));
     // The mock game's address library: field IDs and `deref` work on its heap
-    // (`fablex explore --mock` shows the same objects). Hooks are refused: no code runs.
-    host.set_addressing(Some(Arc::new(fablex_addrlib::MockAddressing::new(Arc::new(
-        fablex_addrlib::MockWorld::new(0, 0),
-    ))) as Arc<dyn fablex_addrlib::Addressing>));
+    // (`fablex explore --mock` shows the same objects), plus any IDs from the accepted
+    // `fablex-ids.json` table (or `--id-table`). Hooks are refused: no code runs.
+    let extra_table = match &options.id_table {
+        Some(path) => match fablex_addrlib::IdTable::load(path) {
+            Ok(t) => Some(t),
+            Err(err) => {
+                let msg = format!("failed to load ID table '{}': {err}", path.display());
+                eprintln!("  error  {msg}");
+                report.errors.push(msg);
+                return report;
+            }
+        },
+        None => discover_default_id_table().and_then(|p| fablex_addrlib::IdTable::load(&p).ok()),
+    };
+    let mock_world = Arc::new(fablex_addrlib::MockWorld::new(0, 0));
+    let mock_addressing = match &extra_table {
+        Some(table) => fablex_addrlib::MockAddressing::with_extra_table(mock_world, table),
+        None => fablex_addrlib::MockAddressing::new(mock_world),
+    };
+    let addressing: Arc<dyn fablex_addrlib::Addressing> = Arc::new(mock_addressing);
+    let build_label = match &extra_table {
+        Some(t) => format!("mock build (table v{})", t.table_version),
+        None => "mock build".to_owned(),
+    };
+    let req_outcome = fablex_scene::required_ids::apply_required_ids(
+        mods,
+        |id| addressing.is_resolved(id),
+        &build_label,
+    );
+    for d in &req_outcome.diagnostics {
+        let line = format_diag(d);
+        eprintln!("  error  {line}");
+        report.errors.push(line);
+    }
+    let mods = req_outcome.kept;
+    host.set_addressing(Some(addressing));
     // Lease effects (paused AI, hidden equipment) are recorded, not drawn.
     host.leases()
         .set_effects(Some(Arc::new(fablex_bridge_api::MockLeaseEffects::new())));
@@ -956,5 +1003,94 @@ mod tests {
             Some(file)
         );
         assert_eq!(find_plugin_file(tmp.path(), "plugins/other.dll"), None);
+    }
+
+    #[test]
+    fn mock_seeds_addressing_from_id_table_and_rejects_missing_sixth_required_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let table_path = tmp.path().join("fablex-ids.json");
+        let fn_sig = serde_json::json!([{ "kind": "pattern", "pattern": "48 89 5C 24 ?? 57 48 83 EC 20" }]);
+        let field_sig = serde_json::json!([{
+            "kind": "field_insn",
+            "pattern": "48 83 EC 28 48 8D 05 ?? ?? ?? ?? 8B 40 ?? 48 83 C4 28 C3",
+            "offset": 0,
+            "insn_index": 2,
+            "base_reg": 0
+        }]);
+        std::fs::write(
+            &table_path,
+            serde_json::json!({
+                "format": 1,
+                "game": "fable",
+                "table_version": 2,
+                "ids": {
+                    "custom.fn_one": { "kind": "function", "signatures": fn_sig },
+                    "custom.fn_two": { "kind": "function", "signatures": fn_sig },
+                    "custom.data_three": { "kind": "data", "signatures": fn_sig },
+                    "custom.field_four": {
+                        "kind": "field_offset",
+                        "signatures": field_sig,
+                        "field": { "owner": "Hero", "type": "f32" }
+                    },
+                    "custom.field_five": {
+                        "kind": "field_offset",
+                        "signatures": field_sig,
+                        "field": { "owner": "Hero", "type": "i32" }
+                    }
+                },
+                "builds": {}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let ok_mod = lua_mod(
+            tmp.path(),
+            "uses_five",
+            r#"
+            function on_world_ready()
+                local a = fablex.addr.resolve_id("custom.fn_one")
+                local b = fablex.addr.resolve_id("custom.fn_two")
+                local c = fablex.addr.resolve_id("custom.data_three")
+                assert(a and b and c)
+                fablex.log.info("resolved_all_five=true")
+            end
+            "#,
+        );
+        let manifest_path = ok_mod.join("manifest.json");
+        let mut m: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        m["requires_ids"] = serde_json::json!([
+            "custom.fn_one",
+            "custom.fn_two",
+            "custom.data_three",
+            "custom.field_four",
+            "custom.field_five"
+        ]);
+        std::fs::write(&manifest_path, m.to_string()).unwrap();
+
+        let mut run_ok = opts(vec![ok_mod], &["resolved_all_five=true"]);
+        run_ok.id_table = Some(table_path.clone());
+        let report_ok = run(&run_ok);
+        assert!(report_ok.passed(), "{report_ok:?}");
+
+        let bad_mod = lua_mod(tmp.path(), "needs_sixth", "fablex.log.info('should_not_run')");
+        let bad_manifest_path = bad_mod.join("manifest.json");
+        let mut m2: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&bad_manifest_path).unwrap()).unwrap();
+        m2["requires_ids"] = serde_json::json!(["custom.fn_one", "custom.missing_sixth"]);
+        std::fs::write(&bad_manifest_path, m2.to_string()).unwrap();
+
+        let mut run_bad = opts(vec![bad_mod], &[]);
+        run_bad.id_table = Some(table_path);
+        let report_bad = run(&run_bad);
+        assert!(!report_bad.passed());
+        assert!(
+            report_bad
+                .errors
+                .iter()
+                .any(|e| e.contains("FX-E304") && e.contains("custom.missing_sixth")),
+            "{report_bad:?}"
+        );
     }
 }
