@@ -980,6 +980,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     let cfg_override_dir = mods_dir.join("_config");
     let mut empty_store = CoSaveStore::new();
     empty_store.set_actor_limits(rt.boot_cfg.cosave_actor_limits);
+    empty_store.set_journal_enabled(true);
     let cosave = Arc::new(Mutex::new(empty_store));
     let script_host = Arc::new(ScriptHost::new(ScriptHostOptions {
         engine_bridge: rt.bridge.clone(),
@@ -1362,6 +1363,13 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
             .to_string();
             emit_log(&rt.mods_dir, rt.crashwatch.as_ref(), &line);
         }
+    }
+
+    // Advance co-save journal frame counter before scripts run this frame.
+    {
+        let mut store = live.cosave.lock().unwrap_or_else(|e| e.into_inner());
+        let next_frame = store.current_frame().saturating_add(1);
+        store.set_current_frame(next_frame);
     }
 
     // Lua: `tick` hooks, `on_tick`, timers and tasks, inside the shared frame budget.
@@ -2134,7 +2142,11 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
             );
             store.set_content_ids(&rows);
         }
-        (sweep, store.save_to_file(&sidecar))
+        let save_res = store.save_to_file(&sidecar);
+        if save_res.is_ok() {
+            store.clear_journal();
+        }
+        (sweep, save_res)
     };
     if result.is_ok() {
         let _ = fs::remove_file(&pending_path);
@@ -2571,6 +2583,8 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
         let _ = fablex_bridge_api::restore_isolated_on_load(persistence, &store);
     }
     store.set_actor_limits(rt.boot_cfg.cosave_actor_limits);
+    store.set_journal_enabled(true);
+    store.clear_journal();
     *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;
     live.script_host.set_cosave_pairing(pairing_state);
     live.script_host.set_save_disabled_mods(save_disabled);

@@ -1697,36 +1697,68 @@ fn check_native_mods(mods_dir: &Path, manager: ModManager) -> DoctorCheck {
 /// sessions (normally the co-save is written right after the game saves).
 const COSAVE_SYNC_SLACK_SECS: u64 = 120;
 
-/// Warns when saves are newer than their `.fablex` co-save, as happens when Steam Cloud
-/// brings a save from another PC without the co-save. `None` when the folder is missing.
+/// Warns when saves do not match their paired `.fablex` co-save (by v3 SHA-256 save hash, or by
+/// modification time for older/unbound co-saves), as happens when Steam Cloud brings a save from
+/// another PC without its co-save. `None` when the folder is missing.
 fn check_cosave_sync(save_dir: &Path) -> Option<DoctorCheck> {
     if !save_dir.is_dir() {
         return None;
     }
     let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
     let mut cosaves = 0usize;
-    let mut stale = Vec::new();
-    for cosave in list_dir(save_dir) {
-        let name = cosave
+    let mut stale: Vec<(String, String)> = Vec::new();
+    for save in list_dir(save_dir) {
+        if !save.is_file() {
+            continue;
+        }
+        let save_name = save
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let Some(save_name) = name.strip_suffix(".fablex") else {
-            continue;
-        };
-        let save = save_dir.join(save_name);
-        if !cosave.is_file() || !save.is_file() {
+        let lower = save_name.to_ascii_lowercase();
+        if lower.ends_with(".fablex")
+            || lower.ends_with(".fablex.pending")
+            || lower.ends_with(".fablex.unread")
+            || lower.ends_with(".tmp")
+            || lower.ends_with(".corrupt")
+        {
             continue;
         }
-        cosaves += 1;
-        let (Some(save_t), Some(cosave_t)) = (mtime(&save), mtime(&cosave)) else {
+        let cosave = fablex_sdk::cosave_path_for_save(&save);
+        if !cosave.is_file() {
             continue;
+        }
+        let cosave_name = cosave
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        cosaves += 1;
+
+        // Prefer v3 header SHA-256 hash verification when bound; fall back to mtime for v1/v2 or
+        // unbound co-saves.
+        let mismatched = match fablex_sdk::CoSaveStore::read_header_from_file(&cosave) {
+            Ok(header) => match header.save_hash {
+                Some(expected) => fablex_sdk::hash_file_sha256(&save)
+                    .map(|actual| actual != expected)
+                    .unwrap_or(false),
+                None => mtime(&save)
+                    .zip(mtime(&cosave))
+                    .is_some_and(|(save_t, cosave_t)| {
+                        save_t
+                            .duration_since(cosave_t)
+                            .is_ok_and(|d| d.as_secs() > COSAVE_SYNC_SLACK_SECS)
+                    }),
+            },
+            Err(_) => mtime(&save)
+                .zip(mtime(&cosave))
+                .is_some_and(|(save_t, cosave_t)| {
+                    save_t
+                        .duration_since(cosave_t)
+                        .is_ok_and(|d| d.as_secs() > COSAVE_SYNC_SLACK_SECS)
+                }),
         };
-        if save_t
-            .duration_since(cosave_t)
-            .is_ok_and(|d| d.as_secs() > COSAVE_SYNC_SLACK_SECS)
-        {
-            stale.push(save_name.to_owned());
+        if mismatched {
+            stale.push((save_name, cosave_name));
         }
     }
     if stale.is_empty() {
@@ -1741,13 +1773,13 @@ fn check_cosave_sync(save_dir: &Path) -> Option<DoctorCheck> {
         "cosave_sync",
         Status::Warn,
         format!(
-            "{} save(s) are newer than their FableExt co-save, so mod data in them is from an older point",
+            "{} save(s) do not match their FableExt co-save, so mod data in them is from an older point",
             stale.len()
         ),
     )
     .detail("This happens when Steam Cloud brings a save from another PC but not its .fablex co-save, or when the game saved while FableExt was off.");
-    for s in stale.iter().take(8) {
-        c = c.detail(format!("{s} (co-save: {s}.fablex)"));
+    for (s, cs) in stale.iter().take(8) {
+        c = c.detail(format!("{s} (co-save: {cs})"));
     }
     Some(
         c.fix("Playing on two PCs? Copy the .fablex files along with the saves; Steam Cloud may not sync them.")

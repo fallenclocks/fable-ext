@@ -54,9 +54,71 @@ pub enum Commands {
     /// Developer tool: export typed metadata observations for Sledgehammer's offline
     /// discovery, or check an exchange file. Reads the game folder only; prints counts only.
     Observations(ObservationsArgs),
+    /// Inspect, diff, verify, or manage parked mod data in `<save>.fablex` co-save files.
+    Save(SaveArgs),
     /// Sledgehammer Desktop `package-sync-v1` checker: read-only preview that projects a
     /// verified address package onto a baseline ID table and writes a staged candidate JSON.
     SyncPreview(SyncPreviewArgs),
+}
+
+/// Arguments for `fablex save`.
+#[derive(Debug, Clone, Args)]
+pub struct SaveArgs {
+    /// Co-save subcommand (`show`, `diff`, `verify`, `park`).
+    #[command(subcommand)]
+    pub command: SaveCommand,
+}
+
+/// `fablex save` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum SaveCommand {
+    /// Summarize a `.fablex` co-save's header, pairing metadata, and per-mod contents.
+    Show {
+        /// Path to the `.fablex` co-save file.
+        file: PathBuf,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show changed keys per mod between two `.fablex` co-saves (or the newer file's change
+    /// journal when the older file is missing or `--journal` is passed).
+    Diff {
+        /// Path to the older `.fablex` co-save file.
+        older: PathBuf,
+        /// Path to the newer `.fablex` co-save file.
+        newer: PathBuf,
+        /// Display the newer co-save's embedded change journal instead of diffing two files.
+        #[arg(long)]
+        journal: bool,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify a `.fablex` co-save's CRC-32 checksums and optional SHA-256 pairing against a save.
+    Verify {
+        /// Path to the `.fablex` co-save file.
+        cosave: PathBuf,
+        /// Optional path to the paired game save file to verify SHA-256 binding against.
+        #[arg(long, value_name = "PATH")]
+        save: Option<PathBuf>,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List or drop parked mod data stored inside a `.fablex` co-save.
+    Park {
+        /// Path to the `.fablex` co-save file.
+        file: PathBuf,
+        /// List parked mods (default action when `--drop` is omitted).
+        #[arg(long)]
+        list: bool,
+        /// Permanently drop parked data for the specified `mod_id` and rewrite the co-save.
+        #[arg(long, value_name = "MOD_ID")]
+        drop: Option<String>,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// Arguments for `fablex sync-preview` (Sledgehammer Desktop `package-sync-v1` protocol).

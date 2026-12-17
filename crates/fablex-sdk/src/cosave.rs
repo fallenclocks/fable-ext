@@ -87,6 +87,16 @@ pub const DEFAULT_ORPHAN_KEEP_SAVES: u64 = 20;
 /// Default maximum bytes kept for parked (uninstalled/downgraded) mod data per co-save (16 MiB).
 pub const DEFAULT_PARKED_BYTES_MAX: usize = 16 * 1024 * 1024;
 
+/// Maximum number of change-journal entries retained per co-save checkpoint (Rule 13).
+pub const MAX_COSAVE_JOURNAL_ENTRIES: usize = 256;
+
+/// Minimum serialized bytes of one change-journal record:
+/// `mod_len(1) + mod(2) + key_len(2) + key(1) + op(1) + size(4) + frame(8)`.
+const MIN_JOURNAL_RECORD_BYTES: usize = 19;
+
+/// Maximum byte length of a journal entry key (`actor:<u64>/<slug>` or `<slug>`).
+const MAX_JOURNAL_KEY_BYTES: usize = 320;
+
 /// Maximum length of a key in the issued-ID table.
 const MAX_ISSUED_KEY_BYTES: usize = 256;
 
@@ -420,6 +430,59 @@ fn validate_mod_id_for_cosave(mod_id: &str) -> Result<(), CoSaveError> {
     })
 }
 
+/// Kind of co-save mutation recorded in the bounded change journal (Rule 13, `F-24`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum CoSaveJournalOp {
+    /// Global `<mod_id>:<slug>` write.
+    Set = 0,
+    /// Global `<mod_id>:<slug>` deletion.
+    Delete = 1,
+    /// Per-actor `(actor, mod_id, slug)` write.
+    ActorSet = 2,
+    /// Per-actor `(actor, mod_id, slug)` deletion.
+    ActorDelete = 3,
+}
+
+impl CoSaveJournalOp {
+    fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Set),
+            1 => Some(Self::Delete),
+            2 => Some(Self::ActorSet),
+            3 => Some(Self::ActorDelete),
+            _ => None,
+        }
+    }
+
+    /// Canonical lowercase label for CLI/JSON reports.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Set => "set",
+            Self::Delete => "delete",
+            Self::ActorSet => "actor_set",
+            Self::ActorDelete => "actor_delete",
+        }
+    }
+}
+
+/// One write recorded in the co-save's bounded change journal since the previous checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct CoSaveJournalEntry {
+    /// Owning mod ID.
+    pub mod_id: String,
+    /// Mod-local slug (for global entries) or `actor:<id>/<slug>` (for actor entries).
+    pub key: String,
+    /// Mutation operation kind.
+    pub op: CoSaveJournalOp,
+    /// Payload size in bytes (`0` for deletes).
+    pub size: u32,
+    /// Game frame number when the write occurred.
+    pub frame: u64,
+}
+
 /// Per-mod metadata stored in a co-save's ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModLedgerEntry {
@@ -539,6 +602,14 @@ pub struct CoSaveStore {
     game_build: [u8; 32],
     /// Whether this store represents an unbound `.fablex.pending` snapshot.
     pending: bool,
+    /// Bounded change journal of writes since the previous checkpoint (Rule 13).
+    journal: Vec<CoSaveJournalEntry>,
+    /// Number of journal entries evicted because the bounded journal exceeded capacity.
+    journal_overflow: u64,
+    /// Runtime-only toggle enabling automatic journal recording on `set`/`delete` mutations.
+    journal_enabled: bool,
+    /// Runtime-only current frame counter stamped onto new journal entries.
+    current_frame: u64,
     limits: ActorLimits,
 }
 
@@ -1035,7 +1106,7 @@ impl CoSaveStore {
         };
         if header.version >= COSAVE_FORMAT_VERSION_V2 {
             let mut rd = Reader { buf: payload, pos };
-            store.read_extended_sections(&mut rd, header.version)?;
+            store.read_extended_sections(&mut rd, header.version, header.flags)?;
             pos = rd.pos;
         }
         if header.version == COSAVE_FORMAT_VERSION_V2 {
@@ -1055,6 +1126,7 @@ impl CoSaveStore {
         &mut self,
         rd: &mut Reader<'_>,
         version: u16,
+        flags: u16,
     ) -> Result<(), CoSaveError> {
         // Actor entries, strictly ascending by (actor, mod_id, slug).
         let count = rd.u32("unexpected EOF reading actor entry count")? as usize;
@@ -1185,6 +1257,56 @@ impl CoSaveStore {
             prev_key = Some(key.to_vec());
             self.issued_ids.insert(key.to_vec(), id);
         }
+
+        // Bounded change journal (FXCS v3 when `COSAVE_FLAG_HAS_JOURNAL` is set).
+        if version >= COSAVE_FORMAT_VERSION && (flags & COSAVE_FLAG_HAS_JOURNAL) != 0 {
+            self.journal_overflow = rd.u64("unexpected EOF reading journal overflow count")?;
+            let count = rd.u32("unexpected EOF reading journal entry count")? as usize;
+            if count > MAX_COSAVE_JOURNAL_ENTRIES {
+                return Err(CoSaveError::EntryLimitExceeded {
+                    actual: count,
+                    max: MAX_COSAVE_JOURNAL_ENTRIES,
+                });
+            }
+            rd.check_count(
+                count,
+                MIN_JOURNAL_RECORD_BYTES,
+                "declared journal count exceeds remaining payload",
+            )?;
+            let mut journal = Vec::with_capacity(count);
+            for _ in 0..count {
+                let mod_id = rd.str_u8("unexpected EOF reading journal mod_id")?;
+                validate_mod_id_for_cosave(mod_id)?;
+                let key_len = rd.u16("unexpected EOF reading journal key length")? as usize;
+                if key_len == 0 || key_len > MAX_JOURNAL_KEY_BYTES {
+                    return Err(CoSaveError::Truncated {
+                        detail: "journal key length out of range",
+                    });
+                }
+                let key_bytes = rd.take(
+                    key_len,
+                    "declared journal key length exceeds remaining payload",
+                )?;
+                let key = std::str::from_utf8(key_bytes)
+                    .map_err(|source| CoSaveError::InvalidUtf8 { source })?;
+                let op_raw = rd.u8("unexpected EOF reading journal op")?;
+                let Some(op) = CoSaveJournalOp::from_u8(op_raw) else {
+                    return Err(CoSaveError::Truncated {
+                        detail: "unknown co-save journal op tag",
+                    });
+                };
+                let size = rd.u32("unexpected EOF reading journal value size")?;
+                let frame = rd.u64("unexpected EOF reading journal frame")?;
+                journal.push(CoSaveJournalEntry {
+                    mod_id: mod_id.to_owned(),
+                    key: key.to_owned(),
+                    op,
+                    size,
+                    frame,
+                });
+            }
+            self.journal = journal;
+        }
         Ok(())
     }
 
@@ -1214,6 +1336,19 @@ impl CoSaveStore {
             out.extend_from_slice(&(key.len() as u16).to_le_bytes());
             out.extend_from_slice(key);
             out.extend_from_slice(&id.to_le_bytes());
+        }
+        if self.has_journal() {
+            out.extend_from_slice(&self.journal_overflow.to_le_bytes());
+            out.extend_from_slice(&(self.journal.len() as u32).to_le_bytes());
+            for entry in &self.journal {
+                out.push(entry.mod_id.len() as u8);
+                out.extend_from_slice(entry.mod_id.as_bytes());
+                out.extend_from_slice(&(entry.key.len() as u16).to_le_bytes());
+                out.extend_from_slice(entry.key.as_bytes());
+                out.push(entry.op as u8);
+                out.extend_from_slice(&entry.size.to_le_bytes());
+                out.extend_from_slice(&entry.frame.to_le_bytes());
+            }
         }
         if out.len() > MAX_COSAVE_FILE_BYTES {
             return Err(CoSaveError::FileTooLarge {
@@ -1399,6 +1534,104 @@ impl CoSaveStore {
         self.mod_ledger.values().any(|e| e.parked)
     }
 
+    /// Returns `true` if this store carries any change-journal entries or overflow count.
+    #[must_use]
+    pub fn has_journal(&self) -> bool {
+        !self.journal.is_empty() || self.journal_overflow > 0
+    }
+
+    /// Enables or disables automatic change-journal recording on `set`/`delete` mutations.
+    pub fn set_journal_enabled(&mut self, enabled: bool) {
+        self.journal_enabled = enabled;
+    }
+
+    /// Returns whether automatic change-journal recording is currently enabled.
+    #[must_use]
+    pub fn journal_enabled(&self) -> bool {
+        self.journal_enabled
+    }
+
+    /// Updates the runtime frame counter stamped onto newly recorded journal entries.
+    pub fn set_current_frame(&mut self, frame: u64) {
+        self.current_frame = frame;
+    }
+
+    /// Returns the runtime frame counter stamped onto new journal entries.
+    #[must_use]
+    pub fn current_frame(&self) -> u64 {
+        self.current_frame
+    }
+
+    /// Returns the bounded change journal entries recorded since the previous checkpoint.
+    #[must_use]
+    pub fn journal(&self) -> &[CoSaveJournalEntry] {
+        &self.journal
+    }
+
+    /// Returns the number of change-journal entries dropped due to hitting
+    /// [`MAX_COSAVE_JOURNAL_ENTRIES`].
+    #[must_use]
+    pub fn journal_overflow(&self) -> u64 {
+        self.journal_overflow
+    }
+
+    /// Clears the change journal and resets its overflow count (call after persisting a
+    /// checkpoint or loading a save).
+    pub fn clear_journal(&mut self) {
+        self.journal.clear();
+        self.journal_overflow = 0;
+    }
+
+    /// Appends one entry to the bounded change journal, evicting the oldest entry and
+    /// incrementing [`Self::journal_overflow`] when already at [`MAX_COSAVE_JOURNAL_ENTRIES`].
+    pub fn record_journal_entry(
+        &mut self,
+        mod_id: &str,
+        key: impl Into<String>,
+        op: CoSaveJournalOp,
+        size: usize,
+    ) {
+        let mut key = key.into();
+        if key.len() > MAX_JOURNAL_KEY_BYTES {
+            let mut end = MAX_JOURNAL_KEY_BYTES;
+            while !key.is_char_boundary(end) {
+                end -= 1;
+            }
+            key.truncate(end);
+        }
+        if self.journal.len() >= MAX_COSAVE_JOURNAL_ENTRIES {
+            self.journal.remove(0);
+            self.journal_overflow = self.journal_overflow.saturating_add(1);
+        }
+        self.journal.push(CoSaveJournalEntry {
+            mod_id: mod_id.to_owned(),
+            key,
+            op,
+            size: u32::try_from(size).unwrap_or(u32::MAX),
+            frame: self.current_frame,
+        });
+    }
+
+    /// Read-only view of all global `<mod_id>:<slug>` entries in canonical key order.
+    #[must_use]
+    pub fn entries(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.entries
+    }
+
+    /// Read-only view of all per-actor `(actor, mod_id, slug)` entries in canonical key order.
+    #[must_use]
+    pub fn actor_entries(&self) -> &BTreeMap<(u64, String, String), Vec<u8>> {
+        &self.actor_entries
+    }
+
+    /// Removes all global and per-actor entries AND the ledger row for `mod_id`, returning the
+    /// number of data entries deleted (`fablex save park --drop`).
+    pub fn drop_mod_data(&mut self, mod_id: &str) -> usize {
+        let removed = self.remove_mod_data(mod_id);
+        self.mod_ledger.remove(mod_id);
+        removed
+    }
+
     /// Returns the per-mod ledger map (last-seen save counter, schema version, parked flag).
     #[must_use]
     pub fn mod_ledger(&self) -> &BTreeMap<String, ModLedgerEntry> {
@@ -1473,6 +1706,9 @@ impl CoSaveStore {
         }
         if self.has_parked_data() {
             flags |= COSAVE_FLAG_HAS_PARKED;
+        }
+        if self.has_journal() {
+            flags |= COSAVE_FLAG_HAS_JOURNAL;
         }
         CoSaveHeader {
             version: COSAVE_FORMAT_VERSION,
@@ -1777,6 +2013,9 @@ impl CoSaveStore {
         }
         if self.has_parked_data() {
             flags |= COSAVE_FLAG_HAS_PARKED;
+        }
+        if self.has_journal() {
+            flags |= COSAVE_FLAG_HAS_JOURNAL;
         }
         let entry_count =
             u32::try_from(self.entries.len()).map_err(|_| CoSaveError::EntryLimitExceeded {
@@ -2100,7 +2339,13 @@ impl ActorCoSave<'_> {
                 max: MAX_COSAVE_ACTOR_ENTRIES,
             });
         }
+        let size = bytes.len();
         self.store.actor_entries.insert(key, bytes);
+        if self.store.journal_enabled {
+            let jkey = format!("actor:{}/{slug}", self.actor);
+            self.store
+                .record_journal_entry(&self.mod_id, jkey, CoSaveJournalOp::ActorSet, size);
+        }
         Ok(())
     }
 
@@ -2113,11 +2358,17 @@ impl ActorCoSave<'_> {
     /// Deletes `slug` for this actor, returning `true` if a value was removed.
     pub fn delete(&mut self, slug: &str) -> Result<bool, CoSaveError> {
         validate_cosave_slug(slug)?;
-        Ok(self
+        let removed = self
             .store
             .actor_entries
             .remove(&(self.actor, self.mod_id.clone(), slug.to_owned()))
-            .is_some())
+            .is_some();
+        if removed && self.store.journal_enabled {
+            let jkey = format!("actor:{}/{slug}", self.actor);
+            self.store
+                .record_journal_entry(&self.mod_id, jkey, CoSaveJournalOp::ActorDelete, 0);
+        }
+        Ok(removed)
     }
 
     /// Removes everything this mod stores for this actor; returns the entry count.
@@ -2196,7 +2447,12 @@ impl<'a> ScopedCoSave<'a> {
                 max: MAX_COSAVE_ENTRIES,
             });
         }
+        let size = bytes.len();
         self.store.entries.insert(full_key, bytes);
+        if self.store.journal_enabled {
+            self.store
+                .record_journal_entry(self.mod_id, slug, CoSaveJournalOp::Set, size);
+        }
         Ok(())
     }
 
@@ -2210,7 +2466,12 @@ impl<'a> ScopedCoSave<'a> {
     pub fn delete(&mut self, slug: &str) -> Result<bool, CoSaveError> {
         validate_cosave_slug(slug)?;
         let full_key = format!("{}{slug}", self.prefix);
-        Ok(self.store.entries.remove(&full_key).is_some())
+        let removed = self.store.entries.remove(&full_key).is_some();
+        if removed && self.store.journal_enabled {
+            self.store
+                .record_journal_entry(self.mod_id, slug, CoSaveJournalOp::Delete, 0);
+        }
+        Ok(removed)
     }
 
     /// Removes all entries belonging strictly to `self.mod_id`, leaving all other mods intact.
