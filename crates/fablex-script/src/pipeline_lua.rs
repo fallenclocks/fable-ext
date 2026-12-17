@@ -60,7 +60,9 @@ fn parse_override_opts(opts: Option<Table>) -> LuaResult<(i32, bool)> {
                 format!("priority {i} out of 32-bit integer range"),
             )
         })?,
-        Value::Number(n) if n.fract() == 0.0 && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX) => {
+        Value::Number(n)
+            if n.fract() == 0.0 && n >= f64::from(i32::MIN) && n <= f64::from(i32::MAX) =>
+        {
             n as i32
         }
         other => {
@@ -120,15 +122,17 @@ pub(crate) fn make_readonly_proxy(
     mt.raw_set("__index", backing.clone())?;
     mt.raw_set(
         "__newindex",
-        lua.create_function(move |_, (_t, key, _val): (Table, Value, Value)| -> LuaResult<()> {
-            let key_str = match key {
-                Value::String(s) => s.to_string_lossy(),
-                other => other.type_name().to_owned(),
-            };
-            Err(LuaError::RuntimeError(format!(
-                "cannot assign field '{key_str}': {err_msg}"
-            )))
-        })?,
+        lua.create_function(
+            move |_, (_t, key, _val): (Table, Value, Value)| -> LuaResult<()> {
+                let key_str = match key {
+                    Value::String(s) => s.to_string_lossy(),
+                    other => other.type_name().to_owned(),
+                };
+                Err(LuaError::RuntimeError(format!(
+                    "cannot assign field '{key_str}': {err_msg}"
+                )))
+            },
+        )?,
     )?;
     let pairs_fn: Function = lua
         .load(

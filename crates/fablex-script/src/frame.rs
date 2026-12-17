@@ -194,7 +194,8 @@ impl Supervisor {
             self.state = SupervisorState::Quarantined;
             return SupervisorAction::Quarantine { cause: fault };
         }
-        if self.has_fault && frame.saturating_sub(self.last_fault_frame) > self.policy.forgive_frames
+        if self.has_fault
+            && frame.saturating_sub(self.last_fault_frame) > self.policy.forgive_frames
         {
             self.suspensions = 0;
         }
@@ -645,8 +646,14 @@ mod tests {
         // <= 600, but strike 1 (frame 100) has expired by frame 1100 (1100 - 100 = 1000 > 600),
         // leaving only 2 active strikes inside [500, 1100].
         let mut s = Supervisor::new(SupervisorPolicy::default());
-        assert_eq!(s.on_fault(Fault::ScriptError, 100), SupervisorAction::Continue);
-        assert_eq!(s.on_fault(Fault::ScriptError, 600), SupervisorAction::Continue);
+        assert_eq!(
+            s.on_fault(Fault::ScriptError, 100),
+            SupervisorAction::Continue
+        );
+        assert_eq!(
+            s.on_fault(Fault::ScriptError, 600),
+            SupervisorAction::Continue
+        );
         assert_eq!(
             s.on_fault(Fault::ScriptError, 1_100),
             SupervisorAction::Continue
@@ -665,8 +672,14 @@ mod tests {
     #[test]
     fn a_fault_storm_suspends_then_doubles_then_quarantines() {
         let mut s = Supervisor::new(SupervisorPolicy::default());
-        assert_eq!(s.on_fault(Fault::TickOverrun, 10), SupervisorAction::Continue);
-        assert_eq!(s.on_fault(Fault::ScriptError, 11), SupervisorAction::Continue);
+        assert_eq!(
+            s.on_fault(Fault::TickOverrun, 10),
+            SupervisorAction::Continue
+        );
+        assert_eq!(
+            s.on_fault(Fault::ScriptError, 11),
+            SupervisorAction::Continue
+        );
         assert_eq!(
             s.on_fault(Fault::TickOverrun, 12),
             SupervisorAction::Suspend { until_frame: 612 }
@@ -741,6 +754,9 @@ mod tests {
         s.on_fault(Fault::HardLimit, 1);
         s.on_reload();
         assert_eq!(s.state(), SupervisorState::Running);
-        assert_eq!(s.on_fault(Fault::ScriptError, 2), SupervisorAction::Continue);
+        assert_eq!(
+            s.on_fault(Fault::ScriptError, 2),
+            SupervisorAction::Continue
+        );
     }
 }

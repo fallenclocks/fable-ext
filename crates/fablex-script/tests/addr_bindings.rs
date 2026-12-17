@@ -212,7 +212,10 @@ fn erroring_hook_supervises_then_quarantines_mod_and_calls_original() {
     host.load_resolved_mods(&[m], None);
     // Single error falls back to original without killing the mod.
     assert_eq!(fake.call(0x1_4000_1000, [0; 4], &|_| 55), 55);
-    assert_eq!(host.mod_status("buggy"), Some(fablex_script::ModVmStatus::Active));
+    assert_eq!(
+        host.mod_status("buggy"),
+        Some(fablex_script::ModVmStatus::Active)
+    );
     // Two more strikes suspend the mod (hook stays registered, calls fall through to original).
     assert_eq!(fake.call(0x1_4000_1000, [0; 4], &|_| 55), 55);
     assert_eq!(fake.call(0x1_4000_1000, [0; 4], &|_| 55), 55);
@@ -223,7 +226,10 @@ fn erroring_hook_supervises_then_quarantines_mod_and_calls_original() {
     // Advance frames so the suspension expires, then trigger the next fault burst -> quarantine.
     host.run_frame(0.016);
     host.run_frame(0.016);
-    assert_eq!(host.mod_status("buggy"), Some(fablex_script::ModVmStatus::Active));
+    assert_eq!(
+        host.mod_status("buggy"),
+        Some(fablex_script::ModVmStatus::Active)
+    );
     for _ in 0..3 {
         assert_eq!(fake.call(0x1_4000_1000, [0; 4], &|_| 55), 55);
     }

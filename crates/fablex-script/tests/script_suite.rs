@@ -636,7 +636,11 @@ fn atomic_hot_reload_and_transaction_rollback_leave_zero_leaks() {
 
     // Verify v1 works
     let dmg_ctx = HookContext::new(HookPoint::CombatDamage);
-    assert_eq!(host.evaluate_pipeline("combat.damage", 20.0, &dmg_ctx).value, 30.0);
+    assert_eq!(
+        host.evaluate_pipeline("combat.damage", 20.0, &dmg_ctx)
+            .value,
+        30.0
+    );
 
     // Update main.lua on disk to v2 WITHOUT setting `leaked_global`
     std::fs::write(
@@ -664,7 +668,11 @@ fn atomic_hot_reload_and_transaction_rollback_leave_zero_leaks() {
         Some(&HookValue::String("v2".to_owned()))
     );
 
-    assert_eq!(host.evaluate_pipeline("combat.damage", 20.0, &dmg_ctx).value, 70.0);
+    assert_eq!(
+        host.evaluate_pipeline("combat.damage", 20.0, &dmg_ctx)
+            .value,
+        70.0
+    );
 
     let _ = host.event_bus().emit("ping", &json!(null)).unwrap();
     assert!(!host.logs().iter().any(|l| l.message == "v1_ping"));

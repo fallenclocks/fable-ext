@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use fablex_bridge_api::{CallbackHandle, DomainId, EngineBridge, OverrideHandle};
-use fablex_scene::{CallbackMultiplexer, Diagnostic, ModManifest, PipelineHandle, PipelineRegistry};
+use fablex_scene::{
+    CallbackMultiplexer, Diagnostic, ModManifest, PipelineHandle, PipelineRegistry,
+};
 use fablex_sdk::CoSaveStore;
 use mlua::{Function, Lua, Result as LuaResult, Table};
 use serde_json::{Map as JsonMap, Value as JsonValue};
@@ -315,11 +317,18 @@ impl HostShared {
     }
 
     /// Reports a fault on `vm` to its per-mod supervisor and executes the returned action.
-    pub fn report_mod_fault(&self, vm: &ModVmHandle, fault: Fault, diag: Diagnostic) -> SupervisorAction {
+    pub fn report_mod_fault(
+        &self,
+        vm: &ModVmHandle,
+        fault: Fault,
+        diag: Diagnostic,
+    ) -> SupervisorAction {
         let action = {
             let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
             let frame_no = fs.frame;
-            fs.mod_state(&vm.mod_id).supervisor.on_fault(fault, frame_no)
+            fs.mod_state(&vm.mod_id)
+                .supervisor
+                .on_fault(fault, frame_no)
         };
         match action {
             SupervisorAction::Continue => {

@@ -11,11 +11,16 @@ use fablex_script::{Console, ScriptHost, ScriptHostOptions};
 
 fn price_context() -> HookContext {
     let mut ctx = HookContext::new(HookPoint::PriceCalc);
+    ctx.data.insert(
+        "shop_id".to_owned(),
+        HookValue::String("bowerstone".to_owned()),
+    );
+    ctx.data.insert(
+        "item_id".to_owned(),
+        HookValue::String("fable:sword".to_owned()),
+    );
     ctx.data
-        .insert("shop_id".to_owned(), HookValue::String("bowerstone".to_owned()));
-    ctx.data
-        .insert("item_id".to_owned(), HookValue::String("fable:sword".to_owned()));
-    ctx.data.insert("is_buying".to_owned(), HookValue::Bool(true));
+        .insert("is_buying".to_owned(), HookValue::Bool(true));
     ctx.data.insert("base_price".to_owned(), HookValue::Int(25));
     ctx
 }
@@ -234,9 +239,9 @@ fn console_trace_command_enables_and_prints_pipeline_traces() {
 
     let view = console.view();
     assert!(
-        view.lines
-            .iter()
-            .any(|l| l.text.contains("base(25) -> fees(+10) -> economy(*1.2) = 42")),
+        view.lines.iter().any(|l| l
+            .text
+            .contains("base(25) -> fees(+10) -> economy(*1.2) = 42")),
         "expected trace line in console output, got: {:?}",
         view.lines.iter().map(|l| &l.text).collect::<Vec<_>>()
     );

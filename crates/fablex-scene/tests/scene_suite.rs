@@ -618,7 +618,10 @@ fn patch_engine_all_11_ops_coercion_and_when_guards() {
     let mul_pos = chain
         .find("mod_alpha(*1.2 => 42.0)")
         .expect("missing multiplicative step");
-    assert!(add_pos < mul_pos, "expected Additive before Multiplicative: {chain}");
+    assert!(
+        add_pos < mul_pos,
+        "expected Additive before Multiplicative: {chain}"
+    );
 
     // Coercion error test (FX-E202)
     assert!(coerce_json_value(&json!("not_a_number"), Some(ValueType::I32), None).is_err());
@@ -801,25 +804,55 @@ fn ten_mods_with_mixed_ops_give_byte_identical_documents_across_shuffled_load_or
     // Ten distinct mods performing mixed add, multiply, clamp (and one single override) on
     // shared scalar, integer, and vec3 cells.
     let raw_specs: [(&str, serde_json::Value); 10] = [
-        ("m0", json!([{"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 3.5}])),
-        ("m1", json!([{"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 1.15}])),
-        ("m2", json!([{"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 6.5}])),
-        ("m3", json!([{"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 1.1}])),
-        ("m4", json!([{"op": "clamp", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "min": 10.0, "max": 100.0}])),
-        ("m5", json!([
-            {"op": "set", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 120},
-            {"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@offset", "value": [0.5, -0.5, 1.0]}
-        ])),
-        ("m6", json!([
-            {"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 15},
-            {"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@offset", "value": [2.0, 3.0, 0.5]}
-        ])),
-        ("m7", json!([{"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 1.1}])),
-        ("m8", json!([{"op": "clamp", "path": "Weapons/Weapon[@id='sword_iron']/@price", "min": 50, "max": 200}])),
-        ("m9", json!([
-            {"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 5},
-            {"op": "clamp", "path": "Weapons/Weapon[@id='sword_iron']/@offset", "min": 0.0, "max": 5.0}
-        ])),
+        (
+            "m0",
+            json!([{"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 3.5}]),
+        ),
+        (
+            "m1",
+            json!([{"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 1.15}]),
+        ),
+        (
+            "m2",
+            json!([{"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 6.5}]),
+        ),
+        (
+            "m3",
+            json!([{"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "value": 1.1}]),
+        ),
+        (
+            "m4",
+            json!([{"op": "clamp", "path": "Weapons/Weapon[@id='sword_iron']/@damage", "min": 10.0, "max": 100.0}]),
+        ),
+        (
+            "m5",
+            json!([
+                {"op": "set", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 120},
+                {"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@offset", "value": [0.5, -0.5, 1.0]}
+            ]),
+        ),
+        (
+            "m6",
+            json!([
+                {"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 15},
+                {"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@offset", "value": [2.0, 3.0, 0.5]}
+            ]),
+        ),
+        (
+            "m7",
+            json!([{"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 1.1}]),
+        ),
+        (
+            "m8",
+            json!([{"op": "clamp", "path": "Weapons/Weapon[@id='sword_iron']/@price", "min": 50, "max": 200}]),
+        ),
+        (
+            "m9",
+            json!([
+                {"op": "add", "path": "Weapons/Weapon[@id='sword_iron']/@price", "value": 5},
+                {"op": "clamp", "path": "Weapons/Weapon[@id='sword_iron']/@offset", "min": 0.0, "max": 5.0}
+            ]),
+        ),
     ];
 
     let all_patches: Vec<ModPatch> = raw_specs
@@ -849,14 +882,20 @@ fn ten_mods_with_mixed_ops_give_byte_identical_documents_across_shuffled_load_or
     for iter in 0..64 {
         if iter > 0 {
             for i in (1..indices.len()).rev() {
-                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
                 let j = ((seed >> 33) as usize) % (i + 1);
                 indices.swap(i, j);
             }
         }
         let ordered: Vec<ModPatch> = indices.iter().map(|&i| all_patches[i].clone()).collect();
         let res = PatchEngine::apply_to_document(&vpath, &base_doc, &ordered, &loaded, None);
-        assert!(res.diagnostics.is_empty(), "iter {iter}: {:?}", res.diagnostics);
+        assert!(
+            res.diagnostics.is_empty(),
+            "iter {iter}: {:?}",
+            res.diagnostics
+        );
         let bytes = serde_json::to_vec(&res.document.unwrap()).unwrap();
         if let Some(ref expected) = baseline_bytes {
             assert_eq!(&bytes, expected, "permutation {indices:?} differed");
@@ -1017,10 +1056,18 @@ fn set_if_default_yields_silently_to_strong_set_and_unknown_ops_mention_newer_fa
     };
 
     // Alone + multiply: weak override applies (50 * 2 = 100).
-    let alone = PatchEngine::apply_to_document(&vpath, &base_doc, &[weak.clone(), mult.clone()], &loaded, None);
+    let alone = PatchEngine::apply_to_document(
+        &vpath,
+        &base_doc,
+        &[weak.clone(), mult.clone()],
+        &loaded,
+        None,
+    );
     assert!(alone.diagnostics.is_empty());
     assert_eq!(
-        alone.document.unwrap().root.children[0].attributes.get("base_damage"),
+        alone.document.unwrap().root.children[0]
+            .attributes
+            .get("base_damage"),
         Some(&TypedValue::F32(100.0))
     );
 
@@ -1036,7 +1083,9 @@ fn set_if_default_yields_silently_to_strong_set_and_unknown_ops_mention_newer_fa
             res.diagnostics
         );
         assert_eq!(
-            res.document.unwrap().root.children[0].attributes.get("base_damage"),
+            res.document.unwrap().root.children[0]
+                .attributes
+                .get("base_damage"),
             Some(&TypedValue::F32(60.0))
         );
     }
@@ -1052,7 +1101,11 @@ fn set_if_default_yields_silently_to_strong_set_and_unknown_ops_mention_newer_fa
         None,
     )
     .unwrap_err();
-    assert!(bad_op.why.contains("newer version of FableExt"), "why={}", bad_op.why);
+    assert!(
+        bad_op.why.contains("newer version of FableExt"),
+        "why={}",
+        bad_op.why
+    );
 }
 
 #[test]

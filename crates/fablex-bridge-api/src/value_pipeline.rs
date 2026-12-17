@@ -84,7 +84,9 @@ impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NonFinite => f.write_str("operand must be a finite number"),
-            Self::EmptyClamp => f.write_str("clamp must specify at least one bound with min <= max"),
+            Self::EmptyClamp => {
+                f.write_str("clamp must specify at least one bound with min <= max")
+            }
         }
     }
 }

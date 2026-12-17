@@ -409,7 +409,10 @@ fn default_config_dir(inputs: &[PathBuf]) -> Option<PathBuf> {
 fn discover_default_id_table() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     for ancestor in cwd.ancestors() {
-        let candidate = ancestor.join("data").join("addrlib").join("fablex-ids.json");
+        let candidate = ancestor
+            .join("data")
+            .join("addrlib")
+            .join("fablex-ids.json");
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -1010,7 +1013,8 @@ mod tests {
     fn mock_seeds_addressing_from_id_table_and_rejects_missing_sixth_required_id() {
         let tmp = tempfile::tempdir().unwrap();
         let table_path = tmp.path().join("fablex-ids.json");
-        let fn_sig = serde_json::json!([{ "kind": "pattern", "pattern": "48 89 5C 24 ?? 57 48 83 EC 20" }]);
+        let fn_sig =
+            serde_json::json!([{ "kind": "pattern", "pattern": "48 89 5C 24 ?? 57 48 83 EC 20" }]);
         let field_sig = serde_json::json!([{
             "kind": "field_insn",
             "pattern": "48 83 EC 28 48 8D 05 ?? ?? ?? ?? 8B 40 ?? 48 83 C4 28 C3",
@@ -1075,7 +1079,11 @@ mod tests {
         let report_ok = run(&run_ok);
         assert!(report_ok.passed(), "{report_ok:?}");
 
-        let bad_mod = lua_mod(tmp.path(), "needs_sixth", "fablex.log.info('should_not_run')");
+        let bad_mod = lua_mod(
+            tmp.path(),
+            "needs_sixth",
+            "fablex.log.info('should_not_run')",
+        );
         let bad_manifest_path = bad_mod.join("manifest.json");
         let mut m2: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&bad_manifest_path).unwrap()).unwrap();

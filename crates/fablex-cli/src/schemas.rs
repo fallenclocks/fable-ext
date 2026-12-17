@@ -53,8 +53,7 @@ pub const SPATIAL_DELTA_SCHEMA_JSON: &str =
     include_str!("../../../schemas/spatial_delta.schema.json");
 
 /// Raw source of `schemas/quest_graph.schema.json` (draft).
-pub const QUEST_GRAPH_SCHEMA_JSON: &str =
-    include_str!("../../../schemas/quest_graph.schema.json");
+pub const QUEST_GRAPH_SCHEMA_JSON: &str = include_str!("../../../schemas/quest_graph.schema.json");
 
 /// Which locked schema contract to validate against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

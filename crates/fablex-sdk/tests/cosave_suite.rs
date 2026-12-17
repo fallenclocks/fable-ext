@@ -682,7 +682,10 @@ fn v3_header_and_body_corruption_are_told_apart() {
     s.scoped_mut("mod_a").unwrap().set("k", b"payload").unwrap();
 
     let good = s.to_bytes().unwrap();
-    assert_eq!(u16::from_le_bytes([good[4], good[5]]), COSAVE_FORMAT_VERSION);
+    assert_eq!(
+        u16::from_le_bytes([good[4], good[5]]),
+        COSAVE_FORMAT_VERSION
+    );
     assert_eq!(
         u32::from_le_bytes([good[8], good[9], good[10], good[11]]) as usize,
         COSAVE_V3_HEADER_LEN

@@ -152,7 +152,10 @@ fn cosave_isolation_gate_refuses_mod_items_until_capability_is_on() {
     let h = host(Some(reg), Arc::clone(&bridge));
     // Base-game items remain allowed when cosave.isolation is off.
     assert_eq!(
-        eval(&h, "return fablex.inventory.add_item('fable:health_potion', 2)"),
+        eval(
+            &h,
+            "return fablex.inventory.add_item('fable:health_potion', 2)"
+        ),
         json!(2)
     );
     // Mod-range items are refused while cosave.isolation is off (Rule 9).

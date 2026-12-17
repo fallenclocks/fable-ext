@@ -304,15 +304,27 @@ fn extract_json_blocks(markdown: &str) -> Vec<serde_json::Value> {
 fn draft_spatial_delta_and_quest_graph_doc_examples_validate() {
     let suite = SchemaSuite::compile().expect("schemas compile");
     for (page, kind) in [
-        ("docs/src/content/docs/reference/spatial-deltas.md", SchemaKind::SpatialDelta),
-        ("docs/src/content/docs/reference/quest-graphs.md", SchemaKind::QuestGraph),
+        (
+            "docs/src/content/docs/reference/spatial-deltas.md",
+            SchemaKind::SpatialDelta,
+        ),
+        (
+            "docs/src/content/docs/reference/quest-graphs.md",
+            SchemaKind::QuestGraph,
+        ),
     ] {
         let md = fs::read_to_string(repo_root().join(page)).unwrap();
         let blocks = extract_json_blocks(&md);
-        assert!(!blocks.is_empty(), "{page} must include at least one JSON example");
+        assert!(
+            !blocks.is_empty(),
+            "{page} must include at least one JSON example"
+        );
         for (idx, value) in blocks.iter().enumerate() {
             let errs = suite.validate(kind, value);
-            assert!(errs.is_empty(), "{page} example #{idx} failed schema: {errs:?}");
+            assert!(
+                errs.is_empty(),
+                "{page} example #{idx} failed schema: {errs:?}"
+            );
         }
     }
 }

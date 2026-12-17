@@ -1916,7 +1916,10 @@ fn game_saving_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf
         };
         store.ensure_lineage();
         let mut snap = store.clone();
-        let next_cp = snap.checkpoint().saturating_add(1).max(snap.save_counter().saturating_add(1));
+        let next_cp = snap
+            .checkpoint()
+            .saturating_add(1)
+            .max(snap.save_counter().saturating_add(1));
         snap.set_checkpoint(next_cp);
         snap.set_written_unix_ms(now_ms);
         snap.set_replaces(replaces);
@@ -2065,7 +2068,9 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     let active_schemas: BTreeMap<String, u32> = rt
         .resolved_mods
         .iter()
-        .filter(|m| !rt.disabled_mods.contains(&m.mod_id) && !rt.cosave_disabled_mods.contains(&m.mod_id))
+        .filter(|m| {
+            !rt.disabled_mods.contains(&m.mod_id) && !rt.cosave_disabled_mods.contains(&m.mod_id)
+        })
         .map(|m| {
             (
                 m.mod_id.clone(),
@@ -2120,11 +2125,12 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     };
     if result.is_ok() {
         let _ = fs::remove_file(&pending_path);
-        live.script_host.set_cosave_pairing(if bound_hash.is_some() {
-            PairingState::Paired
-        } else {
-            PairingState::Fresh
-        });
+        live.script_host
+            .set_cosave_pairing(if bound_hash.is_some() {
+                PairingState::Paired
+            } else {
+                PairingState::Fresh
+            });
     }
     let mut sweep_lines = Vec::new();
     if sweep.dropped_actor_entries > 0 {

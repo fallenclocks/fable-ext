@@ -1114,8 +1114,11 @@ mod field_id_tests {
                 "abi_version": "0.2",
                 "pipeline_overrides": ["economy.price"],
             });
-            fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&mf).unwrap())
-                .unwrap();
+            fs::write(
+                dir.join("manifest.json"),
+                serde_json::to_string_pretty(&mf).unwrap(),
+            )
+            .unwrap();
         }
 
         // Without [pipelines.winners]: one FX-W250 warning naming both mods.
@@ -1125,7 +1128,12 @@ mod field_id_tests {
             .iter()
             .filter(|d| d.code == ErrorCode::FxW250)
             .collect();
-        assert_eq!(w250.len(), 1, "expected one FX-W250, got {:?}", report.diagnostics);
+        assert_eq!(
+            w250.len(),
+            1,
+            "expected one FX-W250, got {:?}",
+            report.diagnostics
+        );
         assert_eq!(w250[0].severity, Severity::Warning);
         assert!(w250[0].mods.contains(&"alpha_shop".to_owned()));
         assert!(w250[0].mods.contains(&"beta_shop".to_owned()));
@@ -1140,7 +1148,10 @@ mod field_id_tests {
         .unwrap();
         let pinned = run_check_pipeline(mods_dir, None, None, false).unwrap();
         assert!(
-            pinned.diagnostics.iter().all(|d| d.code != ErrorCode::FxW250),
+            pinned
+                .diagnostics
+                .iter()
+                .all(|d| d.code != ErrorCode::FxW250),
             "pinned winner must clear FX-W250: {:?}",
             pinned.diagnostics
         );

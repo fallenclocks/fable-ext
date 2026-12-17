@@ -255,8 +255,7 @@ impl BootConfig {
         {
             for (seam, winner) in winners {
                 if let Some(mod_id) = winner.as_str().filter(|s| !s.trim().is_empty()) {
-                    cfg.pipeline_winners
-                        .insert(seam.clone(), mod_id.to_owned());
+                    cfg.pipeline_winners.insert(seam.clone(), mod_id.to_owned());
                 }
             }
         }

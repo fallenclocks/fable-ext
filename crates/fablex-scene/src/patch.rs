@@ -1424,7 +1424,8 @@ impl PatchEngine {
                         .filter(|p| {
                             get_node_by_indices(&snapshot.root, p)
                                 .is_some_and(|n| n.attributes.contains_key(attr_name))
-                                || override_target_cells.contains(&(p.clone(), attr_name.to_owned()))
+                                || override_target_cells
+                                    .contains(&(p.clone(), attr_name.to_owned()))
                         })
                         .collect()
                 } else {
@@ -2263,7 +2264,9 @@ fn resolve_cell(
                 diagnostics.push(make_e202(
                     mc.mod_id,
                     mc.op_ref,
-                    &format!("field has type {target_type}, incompatible with explicit value_type {h}"),
+                    &format!(
+                        "field has type {target_type}, incompatible with explicit value_type {h}"
+                    ),
                     mc.loc,
                 ));
                 continue;
@@ -2363,7 +2366,9 @@ fn resolve_cell(
     for &m_idx in &valid_modifiers {
         let mc = &bucket.contribs[m_idx];
         let (op_value, raw_label) = match &mc.payload {
-            CellPayload::Add(NumericOperand::Scalar(d), raw) => (ValueOp::Add(*d), format!("+{raw}")),
+            CellPayload::Add(NumericOperand::Scalar(d), raw) => {
+                (ValueOp::Add(*d), format!("+{raw}"))
+            }
             CellPayload::Multiply(NumericOperand::Scalar(f), raw) => {
                 (ValueOp::Multiply(*f), format!("*{raw}"))
             }
@@ -2413,13 +2418,17 @@ fn resolve_cell(
         _ => unreachable!(),
     };
     if let Some(node) = get_node_by_indices_mut(&mut doc.root, node_path) {
-        node.attributes.insert(attr_name.to_owned(), final_tv.clone());
+        node.attributes
+            .insert(attr_name.to_owned(), final_tv.clone());
     }
 
     // Record phase-ordered provenance steps.
     let fmt_step_val = |v: f64| -> String {
         match target_type {
-            ValueType::I32 => TypedValue::I32(v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32).display_compact(),
+            ValueType::I32 => {
+                TypedValue::I32(v.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32)
+                    .display_compact()
+            }
             ValueType::F32 => TypedValue::F32(v as f32).display_compact(),
             _ => v.to_string(),
         }

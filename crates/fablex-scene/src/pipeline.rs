@@ -871,10 +871,7 @@ impl PipelineRegistry {
         });
     }
 
-    fn without(
-        table: &SeamTable,
-        remove: impl Fn(&PipelineEntry) -> bool,
-    ) -> (SeamTable, usize) {
+    fn without(table: &SeamTable, remove: impl Fn(&PipelineEntry) -> bool) -> (SeamTable, usize) {
         let mut next = SeamTable::new();
         let mut removed = 0usize;
         for (seam, list) in table {
@@ -1227,7 +1224,10 @@ mod tests {
         );
         let traces = reg.recent_traces("economy.price", 5);
         assert_eq!(traces.len(), 1);
-        assert_eq!(traces[0].chain, "base(25) -> fees(+10) -> economy(*1.2) = 42");
+        assert_eq!(
+            traces[0].chain,
+            "base(25) -> fees(+10) -> economy(*1.2) = 42"
+        );
     }
 
     #[test]
@@ -1266,6 +1266,9 @@ mod tests {
         }
         let out = reg.evaluate("economy.price", 10.0, &ctx());
         assert_eq!(out.value, 50.0);
-        assert_eq!(out.resolution.flags & (FLAG_CLAMP_CROSSED | FLAG_NON_FINITE), 0);
+        assert_eq!(
+            out.resolution.flags & (FLAG_CLAMP_CROSSED | FLAG_NON_FINITE),
+            0
+        );
     }
 }

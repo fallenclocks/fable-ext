@@ -605,10 +605,9 @@ impl ScriptHost {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&mod_id);
-        self.shared.pipelines.set_declared_overrides(
-            &mod_id,
-            spec.manifest.pipeline_overrides.iter().cloned(),
-        );
+        self.shared
+            .pipelines
+            .set_declared_overrides(&mod_id, spec.manifest.pipeline_overrides.iter().cloned());
         {
             let order = self
                 .shared

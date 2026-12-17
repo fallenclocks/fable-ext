@@ -947,8 +947,12 @@ mod tests {
             // Row 1 (Paired): exact hash match on slot1.
             notify_game_loaded(&slot1).unwrap();
             assert_eq!(
-                host.eval_json_in_mod("keeper", "p1", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
-                    .unwrap(),
+                host.eval_json_in_mod(
+                    "keeper",
+                    "p1",
+                    "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}"
+                )
+                .unwrap(),
                 serde_json::json!([111, "paired", "paired"])
             );
 
@@ -957,8 +961,12 @@ mod tests {
             fs::copy(&slot1, &rotated).unwrap();
             notify_game_loaded(&rotated).unwrap();
             assert_eq!(
-                host.eval_json_in_mod("keeper", "p2", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
-                    .unwrap(),
+                host.eval_json_in_mod(
+                    "keeper",
+                    "p2",
+                    "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}"
+                )
+                .unwrap(),
                 serde_json::json!([111, "repaired", "repaired"])
             );
             let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
@@ -966,8 +974,12 @@ mod tests {
 
             // Cancelled save (Finalize::Discard): before-save writes .pending, save bytes stay
             // unchanged, after-save discards .pending and leaves slot1.fablex at 111.
-            host.exec_in_mod("keeper", "set_cancel", "fablex.cosave.set('gold', 999); GOLD = 999")
-                .unwrap();
+            host.exec_in_mod(
+                "keeper",
+                "set_cancel",
+                "fablex.cosave.set('gold', 999); GOLD = 999",
+            )
+            .unwrap();
             let saves_before_step1 = host
                 .eval_json_in_mod("keeper", "sb", "return SAVES")
                 .unwrap();
@@ -984,14 +996,22 @@ mod tests {
             assert!(!pending_path.exists());
             notify_game_loaded(&slot1).unwrap();
             assert_eq!(
-                host.eval_json_in_mod("keeper", "after_cancel", "return {GOLD, fablex.cosave.pairing()}")
-                    .unwrap(),
+                host.eval_json_in_mod(
+                    "keeper",
+                    "after_cancel",
+                    "return {GOLD, fablex.cosave.pairing()}"
+                )
+                .unwrap(),
                 serde_json::json!([111, "paired"])
             );
 
             // Row 3 (AdoptPending / FX-I035): killed between step 1 and step 2 after game wrote new save.
-            host.exec_in_mod("keeper", "set_adopt", "fablex.cosave.set('gold', 222); GOLD = 222")
-                .unwrap();
+            host.exec_in_mod(
+                "keeper",
+                "set_adopt",
+                "fablex.cosave.set('gold', 222); GOLD = 222",
+            )
+            .unwrap();
             let pending_path = notify_game_saving(&slot1).unwrap();
             assert!(pending_path.is_file());
             fs::write(&slot1, b"save payload version 2 after crash").unwrap();
@@ -1000,10 +1020,17 @@ mod tests {
             bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
             let host = active_script_host().unwrap();
             notify_game_loaded(&slot1).unwrap();
-            assert!(!pending_path.exists(), "pending file must be bound and removed");
+            assert!(
+                !pending_path.exists(),
+                "pending file must be bound and removed"
+            );
             assert_eq!(
-                host.eval_json_in_mod("keeper", "p3", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
-                    .unwrap(),
+                host.eval_json_in_mod(
+                    "keeper",
+                    "p3",
+                    "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}"
+                )
+                .unwrap(),
                 serde_json::json!([222, "adopted", "adopted"])
             );
             let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
@@ -1013,8 +1040,12 @@ mod tests {
             fs::write(&slot1, b"completely different save bytes").unwrap();
             notify_game_loaded(&slot1).unwrap();
             assert_eq!(
-                host.eval_json_in_mod("keeper", "p4", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
-                    .unwrap(),
+                host.eval_json_in_mod(
+                    "keeper",
+                    "p4",
+                    "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}"
+                )
+                .unwrap(),
                 serde_json::json!([222, "stale", "stale"])
             );
             let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
@@ -1032,8 +1063,12 @@ mod tests {
             let host = active_script_host().unwrap();
             notify_game_loaded(&slot1).unwrap();
             assert_eq!(
-                host.eval_json_in_mod("keeper", "p4e", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
-                    .unwrap(),
+                host.eval_json_in_mod(
+                    "keeper",
+                    "p4e",
+                    "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}"
+                )
+                .unwrap(),
                 serde_json::json!([-1, "fresh", "fresh"])
             );
 
@@ -1044,8 +1079,12 @@ mod tests {
             fs::write(&lone_save, b"brand new vanilla save").unwrap();
             notify_game_loaded(&lone_save).unwrap();
             assert_eq!(
-                host.eval_json_in_mod("keeper", "p5", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
-                    .unwrap(),
+                host.eval_json_in_mod(
+                    "keeper",
+                    "p5",
+                    "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}"
+                )
+                .unwrap(),
                 serde_json::json!([-1, "fresh", "fresh"])
             );
             shutdown_runtime();

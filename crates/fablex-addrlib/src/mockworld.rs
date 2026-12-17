@@ -536,8 +536,7 @@ impl crate::Addressing for MockAddressing {
             if kind != crate::IdKind::FieldOffset {
                 return Err(format!("'{id}' is not a field_offset ID"));
             }
-            let value_type =
-                value_type.ok_or_else(|| format!("'{id}' has no field value type"))?;
+            let value_type = value_type.ok_or_else(|| format!("'{id}' has no field value type"))?;
             return Ok(crate::FieldRef { offset, value_type });
         }
         Err(format!("ID '{id}' is not defined in the mock ID table"))

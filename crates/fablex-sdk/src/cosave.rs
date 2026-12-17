@@ -814,12 +814,12 @@ impl CoSaveStore {
                 let written_unix_ms = u64::from_le_bytes(ts_bytes);
                 let mut raw_save_hash = [0u8; 32];
                 raw_save_hash.copy_from_slice(&bytes[56..88]);
-                let save_hash =
-                    if (flags & COSAVE_FLAG_PENDING) != 0 || raw_save_hash == [0u8; 32] {
-                        None
-                    } else {
-                        Some(raw_save_hash)
-                    };
+                let save_hash = if (flags & COSAVE_FLAG_PENDING) != 0 || raw_save_hash == [0u8; 32]
+                {
+                    None
+                } else {
+                    Some(raw_save_hash)
+                };
                 let mut raw_replaces = [0u8; 32];
                 raw_replaces.copy_from_slice(&bytes[88..120]);
                 let replaces = if raw_replaces == [0u8; 32] {
@@ -1564,14 +1564,11 @@ impl CoSaveStore {
                 continue;
             }
             // First time seen missing (or a version 1 file): mark parked starting at `now - 1`.
-            let entry = self
-                .mod_ledger
-                .entry(m.clone())
-                .or_insert(ModLedgerEntry {
-                    last_seen: now - 1,
-                    schema_version: 1,
-                    parked: true,
-                });
+            let entry = self.mod_ledger.entry(m.clone()).or_insert(ModLedgerEntry {
+                last_seen: now - 1,
+                schema_version: 1,
+                parked: true,
+            });
             entry.parked = true;
             let last_seen = entry.last_seen;
             if let Some(orphan_keep_saves) = policy.orphan_keep_saves {

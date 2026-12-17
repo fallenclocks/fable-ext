@@ -308,9 +308,7 @@ impl ContentIdLedger {
     /// ID holding `raw` under `kind`.
     #[must_use]
     pub fn id_for_kind(&self, kind: &str, raw: u64) -> Option<&str> {
-        self.by_raw
-            .get(&(kind.to_owned(), raw))
-            .map(String::as_str)
+        self.by_raw.get(&(kind.to_owned(), raw)).map(String::as_str)
     }
 
     /// Number of rows across all kinds, tombstones included.
@@ -391,12 +389,7 @@ impl ContentIdLedger {
             .chain(tombstones.iter())
             .cloned()
             .collect();
-        let _ = self.allocate_kind(
-            kind,
-            all_ids.iter().map(String::as_str),
-            scheme,
-            reserved,
-        )?;
+        let _ = self.allocate_kind(kind, all_ids.iter().map(String::as_str), scheme, reserved)?;
         for id in &tombstones {
             if let Some(e) = self.ids.get_mut(id) {
                 e.tombstone = true;
@@ -422,10 +415,7 @@ impl ContentIdLedger {
         let reserved_u64: BTreeSet<u64> = reserved.iter().map(|&r| u64::from(r)).collect();
         let scheme = IdScheme::range_u32(range);
         let assigned = self.allocate_kind(KIND_ITEM, ids, &scheme, &reserved_u64)?;
-        Ok(assigned
-            .into_iter()
-            .map(|(k, v)| (k, v as u32))
-            .collect())
+        Ok(assigned.into_iter().map(|(k, v)| (k, v as u32)).collect())
     }
 
     /// Gives every ID in `ids` an engine number under `kind` and `scheme`, reusing existing
@@ -580,9 +570,13 @@ impl ContentIdLedger {
 
 fn entry_fits_scheme(id: &str, raw: u64, scheme: &IdScheme) -> bool {
     match scheme {
-        IdScheme::RangeU32 { first, last } => {
-            u32::try_from(raw).is_ok_and(|r| (RawIdRange { first: *first, last: *last }).contains(r))
-        }
+        IdScheme::RangeU32 { first, last } => u32::try_from(raw).is_ok_and(|r| {
+            (RawIdRange {
+                first: *first,
+                last: *last,
+            })
+            .contains(r)
+        }),
         IdScheme::HashU64 { algorithm } => compute_hash_u64(algorithm, id) == Ok(raw),
     }
 }
@@ -711,7 +705,12 @@ mod tests {
 
         // Global ID uniqueness across kinds (Rule 2).
         let err = l
-            .allocate_kind("item", ["oak:forge_lit"], &IdScheme::range_u32(R), &BTreeSet::new())
+            .allocate_kind(
+                "item",
+                ["oak:forge_lit"],
+                &IdScheme::range_u32(R),
+                &BTreeSet::new(),
+            )
             .unwrap_err();
         assert!(matches!(err, AllocError::KindConflict { .. }));
 

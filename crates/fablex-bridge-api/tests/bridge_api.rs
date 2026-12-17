@@ -1279,8 +1279,8 @@ fn persistence_bridge_isolates_mod_content_across_successful_failed_and_uninstal
     use std::collections::BTreeSet;
 
     use fablex_bridge_api::{
-        restore_isolated_on_load, run_isolated_save, ItemRegistration,
-        PersistedModItem, CAPABILITY_COSAVE_ISOLATION, PLACEHOLDER_CONTENT_RANGE,
+        restore_isolated_on_load, run_isolated_save, ItemRegistration, PersistedModItem,
+        CAPABILITY_COSAVE_ISOLATION, PLACEHOLDER_CONTENT_RANGE,
     };
     use fablex_sdk::{CoSaveStore, SaveSweepPolicy};
 

@@ -38,7 +38,11 @@ pub fn execute(args: &CodegenArgs) -> Result<(), String> {
         check_file_exact(&lua_path, lua_stubs.as_bytes(), &mut drift_errors);
         check_file_exact(&json_path, api_json.as_bytes(), &mut drift_errors);
         check_file_exact(&ids_lua_path, catalogue.lua.as_bytes(), &mut drift_errors);
-        check_file_exact(&ids_h_path, catalogue.c_header.as_bytes(), &mut drift_errors);
+        check_file_exact(
+            &ids_h_path,
+            catalogue.c_header.as_bytes(),
+            &mut drift_errors,
+        );
         check_file_exact(&ids_rs_path, catalogue.rust.as_bytes(), &mut drift_errors);
 
         if !drift_errors.is_empty() {
@@ -172,7 +176,11 @@ pub fn generate_id_catalogue(table: &IdTable) -> GeneratedIdCatalogue {
     );
     let _ = writeln!(c_header, "#ifndef FABLEX_IDS_H");
     let _ = writeln!(c_header, "#define FABLEX_IDS_H\n");
-    let _ = writeln!(c_header, "#define FABLEX_IDS_TABLE_VERSION {}u", table.table_version);
+    let _ = writeln!(
+        c_header,
+        "#define FABLEX_IDS_TABLE_VERSION {}u",
+        table.table_version
+    );
     let _ = writeln!(c_header, "#define FABLEX_IDS_COUNT {}u\n", table.ids.len());
     for (id, entry) in &table.ids {
         let key = id_to_const_name(id);
@@ -202,7 +210,11 @@ pub fn generate_id_catalogue(table: &IdTable) -> GeneratedIdCatalogue {
     );
     let _ = writeln!(rust, "//! Do not edit by hand; run `fablex codegen`.\n");
     let _ = writeln!(rust, "/// Version of the source `fablex-ids.json` table.");
-    let _ = writeln!(rust, "pub const TABLE_VERSION: u32 = {};", table.table_version);
+    let _ = writeln!(
+        rust,
+        "pub const TABLE_VERSION: u32 = {};",
+        table.table_version
+    );
     let _ = writeln!(rust, "/// Number of published IDs in this catalogue.");
     let _ = writeln!(rust, "pub const ID_COUNT: usize = {};\n", table.ids.len());
     for (id, entry) in &table.ids {
@@ -310,7 +322,10 @@ fn default_sdk_types_dir() -> PathBuf {
 fn default_id_table_path() -> PathBuf {
     if let Ok(cwd) = std::env::current_dir() {
         for ancestor in cwd.ancestors() {
-            let candidate = ancestor.join("data").join("addrlib").join("fablex-ids.json");
+            let candidate = ancestor
+                .join("data")
+                .join("addrlib")
+                .join("fablex-ids.json");
             if candidate.is_file() {
                 return candidate;
             }
@@ -376,7 +391,8 @@ mod tests {
 
     #[test]
     fn five_id_fixture_table_generates_five_entries_across_lua_c_and_rust() {
-        let fn_sig = serde_json::json!([{ "kind": "pattern", "pattern": "48 89 5C 24 ?? 57 48 83 EC 20" }]);
+        let fn_sig =
+            serde_json::json!([{ "kind": "pattern", "pattern": "48 89 5C 24 ?? 57 48 83 EC 20" }]);
         let field_sig = serde_json::json!([{
             "kind": "field_insn",
             "pattern": "48 83 EC 28 48 8D 05 ?? ?? ?? ?? 8B 40 ?? 48 83 C4 28 C3",
@@ -422,9 +438,13 @@ mod tests {
         }
         assert!(cat.lua.contains("f32 on Hero"));
         assert!(cat.c_header.contains("#define FABLEX_IDS_COUNT 5u"));
-        assert!(cat.c_header.contains("#define FABLEX_ID_HERO_GOLD \"hero.gold\""));
+        assert!(cat
+            .c_header
+            .contains("#define FABLEX_ID_HERO_GOLD \"hero.gold\""));
         assert!(cat.rust.contains("pub const ID_COUNT: usize = 5;"));
-        assert!(cat.rust.contains("pub const HERO_HEALTH: &str = \"hero.health\";"));
+        assert!(cat
+            .rust
+            .contains("pub const HERO_HEALTH: &str = \"hero.health\";"));
         assert!(!cat.lua.contains("\r\n"));
         assert!(!cat.c_header.contains("\r\n"));
         assert!(!cat.rust.contains("\r\n"));

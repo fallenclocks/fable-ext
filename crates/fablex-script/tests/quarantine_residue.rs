@@ -285,7 +285,10 @@ fn assert_loaded_before_quarantine(h: &Harness) {
 }
 
 fn assert_zero_residue_for_dirty_and_clean_untouched(h: &Harness) {
-    assert_eq!(h.host.mod_status("dirty_mod"), Some(ModVmStatus::Quarantined));
+    assert_eq!(
+        h.host.mod_status("dirty_mod"),
+        Some(ModVmStatus::Quarantined)
+    );
     assert_eq!(h.host.mod_status("clean_mod"), Some(ModVmStatus::Active));
 
     // 1. CallbackMultiplexer: only clean_mod remains.
@@ -299,8 +302,14 @@ fn assert_zero_residue_for_dirty_and_clean_untouched(h: &Harness) {
     // 3. ModScheduler: dirty_mod has 0 timers and 0 tasks; clean_mod keeps its 1 timer.
     let stats = h.host.frame_stats();
     let dirty_stats = stats.iter().find(|s| s.mod_id == "dirty_mod").unwrap();
-    assert_eq!(dirty_stats.timers, 0, "dirty_mod timers leaked after quarantine");
-    assert_eq!(dirty_stats.tasks, 0, "dirty_mod tasks leaked after quarantine");
+    assert_eq!(
+        dirty_stats.timers, 0,
+        "dirty_mod timers leaked after quarantine"
+    );
+    assert_eq!(
+        dirty_stats.tasks, 0,
+        "dirty_mod tasks leaked after quarantine"
+    );
     let clean_stats = stats.iter().find(|s| s.mod_id == "clean_mod").unwrap();
     assert_eq!(clean_stats.timers, 1);
 
@@ -310,7 +319,11 @@ fn assert_zero_residue_for_dirty_and_clean_untouched(h: &Harness) {
     let outcome = h
         .host
         .evaluate_pipeline("economy.price", 100.0, &HookContext::tick(1.0 / 60.0));
-    assert!((outcome.value - 110.0).abs() < 1e-9, "got {}", outcome.value);
+    assert!(
+        (outcome.value - 110.0).abs() < 1e-9,
+        "got {}",
+        outcome.value
+    );
 
     // 5. InteropRegistry: dirty_mod's interface removed; clean_mod's remains.
     let interfaces = h.host.interop().list();
@@ -438,7 +451,10 @@ fn supervisor_escalated_quarantine_leaves_zero_residue_across_every_registry() {
 
     // Strike 1 + Strike 2 -> Suspended (hot quarantine: leases released, hooks still attached).
     let _ = h.host.event_bus().emit("trigger.boom", &json!({}));
-    assert_eq!(h.host.supervisor_state("dirty_mod"), SupervisorState::Running);
+    assert_eq!(
+        h.host.supervisor_state("dirty_mod"),
+        SupervisorState::Running
+    );
     let _ = h.host.event_bus().emit("trigger.boom", &json!({}));
     assert!(matches!(
         h.host.supervisor_state("dirty_mod"),
@@ -449,7 +465,10 @@ fn supervisor_escalated_quarantine_leaves_zero_residue_across_every_registry() {
     h.host.run_frame(1.0 / 60.0);
     h.host.run_frame(1.0 / 60.0);
     h.host.run_frame(1.0 / 60.0);
-    assert_eq!(h.host.supervisor_state("dirty_mod"), SupervisorState::Running);
+    assert_eq!(
+        h.host.supervisor_state("dirty_mod"),
+        SupervisorState::Running
+    );
 
     // Second strike storm exceeds max_suspensions = 1 -> full Quarantine!
     let _ = h.host.event_bus().emit("trigger.boom", &json!({}));

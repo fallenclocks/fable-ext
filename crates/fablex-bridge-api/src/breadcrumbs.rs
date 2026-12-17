@@ -246,8 +246,7 @@ impl Arena {
     pub fn header_compatible(&self) -> bool {
         let magic = self.magic.load(Ordering::Acquire);
         let version = self.version.load(Ordering::Acquire);
-        (magic == 0 && version == 0)
-            || (magic == BREADCRUMB_MAGIC && version == BREADCRUMB_VERSION)
+        (magic == 0 && version == 0) || (magic == BREADCRUMB_MAGIC && version == BREADCRUMB_VERSION)
     }
 
     /// Finds or claims the ring of thread `tid` (never 0). Cache the result in a

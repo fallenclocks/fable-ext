@@ -234,7 +234,10 @@ fn single_script_error_keeps_running_and_storm_suspends_skips_pipelines_then_qua
     assert_eq!(host.mod_status("stormy"), Some(ModVmStatus::Active));
     assert_eq!(host.leases().all().len(), 1);
     let ctx = fablex_bridge_api::HookContext::new(fablex_bridge_api::HookPoint::Tick);
-    assert_eq!(host.evaluate_pipeline("economy.price", 100.0, &ctx).value, 110.0);
+    assert_eq!(
+        host.evaluate_pipeline("economy.price", 100.0, &ctx).value,
+        110.0
+    );
 
     // Frames 2 & 3: one_shot runs cleanly; stormy hits strike 3 -> Suspended until frame 603,
     // its lease is released, and its pipeline contribution is skipped while suspended!
@@ -243,7 +246,10 @@ fn single_script_error_keeps_running_and_storm_suspends_skips_pipelines_then_qua
     assert_eq!(host.mod_status("one_shot"), Some(ModVmStatus::Active));
     assert_eq!(eval(&host, "one_shot", "ticks"), json!(3));
     assert_eq!(host.mod_status("stormy"), Some(ModVmStatus::Suspended));
-    assert!(host.leases().all().is_empty(), "suspension must release leases");
+    assert!(
+        host.leases().all().is_empty(),
+        "suspension must release leases"
+    );
     assert_eq!(
         host.evaluate_pipeline("economy.price", 100.0, &ctx).value,
         100.0,
