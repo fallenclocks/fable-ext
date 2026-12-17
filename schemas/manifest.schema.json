@@ -9,8 +9,7 @@
     "schema_version",
     "mod_id",
     "name",
-    "version",
-    "abi_version"
+    "version"
   ],
   "properties": {
     "schema_version": {
@@ -34,7 +33,11 @@
     },
     "abi_version": {
       "$ref": "#/$defs/abiVersion",
-      "description": "Target FableExt C ABI version (major.minor or major.minor.patch, e.g. \"0.1\" or \"0.1.0\"). Syntax-validated here; runtime compatibility is negotiated by fablex-scene (FX-E108)."
+      "description": "Optional target FableExt C ABI version (major.minor or major.minor.patch, e.g. \"0.3\"). Checked only for mods that ship Tier 3 native plugins (tiers.plugins); Lua and data mods may omit it."
+    },
+    "requires_fablex": {
+      "$ref": "#/$defs/semverReq",
+      "description": "Optional SemVer requirement matched against the running FableExt version (e.g. \">=0.2.0\"). Checked before strict manifest parsing so older runtimes ask the player to update FableExt (FX-E116)."
     },
     "author": {
       "type": "string",

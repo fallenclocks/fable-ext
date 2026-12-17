@@ -766,3 +766,166 @@ fn asset_strikes_report_and_reset_flag() {
         "expected no asset_strikes warning after reset"
     );
 }
+
+#[test]
+fn doctor_reports_proxy_load_error_126_in_plain_words() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let logs = game.join("FableExtMods/_runtime/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("proxy_boot.txt"),
+        "ts_unix=1765980500 boot_path=iat load_err=126 bootstrap_found=0 bootstrap_rc=none core_path=C:\\Games\\Fable\\FableExtMods\\_bin\\fablex_core.dll\n",
+    )
+    .unwrap();
+
+    let report = doctor(&game);
+    assert!(!report.ok);
+    assert!(report.proxy_boot.is_some());
+    let boot = check(&report, "boot_status");
+    assert_eq!(boot.status, Status::Fail);
+    assert!(
+        boot.title
+            .to_ascii_lowercase()
+            .contains("the proxy ran but the core did not start"),
+        "{:?}",
+        boot.title
+    );
+    let details = boot.details.join(" ");
+    assert!(details.contains("126"), "{details}");
+    assert!(details.contains("missing"), "{details}");
+    assert!(details.contains("fablex_core.dll"), "{details}");
+}
+
+#[test]
+fn doctor_reports_last_boot_and_boot_loop_guard_with_blamed_mod() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let logs = game.join("FableExtMods/_runtime/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("proxy_boot.txt"),
+        "ts_unix=1765980100 boot_path=iat load_err=0 bootstrap_found=1 bootstrap_rc=0 core_path=C:\\Games\\Fable\\FableExtMods\\_bin\\fablex_core.dll\n",
+    )
+    .unwrap();
+    fs::write(
+        logs.join("last_boot.json"),
+        serde_json::json!({
+            "schema": "fablex.last-boot/1",
+            "ts_unix": 1765980105,
+            "fablex_version": "0.1.0",
+            "fablex_commit": "abc1234",
+            "runtime": "fablex",
+            "exe": "Fable.exe",
+            "stage1_trigger": "present",
+            "safe_mode": "off",
+            "boot_loop_guarded": false,
+            "boot_loop_unfinished_starts": 0,
+            "loaded_mods": ["good_mod"],
+            "disabled_mods": {}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let ok_report = doctor(&game);
+    assert!(ok_report.last_boot.is_some());
+    let boot_ok = check(&ok_report, "boot_status");
+    assert_eq!(boot_ok.status, Status::Ok);
+    assert!(boot_ok.details.join(" ").contains("1765980105"));
+
+    // Now simulate boot-loop guard + a crash bundle blaming `crashy_native`.
+    let crashes = game.join("FableExtMods/_runtime/crash_reports");
+    fs::create_dir_all(&crashes).unwrap();
+    let zip_path = crashes.join("crash_report_1765980100000.zip");
+    {
+        let file = fs::File::create(&zip_path).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("attribution.json", opts).unwrap();
+        use std::io::Write as _;
+        zw.write_all(br#"{"error_code":"FX-E405","mod_id":"crashy_native"}"#)
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    fs::write(
+        logs.join("last_boot.json"),
+        serde_json::json!({
+            "schema": "fablex.last-boot/1",
+            "ts_unix": 1765980110,
+            "fablex_version": "0.1.0",
+            "runtime": "fablex",
+            "exe": "Fable.exe",
+            "stage1_trigger": "present",
+            "safe_mode": "no_native",
+            "boot_loop_guarded": true,
+            "boot_loop_unfinished_starts": 2,
+            "loaded_mods": ["good_mod"],
+            "disabled_mods": {"crashy_native": ["FX-W080"]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let guarded_report = doctor(&game);
+    let boot_warn = check(&guarded_report, "boot_status");
+    assert_eq!(boot_warn.status, Status::Warn);
+    assert_eq!(
+        boot_warn.title,
+        "FableExt started without native mods because the last starts did not finish"
+    );
+    assert!(
+        boot_warn.details.join(" ").contains("crashy_native"),
+        "{:?}",
+        boot_warn.details
+    );
+}
+
+#[test]
+fn doctor_names_missing_native_plugin_dll_and_passes_when_helper_present() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let mod_dir = game.join("FableExtMods/plugin_mod");
+    let plugins_dir = mod_dir.join("plugins");
+    fs::create_dir_all(&plugins_dir).unwrap();
+    fs::write(
+        mod_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "mod_id": "plugin_mod",
+            "name": "Plugin Mod",
+            "version": "1.0.0",
+            "abi_version": "0.3",
+            "tiers": { "plugins": ["plugins/plugin_mod.dll"] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        plugins_dir.join("plugin_mod.dll"),
+        fablex_scene::dll_deps::build_synthetic_pe64_with_imports(&[
+            "KERNEL32.dll",
+            "missing_helper_280.dll",
+        ]),
+    )
+    .unwrap();
+
+    let bad = doctor(&game);
+    assert!(!bad.ok);
+    let dep = check(&bad, "native_dll_deps");
+    assert_eq!(dep.status, Status::Fail);
+    assert!(
+        dep.details.join(" ").contains("missing_helper_280.dll"),
+        "{:?}",
+        dep.details
+    );
+
+    // Putting the helper DLL beside the plugin clears the doctor check (`#279` + `#280`).
+    fs::write(plugins_dir.join("missing_helper_280.dll"), b"helper").unwrap();
+    let ok_rep = doctor(&game);
+    assert!(
+        !ok_rep.checks.iter().any(|c| c.id == "native_dll_deps"),
+        "helper beside plugin should satisfy doctor: {:?}",
+        ok_rep.checks
+    );
+}

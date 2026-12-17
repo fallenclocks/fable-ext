@@ -14,6 +14,7 @@ pub mod content;
 pub mod content_ids;
 pub mod data_doc;
 pub mod diagnostics;
+pub mod dll_deps;
 pub mod load_order;
 pub mod manifest;
 pub mod multiplexer;
@@ -62,10 +63,10 @@ pub use load_order::{
 pub use manifest::{
     is_valid_contract_name, is_valid_interface_name, parse_semver_req, parse_strict_semver,
     split_interface_name, AbiVersion, CoSaveManifestConfig, ContentRating, ContractsManifestConfig,
-    LuaLimits, ModManifest, TiersConfig, DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL,
-    DEFAULT_LUA_MAX_INSTRUCTIONS_PER_TICK, DEFAULT_LUA_MAX_MEMORY_BYTES, MANIFEST_SCHEMA_VERSION,
-    MAX_INTERFACE_ENTRIES, MAX_LUA_RUN_MS, MIN_LUA_MAX_INSTRUCTIONS_PER_CALL,
-    MIN_LUA_MAX_INSTRUCTIONS_PER_TICK, MIN_LUA_MAX_MEMORY_BYTES,
+    LuaLimits, ManifestParseOptions, ModManifest, TiersConfig,
+    DEFAULT_LUA_MAX_INSTRUCTIONS_PER_CALL, DEFAULT_LUA_MAX_INSTRUCTIONS_PER_TICK,
+    DEFAULT_LUA_MAX_MEMORY_BYTES, MANIFEST_SCHEMA_VERSION, MAX_INTERFACE_ENTRIES, MAX_LUA_RUN_MS,
+    MIN_LUA_MAX_INSTRUCTIONS_PER_CALL, MIN_LUA_MAX_INSTRUCTIONS_PER_TICK, MIN_LUA_MAX_MEMORY_BYTES,
 };
 pub use multiplexer::CallbackMultiplexer;
 pub use patch::{
@@ -87,8 +88,8 @@ pub use selector::{
     get_node_by_indices, get_node_by_indices_mut, AttrPredicate, KeyedPath, PathSegment,
 };
 pub use solver::{
-    discover_mods_dir, generate_valid_load_orders, parse_game_build_semver, DiscoveredMods,
-    LoadOrderInput, LoadOrderSolver, ModCandidate, ResolvedMod, SolveOptions, SolvedLoadOrder,
-    PHASE0_DOMAIN_VERSION,
+    discover_mods_dir, discover_mods_dir_with_options, generate_valid_load_orders,
+    parse_game_build_semver, DiscoveredMods, LoadOrderInput, LoadOrderSolver, ModCandidate,
+    ResolvedMod, SolveOptions, SolvedLoadOrder, PHASE0_DOMAIN_VERSION,
 };
 pub use vfs::{VfsLayer, VfsRegistry};

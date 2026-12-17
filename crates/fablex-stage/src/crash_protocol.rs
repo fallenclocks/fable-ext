@@ -83,6 +83,10 @@ pub struct CrashBundleData {
     pub causal_json: Option<String>,
     /// Optional flight recorder chunks (`chunk_*.jsonl`) collected from `_runtime/flight/` (`F-77`).
     pub flight_chunks: Vec<(String, Vec<u8>)>,
+    /// Optional proxy breadcrumb (`_runtime/logs/proxy_boot.txt`, `#276`).
+    pub proxy_boot_txt: Option<String>,
+    /// Optional last completed Stage 1 summary (`_runtime/logs/last_boot.json`, `#276`).
+    pub last_boot_json: Option<String>,
 }
 
 /// Single fixed-size entry inside the lock-free shared-memory 250-log ring buffer.
@@ -469,6 +473,8 @@ impl CrashSharedMemory {
             recent_logs: logs,
             causal_json: None,
             flight_chunks: Vec::new(),
+            proxy_boot_txt: None,
+            last_boot_json: None,
         }
     }
 }
@@ -671,6 +677,20 @@ pub fn pack_crash_report_zip(
         writer.write_all(causal_json.as_bytes())?;
     }
 
+    if let Some(ref proxy_boot) = data.proxy_boot_txt {
+        writer
+            .start_file("proxy_boot.txt", opts)
+            .map_err(io::Error::other)?;
+        writer.write_all(proxy_boot.as_bytes())?;
+    }
+
+    if let Some(ref last_boot) = data.last_boot_json {
+        writer
+            .start_file("last_boot.json", opts)
+            .map_err(io::Error::other)?;
+        writer.write_all(last_boot.as_bytes())?;
+    }
+
     for (chunk_name, chunk_bytes) in &data.flight_chunks {
         let clean = Path::new(chunk_name)
             .file_name()
@@ -802,6 +822,7 @@ pub(crate) mod win_host {
         // (Cyberpunk: a __try around its render loop) catch it there and never reach the
         // unhandled-exception filter, so take the dump now, while the context is intact.
         if is_fatal_code(exception_code) {
+            crate::runtime_log::flush_crash_best_effort();
             capture_dump(shm);
         }
     }
@@ -1231,6 +1252,7 @@ pub(crate) mod win_host {
                 }
             }
 
+            crate::runtime_log::flush_crash_best_effort();
             capture_dump(shm);
         }
 

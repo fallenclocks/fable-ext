@@ -146,11 +146,14 @@ At startup FableExt uses the **readable table with the highest `table_version`**
 }
 ```
 
-Resolution order at startup, per ID:
+Resolution order at startup, per ID (policy `VerifiedOnce`):
 
-1. **Known build** (EXE hash listed): the stored RVA, after a bounds check.
-2. **Seen before on this machine**: `_runtime/addrlib/<sha256>.json` from an earlier scan, including IDs that failed, so a broken ID is not rescanned on every launch.
-3. **Scan** (an unknown build the table has not caught up with, or an ID the known build has no valid offset for): each signature is tried in order. The first one that matches **exactly once** wins. A pattern that matches twice is rejected (`FX-E303`), never guessed.
+1. **Verified snapshot fast path (repeat launches):** Once a full verification pass has succeeded for the exact `(exe_sha256, table_fingerprint)` pair, its verified RVAs and short byte snapshots are saved in `_runtime/addrlib/<sha256>.verified.json`. Subsequent launches perform **zero full code sweeps**: each ID only runs its constant-time target-kind check (including `.pdata` function-start validation) and verifies the bytes at the resolved RVA still match. Any byte mismatch, new game build, new table fingerprint, or `ignore_cache` (used by `fablex doctor` and the self-test) triggers a fresh full verification pass.
+2. **Known build (EXE hash listed):** The stored RVA is checked against the target kind (for `function` IDs, executable section plus `.pdata` function-start verification — mid-function addresses are refused, while leaf functions with no unwind entry remain accepted) and, on the first launch for that `(exe_sha256, table_fingerprint)`, cross-checked against all signatures in a single batched pass. If a listed build omits an offset for a newly added ID (or its stored offset fails validation), FableExt falls back to scanning its signatures once and caches the result.
+3. **Cached build (seen before on this machine):** `_runtime/addrlib/<sha256>.json` stores RVAs and failed IDs from an earlier scan so broken IDs are not rescanned on every launch. Cached addresses still go through the target-kind and `.pdata` function-start check, so a stale mid-function address written by an older version is refused.
+4. **Batched scan (unknown build or unverified first launch):** All needed patterns, C-strings, RIP-relative `lea` references, and RTTI vtables are swept in **one pass per section** using SIMD rare-byte scanning (`memchr`) across a capped number of scoped threads (no global thread pool). Every signature must match **exactly once** and land on a valid target start; a pattern that matches twice is rejected (`FX-E303`), never guessed. Startup logs one summary line with resolve time (`ms`), full passes, and table/cache/scan counts.
+
+For listed builds, `fablex addrlib validate <table.json> --exe <game.exe>` also checks that every listed `function` row for that EXE points to a real function start in `.pdata`.
 
 Signature kinds:
 

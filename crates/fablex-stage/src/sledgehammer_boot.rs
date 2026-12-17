@@ -22,6 +22,7 @@
 //! FableExt's own boot path stays compiled in and is the default.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
@@ -53,6 +54,11 @@ const BOOT_PATH_ENV: &str = "FABLEX_PROXY_BOOT";
 
 /// The staged boot of this process, once `[core] runtime = "sledgehammer"` has booted.
 static BOOT: Mutex<Option<Arc<StagedBoot<FablexFramework>>>> = Mutex::new(None);
+
+/// Set while the `ExitProcess` hook drives `StagedBoot::shutdown()` so `FablexFramework::shutdown`
+/// runs the lightweight process-exit path (`#272`: flush saves/logs, no unhooking or DLL unload)
+/// instead of full in-process teardown.
+static PROCESS_EXITING: AtomicBool = AtomicBool::new(false);
 
 fn boot_slot() -> MutexGuard<'static, Option<Arc<StagedBoot<FablexFramework>>>> {
     BOOT.lock().unwrap_or_else(|e| e.into_inner())
@@ -111,16 +117,17 @@ pub(crate) fn stage0(mods_dir: PathBuf) -> Result<(), String> {
             boot.on_present(dt);
         }
     })));
-    let weak = Arc::downgrade(&boot);
+    let weak_exit = Arc::downgrade(&boot);
     frame::set_exit_callback(Some(Arc::new(move || {
-        if !runtime::log_process_exit() {
-            return;
+        // #272: transition StagedBoot to NotBooted and run process_exit_locked (apply queued
+        // saves, dispatch on_shutdown, flush logs/co-saves, skip unhooking and plugin unloading).
+        if let Some(boot) = weak_exit.upgrade() {
+            PROCESS_EXITING.store(true, Ordering::Release);
+            boot.shutdown();
+            PROCESS_EXITING.store(false, Ordering::Release);
+        } else {
+            let _ = runtime::process_exit_locked();
         }
-        if let Some(boot) = weak.upgrade() {
-            boot.on_process_exit();
-        }
-        // A faulted boot no longer calls `shutdown`: unload whatever is still loaded.
-        let _ = runtime::shutdown_runtime_locked();
     })));
     info!("FableExt Stage 0 complete on the Sledgehammer runtime; waiting for the first Present");
     Ok(())
@@ -310,6 +317,9 @@ fn to_bridge_identity(id: &sledgehammer_rt::BuildIdentity) -> forzatech_bridge::
 impl Framework for FablexFramework {
     fn stage0(&mut self, cx: &Stage0Context<'_>) -> Result<(), String> {
         let mut slot = runtime::lock_runtime();
+        if slot.as_ref().is_some_and(runtime::StageRuntime::is_exited) {
+            let _ = slot.take();
+        }
         if slot.is_some() {
             return Err("FableExt's own runtime is already booted in this process".to_owned());
         }
@@ -363,7 +373,11 @@ impl Framework for FablexFramework {
     }
 
     fn shutdown(&mut self) {
-        let _ = runtime::shutdown_runtime_locked();
+        if PROCESS_EXITING.load(Ordering::Acquire) {
+            let _ = runtime::process_exit_locked();
+        } else {
+            let _ = runtime::shutdown_runtime_locked();
+        }
     }
 
     fn event(&mut self, event: &BootEvent<'_>) {

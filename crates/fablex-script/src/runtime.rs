@@ -1,6 +1,6 @@
 //! Shared host runtime state, per-mod handle registry, and quarantine teardown.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -20,6 +20,41 @@ use crate::frame::{Fault, FrameEvent, FrameState, SupervisorAction, SupervisorSt
 use crate::interop::{InteropError, InteropRegistry, ProviderKind};
 use crate::sandbox::{classify_lua_error, in_frame_mode, LuaExecOutcome, QuotaState};
 use crate::scheduler::ModScheduler;
+
+/// Maximum number of `fablex.log.*` entries retained in memory for the overlay console (#268).
+pub const MAX_CONSOLE_LOG_LINES: usize = 4_096;
+
+/// Bounded ring buffer of `fablex.log.*` entries with a monotonic cursor sequence.
+#[derive(Debug, Default)]
+pub(crate) struct BoundedLogBuffer {
+    pub(crate) entries: VecDeque<ScriptLogEntry>,
+    pub(crate) total_pushed: usize,
+}
+
+impl BoundedLogBuffer {
+    pub(crate) fn push(&mut self, entry: ScriptLogEntry) {
+        if self.entries.len() >= MAX_CONSOLE_LOG_LINES {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(entry);
+        self.total_pushed = self.total_pushed.saturating_add(1);
+    }
+
+    pub(crate) fn since(&self, cursor: usize) -> (Vec<ScriptLogEntry>, usize) {
+        let oldest_seq = self.total_pushed.saturating_sub(self.entries.len());
+        let start = if cursor > self.total_pushed {
+            0
+        } else {
+            cursor.saturating_sub(oldest_seq)
+        };
+        let slice = self.entries.iter().skip(start).cloned().collect();
+        (slice, self.total_pushed)
+    }
+
+    pub(crate) fn all(&self) -> Vec<ScriptLogEntry> {
+        self.entries.iter().cloned().collect()
+    }
+}
 
 /// Structured log entry emitted from Lua via `fablex.log.*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,7 +226,7 @@ pub(crate) struct HostShared {
     /// Number of diagnostics removed by `take_diagnostics`. Only changed while the
     /// `diagnostics` lock is held, so `drained + len` is a monotonic sequence number.
     pub diagnostics_drained: std::sync::atomic::AtomicU64,
-    pub logs: Mutex<Vec<ScriptLogEntry>>,
+    pub(crate) logs: Mutex<BoundedLogBuffer>,
     pub addressing: RwLock<Option<Arc<dyn fablex_addrlib::Addressing>>>,
     /// Game-time clock for timers and tasks, in microseconds. Advanced by each frame's
     /// `dt`, so it stops while the game is not presenting frames.
@@ -265,7 +300,7 @@ impl HostShared {
             save_disabled: RwLock::new(BTreeSet::new()),
             diagnostics: Mutex::new(Vec::new()),
             diagnostics_drained: std::sync::atomic::AtomicU64::new(0),
-            logs: Mutex::new(Vec::new()),
+            logs: Mutex::new(BoundedLogBuffer::default()),
             addressing: RwLock::new(None),
             clock_us: AtomicU64::new(0),
             soft_overruns: Mutex::new(Vec::new()),
@@ -438,11 +473,15 @@ impl HostShared {
 
     pub fn record_log(&self, mod_id: &str, level: &'static str, message: String) {
         match level {
-            "trace" => tracing::trace!(mod_id, %message, "fablex.log"),
-            "debug" => tracing::debug!(mod_id, %message, "fablex.log"),
-            "info" => tracing::info!(mod_id, %message, "fablex.log"),
-            "warn" => tracing::warn!(mod_id, %message, "fablex.log"),
-            _ => tracing::error!(mod_id, %message, "fablex.log"),
+            "trace" => {
+                tracing::trace!(target: "fablex_lua_mod_log", mod_id, %message, "fablex.log")
+            }
+            "debug" => {
+                tracing::debug!(target: "fablex_lua_mod_log", mod_id, %message, "fablex.log")
+            }
+            "info" => tracing::info!(target: "fablex_lua_mod_log", mod_id, %message, "fablex.log"),
+            "warn" => tracing::warn!(target: "fablex_lua_mod_log", mod_id, %message, "fablex.log"),
+            _ => tracing::error!(target: "fablex_lua_mod_log", mod_id, %message, "fablex.log"),
         }
         self.logs
             .lock()

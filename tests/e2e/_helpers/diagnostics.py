@@ -20,6 +20,8 @@ LOCKED_FX_ERROR_CODES: tuple[str, ...] = (
     "FX-E113",
     "FX-E114",
     "FX-E115",
+    "FX-E116",
+    "FX-E117",
     # FX-E2xx (VFS & Patch Conflicts)
     "FX-E201",
     "FX-E202",
@@ -67,6 +69,7 @@ LOCKED_FX_ERROR_CODES: tuple[str, ...] = (
     "FX-E404",
     "FX-E405",
     "FX-E406",
+    "FX-W406",
     "FX-E407",
     # FX-?6xx (Character Registries; the letter is the default severity)
     "FX-E601",
@@ -110,7 +113,7 @@ MANDATORY_DIAG_FIELDS: tuple[str, ...] = (
 
 VALID_SEVERITIES: frozenset[str] = frozenset({"error", "warning", "info"})
 
-_CODE_RE = re.compile(r"\AFX-(?:E[1-4][0-9]{2}|[EWI]6[0-9]{2})\Z")
+_CODE_RE = re.compile(r"\AFX-(?:[EWI][1-4][0-9]{2}|[EWI]6[0-9]{2})\Z")
 
 
 def _is_exact_int(value: Any) -> bool:

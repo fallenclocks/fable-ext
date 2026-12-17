@@ -8,10 +8,19 @@ pub const FABLEX_ABI_MAJOR: u32 = 0;
 
 /// Minor version of the FableExt Tier 3 C ABI.
 ///
-/// While the major version is `0`, a minor bump is a breaking change and plugins must match it
-/// exactly. Purely additive fields need no bump: they are detected through `struct_size`.
-/// From `1.x` on, minor bumps are additive and older plugins keep working.
+/// Purely additive host functions are appended at the end of `FablexHostApi` and detected
+/// via `struct_size`. The host accepts native plugins within the inclusive supported range
+/// [`FABLEX_ABI_MIN_MAJOR`].[`FABLEX_ABI_MIN_MINOR`]..=[`FABLEX_ABI_MAJOR`].[`FABLEX_ABI_MINOR`].
 pub const FABLEX_ABI_MINOR: u32 = 3;
+
+/// Oldest Tier 3 C ABI major version this host still accepts.
+///
+/// Keeping a declared minimum allows `1.0` to continue accepting plugins built for the last
+/// `0.x` ABI without forcing rebuilds.
+pub const FABLEX_ABI_MIN_MAJOR: u32 = 0;
+
+/// Oldest Tier 3 C ABI minor version this host still accepts (paired with [`FABLEX_ABI_MIN_MAJOR`]).
+pub const FABLEX_ABI_MIN_MINOR: u32 = 3;
 
 /// Packed `0.1` version (`(0 << 16) | 1`) for `0.x-experimental` RPG domain vtables.
 ///
@@ -132,11 +141,68 @@ pub const fn unpack_domain_version(packed: u32) -> (u16, u16) {
     ((packed >> 16) as u16, (packed & 0xFFFF) as u16)
 }
 
+/// Outcome of comparing a native plugin's target ABI against the host's supported range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbiCompatibility {
+    /// Plugin ABI lies inside `(min_major, min_minor)..=(host_major, host_minor)`.
+    Compatible,
+    /// Plugin ABI is older than the host's minimum supported ABI ("update the mod").
+    PluginTooOld,
+    /// Plugin ABI is newer than the host's current ABI ("update FableExt").
+    HostTooOld,
+}
+
+/// Compares a plugin targeting `(plugin_major, plugin_minor)` against an inclusive supported
+/// range `(min_major, min_minor)..=(host_major, host_minor)`.
+#[must_use]
+pub const fn check_abi_range(
+    plugin_major: u32,
+    plugin_minor: u32,
+    min_major: u32,
+    min_minor: u32,
+    host_major: u32,
+    host_minor: u32,
+) -> AbiCompatibility {
+    if plugin_major < min_major || (plugin_major == min_major && plugin_minor < min_minor) {
+        AbiCompatibility::PluginTooOld
+    } else if plugin_major > host_major || (plugin_major == host_major && plugin_minor > host_minor)
+    {
+        AbiCompatibility::HostTooOld
+    } else {
+        AbiCompatibility::Compatible
+    }
+}
+
+/// Checks a native plugin's ABI `(plugin_major, plugin_minor)` against this host's supported
+/// range [`FABLEX_ABI_MIN_MAJOR`].[`FABLEX_ABI_MIN_MINOR`]..=[`FABLEX_ABI_MAJOR`].[`FABLEX_ABI_MINOR`].
+#[must_use]
+pub const fn check_abi_for_host(plugin_major: u32, plugin_minor: u32) -> AbiCompatibility {
+    check_abi_range(
+        plugin_major,
+        plugin_minor,
+        FABLEX_ABI_MIN_MAJOR,
+        FABLEX_ABI_MIN_MINOR,
+        FABLEX_ABI_MAJOR,
+        FABLEX_ABI_MINOR,
+    )
+}
+
+/// Returns `true` if a native plugin targeting `(plugin_major, plugin_minor)` is accepted
+/// by this host's supported ABI range.
+#[must_use]
+pub const fn is_abi_compatible_for_host(plugin_major: u32, plugin_minor: u32) -> bool {
+    matches!(
+        check_abi_for_host(plugin_major, plugin_minor),
+        AbiCompatibility::Compatible
+    )
+}
+
 /// Returns `true` if a plugin targeting `(plugin_major, plugin_minor)` is compatible
 /// with a host exposing `(host_major, host_minor)`.
 ///
 /// Compatibility requires matching major versions. For `0.x` (unstable) the minor versions
 /// must match exactly; from `1.x` on, the host minor must be at least the plugin's.
+/// Prefer [`check_abi_for_host`] when checking against this host's declared supported range.
 #[must_use]
 pub const fn is_abi_compatible(
     plugin_major: u32,

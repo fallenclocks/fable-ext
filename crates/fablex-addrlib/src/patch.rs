@@ -147,7 +147,9 @@ mod tests {
         assert!(regenerate(&table, &target, &new).is_err());
         assert!(patch(&table, &target, &new, None, &opts).is_err());
         let (updated, report) = patch(&table, &target, &new, Some(&old), &opts).unwrap();
-        assert_eq!(report.count(PatchStatus::Repaired), 3);
+        // #156/#297: game.zeta's stale mid-function offset is rejected at scan time and
+        // automatically repaired alongside alpha, beta, and global (4 total).
+        assert_eq!(report.count(PatchStatus::Repaired), 4);
         let baseline = report.baseline.unwrap();
         assert_eq!(baseline.exe_sha256, previous);
         assert_eq!(baseline.steam_build_id, Some(100));
@@ -200,14 +202,19 @@ mod tests {
             .iter()
             .any(|c| c.target == expected(&pair, "game.delta")));
 
-        // zeta still "resolves", but four bytes into its function: caught by the check.
+        // #156/#297: zeta's stale signature lands 4 bytes into its function and is now
+        // rejected directly by `TargetKind::Function.check`, allowing automatic repair.
         let zeta = entry(&report, "game.zeta");
-        assert_eq!(zeta.status, PatchStatus::Suspect, "{zeta:#?}");
-        assert!(zeta.checks.iter().any(|c| c.contains("function start")));
+        assert_eq!(zeta.status, PatchStatus::Repaired, "{zeta:#?}");
+        assert!(zeta
+            .attempts
+            .iter()
+            .any(|a| a.contains("not a function start")));
         let best = &zeta.repair.as_ref().unwrap().candidates[0];
         assert_eq!(best.target, expected(&pair, "game.zeta"));
+        assert_eq!(zeta.new_rva, Some(expected(&pair, "game.zeta")));
 
-        assert_eq!(report.needs_attention, 2);
+        assert_eq!(report.needs_attention, 1);
         assert_eq!(report.table_version_after, table.table_version + 1);
         assert!(updated.builds.contains_key(&sha(&pair.new)));
         assert!(!updated.builds[&sha(&pair.new)]

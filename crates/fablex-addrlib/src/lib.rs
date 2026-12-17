@@ -77,7 +77,8 @@ pub use pe::{PeImage, PeLayout, PeSection, RuntimeFunction};
 #[cfg(feature = "patch-tools")]
 pub use regen::{regenerate, DiffEntry, DiffReport, DiffStatus, NewBuild};
 pub use resolver::{
-    resolve, CacheFile, Resolution, ResolveFailure, ResolveOptions, Resolved, ResolvedSource,
+    resolve, resolve_with_policy, CacheFile, Resolution, ResolveFailure, ResolveOptions,
+    ResolvePolicy, ResolveStats, Resolved, ResolvedSource, VerifiedCacheFile,
 };
 pub use rtti::{enumerate_classes, RttiClass, RttiVtable};
 pub use rva::Rva;

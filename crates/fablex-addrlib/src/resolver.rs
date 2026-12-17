@@ -8,8 +8,8 @@ use crate::pe::PeImage;
 use crate::table::IdTable;
 
 pub use sledgehammer_scan::resolver::{
-    missing_ids, CacheFile, Resolution, ResolveFailure, ResolveOptions, Resolved, ResolvedSource,
-    CACHE_FORMAT,
+    missing_ids, CacheFile, Resolution, ResolveFailure, ResolveOptions, ResolvePolicy,
+    ResolveStats, Resolved, ResolvedSource, VerifiedCacheFile, CACHE_FORMAT, VERIFIED_CACHE_FORMAT,
 };
 
 fn with_fx_codes(mut failure: ResolveFailure) -> ResolveFailure {
@@ -18,7 +18,7 @@ fn with_fx_codes(mut failure: ResolveFailure) -> ResolveFailure {
 }
 
 /// Scans one ID's signatures in order; the first that resolves (uniquely, and to the
-/// right kind of section) wins.
+/// right kind of section and function start) wins.
 pub fn scan_id(image: &PeImage<'_>, table: &IdTable, id: &str) -> Result<Resolved, ResolveFailure> {
     let Some(entry) = table.ids.get(id) else {
         return Err(ResolveFailure {
@@ -29,24 +29,73 @@ pub fn scan_id(image: &PeImage<'_>, table: &IdTable, id: &str) -> Result<Resolve
     sledgehammer_scan::scan_anchor(image, &anchor).map_err(with_fx_codes)
 }
 
-/// Resolves every ID in `table` for the running build.
+/// Resolves every ID in `table` for the running build under [`ResolvePolicy::Standard`].
 ///
 /// `exe_sha256` must be the lowercase hex SHA-256 of the game EXE, as reported by the
 /// engine bridge's `build_info()`. This function never hashes the EXE itself.
 ///
-/// Order of precedence per ID: stored offset for a known build (after a bounds
-/// check), then this machine's cache (`_runtime/addrlib/<sha256>.json`), then a
-/// signature scan. A cache write failure is not fatal; the scan result is still returned.
+/// Order of precedence per ID:
+/// 1. Stored offset for a known build (validated against the target kind, including `.pdata`
+///    function-start verification for `function` IDs, and cross-checked against signatures
+///    when multiple signatures exist).
+/// 2. This machine's scan cache (`_runtime/addrlib/<sha256>.json`), re-validated against
+///    the target kind so a stale mid-function offset is never served.
+/// 3. A single-pass batched signature scan (all needed patterns, strings, `lea` references,
+///    and RTTI vtables swept in one pass per section).
+///
+/// For normal game startups that should avoid repeating full code sweeps on repeat launches
+/// with the same EXE and table fingerprint, call [`resolve_with_policy`] with
+/// [`ResolvePolicy::VerifiedOnce`].
 pub fn resolve(
     table: &IdTable,
     exe_sha256: &str,
     image: &PeImage<'_>,
     options: &ResolveOptions,
 ) -> Resolution {
-    let mut resolution = sledgehammer_scan::resolve(&table.anchors(), exe_sha256, image, options);
+    resolve_with_policy(
+        table,
+        exe_sha256,
+        image,
+        options,
+        ResolvePolicy::Standard,
+        1,
+    )
+    .0
+}
+
+/// Resolves every ID in `table` with an explicit [`ResolvePolicy`] and scoped-thread cap,
+/// returning both the [`Resolution`] and [`ResolveStats`] (full pass count and source counts).
+///
+/// Under [`ResolvePolicy::VerifiedOnce`]:
+/// - On the first launch for a given `(exe_sha256, table_fingerprint)` (or when
+///   `options.ignore_cache` is true), performs the full agreement check using a single batched
+///   sweep across up to `max_threads` scoped threads, and writes a sibling verified snapshot
+///   (`_runtime/addrlib/<sha256>.verified.json`) holding each resolved RVA and a 16-byte image
+///   sample.
+/// - On repeat launches for the same EXE and table fingerprint, performs **zero full sweeps**
+///   (`stats.total_full_passes() == 0`): each ID is validated in O(1) via `kind.check`
+///   (including `.pdata` function-start verification) and byte comparison against the snapshot.
+///   Any byte mismatch fails that ID instead of serving a stale address.
+pub fn resolve_with_policy(
+    table: &IdTable,
+    exe_sha256: &str,
+    image: &PeImage<'_>,
+    options: &ResolveOptions,
+    policy: ResolvePolicy,
+    max_threads: usize,
+) -> (Resolution, ResolveStats) {
+    let (mut resolution, stats) = sledgehammer_scan::resolve_with_stats(
+        &table.anchors(),
+        exe_sha256,
+        image,
+        options,
+        None,
+        policy,
+        max_threads,
+    );
     resolution.failed = std::mem::take(&mut resolution.failed)
         .into_iter()
         .map(|(id, f)| (id, with_fx_codes(f)))
         .collect();
-    resolution
+    (resolution, stats)
 }

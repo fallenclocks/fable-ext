@@ -4,6 +4,7 @@
 pub mod addressing;
 pub mod asset_breaker;
 pub mod boot;
+pub mod boot_state;
 pub mod cache_prune;
 pub mod causal;
 pub mod console_window;
@@ -26,6 +27,7 @@ pub mod native_morphs;
 pub mod native_pipelines;
 pub mod notices;
 pub mod runtime;
+pub mod runtime_log;
 pub mod safety_gate;
 pub mod selftest;
 pub mod settings_menu;
@@ -1459,5 +1461,391 @@ mod tests {
         let parsed: crate::causal::CausalSummary = serde_json::from_str(&causal_str).unwrap();
         assert_eq!(parsed.schema, crate::causal::CAUSAL_SUMMARY_SCHEMA);
         assert_eq!(parsed.note.as_deref(), Some(crate::causal::NO_SUSPECT_NOTE));
+    }
+
+    /// `#272`: queuing a save event and calling `ExitProcess` in the same frame applies
+    /// `on_save`, writes the co-save, runs `on_shutdown`, and flushes `fablex.jsonl` on both
+    /// runtimes without unloading native plugins or removing hooks.
+    #[test]
+    fn process_exit_applies_queued_save_on_both_runtimes() {
+        use crate::lifecycle::{push_event, LifecycleEvent, LifecycleKind};
+
+        for runtime_name in ["fablex", "sledgehammer"] {
+            run_isolated(&format!("exit_save_{runtime_name}"), move || {
+                let tmp = tempdir().unwrap();
+                let mods_dir = tmp.path().join("FableExtMods");
+                let saves_dir = tmp.path().join("Saves");
+                fs::create_dir_all(mods_dir.join("_config")).unwrap();
+                fs::create_dir_all(&saves_dir).unwrap();
+                fs::write(
+                    mods_dir.join("_config/fablex.toml"),
+                    format!("[core]\nruntime = \"{runtime_name}\"\n[boot]\nstage1_fallback_seconds = 0\n"),
+                )
+                .unwrap();
+                lua_mod(
+                    &mods_dir,
+                    "exit_saver",
+                    "local saves = 0\n\
+                     function on_save()\n\
+                       saves = saves + 1\n\
+                       fablex.cosave.set('saved_count', saves)\n\
+                       fablex.log.info('EXIT_ON_SAVE_' .. tostring(saves))\n\
+                     end\n\
+                     function on_shutdown()\n\
+                       fablex.log.info('EXIT_ON_SHUTDOWN')\n\
+                     end\n",
+                );
+
+                let _ = shutdown_runtime();
+                boot_stage0(Some(&mods_dir)).unwrap();
+                forzatech_bridge::frame::on_present();
+                assert_eq!(boot_stage(), BootStage::Running);
+
+                let save_file = saves_dir.join("quit_slot.sav");
+                fs::write(&save_file, b"GAME_SAVE_ON_QUIT").unwrap();
+                push_event(LifecycleEvent {
+                    kind: LifecycleKind::Saved,
+                    path: Some(save_file.clone()),
+                });
+
+                // ExitProcess in the very same frame, before any subsequent tick runs.
+                forzatech_bridge::frame::on_process_exit();
+                assert_eq!(boot_stage(), BootStage::NotBooted);
+                assert!(active_script_host().is_none());
+
+                let sidecar = fablex_sdk::cosave_path_for_save(&save_file);
+                assert!(
+                    sidecar.is_file(),
+                    "co-save must be written on same-frame save+exit ({runtime_name})"
+                );
+                let store = fablex_sdk::CoSaveStore::load_or_new(&sidecar).unwrap();
+                assert_eq!(
+                    store
+                        .scoped("exit_saver")
+                        .unwrap()
+                        .get_json::<serde_json::Value>("saved_count")
+                        .unwrap(),
+                    Some(serde_json::json!(1)),
+                    "on_save must have run once before process exit ({runtime_name})"
+                );
+
+                let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+                assert!(log.contains("FX-I006"), "missing FX-I006: {log}");
+                assert!(log.contains("EXIT_ON_SAVE_1"), "missing on_save log: {log}");
+                assert!(
+                    !log.contains("EXIT_ON_SAVE_2"),
+                    "on_save ran more than once: {log}"
+                );
+                assert!(
+                    log.contains("EXIT_ON_SHUTDOWN"),
+                    "missing on_shutdown log: {log}"
+                );
+
+                let _ = shutdown_runtime();
+            });
+        }
+    }
+
+    /// `#268`: `fablex.log.info`, native `host->log`, and a post-boot timer Lua error (`FX-E401`)
+    /// all land in `fablex.jsonl`, two launches rotate `fablex.prev.jsonl`, and heavy per-frame
+    /// logging caps the in-memory console buffer at `MAX_CONSOLE_LOG_LINES`.
+    #[test]
+    fn mod_logs_post_boot_timer_error_rotation_and_console_cap() {
+        run_isolated("issue268_logging", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\n",
+            )
+            .unwrap();
+            lua_mod(
+                &mods_dir,
+                "chatty_mod",
+                "function on_init()\n\
+                   fablex.log.info('HELLO_FROM_LUA_BOOT')\n\
+                   fablex.after(10.0, function()\n\
+                     error('LATE_TIMER_BOOM')\n\
+                   end)\n\
+                 end\n",
+            );
+
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+
+            // Simulate a native plugin calling `host->log`.
+            crate::runtime_log::enqueue_mod_log(
+                "native",
+                "native_sample",
+                "info",
+                "HELLO_FROM_NATIVE_PLUGIN",
+            );
+
+            // Advance past 10 seconds so the post-boot timer fires and raises a Lua error.
+            for _ in 0..12 {
+                assert_eq!(tick_runtime(1.0), fablex_abi::FablexStatus::Ok);
+            }
+            crate::runtime_log::flush_active();
+
+            let log1 = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(
+                log1.contains("HELLO_FROM_LUA_BOOT") && log1.contains("chatty_mod"),
+                "Lua fablex.log.info missing from fablex.jsonl: {log1}"
+            );
+            assert!(
+                log1.contains("HELLO_FROM_NATIVE_PLUGIN") && log1.contains("native_sample"),
+                "Native host->log missing from fablex.jsonl: {log1}"
+            );
+            assert!(
+                log1.contains("FX-E401") && log1.contains("LATE_TIMER_BOOM"),
+                "Post-boot timer Lua error missing FX-E401 in fablex.jsonl: {log1}"
+            );
+
+            // Second launch rotates session 1's log to `fablex.prev.jsonl`.
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+            crate::runtime_log::flush_active();
+
+            let prev =
+                fs::read_to_string(mods_dir.join("_runtime/logs/fablex.prev.jsonl")).unwrap();
+            assert!(
+                prev.contains("HELLO_FROM_LUA_BOOT"),
+                "previous session log must be preserved in fablex.prev.jsonl"
+            );
+            let _ = shutdown_runtime();
+        });
+
+        // One minute of per-frame logging (60 fps * 60s * 2 lines = 7,200 lines > 4,096 cap)
+        // must keep the in-memory console buffer bounded at `MAX_CONSOLE_LOG_LINES`.
+        let bridge = std::sync::Arc::new(fablex_bridge_api::MockEngineBridge::new());
+        let host = fablex_script::ScriptHost::new(fablex_script::ScriptHostOptions {
+            engine_bridge: bridge,
+            multiplexer: std::sync::Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: std::sync::Arc::new(std::sync::Mutex::new(fablex_sdk::CoSaveStore::new())),
+            config_override_dir: None,
+        });
+        host.set_frame_settings(fablex_script::FrameSettings {
+            budget: std::time::Duration::ZERO,
+            slow_mod: std::time::Duration::ZERO,
+            throttle_slow_mods: false,
+        });
+        host.load_inline_mod(
+            "spammer",
+            "scripts/main.lua",
+            "local n = 0\n\
+             function on_tick()\n\
+               n = n + 1\n\
+               fablex.log.info('frame_' .. n .. '_a')\n\
+               fablex.log.info('frame_' .. n .. '_b')\n\
+             end\n",
+            None,
+            None,
+        )
+        .unwrap();
+        let mut cursor = 0usize;
+        let mut total_seen = 0usize;
+        for _ in 0..3_600 {
+            let _ = host.run_frame(1.0 / 60.0);
+            let (batch, next) = host.logs_since(cursor);
+            total_seen += batch.len();
+            cursor = next;
+        }
+        assert_eq!(total_seen, 7_200);
+        assert_eq!(host.logs().len(), fablex_script::MAX_CONSOLE_LOG_LINES);
+        assert_eq!(
+            host.logs().last().map(|l| l.message.as_str()),
+            Some("frame_3600_b")
+        );
+    }
+
+    /// `#276` & `#277`: `[boot] safe_mode = "no_mods"` and one-shot `_config/safe_mode_once`
+    /// start FableExt with zero mods loaded, log `FX-W081`, and write `last_boot.json`.
+    #[test]
+    fn boot_safe_mode_and_one_shot_marker_load_zero_mods() {
+        run_isolated("issue277_safe_mode", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\nsafe_mode = \"no_mods\"\n",
+            )
+            .unwrap();
+            lua_mod(
+                &mods_dir,
+                "blocked_by_safe_mode",
+                "function on_init() fablex.log.info('SHOULD_NOT_RUN') end\n",
+            );
+
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+            assert_eq!(boot_stage(), BootStage::Running);
+
+            let last =
+                crate::boot_state::read_last_boot(&mods_dir).expect("last_boot.json written");
+            assert_eq!(last.safe_mode, "no_mods");
+            assert!(last.loaded_mods.is_empty());
+            assert!(!last.boot_loop_guarded);
+            assert!(last.ts_unix > 0);
+
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-W081"), "missing FX-W081: {log}");
+            assert!(
+                !log.contains("SHOULD_NOT_RUN"),
+                "mod must not run in safe_mode: {log}"
+            );
+
+            // Now remove `[boot] safe_mode` from fablex.toml and use the one-shot marker instead.
+            let _ = shutdown_runtime();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\n",
+            )
+            .unwrap();
+            fs::write(
+                mods_dir
+                    .join("_config")
+                    .join(crate::boot::SAFE_MODE_ONCE_FILE),
+                "no_mods\n",
+            )
+            .unwrap();
+
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+            assert!(
+                !mods_dir
+                    .join("_config")
+                    .join(crate::boot::SAFE_MODE_ONCE_FILE)
+                    .exists(),
+                "one-shot marker must be consumed on first launch"
+            );
+            let last_once = crate::boot_state::read_last_boot(&mods_dir).unwrap();
+            assert_eq!(last_once.safe_mode, "no_mods");
+            assert!(last_once.loaded_mods.is_empty());
+
+            // Following launch has no marker and loads the mod normally!
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+            let last_normal = crate::boot_state::read_last_boot(&mods_dir).unwrap();
+            assert_eq!(last_normal.safe_mode, "off");
+            assert_eq!(last_normal.loaded_mods, vec!["blocked_by_safe_mode"]);
+            let _ = shutdown_runtime();
+        });
+    }
+
+    /// `#277`: after two unfinished starts (never completing frame 1), the third start trips
+    /// the boot-loop guard (`FX-W080`, `boot_loop_guarded = true`, `safe_mode = "no_native"`),
+    /// skips native plugins while keeping Lua mods alive, and one healthy frame clears the guard.
+    #[test]
+    fn boot_loop_guard_trips_after_two_unfinished_starts_and_clears() {
+        run_isolated("issue277_boot_loop_guard", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[boot]\nstage1_fallback_seconds = 0\n",
+            )
+            .unwrap();
+            // Create a mod declaring a missing native DLL + a Lua script.
+            let mod_dir = mods_dir.join("native_and_lua");
+            fs::create_dir_all(mod_dir.join("scripts")).unwrap();
+            fs::create_dir_all(mod_dir.join("plugins")).unwrap();
+            fs::write(
+                mod_dir.join("manifest.json"),
+                serde_json::json!({
+                    "schema_version": 1,
+                    "mod_id": "native_and_lua",
+                    "name": "Native And Lua",
+                    "version": "1.0.0",
+                    "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
+                    "tiers": {
+                        "scripts": ["scripts/main.lua"],
+                        "plugins": ["plugins/nonexistent_guard_test.dll"]
+                    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::write(
+                mod_dir.join("scripts/main.lua"),
+                "function on_init() fablex.log.info('LUA_ALIVE_UNDER_GUARD') end\n",
+            )
+            .unwrap();
+            fs::write(
+                mod_dir.join("plugins/nonexistent_guard_test.dll"),
+                b"not-a-pe",
+            )
+            .unwrap();
+
+            let _ = shutdown_runtime();
+            // Two starts that enter Stage 0 and die before frame 1 finishes.
+            boot_stage0(Some(&mods_dir)).unwrap();
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            let _ = shutdown_runtime();
+
+            let state_before = crate::boot_state::read_boot_state(&mods_dir).unwrap();
+            assert_eq!(state_before.unfinished_starts, 2);
+
+            // Start 3: boot-loop guard activates, skips the broken native plugin, reaches frame 1.
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+            assert_eq!(boot_stage(), BootStage::Running);
+
+            let last = crate::boot_state::read_last_boot(&mods_dir).unwrap();
+            assert!(last.boot_loop_guarded);
+            assert_eq!(last.safe_mode, "no_native");
+            assert_eq!(last.boot_loop_unfinished_starts, 2);
+
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-W080"), "missing FX-W080: {log}");
+            assert!(
+                log.contains("LUA_ALIVE_UNDER_GUARD"),
+                "Lua mod must still load under no_native guard: {log}"
+            );
+
+            // Reaching frame 1 cleared the boot-loop guard.
+            let state_after = crate::boot_state::read_boot_state(&mods_dir).unwrap();
+            assert_eq!(state_after.unfinished_starts, 0);
+            assert!(!state_after.guard_active);
+            let _ = shutdown_runtime();
+        });
+    }
+
+    /// `#276`: crash bundles carry `proxy_boot.txt` and `last_boot.json` when present.
+    #[test]
+    fn crash_bundle_zip_includes_proxy_boot_and_last_boot() {
+        let tmp = tempdir().unwrap();
+        let shm = CrashSharedMemory::new_boxed();
+        let mut bundle = shm.to_bundle_data();
+        bundle.proxy_boot_txt = Some(
+            "ts_unix=1765980000 boot_path=iat load_err=0 bootstrap_found=1 bootstrap_rc=0 core_path=C:\\Game\\fablex_core.dll\n"
+                .to_owned(),
+        );
+        bundle.last_boot_json = Some("{\"schema\":\"fablex.last-boot/1\"}\n".to_owned());
+
+        let zip_path = pack_crash_report_zip(tmp.path(), b"MDMP", &bundle).unwrap();
+        let file = fs::File::open(&zip_path).unwrap();
+        let mut archive = ZipArchive::new(file).unwrap();
+        let mut proxy_text = String::new();
+        archive
+            .by_name("proxy_boot.txt")
+            .unwrap()
+            .read_to_string(&mut proxy_text)
+            .unwrap();
+        assert!(proxy_text.contains("bootstrap_rc=0"));
+        let mut last_boot_text = String::new();
+        archive
+            .by_name("last_boot.json")
+            .unwrap()
+            .read_to_string(&mut last_boot_text)
+            .unwrap();
+        assert!(last_boot_text.contains("fablex.last-boot/1"));
     }
 }

@@ -93,6 +93,9 @@ fn diagnostics_catalog_roundtrip_and_serialization() {
         ErrorCode::FxE112,
         ErrorCode::FxE113,
         ErrorCode::FxE114,
+        ErrorCode::FxE115,
+        ErrorCode::FxE116,
+        ErrorCode::FxE117,
         ErrorCode::FxE201,
         ErrorCode::FxE202,
         ErrorCode::FxE203,
@@ -388,9 +391,28 @@ fn load_order_solver_mo2_and_standalone_toposort_and_errors() {
         &[
             candidate_from_value(m_alpha),
             candidate_from_value(broken),
+            // A non-native mod with an out-of-range abi_version loads cleanly (#266).
             ModCandidate {
                 manifest: ModManifest {
-                    abi_version: bad_abi_str,
+                    abi_version: Some(bad_abi_str.clone()),
+                    ..ModManifest::from_json_value(
+                        minimal_manifest_value("non_native_abi_mod"),
+                        None,
+                        None,
+                    )
+                    .expect("base manifest")
+                },
+                mod_dir: None,
+                manifest_path: None,
+            },
+            // A native plugin mod with an out-of-range abi_version triggers FX-E108.
+            ModCandidate {
+                manifest: ModManifest {
+                    abi_version: Some(bad_abi_str),
+                    tiers: Some(fablex_scene::TiersConfig {
+                        plugins: vec![fablex_bridge_api::VPath::new("plugins/bad.dll").unwrap()],
+                        ..Default::default()
+                    }),
                     ..ModManifest::from_json_value(
                         minimal_manifest_value("bad_abi_mod"),
                         None,
@@ -415,6 +437,15 @@ fn load_order_solver_mo2_and_standalone_toposort_and_errors() {
     assert!(codes.contains(&ErrorCode::FxE103), "got {codes:?}");
     assert!(codes.contains(&ErrorCode::FxE108), "got {codes:?}");
     assert!(codes.contains(&ErrorCode::FxE109), "got {codes:?}");
+    assert!(
+        !err_solve
+            .diagnostics
+            .iter()
+            .any(|d| d.code == ErrorCode::FxE108
+                && d.mods.contains(&"non_native_abi_mod".to_owned())),
+        "non-native mod must not trigger FX-E108: {:?}",
+        err_solve.diagnostics
+    );
 }
 
 #[test]
@@ -1621,4 +1652,167 @@ fn interface_and_capability_requirements_report_fx_e110_and_fx_e111() {
             );
         }
     }
+}
+
+#[test]
+fn issue266_abi_checked_only_for_native_plugins_with_directional_advice() {
+    // Lua-only and data-only manifests with missing, old, and future abi_version all load cleanly.
+    let mut missing_lua = json!({
+        "schema_version": 1,
+        "mod_id": "lua_no_abi",
+        "name": "Lua No ABI",
+        "version": "1.0.0",
+        "tiers": { "scripts": ["scripts/init.lua"] }
+    });
+    let mut old_data = json!({
+        "schema_version": 1,
+        "mod_id": "data_old_abi",
+        "name": "Data Old ABI",
+        "version": "1.0.0",
+        "abi_version": "0.1",
+        "tiers": { "assets": true }
+    });
+    let mut future_lua = json!({
+        "schema_version": 1,
+        "mod_id": "lua_future_abi",
+        "name": "Lua Future ABI",
+        "version": "1.0.0",
+        "abi_version": "9.0",
+        "tiers": { "scripts": ["scripts/init.lua"] }
+    });
+    let solved_clean = LoadOrderSolver::solve(
+        &[
+            candidate_from_value(missing_lua.take()),
+            candidate_from_value(old_data.take()),
+            candidate_from_value(future_lua.take()),
+        ],
+        Vec::new(),
+        &SolveOptions::default(),
+    );
+    assert!(
+        solved_clean.diagnostics.is_empty(),
+        "non-native mods must load without ABI errors: {:?}",
+        solved_clean.diagnostics
+    );
+    assert_eq!(solved_clean.ordered_mods.len(), 3);
+
+    // Native mods below the supported range and above the host ABI each get FX-E108 with directional advice.
+    let too_old = json!({
+        "schema_version": 1,
+        "mod_id": "native_old",
+        "name": "Native Old",
+        "version": "1.0.0",
+        "abi_version": "0.1",
+        "tiers": { "plugins": ["plugins/old.dll"] }
+    });
+    let too_new = json!({
+        "schema_version": 1,
+        "mod_id": "native_new",
+        "name": "Native New",
+        "version": "1.0.0",
+        "abi_version": "9.0",
+        "tiers": { "plugins": ["plugins/new.dll"] }
+    });
+    let solved_native = LoadOrderSolver::solve(
+        &[candidate_from_value(too_old), candidate_from_value(too_new)],
+        Vec::new(),
+        &SolveOptions::default(),
+    );
+    let old_diag = solved_native
+        .diagnostics
+        .iter()
+        .find(|d| d.code == ErrorCode::FxE108 && d.mods == vec!["native_old"])
+        .expect("old native mod must emit FX-E108");
+    assert!(
+        old_diag
+            .how_to_fix
+            .to_ascii_lowercase()
+            .contains("update mod"),
+        "expected 'update mod' advice, got: {}",
+        old_diag.how_to_fix
+    );
+    let new_diag = solved_native
+        .diagnostics
+        .iter()
+        .find(|d| d.code == ErrorCode::FxE108 && d.mods == vec!["native_new"])
+        .expect("future native mod must emit FX-E108");
+    assert!(
+        new_diag
+            .how_to_fix
+            .to_ascii_lowercase()
+            .contains("update fableext"),
+        "expected 'update FableExt' advice, got: {}",
+        new_diag.how_to_fix
+    );
+}
+
+#[test]
+fn issue267_requires_fablex_lenient_prepass_and_unknown_field_handling() {
+    use fablex_scene::ManifestParseOptions;
+
+    // 1. requires_fablex above running version gets FX-E116 ("update FableExt"), even when
+    //    the manifest ALSO carries unknown fields added in a future release.
+    let future_manifest = json!({
+        "schema_version": 1,
+        "mod_id": "future_mod",
+        "name": "Future Mod",
+        "version": "1.0.0",
+        "requires_fablex": ">=2.0.0",
+        "brand_new_future_field": { "enabled": true }
+    });
+    let runtime_opts = ManifestParseOptions {
+        runtime_mode: true,
+        fablex_version: Some("0.1.0".to_owned()),
+    };
+    let err_req = ModManifest::from_json_value_with_options(
+        future_manifest.clone(),
+        None,
+        None,
+        &runtime_opts,
+    )
+    .unwrap_err();
+    assert_eq!(err_req.code, ErrorCode::FxE116);
+    assert!(
+        err_req
+            .how_to_fix
+            .to_ascii_lowercase()
+            .contains("update fableext"),
+        "{}",
+        err_req.how_to_fix
+    );
+
+    // 2. Unknown field without requires_fablex: runtime mode emits FX-E117 ("may need a newer FableExt"),
+    //    while strict mode (`fablex check`) rejects it as FX-E101.
+    let unknown_only = json!({
+        "schema_version": 1,
+        "mod_id": "newer_field_mod",
+        "name": "Newer Field Mod",
+        "version": "1.0.0",
+        "future_hook_mode": "v2"
+    });
+    let err_rt =
+        ModManifest::from_json_value_with_options(unknown_only.clone(), None, None, &runtime_opts)
+            .unwrap_err();
+    assert_eq!(err_rt.code, ErrorCode::FxE117);
+    assert!(
+        err_rt.why.contains("may need a newer FableExt"),
+        "{}",
+        err_rt.why
+    );
+    assert!(err_rt.what.contains("future_hook_mode"), "{}", err_rt.what);
+
+    let err_strict = ModManifest::from_json_value(unknown_only, None, None).unwrap_err();
+    assert_eq!(err_strict.code, ErrorCode::FxE101);
+
+    // 3. Satisfied requires_fablex loads cleanly.
+    let ok_manifest = json!({
+        "schema_version": 1,
+        "mod_id": "compat_mod",
+        "name": "Compat Mod",
+        "version": "1.0.0",
+        "requires_fablex": ">=0.1.0"
+    });
+    let parsed =
+        ModManifest::from_json_value_with_options(ok_manifest, None, None, &runtime_opts).unwrap();
+    assert_eq!(parsed.requires_fablex.as_deref(), Some(">=0.1.0"));
 }

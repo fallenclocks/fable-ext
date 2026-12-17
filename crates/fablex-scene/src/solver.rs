@@ -57,10 +57,19 @@ pub struct DiscoveredMods {
     pub default_load_order_path: Option<PathBuf>,
 }
 
-/// Scans `mods_dir` for `<mod>/manifest.json` files, skipping reserved framework
-/// directories (`_bin`, `_config`, `_runtime`, dotfiles).
+/// Scans `mods_dir` for `<mod>/manifest.json` files in strict author mode, skipping
+/// reserved framework directories (`_bin`, `_config`, `_runtime`, dotfiles).
 #[allow(clippy::result_large_err)]
 pub fn discover_mods_dir(mods_dir: &Path) -> Result<DiscoveredMods, Diagnostic> {
+    discover_mods_dir_with_options(mods_dir, &crate::manifest::ManifestParseOptions::strict())
+}
+
+/// Scans `mods_dir` for `<mod>/manifest.json` files using explicit [`crate::ManifestParseOptions`].
+#[allow(clippy::result_large_err)]
+pub fn discover_mods_dir_with_options(
+    mods_dir: &Path,
+    parse_options: &crate::manifest::ManifestParseOptions,
+) -> Result<DiscoveredMods, Diagnostic> {
     if !mods_dir.exists() {
         return Err(Diagnostic::new(
             ErrorCode::FxE101,
@@ -165,7 +174,7 @@ pub fn discover_mods_dir(mods_dir: &Path) -> Result<DiscoveredMods, Diagnostic> 
             continue;
         }
 
-        match ModManifest::from_file(&mf_path, Some(dir_name)) {
+        match ModManifest::from_file_with_options(&mf_path, Some(dir_name), parse_options) {
             Ok(manifest) => {
                 out.candidates.push(ModCandidate {
                     manifest,
@@ -429,25 +438,66 @@ impl LoadOrderSolver {
                 .as_ref()
                 .map(|p| p.display().to_string());
 
-            if let Ok(abi) = mf.parsed_abi_version() {
-                if !abi.is_compatible_with_host() {
+            if mf.has_native_plugins() {
+                let abi_diag = match mf.parsed_abi_version() {
+                    None => Some((
+                        format!("Native mod '{id}' is missing required abi_version"),
+                        format!(
+                            "Mod '{id}' ships native plugin DLLs but declares no abi_version (host supports {}.{}..={}.{}).",
+                            fablex_abi::FABLEX_ABI_MIN_MAJOR,
+                            fablex_abi::FABLEX_ABI_MIN_MINOR,
+                            fablex_abi::FABLEX_ABI_MAJOR,
+                            fablex_abi::FABLEX_ABI_MINOR
+                        ),
+                        format!(
+                            "Update mod '{id}' to declare abi_version \"{}.{}\".",
+                            fablex_abi::FABLEX_ABI_MAJOR,
+                            fablex_abi::FABLEX_ABI_MINOR
+                        ),
+                    )),
+                    Some(Ok(abi)) => match abi.compatibility_with_host() {
+                        fablex_abi::AbiCompatibility::Compatible => None,
+                        fablex_abi::AbiCompatibility::PluginTooOld => Some((
+                            format!("Native mod '{id}' targets an older FableExt ABI version '{abi}'"),
+                            format!(
+                                "Host FableExt C ABI supports {}.{}..={}.{}, and mod '{id}' targets older ABI '{abi}'.",
+                                fablex_abi::FABLEX_ABI_MIN_MAJOR,
+                                fablex_abi::FABLEX_ABI_MIN_MINOR,
+                                fablex_abi::FABLEX_ABI_MAJOR,
+                                fablex_abi::FABLEX_ABI_MINOR
+                            ),
+                            format!(
+                                "Update mod '{id}' for FableExt ABI {}.{}..={}.{}.",
+                                fablex_abi::FABLEX_ABI_MIN_MAJOR,
+                                fablex_abi::FABLEX_ABI_MIN_MINOR,
+                                fablex_abi::FABLEX_ABI_MAJOR,
+                                fablex_abi::FABLEX_ABI_MINOR
+                            ),
+                        )),
+                        fablex_abi::AbiCompatibility::HostTooOld => Some((
+                            format!("Native mod '{id}' targets a newer FableExt ABI version '{abi}'"),
+                            format!(
+                                "Host FableExt C ABI supports {}.{}..={}.{}, which is older than mod target '{abi}'.",
+                                fablex_abi::FABLEX_ABI_MIN_MAJOR,
+                                fablex_abi::FABLEX_ABI_MIN_MINOR,
+                                fablex_abi::FABLEX_ABI_MAJOR,
+                                fablex_abi::FABLEX_ABI_MINOR
+                            ),
+                            format!(
+                                "Update FableExt to a release supporting ABI '{abi}'."
+                            ),
+                        )),
+                    },
+                    Some(Err(_)) => None,
+                };
+                if let Some((what, why, how_to_fix)) = abi_diag {
                     let mut diag = Diagnostic::new(
                         ErrorCode::FxE108,
                         Severity::Error,
-                        format!(
-                            "Mod '{id}' targets unsupported FableExt ABI version '{abi}'"
-                        ),
+                        what,
                         vec![id.clone()],
-                        format!(
-                            "Host FableExt C ABI is {}.{}, which is incompatible with mod target '{abi}'.",
-                            fablex_abi::FABLEX_ABI_MAJOR,
-                            fablex_abi::FABLEX_ABI_MINOR
-                        ),
-                        format!(
-                            "Update mod '{id}' for ABI {}.{} or upgrade FableExt.",
-                            fablex_abi::FABLEX_ABI_MAJOR,
-                            fablex_abi::FABLEX_ABI_MINOR
-                        ),
+                        why,
+                        how_to_fix,
                     );
                     if let Some(ref l) = loc {
                         diag = diag.with_location(l.clone());

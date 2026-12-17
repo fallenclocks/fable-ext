@@ -49,14 +49,14 @@
   },
   {
     "code": "FX-E108",
-    "title": "A mod was built for a different version of FableExt",
-    "meaning": "The mod needs a newer (or older) FableExt than the one installed. It is turned off.",
+    "title": "A native plugin mod was built for a different FableExt ABI",
+    "meaning": "The native plugin's C ABI version falls outside the range this FableExt build supports. Lua and data mods are unaffected. The mod is turned off.",
     "player_steps": [
-      "Update FableExt to the latest release from its Nexus page.",
-      "If FableExt is already up to date, the mod needs an update; check its Nexus page.",
+      "If the message says to update FableExt, install the latest FableExt release.",
+      "If the message says to update the mod, check the mod's Nexus page for a rebuild.",
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
-    "author_fix": "Rebuild against the current SDK and set `abi_version` to the host's ABI (while the ABI is 0.x the minor must match).",
+    "author_fix": "Only native plugin mods need `abi_version`; rebuild against a supported SDK ABI within the host's supported range.",
     "audience": "player"
   },
   {
@@ -138,6 +138,28 @@
       "If a mod has no setting for its key, ask its author to add one."
     ],
     "author_fix": "Pick a less common default key, or add a `keybind` setting in config.ui.toml so players can change it.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E116",
+    "title": "A mod needs a newer version of FableExt",
+    "meaning": "The mod's manifest declares `requires_fablex` for a newer FableExt release than the one installed. The mod is skipped for this session and is not broken.",
+    "player_steps": [
+      "Update FableExt to the latest release.",
+      "Until you update, keep the mod disabled if other mods depend on it."
+    ],
+    "author_fix": "Set `requires_fablex` to the oldest FableExt release that provides the features your mod calls.",
+    "audience": "player"
+  },
+  {
+    "code": "FX-E117",
+    "title": "A mod manifest uses a field this FableExt version does not know yet",
+    "meaning": "The mod's manifest.json contains a field added in a newer FableExt release. The mod stays disabled for this session because the runtime does not know what that field requires.",
+    "player_steps": [
+      "Update FableExt to the latest release.",
+      "If FableExt is already up to date, report the unknown field name to the mod author."
+    ],
+    "author_fix": "Run `fablex check` before publishing to catch typos in manifest.json and declare `requires_fablex` when adopting new manifest fields.",
     "audience": "player"
   },
   {
@@ -1122,6 +1144,48 @@
     "audience": "player"
   },
   {
+    "code": "FX-W080",
+    "title": "FableExt skipped native mods because the last starts did not finish",
+    "meaning": "The last two game starts crashed or closed before the first frame finished with mods loaded, so FableExt's boot-loop guard automatically skipped native (DLL) plugins on this launch to get you back into the game. One healthy start clears the guard.",
+    "player_steps": [
+      "Run `fablex doctor` to see if a crash report blames a specific native mod.",
+      "Disable or update recently installed native (DLL) mods, then start the game once to clear the guard automatically."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W081",
+    "title": "Boot safe mode is active (mods or native plugins skipped)",
+    "meaning": "FableExt started with `[boot] safe_mode` or `Start-FableExt-SafeMode.cmd` active, so all mods (`no_mods`) or native plugins (`no_native`) were skipped for this session.",
+    "player_steps": [
+      "If you used Start-FableExt-SafeMode.cmd, nothing to do: the next launch loads mods normally again.",
+      "Otherwise set `safe_mode = \"off\"` under `[boot]` in FableExtMods/_config/fablex.toml."
+    ],
+    "author_fix": "",
+    "audience": "player"
+  },
+  {
+    "code": "FX-W090",
+    "title": "Some log lines were dropped during a logging burst",
+    "meaning": "The background log writer queue filled up while mods or the runtime logged heavily, so excess lines were dropped instead of stalling the game's render thread.",
+    "player_steps": [
+      "Nothing to do unless you are debugging a chatty mod."
+    ],
+    "author_fix": "Avoid logging every frame inside `on_tick`; log state transitions or gate debug logging behind a config flag.",
+    "audience": "status"
+  },
+  {
+    "code": "FX-W091",
+    "title": "The session log reached its size cap",
+    "meaning": "FableExtMods/_runtime/logs/fablex.jsonl reached its per-session byte limit, so further log lines are suppressed until the next launch.",
+    "player_steps": [
+      "Check earlier lines in fablex.jsonl to see which mod is logging repeatedly."
+    ],
+    "author_fix": "Avoid logging every frame inside `on_tick`.",
+    "audience": "status"
+  },
+  {
     "code": "FX-W110",
     "title": "A mod published an API it did not declare",
     "meaning": "The API works, but other mods cannot list it as a requirement. Nothing changes for your game.",
@@ -1140,6 +1204,16 @@
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
     "author_fix": "Check the error in the log; validate arguments in your handlers and return clear errors.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-W406",
+    "title": "A native plugin links the Visual C++ runtime dynamically",
+    "meaning": "The native plugin imports `VCRUNTIME140*.dll` or `MSVCP140*.dll`. Players without the matching Visual C++ Redistributable installed will fail to load it with Windows error 126.",
+    "player_steps": [
+      "If this mod fails to load, install the Microsoft Visual C++ 2015-2022 Redistributable (x64), or ask the mod author to rebuild with static CRT."
+    ],
+    "author_fix": "Link the CRT statically: use `/MT` (`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`) for C++ plugins or `-C target-feature=+crt-static` for Rust plugins.",
     "audience": "author"
   },
   {

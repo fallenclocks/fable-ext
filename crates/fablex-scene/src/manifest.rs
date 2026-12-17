@@ -5,7 +5,7 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use fablex_abi::{is_abi_compatible, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
+use fablex_abi::{check_abi_for_host, is_abi_compatible_for_host, AbiCompatibility};
 use fablex_bridge_api::{is_valid_capability_name, DomainId, VPath};
 use fablex_sdk::{validate_mod_id, KeybindDescriptor};
 use serde::{Deserialize, Serialize};
@@ -125,10 +125,16 @@ pub struct AbiVersion {
 }
 
 impl AbiVersion {
-    /// Returns `true` if this manifest's ABI target is compatible with the host ABI (`0.1`).
+    /// Returns `true` if this manifest's ABI target falls inside the host's supported range.
     #[must_use]
     pub const fn is_compatible_with_host(self) -> bool {
-        is_abi_compatible(self.major, self.minor, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR)
+        is_abi_compatible_for_host(self.major, self.minor)
+    }
+
+    /// Classifies this manifest's ABI target against the host's supported range.
+    #[must_use]
+    pub const fn compatibility_with_host(self) -> AbiCompatibility {
+        check_abi_for_host(self.major, self.minor)
     }
 }
 
@@ -305,8 +311,14 @@ pub struct ModManifest {
     pub name: String,
     /// Strict SemVer 2.0.0 mod version.
     pub version: String,
-    /// Target FableExt C ABI version (`major.minor` or `major.minor.patch`).
-    pub abi_version: String,
+    /// Optional target FableExt C ABI version (`major.minor` or `major.minor.patch`).
+    /// Checked only for mods that ship Tier 3 native plugins (`tiers.plugins`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub abi_version: Option<String>,
+    /// Optional SemVer requirement matched against the running FableExt version
+    /// (e.g. `">=0.2.0"`), checked before strict parsing (`FX-E116`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_fablex: Option<String>,
     /// Optional author or team name (`1..=128` chars).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
@@ -380,11 +392,93 @@ pub struct ModManifest {
     pub contracts: Option<ContractsManifestConfig>,
 }
 
+/// Controls how [`ModManifest`] handles version gates and unknown fields during parsing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ManifestParseOptions {
+    /// When `true` (runtime boot / mock game), unknown manifest fields emit `FX-E117`
+    /// ("this mod may need a newer FableExt") instead of an author schema error (`FX-E101`).
+    /// `fablex check` keeps this `false` so typos are still caught strictly for authors.
+    pub runtime_mode: bool,
+    /// Running FableExt SemVer version used to evaluate `requires_fablex`. `None` uses
+    /// the compiled crate version (`env!("CARGO_PKG_VERSION")`).
+    pub fablex_version: Option<String>,
+}
+
+impl ManifestParseOptions {
+    /// Strict author-facing mode (`fablex check`, `fablex pack`).
+    #[must_use]
+    pub const fn strict() -> Self {
+        Self {
+            runtime_mode: false,
+            fablex_version: None,
+        }
+    }
+
+    /// Runtime mode (game launch, `fablex run`), where unknown manifest fields advise
+    /// updating FableExt (`FX-E117`) rather than blaming the mod as malformed (`FX-E101`).
+    #[must_use]
+    pub const fn runtime() -> Self {
+        Self {
+            runtime_mode: true,
+            fablex_version: None,
+        }
+    }
+}
+
+const KNOWN_MANIFEST_FIELDS: &[&str] = &[
+    "schema_version",
+    "mod_id",
+    "name",
+    "version",
+    "abi_version",
+    "requires_fablex",
+    "author",
+    "description",
+    "license",
+    "homepage",
+    "nexus_mod_id",
+    "game_build_range",
+    "dependencies",
+    "optional_dependencies",
+    "load_after",
+    "required_domains",
+    "requires_ids",
+    "exclusive_paths",
+    "tiers",
+    "lua_limits",
+    "keybinds",
+    "content_rating",
+    "provides",
+    "requires_interfaces",
+    "required_capabilities",
+    "pipeline_overrides",
+    "cosave",
+    "contracts",
+];
+
+fn extract_unknown_field_from_serde_error(msg: &str) -> Option<&str> {
+    let marker = "unknown field `";
+    let start = msg.find(marker)? + marker.len();
+    let rest = &msg[start..];
+    let end = rest.find('`')?;
+    Some(&rest[..end])
+}
+
 impl ModManifest {
-    /// Parses and validates a `manifest.json` file from disk, returning structured `FX-E101`
-    /// diagnostics on syntax or schema violations.
+    /// Parses and validates a `manifest.json` file from disk in strict author mode,
+    /// returning structured `FX-E101`/`FX-E116` diagnostics on violations.
     #[allow(clippy::result_large_err)]
     pub fn from_file(path: &Path, fallback_mod_id: Option<&str>) -> Result<Self, Diagnostic> {
+        Self::from_file_with_options(path, fallback_mod_id, &ManifestParseOptions::strict())
+    }
+
+    /// Parses and validates a `manifest.json` file from disk with explicit [`ManifestParseOptions`].
+    #[allow(clippy::result_large_err)]
+    pub fn from_file_with_options(
+        path: &Path,
+        fallback_mod_id: Option<&str>,
+        options: &ManifestParseOptions,
+    ) -> Result<Self, Diagnostic> {
         let loc = path.display().to_string();
         let fallback_mods: Vec<String> = fallback_mod_id
             .filter(|id| !id.trim().is_empty())
@@ -403,15 +497,31 @@ impl ModManifest {
             .with_location(loc.clone())
         })?;
 
-        Self::from_json_str(&raw, fallback_mod_id, Some(&loc))
+        Self::from_json_str_with_options(&raw, fallback_mod_id, Some(&loc), options)
     }
 
-    /// Parses and validates a JSON string against the `manifest.schema.json` contract.
+    /// Parses and validates a JSON string against the `manifest.schema.json` contract in strict mode.
     #[allow(clippy::result_large_err)]
     pub fn from_json_str(
         raw: &str,
         fallback_mod_id: Option<&str>,
         location: Option<&str>,
+    ) -> Result<Self, Diagnostic> {
+        Self::from_json_str_with_options(
+            raw,
+            fallback_mod_id,
+            location,
+            &ManifestParseOptions::strict(),
+        )
+    }
+
+    /// Parses and validates a JSON string with explicit [`ManifestParseOptions`].
+    #[allow(clippy::result_large_err)]
+    pub fn from_json_str_with_options(
+        raw: &str,
+        fallback_mod_id: Option<&str>,
+        location: Option<&str>,
+        options: &ManifestParseOptions,
     ) -> Result<Self, Diagnostic> {
         let fallback_mods: Vec<String> = fallback_mod_id
             .filter(|id| !id.trim().is_empty())
@@ -433,15 +543,35 @@ impl ModManifest {
             diag
         })?;
 
-        Self::from_json_value(value, fallback_mod_id, location)
+        Self::from_json_value_with_options(value, fallback_mod_id, location, options)
     }
 
-    /// Parses and validates a [`serde_json::Value`] against `manifest.schema.json`.
+    /// Parses and validates a [`serde_json::Value`] against `manifest.schema.json` in strict mode.
     #[allow(clippy::result_large_err)]
     pub fn from_json_value(
         value: serde_json::Value,
         fallback_mod_id: Option<&str>,
         location: Option<&str>,
+    ) -> Result<Self, Diagnostic> {
+        Self::from_json_value_with_options(
+            value,
+            fallback_mod_id,
+            location,
+            &ManifestParseOptions::strict(),
+        )
+    }
+
+    /// Parses and validates a [`serde_json::Value`] with explicit [`ManifestParseOptions`].
+    ///
+    /// Performs a lenient first pass to evaluate `requires_fablex` before strict validation
+    /// so manifests written for a newer FableExt release (even those carrying newer fields)
+    /// always report `FX-E116` ("update FableExt") cleanly.
+    #[allow(clippy::result_large_err)]
+    pub fn from_json_value_with_options(
+        value: serde_json::Value,
+        fallback_mod_id: Option<&str>,
+        location: Option<&str>,
+        options: &ManifestParseOptions,
     ) -> Result<Self, Diagnostic> {
         let best_mod_id = value
             .get("mod_id")
@@ -451,15 +581,106 @@ impl ModManifest {
             .filter(|s| !s.trim().is_empty())
             .map(|s| vec![s.to_owned()])
             .unwrap_or_default();
+        let display_id = best_mod_id
+            .first()
+            .map(String::as_str)
+            .unwrap_or("<unknown>");
+
+        // Lenient first pass: evaluate `requires_fablex` before strict field checks.
+        if let Some(req_raw) = value.get("requires_fablex").and_then(|v| v.as_str()) {
+            if let Ok(req) = parse_semver_req("requires_fablex", req_raw) {
+                let running_str = options
+                    .fablex_version
+                    .as_deref()
+                    .unwrap_or(env!("CARGO_PKG_VERSION"));
+                if let Ok(running_ver) = parse_strict_semver(running_str) {
+                    if !req.matches(&running_ver) {
+                        let mut diag = Diagnostic::new(
+                            ErrorCode::FxE116,
+                            Severity::Error,
+                            format!(
+                                "Mod '{display_id}' needs FableExt {req_raw}, this is {running_str}"
+                            ),
+                            best_mod_id.clone(),
+                            format!(
+                                "manifest.json declares requires_fablex '{req_raw}', which is not satisfied by FableExt {running_str}. The mod is skipped for this session."
+                            ),
+                            format!(
+                                "Update FableExt to a release matching '{req_raw}'."
+                            ),
+                        );
+                        if let Some(loc) = location {
+                            diag = diag.with_location(loc);
+                        }
+                        return Err(diag);
+                    }
+                }
+            }
+        }
+
+        // In runtime mode, unknown top-level fields mean the manifest may target a newer
+        // FableExt release rather than being a broken mod.
+        if options.runtime_mode {
+            if let Some(obj) = value.as_object() {
+                let mut unknown: Vec<&str> = obj
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|k| !KNOWN_MANIFEST_FIELDS.contains(k))
+                    .collect();
+                unknown.sort_unstable();
+                if !unknown.is_empty() {
+                    let fields = unknown.join(", ");
+                    let mut diag = Diagnostic::new(
+                        ErrorCode::FxE117,
+                        Severity::Error,
+                        format!(
+                            "Mod '{display_id}' uses unrecognized manifest field(s): {fields}"
+                        ),
+                        best_mod_id.clone(),
+                        format!(
+                            "This mod may need a newer FableExt: manifest.json contains field(s) ({fields}) that FableExt {} does not understand. The mod stays disabled for this session.",
+                            options
+                                .fablex_version
+                                .as_deref()
+                                .unwrap_or(env!("CARGO_PKG_VERSION"))
+                        ),
+                        "Update FableExt to the latest release.",
+                    );
+                    if let Some(loc) = location {
+                        diag = diag.with_location(loc);
+                    }
+                    return Err(diag);
+                }
+            }
+        }
 
         let manifest: Self = serde_json::from_value(value).map_err(|err| {
+            let err_text = err.to_string();
+            if options.runtime_mode {
+                if let Some(field) = extract_unknown_field_from_serde_error(&err_text) {
+                    let mut diag = Diagnostic::new(
+                        ErrorCode::FxE117,
+                        Severity::Error,
+                        format!("Mod '{display_id}' uses unrecognized manifest field '{field}'"),
+                        best_mod_id.clone(),
+                        format!(
+                            "This mod may need a newer FableExt: manifest.json contains field '{field}' that this FableExt version does not understand. The mod stays disabled for this session."
+                        ),
+                        "Update FableExt to the latest release.",
+                    );
+                    if let Some(loc) = location {
+                        diag = diag.with_location(loc);
+                    }
+                    return diag;
+                }
+            }
             let mut diag = Diagnostic::new(
                 ErrorCode::FxE101,
                 Severity::Error,
                 "Mod manifest failed schema deserialization",
                 best_mod_id.clone(),
-                format!("manifest.json violated manifest.schema.json structure: {err}"),
-                "Ensure required fields (schema_version=1, mod_id, name, version, abi_version) and types match schemas/manifest.schema.json with no unknown fields.",
+                format!("manifest.json violated manifest.schema.json structure: {err_text}"),
+                "Ensure required fields (schema_version=1, mod_id, name, version) and types match schemas/manifest.schema.json with no unknown fields.",
             );
             if let Some(loc) = location {
                 diag = diag.with_location(loc);
@@ -509,7 +730,12 @@ impl ModManifest {
         }
 
         parse_strict_semver(&self.version)?;
-        let _ = AbiVersion::from_str(&self.abi_version)?;
+        if let Some(ref abi) = self.abi_version {
+            let _ = AbiVersion::from_str(abi)?;
+        }
+        if let Some(ref req) = self.requires_fablex {
+            parse_semver_req("requires_fablex", req)?;
+        }
 
         if let Some(ref author) = self.author {
             let len = author.chars().count();
@@ -733,9 +959,15 @@ impl ModManifest {
         parse_strict_semver(&self.version)
     }
 
-    /// Parses and returns the validated [`AbiVersion`] for this mod.
-    pub fn parsed_abi_version(&self) -> Result<AbiVersion, String> {
-        AbiVersion::from_str(&self.abi_version)
+    /// Returns `true` when this mod declares one or more Tier 3 native plugin DLLs.
+    #[must_use]
+    pub fn has_native_plugins(&self) -> bool {
+        self.tiers.as_ref().is_some_and(|t| !t.plugins.is_empty())
+    }
+
+    /// Parses and returns the validated [`AbiVersion`] for this mod, when declared.
+    pub fn parsed_abi_version(&self) -> Option<Result<AbiVersion, String>> {
+        self.abi_version.as_deref().map(AbiVersion::from_str)
     }
 
     /// Returns the effective [`LuaLimits`] (configured or Phase 0 defaults).

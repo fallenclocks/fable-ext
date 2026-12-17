@@ -73,6 +73,6 @@ pub use mod_config::{ConfigChangeSource, ConfigSetError, ModSettings, CONFIG_CHA
 pub use morphs::{
     MorphCurve, MorphError, MorphHost, MorphStats, MorphStatus, MorphWrite, MORPHS_CAPABILITY,
 };
-pub use runtime::{ModVmStatus, ScriptLogEntry};
+pub use runtime::{ModVmStatus, ScriptLogEntry, MAX_CONSOLE_LOG_LINES};
 pub use scheduler::MAX_PENDING_PER_MOD;
 pub use syntax::{check_lua_syntax, check_mod_scripts};

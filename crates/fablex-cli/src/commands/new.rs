@@ -234,17 +234,29 @@ fn build_manifest_json(names: &Names<'_>, kind: Kind) -> serde_json::Value {
         }),
     };
 
-    serde_json::json!({
+    let mut manifest = serde_json::json!({
         "schema_version": 1,
         "mod_id": names.mod_id,
         "name": names.display,
         "version": "0.1.0",
-        "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
         "author": "FableExt Mod Author",
         "description": format!("{} ({} mod made with fablex new).", names.display, kind.label()),
         "license": "MIT OR Apache-2.0",
         "tiers": tiers
-    })
+    });
+    if matches!(kind, Kind::Rust | Kind::Cpp) {
+        if let Some(obj) = manifest.as_object_mut() {
+            obj.insert(
+                "abi_version".to_owned(),
+                serde_json::json!(format!(
+                    "{}.{}",
+                    fablex_abi::FABLEX_ABI_MAJOR,
+                    fablex_abi::FABLEX_ABI_MINOR
+                )),
+            );
+        }
+    }
+    manifest
 }
 
 fn scaffold_asset_tier(mod_dir: &Path, mod_id: &str, schemas: &SchemaSuite) -> Result<(), String> {

@@ -9,9 +9,10 @@ use fablex_bridge_api::{DomainId, OverrideSource, VPath};
 use crate::content::{check_additive_override, collect_content, scan_new_assets, ContentRegistry};
 use crate::data_doc::DataDocument;
 use crate::diagnostics::{CheckReport, Diagnostic, ErrorCode, Severity};
+use crate::manifest::ManifestParseOptions;
 use crate::patch::{ModPatch, PatchDocument, PatchEngine, ProvenanceTrace};
 use crate::solver::{
-    discover_mods_dir, LoadOrderInput, LoadOrderSolver, ResolvedMod, SolveOptions,
+    discover_mods_dir_with_options, LoadOrderInput, LoadOrderSolver, ResolvedMod, SolveOptions,
 };
 use crate::vfs::VfsRegistry;
 
@@ -37,6 +38,12 @@ pub struct SceneCheckOptions {
     pub known_base_items: Option<BTreeSet<String>>,
     /// Player-pinned strong-override winners from `[pipelines.winners]` in `_config/fablex.toml`.
     pub pipeline_winners: BTreeMap<String, String>,
+    /// When `true` (runtime boot), unknown manifest fields report `FX-E117` ("may need a newer
+    /// FableExt") instead of `FX-E101`. `fablex check` leaves this `false`.
+    pub runtime_manifest_mode: bool,
+    /// Optional running FableExt version override for `requires_fablex` checks (`None` uses the
+    /// compiled crate version).
+    pub fablex_version: Option<String>,
 }
 
 /// Complete scene preflight result returned by [`check_mods_dir`].
@@ -60,7 +67,11 @@ pub struct SceneCheckOutcome {
 /// `PatchEngine`) over `mods_dir`, returning a complete [`SceneCheckOutcome`].
 #[must_use]
 pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneCheckOutcome {
-    let discovered = match discover_mods_dir(mods_dir) {
+    let parse_opts = ManifestParseOptions {
+        runtime_mode: options.runtime_manifest_mode,
+        fablex_version: options.fablex_version.clone(),
+    };
+    let discovered = match discover_mods_dir_with_options(mods_dir, &parse_opts) {
         Ok(d) => d,
         Err(diag) => {
             return SceneCheckOutcome {

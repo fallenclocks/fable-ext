@@ -58,9 +58,19 @@ def test_manifest_rejects_additional_properties_and_bad_versions(
     assert_invalid({**base, "schema_version": True}, manifest_schema, "schema_version-bool")
     assert_invalid({**base, "version": "not-semver"}, manifest_schema, "bad-semver")
 
-    for req_key in ("schema_version", "mod_id", "name", "version", "abi_version"):
+    for req_key in ("schema_version", "mod_id", "name", "version"):
         missing = {k: v for k, v in base.items() if k != req_key}
         assert_invalid(missing, manifest_schema, f"missing-{req_key}")
+
+    # #266: abi_version is optional for non-native (Lua / asset / patch) mods.
+    assert_valid(
+        {k: v for k, v in base.items() if k != "abi_version"},
+        manifest_schema,
+        "optional-abi_version",
+    )
+    # #267: optional requires_fablex SemVer requirement.
+    assert_valid({**base, "requires_fablex": ">=0.1.0"}, manifest_schema, "valid-requires_fablex")
+    assert_invalid({**base, "requires_fablex": ""}, manifest_schema, "empty-requires_fablex")
 
     bad_domains = adapt_required_domains(["magic_invalid"], manifest_schema)
     assert_invalid(

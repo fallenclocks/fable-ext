@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use fablex_bridge_api::{EngineBridge, HookContext, HookPoint, MockEngineBridge};
 use fablex_scene::{
-    discover_mods_dir, CallbackMultiplexer, Diagnostic, LoadOrderSolver, ModCandidate, ModManifest,
-    ResolvedMod, Severity, SolveOptions,
+    CallbackMultiplexer, Diagnostic, LoadOrderSolver, ModCandidate, ModManifest, ResolvedMod,
+    Severity, SolveOptions,
 };
 use fablex_script::{ScriptHost, ScriptHostOptions};
 use fablex_sdk::CoSaveStore;
@@ -239,7 +239,8 @@ struct MockTracing {
 
 impl tracing::Subscriber for MockTracing {
     fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
-        meta.target().contains("native_loader")
+        meta.target() == "fablex_native_mod_log"
+            || meta.target().contains("native_loader")
             || meta.target().contains("hot_reload")
             || (self.verbose && *meta.level() <= tracing::Level::INFO)
     }
@@ -262,7 +263,7 @@ impl tracing::Subscriber for MockTracing {
         let meta = event.metadata();
         let level = meta.level().as_str().to_ascii_lowercase();
         let message = grab.message.unwrap_or_default();
-        if meta.target().contains("native_loader") {
+        if meta.target() == "fablex_native_mod_log" || meta.target().contains("native_loader") {
             if let Some(mod_id) = grab.mod_id {
                 native_sink()
                     .lines
@@ -338,11 +339,12 @@ fn format_diag(d: &Diagnostic) -> String {
 fn resolve_inputs(inputs: &[PathBuf]) -> (Vec<ResolvedMod>, Vec<String>) {
     let mut candidates = Vec::new();
     let mut diags = Vec::new();
+    let parse_opts = fablex_scene::ManifestParseOptions::runtime();
     for input in inputs {
         let manifest = input.join("manifest.json");
         if manifest.is_file() {
             let fallback = input.file_name().and_then(|n| n.to_str());
-            match ModManifest::from_file(&manifest, fallback) {
+            match ModManifest::from_file_with_options(&manifest, fallback, &parse_opts) {
                 Ok(m) => candidates.push(ModCandidate {
                     manifest: m,
                     mod_dir: Some(input.clone()),
@@ -352,7 +354,7 @@ fn resolve_inputs(inputs: &[PathBuf]) -> (Vec<ResolvedMod>, Vec<String>) {
             }
             continue;
         }
-        match discover_mods_dir(input) {
+        match fablex_scene::discover_mods_dir_with_options(input, &parse_opts) {
             Ok(found) => {
                 candidates.extend(found.candidates);
                 diags.extend(found.diagnostics);

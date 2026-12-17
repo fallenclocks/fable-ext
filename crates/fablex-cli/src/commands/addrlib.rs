@@ -182,8 +182,31 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             print_json(&candidate)?;
             Ok(ExitCode::SUCCESS)
         }
-        AddrlibCommand::Validate { table } => {
+        AddrlibCommand::Validate { table, exe } => {
             let t = load_table(table)?;
+            if let Some(exe_path) = exe {
+                let bytes = read(exe_path)?;
+                let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
+                let sha = sha256_hex(&bytes);
+                if let Some(build) = t.builds.get(&sha) {
+                    let mut bad_rows = Vec::new();
+                    for (id, rva) in &build.offsets {
+                        if let Some(entry) = t.ids.get(id) {
+                            if let Err(why) = entry.kind.check(&image, *rva) {
+                                bad_rows.push(format!("{id} ({rva}): {why}"));
+                            }
+                        }
+                    }
+                    if !bad_rows.is_empty() {
+                        return Err(format!(
+                            "{} listed offset(s) failed PE validation on {}:\n  {}",
+                            bad_rows.len(),
+                            exe_path.display(),
+                            bad_rows.join("\n  ")
+                        ));
+                    }
+                }
+            }
             println!(
                 "OK: {} IDs, {} known builds, table v{}",
                 t.ids.len(),

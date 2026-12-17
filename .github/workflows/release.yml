@@ -144,8 +144,10 @@ jobs:
           & _stage_win64/bin/fablex.exe addrlib validate data/addrlib/fablex-ids.json
           if ($LASTEXITCODE -ne 0) { throw "data/addrlib/fablex-ids.json failed validation" }
           Copy-Item data/addrlib/fablex-ids.json "$runtimeStage/FableExtMods/_bin/fablex-ids.bundled.json" -Force
-          $doctorCmd = ""@echo off`r`nrem FableExt doctor: checks this install and explains what is wrong. It only reads files.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
+          $doctorCmd = "@echo off`r`nrem FableExt doctor: checks this install and explains what is wrong. It only reads files.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Run-FableExt-Doctor.cmd"), $doctorCmd, [System.Text.UTF8Encoding]::new($false))
+          $safeModeCmd = "@echo off`r`nrem Enables FableExt boot safe mode (no mods) for your NEXT game launch only.`r`nif not exist `"%~dp0_config`" mkdir `"%~dp0_config`"`r`n> `"%~dp0_config\safe_mode_once`" echo no_mods`r`necho FableExt safe mode is armed for your NEXT game launch only.`r`necho FableExt will start and write logs, but load zero mods.`r`necho The launch after that will load your mods normally again.`r`necho.`r`npause`r`n"
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Start-FableExt-SafeMode.cmd"), $safeModeCmd, [System.Text.UTF8Encoding]::new($false))
 
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           $fablexToml = @"
@@ -271,6 +273,7 @@ jobs:
             "FableExtMods/_bin/fablex.exe",
             "FableExtMods/_bin/fablex-ids.bundled.json",
             "FableExtMods/Run-FableExt-Doctor.cmd",
+            "FableExtMods/Start-FableExt-SafeMode.cmd",
             "FableExtMods/_config/fablex.toml",
             "FableExtMods/SHA256SUMS.txt",
             "FableExtMods/licenses/LICENSE-MPL-2.0",

@@ -125,3 +125,10 @@ FABLEX_EXPORT FablexStatus fablex_plugin_entry(
 The RPG domain vtables (`query_domain`) are parked: the host returns `NULL` for every domain, so do not build on them. See [RPG domains](/reference/rpg-domains/).
 
 > **SEH Attribution (`FX-E405`):** Every call from `fablex-stage` into your DLL runs inside an MSVC C `__try`/`__except` shim. Logical `FablexStatus::Err*` returns (`FX-E406`) are logged safely, whereas hardware faults (`STATUS_ACCESS_VIOLATION`) are attributed to your `mod_id` before `fablex-crashwatch.exe` captures a `crash_report_<timestamp>.zip`.
+
+## Helper DLLs and Runtime Linkage
+
+If your native plugin depends on extra DLLs, place them **next to your plugin DLL** inside `FableExtMods/<mod_id>/plugins/`. FableExt loads plugins via `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`, so your plugin's own folder is searched first regardless of the game's working directory — never ask players to copy DLLs into the game root.
+
+- **Unique helper DLL names:** Windows matches DLL imports by **file name** against modules already loaded in the process. If two mods ship different versions of a DLL with the same name (for example `zlib.dll` or `fmt.dll`), both mods receive whichever one loaded first. Give any helper DLL a mod-specific name (such as `<mod_id>_helper.dll`) or link third-party libraries statically.
+- **Link the Visual C++ runtime statically:** Build C++ plugins with `/MT` (`CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`) and Rust plugins with `-C target-feature=+crt-static`. `fablex check` inspects every plugin's PE64 import table, reports missing helper DLLs (`FX-E406`), and warns (`FX-W406`) if your plugin dynamically imports `VCRUNTIME140*.dll` or `MSVCP140*.dll` so players without the VC++ redistributable do not hit Windows error 126.

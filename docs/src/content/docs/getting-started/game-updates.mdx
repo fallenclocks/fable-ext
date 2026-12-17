@@ -22,6 +22,7 @@ When you start a game version that is not in the list above, FableExt writes one
 FableExt then:
 
 - searches the new game for every function it needs, using patterns stored in the ID table;
+- verifies every searched-for function address against the game executable's PE exception directory (`.pdata`, following chained unwind entries back to the primary function start). If a signature matches bytes inside a function body instead of the function's true start, FableExt refuses that address instead of hooking mid-function. Leaf functions without unwind data remain accepted;
 - switches off only the mods that need a function it could not find (`FX-E304`). Every other mod keeps loading;
 - never changes how mods call FableExt. A feature whose game code is missing reports itself unavailable instead (for example `fablex.player.is_available()` returns false), so mods can skip it instead of crashing.
 
