@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use fablex_bridge_api::{CallbackHandle, DomainId, EngineBridge, OverrideHandle};
-use fablex_scene::{CallbackMultiplexer, Diagnostic, ModManifest};
+use fablex_scene::{CallbackMultiplexer, Diagnostic, ModManifest, PipelineHandle, PipelineRegistry};
 use fablex_sdk::CoSaveStore;
 use mlua::{Function, Lua, Result as LuaResult, Table};
 use serde_json::{Map as JsonMap, Value as JsonValue};
@@ -43,6 +43,7 @@ pub enum ModVmStatus {
 pub(crate) enum DomainCallbackHandle {
     Multiplexer(CallbackHandle),
     EventSub(u64),
+    Pipeline(PipelineHandle),
     UiMenu(CallbackHandle),
     Economy(CallbackHandle),
     NpcSocial(CallbackHandle),
@@ -98,6 +99,13 @@ impl ModVmHandle {
         let mut g = self.handles.lock().unwrap_or_else(|e| e.into_inner());
         g.items.retain(
             |h| !matches!(h, DomainCallbackHandle::Multiplexer(existing) if *existing == handle),
+        );
+    }
+
+    pub fn remove_pipeline_handle(&self, handle: PipelineHandle) {
+        let mut g = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        g.items.retain(
+            |h| !matches!(h, DomainCallbackHandle::Pipeline(existing) if *existing == handle),
         );
     }
 
@@ -158,6 +166,7 @@ pub(crate) struct HostShared {
     pub engine_bridge: Arc<dyn EngineBridge>,
     pub multiplexer: Arc<CallbackMultiplexer>,
     pub event_bus: Arc<EventBus>,
+    pub pipelines: Arc<PipelineRegistry>,
     pub interop: Arc<InteropRegistry>,
     /// Actor control leases, shared with native plugins.
     pub leases: Arc<fablex_bridge_api::LeaseService>,
@@ -223,6 +232,7 @@ impl HostShared {
             engine_bridge,
             multiplexer,
             event_bus,
+            pipelines: Arc::new(PipelineRegistry::new()),
             interop,
             leases,
             cosave,
@@ -313,6 +323,7 @@ impl HostShared {
         };
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
+        let _ = self.pipelines.detach_mod(&vm.mod_id);
         let _ = self.interop.detach(&vm.mod_id, Some(ProviderKind::Lua));
         self.leases
             .release_mod(&vm.mod_id, fablex_bridge_api::LeaseReleaseReason::Unload);
@@ -322,44 +333,46 @@ impl HostShared {
             addressing.unhook_all(&vm.mod_id);
         }
 
-        if let Some(rpg) = self.engine_bridge.query_rpg_domain() {
-            for item in items {
-                match item {
-                    DomainCallbackHandle::Multiplexer(h) => {
-                        let _ = self.multiplexer.detach_handle(h);
+        let rpg = self.engine_bridge.query_rpg_domain();
+        for item in items {
+            match item {
+                DomainCallbackHandle::Multiplexer(h) => {
+                    let _ = self.multiplexer.detach_handle(h);
+                }
+                DomainCallbackHandle::EventSub(id) => {
+                    let _ = self.event_bus.unsubscribe(id);
+                }
+                DomainCallbackHandle::Pipeline(h) => {
+                    let _ = self.pipelines.detach_handle(h);
+                }
+                DomainCallbackHandle::UiMenu(h) => {
+                    if let Some(ui) = rpg.as_ref().and_then(|r| r.ui()) {
+                        let _ = ui.unsubscribe_menu_event(h);
                     }
-                    DomainCallbackHandle::EventSub(id) => {
-                        let _ = self.event_bus.unsubscribe(id);
+                }
+                DomainCallbackHandle::Economy(h) => {
+                    if let Some(econ) = rpg.as_ref().and_then(|r| r.economy()) {
+                        let _ = econ.unregister_hook(h);
                     }
-                    DomainCallbackHandle::UiMenu(h) => {
-                        if let Some(ui) = rpg.ui() {
-                            let _ = ui.unsubscribe_menu_event(h);
-                        }
+                }
+                DomainCallbackHandle::NpcSocial(h) => {
+                    if let Some(npc) = rpg.as_ref().and_then(|r| r.npc_social()) {
+                        let _ = npc.unregister_hook(h);
                     }
-                    DomainCallbackHandle::Economy(h) => {
-                        if let Some(econ) = rpg.economy() {
-                            let _ = econ.unregister_hook(h);
-                        }
+                }
+                DomainCallbackHandle::Combat(h) => {
+                    if let Some(combat) = rpg.as_ref().and_then(|r| r.combat()) {
+                        let _ = combat.unregister_hook(h);
                     }
-                    DomainCallbackHandle::NpcSocial(h) => {
-                        if let Some(npc) = rpg.npc_social() {
-                            let _ = npc.unregister_hook(h);
-                        }
+                }
+                DomainCallbackHandle::World(h) => {
+                    if let Some(world) = rpg.as_ref().and_then(|r| r.world()) {
+                        let _ = world.unregister_hook(h);
                     }
-                    DomainCallbackHandle::Combat(h) => {
-                        if let Some(combat) = rpg.combat() {
-                            let _ = combat.unregister_hook(h);
-                        }
-                    }
-                    DomainCallbackHandle::World(h) => {
-                        if let Some(world) = rpg.world() {
-                            let _ = world.unregister_hook(h);
-                        }
-                    }
-                    DomainCallbackHandle::WorldAudio(h) => {
-                        if let Some(world) = rpg.world() {
-                            let _ = world.unmount_audio_override(h);
-                        }
+                }
+                DomainCallbackHandle::WorldAudio(h) => {
+                    if let Some(world) = rpg.as_ref().and_then(|r| r.world()) {
+                        let _ = world.unmount_audio_override(h);
                     }
                 }
             }

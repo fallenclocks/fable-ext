@@ -18,6 +18,7 @@
 //! | `inspect <0xaddr or data id>` | read-only view of one live object |
 //! | `actor list` | loaded actors |
 //! | `actor explain player\|<handle>` | which mod and rule set the actor's body, with losers |
+//! | `trace <seam> [count\|off]` | enable tracing and show recent value pipeline traces |
 //! | `clear` | clear the visible buffer |
 //! | `lua <code>` | run Lua in the console VM (same as plain input) |
 //! | `run <mod_id> <code>` | run Lua inside that mod's VM |
@@ -522,6 +523,7 @@ impl Console {
             "type" => self.cmd_type(rest),
             "inspect" => self.cmd_inspect(rest),
             "actor" => self.cmd_actor(rest),
+            "trace" => self.cmd_trace(rest),
             "clear" => {
                 self.lines.clear();
                 self.dirty = true;
@@ -563,12 +565,64 @@ impl Console {
         self.out("perf                  show each Lua mod's time per frame, slowest first");
         self.out("actor list            list loaded actors (handle, template)");
         self.out("actor explain <who>   say which mod and rule set an actor's body and more (who: player or a handle)");
+        self.out("trace <seam> [count]  trace a value pipeline seam and print recent evaluations");
         self.out(
             "reload <mod_id>       reload a Lua mod from disk (also brings back a quarantined mod)",
         );
         self.out("clear                 clear the console");
         self.out("lua <code>            run Lua in the console VM (plain input does too)");
         self.out("run <mod_id> <code>   run Lua inside a mod's VM (errors quarantine that mod)");
+    }
+
+    fn cmd_trace(&mut self, rest: &str) {
+        let (seam, arg) = split_word(rest);
+        let pipelines = Arc::clone(self.host.pipelines());
+        if seam.is_empty() {
+            let seams = pipelines.known_seams();
+            if seams.is_empty() {
+                self.out("no known pipeline seams");
+                return;
+            }
+            self.out("usage: trace <seam> [count|off]");
+            for s in seams {
+                let n = pipelines.count_for(&s);
+                self.out(&format!("  {s}  ({n} handler(s))"));
+            }
+            return;
+        }
+        if !fablex_bridge_api::is_valid_seam_id(seam) {
+            self.out_error(&format!(
+                "invalid seam '{seam}' (expected lowercase dotted name like economy.price)"
+            ));
+            return;
+        }
+        if arg.eq_ignore_ascii_case("off") {
+            pipelines.set_seam_traced(seam, false);
+            self.out(&format!("pipeline tracing disabled for {seam}"));
+            return;
+        }
+        let count = if arg.is_empty() || arg.eq_ignore_ascii_case("on") {
+            10usize
+        } else {
+            match arg.parse::<usize>() {
+                Ok(n) if n > 0 => n.min(fablex_scene::MAX_TRACES_PER_SEAM),
+                _ => {
+                    self.out_error("usage: trace <seam> [count|off]");
+                    return;
+                }
+            }
+        };
+        pipelines.set_seam_traced(seam, true);
+        let entries = pipelines.recent_traces(seam, count);
+        if entries.is_empty() {
+            self.out(&format!(
+                "pipeline tracing enabled for {seam} (no evaluations recorded yet)"
+            ));
+            return;
+        }
+        for e in entries {
+            self.out(&format!("#{} {seam}: {}", e.seq, e.chain));
+        }
     }
 
     fn cmd_reload(&mut self, rest: &str) {

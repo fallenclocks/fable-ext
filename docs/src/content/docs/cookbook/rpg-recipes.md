@@ -33,16 +33,14 @@ end
 
 ## Recipe 2: Dynamic Shop Pricing (`economy`)
 
-Use Tier 1 `.patch.json` for static base prices and the `economy` price hook for reputation-scaled discounts. The handler changes `final_price` on the event:
+Use Tier 1 `.patch.json` for static base prices and [`fablex.pipeline("economy.price")`](/reference/lua/pipeline/) for reputation-scaled discounts so multiple economy mods compose independently of load order (`fablex.domains.economy.on_price_calc` is read-only):
 
 ```lua
 function on_world_ready()
-  local economy = fablex.domains.economy
-  if not economy then return end
-
-  economy.on_price_calc(function(ev)
-    if ev.shop_id == "bowerstone_market" and ev.reputation_modifier >= 0.5 then
-      ev.final_price = math.floor(ev.base_price * 0.85)
+  local price = fablex.pipeline("economy.price")
+  price:multiply(function(ev)
+    if ev.shop_id == "bowerstone_market" and (ev.reputation_modifier or 0) >= 0.5 then
+      return 0.85
     end
   end)
 end

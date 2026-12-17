@@ -17,6 +17,7 @@ The shape of these functions is stable from launch, except `fablex.ui` and `fabl
 | [fablex.cosave](/reference/lua/cosave/) | 9 |
 | [fablex.events](/reference/lua/events/) | 3 |
 | [fablex.hooks](/reference/lua/hooks/) | 2 |
+| [fablex.pipeline](/reference/lua/pipeline/) | 9 |
 | [fablex.mod](/reference/lua/mod/) | 3 |
 | [fablex.interop](/reference/lua/interop/) | 4 |
 | [fablex.player](/reference/lua/player/) | 9 |

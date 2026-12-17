@@ -490,7 +490,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field reputation_modifier number\n\n\
          ---@class FablexEconomyDomain\n\
          local FablexEconomyDomain = {{}}\n\n\
-         ---Calls `callback` when a shop prices an item. Change `ev.final_price` to change the price.\n\
+         ---Observes shop item pricing (read-only). To modify prices, use `fablex.pipeline(\"economy.price\")`.\n\
          ---@param callback fun(ev: FablexPriceCalcEvent): FablexHookControl?\n\
          ---@param priority? integer\n\
          ---@return integer handle\n\
@@ -554,7 +554,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param stat_name string\n\
          ---@return number?\n\
          function FablexCombatDomain.get_weapon_stat_override(weapon_id, stat_name) end\n\n\
-         ---Calls `callback` before damage is applied. Change `ev.final_damage` to change it.\n\
+         ---Observes combat damage before it is applied (read-only). To modify damage, use `fablex.pipeline(\"combat.damage\")`.\n\
          ---@param callback fun(ev: FablexCombatDamageEvent): FablexHookControl?\n\
          ---@param priority? integer\n\
          ---@return integer handle\n\
@@ -840,6 +840,11 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param name string\n\
          ---@return boolean\n\
          function fablex.has(name) end\n\n\
+         ---Returns a phase-ordered value pipeline handle for `seam` (for example `\"economy.price\"` or `\"combat.damage\"`).\n\
+         ---Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.\n\
+         ---@param seam string\n\
+         ---@return FablexPipeline\n\
+         function fablex.pipeline(seam) end\n\n\
          ---Runs `callback` once, `seconds` of game time from now (at the earliest next frame).\n\
          ---Counts toward this mod's per-frame budget when it runs.\n\
          ---@param seconds number 0 to 31536000\n\
@@ -903,5 +908,6 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
     out.push_str(crate::gameplay::GAMEPLAY_LUALS_STUBS);
     out.push_str(crate::lua_windows::UI_LUALS_STUBS);
     out.push_str(crate::content_lua::CONTENT_LUALS_STUBS);
+    out.push_str(crate::pipeline_lua::PIPELINE_LUALS_STUBS);
     out
 }

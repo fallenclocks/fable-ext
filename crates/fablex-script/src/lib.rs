@@ -31,6 +31,7 @@ mod lua_windows;
 pub mod mod_config;
 pub mod morphs;
 mod morphs_lua;
+mod pipeline_lua;
 mod runtime;
 mod sandbox;
 mod scheduler;

@@ -1050,7 +1050,7 @@
     {
       "path": "fablex.domains.economy.on_price_calc",
       "signature": "fablex.domains.economy.on_price_calc(callback, priority)",
-      "description": "Calls `callback` when a shop prices an item. Change `ev.final_price` to change the price.",
+      "description": "Observes shop item pricing (read-only). To modify prices, use `fablex.pipeline(\"economy.price\")`.",
       "params": [
         {
           "name": "callback",
@@ -1246,7 +1246,7 @@
     {
       "path": "fablex.domains.combat.on_damage",
       "signature": "fablex.domains.combat.on_damage(callback, priority)",
-      "description": "Calls `callback` before damage is applied. Change `ev.final_damage` to change it.",
+      "description": "Observes combat damage before it is applied (read-only). To modify damage, use `fablex.pipeline(\"combat.damage\")`.",
       "params": [
         {
           "name": "callback",
@@ -1913,6 +1913,26 @@
       "returns": [
         {
           "type": "boolean",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.pipeline",
+      "signature": "fablex.pipeline(seam)",
+      "description": "Returns a phase-ordered value pipeline handle for `seam` (for example `\"economy.price\"` or `\"combat.damage\"`). Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.",
+      "params": [
+        {
+          "name": "seam",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "FablexPipeline",
           "name": "",
           "description": ""
         }
@@ -4217,6 +4237,295 @@
           "type": "FablexContent",
           "optional": false,
           "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexPipelineClamp",
+      "description": "",
+      "fields": [
+        {
+          "name": "min",
+          "type": "number",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "max",
+          "type": "number",
+          "optional": true,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexPipelineOverrideOpts",
+      "description": "",
+      "fields": [
+        {
+          "name": "priority",
+          "type": "integer",
+          "optional": true,
+          "description": "Higher wins among equal-strength overrides (default 0)."
+        },
+        {
+          "name": "weak",
+          "type": "boolean",
+          "optional": true,
+          "description": "Yields to any strong override (default false)."
+        }
+      ]
+    },
+    {
+      "name": "FablexPipelineResult",
+      "description": "",
+      "fields": [
+        {
+          "name": "value",
+          "type": "number",
+          "optional": false,
+          "description": "Final resolved value."
+        },
+        {
+          "name": "base",
+          "type": "number",
+          "optional": false,
+          "description": "Unmodified base value."
+        },
+        {
+          "name": "flags",
+          "type": "integer",
+          "optional": false,
+          "description": "Bitmask of resolution flags."
+        },
+        {
+          "name": "reentrant",
+          "type": "boolean",
+          "optional": false,
+          "description": "True if this evaluation was re-entrant."
+        },
+        {
+          "name": "vetoed",
+          "type": "{ mod_id: string, reason: string }",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "override_winner",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "override_rival",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        },
+        {
+          "name": "trace",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ]
+    },
+    {
+      "name": "FablexPipelineHandle",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "methods": [
+        {
+          "path": "FablexPipelineHandle:remove",
+          "signature": "FablexPipelineHandle:remove()",
+          "description": "Detaches this pipeline handler or constant.",
+          "params": [],
+          "returns": [
+            {
+              "type": "boolean",
+              "name": "removed",
+              "description": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "FablexPipeline",
+      "description": "",
+      "fields": [
+        {
+          "name": "seam",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "methods": [
+        {
+          "path": "FablexPipeline:add",
+          "signature": "FablexPipeline:add(fn)",
+          "description": "Registers a pure Additive handler on this seam (`fn(ev) -> number?`).",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>): number?",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:multiply",
+          "signature": "FablexPipeline:multiply(fn)",
+          "description": "Registers a pure Multiplicative handler on this seam (`fn(ev) -> number?`).",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>): number?",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:override",
+          "signature": "FablexPipeline:override(fn, opts)",
+          "description": "Registers a pure BaseOverride handler on this seam. Strong overrides require the seam in `manifest.json` `pipeline_overrides`.",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>): number?",
+              "optional": false,
+              "description": ""
+            },
+            {
+              "name": "opts",
+              "type": "FablexPipelineOverrideOpts",
+              "optional": true,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:clamp",
+          "signature": "FablexPipeline:clamp(fn)",
+          "description": "Registers a pure Clamp handler on this seam (`fn(ev) -> { min?: number, max?: number }?`).",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>): FablexPipelineClamp?",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:validate",
+          "signature": "FablexPipeline:validate(fn)",
+          "description": "Registers a pure Validate handler on a vetoable seam (`fn(ev) -> false, reason` to veto).",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>): boolean?, string?",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:after",
+          "signature": "FablexPipeline:after(fn)",
+          "description": "Registers a PostCommit observer (`fn(ev, result)`). Side effects are permitted here.",
+          "params": [
+            {
+              "name": "fn",
+              "type": "fun(ev: table<string, any>, result: FablexPipelineResult)",
+              "optional": false,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
+        },
+        {
+          "path": "FablexPipeline:constant",
+          "signature": "FablexPipeline:constant(kind, value, opts)",
+          "description": "Registers a standing constant contribution (`\"add\"`, `\"multiply\"`, `\"override\"`, or `\"clamp\"`).",
+          "params": [
+            {
+              "name": "kind",
+              "type": "\"add\"|\"multiply\"|\"override\"|\"clamp\"",
+              "optional": false,
+              "description": ""
+            },
+            {
+              "name": "value",
+              "type": "number|FablexPipelineClamp",
+              "optional": false,
+              "description": ""
+            },
+            {
+              "name": "opts",
+              "type": "FablexPipelineOverrideOpts",
+              "optional": true,
+              "description": ""
+            }
+          ],
+          "returns": [
+            {
+              "type": "FablexPipelineHandle",
+              "name": "",
+              "description": ""
+            }
+          ]
         }
       ]
     }

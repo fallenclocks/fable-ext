@@ -147,6 +147,23 @@ impl ScriptHost {
         &self.shared.multiplexer
     }
 
+    /// Returns the shared value [`PipelineRegistry`](fablex_scene::PipelineRegistry).
+    #[must_use]
+    pub fn pipelines(&self) -> &Arc<fablex_scene::PipelineRegistry> {
+        &self.shared.pipelines
+    }
+
+    /// Evaluates a named value pipeline seam through [`Self::pipelines`].
+    #[must_use]
+    pub fn evaluate_pipeline(
+        &self,
+        seam: &str,
+        base: f64,
+        ctx: &HookContext,
+    ) -> fablex_scene::PipelineOutcome {
+        self.shared.pipelines.evaluate(seam, base, ctx)
+    }
+
     /// Installs the address library and hook provider behind `fablex.addr`.
     ///
     /// Call before loading mods. Scripts may only resolve or hook IDs listed in their
@@ -236,6 +253,12 @@ impl ScriptHost {
         mut tx: Option<&mut TransactionLog>,
     ) {
         let ids: Vec<String> = resolved_mods.iter().map(|m| m.mod_id.clone()).collect();
+        self.shared.pipelines.set_load_order(&ids);
+        for m in resolved_mods {
+            self.shared
+                .pipelines
+                .set_declared_overrides(&m.mod_id, m.manifest.pipeline_overrides.iter().cloned());
+        }
         *self
             .shared
             .active_load_order
@@ -274,6 +297,7 @@ impl ScriptHost {
                     } else {
                         let _ = shared.multiplexer.detach_mod(&mod_id);
                         let _ = shared.event_bus.detach_mod(&mod_id);
+                        let _ = shared.pipelines.detach_mod(&mod_id);
                     }
                     Ok(())
                 });
@@ -530,6 +554,19 @@ impl ScriptHost {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&mod_id);
+        self.shared.pipelines.set_declared_overrides(
+            &mod_id,
+            spec.manifest.pipeline_overrides.iter().cloned(),
+        );
+        {
+            let order = self
+                .shared
+                .active_load_order
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            self.shared.pipelines.set_load_order(&order);
+        }
 
         let scripts_root = spec.mod_dir.as_ref().map(|d| d.join("scripts"));
         let quota = Arc::new(QuotaState::from_optional(spec.manifest.lua_limits.as_ref()));

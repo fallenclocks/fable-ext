@@ -96,6 +96,13 @@ static PAGES: &[PageSpec] = &[
         intro: "Runs a function at a named point in the game loop. Most hook points belong to the parked RPG domains and do not fire on today's builds; `tick`, `world_pre_init` and `world_ready` do.",
     },
     PageSpec {
+        file: "pipeline",
+        label: "fablex.pipeline",
+        title: "fablex.pipeline",
+        prefix: "fablex.pipeline",
+        intro: "Phase-ordered value pipelines for composable numbers (`Validate -> BaseOverride -> Additive -> Multiplicative -> Clamp -> PostCommit`). Additive, Multiplicative, and Clamp handlers compose independently of load order. Pure phases (`validate`, `override`, `add`, `multiply`, `clamp`) must not perform side effects; use `after` (`PostCommit`) to act on the final value.",
+    },
+    PageSpec {
         file: "mod",
         label: "fablex.mod",
         title: "fablex.mod",
@@ -213,20 +220,36 @@ fn page_of(path: &str) -> &'static PageSpec {
         .expect("every path starts with fablex.")
 }
 
-/// Every function a page documents, including `:` methods of classes returned on it.
+/// Every function a page documents, including `:` methods of classes returned on it
+/// (expanded transitively, e.g. `fablex.pipeline` -> `FablexPipeline` -> `FablexPipelineHandle`).
 fn page_functions<'a>(api: &'a LuaApi, spec: &PageSpec) -> Vec<&'a LuaFunction> {
     let mut out: Vec<&LuaFunction> = api
         .functions
         .iter()
         .filter(|f| page_of(&f.path).file == spec.file)
         .collect();
-    let returned: BTreeSet<String> = out
+    let mut returned: BTreeSet<String> = out
         .iter()
         .flat_map(|f| f.returns.iter().flat_map(|r| class_names(&r.ty)))
         .collect();
-    for class in &api.classes {
-        if returned.contains(&class.name) {
-            out.extend(class.methods.iter());
+    let mut added_classes: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let mut grew = false;
+        for class in &api.classes {
+            if returned.contains(&class.name) && added_classes.insert(class.name.clone()) {
+                for method in &class.methods {
+                    out.push(method);
+                    for r in &method.returns {
+                        for name in class_names(&r.ty) {
+                            returned.insert(name);
+                        }
+                    }
+                }
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
         }
     }
     out

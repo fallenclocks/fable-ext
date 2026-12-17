@@ -10,6 +10,7 @@ export const luaApiSidebar = {
     { label: 'fablex.cosave', slug: 'reference/lua/cosave' },
     { label: 'fablex.events', slug: 'reference/lua/events' },
     { label: 'fablex.hooks', slug: 'reference/lua/hooks' },
+    { label: 'fablex.pipeline', slug: 'reference/lua/pipeline' },
     { label: 'fablex.mod', slug: 'reference/lua/mod' },
     { label: 'fablex.interop', slug: 'reference/lua/interop' },
     { label: 'fablex.player', slug: 'reference/lua/player' },

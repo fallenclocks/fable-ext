@@ -223,7 +223,7 @@ end
 fablex.domains.economy.on_price_calc(callback, priority?) -> handle: integer
 ```
 
-Calls `callback` when a shop prices an item. Change `ev.final_price` to change the price.
+Observes shop item pricing (read-only). To modify prices, use `fablex.pipeline("economy.price")`.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -232,11 +232,13 @@ Calls `callback` when a shop prices an item. Change `ev.final_price` to change t
 
 **Returns:** `integer` handle
 
+**Errors:** Assigning fields on `ev` raises a Lua error; use `fablex.pipeline("economy.price")` to modify prices.
+
 ```lua
 local economy = fablex.domains.economy
 if economy then
   economy.on_price_calc(function(ev)
-    ev.final_price = math.floor(ev.final_price * 0.9)
+    fablex.log.info(ev.item_id .. " price: " .. tostring(ev.final_price))
   end)
 end
 ```
@@ -386,7 +388,7 @@ local dmg = combat and combat.get_weapon_stat_override("sword_iron", "damage")
 fablex.domains.combat.on_damage(callback, priority?) -> handle: integer
 ```
 
-Calls `callback` before damage is applied. Change `ev.final_damage` to change it.
+Observes combat damage before it is applied (read-only). To modify damage, use `fablex.pipeline("combat.damage")`.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -395,11 +397,15 @@ Calls `callback` before damage is applied. Change `ev.final_damage` to change it
 
 **Returns:** `integer` handle
 
+**Errors:** Assigning fields on `ev` raises a Lua error; use `fablex.pipeline("combat.damage")` to modify damage.
+
 ```lua
 local combat = fablex.domains.combat
 if combat then
   combat.on_damage(function(ev)
-    if ev.is_critical then ev.final_damage = ev.final_damage * 1.5 end
+    if ev.is_critical then
+      fablex.log.info("critical hit for " .. tostring(ev.final_damage))
+    end
   end)
 end
 ```
