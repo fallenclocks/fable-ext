@@ -259,7 +259,7 @@ mod tests {
         assert!(set.has("bodies.assign"));
         assert_eq!(
             serde_json::to_string(&set).unwrap(),
-            r#"["bodies.assign","core.interop","core.leases","cosave.actor"]"#
+            r#"["bodies.assign","core.interop","core.leases","cosave.actor","cosave.pairing","patch.set_if_default","pipeline.v1"]"#
         );
     }
 }
