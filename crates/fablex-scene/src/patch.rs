@@ -25,12 +25,15 @@ use fablex_sdk::validate_mod_id;
 /// Locked patch file schema version (`1`).
 pub const PATCH_SCHEMA_VERSION: u32 = 1;
 
-/// All 11 composable patch algebra operations defined in `schemas/patch.schema.json`.
+/// All 12 composable patch algebra operations defined in `schemas/patch.schema.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PatchOpKind {
-    /// Overwrites an attribute (Last-Writer-Wins if multiple mods `set`).
+    /// Overwrites an attribute (strong override; load order breaks ties).
     Set,
+    /// Weak override: replaces the base attribute only when no strong override sets the cell
+    /// (requires `patch.set_if_default` in `manifest.json` `required_capabilities`).
+    SetIfDefault,
     /// Adds a numeric or `Vec3` delta to an attribute (auto-composes).
     Add,
     /// Multiplies a numeric or `Vec3` attribute by a factor (auto-composes).
@@ -59,6 +62,7 @@ impl PatchOpKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Set => "set",
+            Self::SetIfDefault => "set_if_default",
             Self::Add => "add",
             Self::Multiply => "multiply",
             Self::Clamp => "clamp",
@@ -428,31 +432,34 @@ impl PatchOperation {
         }
 
         match self.op {
-            PatchOpKind::Set => {
+            PatchOpKind::Set | PatchOpKind::SetIfDefault => {
                 if self.min.is_some() || self.max.is_some() {
                     return Err((
                         ErrorCode::FxE201,
-                        "op 'set' must not specify 'min' or 'max'".to_owned(),
+                        format!("op '{}' must not specify 'min' or 'max'", self.op),
                     ));
                 }
                 let Some(ref val) = self.value else {
                     return Err((
                         ErrorCode::FxE201,
-                        "op 'set' requires a scalar or vec3 'value'".to_owned(),
+                        format!("op '{}' requires a scalar or vec3 'value'", self.op),
                     ));
                 };
                 if !is_scalar_or_vec3_json(val) {
                     return Err((
                         ErrorCode::FxE201,
-                        "op 'set' value must be a scalar or 3-element numeric array".to_owned(),
+                        format!(
+                            "op '{}' value must be a scalar or 3-element numeric array",
+                            self.op
+                        ),
                     ));
                 }
                 if self.path.target_attr().is_none() {
                     return Err((
                         ErrorCode::FxE201,
                         format!(
-                            "op 'set' path '{}' must target an attribute (/@attr)",
-                            self.path
+                            "op '{}' path '{}' must target an attribute (/@attr)",
+                            self.op, self.path
                         ),
                     ));
                 }
@@ -692,13 +699,27 @@ impl PatchDocument {
         location: Option<&str>,
     ) -> Result<Self, Diagnostic> {
         let doc: Self = serde_json::from_value(value).map_err(|err| {
+            let err_str = err.to_string();
+            let newer_hint = err_str.contains("unknown variant") || err_str.contains("unknown field");
+            let why = if newer_hint {
+                format!(
+                    "Patch JSON uses an unknown operation or field ({err_str}); this patch file may have been made for a newer version of FableExt."
+                )
+            } else {
+                format!("Patch JSON violated schemas/patch.schema.json: {err_str}")
+            };
+            let fix = if newer_hint {
+                "Update FableExt if this mod targets a newer version, or fix the operation/field name to match schemas/patch.schema.json."
+            } else {
+                "Use attribute-keyed selectors ([@id='...']) instead of positional [N] indices and match patch.schema.json."
+            };
             let mut diag = Diagnostic::new(
                 ErrorCode::FxE201,
                 Severity::Error,
                 "Patch document failed schema validation",
                 vec![mod_id.to_owned()],
-                format!("Patch JSON violated schemas/patch.schema.json: {err}"),
-                "Use attribute-keyed selectors ([@id='...']) instead of positional [N] indices and match patch.schema.json.",
+                why,
+                fix,
             );
             if let Some(loc) = location {
                 diag = diag.with_location(loc);
@@ -758,6 +779,19 @@ impl PatchDocument {
             op.validate()?;
         }
         Ok(())
+    }
+
+    /// Returns the set of `patch.*` capability names required by operations in this document
+    /// (for example `"patch.set_if_default"` when `set_if_default` is used).
+    #[must_use]
+    pub fn required_patch_capabilities(&self) -> BTreeSet<&'static str> {
+        let mut caps = BTreeSet::new();
+        for op in &self.operations {
+            if op.op == PatchOpKind::SetIfDefault {
+                caps.insert("patch.set_if_default");
+            }
+        }
+        caps
     }
 }
 
@@ -1161,6 +1195,7 @@ impl PatchEngine {
                     | PatchOpKind::Upsert => true,
                     PatchOpKind::Remove => op.path.target_attr().is_none(),
                     PatchOpKind::Set
+                    | PatchOpKind::SetIfDefault
                     | PatchOpKind::Add
                     | PatchOpKind::Multiply
                     | PatchOpKind::Clamp
@@ -1326,7 +1361,7 @@ impl PatchEngine {
                 // Record which (node, attr) cells will receive an override in Pass 2 so
                 // arithmetic/remove ops on newly introduced attributes still find them.
                 match op.op {
-                    PatchOpKind::Set => {
+                    PatchOpKind::Set | PatchOpKind::SetIfDefault => {
                         if let Some(attr) = op.path.target_attr() {
                             for np in &matched_nodes {
                                 override_target_cells.insert((np.clone(), attr.to_owned()));
@@ -1412,9 +1447,10 @@ impl PatchEngine {
 
             let canon = op.path.canonical_key().to_owned();
             match op.op {
-                PatchOpKind::Set => {
+                PatchOpKind::Set | PatchOpKind::SetIfDefault => {
                     let attr = op.path.target_attr().expect("validated");
                     let raw = op.value.as_ref().expect("validated").clone();
+                    let weak = op.op == PatchOpKind::SetIfDefault;
                     for np in effective_matches {
                         let bucket = cells
                             .entry((np, attr.to_owned()))
@@ -1423,14 +1459,14 @@ impl PatchEngine {
                             mod_id: item.mod_id,
                             load_index: item.load_index,
                             op_seq: item.op_seq,
-                            op_kind: PatchOpKind::Set,
+                            op_kind: op.op,
                             op_ref: op,
                             loc: item.loc,
                             value_type: op.value_type,
                             comment: op.comment.as_deref(),
                             payload: CellPayload::Override {
                                 raw: raw.clone(),
-                                weak: false,
+                                weak,
                             },
                         });
                     }
@@ -1668,6 +1704,7 @@ impl PatchEngine {
                     | PatchOpKind::Upsert => true,
                     PatchOpKind::Remove => op.path.target_attr().is_none(),
                     PatchOpKind::Set
+                    | PatchOpKind::SetIfDefault
                     | PatchOpKind::Add
                     | PatchOpKind::Multiply
                     | PatchOpKind::Clamp
@@ -1740,6 +1777,7 @@ impl PatchEngine {
             for op in &patch.document.operations {
                 let is_attr = match op.op {
                     PatchOpKind::Set
+                    | PatchOpKind::SetIfDefault
                     | PatchOpKind::Add
                     | PatchOpKind::Multiply
                     | PatchOpKind::Clamp
@@ -1788,6 +1826,26 @@ impl PatchEngine {
                             .as_ref()
                             .map(|v| format!("set {v}"))
                             .unwrap_or_else(|| "set".to_owned());
+                        sym_steps.entry(canon.clone()).or_default().push((
+                            ValuePhase::BaseOverride as u8,
+                            seq,
+                            ProvenanceStep {
+                                mod_id: patch.mod_id.clone(),
+                                op: op.op,
+                                path: canon,
+                                transform: desc,
+                                before: None,
+                                after: op.value.as_ref().map(ToString::to_string),
+                                comment: op.comment.clone(),
+                            },
+                        ));
+                    }
+                    PatchOpKind::SetIfDefault => {
+                        let desc = op
+                            .value
+                            .as_ref()
+                            .map(|v| format!("set_if_default {v}"))
+                            .unwrap_or_else(|| "set_if_default".to_owned());
                         sym_steps.entry(canon.clone()).or_default().push((
                             ValuePhase::BaseOverride as u8,
                             seq,
@@ -2547,6 +2605,7 @@ fn canonical_op_key(op: ValueOp) -> (u8, u64, u64) {
 
 fn override_transform(op: PatchOpKind, attr_name: &str, after_str: &str) -> String {
     match op {
+        PatchOpKind::SetIfDefault => format!("set_if_default {after_str}"),
         PatchOpKind::MergeAttrs => format!("merge @{attr_name}={after_str}"),
         PatchOpKind::Upsert => format!("upsert @{attr_name}={after_str}"),
         _ => format!("={after_str}"),

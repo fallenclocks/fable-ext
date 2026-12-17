@@ -1152,4 +1152,67 @@ mod field_id_tests {
         assert_eq!(i251.len(), 1);
         assert!(i251[0].what.contains("alpha_shop"));
     }
+
+    #[test]
+    fn set_if_default_requires_patch_capability_in_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mods_dir = tmp.path();
+        let dir = mods_dir.join("weak_mod");
+        fs::create_dir_all(dir.join("patches")).unwrap();
+        fs::write(
+            dir.join("patches/default.patch.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "target": "Media/Data/Weapons.bxml",
+                "operations": [
+                    {
+                        "op": "set_if_default",
+                        "path": "Weapons/Weapon[@id='iron']/@damage",
+                        "value": 30
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Missing `patch.set_if_default` in required_capabilities -> fails check with one FX-E111 error.
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "mod_id": "weak_mod",
+                "name": "Weak Mod",
+                "version": "1.0.0",
+                "abi_version": "0.2"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let fail_report = run_check_pipeline(mods_dir, None, None, false).unwrap();
+        assert!(!fail_report.ok);
+        let missing_cap: Vec<_> = fail_report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == ErrorCode::FxE111 && d.what.contains("patch.set_if_default"))
+            .collect();
+        assert_eq!(missing_cap.len(), 1, "{:?}", fail_report.diagnostics);
+
+        // Declaring `patch.set_if_default` passes cleanly.
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "mod_id": "weak_mod",
+                "name": "Weak Mod",
+                "version": "1.0.0",
+                "abi_version": "0.2",
+                "required_capabilities": ["patch.set_if_default"]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let ok_report = run_check_pipeline(mods_dir, None, None, false).unwrap();
+        assert!(ok_report.ok, "{:?}", ok_report.diagnostics);
+    }
 }

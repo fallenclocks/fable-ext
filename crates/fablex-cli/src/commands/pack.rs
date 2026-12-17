@@ -170,6 +170,27 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
         validate_patch_json_schema(&schemas, &patch_file, &manifest.mod_id, &mut diagnostics);
         match PatchDocument::from_file(&patch_file, &manifest.mod_id) {
             Ok(doc) => {
+                for cap in doc.required_patch_capabilities() {
+                    if !manifest.required_capabilities.iter().any(|c| c == cap) {
+                        diagnostics.push(
+                            Diagnostic::new(
+                                fablex_scene::ErrorCode::FxE111,
+                                Severity::Error,
+                                format!(
+                                    "Mod '{}' uses a patch operation requiring capability '{cap}' without declaring it in manifest.json",
+                                    manifest.mod_id
+                                ),
+                                vec![manifest.mod_id.clone()],
+                                format!(
+                                    "Patch '{}' uses an operation guarded by capability '{cap}', which must be listed in manifest.json `required_capabilities`.",
+                                    patch_file.display()
+                                ),
+                                format!("Add \"{cap}\" to `required_capabilities` in manifest.json."),
+                            )
+                            .with_location(patch_file.display().to_string()),
+                        );
+                    }
+                }
                 vfs.record_patch_target(&manifest.mod_id, doc.target.clone());
                 let mp = ModPatch {
                     mod_id: manifest.mod_id.clone(),

@@ -962,6 +962,100 @@ fn attribute_remove_wins_cleanly_and_node_remove_emits_fx_e216_in_either_order()
 }
 
 #[test]
+fn set_if_default_yields_silently_to_strong_set_and_unknown_ops_mention_newer_fablex() {
+    let base_doc = make_weapons_doc();
+    let vpath = VPath::new("data/weapons.bxml").unwrap();
+    let loaded = BTreeSet::new();
+
+    let weak = ModPatch {
+        mod_id: "mod_weak".to_owned(),
+        source_location: None,
+        document: PatchDocument::from_json_value(
+            json!({
+                "schema_version": 1,
+                "target": "data/weapons.bxml",
+                "operations": [
+                    {"op": "set_if_default", "path": "Weapons/Weapon[@id='sword_iron']/@base_damage", "value": 50.0}
+                ]
+            }),
+            "mod_weak",
+            None,
+        )
+        .unwrap(),
+    };
+    let strong = ModPatch {
+        mod_id: "mod_strong".to_owned(),
+        source_location: None,
+        document: PatchDocument::from_json_value(
+            json!({
+                "schema_version": 1,
+                "target": "data/weapons.bxml",
+                "operations": [
+                    {"op": "set", "path": "Weapons/Weapon[@id='sword_iron']/@base_damage", "value": 30.0}
+                ]
+            }),
+            "mod_strong",
+            None,
+        )
+        .unwrap(),
+    };
+    let mult = ModPatch {
+        mod_id: "mod_mult".to_owned(),
+        source_location: None,
+        document: PatchDocument::from_json_value(
+            json!({
+                "schema_version": 1,
+                "target": "data/weapons.bxml",
+                "operations": [
+                    {"op": "multiply", "path": "Weapons/Weapon[@id='sword_iron']/@base_damage", "value": 2.0}
+                ]
+            }),
+            "mod_mult",
+            None,
+        )
+        .unwrap(),
+    };
+
+    // Alone + multiply: weak override applies (50 * 2 = 100).
+    let alone = PatchEngine::apply_to_document(&vpath, &base_doc, &[weak.clone(), mult.clone()], &loaded, None);
+    assert!(alone.diagnostics.is_empty());
+    assert_eq!(
+        alone.document.unwrap().root.children[0].attributes.get("base_damage"),
+        Some(&TypedValue::F32(100.0))
+    );
+
+    // Paired with strong `set` in EITHER load order: strong wins (30 * 2 = 60) with ZERO FX-E205!
+    for pair in [
+        vec![weak.clone(), strong.clone(), mult.clone()],
+        vec![strong.clone(), weak.clone(), mult.clone()],
+    ] {
+        let res = PatchEngine::apply_to_document(&vpath, &base_doc, &pair, &loaded, None);
+        assert!(
+            res.diagnostics.iter().all(|d| d.code != ErrorCode::FxE205),
+            "weak yielding to strong must not emit FX-E205: {:?}",
+            res.diagnostics
+        );
+        assert_eq!(
+            res.document.unwrap().root.children[0].attributes.get("base_damage"),
+            Some(&TypedValue::F32(60.0))
+        );
+    }
+
+    // Unknown op / unknown field error mentions targeting a newer FableExt.
+    let bad_op = PatchDocument::from_json_value(
+        json!({
+            "schema_version": 1,
+            "target": "data/weapons.bxml",
+            "operations": [{"op": "add_tag", "path": "Weapons/Weapon[@id='sword_iron']/@tags", "value": "sharp"}]
+        }),
+        "future_mod",
+        None,
+    )
+    .unwrap_err();
+    assert!(bad_op.why.contains("newer version of FableExt"), "why={}", bad_op.why);
+}
+
+#[test]
 fn vfs_registry_and_check_mods_dir_end_to_end() {
     let vpath = VPath::new("data/weapons.bxml").unwrap();
     let mut vfs = VfsRegistry::new();

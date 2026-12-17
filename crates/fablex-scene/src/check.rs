@@ -183,6 +183,34 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
             for pfile in patch_files {
                 match PatchDocument::from_file(&pfile, &resolved.mod_id) {
                     Ok(doc) => {
+                        for cap in doc.required_patch_capabilities() {
+                            if !resolved
+                                .manifest
+                                .required_capabilities
+                                .iter()
+                                .any(|c| c == cap)
+                            {
+                                diagnostics.push(
+                                    Diagnostic::new(
+                                        ErrorCode::FxE111,
+                                        Severity::Error,
+                                        format!(
+                                            "Mod '{}' uses a patch operation requiring capability '{cap}' without declaring it in manifest.json",
+                                            resolved.mod_id
+                                        ),
+                                        vec![resolved.mod_id.clone()],
+                                        format!(
+                                            "Patch '{}' uses an operation guarded by capability '{cap}', which must be listed in manifest.json `required_capabilities` so older FableExt builds disable the mod cleanly.",
+                                            pfile.display()
+                                        ),
+                                        format!(
+                                            "Add \"{cap}\" to `required_capabilities` in manifest.json."
+                                        ),
+                                    )
+                                    .with_location(pfile.display().to_string()),
+                                );
+                            }
+                        }
                         vfs.record_patch_target(&resolved.mod_id, doc.target.clone());
                         patches_by_target
                             .entry(doc.target.clone())

@@ -28,6 +28,7 @@ pub const CORE_CAPABILITIES: &[&str] = &[
     "core.interop",
     "core.leases",
     "cosave.actor",
+    "patch.set_if_default",
     "pipeline.v1",
 ];
 
@@ -91,7 +92,7 @@ pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
     CapabilityInfo {
         name: "patch.set_if_default",
         meaning: "Data patches support the weak override operation `set_if_default`.",
-        always: false,
+        always: true,
     },
     CapabilityInfo {
         name: "pipeline.v1",

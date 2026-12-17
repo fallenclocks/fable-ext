@@ -71,6 +71,7 @@ FableExt strictly **forbids brittle positional selectors** like `Items/Weapon[3]
 | Operation | Payload (`value` / bounds) | Conflict Behavior |
 | :--- | :--- | :--- |
 | `set` | `scalarOrVec3` | Strong base override; load order breaks ties (`FX-E205` info diagnostic unless `exclusive: true` -> `FX-E209`) |
+| `set_if_default` | `scalarOrVec3` | Weak base override: applies only when no strong `set` touches the cell, yielding silently without `FX-E205` (requires `"patch.set_if_default"` in `manifest.json` `required_capabilities`) |
 | `add`, `multiply` | `numericOrVec3` | **Auto-composes** independently of load order in fixed phases: `(override or base + sum of adds) * product of multipliers` |
 | `clamp` | `min` and/or `max` (no `value`) | Intersects all clamp ranges after multiply (independently of load order); if crossed, minimum wins |
 | `append`, `prepend`, `insert_before`, `insert_after`, `upsert` | `dataNode` (`{ tag, attrs, children }`) | Structural edits run in Pass 1; `upsert` on an existing node resolves its attributes as overrides in Pass 2 |

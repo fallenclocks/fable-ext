@@ -159,6 +159,7 @@ fn patch_schema_and_rust_model_parity() {
         "description": "All 11 patch operations",
         "operations": [
             {"op": "set", "path": "Items/Weapon[@id='w1']/@damage", "value": 25, "value_type": "i32"},
+            {"op": "set_if_default", "path": "Items/Weapon[@id='w1']/@rarity", "value": "common"},
             {"op": "add", "path": "Items/Weapon[@id='w2']/@damage", "value": 5.5, "value_type": "f32"},
             {"op": "multiply", "path": "Items/Weapon[@id='w3']/@damage", "value": 1.2, "allow_multi_match": true, "expect_matches": 2},
             {"op": "clamp", "path": "Items/Weapon[@id='w4']/@damage", "min": 1, "max": 100},

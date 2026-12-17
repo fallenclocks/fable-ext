@@ -230,6 +230,7 @@
           "type": "string",
           "enum": [
             "set",
+            "set_if_default",
             "add",
             "multiply",
             "clamp",
@@ -248,7 +249,7 @@
           "description": "Attribute-keyed selector path identifying target node(s) or attribute(s)."
         },
         "value": {
-          "description": "Operation payload; shape is enforced per op (scalarOrVec3 for set, numericOrVec3 for add/multiply, dataNode for append/prepend/insert_*/upsert, non-empty attrMap for merge_attrs, disallowed for clamp/remove)."
+          "description": "Operation payload; shape is enforced per op (scalarOrVec3 for set/set_if_default, numericOrVec3 for add/multiply, dataNode for append/prepend/insert_*/upsert, non-empty attrMap for merge_attrs, disallowed for clamp/remove)."
         },
         "min": {
           "type": "number",
@@ -314,7 +315,10 @@
             ],
             "properties": {
               "op": {
-                "const": "set"
+                "enum": [
+                  "set",
+                  "set_if_default"
+                ]
               }
             }
           },
