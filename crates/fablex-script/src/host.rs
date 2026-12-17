@@ -242,6 +242,23 @@ impl ScriptHost {
         &self.shared.cosave
     }
 
+    /// Returns the pairing state reported by `fablex.cosave.pairing()`.
+    #[must_use]
+    pub fn cosave_pairing(&self) -> fablex_sdk::PairingState {
+        fablex_sdk::PairingState::from_u8(
+            self.shared
+                .cosave_pairing
+                .load(std::sync::atomic::Ordering::Acquire),
+        )
+    }
+
+    /// Sets the pairing state reported by `fablex.cosave.pairing()`.
+    pub fn set_cosave_pairing(&self, state: fablex_sdk::PairingState) {
+        self.shared
+            .cosave_pairing
+            .store(state.as_u8(), std::sync::atomic::Ordering::Release);
+    }
+
     /// Boots isolated Lua 5.4 VMs for every mod in `resolved_mods` that declares or
     /// provides Lua scripts, optionally recording cleanup handles on `tx` for `FX-E407` rollback.
     ///

@@ -21,6 +21,7 @@ pub mod interop;
 pub mod keybind;
 pub mod leases;
 pub mod morphs;
+pub mod pairing;
 pub mod plugin;
 
 /// Re-export of the underlying C ABI crate (`fablex-abi`).
@@ -70,6 +71,11 @@ pub use interop::InterfaceHandler;
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
 pub use leases::{LeaseEvent, LeaseGuard, LeasePriority, LeaseSpec};
 pub use morphs::{MorphOptions, MorphStatus};
+pub use pairing::{
+    bind_pending_file, file_modified_unix_ms, hash_file_sha256, pending_cosave_path_for_save,
+    unix_now_ms, CoSaveMeta, Finalize, Pairing, PairingInputs, PairingState, SaveHash,
+    DEFAULT_CLOCK_SLACK_MS, DEFAULT_MAX_SAVE_DELAY_MS,
+};
 pub use plugin::FablexPlugin;
 
 /// Internal macro support items — NOT part of the public API contract.

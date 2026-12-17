@@ -762,6 +762,23 @@ Normal. Mods' notes about characters that no longer exist in your world were rem
 
 Normal. A mod you removed some time ago left data in your saves; after enough saves without it, that data was cleaned up.
 
+### `FX-I034`: Mod save data re-paired by save content
+
+The save file was renamed, copied, or rotated, so FableExt matched it to the co-save in the same folder written for those exact save bytes.
+
+### `FX-I035`: Interrupted mod save data adopted on load
+
+A previous save was interrupted after writing its pending co-save. FableExt verified the timestamps and bound that pending co-save to this save on load.
+
+### `FX-W036`: Mod save data does not match this save's bytes
+
+The slot's .fablex co-save was written for different save bytes (for example, the save was replaced or copied without its matching co-save). FableExt followed `[cosave] on_unpaired` and notified mods via `fablex.cosave.pairing()`.
+
+1. When moving or backing up saves manually, copy the matching `.fablex` file beside the game save.
+2. Set `on_unpaired = "start_empty"` under `[cosave]` in FableExtMods/_config/fablex.toml if you prefer fresh mod state instead of loading stale data.
+
+*For the mod's author:* Check `fablex.cosave.pairing()` or the `pairing` field of `fablex.game.loaded` to handle `"stale"` co-saves safely.
+
 ### `FX-I040`: The in-game self-test is on
 
 A test setting is on. Players should not see this.

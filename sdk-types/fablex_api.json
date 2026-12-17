@@ -302,6 +302,19 @@
       ]
     },
     {
+      "path": "fablex.cosave.pairing",
+      "signature": "fablex.cosave.pairing()",
+      "description": "How sure the core is that the loaded co-save belongs to the active game save: `\"paired\"`, `\"repaired\"`, `\"adopted\"`, `\"stale\"`, or `\"fresh\"`.",
+      "params": [],
+      "returns": [
+        {
+          "type": "\"paired\"|\"repaired\"|\"adopted\"|\"stale\"|\"fresh\"",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.cosave.actor",
       "signature": "fablex.cosave.actor(actor)",
       "description": "Opens this mod's per-actor co-save for `actor`: a persistent actor ID (integer or decimal string) or a table with a `persistent_id` field. Needs the `cosave.actor` capability.",

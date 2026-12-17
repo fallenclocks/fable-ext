@@ -40,8 +40,9 @@ pub use runtime::{
     active_script_host, boot_stage, boot_stage0, boot_stage1, bootstrap_runtime_with_dir,
     disabled_mods, fablex_boot_stage, fablex_bootstrap, fablex_bootstrap_with_mods_dir,
     fablex_frames_ticked, fablex_is_bootstrapped, fablex_notify_game_loaded,
-    fablex_notify_game_saved, fablex_notify_world_ready, fablex_shutdown, fablex_tick,
-    frames_ticked, notify_game_loaded, notify_game_saved, notify_world_ready, poll_hot_reloads_now,
+    fablex_notify_game_saved, fablex_notify_game_saving, fablex_notify_world_ready,
+    fablex_shutdown, fablex_tick, frames_ticked, notify_game_loaded, notify_game_saved,
+    notify_game_saving, notify_world_ready, poll_hot_reloads_now, reconcile_pending_cosaves,
     resolve_mods_dir, shutdown_runtime, tick_runtime, BootStage, FablexUserFlags, StageRuntime,
     TOPIC_GAME_LOADED, TOPIC_GAME_SAVING,
 };
@@ -909,6 +910,144 @@ mod tests {
             notify_game_saved(&locked).unwrap();
             assert!(saves.join("slot3.fablex").is_file());
             assert!(saves.join("slot3.fablex.unread").is_dir());
+            shutdown_runtime();
+        });
+    }
+
+    #[test]
+    fn cosave_pairing_protocol_walks_every_row_of_the_decision_table() {
+        run_isolated("stage_cosave_pairing", || {
+            let tmp = tempdir().unwrap();
+            let mods_dir = tmp.path().join("FableExtMods");
+            let saves = tmp.path().join("saves");
+            fs::create_dir_all(&saves).unwrap();
+            lua_mod(
+                &mods_dir,
+                "keeper",
+                "GOLD = 0\nSAVES = 0\nLAST_EVENT_PAIRING = ''\n\
+                 fablex.events.on('fablex.game.loaded', function(p) LAST_EVENT_PAIRING = p.pairing or '' end)\n\
+                 function on_save() SAVES = SAVES + 1; fablex.cosave.set('gold', GOLD) end\n\
+                 function on_load() GOLD = fablex.cosave.get('gold') or -1 end\n",
+            );
+
+            let slot1 = saves.join("slot1.sav");
+            fs::write(&slot1, b"save payload version 1").unwrap();
+
+            let _ = shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let host = active_script_host().unwrap();
+            assert_eq!(
+                host.eval_json_in_mod("keeper", "cap", "return fablex.has('cosave.pairing')")
+                    .unwrap(),
+                serde_json::json!(true)
+            );
+            host.exec_in_mod("keeper", "set1", "GOLD = 111").unwrap();
+            notify_game_saved(&slot1).unwrap();
+
+            // Row 1 (Paired): exact hash match on slot1.
+            notify_game_loaded(&slot1).unwrap();
+            assert_eq!(
+                host.eval_json_in_mod("keeper", "p1", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
+                    .unwrap(),
+                serde_json::json!([111, "paired", "paired"])
+            );
+
+            // Row 2 (Repaired / FX-I034): rename slot1.sav -> rotated.sav while slot1.fablex remains.
+            let rotated = saves.join("rotated.sav");
+            fs::copy(&slot1, &rotated).unwrap();
+            notify_game_loaded(&rotated).unwrap();
+            assert_eq!(
+                host.eval_json_in_mod("keeper", "p2", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
+                    .unwrap(),
+                serde_json::json!([111, "repaired", "repaired"])
+            );
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-I034"), "expected FX-I034 in log");
+
+            // Cancelled save (Finalize::Discard): before-save writes .pending, save bytes stay
+            // unchanged, after-save discards .pending and leaves slot1.fablex at 111.
+            host.exec_in_mod("keeper", "set_cancel", "fablex.cosave.set('gold', 999); GOLD = 999")
+                .unwrap();
+            let saves_before_step1 = host
+                .eval_json_in_mod("keeper", "sb", "return SAVES")
+                .unwrap();
+            let pending_path = notify_game_saving(&slot1).unwrap();
+            assert!(pending_path.is_file());
+            // Step 1 must run NO Lua scripts.
+            assert_eq!(
+                host.eval_json_in_mod("keeper", "sa", "return SAVES")
+                    .unwrap(),
+                saves_before_step1
+            );
+            // Save bytes unchanged -> cancelled!
+            notify_game_saved(&slot1).unwrap();
+            assert!(!pending_path.exists());
+            notify_game_loaded(&slot1).unwrap();
+            assert_eq!(
+                host.eval_json_in_mod("keeper", "after_cancel", "return {GOLD, fablex.cosave.pairing()}")
+                    .unwrap(),
+                serde_json::json!([111, "paired"])
+            );
+
+            // Row 3 (AdoptPending / FX-I035): killed between step 1 and step 2 after game wrote new save.
+            host.exec_in_mod("keeper", "set_adopt", "fablex.cosave.set('gold', 222); GOLD = 222")
+                .unwrap();
+            let pending_path = notify_game_saving(&slot1).unwrap();
+            assert!(pending_path.is_file());
+            fs::write(&slot1, b"save payload version 2 after crash").unwrap();
+            // Simulate process restart without step 2 ever running.
+            shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let host = active_script_host().unwrap();
+            notify_game_loaded(&slot1).unwrap();
+            assert!(!pending_path.exists(), "pending file must be bound and removed");
+            assert_eq!(
+                host.eval_json_in_mod("keeper", "p3", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
+                    .unwrap(),
+                serde_json::json!([222, "adopted", "adopted"])
+            );
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-I035"), "expected FX-I035 in log");
+
+            // Row 4 (Stale / FX-W036) under default on_unpaired = "warn": replace save bytes without updating co-save.
+            fs::write(&slot1, b"completely different save bytes").unwrap();
+            notify_game_loaded(&slot1).unwrap();
+            assert_eq!(
+                host.eval_json_in_mod("keeper", "p4", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
+                    .unwrap(),
+                serde_json::json!([222, "stale", "stale"])
+            );
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-W036"), "expected FX-W036 in log");
+
+            // Row 4 under on_unpaired = "start_empty": skips stale co-save and starts fresh.
+            shutdown_runtime();
+            fs::create_dir_all(mods_dir.join("_config")).unwrap();
+            fs::write(
+                mods_dir.join("_config/fablex.toml"),
+                "[cosave]\non_unpaired = \"start_empty\"\n",
+            )
+            .unwrap();
+            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+            let host = active_script_host().unwrap();
+            notify_game_loaded(&slot1).unwrap();
+            assert_eq!(
+                host.eval_json_in_mod("keeper", "p4e", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
+                    .unwrap(),
+                serde_json::json!([-1, "fresh", "fresh"])
+            );
+
+            // Row 5 (Fresh): save copied into an isolated folder with no co-save.
+            let isolated = tmp.path().join("isolated_saves");
+            fs::create_dir_all(&isolated).unwrap();
+            let lone_save = isolated.join("fresh.sav");
+            fs::write(&lone_save, b"brand new vanilla save").unwrap();
+            notify_game_loaded(&lone_save).unwrap();
+            assert_eq!(
+                host.eval_json_in_mod("keeper", "p5", "return {GOLD, fablex.cosave.pairing(), LAST_EVENT_PAIRING}")
+                    .unwrap(),
+                serde_json::json!([-1, "fresh", "fresh"])
+            );
             shutdown_runtime();
         });
     }

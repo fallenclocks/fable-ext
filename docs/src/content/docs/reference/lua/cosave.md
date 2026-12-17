@@ -79,6 +79,23 @@ for _, key in ipairs(fablex.cosave.list_keys()) do
 end
 ```
 
+## `fablex.cosave.pairing`
+
+```text
+fablex.cosave.pairing() -> "paired"|"repaired"|"adopted"|"stale"|"fresh"
+```
+
+How sure the core is that the loaded co-save belongs to the active game save: `"paired"`, `"repaired"`, `"adopted"`, `"stale"`, or `"fresh"`.
+
+**Returns:** `"paired"|"repaired"|"adopted"|"stale"|"fresh"`
+
+```lua
+local state = fablex.cosave.pairing()
+if state == "stale" then
+  fablex.log.warn("co-save may be out of step with this save")
+end
+```
+
 ## `fablex.cosave.actor`
 
 ```text

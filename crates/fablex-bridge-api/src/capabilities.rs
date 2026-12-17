@@ -28,6 +28,7 @@ pub const CORE_CAPABILITIES: &[&str] = &[
     "core.interop",
     "core.leases",
     "cosave.actor",
+    "cosave.pairing",
     "patch.set_if_default",
     "pipeline.v1",
 ];
@@ -122,7 +123,7 @@ pub const KNOWN_CAPABILITIES: &[CapabilityInfo] = &[
     CapabilityInfo {
         name: "cosave.pairing",
         meaning: "Co-save files are bound by SHA-256 hash to their save file bytes.",
-        always: false,
+        always: true,
     },
     CapabilityInfo {
         name: "cosave.isolation",

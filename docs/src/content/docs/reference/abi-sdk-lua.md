@@ -116,7 +116,7 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `pipeline.economy.property_income` | The `economy.property_income` value seam is wired on this game build. |
 | `pipeline.economy.job_reward` | The `economy.job_reward` value seam is wired on this game build. |
 | `pipeline.combat.damage` | The `combat.damage` value seam is wired on this game build. |
-| `cosave.pairing` | Co-save files are bound by SHA-256 hash to their save file bytes. |
+| `cosave.pairing` | Co-save files are bound by SHA-256 hash to their save file bytes. Always on. |
 | `cosave.isolation` | Mod-range content is stripped before the game writes its save and restored afterwards. |
 
 Only `core.interop`, `core.leases` and `cosave.actor` are on today; the others turn on as the game is mapped. The mock game (`fablex run`) also turns on `content.items`, the two `leases.*` effects and, with one player actor, `actors.*`, `bodies.assign` and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.

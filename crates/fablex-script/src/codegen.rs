@@ -178,6 +178,10 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Every co-save key this mod has stored.\n\
          ---@return string[]\n\
          function FablexCoSave.list_keys() end\n\n\
+         ---How sure the core is that the loaded co-save belongs to the active game save:\n\
+         ---`\"paired\"`, `\"repaired\"`, `\"adopted\"`, `\"stale\"`, or `\"fresh\"`.\n\
+         ---@return \"paired\"|\"repaired\"|\"adopted\"|\"stale\"|\"fresh\"\n\
+         function FablexCoSave.pairing() end\n\n\
          ---Data this mod keeps for one actor, saved with the game and dropped when the actor is gone.\n\
          ---@class FablexActorCoSave\n\
          ---@field id string the actor's persistent ID, as a decimal string\n\

@@ -659,6 +659,19 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
         })?,
     )?;
 
+    let host_pairing = Arc::clone(host);
+    tbl.raw_set(
+        "pairing",
+        lua.create_function(move |_, ()| {
+            let state = fablex_sdk::PairingState::from_u8(
+                host_pairing
+                    .cosave_pairing
+                    .load(std::sync::atomic::Ordering::Acquire),
+            );
+            Ok(state.as_str())
+        })?,
+    )?;
+
     Ok(tbl)
 }
 

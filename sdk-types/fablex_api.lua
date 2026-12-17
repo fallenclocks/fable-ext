@@ -154,6 +154,11 @@ function FablexCoSave.delete(key) end
 ---@return string[]
 function FablexCoSave.list_keys() end
 
+---How sure the core is that the loaded co-save belongs to the active game save:
+---`"paired"`, `"repaired"`, `"adopted"`, `"stale"`, or `"fresh"`.
+---@return "paired"|"repaired"|"adopted"|"stale"|"fresh"
+function FablexCoSave.pairing() end
+
 ---Data this mod keeps for one actor, saved with the game and dropped when the actor is gone.
 ---@class FablexActorCoSave
 ---@field id string the actor's persistent ID, as a decimal string

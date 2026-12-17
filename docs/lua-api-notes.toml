@@ -240,6 +240,14 @@ for _, key in ipairs(fablex.cosave.list_keys()) do
 end
 '''
 
+["fablex.cosave.pairing"]
+example = '''
+local state = fablex.cosave.pairing()
+if state == "stale" then
+  fablex.log.warn("co-save may be out of step with this save")
+end
+'''
+
 ["fablex.cosave.actor"]
 errors = "Raises an error when `actor` is not a valid persistent ID, or when the `cosave.actor` capability is off."
 example = '''

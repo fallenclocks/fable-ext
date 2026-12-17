@@ -489,6 +489,18 @@ impl CoSaveHeader {
     pub const fn has_journal(&self) -> bool {
         (self.flags & COSAVE_FLAG_HAS_JOURNAL) != 0
     }
+
+    /// Projects this header into the pairing metadata consumed by [`crate::pairing::decide`].
+    #[must_use]
+    pub const fn to_meta(&self) -> crate::pairing::CoSaveMeta {
+        crate::pairing::CoSaveMeta {
+            lineage: self.lineage,
+            checkpoint: self.checkpoint,
+            save_hash: self.save_hash,
+            replaces: self.replaces,
+            written_unix_ms: self.written_unix_ms,
+        }
+    }
 }
 
 /// In-memory representation of a `<save_slot>.fablex` co-save sidecar container.

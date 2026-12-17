@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -171,6 +171,8 @@ pub(crate) struct HostShared {
     /// Actor control leases, shared with native plugins.
     pub leases: Arc<fablex_bridge_api::LeaseService>,
     pub cosave: Arc<Mutex<CoSaveStore>>,
+    /// Certainty of how the loaded co-save was paired with the active save (`PairingState`).
+    pub cosave_pairing: AtomicU8,
     pub config_override_dir: Option<PathBuf>,
     pub active_load_order: RwLock<Vec<String>>,
     pub quarantined: RwLock<BTreeSet<String>>,
@@ -236,6 +238,7 @@ impl HostShared {
             interop,
             leases,
             cosave,
+            cosave_pairing: AtomicU8::new(fablex_sdk::PairingState::Fresh.as_u8()),
             config_override_dir,
             active_load_order: RwLock::new(Vec::new()),
             quarantined: RwLock::new(BTreeSet::new()),

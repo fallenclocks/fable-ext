@@ -959,6 +959,33 @@
     "audience": "status"
   },
   {
+    "code": "FX-I034",
+    "title": "Mod save data re-paired by save content",
+    "meaning": "The save file was renamed, copied, or rotated, so FableExt matched it to the co-save in the same folder written for those exact save bytes.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-I035",
+    "title": "Interrupted mod save data adopted on load",
+    "meaning": "A previous save was interrupted after writing its pending co-save. FableExt verified the timestamps and bound that pending co-save to this save on load.",
+    "player_steps": [],
+    "author_fix": "",
+    "audience": "status"
+  },
+  {
+    "code": "FX-W036",
+    "title": "Mod save data does not match this save's bytes",
+    "meaning": "The slot's .fablex co-save was written for different save bytes (for example, the save was replaced or copied without its matching co-save). FableExt followed `[cosave] on_unpaired` and notified mods via `fablex.cosave.pairing()`.",
+    "player_steps": [
+      "When moving or backing up saves manually, copy the matching `.fablex` file beside the game save.",
+      "Set `on_unpaired = \"start_empty\"` under `[cosave]` in FableExtMods/_config/fablex.toml if you prefer fresh mod state instead of loading stale data."
+    ],
+    "author_fix": "Check `fablex.cosave.pairing()` or the `pairing` field of `fablex.game.loaded` to handle `\"stale\"` co-saves safely.",
+    "audience": "player"
+  },
+  {
     "code": "FX-I040",
     "title": "The in-game self-test is on",
     "meaning": "A test setting is on. Players should not see this.",
