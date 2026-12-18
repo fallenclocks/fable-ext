@@ -23,6 +23,7 @@ pub mod config;
 pub mod config_path;
 pub mod config_ui;
 pub mod cosave;
+pub mod cosave_migration;
 #[cfg(feature = "experimental-domains")]
 pub mod domains;
 pub mod error;
@@ -66,6 +67,11 @@ pub use cosave::{
     DEFAULT_ORPHAN_KEEP_SAVES, DEFAULT_PARKED_BYTES_MAX, MAX_COSAVE_ACTOR_ENTRIES,
     MAX_COSAVE_ENTRIES, MAX_COSAVE_FILE_BYTES, MAX_COSAVE_JOURNAL_ENTRIES, MAX_COSAVE_KEY_BYTES,
     MAX_COSAVE_SLUG_BYTES, MAX_COSAVE_VALUE_BYTES,
+};
+pub use cosave_migration::{
+    validate_cosave_migrations, CoSaveMigrationError, CoSaveMigrationOp, CoSaveMigrationScope,
+    CoSaveMigrationStep, ModMigrationReport, ModMigrationStatus, MAX_COSAVE_MIGRATION_OPS,
+    MAX_COSAVE_MIGRATION_STEPS,
 };
 #[cfg(feature = "experimental-domains")]
 pub use domains::{

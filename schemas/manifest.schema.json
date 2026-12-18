@@ -324,16 +324,159 @@
         }
       }
     },
+    "cosaveSlug": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_.-]{1,128}$",
+      "not": {
+        "enum": [".", ".."]
+      },
+      "description": "Mod-local co-save entry slug (1..=128 ASCII [A-Za-z0-9_.-], excluding '.' and '..')."
+    },
+    "cosaveMigrationScope": {
+      "type": "string",
+      "enum": ["global", "actor"],
+      "default": "global",
+      "description": "Target co-save table: 'global' (<mod_id>:<slug>) or 'actor' (all per-actor records owned by this mod)."
+    },
+    "cosaveMigrationOp": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "from", "to"],
+          "properties": {
+            "op": { "const": "rename_key" },
+            "scope": { "$ref": "#/$defs/cosaveMigrationScope" },
+            "from": { "$ref": "#/$defs/cosaveSlug" },
+            "to": { "$ref": "#/$defs/cosaveSlug" },
+            "overwrite": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "from", "to"],
+          "properties": {
+            "op": { "const": "copy_key" },
+            "scope": { "$ref": "#/$defs/cosaveMigrationScope" },
+            "from": { "$ref": "#/$defs/cosaveSlug" },
+            "to": { "$ref": "#/$defs/cosaveSlug" },
+            "overwrite": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key"],
+          "properties": {
+            "op": { "const": "delete_key" },
+            "scope": { "$ref": "#/$defs/cosaveMigrationScope" },
+            "key": { "$ref": "#/$defs/cosaveSlug" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key", "value"],
+          "properties": {
+            "op": { "const": "set_default" },
+            "scope": { "$ref": "#/$defs/cosaveMigrationScope" },
+            "key": { "$ref": "#/$defs/cosaveSlug" },
+            "value": {}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key", "value"],
+          "properties": {
+            "op": { "const": "set_value" },
+            "scope": { "$ref": "#/$defs/cosaveMigrationScope" },
+            "key": { "$ref": "#/$defs/cosaveSlug" },
+            "value": {}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key"],
+          "properties": {
+            "op": { "const": "transform_number" },
+            "scope": { "$ref": "#/$defs/cosaveMigrationScope" },
+            "key": { "$ref": "#/$defs/cosaveSlug" },
+            "scale": { "type": "number" },
+            "offset": { "type": "number" },
+            "min": { "type": "number" },
+            "max": { "type": "number" },
+            "round": { "type": "boolean", "default": false }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["op", "key", "field"],
+          "properties": {
+            "op": { "const": "wrap_in_object" },
+            "scope": { "$ref": "#/$defs/cosaveMigrationScope" },
+            "key": { "$ref": "#/$defs/cosaveSlug" },
+            "field": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "defaults": { "type": "object" }
+          }
+        }
+      ]
+    },
+    "cosaveMigrationStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "ops"],
+      "properties": {
+        "from": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Source co-save schema version (>= 1)."
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "Target co-save schema version (must be > from and <= cosave.schema)."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Optional summary of what this migration step upgrades."
+        },
+        "ops": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/cosaveMigrationOp"
+          },
+          "description": "Ordered declarative operations applied atomically to upgrade saved data from `from` to `to`."
+        }
+      }
+    },
     "cosaveConfig": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Co-save data schema metadata. Reserved for post-0.1.0 (not yet accepted): an optional `migrations` array of `{ \"from\": integer, \"to\": integer, \"ops\": [...] }` steps describing declarative upgrades between schema versions.",
+      "description": "Co-save data schema version and optional declarative forward migrations.",
       "properties": {
         "schema": {
           "type": "integer",
           "minimum": 1,
           "default": 1,
           "description": "Monotonic version of this mod's saved co-save data (default 1). Loading a save written by a higher schema version disables the mod for that save (FX-E409) and keeps its data parked."
+        },
+        "migrations": {
+          "type": "array",
+          "maxItems": 64,
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/cosaveMigrationStep"
+          },
+          "description": "Declarative forward migration steps ({ from, to, ops }) upgrading older co-save payloads up to `schema`."
         }
       }
     },

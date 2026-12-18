@@ -698,6 +698,12 @@ pub fn run_check_pipeline_with(
                     &mut diagnostics,
                 );
             }
+            validate_mod_world_and_quest_schemas(
+                &schemas,
+                &resolved.mod_id,
+                mod_dir,
+                &mut diagnostics,
+            );
 
             // 2. Tier 2 Lua 5.4 syntax checks (FX-E401).
             diagnostics.extend(fablex_script::check_mod_scripts(
@@ -706,7 +712,7 @@ pub fn run_check_pipeline_with(
                 &resolved.manifest,
             ));
 
-            // 3. Tier 1 ForzaTech binary asset header validation (FX-E203).
+            // 3. Tier 1 ForzaTech binary asset header & D3D12 texture validation (FX-E203).
             validate_mod_assets(&resolved.mod_id, mod_dir, &mut diagnostics);
 
             // 3b. Mesh lint on decoded `.modelbin` files (FX-E220..FX-E232).
@@ -937,6 +943,30 @@ fn validate_asset_tree(
         let Some(ext) = abs_file.extension().and_then(|e| e.to_str()) else {
             continue;
         };
+        let loc = abs_file.display().to_string();
+        if ext.eq_ignore_ascii_case("dds") {
+            diagnostics.push(
+                Diagnostic::new(
+                    ErrorCode::FxE203,
+                    Severity::Warning,
+                    format!(
+                        "Raw .dds texture '{}' placed under {folder_label}/ in mod '{mod_id}'",
+                        abs_file.file_name().and_then(|n| n.to_str()).unwrap_or("texture.dds")
+                    ),
+                    vec![mod_id.to_owned()],
+                    format!(
+                        "ForzaTech loads compiled .swatchbin / .pb texture containers rather than raw .dds files ('{}').",
+                        abs_file.display()
+                    ),
+                    format!(
+                        "Compile it into a ForzaTech texture container with `fablex texture pack {}`.",
+                        abs_file.display()
+                    ),
+                )
+                .with_location(loc),
+            );
+            continue;
+        }
         if !FORZATECH_EXTENSIONS
             .iter()
             .any(|known| known.eq_ignore_ascii_case(ext))
@@ -944,7 +974,6 @@ fn validate_asset_tree(
             continue;
         }
 
-        let loc = abs_file.display().to_string();
         match inspect_file(&abs_file) {
             Ok(AssetInspection::Unknown {
                 size_bytes,
@@ -988,6 +1017,34 @@ fn validate_asset_tree(
                     .with_location(loc),
                 );
             }
+            Ok(AssetInspection::SwatchBin(ref summary)) => {
+                for finding in
+                    forzatech_formats::lint_texture_summary(summary, abs_file.to_str(), false)
+                {
+                    let sev = match finding.severity {
+                        forzatech_formats::TextureLintSeverity::Error => Severity::Error,
+                        forzatech_formats::TextureLintSeverity::Warning => Severity::Warning,
+                    };
+                    diagnostics.push(
+                        Diagnostic::new(
+                            ErrorCode::FxE203,
+                            sev,
+                            format!(
+                                "D3D12 texture lint ({}) on '{}' in mod '{mod_id}'",
+                                finding.rule,
+                                abs_file
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or("texture.swatchbin")
+                            ),
+                            vec![mod_id.to_owned()],
+                            finding.message,
+                            finding.fix,
+                        )
+                        .with_location(loc.clone()),
+                    );
+                }
+            }
             Ok(_) => {}
             Err(err) => {
                 diagnostics.push(
@@ -1006,6 +1063,69 @@ fn validate_asset_tree(
                         format!(
                             "Repair or re-export the corrupt ForzaTech asset file under {folder_label}/."
                         ),
+                    )
+                    .with_location(loc),
+                );
+            }
+        }
+    }
+}
+
+/// Validates `<mod_dir>/world/*.json` against `schemas/spatial_delta.schema.json` and
+/// `<mod_dir>/quests/*.json` against `schemas/quest_graph.schema.json` (`FX-E240`).
+pub fn validate_mod_world_and_quest_schemas(
+    schemas: &SchemaSuite,
+    mod_id: &str,
+    mod_dir: &Path,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for (folder, kind, label) in [
+        (
+            fablex_scene::WORLD_DIR,
+            SchemaKind::SpatialDelta,
+            "schemas/spatial_delta.schema.json",
+        ),
+        (
+            fablex_scene::QUESTS_DIR,
+            SchemaKind::QuestGraph,
+            "schemas/quest_graph.schema.json",
+        ),
+    ] {
+        let dir = mod_dir.join(folder);
+        if !dir.is_dir() {
+            continue;
+        }
+        for file in collect_files_sorted(&dir) {
+            if !file
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            {
+                continue;
+            }
+            let loc = file.display().to_string();
+            if has_diag_for_location(diagnostics, ErrorCode::FxE240, &loc)
+                || has_diag_for_location(diagnostics, ErrorCode::FxE241, &loc)
+                || has_diag_for_location(diagnostics, ErrorCode::FxE242, &loc)
+            {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let errors = schemas.validate(kind, &val);
+            if !errors.is_empty() {
+                diagnostics.push(
+                    Diagnostic::new(
+                        ErrorCode::FxE240,
+                        Severity::Error,
+                        format!("{folder}/ file in '{mod_id}' violated {label}"),
+                        vec![mod_id.to_owned()],
+                        errors.join("; "),
+                        format!("Update '{}' to match {label}.", file.display()),
                     )
                     .with_location(loc),
                 );

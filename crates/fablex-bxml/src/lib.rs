@@ -17,8 +17,13 @@ use fablex_scene::{DataDocument, DataNode, TypedValue};
 use forzatech_formats::bxml::BxmlAttribute;
 use forzatech_formats::{BxmlDocument, BxmlNode, FormatError};
 
+pub mod patch_gen;
 pub mod slt_target;
 pub mod str_target;
+pub use patch_gen::{
+    synthesize_bxml_patch, synthesize_data_patch, synthesize_str_patch, NumericDiffMode,
+    PatchGenError, PatchGenOptions, PatchGenOutcome,
+};
 pub use slt_target::patch_plan_to_slt_plan;
 pub use str_target::StrTableTarget;
 

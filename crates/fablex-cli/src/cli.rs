@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[command(
     name = "fablex",
     version = crate::CLI_VERSION,
-    about = "Unified FableExt CLI (new, run, check, inspect, pack, codegen, recon, mesh, doctor, explain, api)",
+    about = "Unified FableExt CLI (new, run, check, inspect, pack, texture, patch-gen, bisect, lock, save, doctor, explain, api)",
     propagate_version = true
 )]
 pub struct Cli {
@@ -55,8 +55,16 @@ pub enum Commands {
     /// Developer tool: export typed metadata observations for Sledgehammer's offline
     /// discovery, or check an exchange file. Reads the game folder only; prints counts only.
     Observations(ObservationsArgs),
-    /// Inspect, diff, verify, or manage parked mod data in `<save>.fablex` co-save files.
+    /// Inspect, diff, verify, migrate, or manage parked mod data in `<save>.fablex` co-save files.
     Save(SaveArgs),
+    /// Compile, unpack, inspect, and lint `.dds` <-> ForzaTech `.swatchbin` / `.pb` textures.
+    Texture(TextureArgs),
+    /// Synthesize an attribute-keyed `.patch.json` diff from `(base, edited)` `.bxml` or `.str` files.
+    PatchGen(PatchGenArgs),
+    /// Dependency-aware DAG load-order & crash bisector (`start`, `good`, `bad`, `status`, `reset`, `run`).
+    Bisect(BisectArgs),
+    /// Export, verify, or diff deterministic cryptographic modpack & bug-repro lockfiles (`fablex.lock.json`).
+    Lock(LockArgs),
     /// Sledgehammer Desktop `package-sync-v1` checker: read-only preview that projects a
     /// verified address package onto a baseline ID table and writes a staged candidate JSON.
     SyncPreview(SyncPreviewArgs),
@@ -116,6 +124,283 @@ pub enum SaveCommand {
         /// Permanently drop parked data for the specified `mod_id` and rewrite the co-save.
         #[arg(long, value_name = "MOD_ID")]
         drop: Option<String>,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Execute declarative `cosave.migrations` step chains from installed mod manifests on a co-save.
+    Migrate {
+        /// Path to `<save>.fablex` (or `<save>` whose `<save>.fablex` sidecar sits beside it).
+        file: PathBuf,
+        /// Path to `FableExtMods/` directory containing installed mod manifests.
+        #[arg(long, value_name = "MODS_DIR")]
+        mods: PathBuf,
+        /// Validate and simulate migrations in memory without modifying the `.fablex` file on disk.
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// ForzaTech `.swatchbin` / `.pb` container layout for `fablex texture pack --container`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum TextureContainerArg {
+    /// ForzaTech PC `'Grub'` v1.1 bundle with `TXCB` v0.0 + `TXCH` metadata (default).
+    #[default]
+    GrubPc,
+    /// ForzaTech Durango `'Grub'` v1.1 bundle with `TXCB` v2.0 + compact `TXCH` metadata.
+    GrubDurango,
+    /// Standalone `TXCB` v1 header + raw mip payload.
+    DirectTxcb,
+}
+
+/// Arguments for `fablex texture`.
+#[derive(Debug, Clone, Args)]
+pub struct TextureArgs {
+    /// Texture subcommand (`info`, `pack`, `unpack`, `check`).
+    #[command(subcommand)]
+    pub command: TextureCommand,
+}
+
+/// `fablex texture` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum TextureCommand {
+    /// Inspect `.dds`, `.swatchbin`, or `.pb` texture dimensions, format, mip chain, and D3D12 lints.
+    Info {
+        /// Path to a `.dds`, `.swatchbin`, `.pb`, or `.zip` game archive (with `--entry`).
+        file: PathBuf,
+        /// Optional archive member path inside a `.zip` game archive.
+        #[arg(long, value_name = "ARCHIVE_PATH")]
+        entry: Option<String>,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compile a standard `.dds` texture into a ForzaTech `.swatchbin` / `.pb` container.
+    Pack {
+        /// Input `.dds` file (legacy FourCC/bitmask or `DX10` extended header).
+        input: PathBuf,
+        /// Output `.swatchbin` / `.pb` path (defaults to `<input>.swatchbin`).
+        #[arg(short, long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// Target ForzaTech texture container layout.
+        #[arg(long, value_enum, default_value_t = TextureContainerArg::GrubPc)]
+        container: TextureContainerArg,
+        /// Optional 36-char texture GUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) stored in `TXCH`.
+        #[arg(long, value_name = "UUID")]
+        guid: Option<String>,
+        /// Force sRGB gamma transfer curve on sRGB-capable formats (`BC1`/`BC2`/`BC3`/`BC7`/`RGBA8`/`BGRA8`).
+        #[arg(long, conflicts_with = "linear")]
+        srgb: bool,
+        /// Force linear UNORM transfer curve on sRGB-capable formats (recommended for normal/mask maps).
+        #[arg(long, conflicts_with = "srgb")]
+        linear: bool,
+        /// Fail on warnings (such as sRGB normal maps or trailing bytes) in addition to errors.
+        #[arg(long)]
+        strict: bool,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Extract a ForzaTech `.swatchbin` or `.pb` container into a standard `DX10` `.dds` file.
+    Unpack {
+        /// Input `.swatchbin`, `.pb`, or `.zip` game archive (with `--entry`).
+        input: PathBuf,
+        /// Output `.dds` path (defaults to `<input>.dds`).
+        #[arg(short, long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// Optional archive member path inside a `.zip` game archive.
+        #[arg(long, value_name = "ARCHIVE_PATH")]
+        entry: Option<String>,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run DirectX 12 texture alignment, mip-chain, and sRGB normal-map lints on a file or mod folder.
+    Check {
+        /// File (`.dds`, `.swatchbin`, `.pb`), mod folder, or `FableExtMods/` directory.
+        path: PathBuf,
+        /// Promote warnings to non-zero exit failures.
+        #[arg(long)]
+        strict: bool,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Numeric attribute diff mode for `fablex patch-gen --numeric`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub enum PatchNumericMode {
+    /// Emit `set` (or `set_if_default` with `--weak`).
+    #[default]
+    Set,
+    /// Emit composable `add` (`edited - base`) on modified numeric attributes.
+    Add,
+    /// Emit composable `multiply` (`edited / base`) on modified non-zero numeric attributes.
+    Multiply,
+}
+
+/// Arguments for `fablex patch-gen`.
+#[derive(Debug, Clone, Args)]
+pub struct PatchGenArgs {
+    /// Base `.bxml`, `.str`, or `DataDocument` `.json` file.
+    pub base: PathBuf,
+    /// Edited `.bxml`, `.str`, or `DataDocument` `.json` file.
+    pub edited: PathBuf,
+    /// Target virtual path written into `PatchDocument.target` (inferred from `assets/<rel>` if omitted).
+    #[arg(long, value_name = "VPATH")]
+    pub target: Option<String>,
+    /// Write the synthesized `.patch.json` to this file (prints to stdout when omitted).
+    #[arg(short, long, value_name = "OUT_PATCH_JSON")]
+    pub out: Option<PathBuf>,
+    /// Strategy for numeric (`i32`, `f32`, `vec3`) attribute changes.
+    #[arg(long, value_enum, default_value_t = PatchNumericMode::Set)]
+    pub numeric: PatchNumericMode,
+    /// Emit `set_if_default` weak overrides instead of strong `set` overrides.
+    #[arg(long)]
+    pub weak: bool,
+    /// Emit `upsert` instead of `append` for newly added keyed elements.
+    #[arg(long)]
+    pub prefer_upsert: bool,
+    /// Mark the generated `PatchDocument` as `exclusive: true`.
+    #[arg(long)]
+    pub exclusive: bool,
+    /// Optional human-readable description written into the `PatchDocument`.
+    #[arg(long, value_name = "TEXT")]
+    pub description: Option<String>,
+    /// Emit a structured JSON synthesis report on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `fablex bisect`.
+#[derive(Debug, Clone, Args)]
+pub struct BisectArgs {
+    /// Bisect subcommand (`start`, `good`, `bad`, `status`, `reset`, `run`).
+    #[command(subcommand)]
+    pub command: BisectCommand,
+}
+
+/// `fablex bisect` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum BisectCommand {
+    /// Begin a dependency-aware DAG bisection session and stage Step 1 in `_config/disabled_mods.toml`.
+    Start {
+        /// Path to `FableExtMods/` (or game folder containing `FableExtMods/`; defaults to current folder).
+        #[arg(value_name = "MODS_DIR")]
+        mods_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark the currently staged mod subset as `good` (fault did not happen) and stage the next split.
+    Good {
+        /// Path to `FableExtMods/` (defaults to current folder).
+        #[arg(value_name = "MODS_DIR")]
+        mods_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark the currently staged mod subset as `bad` (fault reproduced) and stage the next split.
+    Bad {
+        /// Path to `FableExtMods/` (defaults to current folder).
+        #[arg(value_name = "MODS_DIR")]
+        mods_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show active bisect progress, enabled test mods, ranked suspects, and probe history.
+    Status {
+        /// Path to `FableExtMods/` (defaults to current folder).
+        #[arg(value_name = "MODS_DIR")]
+        mods_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// End the bisect session and restore `_config/disabled_mods.toml` to its pre-bisect state.
+    Reset {
+        /// Path to `FableExtMods/` (defaults to current folder).
+        #[arg(value_name = "MODS_DIR")]
+        mods_dir: Option<PathBuf>,
+        /// Keep the isolated culprit mod disabled after restoring all other mods.
+        #[arg(long)]
+        disable_culprit: bool,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Automatically bisect by running a shell/repro command (`0` = good, `125` = abort, other = bad).
+    Run {
+        /// Path to `FableExtMods/` (defaults to current folder).
+        #[arg(value_name = "MODS_DIR")]
+        mods_dir: Option<PathBuf>,
+        /// Probe command executed per step (receives `FABLEX_MODS_DIR` and `FABLEX_BISECT_ACTIVE_MODS`).
+        #[arg(long, value_name = "COMMAND")]
+        cmd: String,
+        /// Maximum probe iterations before stopping.
+        #[arg(long, default_value_t = 32)]
+        max_steps: usize,
+        /// Leave bisect state and staged `disabled_mods.toml` on disk instead of restoring on completion.
+        #[arg(long)]
+        keep_state: bool,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Arguments for `fablex lock`.
+#[derive(Debug, Clone, Args)]
+pub struct LockArgs {
+    /// Lockfile subcommand (`export`, `verify`, `diff`).
+    #[command(subcommand)]
+    pub command: LockCommand,
+}
+
+/// `fablex lock` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum LockCommand {
+    /// Export a deterministic cryptographic modpack lockfile (`fablex.lock.json`).
+    Export {
+        /// Path to `FableExtMods/` directory.
+        mods_dir: PathBuf,
+        /// Output lockfile path (defaults to `<mods_dir>/fablex.lock.json`).
+        #[arg(short, long, value_name = "LOCKFILE")]
+        out: Option<PathBuf>,
+        /// Optional game build version recorded in the lockfile.
+        #[arg(long, value_name = "VER")]
+        game_build: Option<String>,
+        /// Include individual file entries (`path`, `size`, `sha256`) inside each locked mod.
+        #[arg(long)]
+        include_files: bool,
+        /// Print the generated lockfile JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify that a `FableExtMods/` folder matches a `fablex.lock.json` lockfile byte-for-byte.
+    Verify {
+        /// Path to `FableExtMods/` directory.
+        mods_dir: PathBuf,
+        /// Explicit lockfile path (defaults to `<mods_dir>/fablex.lock.json`).
+        #[arg(long, value_name = "LOCKFILE")]
+        lock: Option<PathBuf>,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare two `fablex.lock.json` lockfiles for drift. A `FableExtMods/` directory is hashed
+    /// from the files on disk (a lockfile saved inside it is ignored; pass its path instead).
+    Diff {
+        /// Baseline lockfile or `FableExtMods/` directory.
+        a: PathBuf,
+        /// Target lockfile or `FableExtMods/` directory.
+        b: PathBuf,
         /// Emit machine-readable JSON on stdout.
         #[arg(long)]
         json: bool,

@@ -182,6 +182,28 @@ impl DxgiFormat {
                 | Self::Bc7UnormSrgb
         )
     }
+
+    /// Returns the sRGB or linear counterpart of this format when a paired transfer-curve
+    /// variant exists (`RGBA8`, `BGRA8`, `BC1`, `BC2`, `BC3`, `BC7`), or `self` unchanged for
+    /// formats without an sRGB counterpart (`BC4`, `BC5`, `BC6H`, float, or single-channel).
+    #[must_use]
+    pub const fn with_srgb(self, srgb: bool) -> Self {
+        match (self, srgb) {
+            (Self::R8G8B8A8Unorm, true) => Self::R8G8B8A8UnormSrgb,
+            (Self::R8G8B8A8UnormSrgb, false) => Self::R8G8B8A8Unorm,
+            (Self::B8G8R8A8Unorm, true) => Self::B8G8R8A8UnormSrgb,
+            (Self::B8G8R8A8UnormSrgb, false) => Self::B8G8R8A8Unorm,
+            (Self::Bc1Unorm, true) => Self::Bc1UnormSrgb,
+            (Self::Bc1UnormSrgb, false) => Self::Bc1Unorm,
+            (Self::Bc2Unorm, true) => Self::Bc2UnormSrgb,
+            (Self::Bc2UnormSrgb, false) => Self::Bc2Unorm,
+            (Self::Bc3Unorm, true) => Self::Bc3UnormSrgb,
+            (Self::Bc3UnormSrgb, false) => Self::Bc3Unorm,
+            (Self::Bc7Unorm, true) => Self::Bc7UnormSrgb,
+            (Self::Bc7UnormSrgb, false) => Self::Bc7Unorm,
+            _ => self,
+        }
+    }
 }
 
 /// Physical container layout detected for a `.swatchbin` / `.pb` texture asset.
@@ -1167,6 +1189,17 @@ pub fn encode_swatchbin_grub_durango(
             detail: "mip_count exceeds u8::MAX for Durango TXCH".to_string(),
         });
     }
+    // The Durango TXCH header has no depth field (readers assume depth 1), so a volume
+    // texture's slices would sit behind a header that describes a single 2D slice.
+    if spec.depth > 1 {
+        return Err(FormatError::BoundsOverflow {
+            context: "swatchbin.encode_durango",
+            detail: format!(
+                "3D volume textures (depth {}) cannot be stored in a Durango TXCH container; use grub-pc or direct-txcb",
+                spec.depth
+            ),
+        });
+    }
 
     let (encoding, color_profile) = dxgi_to_forzatech_encoding(spec.dxgi_format);
     let raw_flags =
@@ -1225,4 +1258,93 @@ pub fn encode_direct_txcb(spec: &SwatchBinSpec, payload: &[u8]) -> Result<Vec<u8
     }
     out.extend_from_slice(payload);
     Ok(out)
+}
+
+/// Parses a `.swatchbin` or `.pb` texture container and returns both its [`SwatchBinSummary`]
+/// and the borrowed raw mip-chain pixel payload slice.
+pub fn extract_swatchbin_payload(
+    bytes: &[u8],
+    is_pb_hint: bool,
+) -> Result<(SwatchBinSummary, &[u8]), FormatError> {
+    if bytes.len() < 4 {
+        return Err(FormatError::Truncated {
+            context: "swatchbin.magic",
+            offset: 0,
+            needed: 4,
+            available: bytes.len(),
+        });
+    }
+
+    let magic = [bytes[0], bytes[1], bytes[2], bytes[3]];
+    if magic == GRUB_MAGIC_LE || magic == GRUB_MAGIC_BE {
+        let bundle = GrubBundle::parse(bytes)?;
+        let txcb = bundle
+            .blobs
+            .iter()
+            .find(|b| b.tag == *b"TXCB")
+            .ok_or_else(|| FormatError::CorruptArchive {
+                context: "swatchbin.grub",
+                detail: "Grub bundle does not contain a TXCB blob".to_owned(),
+            })?;
+
+        if let Some(txch) = txcb.find_metadata(*b"TXCH") {
+            let mut summary = if txcb.version_major == 2 {
+                parse_durango_txch(
+                    txch.data,
+                    txcb.version_major,
+                    txcb.version_minor,
+                    txcb.data.len(),
+                    bytes.len(),
+                )?
+            } else {
+                parse_pc_txch(
+                    txch.data,
+                    txcb.version_major,
+                    txcb.version_minor,
+                    txcb.data.len(),
+                    bytes.len(),
+                )?
+            };
+            if is_pb_hint {
+                summary.container_kind = SwatchContainerKind::PbContainer;
+            }
+            return Ok((summary, txcb.data));
+        }
+
+        let mut summary = parse_direct_txcb(txcb.data, bytes.len())?;
+        let header_end = 32 + usize::from(summary.texture_guid.is_some()) * 16;
+        let payload = &txcb.data[header_end..header_end + summary.payload_size];
+        summary.container_kind = if is_pb_hint {
+            SwatchContainerKind::PbContainer
+        } else {
+            SwatchContainerKind::GrubDirectTxcb
+        };
+        summary.txcb_version_major = txcb.version_major;
+        summary.txcb_version_minor = txcb.version_minor;
+        return Ok((summary, payload));
+    }
+
+    if magic == TXCB_MAGIC || magic == TXCB_MAGIC_LE {
+        let mut summary = parse_direct_txcb(bytes, bytes.len())?;
+        if is_pb_hint {
+            summary.container_kind = SwatchContainerKind::PbContainer;
+        }
+        let header_end = 32 + usize::from(summary.texture_guid.is_some()) * 16;
+        let payload = &bytes[header_end..header_end + summary.payload_size];
+        return Ok((summary, payload));
+    }
+
+    if magic == TXCH_MAGIC || magic == TXCH_MAGIC_LE {
+        return Err(FormatError::CorruptArchive {
+            context: "swatchbin.extract",
+            detail: "standalone TXCH metadata stub contains no embedded TXCB pixel payload"
+                .to_owned(),
+        });
+    }
+
+    Err(FormatError::InvalidMagic {
+        format: "swatchbin",
+        expected: "b\"burG\", b\"Grub\", b\"TXCB\", b\"BCXT\", b\"TXCH\", or b\"HCXT\"",
+        found: magic.to_vec(),
+    })
 }

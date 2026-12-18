@@ -3241,6 +3241,10 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;
     live.script_host.set_cosave_pairing(pairing_state);
     live.script_host.set_save_disabled_mods(save_disabled);
+    // Mods whose declarative co-save migration failed are now save-disabled too: keep their
+    // data parked and never stamp their new schema version over unmigrated data on save.
+    let migration_disabled = live.script_host.save_disabled_mods();
+    rt.cosave_disabled_mods.extend(migration_disabled);
     let payload = serde_json::json!({
         "save_path": save_path.to_string_lossy(),
         "had_cosave": had_cosave,

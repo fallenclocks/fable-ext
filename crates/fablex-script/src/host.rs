@@ -83,6 +83,8 @@ pub struct ScriptHost {
     shared: Arc<HostShared>,
     vms: RwLock<BTreeMap<String, Arc<ModVmHandle>>>,
     specs: RwLock<BTreeMap<String, RegisteredModSpec>>,
+    /// Declared `(target_schema, migrations)` per resolved mod for automatic co-save migration.
+    cosave_schemas: RwLock<BTreeMap<String, (u32, Vec<fablex_sdk::CoSaveMigrationStep>)>>,
     /// Boot lifecycle callbacks already dispatched to every mod, in order. A hot-reloaded
     /// mod gets these again, then `on_reload`, so it ends up in the same state as at boot.
     lifecycle_seen: Mutex<Vec<&'static str>>,
@@ -121,6 +123,7 @@ impl ScriptHost {
             )),
             vms: RwLock::new(BTreeMap::new()),
             specs: RwLock::new(BTreeMap::new()),
+            cosave_schemas: RwLock::new(BTreeMap::new()),
             lifecycle_seen: Mutex::new(Vec::new()),
         }
     }
@@ -315,6 +318,98 @@ impl ScriptHost {
                 .leases
                 .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::SaveLoad);
         }
+        // Run declarative forward co-save migrations for all non-disabled loaded mods right
+        // after a save is loaded and before `SaveLoad` / `on_load` callbacks execute.
+        let _ = self.migrate_loaded_cosave();
+    }
+
+    /// Executes declarative `cosave.migrations` step chains declared by resolved manifests
+    /// against the active [`CoSaveStore`] for all mods not disabled for the current save.
+    pub fn migrate_loaded_cosave(&self) -> Vec<fablex_sdk::ModMigrationReport> {
+        let schemas = self
+            .cosave_schemas
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if schemas.is_empty() {
+            return Vec::new();
+        }
+        let disabled = self.save_disabled_mods();
+        let mut reports = Vec::new();
+        let mut pending_logs: Vec<(String, &'static str, String)> = Vec::new();
+        let mut pending_diags: Vec<Diagnostic> = Vec::new();
+        let mut failed: BTreeSet<String> = BTreeSet::new();
+        {
+            let mut store = self.shared.cosave.lock().unwrap_or_else(|e| e.into_inner());
+            for (mod_id, (target_schema, steps)) in &schemas {
+                if disabled.contains(mod_id) || steps.is_empty() || *target_schema <= 1 {
+                    continue;
+                }
+                match store.migrate_mod_schema(mod_id, *target_schema, steps) {
+                    Ok(rep) => {
+                        if rep.status == fablex_sdk::ModMigrationStatus::Migrated {
+                            pending_logs.push((
+                                mod_id.clone(),
+                                "info",
+                                format!(
+                                    "Migrated co-save schema v{} -> v{} ({} steps, {} entries changed)",
+                                    rep.from_schema,
+                                    rep.to_schema,
+                                    rep.steps_applied,
+                                    rep.entries_changed
+                                ),
+                            ));
+                        }
+                        reports.push(rep);
+                    }
+                    Err(err) => {
+                        failed.insert(mod_id.clone());
+                        pending_logs.push((
+                            mod_id.clone(),
+                            "error",
+                            format!(
+                                "Co-save schema migration failed (rolled back cleanly); mod disabled for this save and its data kept parked: {err}"
+                            ),
+                        ));
+                        pending_diags.push(Diagnostic::new(
+                            ErrorCode::FxE401,
+                            Severity::Error,
+                            format!("Co-save migration failed for mod '{mod_id}'"),
+                            vec![mod_id.clone()],
+                            err.to_string(),
+                            "The mod is disabled for this save and its data is kept parked. Verify `cosave.migrations` in manifest.json matches the stored JSON value shapes for each key, then load the save again.",
+                        ));
+                    }
+                }
+            }
+        }
+        // A mod whose stored data could not be migrated must not run its new code against the
+        // old data shape, and the save path must not stamp the new schema over unmigrated data.
+        // Disable it for this save (like `FX-E409`): its data stays parked and the migration is
+        // retried on the next load.
+        if !failed.is_empty() {
+            {
+                let mut guard = self
+                    .shared
+                    .save_disabled
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.extend(failed.iter().cloned());
+            }
+            for mod_id in &failed {
+                self.shared.pipelines.set_mod_suspended(mod_id, true);
+                self.shared
+                    .leases
+                    .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::SaveLoad);
+            }
+        }
+        for (mod_id, level, msg) in pending_logs {
+            self.shared.record_log(&mod_id, level, msg);
+        }
+        for diag in pending_diags {
+            self.shared.push_diagnostic(diag);
+        }
+        reports
     }
 
     /// Returns the set of mods currently disabled for the active save (e.g. `FX-E409`).
@@ -340,6 +435,22 @@ impl ScriptHost {
         let ids: Vec<String> = resolved_mods.iter().map(|m| m.mod_id.clone()).collect();
         self.shared.pipelines.set_load_order(&ids);
         fablex_bridge_api::breadcrumbs::set_load_order(&ids);
+        {
+            let mut schemas = self
+                .cosave_schemas
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
+            schemas.clear();
+            for m in resolved_mods {
+                let target_schema = m.manifest.cosave.map_or(1, |c| c.schema.max(1));
+                if !m.manifest.cosave_migrations.is_empty() {
+                    schemas.insert(
+                        m.mod_id.clone(),
+                        (target_schema, m.manifest.cosave_migrations.clone()),
+                    );
+                }
+            }
+        }
         for m in resolved_mods {
             self.shared
                 .pipelines
@@ -351,6 +462,7 @@ impl ScriptHost {
             .write()
             .unwrap_or_else(|e| e.into_inner()) = ids;
         self.declare_interfaces(resolved_mods);
+        let _ = self.migrate_loaded_cosave();
         self.load_character_data(resolved_mods, tx.as_deref_mut());
 
         for (idx, resolved) in resolved_mods.iter().enumerate() {

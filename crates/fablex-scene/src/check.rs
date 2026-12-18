@@ -11,9 +11,11 @@ use crate::data_doc::DataDocument;
 use crate::diagnostics::{CheckReport, Diagnostic, ErrorCode, Severity};
 use crate::manifest::ManifestParseOptions;
 use crate::patch::{ModPatch, PatchDocument, PatchEngine, ProvenanceTrace};
+use crate::quest::{collect_quest_graphs, QuestGraphRegistry};
 use crate::solver::{
     discover_mods_dir_with_options, LoadOrderInput, LoadOrderSolver, ResolvedMod, SolveOptions,
 };
+use crate::spatial::{collect_spatial_deltas, SpatialDeltaRegistry};
 use crate::vfs::VfsRegistry;
 
 /// Options controlling [`check_mods_dir`] preflight simulation.
@@ -61,6 +63,10 @@ pub struct SceneCheckOutcome {
     pub patched_documents: BTreeMap<VPath, DataDocument>,
     /// New content records (`content/*.json`) that passed their checks.
     pub content: ContentRegistry,
+    /// Composed region-level spatial deltas (`world/*.json`) across active mods.
+    pub spatial_deltas: SpatialDeltaRegistry,
+    /// Statically verified co-save quest graphs (`quests/*.json`) across active mods.
+    pub quest_graphs: QuestGraphRegistry,
 }
 
 /// Runs full scene validation (`discover_mods_dir` -> `LoadOrderSolver` -> `VfsRegistry` ->
@@ -81,6 +87,8 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
                 traces: BTreeMap::new(),
                 patched_documents: BTreeMap::new(),
                 content: ContentRegistry::default(),
+                spatial_deltas: SpatialDeltaRegistry::default(),
+                quest_graphs: QuestGraphRegistry::default(),
             };
         }
     };
@@ -249,6 +257,12 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
     );
     diagnostics.extend(content.diagnostics);
 
+    let spatial = collect_spatial_deltas(&solved.ordered_mods);
+    diagnostics.extend(spatial.diagnostics);
+
+    let quests = collect_quest_graphs(&solved.ordered_mods);
+    diagnostics.extend(quests.diagnostics);
+
     // Check declared `pipeline_overrides` collisions across active mods (Rule 8: FX-W250 / FX-I251).
     let mut seam_declarers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for resolved in &solved.ordered_mods {
@@ -344,6 +358,8 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
         traces,
         patched_documents,
         content: content.registry,
+        spatial_deltas: spatial.registry,
+        quest_graphs: quests.registry,
     }
 }
 

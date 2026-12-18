@@ -19,6 +19,7 @@
 
 pub mod archive;
 pub mod bxml;
+pub mod dds;
 pub mod detect;
 pub mod error;
 pub mod lzx;
@@ -39,6 +40,12 @@ pub use archive::{
 pub use bxml::{
     diff_bxml_documents, BxmlAttribute, BxmlDiffEntry, BxmlDiffKind, BxmlDocument, BxmlNode,
     BxmlSummary, MAX_BXML_DEPTH,
+};
+pub use dds::{
+    compile_dds_to_swatchbin, dxgi_layout_metrics, encode_dds, expected_texture_payload_bytes,
+    lint_dds_summary, lint_texture_summary, max_valid_mip_levels, parse_dds, parse_guid_str,
+    unpack_swatchbin_to_dds, DdsSummary, DdsTexture, SwatchOutputContainer, TextureLintFinding,
+    TextureLintSeverity, DDS_MAGIC,
 };
 pub use detect::{detect_format, inspect_bytes, inspect_file, AssetFormat, AssetInspection};
 pub use error::FormatError;
@@ -64,6 +71,6 @@ pub use str_table::{
     parse_str_table_summary, StrEncoding, StrEntry, StrFormatKind, StrTable, StrTableSummary,
 };
 pub use swatchbin::{
-    inspect_swatchbin_file, parse_swatchbin, DxgiFormat, SwatchBinSpec, SwatchBinSummary,
-    SwatchContainerKind,
+    extract_swatchbin_payload, inspect_swatchbin_file, parse_swatchbin, DxgiFormat, SwatchBinSpec,
+    SwatchBinSummary, SwatchContainerKind,
 };
