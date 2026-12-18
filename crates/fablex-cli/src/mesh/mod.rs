@@ -129,40 +129,48 @@ pub fn check_extra_bones_file(mod_id: &str, mod_dir: &Path, diagnostics: &mut Ve
     }
 }
 
-/// Lints every `.modelbin` under `<mod_dir>/assets/`. Returns the asset paths it saw (for the
-/// cross-mod letter-case check) and how many files had no decoder.
+/// Lints every `.modelbin` under `<mod_dir>/assets/` and `<mod_dir>/new_assets/`. Returns the
+/// asset paths it saw (for the cross-mod letter-case check) and how many files had no decoder.
 pub fn lint_mod_meshes(
     mod_id: &str,
     mod_dir: &Path,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Vec<ShippedPath>, usize) {
-    let assets = mod_dir.join("assets");
     let mut shipped = Vec::new();
     let mut not_decoded = 0usize;
     check_extra_bones_file(mod_id, mod_dir, diagnostics);
-    if !assets.is_dir() {
-        return (shipped, not_decoded);
-    }
-    for file in crate::commands::check::collect_files_sorted(&assets) {
-        let Ok(rel) = file.strip_prefix(&assets) else {
-            continue;
-        };
-        let vpath = rel.to_string_lossy().replace('\\', "/");
-        let loc = file.display().to_string();
-        shipped.push(ShippedPath {
-            mod_id: mod_id.to_owned(),
-            vpath,
-            file: loc.clone(),
-        });
-        if !is_modelbin(&file) {
+
+    for (folder, additive_prefix) in [("assets", false), (fablex_scene::NEW_ASSETS_DIR, true)] {
+        let root = mod_dir.join(folder);
+        if !root.is_dir() {
             continue;
         }
-        let Ok(bytes) = fs::read(&file) else { continue };
-        let ctx = LintContext::new(mod_id, &loc);
-        if let Some(result) = lint_bytes(&bytes, &ctx) {
-            diagnostics.extend(result.diagnostics);
-            if result.not_decoded.is_some() {
-                not_decoded += 1;
+        for file in crate::commands::check::collect_files_sorted(&root) {
+            let Ok(rel) = file.strip_prefix(&root) else {
+                continue;
+            };
+            let rel_posix = rel.to_string_lossy().replace('\\', "/");
+            let vpath = if additive_prefix {
+                format!("{}/{mod_id}/{rel_posix}", fablex_scene::ADDITIVE_ROOT)
+            } else {
+                rel_posix
+            };
+            let loc = file.display().to_string();
+            shipped.push(ShippedPath {
+                mod_id: mod_id.to_owned(),
+                vpath,
+                file: loc.clone(),
+            });
+            if !is_modelbin(&file) {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&file) else { continue };
+            let ctx = LintContext::new(mod_id, &loc);
+            if let Some(result) = lint_bytes(&bytes, &ctx) {
+                diagnostics.extend(result.diagnostics);
+                if result.not_decoded.is_some() {
+                    not_decoded += 1;
+                }
             }
         }
     }

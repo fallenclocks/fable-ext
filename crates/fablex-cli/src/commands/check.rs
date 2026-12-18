@@ -911,15 +911,25 @@ fn collect_preceding_bxml_bases(
     bases
 }
 
-/// Validates a single mod's `assets/` tree via `forzatech-formats`, emitting `FX-E203` on
-/// invalid, truncated, or corrupt ForzaTech binary asset headers.
+/// Validates a single mod's `assets/` and `new_assets/` trees via `forzatech-formats`, emitting
+/// `FX-E203` on invalid, truncated, or corrupt ForzaTech binary asset headers.
 pub fn validate_mod_assets(mod_id: &str, mod_dir: &Path, diagnostics: &mut Vec<Diagnostic>) {
-    let assets_dir = mod_dir.join("assets");
-    if !assets_dir.is_dir() {
-        return;
+    for folder_name in ["assets", fablex_scene::NEW_ASSETS_DIR] {
+        let root_dir = mod_dir.join(folder_name);
+        if !root_dir.is_dir() {
+            continue;
+        }
+        validate_asset_tree(mod_id, &root_dir, folder_name, diagnostics);
     }
+}
 
-    for abs_file in collect_files_sorted(&assets_dir) {
+fn validate_asset_tree(
+    mod_id: &str,
+    assets_dir: &Path,
+    folder_label: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for abs_file in collect_files_sorted(assets_dir) {
         let Some(ext) = abs_file.extension().and_then(|e| e.to_str()) else {
             continue;
         };
@@ -949,7 +959,9 @@ pub fn validate_mod_assets(mod_id: &str, mod_dir: &Path, diagnostics: &mut Vec<D
                             "Asset '{}' ({size_bytes} bytes, magic=0x{magic_hex}) does not carry a valid ForzaTech header for '.{ext}'.",
                             abs_file.display()
                         ),
-                        "Replace the corrupt or misnamed asset under assets/ with a valid ForzaTech binary file.",
+                        format!(
+                            "Replace the corrupt or misnamed asset under {folder_label}/ with a valid ForzaTech binary file."
+                        ),
                     )
                     .with_location(loc),
                 );
@@ -987,7 +999,9 @@ pub fn validate_mod_assets(mod_id: &str, mod_dir: &Path, diagnostics: &mut Vec<D
                         ),
                         vec![mod_id.to_owned()],
                         format!("forzatech-formats rejected '{}': {err}", abs_file.display()),
-                        "Repair or re-export the corrupt ForzaTech asset file under assets/.",
+                        format!(
+                            "Repair or re-export the corrupt ForzaTech asset file under {folder_label}/."
+                        ),
                     )
                     .with_location(loc),
                 );

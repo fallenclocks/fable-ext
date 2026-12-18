@@ -211,6 +211,30 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
         }
     }
 
+    let new_assets_dir = mod_dir.join(fablex_scene::NEW_ASSETS_DIR);
+    if new_assets_dir.is_dir() {
+        for abs_file in collect_files_sorted(&new_assets_dir) {
+            if let Ok(rel) = abs_file.strip_prefix(&new_assets_dir) {
+                let vp = VPath::from_relative_path(rel)
+                    .map_err(|e| e.to_string())
+                    .and_then(|rel_vp| fablex_scene::additive_vpath(&manifest.mod_id, &rel_vp));
+                if let Err(err) = vp {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            fablex_scene::ErrorCode::FxE201,
+                            Severity::Error,
+                            format!("Invalid new_assets relative path '{}'", rel.display()),
+                            vec![manifest.mod_id.clone()],
+                            err,
+                            "Use relative forward-slash paths without ':' inside new_assets/.",
+                        )
+                        .with_location(abs_file.display().to_string()),
+                    );
+                }
+            }
+        }
+    }
+
     let mut loaded_set = BTreeSet::new();
     loaded_set.insert(manifest.mod_id.clone());
 
@@ -259,6 +283,7 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
         &manifest,
     ));
     validate_mod_assets(&manifest.mod_id, mod_dir, &mut diagnostics);
+    let _ = crate::mesh::lint_mod_meshes(&manifest.mod_id, mod_dir, &mut diagnostics);
 
     Ok((manifest, diagnostics))
 }
@@ -330,6 +355,12 @@ pub(crate) fn should_exclude_relative(rel: &Path) -> bool {
         || lower.ends_with(".zip.part")
 }
 
+fn is_precompressed_container(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("minizip"))
+}
+
 fn write_mod_zip(
     zip_path: &Path,
     _mod_dir: &Path,
@@ -339,19 +370,28 @@ fn write_mod_zip(
 ) -> Result<(), String> {
     let file = File::create(zip_path)
         .map_err(|e| format!("failed to create '{}': {e}", zip_path.display()))?;
-    let writer = BufWriter::new(file);
+    let writer = BufWriter::with_capacity(64 * 1024, file);
     let mut zip = ZipWriter::new(writer);
 
     let file_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
     for (abs_path, rel_posix) in files {
         let entry_name = format!("{}/{}", manifest.mod_id, rel_posix);
-        zip.start_file(&entry_name, file_opts)
+        let mut src = File::open(abs_path)
+            .map_err(|e| format!("failed opening '{}': {e}", abs_path.display()))?;
+        let file_len = src.metadata().map_or(0, |m| m.len());
+        let method = if is_precompressed_container(abs_path) {
+            CompressionMethod::Stored
+        } else {
+            CompressionMethod::Deflated
+        };
+        let entry_opts = SimpleFileOptions::default()
+            .compression_method(method)
+            .large_file(file_len >= u64::from(u32::MAX));
+        zip.start_file(&entry_name, entry_opts)
             .map_err(|e| format!("failed adding '{entry_name}' to zip: {e}"))?;
-        let bytes = fs::read(abs_path)
-            .map_err(|e| format!("failed reading '{}': {e}", abs_path.display()))?;
-        zip.write_all(&bytes)
-            .map_err(|e| format!("failed writing '{entry_name}' to zip: {e}"))?;
+        std::io::copy(&mut src, &mut zip)
+            .map_err(|e| format!("failed streaming '{entry_name}' to zip: {e}"))?;
     }
 
     if include_fomod {

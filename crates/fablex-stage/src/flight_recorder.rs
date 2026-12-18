@@ -313,7 +313,8 @@ pub struct LoadedRepro {
 }
 
 /// Computes a deterministic `"blake3:<64hex>"` digest over a mod directory's regular files
-/// (sorted relative paths, excluding transient `.git` / `target` folders).
+/// (sorted relative paths, excluding transient `.git` / `target` folders), streaming file
+/// contents so multi-GB asset packs never allocate full-file buffers.
 pub fn digest_mod_dir(mod_dir: &Path) -> io::Result<String> {
     let mut rel_paths = Vec::new();
     collect_files_recursive(mod_dir, mod_dir, &mut rel_paths)?;
@@ -322,9 +323,16 @@ pub fn digest_mod_dir(mod_dir: &Path) -> io::Result<String> {
     for rel in rel_paths {
         hasher.update(rel.as_bytes());
         hasher.update(&[0u8]);
-        let bytes = fs::read(mod_dir.join(&rel))?;
-        hasher.update(&(bytes.len() as u64).to_le_bytes());
-        hasher.update(&bytes);
+        let mut file = File::open(mod_dir.join(&rel))?;
+        let declared_len = file.metadata()?.len();
+        hasher.update(&declared_len.to_le_bytes());
+        let read_total = io::copy(&mut file, &mut hasher)?;
+        if read_total != declared_len {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("file '{rel}' changed size during digest ({read_total} != {declared_len})"),
+            ));
+        }
     }
     Ok(format!("blake3:{}", hasher.finalize().to_hex()))
 }

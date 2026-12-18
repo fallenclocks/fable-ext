@@ -64,5 +64,6 @@ pub use str_table::{
     parse_str_table_summary, StrEncoding, StrEntry, StrFormatKind, StrTable, StrTableSummary,
 };
 pub use swatchbin::{
-    parse_swatchbin, DxgiFormat, SwatchBinSpec, SwatchBinSummary, SwatchContainerKind,
+    inspect_swatchbin_file, parse_swatchbin, DxgiFormat, SwatchBinSpec, SwatchBinSummary,
+    SwatchContainerKind,
 };
