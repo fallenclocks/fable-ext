@@ -199,25 +199,130 @@ fn snapshot(mod_dir: &Path) -> Snapshot {
         .collect()
 }
 
+/// Minimum file size (64 KiB) above which matching `(size, mtime)` metadata skips reading
+/// payload bytes during `fablex dev` sync passes.
+const LARGE_METADATA_SKIP_BYTES: u64 = 64 * 1024;
+
+/// Compares two files in 64 KiB stack chunks without allocating full-file buffers.
+fn files_equal_streaming(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::{ErrorKind, Read};
+
+    let mut fa = fs::File::open(a)?;
+    let mut fb = fs::File::open(b)?;
+    if fa.metadata()?.len() != fb.metadata()?.len() {
+        return Ok(false);
+    }
+    let mut buf_a = [0u8; 64 * 1024];
+    let mut buf_b = [0u8; 64 * 1024];
+    loop {
+        let mut read_a = 0usize;
+        while read_a < buf_a.len() {
+            match fa.read(&mut buf_a[read_a..]) {
+                Ok(0) => break,
+                Ok(n) => read_a += n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        let mut read_b = 0usize;
+        while read_b < read_a {
+            match fb.read(&mut buf_b[read_b..read_a]) {
+                Ok(0) => return Ok(false),
+                Ok(n) => read_b += n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        if read_a == 0 {
+            let mut extra = [0u8; 1];
+            return match fb.read(&mut extra) {
+                Ok(0) => Ok(true),
+                Ok(_) => Ok(false),
+                Err(e) if e.kind() == ErrorKind::Interrupted => Ok(false),
+                Err(e) => Err(e),
+            };
+        }
+        if buf_a[..read_a] != buf_b[..read_a] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Streams `src` into an adjacent temp file, stamps `src_mtime`, and renames atomically over
+/// `dest` so the running game never reads a half-written file and multi-GB assets use 64 KiB RAM.
+fn copy_file_streaming_atomic(
+    src: &Path,
+    dest: &Path,
+    src_mtime: Option<SystemTime>,
+) -> Result<(), String> {
+    use std::io::Write;
+
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let tmp = dest.with_extension("fablex-dev-tmp");
+    let copy_res = (|| -> std::io::Result<()> {
+        let mut reader = fs::File::open(src)?;
+        let mut writer = std::io::BufWriter::with_capacity(64 * 1024, fs::File::create(&tmp)?);
+        std::io::copy(&mut reader, &mut writer)?;
+        writer.flush()?;
+        if let Some(mtime) = src_mtime {
+            let _ = writer.get_ref().set_modified(mtime);
+        }
+        Ok(())
+    })();
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write {}: {e}", tmp.display()));
+    }
+    if let Err(e) = fs::rename(&tmp, dest) {
+        if dest.exists() {
+            let _ = fs::remove_file(dest);
+            if fs::rename(&tmp, dest).is_ok() {
+                return Ok(());
+            }
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("replace {}: {e}", dest.display()));
+    }
+    Ok(())
+}
+
 /// Makes `target` hold exactly the mod's deployable files. Returns the relative paths it
-/// wrote or removed (empty when nothing changed). Files are compared by content, so a save
-/// that changes nothing does not trigger a reload.
+/// wrote or removed (empty when nothing changed). Unchanged large assets (>= 64 KiB) with
+/// matching `(size, mtime)` skip disk reads completely; all other comparisons and copies
+/// stream in 64 KiB chunks so multi-GB texture mods never spike memory.
 pub fn sync_mod(mod_dir: &Path, target: &Path) -> Result<Vec<String>, String> {
     let files = mod_files(mod_dir);
     let mut changed = Vec::new();
     for (rel, abs) in &files {
         let dest = target.join(rel);
-        let data = fs::read(abs).map_err(|e| format!("read {}: {e}", abs.display()))?;
-        if fs::read(&dest).ok().as_deref() == Some(data.as_slice()) {
-            continue;
+        let src_meta = fs::metadata(abs).map_err(|e| format!("stat {}: {e}", abs.display()))?;
+        let src_len = src_meta.len();
+        let src_mtime = src_meta.modified().ok();
+
+        if let Ok(dst_meta) = fs::metadata(&dest) {
+            if dst_meta.len() == src_len {
+                if src_len >= LARGE_METADATA_SKIP_BYTES
+                    && src_mtime.is_some()
+                    && dst_meta.modified().ok() == src_mtime
+                {
+                    continue;
+                }
+                if files_equal_streaming(abs, &dest).unwrap_or(false) {
+                    if let Some(mtime) = src_mtime {
+                        if dst_meta.modified().ok() != Some(mtime) {
+                            if let Ok(f) = fs::OpenOptions::new().write(true).open(&dest) {
+                                let _ = f.set_modified(mtime);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
         }
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-        }
-        // Write next to the file, then rename, so the game never reads half a file.
-        let tmp = dest.with_extension("fablex-dev-tmp");
-        fs::write(&tmp, &data).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        fs::rename(&tmp, &dest).map_err(|e| format!("replace {}: {e}", dest.display()))?;
+
+        copy_file_streaming_atomic(abs, &dest, src_mtime)?;
         changed.push(rel.clone());
     }
     for abs in collect_files_sorted(target) {

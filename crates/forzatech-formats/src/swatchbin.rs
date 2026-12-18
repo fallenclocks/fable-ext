@@ -1,10 +1,16 @@
 //! ForzaTech `.swatchbin` / `.pb` texture container and `TXCB` / `TXCH` metadata parser.
 
+use std::fs::File;
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::FormatError;
-use crate::modelbin::{GrubBundle, GrubBundleBuilder};
-use crate::reader::{format_guid, ByteReader, Endianness};
+use crate::modelbin::{
+    GrubBundle, GrubBundleBuilder, GRUB_MAGIC_BE, GRUB_MAGIC_LE, MAX_GRUB_BLOBS,
+    MAX_GRUB_METADATA_PER_BLOB, MAX_GRUB_TOTAL_METADATA, MAX_GRUB_TOTAL_METADATA_BYTES,
+};
+use crate::reader::{checked_capacity, format_guid, ByteReader, Endianness};
 
 /// Maximum number of linked parameter nodes walked in a PC `TXCH` header (cycle / DoS guard).
 pub const MAX_TXCH_PARAM_NODES: usize = 64;
@@ -489,7 +495,15 @@ fn parse_durango_txch(
 }
 
 fn parse_direct_txcb(bytes: &[u8], total_bytes: usize) -> Result<SwatchBinSummary, FormatError> {
-    let mut reader = ByteReader::new(bytes);
+    parse_direct_txcb_header(bytes, bytes.len(), total_bytes)
+}
+
+fn parse_direct_txcb_header(
+    header_bytes: &[u8],
+    container_avail: usize,
+    total_bytes: usize,
+) -> Result<SwatchBinSummary, FormatError> {
+    let mut reader = ByteReader::new(header_bytes);
     let magic = reader.read_array::<4>("swatchbin.direct_txcb.magic")?;
     if magic != TXCB_MAGIC && magic != TXCB_MAGIC_LE {
         return Err(FormatError::InvalidMagic {
@@ -524,8 +538,25 @@ fn parse_direct_txcb(bytes: &[u8], total_bytes: usize) -> Result<SwatchBinSummar
         None
     };
 
-    // Verify declared payload fits within input buffer.
-    let _ = reader.read_bytes(payload_size, "swatchbin.direct_txcb.payload")?;
+    // Verify declared payload fits within the backing container without reading multi-MB pixels.
+    let header_end = reader.position();
+    let needed_end =
+        header_end
+            .checked_add(payload_size)
+            .ok_or_else(|| FormatError::BoundsOverflow {
+                context: "swatchbin.direct_txcb.payload",
+                detail: format!(
+                    "header offset {header_end} + payload_size {payload_size} overflowed"
+                ),
+            })?;
+    if needed_end > container_avail {
+        return Err(FormatError::Truncated {
+            context: "swatchbin.direct_txcb.payload",
+            offset: header_end,
+            needed: payload_size,
+            available: container_avail.saturating_sub(header_end),
+        });
+    }
 
     Ok(SwatchBinSummary {
         container_kind: SwatchContainerKind::DirectTxcb,
@@ -545,6 +576,377 @@ fn parse_direct_txcb(bytes: &[u8], total_bytes: usize) -> Result<SwatchBinSummar
         payload_size,
         total_bytes,
     })
+}
+
+/// Inspects an on-disk `.swatchbin` or `.pb` texture file by reading only its `'Grub'`, `TXCH`,
+/// or `TXCB` headers and validating payload bounds against file metadata without loading
+/// multi-megabyte mip payloads into RAM.
+pub fn inspect_swatchbin_file(
+    file: &mut File,
+    is_pb_hint: bool,
+) -> Result<SwatchBinSummary, FormatError> {
+    const SMALL_FILE_THRESHOLD: usize = 64 * 1024;
+
+    let file_len = file.metadata()?.len();
+    let total_bytes = usize::try_from(file_len).map_err(|_| FormatError::BoundsOverflow {
+        context: "swatchbin.file_len",
+        detail: format!("file length {file_len} exceeds usize"),
+    })?;
+
+    if total_bytes <= SMALL_FILE_THRESHOLD {
+        file.seek(SeekFrom::Start(0))?;
+        let buf = read_exact_from_file(file, total_bytes, 0, "swatchbin.file")?;
+        return parse_swatchbin(&buf, is_pb_hint);
+    }
+
+    file.seek(SeekFrom::Start(0))?;
+    let prefix = read_exact_from_file(file, SMALL_FILE_THRESHOLD, 0, "swatchbin.prefix")?;
+    let magic = [prefix[0], prefix[1], prefix[2], prefix[3]];
+
+    if magic == GRUB_MAGIC_LE || magic == GRUB_MAGIC_BE {
+        return inspect_grub_swatchbin_file(file, &prefix, total_bytes, is_pb_hint);
+    }
+    if magic == TXCB_MAGIC || magic == TXCB_MAGIC_LE {
+        let mut summary = parse_direct_txcb_header(&prefix, total_bytes, total_bytes)?;
+        if is_pb_hint {
+            summary.container_kind = SwatchContainerKind::PbContainer;
+        }
+        return Ok(summary);
+    }
+    if magic == TXCH_MAGIC || magic == TXCH_MAGIC_LE {
+        let mut summary = parse_pc_txch(&prefix[4..], 0, 0, 0, total_bytes)?;
+        summary.container_kind = if is_pb_hint {
+            SwatchContainerKind::PbContainer
+        } else {
+            SwatchContainerKind::DirectTxch
+        };
+        return Ok(summary);
+    }
+
+    Err(FormatError::InvalidMagic {
+        format: "swatchbin",
+        expected: "b\"burG\", b\"Grub\", b\"TXCB\", b\"BCXT\", b\"TXCH\", or b\"HCXT\"",
+        found: magic.to_vec(),
+    })
+}
+
+fn read_exact_from_file(
+    file: &mut File,
+    len: usize,
+    offset: usize,
+    context: &'static str,
+) -> Result<Vec<u8>, FormatError> {
+    let mut buf = vec![0u8; len];
+    let mut total = 0usize;
+    while total < len {
+        match file.read(&mut buf[total..]) {
+            Ok(0) => {
+                return Err(FormatError::Truncated {
+                    context,
+                    offset: offset.saturating_add(total),
+                    needed: len - total,
+                    available: 0,
+                });
+            }
+            Ok(n) => total += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(FormatError::Io(e)),
+        }
+    }
+    Ok(buf)
+}
+
+fn inspect_grub_swatchbin_file(
+    file: &mut File,
+    prefix: &[u8],
+    total_bytes: usize,
+    is_pb_hint: bool,
+) -> Result<SwatchBinSummary, FormatError> {
+    let mut hreader = ByteReader::new(prefix);
+    let magic = hreader.read_array::<4>("grub.magic")?;
+    let endian = match magic {
+        GRUB_MAGIC_LE => Endianness::Little,
+        GRUB_MAGIC_BE => Endianness::Big,
+        _ => {
+            return Err(FormatError::InvalidMagic {
+                format: "grub",
+                expected: "b\"burG\" (LE) or b\"Grub\" (BE)",
+                found: magic.to_vec(),
+            });
+        }
+    };
+    let version_major = hreader.read_u8("grub.version_major")?;
+    let version_minor = hreader.read_u8("grub.version_minor")?;
+    if version_major == 0 {
+        return Err(FormatError::UnsupportedVersion {
+            format: "grub",
+            version: format!("{version_major}.{version_minor}"),
+        });
+    }
+    let (header_len, blob_count) = if version_major == 1 && version_minor == 0 {
+        let cnt = u32::from(hreader.read_u16(endian, "grub.v1_0.blob_count")?);
+        hreader.skip(8, "grub.v1_0.reserved")?;
+        (16usize, cnt)
+    } else {
+        let _reserved = hreader.read_u16(endian, "grub.v1_1.reserved")?;
+        let header_size = hreader.read_u32(endian, "grub.v1_1.header_size")?;
+        let total_size = hreader.read_u32(endian, "grub.v1_1.total_size")?;
+        let cnt = hreader.read_u32(endian, "grub.v1_1.blob_count")?;
+        if header_size != 0 && (header_size as usize) > total_bytes {
+            return Err(FormatError::Truncated {
+                context: "grub.v1_1.header_size",
+                offset: 0,
+                needed: header_size as usize,
+                available: total_bytes,
+            });
+        }
+        if total_size != 0 && (total_size as usize) > total_bytes {
+            return Err(FormatError::Truncated {
+                context: "grub.v1_1.total_size",
+                offset: 0,
+                needed: total_size as usize,
+                available: total_bytes,
+            });
+        }
+        (20usize, cnt)
+    };
+
+    let blob_count_usize =
+        usize::try_from(blob_count).map_err(|_| FormatError::BoundsOverflow {
+            context: "grub.blob_count",
+            detail: format!("blob_count {blob_count} does not fit in usize"),
+        })?;
+    let _ = checked_capacity(
+        blob_count_usize,
+        24,
+        total_bytes.saturating_sub(header_len),
+        MAX_GRUB_BLOBS,
+        "grub.blobs",
+    )?;
+    let blob_table_len =
+        blob_count_usize
+            .checked_mul(24)
+            .ok_or_else(|| FormatError::BoundsOverflow {
+                context: "grub.blobs",
+                detail: "blob table byte length overflow".to_owned(),
+            })?;
+
+    file.seek(SeekFrom::Start(header_len as u64))?;
+    let blob_table = read_exact_from_file(file, blob_table_len, header_len, "grub.blobs")?;
+    let mut breader = ByteReader::new(&blob_table);
+
+    let max_total_metadata = (total_bytes / 4).clamp(64, MAX_GRUB_TOTAL_METADATA);
+    let max_total_metadata_bytes = total_bytes
+        .saturating_mul(4)
+        .clamp(16 * 1024, MAX_GRUB_TOTAL_METADATA_BYTES);
+    let mut total_metadata = 0usize;
+    let mut total_metadata_bytes = 0usize;
+
+    struct FoundTxcb {
+        ver_major: u8,
+        ver_minor: u8,
+        data_offset: usize,
+        data_size: usize,
+        txch: Option<Vec<u8>>,
+    }
+    let mut found_txcb: Option<FoundTxcb> = None;
+
+    for _ in 0..blob_count_usize {
+        let tag = breader.read_u32(endian, "grub.blob.tag")?.to_be_bytes();
+        let ver_major = breader.read_u8("grub.blob.ver_major")?;
+        let ver_minor = breader.read_u8("grub.blob.ver_minor")?;
+        let metadata_count = usize::from(breader.read_u16(endian, "grub.blob.metadata_count")?);
+        let metadata_offset = breader.read_u32(endian, "grub.blob.metadata_offset")? as usize;
+        let data_offset = breader.read_u32(endian, "grub.blob.data_offset")? as usize;
+        let data_size = breader.read_u32(endian, "grub.blob.data_size")? as usize;
+        let _data_size_secondary = breader.read_u32(endian, "grub.blob.data_size_secondary")?;
+
+        let data_end =
+            data_offset
+                .checked_add(data_size)
+                .ok_or_else(|| FormatError::BoundsOverflow {
+                    context: "grub.blob.data",
+                    detail: format!("data_offset {data_offset} + data_size {data_size} overflowed"),
+                })?;
+        if data_end > total_bytes {
+            return Err(FormatError::Truncated {
+                context: "grub.blob.data",
+                offset: data_offset,
+                needed: data_size,
+                available: total_bytes.saturating_sub(data_offset),
+            });
+        }
+
+        let mut txch_payload: Option<Vec<u8>> = None;
+        if metadata_count > 0 {
+            if metadata_count > MAX_GRUB_METADATA_PER_BLOB {
+                return Err(FormatError::BoundsOverflow {
+                    context: "grub.blob.metadata_count",
+                    detail: format!(
+                        "metadata count {metadata_count} exceeds cap {MAX_GRUB_METADATA_PER_BLOB}"
+                    ),
+                });
+            }
+            total_metadata = total_metadata.checked_add(metadata_count).ok_or_else(|| {
+                FormatError::BoundsOverflow {
+                    context: "grub.total_metadata",
+                    detail: "total bundle metadata count overflowed usize".to_owned(),
+                }
+            })?;
+            if total_metadata > max_total_metadata {
+                return Err(FormatError::BoundsOverflow {
+                    context: "grub.total_metadata",
+                    detail: format!(
+                        "total bundle metadata entries {total_metadata} exceeds safety cap {max_total_metadata}"
+                    ),
+                });
+            }
+            let table_bytes =
+                metadata_count
+                    .checked_mul(8)
+                    .ok_or_else(|| FormatError::BoundsOverflow {
+                        context: "grub.metadata_table",
+                        detail: format!(
+                            "metadata table byte length overflow for {metadata_count} entries"
+                        ),
+                    })?;
+            let table_end = metadata_offset.checked_add(table_bytes).ok_or_else(|| {
+                FormatError::BoundsOverflow {
+                    context: "grub.metadata_table",
+                    detail: "metadata table offset overflow".to_owned(),
+                }
+            })?;
+            if table_end > total_bytes {
+                return Err(FormatError::Truncated {
+                    context: "grub.metadata_table",
+                    offset: metadata_offset,
+                    needed: table_bytes,
+                    available: total_bytes.saturating_sub(metadata_offset),
+                });
+            }
+
+            file.seek(SeekFrom::Start(metadata_offset as u64))?;
+            let mtable =
+                read_exact_from_file(file, table_bytes, metadata_offset, "grub.metadata_table")?;
+            let mut mreader = ByteReader::new(&mtable);
+            for meta_idx in 0..metadata_count {
+                let entry_pos = metadata_offset.checked_add(meta_idx * 8).ok_or_else(|| {
+                    FormatError::BoundsOverflow {
+                        context: "grub.metadata_entry",
+                        detail: "metadata entry offset overflow".to_owned(),
+                    }
+                })?;
+                let meta_tag = mreader.read_u32(endian, "grub.metadata.tag")?.to_be_bytes();
+                let flags = mreader.read_u16(endian, "grub.metadata.flags")?;
+                let rel_offset = usize::from(mreader.read_u16(endian, "grub.metadata.offset")?);
+                let meta_size = usize::from(flags >> 4);
+                let payload_start = entry_pos.checked_add(rel_offset).ok_or_else(|| {
+                    FormatError::BoundsOverflow {
+                        context: "grub.metadata.payload_offset",
+                        detail: format!(
+                            "entry offset {entry_pos} + rel_offset {rel_offset} overflowed"
+                        ),
+                    }
+                })?;
+                let payload_end = payload_start.checked_add(meta_size).ok_or_else(|| {
+                    FormatError::BoundsOverflow {
+                        context: "grub.metadata.payload",
+                        detail: "metadata payload end overflow".to_owned(),
+                    }
+                })?;
+                if payload_end > total_bytes {
+                    return Err(FormatError::Truncated {
+                        context: "grub.metadata.payload",
+                        offset: payload_start,
+                        needed: meta_size,
+                        available: total_bytes.saturating_sub(payload_start),
+                    });
+                }
+                total_metadata_bytes =
+                    total_metadata_bytes.checked_add(meta_size).ok_or_else(|| {
+                        FormatError::BoundsOverflow {
+                            context: "grub.total_metadata_bytes",
+                            detail: "total bundle metadata payload bytes overflowed usize"
+                                .to_owned(),
+                        }
+                    })?;
+                if total_metadata_bytes > max_total_metadata_bytes {
+                    return Err(FormatError::BoundsOverflow {
+                        context: "grub.total_metadata_bytes",
+                        detail: format!(
+                            "total bundle metadata payload bytes {total_metadata_bytes} exceeds safety cap {max_total_metadata_bytes}"
+                        ),
+                    });
+                }
+                if tag == *b"TXCB" && meta_tag == *b"TXCH" && txch_payload.is_none() {
+                    file.seek(SeekFrom::Start(payload_start as u64))?;
+                    txch_payload = Some(read_exact_from_file(
+                        file,
+                        meta_size,
+                        payload_start,
+                        "grub.metadata.payload",
+                    )?);
+                }
+            }
+        }
+
+        if tag == *b"TXCB" && found_txcb.is_none() {
+            found_txcb = Some(FoundTxcb {
+                ver_major,
+                ver_minor,
+                data_offset,
+                data_size,
+                txch: txch_payload,
+            });
+        }
+    }
+
+    let txcb = found_txcb.ok_or_else(|| FormatError::CorruptArchive {
+        context: "swatchbin.grub",
+        detail: "Grub bundle does not contain a TXCB blob".to_owned(),
+    })?;
+
+    if let Some(ref txch) = txcb.txch {
+        let mut summary = if txcb.ver_major == 2 {
+            parse_durango_txch(
+                txch,
+                txcb.ver_major,
+                txcb.ver_minor,
+                txcb.data_size,
+                total_bytes,
+            )?
+        } else {
+            parse_pc_txch(
+                txch,
+                txcb.ver_major,
+                txcb.ver_minor,
+                txcb.data_size,
+                total_bytes,
+            )?
+        };
+        if is_pb_hint {
+            summary.container_kind = SwatchContainerKind::PbContainer;
+        }
+        return Ok(summary);
+    }
+
+    let direct_read_len = txcb.data_size.min(64);
+    file.seek(SeekFrom::Start(txcb.data_offset as u64))?;
+    let direct_hdr = read_exact_from_file(
+        file,
+        direct_read_len,
+        txcb.data_offset,
+        "swatchbin.direct_txcb",
+    )?;
+    let mut summary = parse_direct_txcb_header(&direct_hdr, txcb.data_size, total_bytes)?;
+    summary.container_kind = if is_pb_hint {
+        SwatchContainerKind::PbContainer
+    } else {
+        SwatchContainerKind::GrubDirectTxcb
+    };
+    summary.txcb_version_major = txcb.ver_major;
+    summary.txcb_version_minor = txcb.ver_minor;
+    Ok(summary)
 }
 
 fn validate_dimensions(

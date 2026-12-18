@@ -53,6 +53,25 @@ pub fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// Computes the lowercase 64-hex BLAKE3 digest of `path` by streaming 64 KiB chunks
+/// without allocating the entire file on the heap.
+pub fn blake3_file_hex(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        match io::Read::read(&mut file, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
 fn is_valid_blake3_hex(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
@@ -152,7 +171,8 @@ impl DigestMemo {
         }
     }
 
-    /// Returns the BLAKE3 hex digest of `file`, reading only file metadata when unchanged.
+    /// Returns the BLAKE3 hex digest of `file`, reading only file metadata when unchanged
+    /// and streaming 64 KiB chunks on cold misses so multi-GB assets never spike heap memory.
     pub fn digest_file(&mut self, file: &Path) -> io::Result<String> {
         let (size, modified_unix_ms) = file_stat_key(file)?;
         let key = normalize_memo_path(file);
@@ -165,9 +185,8 @@ impl DigestMemo {
                 return Ok(hit.blake3.clone());
             }
         }
-        let bytes = fs::read(file)?;
+        let digest = blake3_file_hex(file)?;
         self.file_reads += 1;
-        let digest = blake3_hex(&bytes);
         self.entries.insert(
             key,
             DigestMemoEntry {
@@ -647,6 +666,46 @@ mod tests {
         assert!(
             !obj_path.exists(),
             "object unused for >10 boots must be pruned"
+        );
+    }
+
+    #[test]
+    fn streaming_blake3_file_hex_matches_in_memory_multi_chunk_hash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mod_dir = tmp.path().join("hd_tex_mod");
+        let tex_dir = mod_dir.join("new_assets").join("textures");
+        fs::create_dir_all(&tex_dir).unwrap();
+
+        // 300 KiB (> 4 x 64 KiB chunks) exercises multi-chunk streaming across all 3 callers.
+        let big_bytes: Vec<u8> = (0..307_200u32)
+            .map(|i| (i.wrapping_mul(17) ^ (i >> 8)) as u8)
+            .collect();
+        let tex_path = tex_dir.join("albedo.swatchbin");
+        fs::write(&tex_path, &big_bytes).unwrap();
+
+        let expected = blake3_hex(&big_bytes);
+        assert_eq!(blake3_file_hex(&tex_path).unwrap(), expected);
+
+        let mut cache = ContentCache::open_for_boot(&tmp.path().join("cache"));
+        assert_eq!(cache.memo_mut().digest_file(&tex_path).unwrap(), expected);
+        assert_eq!(
+            crate::asset_breaker::digest_override_source(
+                &fablex_bridge_api::OverrideSource::FilePath(tex_path)
+            )
+            .unwrap(),
+            expected
+        );
+
+        let rel = "new_assets/textures/albedo.swatchbin";
+        let mut ref_hasher = blake3::Hasher::new();
+        ref_hasher.update(rel.as_bytes());
+        ref_hasher.update(&[0u8]);
+        ref_hasher.update(&(big_bytes.len() as u64).to_le_bytes());
+        ref_hasher.update(&big_bytes);
+        let expected_dir = format!("blake3:{}", ref_hasher.finalize().to_hex());
+        assert_eq!(
+            crate::flight_recorder::digest_mod_dir(&mod_dir).unwrap(),
+            expected_dir
         );
     }
 }

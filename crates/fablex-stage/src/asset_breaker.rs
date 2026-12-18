@@ -109,13 +109,11 @@ pub fn normalize_asset_key(vpath: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Computes the BLAKE3 digest of an [`OverrideSource`].
+/// Computes the BLAKE3 digest of an [`OverrideSource`] without loading whole files into RAM.
 pub fn digest_override_source(source: &OverrideSource) -> Result<String, String> {
     match source {
-        OverrideSource::FilePath(p) => {
-            let bytes = fs::read(p).map_err(|e| format!("read override '{}': {e}", p.display()))?;
-            Ok(blake3_hex(&bytes))
-        }
+        OverrideSource::FilePath(p) => crate::content_cache::blake3_file_hex(p)
+            .map_err(|e| format!("read override '{}': {e}", p.display())),
         OverrideSource::InMemory { bytes, .. } => Ok(blake3_hex(bytes)),
     }
 }

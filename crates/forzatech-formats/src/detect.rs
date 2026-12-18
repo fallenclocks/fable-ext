@@ -25,7 +25,8 @@ use crate::str_table::{
     parse_str_table_summary, StrTableSummary, FSTR_MAGIC, LSB2_MAGIC, LSBL_MAGIC,
 };
 use crate::swatchbin::{
-    parse_swatchbin, SwatchBinSummary, TXCB_MAGIC, TXCB_MAGIC_LE, TXCH_MAGIC, TXCH_MAGIC_LE,
+    inspect_swatchbin_file, parse_swatchbin, SwatchBinSummary, TXCB_MAGIC, TXCB_MAGIC_LE,
+    TXCH_MAGIC, TXCH_MAGIC_LE,
 };
 
 /// Asset format classified by [`detect_format`].
@@ -176,29 +177,41 @@ pub fn inspect_bytes(
     }
 }
 
-/// Inspects an on-disk ForzaTech asset file, opening `.slt` / SQLite 3 files directly in read-only mode.
+/// Inspects an on-disk ForzaTech asset file, opening `.slt` / SQLite 3 databases and
+/// `.swatchbin` / `.pb` textures directly in header-only / read-only mode without loading
+/// multi-megabyte payloads into RAM.
 pub fn inspect_file(path: &Path) -> Result<AssetInspection, FormatError> {
     let hint = path.file_name().and_then(|n| n.to_str());
 
     let mut file = File::open(path)?;
-    let (magic_buf, n) = read_up_to_16(&mut file)?;
-    let prefix = &magic_buf[..n];
+    let (prefix_buf, n) = read_up_to_4096(&mut file)?;
+    let prefix = &prefix_buf[..n];
+    let detected = detect_format(prefix, hint);
 
-    if prefix == SQLITE_MAGIC
+    if prefix.starts_with(&SQLITE_MAGIC)
         || matches!(
-            detect_format(prefix, hint),
+            detected,
             AssetFormat::SltSqlite | AssetFormat::SltEncryptedTfit
         )
     {
         return Ok(AssetInspection::Slt(inspect_slt_file(path)?));
     }
 
+    if detected == AssetFormat::SwatchBin {
+        let is_pb = hint
+            .and_then(extract_ext)
+            .is_some_and(|e| e.eq_ignore_ascii_case("pb"));
+        return Ok(AssetInspection::SwatchBin(inspect_swatchbin_file(
+            &mut file, is_pb,
+        )?));
+    }
+
     let bytes = std::fs::read(path)?;
     inspect_bytes(&bytes, hint)
 }
 
-fn read_up_to_16(file: &mut File) -> std::io::Result<([u8; 16], usize)> {
-    let mut buf = [0u8; 16];
+fn read_up_to_4096(file: &mut File) -> std::io::Result<([u8; 4096], usize)> {
+    let mut buf = [0u8; 4096];
     let mut total = 0usize;
     while total < buf.len() {
         match file.read(&mut buf[total..]) {
@@ -250,4 +263,76 @@ fn extract_ext(hint: &str) -> Option<&str> {
         return None;
     }
     Some(ext)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::swatchbin::{
+        encode_direct_txcb, encode_swatchbin_grub_durango, encode_swatchbin_grub_pc, DxgiFormat,
+        SwatchBinSpec,
+    };
+
+    #[test]
+    fn header_only_inspect_file_matches_inspect_bytes_on_large_swatchbins() {
+        let dir = std::env::temp_dir().join(format!(
+            "fablex_swatchbin_header_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 256 KiB payload (> 64 KiB SMALL_FILE_THRESHOLD) exercises header-only Seek+Read paths.
+        let payload: Vec<u8> = (0..262_144u32)
+            .map(|i| (i.wrapping_mul(31)) as u8)
+            .collect();
+        let spec = SwatchBinSpec {
+            width: 2048,
+            height: 2048,
+            depth: 1,
+            mip_count: 11,
+            array_size: 1,
+            dxgi_format: DxgiFormat::Bc7UnormSrgb,
+            is_cubemap: false,
+            guid: Some([0xAB; 16]),
+        };
+
+        let cases = [
+            (
+                "pc_4k.swatchbin",
+                encode_swatchbin_grub_pc(&spec, &payload).unwrap(),
+            ),
+            (
+                "durango_2k.swatchbin",
+                encode_swatchbin_grub_durango(&spec, &payload).unwrap(),
+            ),
+            (
+                "direct_pack.pb",
+                encode_direct_txcb(&spec, &payload).unwrap(),
+            ),
+        ];
+
+        for (name, raw) in &cases {
+            let path = dir.join(name);
+            std::fs::write(&path, raw).unwrap();
+            let from_file = inspect_file(&path).expect("header-only inspect_file");
+            let from_bytes = inspect_bytes(raw, Some(name)).expect("in-memory inspect_bytes");
+            assert_eq!(from_file, from_bytes, "mismatch for {name}");
+        }
+
+        // Truncating a large DirectTxcb below declared payload_size must still fail cleanly.
+        let mut truncated = cases[2].1.clone();
+        truncated.truncate(truncated.len() - 1024);
+        let trunc_path = dir.join("truncated.pb");
+        std::fs::write(&trunc_path, &truncated).unwrap();
+        assert!(
+            matches!(
+                inspect_file(&trunc_path),
+                Err(FormatError::Truncated { .. })
+            ),
+            "truncated large swatchbin must be rejected"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
