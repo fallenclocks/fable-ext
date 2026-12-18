@@ -1,6 +1,6 @@
 // Milestone Herald: the finished mod from the "Your first C++ mod" tutorial.
 //
-// Build and run it without the game:
+// Build and run it in the mock game (a quick check; then try it in Fable with `fablex dev`):
 //   cmake -S examples/first-cpp-mod -B examples/first-cpp-mod/build
 //   cmake --build examples/first-cpp-mod/build
 //   fablex run examples/first-cpp-mod

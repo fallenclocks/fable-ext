@@ -705,13 +705,13 @@
   },
   {
     "code": "FX-E406",
-    "title": "A mod's DLL reported an error",
-    "meaning": "A native (DLL) mod reported that something went wrong. The game keeps running.",
+    "title": "A mod's DLL reported an error, or a DLL it needs is missing",
+    "meaning": "A native (DLL) mod reported that something went wrong, and the game keeps running. `fablex check` and `fablex doctor` use the same code when a mod's DLL needs another DLL that is not installed: that mod's DLL then fails to load.",
     "player_steps": [
-      "Check the mod's Nexus page for an update.",
+      "Check the mod's Nexus page for an update, or for another file it says to install.",
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
-    "author_fix": "Look up the `FablexStatus` code in the log next to your `mod_id`.",
+    "author_fix": "Look up the `FablexStatus` code in the log next to your `mod_id`. For a missing DLL, ship it in `plugins/` beside your plugin, or link it statically.",
     "audience": "author"
   },
   {
@@ -1205,6 +1205,14 @@
     ],
     "author_fix": "Check the error in the log; validate arguments in your handlers and return clear errors.",
     "audience": "author"
+  },
+  {
+    "code": "FX-W405",
+    "title": "A native plugin's error was handled, so it is not blamed",
+    "meaning": "A native plugin hit an error, but the game or FableExt handled it and kept running. FableExt no longer blames that plugin, so a later, unrelated crash is not pinned on it.",
+    "player_steps": [],
+    "author_fix": "If you see this often, the plugin is faulting inside a guarded call: check `recent_logs.jsonl` for what ran just before.",
+    "audience": "status"
   },
   {
     "code": "FX-W406",

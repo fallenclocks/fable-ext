@@ -1,6 +1,6 @@
 ---
 title: Your first Lua mod
-description: Make, run, live-edit and package a Lua mod in about ten minutes, without the game installed.
+description: Make, run, live-edit and package a Lua mod in about ten minutes, checking it in the mock game and then in Fable.
 ---
 
 import { Code, Steps, Aside } from '@astrojs/starlight/components';
@@ -9,7 +9,8 @@ import configToml from '../../../../../examples/first-lua-mod/config.defaults.to
 
 You will make **Hero Boost**: a mod that turns on god mode, doubles the hero's damage and
 hands over a few health potions when the world loads, with every value set in a config file
-that players can change. It takes about ten minutes, and you don't need the game installed.
+that players can change. It takes about ten minutes: you check it in a headless mock game
+first, then try it in Fable.
 
 **You need:** the [FableExt tools](/tutorials/#the-tools) and a text editor. VS Code with
 the **Lua** extension (by sumneko) gives you autocomplete for the whole API.
@@ -37,7 +38,7 @@ first-lua-mod/
 └── README.md                the commands you'll use, in one table
 ```
 
-## 2. Run it without the game
+## 2. Run it in the mock game
 
 ```bash
 fablex run .

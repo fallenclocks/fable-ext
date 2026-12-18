@@ -37,7 +37,7 @@ Run these from this folder after each edit, and fix what they report before sayi
 
 1. `cmake -S . -B build` (once), then `cmake --build build`. Warnings are errors.
 2. `fablex run . --expect "<text your change should log>"` loads the plugin from `build/` into
-   a headless mock game (no game needed) and exits non-zero if it fails to load or the text
+   a headless mock game (a quick check, not the real game) and exits non-zero if it fails to load or the text
    never appears. Add `--json` for a machine-readable report.
 3. `fablex check ..` validates the manifest and load order.
 4. Errors start with a code such as `FX-E406`. Run `fablex explain <code>` for what it means.

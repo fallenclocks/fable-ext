@@ -1,5 +1,5 @@
 -- Hero Boost: the finished mod from the "Your first Lua mod" tutorial.
--- Run it without the game:  fablex run examples/first-lua-mod
+-- Quick check in the mock game:  fablex run examples/first-lua-mod
 
 -- 1. Read settings (config.defaults.toml, overridden by the player's _config file).
 local god_mode = fablex.config.get("god_mode", false)

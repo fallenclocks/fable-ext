@@ -180,10 +180,11 @@ Passing `--fomod` generates standard `fomod/info.xml` and `fomod/ModuleConfig.xm
 Generate or verify drift-free IDE definitions under `sdk-types/`:
 
 ```bash
-fablex codegen [--out-dir <sdk-types>] [--check]
+fablex codegen [--out-dir <sdk-types>] [--id-table <fablex-ids.json>] [--check]
 ```
 
 - Regenerates `sdk-types/fablex_sdk.h` (C11/C++17 header via `cbindgen`), `sdk-types/fablex_api.lua` (LuaLS / LuaCATS stubs from `fablex-script`) and `sdk-types/fablex_api.json` (the same Lua API as JSON, parsed from the stubs).
+- Also writes the ID catalogues `sdk-types/fablex_ids.lua`, `fablex_ids.h` and `fablex_ids.rs`: every published address-library ID as a constant, so editors can complete and check ID names. They are built from `data/addrlib/fablex-ids.json`, or the table given with `--id-table`.
 - With `--check`, exits non-zero if committed `sdk-types/` files have drifted out of sync.
 
 ## `fablex recon`

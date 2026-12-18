@@ -124,7 +124,7 @@ FABLEX_EXPORT FablexStatus fablex_plugin_entry(
 
 The RPG domain vtables (`query_domain`) are parked: the host returns `NULL` for every domain, so do not build on them. See [RPG domains](/reference/rpg-domains/).
 
-> **SEH Attribution (`FX-E405`):** Every call from `fablex-stage` into your DLL runs inside an MSVC C `__try`/`__except` shim. Logical `FablexStatus::Err*` returns (`FX-E406`) are logged safely, whereas hardware faults (`STATUS_ACCESS_VIOLATION`) are attributed to your `mod_id` before `fablex-crashwatch.exe` captures a `crash_report_<timestamp>.zip`.
+> **Errors and crashes (`FX-E406`, `FX-E405`):** Every call from `fablex-stage` into your DLL runs inside a C `__try`/`__except` shim. A `FablexStatus::Err*` return is logged (`FX-E406`) and counts as a strike against your mod, the same as a Lua error: repeated strikes suspend your plugin's callbacks for a while, then quarantine them for the session, and the DLL stays loaded (see [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine)). A hardware fault (`STATUS_ACCESS_VIOLATION`) is never swallowed: it is attributed to your `mod_id` (`FX-E405`) and the game crashes, and `fablex-crashwatch.exe` captures a `crash_report_<timestamp>.zip`. If the game's own handler catches the fault and keeps running, the blame is dropped (`FX-W405`).
 
 ## Helper DLLs and Runtime Linkage
 

@@ -29,7 +29,7 @@ Do not guess function names. Every function is under the `fablex` global.
 Run these from this folder after each edit, and fix what they report before saying you are done:
 
 1. `fablex run . --expect "<text your change should log>"` runs the mod in a headless mock
-   game (no game needed) and exits non-zero if a script fails or the text never appears.
+   game (a quick check, not the real game) and exits non-zero if a script fails or the text never appears.
    Add `--json` for a machine-readable report (`passed`, `errors`, `logs`).
 2. `fablex check ..` validates the manifest, load order and Lua syntax.
 3. Errors start with a code such as `FX-E401`. Run `fablex explain FX-E401` for what it
@@ -43,9 +43,12 @@ Log what your change does with `fablex.log.info(...)` so step 1 can see it.
   files from this mod's `scripts/` folder. There is no network or file access.
 - Scripts share a per-frame time budget. Never loop waiting for something: use
   `fablex.after`, `fablex.every` or `fablex.task` (with `fablex.yield`/`fablex.wait`).
-- Game systems may be missing on a given game build. Check `fablex.mod.has_domain("combat")`
-  before using `fablex.domains.combat`, and `fablex.player.is_available()` before other
-  `fablex.player` calls. Handle the "not available" case instead of erroring.
+  A script error or a budget overrun is a strike against the mod: repeated strikes suspend
+  it for a while (`FX-W430`), and after that it is quarantined for the session.
+- Game systems may be missing on a given game build. Check `fablex.player.is_available()`
+  before other `fablex.player` calls, and check a `fablex.domains.*` table for `nil` before
+  using it (the RPG domains are parked and `nil` on every build today). Handle the "not
+  available" case instead of erroring.
 - Item and stat IDs from `known_items()` and `known_stats()` are placeholders until the game
   is mapped. Keep them in config so they can change without code edits.
 - Save data goes through `fablex.cosave`, not files. Talk to other mods through

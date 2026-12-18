@@ -1,5 +1,5 @@
 -- Flame Sword: adds a new item and gives one to the player.
--- Run it without the game:  fablex run examples/new-item
+-- Quick check in the mock game:  fablex run examples/new-item
 --
 -- The item itself is declared in content/items.json. This script only reads it back
 -- and hands one to the player once the world is ready.

@@ -1,7 +1,8 @@
 -- __NAME__ (__MOD_ID__): a FableExt Lua mod.
 --
--- Try it without the game:  fablex run .
+-- Quick check (mock game):  fablex run .
 -- Edit it live:             fablex run . --watch   (save this file and it reloads)
+-- Try it in Fable:          fablex dev --game "<Fable folder>"
 -- Autocomplete:             open this folder in VS Code with the "Lua" extension (sumneko);
 --                           the API types are in .fablex/types/fablex_api.lua.
 

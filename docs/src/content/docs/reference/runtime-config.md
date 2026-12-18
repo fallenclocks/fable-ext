@@ -15,7 +15,9 @@ The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starti
 4. **World ready**: fires once when the game reports the world is loaded (`FX-I004`).
 5. **Exit**: an `ExitProcess` hook applies any queued lifecycle events (so a save written on the game's last frame still runs `on_save` and writes its co-save), dispatches `on_shutdown`, flushes `fablex.jsonl` and co-saves (bounded to 2 seconds), and returns without unhooking or unloading native DLLs while Windows terminates other threads. Full teardown (unhooking and DLL unload) is reserved for in-process restarts in tests and the mock game.
 
-Stage 0 starts by clearing `FableExtMods/_runtime/cache/`: everything in it is rebuilt each start, so files left by removed mods or a crash never pile up. Only `build_identity.json` is kept, which saves hashing the game executable on every start.
+Early in Stage 0, FableExt creates `_config/fablex.toml` from the built-in defaults if the file is missing (the runtime zip ships only `fablex.example.toml`, so an update never resets your settings), and moves the last session's `fablex.jsonl` to `fablex.prev.jsonl`.
+
+It then tidies `FableExtMods/_runtime/cache/`, so files left by removed mods or a crash never pile up. Loose files there are deleted each start. Four entries are kept: `build_identity.json` (saves hashing the game executable on every start), and the content cache: `objects/`, `index.json` and `digest_memo.json`. The content cache holds patched documents built from mod files (never game bytes), named by their BLAKE3 hash. Each object is checked against its hash when read and rebuilt if it does not match. An object that no start has used in more than 10 starts is deleted.
 
 If a native plugin fails to load in Stage 1, that mod and its dependents are disabled and the data patches and VFS files mounted in Stage 0 are rebuilt without them (`FX-I005`).
 

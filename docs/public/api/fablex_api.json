@@ -5,7 +5,6 @@
       "path": "fablex.log.trace",
       "signature": "fablex.log.trace(message)",
       "description": "Writes a trace line to this mod's log (`[mod_id]` is added for you).",
-      "stability": "stable",
       "params": [
         {
           "name": "message",
@@ -20,7 +19,6 @@
       "path": "fablex.log.debug",
       "signature": "fablex.log.debug(message)",
       "description": "Writes a debug line to this mod's log.",
-      "stability": "stable",
       "params": [
         {
           "name": "message",
@@ -35,7 +33,6 @@
       "path": "fablex.log.info",
       "signature": "fablex.log.info(message)",
       "description": "Writes an info line to this mod's log. `fablex run` prints these.",
-      "stability": "stable",
       "params": [
         {
           "name": "message",
@@ -50,7 +47,6 @@
       "path": "fablex.log.warn",
       "signature": "fablex.log.warn(message)",
       "description": "Writes a warning to this mod's log.",
-      "stability": "stable",
       "params": [
         {
           "name": "message",
@@ -65,7 +61,6 @@
       "path": "fablex.log.error",
       "signature": "fablex.log.error(message)",
       "description": "Writes an error to this mod's log. Does not stop the script; use `error()` for that.",
-      "stability": "stable",
       "params": [
         {
           "name": "message",
@@ -80,7 +75,6 @@
       "path": "fablex.mod.active_mods",
       "signature": "fablex.mod.active_mods()",
       "description": "IDs of every mod loaded this session, in load order.",
-      "stability": "stable",
       "params": [],
       "returns": [
         {
@@ -94,7 +88,6 @@
       "path": "fablex.mod.is_mod_loaded",
       "signature": "fablex.mod.is_mod_loaded(mod_id)",
       "description": "Whether another mod is loaded, for optional integrations.",
-      "stability": "stable",
       "params": [
         {
           "name": "mod_id",
@@ -115,7 +108,6 @@
       "path": "fablex.mod.has_domain",
       "signature": "fablex.mod.has_domain(domain_name)",
       "description": "Whether an RPG domain (`\"character\"`, `\"ui\"`, `\"economy\"`, `\"npc_social\"`, `\"combat\"`, `\"world\"`) is usable on this game build. Check before calling `fablex.domains.<name>`.",
-      "stability": "stable",
       "params": [
         {
           "name": "domain_name",
@@ -136,7 +128,6 @@
       "path": "fablex.config.get",
       "signature": "fablex.config.get(key, default)",
       "description": "Reads a value. `key` may be dotted (`\"cheats.damage_scale\"`).",
-      "stability": "stable",
       "params": [
         {
           "name": "key",
@@ -163,7 +154,6 @@
       "path": "fablex.config.get_all",
       "signature": "fablex.config.get_all()",
       "description": "Every config key as one table.",
-      "stability": "stable",
       "params": [],
       "returns": [
         {
@@ -177,7 +167,6 @@
       "path": "fablex.config.set",
       "signature": "fablex.config.set(key, value)",
       "description": "Stores a value (dotted keys allowed) and saves it to the player's override file. Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type. Returns the value actually stored.",
-      "stability": "stable",
       "params": [
         {
           "name": "key",
@@ -204,7 +193,6 @@
       "path": "fablex.config.reload",
       "signature": "fablex.config.reload()",
       "description": "Re-reads config files from disk; fires on_change for every value that changed.",
-      "stability": "stable",
       "params": [],
       "returns": [
         {
@@ -218,7 +206,6 @@
       "path": "fablex.config.on_change",
       "signature": "fablex.config.on_change(key_prefix, handler)",
       "description": "Calls `handler` when one of this mod's values changes (script, settings menu or reload). With `key_prefix`, only keys equal to it or under it (`\"cheats\"` matches `\"cheats.scale\"`). Returns a subscription id for fablex.events.off.",
-      "stability": "stable",
       "params": [
         {
           "name": "key_prefix",
@@ -245,7 +232,6 @@
       "path": "fablex.cosave.get",
       "signature": "fablex.cosave.get(key)",
       "description": "Reads a value this mod stored in the current save's co-save (`nil` if absent).",
-      "stability": "stable",
       "params": [
         {
           "name": "key",
@@ -266,7 +252,6 @@
       "path": "fablex.cosave.set",
       "signature": "fablex.cosave.set(key, value)",
       "description": "Stores a JSON-like value in the co-save. It is written next to the game save when the game saves, and only this mod can read it.",
-      "stability": "stable",
       "params": [
         {
           "name": "key",
@@ -287,7 +272,6 @@
       "path": "fablex.cosave.delete",
       "signature": "fablex.cosave.delete(key)",
       "description": "Removes a co-save key. Returns true if it existed.",
-      "stability": "stable",
       "params": [
         {
           "name": "key",
@@ -308,7 +292,6 @@
       "path": "fablex.cosave.list_keys",
       "signature": "fablex.cosave.list_keys()",
       "description": "Every co-save key this mod has stored.",
-      "stability": "stable",
       "params": [],
       "returns": [
         {
@@ -322,7 +305,6 @@
       "path": "fablex.cosave.pairing",
       "signature": "fablex.cosave.pairing()",
       "description": "How sure the core is that the loaded co-save belongs to the active game save: `\"paired\"`, `\"repaired\"`, `\"adopted\"`, `\"stale\"`, or `\"fresh\"`.",
-      "stability": "stable",
       "params": [],
       "returns": [
         {
@@ -336,7 +318,6 @@
       "path": "fablex.cosave.actor",
       "signature": "fablex.cosave.actor(actor)",
       "description": "Opens this mod's per-actor co-save for `actor`: a persistent actor ID (integer or decimal string) or a table with a `persistent_id` field. Needs the `cosave.actor` capability.",
-      "stability": "stable",
       "params": [
         {
           "name": "actor",
@@ -357,7 +338,6 @@
       "path": "fablex.events.on",
       "signature": "fablex.events.on(topic, handler)",
       "description": "Subscribes to a topic on the cross-mod event bus. Handlers run in this mod's VM. For `actor.*` topics pass a filter first, so actors you do not care about cost nothing: `fablex.events.on(\"actor.model_ready\", { templates = { \"guard\" } }, fn)`.",
-      "stability": "stable",
       "params": [
         {
           "name": "topic",
@@ -384,7 +364,6 @@
       "path": "fablex.events.off",
       "signature": "fablex.events.off(subscription_id)",
       "description": "Removes a subscription made with `fablex.events.on`.",
-      "stability": "stable",
       "params": [
         {
           "name": "subscription_id",
@@ -405,7 +384,6 @@
       "path": "fablex.events.emit",
       "signature": "fablex.events.emit(topic, payload)",
       "description": "Sends `payload` to every subscriber of `topic`, Lua or native. Use your mod ID as a prefix (`\"my_mod.something\"`) so topics from different mods do not collide. `actor.*` topics are sent by the core only.",
-      "stability": "stable",
       "params": [
         {
           "name": "topic",
@@ -432,7 +410,6 @@
       "path": "fablex.actors.get",
       "signature": "fablex.actors.get(actor)",
       "description": "Read-only facts about a loaded actor, or nil when it is not loaded.",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -453,7 +430,6 @@
       "path": "fablex.actors.player",
       "signature": "fablex.actors.player()",
       "description": "The player's facts (usable wherever an actor is expected), or nil before the player exists.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -467,7 +443,6 @@
       "path": "fablex.actors.loaded",
       "signature": "fablex.actors.loaded(filter)",
       "description": "Iterates loaded actors, optionally filtered. Each step gives the actor's facts, which can be passed wherever an actor is expected.",
-      "stability": "preview",
       "params": [
         {
           "name": "filter",
@@ -488,7 +463,6 @@
       "path": "fablex.tags.of",
       "signature": "fablex.tags.of(actor)",
       "description": "Every tag the actor carries, built-in `core:` tags included.",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -509,7 +483,6 @@
       "path": "fablex.tags.has",
       "signature": "fablex.tags.has(actor, tag)",
       "description": "",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -536,7 +509,6 @@
       "path": "fablex.tags.item",
       "signature": "fablex.tags.item(item_id)",
       "description": "Tags attached to an item ID.",
-      "stability": "preview",
       "params": [
         {
           "name": "item_id",
@@ -557,7 +529,6 @@
       "path": "fablex.tags.defined",
       "signature": "fablex.tags.defined()",
       "description": "Every tag any loaded mod defines.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -571,7 +542,6 @@
       "path": "fablex.bodies.list",
       "signature": "fablex.bodies.list()",
       "description": "Every registered body package.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -585,7 +555,6 @@
       "path": "fablex.bodies.get",
       "signature": "fablex.bodies.get(actor)",
       "description": "Which body the actor has and why, or nil when it is not loaded.",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -606,7 +575,6 @@
       "path": "fablex.bodies.assign",
       "signature": "fablex.bodies.assign(actor, package, opts)",
       "description": "Assigns a body package to one actor, stored in this mod's per-actor co-save. Returns \"applied\", \"pending\" (applied when the actor's model is ready) or \"not_applied_yet\" (this game build has no `bodies.assign` capability yet), or nil and an `FX-E602`, `FX-I613` or `FX-E611` message.",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -644,7 +612,6 @@
       "path": "fablex.bodies.clear",
       "signature": "fablex.bodies.clear(actor)",
       "description": "Removes this mod's assignment. Returns true if there was one.",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -665,7 +632,6 @@
       "path": "fablex.morphs.set",
       "signature": "fablex.morphs.set(actor, channel, value, opts)",
       "description": "Sets this mod's value on a morph channel of an actor. Every mod's value is added to the channel default and the body's shape defaults, then clamped to the channel range. Returns \"applied\", \"pending\" (the actor is not loaded; applied when its model is ready) or \"not_applied_yet\" (no `morphs.apply` capability yet; kept and saved), or nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -709,7 +675,6 @@
       "path": "fablex.morphs.get",
       "signature": "fablex.morphs.get(actor, channel)",
       "description": "This mod's own target on the channel (what it last set), or nil.",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -741,7 +706,6 @@
       "path": "fablex.morphs.value",
       "signature": "fablex.morphs.value(actor, channel)",
       "description": "The channel's composed value now: every mod, the body and the default, clamped.",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -773,7 +737,6 @@
       "path": "fablex.morphs.clear",
       "signature": "fablex.morphs.clear(actor, channel)",
       "description": "Removes this mod's value on one channel, or on every channel when `channel` is nil, saved values included. Returns true if there was any.",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -805,7 +768,6 @@
       "path": "fablex.morphs.channels",
       "signature": "fablex.morphs.channels()",
       "description": "Every channel declared by an installed mod.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -819,7 +781,6 @@
       "path": "fablex.morphs.explain",
       "signature": "fablex.morphs.explain(actor)",
       "description": "Per channel: the value, the default, the body's share and each mod's contribution.",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -840,7 +801,6 @@
       "path": "fablex.hooks.on",
       "signature": "fablex.hooks.on(hook_point, callback, priority)",
       "description": "Runs `callback` at a game hook point. Lower `priority` runs first (default 0); equal priorities run in registration order. Return `\"cancel\"` or `\"stop_propagation\"` to change what happens next, or nothing to continue.",
-      "stability": "stable",
       "params": [
         {
           "name": "hook_point",
@@ -873,7 +833,6 @@
       "path": "fablex.hooks.off",
       "signature": "fablex.hooks.off(handle)",
       "description": "Removes a hook registered with `fablex.hooks.on`.",
-      "stability": "stable",
       "params": [
         {
           "name": "handle",
@@ -894,7 +853,6 @@
       "path": "fablex.domains.character.set_slot_mesh",
       "signature": "fablex.domains.character.set_slot_mesh(entity, slot, model_vpath)",
       "description": "Shows `model_vpath` in an equipment slot of `entity`, replacing the slot's current mesh.",
-      "stability": "parked",
       "params": [
         {
           "name": "entity",
@@ -921,7 +879,6 @@
       "path": "fablex.domains.character.clear_slot_mesh",
       "signature": "fablex.domains.character.clear_slot_mesh(entity, slot)",
       "description": "Removes a mesh set with `set_slot_mesh`, so the slot shows the game's own mesh again.",
-      "stability": "parked",
       "params": [
         {
           "name": "entity",
@@ -942,7 +899,6 @@
       "path": "fablex.domains.character.get_slot_mesh",
       "signature": "fablex.domains.character.get_slot_mesh(entity, slot)",
       "description": "The mesh path set on a slot with `set_slot_mesh`, or nil.",
-      "stability": "parked",
       "params": [
         {
           "name": "entity",
@@ -969,7 +925,6 @@
       "path": "fablex.domains.character.set_morph_weight",
       "signature": "fablex.domains.character.set_morph_weight(entity, morph_id, weight)",
       "description": "Sets a body morph weight on `entity`.",
-      "stability": "parked",
       "params": [
         {
           "name": "entity",
@@ -996,7 +951,6 @@
       "path": "fablex.domains.character.get_morph_weight",
       "signature": "fablex.domains.character.get_morph_weight(entity, morph_id)",
       "description": "Reads a body morph weight of `entity`.",
-      "stability": "parked",
       "params": [
         {
           "name": "entity",
@@ -1023,7 +977,6 @@
       "path": "fablex.domains.character.register_wardrobe_item",
       "signature": "fablex.domains.character.register_wardrobe_item(item)",
       "description": "Adds an item to the wardrobe list other mods and menus can pick from.",
-      "stability": "parked",
       "params": [
         {
           "name": "item",
@@ -1038,7 +991,6 @@
       "path": "fablex.domains.character.list_wardrobe",
       "signature": "fablex.domains.character.list_wardrobe()",
       "description": "Every wardrobe item registered this session, by any mod.",
-      "stability": "parked",
       "params": [],
       "returns": [
         {
@@ -1052,7 +1004,6 @@
       "path": "fablex.domains.ui.is_overlay_enabled",
       "signature": "fablex.domains.ui.is_overlay_enabled()",
       "description": "Whether the FableExt overlay is on (`ui.overlay_enabled` in the runtime config).",
-      "stability": "parked",
       "params": [],
       "returns": [
         {
@@ -1066,7 +1017,6 @@
       "path": "fablex.domains.ui.set_input_capture",
       "signature": "fablex.domains.ui.set_input_capture(state)",
       "description": "Asks the overlay to take keyboard, mouse or gamepad input away from the game.",
-      "stability": "parked",
       "params": [
         {
           "name": "state",
@@ -1081,7 +1031,6 @@
       "path": "fablex.domains.ui.get_input_capture",
       "signature": "fablex.domains.ui.get_input_capture()",
       "description": "Which input the overlay currently takes from the game.",
-      "stability": "parked",
       "params": [],
       "returns": [
         {
@@ -1095,7 +1044,6 @@
       "path": "fablex.domains.ui.on_menu_event",
       "signature": "fablex.domains.ui.on_menu_event(callback)",
       "description": "Calls `callback` when a game menu opens or closes.",
-      "stability": "parked",
       "params": [
         {
           "name": "callback",
@@ -1116,7 +1064,6 @@
       "path": "fablex.domains.economy.on_price_calc",
       "signature": "fablex.domains.economy.on_price_calc(callback, priority)",
       "description": "Observes shop item pricing (read-only). To modify prices, use `fablex.pipeline(\"economy.price\")`.",
-      "stability": "parked",
       "params": [
         {
           "name": "callback",
@@ -1143,7 +1090,6 @@
       "path": "fablex.domains.npc_social.set_memory_flag",
       "signature": "fablex.domains.npc_social.set_memory_flag(npc_id, flag, value)",
       "description": "Stores a number an NPC remembers about the player under `flag`.",
-      "stability": "parked",
       "params": [
         {
           "name": "npc_id",
@@ -1170,7 +1116,6 @@
       "path": "fablex.domains.npc_social.get_memory_flag",
       "signature": "fablex.domains.npc_social.get_memory_flag(npc_id, flag)",
       "description": "Reads a flag set with `set_memory_flag`, or nil.",
-      "stability": "parked",
       "params": [
         {
           "name": "npc_id",
@@ -1197,7 +1142,6 @@
       "path": "fablex.domains.npc_social.set_settlement_reputation",
       "signature": "fablex.domains.npc_social.set_settlement_reputation(settlement_id, reputation)",
       "description": "Sets the player's reputation in a settlement.",
-      "stability": "parked",
       "params": [
         {
           "name": "settlement_id",
@@ -1218,7 +1162,6 @@
       "path": "fablex.domains.npc_social.get_settlement_reputation",
       "signature": "fablex.domains.npc_social.get_settlement_reputation(settlement_id)",
       "description": "The player's reputation in a settlement.",
-      "stability": "parked",
       "params": [
         {
           "name": "settlement_id",
@@ -1239,7 +1182,6 @@
       "path": "fablex.domains.npc_social.on_relationship_change",
       "signature": "fablex.domains.npc_social.on_relationship_change(callback, priority)",
       "description": "Calls `callback` when an NPC's opinion of the player changes.",
-      "stability": "parked",
       "params": [
         {
           "name": "callback",
@@ -1266,7 +1208,6 @@
       "path": "fablex.domains.combat.override_weapon_stat",
       "signature": "fablex.domains.combat.override_weapon_stat(weapon_id, stat_name, value)",
       "description": "Overrides one stat of a weapon type for this session.",
-      "stability": "parked",
       "params": [
         {
           "name": "weapon_id",
@@ -1293,7 +1234,6 @@
       "path": "fablex.domains.combat.get_weapon_stat_override",
       "signature": "fablex.domains.combat.get_weapon_stat_override(weapon_id, stat_name)",
       "description": "The value set with `override_weapon_stat`, or nil.",
-      "stability": "parked",
       "params": [
         {
           "name": "weapon_id",
@@ -1320,7 +1260,6 @@
       "path": "fablex.domains.combat.on_damage",
       "signature": "fablex.domains.combat.on_damage(callback, priority)",
       "description": "Observes combat damage before it is applied (read-only). To modify damage, use `fablex.pipeline(\"combat.damage\")`.",
-      "stability": "parked",
       "params": [
         {
           "name": "callback",
@@ -1347,7 +1286,6 @@
       "path": "fablex.domains.world.set_quest_stage",
       "signature": "fablex.domains.world.set_quest_stage(quest_id, stage)",
       "description": "Moves a quest to `stage`.",
-      "stability": "parked",
       "params": [
         {
           "name": "quest_id",
@@ -1368,7 +1306,6 @@
       "path": "fablex.domains.world.get_quest_stage",
       "signature": "fablex.domains.world.get_quest_stage(quest_id)",
       "description": "A quest's current stage, or nil if the quest is unknown.",
-      "stability": "parked",
       "params": [
         {
           "name": "quest_id",
@@ -1389,7 +1326,6 @@
       "path": "fablex.domains.world.set_time_of_day",
       "signature": "fablex.domains.world.set_time_of_day(hours)",
       "description": "Sets the time of day, in hours.",
-      "stability": "parked",
       "params": [
         {
           "name": "hours",
@@ -1404,7 +1340,6 @@
       "path": "fablex.domains.world.get_time_of_day",
       "signature": "fablex.domains.world.get_time_of_day()",
       "description": "The time of day in hours, or nil when the game does not report one.",
-      "stability": "parked",
       "params": [],
       "returns": [
         {
@@ -1418,7 +1353,6 @@
       "path": "fablex.domains.world.set_weather_override",
       "signature": "fablex.domains.world.set_weather_override(weather_id)",
       "description": "Forces a weather; nil gives control back to the game.",
-      "stability": "parked",
       "params": [
         {
           "name": "weather_id",
@@ -1433,7 +1367,6 @@
       "path": "fablex.domains.world.get_weather_override",
       "signature": "fablex.domains.world.get_weather_override()",
       "description": "The weather set with `set_weather_override`, or nil.",
-      "stability": "parked",
       "params": [],
       "returns": [
         {
@@ -1447,7 +1380,6 @@
       "path": "fablex.domains.world.mount_audio_override",
       "signature": "fablex.domains.world.mount_audio_override(cue_vpath, override_vpath)",
       "description": "Plays `override_vpath` wherever the game plays the sound cue `cue_vpath`.",
-      "stability": "parked",
       "params": [
         {
           "name": "cue_vpath",
@@ -1474,7 +1406,6 @@
       "path": "fablex.domains.world.on_quest_stage",
       "signature": "fablex.domains.world.on_quest_stage(callback, priority)",
       "description": "Calls `callback` when any quest changes stage.",
-      "stability": "parked",
       "params": [
         {
           "name": "callback",
@@ -1501,7 +1432,6 @@
       "path": "fablex.domains.world.on_demon_door",
       "signature": "fablex.domains.world.on_demon_door(callback, priority)",
       "description": "Calls `callback` when the player opens or fails to open a demon door.",
-      "stability": "parked",
       "params": [
         {
           "name": "callback",
@@ -1528,7 +1458,6 @@
       "path": "fablex.addr.resolve_id",
       "signature": "fablex.addr.resolve_id(id)",
       "description": "Resolves a stable ID (e.g. `player.apply_damage`) to an absolute address.",
-      "stability": "preview",
       "params": [
         {
           "name": "id",
@@ -1554,7 +1483,6 @@
       "path": "fablex.addr.build_info",
       "signature": "fablex.addr.build_info()",
       "description": "The running game build and how many of the ID table's IDs resolved on it.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -1567,8 +1495,7 @@
     {
       "path": "fablex.addr.hook",
       "signature": "fablex.addr.hook(id, callback)",
-      "description": "Hooks the function behind `id` using the `prototype` declared on that ID in `fablex-ids.json` (up to 8 arguments of `ptr`, `int`, `f32`, `f64`, or `bool`, and a matching return type or `void`). IDs without a prototype are refused so registers are never silently corrupted; use a native plugin for wider signatures. Multiple Lua mods may hook the same ID and chain in load order (with one overlap warning). Calls arriving off FableExt's frame thread pass straight through to `original`.",
-      "stability": "preview",
+      "description": "Hooks the function behind `id`. The callback receives the first four integer/pointer arguments and `original(...)`, which runs the game's code (pass replacement arguments, or none to reuse the incoming ones). Return the value the call should return, or nil to return the original's result. Floating-point arguments are not supported in script hooks.",
       "params": [
         {
           "name": "id",
@@ -1578,7 +1505,7 @@
         },
         {
           "name": "callback",
-          "type": "fun(args: any[], original: fun(...: any): any): any",
+          "type": "fun(args: integer[], original: fun(a1?: integer, a2?: integer, a3?: integer, a4?: integer): integer): integer?",
           "optional": false,
           "description": ""
         }
@@ -1595,7 +1522,6 @@
       "path": "fablex.addr.unhook",
       "signature": "fablex.addr.unhook(handle)",
       "description": "Removes a hook made with `fablex.addr.hook`. Returns true if it was installed.",
-      "stability": "preview",
       "params": [
         {
           "name": "handle",
@@ -1616,7 +1542,6 @@
       "path": "fablex.addr.field",
       "signature": "fablex.addr.field(id)",
       "description": "Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches: never hard-code them.",
-      "stability": "preview",
       "params": [
         {
           "name": "id",
@@ -1647,7 +1572,6 @@
       "path": "fablex.addr.read_field",
       "signature": "fablex.addr.read_field(object, id)",
       "description": "Reads field `id` of the object at `object` (an address from a hook argument, `deref` or another pointer field). Unreadable memory returns nil and an error.",
-      "stability": "preview",
       "params": [
         {
           "name": "object",
@@ -1679,7 +1603,6 @@
       "path": "fablex.addr.write_field",
       "signature": "fablex.addr.write_field(object, id, value)",
       "description": "Writes field `id` of the object at `object`. Only writable data is changed, never code.",
-      "stability": "preview",
       "params": [
         {
           "name": "object",
@@ -1717,7 +1640,6 @@
       "path": "fablex.addr.deref",
       "signature": "fablex.addr.deref(id)",
       "description": "Reads the pointer stored at a `data` ID, such as a global singleton (`world.player_singleton`).",
-      "stability": "preview",
       "params": [
         {
           "name": "id",
@@ -1743,7 +1665,6 @@
       "path": "fablex.interop.provide",
       "signature": "fablex.interop.provide(name, version, handlers)",
       "description": "Publishes interface `<this mod id>/<name>`. Only valid while this mod's scripts load. Declare it in the manifest's `provides` table so other mods can require it. Each handler receives one JSON-like argument and returns one JSON-like result.",
-      "stability": "stable",
       "params": [
         {
           "name": "name",
@@ -1776,7 +1697,6 @@
       "path": "fablex.interop.call",
       "signature": "fablex.interop.call(full_name, method, args)",
       "description": "Calls `method` on interface `full_name` (\"<mod id>/<name>\").",
-      "stability": "stable",
       "params": [
         {
           "name": "full_name",
@@ -1814,7 +1734,6 @@
       "path": "fablex.interop.version",
       "signature": "fablex.interop.version(full_name)",
       "description": "The version a provider published for `full_name`, or nil when nobody provides it.",
-      "stability": "stable",
       "params": [
         {
           "name": "full_name",
@@ -1835,7 +1754,6 @@
       "path": "fablex.interop.get",
       "signature": "fablex.interop.get(full_name, requirement)",
       "description": "Returns a proxy whose fields are the interface's methods: `api.method(args)` or `api:method(args)`. Each call returns `result` or `nil, error`.",
-      "stability": "stable",
       "params": [
         {
           "name": "full_name",
@@ -1867,7 +1785,6 @@
       "path": "fablex.leases.acquire",
       "signature": "fablex.leases.acquire(spec)",
       "description": "Takes a lease. Returns the lease, or `nil, refusal` when another mod holds it (the refusal names it) or the kind's effect is not live on this game build. Bad requests raise an error. Leases end on release, quarantine, unload, save load and despawn.",
-      "stability": "preview",
       "params": [
         {
           "name": "spec",
@@ -1893,7 +1810,6 @@
       "path": "fablex.leases.release",
       "signature": "fablex.leases.release(lease)",
       "description": "Releases one of your leases (the lease or its token).",
-      "stability": "preview",
       "params": [
         {
           "name": "lease",
@@ -1914,7 +1830,6 @@
       "path": "fablex.leases.check",
       "signature": "fablex.leases.check(kind, actor, key)",
       "description": "Who holds a lease, or nil when it is free.",
-      "stability": "preview",
       "params": [
         {
           "name": "kind",
@@ -1947,7 +1862,6 @@
       "path": "fablex.leases.register_kind",
       "signature": "fablex.leases.register_kind(name)",
       "description": "Registers lease kind `<this mod id>:<name>` so other mods can acquire it too.",
-      "stability": "preview",
       "params": [
         {
           "name": "name",
@@ -1968,7 +1882,6 @@
       "path": "fablex.leases.available",
       "signature": "fablex.leases.available(kind)",
       "description": "False for `ai_pause` / `equipment_hide` when their effect is not live on this game build.",
-      "stability": "preview",
       "params": [
         {
           "name": "kind",
@@ -1989,7 +1902,6 @@
       "path": "fablex.leases.mine",
       "signature": "fablex.leases.mine()",
       "description": "Every lease this mod holds.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2003,7 +1915,6 @@
       "path": "fablex.has",
       "signature": "fablex.has(name)",
       "description": "True when the running engine bridge offers capability `name` (for example \"core.interop\", \"cosave.actor\", \"actors.identity\").",
-      "stability": "stable",
       "params": [
         {
           "name": "name",
@@ -2024,7 +1935,6 @@
       "path": "fablex.pipeline",
       "signature": "fablex.pipeline(seam)",
       "description": "Returns a phase-ordered value pipeline handle for `seam` (for example `\"economy.price\"` or `\"combat.damage\"`). Additive, Multiplicative, and Clamp handlers compose in canonical phase order independently of load order.",
-      "stability": "stable",
       "params": [
         {
           "name": "seam",
@@ -2045,7 +1955,6 @@
       "path": "fablex.after",
       "signature": "fablex.after(seconds, callback)",
       "description": "Runs `callback` once, `seconds` of game time from now (at the earliest next frame). Counts toward this mod's per-frame budget when it runs.",
-      "stability": "stable",
       "params": [
         {
           "name": "seconds",
@@ -2072,7 +1981,6 @@
       "path": "fablex.every",
       "signature": "fablex.every(seconds, callback)",
       "description": "Runs `callback` every `seconds` of game time (0 = every frame), at most once per frame.",
-      "stability": "stable",
       "params": [
         {
           "name": "seconds",
@@ -2099,7 +2007,6 @@
       "path": "fablex.task",
       "signature": "fablex.task(fn)",
       "description": "Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one.",
-      "stability": "stable",
       "params": [
         {
           "name": "fn",
@@ -2120,7 +2027,6 @@
       "path": "fablex.cancel",
       "signature": "fablex.cancel(id)",
       "description": "Cancels a timer or task.",
-      "stability": "stable",
       "params": [
         {
           "name": "id",
@@ -2141,7 +2047,6 @@
       "path": "fablex.yield",
       "signature": "fablex.yield()",
       "description": "Inside `fablex.task`: pauses until the next frame.",
-      "stability": "stable",
       "params": [],
       "returns": []
     },
@@ -2149,7 +2054,6 @@
       "path": "fablex.wait",
       "signature": "fablex.wait(seconds)",
       "description": "Inside `fablex.task`: pauses for `seconds` of game time.",
-      "stability": "stable",
       "params": [
         {
           "name": "seconds",
@@ -2164,7 +2068,6 @@
       "path": "fablex.now",
       "signature": "fablex.now()",
       "description": "Game time in seconds since the scripts started (stops while the game shows no frames).",
-      "stability": "stable",
       "params": [],
       "returns": [
         {
@@ -2178,7 +2081,6 @@
       "path": "fablex.player.is_available",
       "signature": "fablex.player.is_available()",
       "description": "Whether gameplay functions are mapped for the running game build.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2192,7 +2094,6 @@
       "path": "fablex.player.get_health",
       "signature": "fablex.player.get_health()",
       "description": "The player's current health.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2206,7 +2107,6 @@
       "path": "fablex.player.set_health",
       "signature": "fablex.player.set_health(health)",
       "description": "Sets current health (0 to 1e9), clamped to max health.",
-      "stability": "preview",
       "params": [
         {
           "name": "health",
@@ -2227,7 +2127,6 @@
       "path": "fablex.player.get_max_health",
       "signature": "fablex.player.get_max_health()",
       "description": "The player's maximum health.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2241,7 +2140,6 @@
       "path": "fablex.player.set_max_health",
       "signature": "fablex.player.set_max_health(max_health)",
       "description": "Sets max health (above 0, up to 1e9). Current health is lowered to fit.",
-      "stability": "preview",
       "params": [
         {
           "name": "max_health",
@@ -2256,7 +2154,6 @@
       "path": "fablex.player.get_damage_multiplier",
       "signature": "fablex.player.get_damage_multiplier()",
       "description": "The multiplier set with `set_damage_multiplier` (1 is normal).",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2270,7 +2167,6 @@
       "path": "fablex.player.set_damage_multiplier",
       "signature": "fablex.player.set_damage_multiplier(multiplier)",
       "description": "Scales damage the player deals (0 to 1000, 1 is normal). Each mod's multiplier is kept separately and they multiply together (two mods at 2 give 4); 1 removes this mod's share. get_damage_multiplier returns the combined value.",
-      "stability": "preview",
       "params": [
         {
           "name": "multiplier",
@@ -2285,7 +2181,6 @@
       "path": "fablex.player.get_god_mode",
       "signature": "fablex.player.get_god_mode()",
       "description": "Whether god mode is on.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2299,7 +2194,6 @@
       "path": "fablex.player.set_god_mode",
       "signature": "fablex.player.set_god_mode(enabled)",
       "description": "Makes the player ignore incoming damage. God mode stays on while any mod has it on; false only withdraws this mod's request.",
-      "stability": "preview",
       "params": [
         {
           "name": "enabled",
@@ -2314,7 +2208,6 @@
       "path": "fablex.inventory.is_available",
       "signature": "fablex.inventory.is_available()",
       "description": "Whether gameplay functions are mapped for the running game build.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2328,7 +2221,6 @@
       "path": "fablex.inventory.add_item",
       "signature": "fablex.inventory.add_item(item_id, count)",
       "description": "Adds items to the player's inventory (count 1 to 9999, default 1).",
-      "stability": "preview",
       "params": [
         {
           "name": "item_id",
@@ -2355,7 +2247,6 @@
       "path": "fablex.inventory.remove_item",
       "signature": "fablex.inventory.remove_item(item_id, count)",
       "description": "Removes up to `count` items (1 to 9999, default 1).",
-      "stability": "preview",
       "params": [
         {
           "name": "item_id",
@@ -2382,7 +2273,6 @@
       "path": "fablex.inventory.get_count",
       "signature": "fablex.inventory.get_count(item_id)",
       "description": "How many of an item the player carries.",
-      "stability": "preview",
       "params": [
         {
           "name": "item_id",
@@ -2403,7 +2293,6 @@
       "path": "fablex.inventory.known_items",
       "signature": "fablex.inventory.known_items()",
       "description": "Item IDs the running build knows, sorted.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2417,7 +2306,6 @@
       "path": "fablex.stats.is_available",
       "signature": "fablex.stats.is_available()",
       "description": "Whether gameplay functions are mapped for the running game build.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2431,7 +2319,6 @@
       "path": "fablex.stats.get",
       "signature": "fablex.stats.get(stat_id)",
       "description": "Reads a player stat.",
-      "stability": "preview",
       "params": [
         {
           "name": "stat_id",
@@ -2452,7 +2339,6 @@
       "path": "fablex.stats.set",
       "signature": "fablex.stats.set(stat_id, value)",
       "description": "Sets a stat (-1e9 to 1e9).",
-      "stability": "preview",
       "params": [
         {
           "name": "stat_id",
@@ -2473,7 +2359,6 @@
       "path": "fablex.stats.known_stats",
       "signature": "fablex.stats.known_stats()",
       "description": "Stat IDs the running build knows, sorted.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2487,7 +2372,6 @@
       "path": "fablex.world.is_available",
       "signature": "fablex.world.is_available()",
       "description": "Whether the in-game clock is mapped for the running game build.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2501,7 +2385,6 @@
       "path": "fablex.world.game_time_hours",
       "signature": "fablex.world.game_time_hours()",
       "description": "Hours since midnight on day 1 (32.5 is 08:30 on day 2).",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2515,7 +2398,6 @@
       "path": "fablex.world.game_day",
       "signature": "fablex.world.game_day()",
       "description": "Current in-game day, starting at 1.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2529,7 +2411,6 @@
       "path": "fablex.world.time_of_day",
       "signature": "fablex.world.time_of_day()",
       "description": "Hour of the current day, 0 up to (not including) 24.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2543,7 +2424,6 @@
       "path": "fablex.world.on_time_skipped",
       "signature": "fablex.world.on_time_skipped(fn)",
       "description": "Calls `fn` on the next tick after each clock jump (sleeping, waiting, fast travel). Normal passing of time is not reported. Same as fablex.events.on(\"world.time_skipped\", fn); returns the subscription ID for fablex.events.off.",
-      "stability": "preview",
       "params": [
         {
           "name": "fn",
@@ -2564,7 +2444,6 @@
       "path": "fablex.ui.is_available",
       "signature": "fablex.ui.is_available()",
       "description": "Whether the overlay is on, so windows will be shown. Windows created while it is off still work as objects but are never drawn.",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2578,7 +2457,6 @@
       "path": "fablex.ui.create_window",
       "signature": "fablex.ui.create_window(spec)",
       "description": "Creates a window drawn by core from the widget list you give it with set_widgets.",
-      "stability": "preview",
       "params": [
         {
           "name": "spec",
@@ -2599,7 +2477,6 @@
       "path": "fablex.content.is_available",
       "signature": "fablex.content.is_available()",
       "description": "Whether new items are created in the running game build (capability content.items).",
-      "stability": "preview",
       "params": [],
       "returns": [
         {
@@ -2613,7 +2490,6 @@
       "path": "fablex.content.get",
       "signature": "fablex.content.get(id)",
       "description": "The record with this full ID, or nil.",
-      "stability": "preview",
       "params": [
         {
           "name": "id",
@@ -2634,7 +2510,6 @@
       "path": "fablex.content.list",
       "signature": "fablex.content.list(filter)",
       "description": "Full IDs of loaded records, templates before the records that copy them. Filter keys: kind, mod, ext (records that carry that ext key).",
-      "stability": "preview",
       "params": [
         {
           "name": "filter",
@@ -2655,7 +2530,6 @@
       "path": "fablex.content.ext",
       "signature": "fablex.content.ext(id, key)",
       "description": "One ext value of a record, or nil.",
-      "stability": "preview",
       "params": [
         {
           "name": "id",
@@ -2682,7 +2556,6 @@
       "path": "fablex.contracts.provide",
       "signature": "fablex.contracts.provide(name, handler)",
       "description": "Registers a pure handler answering a shared contract (`contract.<name>` or `<mod_id>:<name>`). For custom contracts, pass the gather rule as the second argument.",
-      "stability": "stable",
       "params": [
         {
           "name": "name",
@@ -2709,7 +2582,6 @@
       "path": "fablex.contracts.ask",
       "signature": "fablex.contracts.ask(name, query, default_gather)",
       "description": "Asks a shared contract and returns the gathered result. With no providers, returns the rule's neutral value.",
-      "stability": "stable",
       "params": [
         {
           "name": "name",
@@ -2742,7 +2614,6 @@
       "path": "fablex.contracts.list",
       "signature": "fablex.contracts.list()",
       "description": "Lists active shared contracts and their providing mods.",
-      "stability": "stable",
       "params": [],
       "returns": [
         {
@@ -2756,7 +2627,6 @@
       "path": "fablex.act.call",
       "signature": "fablex.act.call(name, args)",
       "description": "Invokes any named actuator through the validated, capability-gated actuator door.",
-      "stability": "preview",
       "params": [
         {
           "name": "name",
@@ -2783,7 +2653,6 @@
       "path": "fablex.act.adjust_gold",
       "signature": "fablex.act.adjust_gold(amount, reason)",
       "description": "Adjusts player gold by a non-zero integer delta (`vanilla_state`).",
-      "stability": "preview",
       "params": [
         {
           "name": "amount",
@@ -2810,7 +2679,6 @@
       "path": "fablex.act.spawn_item",
       "signature": "fablex.act.spawn_item(item_id, count)",
       "description": "Spawns an item into inventory (`vanilla_state` for `fable:*`, `mod_state` for mod items).",
-      "stability": "preview",
       "params": [
         {
           "name": "item_id",
@@ -2837,7 +2705,6 @@
       "path": "fablex.act.modify_stat",
       "signature": "fablex.act.modify_stat(stat_id, value)",
       "description": "Sets a permanent player stat (`vanilla_state`).",
-      "stability": "preview",
       "params": [
         {
           "name": "stat_id",
@@ -2864,7 +2731,6 @@
       "path": "fablex.act.set_npc_attitude",
       "signature": "fablex.act.set_npc_attitude(npc_id, attitude)",
       "description": "Adjusts an NPC's attitude (`vanilla_state`).",
-      "stability": "preview",
       "params": [
         {
           "name": "npc_id",
@@ -2891,7 +2757,6 @@
       "path": "fablex.act.show_toast",
       "signature": "fablex.act.show_toast(message, title)",
       "description": "Displays a short core runtime toast notification (`ephemeral`, always available).",
-      "stability": "preview",
       "params": [
         {
           "name": "message",
@@ -2918,7 +2783,6 @@
       "path": "fablex.act.play_stock_emote",
       "signature": "fablex.act.play_stock_emote(actor, emote_id)",
       "description": "Plays a stock animation/emote by ID on an actor (`ephemeral`).",
-      "stability": "preview",
       "params": [
         {
           "name": "actor",
@@ -2945,7 +2809,6 @@
       "path": "fablex.act.set_world_flag",
       "signature": "fablex.act.set_world_flag(flag, value)",
       "description": "Sets a world flag (`mod_state` in co-save for `<mod_id>:<flag>`, `vanilla_state` for `fable:<flag>`).",
-      "stability": "preview",
       "params": [
         {
           "name": "flag",
@@ -2972,7 +2835,6 @@
       "path": "fablex.act.register_interact_prompt",
       "signature": "fablex.act.register_interact_prompt(target_id, label)",
       "description": "Registers a transient interaction prompt on a target (`ephemeral`).",
-      "stability": "preview",
       "params": [
         {
           "name": "target_id",
@@ -3098,7 +2960,6 @@
           "path": "FablexActorCoSave:get",
           "signature": "FablexActorCoSave:get(key)",
           "description": "",
-          "stability": "preview",
           "params": [
             {
               "name": "key",
@@ -3119,7 +2980,6 @@
           "path": "FablexActorCoSave:set",
           "signature": "FablexActorCoSave:set(key, value)",
           "description": "Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.",
-          "stability": "preview",
           "params": [
             {
               "name": "key",
@@ -3140,7 +3000,6 @@
           "path": "FablexActorCoSave:delete",
           "signature": "FablexActorCoSave:delete(key)",
           "description": "",
-          "stability": "preview",
           "params": [
             {
               "name": "key",
@@ -3161,7 +3020,6 @@
           "path": "FablexActorCoSave:keys",
           "signature": "FablexActorCoSave:keys()",
           "description": "",
-          "stability": "preview",
           "params": [],
           "returns": [
             {
@@ -4504,7 +4362,6 @@
           "path": "FablexWindow:set_widgets",
           "signature": "FablexWindow:set_widgets(widgets)",
           "description": "Replaces the widget list. Widgets that keep their id and type but leave out `value` keep their current value.",
-          "stability": "preview",
           "params": [
             {
               "name": "widgets",
@@ -4519,7 +4376,6 @@
           "path": "FablexWindow:get",
           "signature": "FablexWindow:get(id)",
           "description": "Current value of the widget with this id (label text, checkbox state, slider value, combo item number), or nil.",
-          "stability": "preview",
           "params": [
             {
               "name": "id",
@@ -4540,7 +4396,6 @@
           "path": "FablexWindow:set",
           "signature": "FablexWindow:set(id, value)",
           "description": "Sets a widget's value without calling its on_change.",
-          "stability": "preview",
           "params": [
             {
               "name": "id",
@@ -4561,7 +4416,6 @@
           "path": "FablexWindow:open",
           "signature": "FablexWindow:open()",
           "description": "",
-          "stability": "preview",
           "params": [],
           "returns": []
         },
@@ -4569,7 +4423,6 @@
           "path": "FablexWindow:close",
           "signature": "FablexWindow:close()",
           "description": "",
-          "stability": "preview",
           "params": [],
           "returns": []
         },
@@ -4577,7 +4430,6 @@
           "path": "FablexWindow:toggle",
           "signature": "FablexWindow:toggle()",
           "description": "",
-          "stability": "preview",
           "params": [],
           "returns": [
             {
@@ -4591,7 +4443,6 @@
           "path": "FablexWindow:is_open",
           "signature": "FablexWindow:is_open()",
           "description": "",
-          "stability": "preview",
           "params": [],
           "returns": [
             {
@@ -4605,7 +4456,6 @@
           "path": "FablexWindow:is_shown",
           "signature": "FablexWindow:is_shown()",
           "description": "Whether the window is registered with the overlay (false when the overlay is off).",
-          "stability": "preview",
           "params": [],
           "returns": [
             {
@@ -4619,7 +4469,6 @@
           "path": "FablexWindow:destroy",
           "signature": "FablexWindow:destroy()",
           "description": "Removes the window. The object does nothing afterwards.",
-          "stability": "preview",
           "params": [],
           "returns": []
         }
@@ -4815,7 +4664,6 @@
           "path": "FablexPipelineHandle:remove",
           "signature": "FablexPipelineHandle:remove()",
           "description": "Detaches this pipeline handler or constant.",
-          "stability": "stable",
           "params": [],
           "returns": [
             {
@@ -4843,7 +4691,6 @@
           "path": "FablexPipeline:add",
           "signature": "FablexPipeline:add(fn)",
           "description": "Registers a pure Additive handler on this seam (`fn(ev) -> number?`).",
-          "stability": "stable",
           "params": [
             {
               "name": "fn",
@@ -4864,7 +4711,6 @@
           "path": "FablexPipeline:multiply",
           "signature": "FablexPipeline:multiply(fn)",
           "description": "Registers a pure Multiplicative handler on this seam (`fn(ev) -> number?`).",
-          "stability": "stable",
           "params": [
             {
               "name": "fn",
@@ -4885,7 +4731,6 @@
           "path": "FablexPipeline:override",
           "signature": "FablexPipeline:override(fn, opts)",
           "description": "Registers a pure BaseOverride handler on this seam. Strong overrides require the seam in `manifest.json` `pipeline_overrides`.",
-          "stability": "stable",
           "params": [
             {
               "name": "fn",
@@ -4912,7 +4757,6 @@
           "path": "FablexPipeline:clamp",
           "signature": "FablexPipeline:clamp(fn)",
           "description": "Registers a pure Clamp handler on this seam (`fn(ev) -> { min?: number, max?: number }?`).",
-          "stability": "stable",
           "params": [
             {
               "name": "fn",
@@ -4933,7 +4777,6 @@
           "path": "FablexPipeline:validate",
           "signature": "FablexPipeline:validate(fn)",
           "description": "Registers a pure Validate handler on a vetoable seam (`fn(ev) -> false, reason` to veto).",
-          "stability": "stable",
           "params": [
             {
               "name": "fn",
@@ -4954,7 +4797,6 @@
           "path": "FablexPipeline:after",
           "signature": "FablexPipeline:after(fn)",
           "description": "Registers a PostCommit observer (`fn(ev, result)`). Side effects are permitted here.",
-          "stability": "stable",
           "params": [
             {
               "name": "fn",
@@ -4975,7 +4817,6 @@
           "path": "FablexPipeline:constant",
           "signature": "FablexPipeline:constant(kind, value, opts)",
           "description": "Registers a standing constant contribution (`\"add\"`, `\"multiply\"`, `\"override\"`, or `\"clamp\"`).",
-          "stability": "stable",
           "params": [
             {
               "name": "kind",

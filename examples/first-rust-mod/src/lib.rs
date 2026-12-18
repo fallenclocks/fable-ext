@@ -1,6 +1,6 @@
 //! Playtime Tracker: the finished mod from the "Your first Rust mod" tutorial.
 //!
-//! Build and run it without the game:
+//! Build and run it in the mock game (a quick check; then try it in Fable with `fablex dev`):
 //!   cargo build --manifest-path examples/first-rust-mod/Cargo.toml
 //!   fablex run examples/first-rust-mod
 

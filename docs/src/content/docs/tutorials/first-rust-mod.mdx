@@ -1,6 +1,6 @@
 ---
 title: Your first Rust mod
-description: Make, test, run and package a native FableExt plugin in Rust in about ten minutes, without the game installed.
+description: Make, test, run and package a native FableExt plugin in Rust in about ten minutes, checking it in the mock game and then in Fable.
 ---
 
 import { Code, Aside } from '@astrojs/starlight/components';
@@ -44,7 +44,7 @@ Release builds of `fablex new --lang rust` pin `fablex-sdk` to that release tag 
 plugin always builds against the matching ABI, and write `.cargo/config.toml` with
 `+crt-static` so players need no Visual C++ redistributable.
 
-## 2. Run it without the game
+## 2. Run it in the mock game
 
 ```bash
 fablex run .
@@ -142,8 +142,8 @@ after a rebuild restart the game. `fablex dev --stop --game "..."` removes the c
 </Aside>
 
 Your plugin keeps working across game patches as long as it reaches the game through
-address IDs, but a FableExt release that changes the ABI minor version (`FX-E108`) needs
-a rebuild against the new SDK.
+address IDs. It needs a rebuild against the new SDK only when a FableExt release stops
+accepting the ABI version it was built for (`FX-E108`).
 
 ## 6. Package it
 

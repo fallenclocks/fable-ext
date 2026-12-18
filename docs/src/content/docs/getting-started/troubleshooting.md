@@ -612,14 +612,14 @@ A native (DLL) mod crashed. FableExt wrote a crash report that names the mod.
 
 *For the mod's author:* Open `crash.dmp` from the bundle in a debugger; `attribution.json` names the callback that faulted.
 
-### `FX-E406`: A mod's DLL reported an error
+### `FX-E406`: A mod's DLL reported an error, or a DLL it needs is missing
 
-A native (DLL) mod reported that something went wrong. The game keeps running.
+A native (DLL) mod reported that something went wrong, and the game keeps running. `fablex check` and `fablex doctor` use the same code when a mod's DLL needs another DLL that is not installed: that mod's DLL then fails to load.
 
-1. Check the mod's Nexus page for an update.
+1. Check the mod's Nexus page for an update, or for another file it says to install.
 2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
-*For the mod's author:* Look up the `FablexStatus` code in the log next to your `mod_id`.
+*For the mod's author:* Look up the `FablexStatus` code in the log next to your `mod_id`. For a missing DLL, ship it in `plugins/` beside your plugin, or link it statically.
 
 ### `FX-E407`: A mod was switched off while the game started
 
@@ -936,6 +936,12 @@ One mod asked another for something and the answering mod hit an error. Both kee
 2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
 *For the mod's author:* Check the error in the log; validate arguments in your handlers and return clear errors.
+
+### `FX-W405`: A native plugin's error was handled, so it is not blamed
+
+A native plugin hit an error, but the game or FableExt handled it and kept running. FableExt no longer blames that plugin, so a later, unrelated crash is not pinned on it.
+
+*For the mod's author:* If you see this often, the plugin is faulting inside a guarded call: check `recent_logs.jsonl` for what ran just before.
 
 ### `FX-W406`: A native plugin links the Visual C++ runtime dynamically
 

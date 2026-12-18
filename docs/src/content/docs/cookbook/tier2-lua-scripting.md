@@ -81,11 +81,11 @@ Players can tune these numbers under `[supervisor]` in [`fablex.toml`](/referenc
 
 ## Keep frames smooth
 
-Lua runs on the **frame thread** (do not rely on which OS thread that is: today ticks are driven by `Present`, and may move to a `game.update` hook once verified in game). Every millisecond your mod spends in a frame is a millisecond the game cannot spend on that frame, so FableExt keeps per-frame Lua cheap:
+Lua runs on the **frame thread** (do not rely on which OS thread that is: ticks come from `Present` by default, or from the game's own update function with `[boot] tick_source = "game_update"` once that ID is in the ID table). Every millisecond your mod spends in a frame is a millisecond the game cannot spend on that frame, so FableExt keeps per-frame Lua cheap:
 
 | Limit | Default | What happens when it is hit |
 | :--- | :--- | :--- |
-| `lua_limits.max_instructions_per_tick` | 100,000 instructions (roughly 0.3 to 1 ms) | Your work for that frame (`on_tick`, timers, tasks, `tick` hooks) is stopped and `FX-W410` is logged. `pcall` cannot catch it. Each overrun is a strike: three within about 10 seconds suspend the mod (`FX-W430`), as described below. |
+| `lua_limits.max_instructions_per_tick` | 100,000 instructions (roughly 0.3 to 1 ms) | Your work for that frame (`on_tick`, timers, tasks, `tick` hooks) is stopped and `FX-W410` is logged. `pcall` cannot catch it. Each overrun is a strike: three within about 10 seconds suspend the mod (`FX-W430`), as described above. |
 | `lua.frame_budget_ms` (player setting) | 2 ms shared by all Lua mods | Mods that have not run yet this frame run next frame instead. Their `on_tick` then gets the combined `dt`, so timers and game time stay correct. |
 | `lua.slow_mod_ms` (player setting) | 1 ms average | `FX-W411`, then the mod runs every 2nd, 4th, then 8th frame until it is fast again. |
 
