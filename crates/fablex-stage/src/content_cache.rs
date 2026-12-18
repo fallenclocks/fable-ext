@@ -53,22 +53,13 @@ pub fn blake3_hex(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
-/// Computes the lowercase 64-hex BLAKE3 digest of `path` by streaming 64 KiB chunks
+/// Computes the lowercase 64-hex BLAKE3 digest of `path` by streaming it in small chunks
 /// without allocating the entire file on the heap.
 pub fn blake3_file_hex(path: &Path) -> io::Result<String> {
-    let mut file = fs::File::open(path)?;
+    // `update_reader` streams through a small internal buffer, so no large stack array runs
+    // inside the game process.
     let mut hasher = blake3::Hasher::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        match io::Read::read(&mut file, &mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                hasher.update(&buf[..n]);
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        }
-    }
+    hasher.update_reader(fs::File::open(path)?)?;
     Ok(hasher.finalize().to_hex().to_string())
 }
 
@@ -172,7 +163,7 @@ impl DigestMemo {
     }
 
     /// Returns the BLAKE3 hex digest of `file`, reading only file metadata when unchanged
-    /// and streaming 64 KiB chunks on cold misses so multi-GB assets never spike heap memory.
+    /// and streaming the file on cold misses so multi-GB assets never spike heap memory.
     pub fn digest_file(&mut self, file: &Path) -> io::Result<String> {
         let (size, modified_unix_ms) = file_stat_key(file)?;
         let key = normalize_memo_path(file);
@@ -676,7 +667,7 @@ mod tests {
         let tex_dir = mod_dir.join("new_assets").join("textures");
         fs::create_dir_all(&tex_dir).unwrap();
 
-        // 300 KiB (> 4 x 64 KiB chunks) exercises multi-chunk streaming across all 3 callers.
+        // 300 KiB exercises multi-chunk streaming across all 3 callers.
         let big_bytes: Vec<u8> = (0..307_200u32)
             .map(|i| (i.wrapping_mul(17) ^ (i >> 8)) as u8)
             .collect();

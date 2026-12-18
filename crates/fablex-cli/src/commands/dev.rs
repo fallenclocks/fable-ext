@@ -275,13 +275,9 @@ fn copy_file_streaming_atomic(
         let _ = fs::remove_file(&tmp);
         return Err(format!("write {}: {e}", tmp.display()));
     }
+    // Never delete `dest` first: if the game holds it open, a failed second rename would leave
+    // the deployed mod without the file until the next save. Keep the old copy and report.
     if let Err(e) = fs::rename(&tmp, dest) {
-        if dest.exists() {
-            let _ = fs::remove_file(dest);
-            if fs::rename(&tmp, dest).is_ok() {
-                return Ok(());
-            }
-        }
         let _ = fs::remove_file(&tmp);
         return Err(format!("replace {}: {e}", dest.display()));
     }

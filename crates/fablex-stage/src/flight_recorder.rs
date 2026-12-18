@@ -314,31 +314,19 @@ pub struct LoadedRepro {
 
 /// Computes a deterministic `"blake3:<64hex>"` digest over a mod directory's regular files
 /// (sorted relative paths, excluding transient `.git` / `target` folders), streaming file
-/// contents in 64 KiB chunks so multi-GB asset packs never allocate full-file heap buffers.
+/// contents so multi-GB asset packs never allocate full-file buffers.
 pub fn digest_mod_dir(mod_dir: &Path) -> io::Result<String> {
     let mut rel_paths = Vec::new();
     collect_files_recursive(mod_dir, mod_dir, &mut rel_paths)?;
     rel_paths.sort();
     let mut hasher = blake3::Hasher::new();
-    let mut buf = [0u8; 64 * 1024];
     for rel in rel_paths {
         hasher.update(rel.as_bytes());
         hasher.update(&[0u8]);
         let mut file = File::open(mod_dir.join(&rel))?;
         let declared_len = file.metadata()?.len();
         hasher.update(&declared_len.to_le_bytes());
-        let mut read_total: u64 = 0;
-        loop {
-            match file.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    read_total = read_total.saturating_add(n as u64);
-                    hasher.update(&buf[..n]);
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            }
-        }
+        let read_total = io::copy(&mut file, &mut hasher)?;
         if read_total != declared_len {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
