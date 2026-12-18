@@ -204,9 +204,54 @@ class Host {
     return offset;
   }
 
-  // ---- value pipelines (ABI 0.3) ------------------------------------------------------
+  // ---- value pipelines & actuators (ABI 0.3) ------------------------------------------
 
-  /// Registers a dynamic pipeline callback for `phase` (`FABLEX_PIPELINE_PHASE_*`) on `seam`.
+  /// Safe evaluation context passed to C++ lambda pipeline handlers.
+  /// Owns any veto reason string inside the Host slot so `veto_reason` never dangles.
+  class PipelineEval {
+   public:
+    std::string_view seam;
+    double base_value = 0.0;
+    double final_value = 0.0;
+    std::string_view context_json;
+
+    void contribute(double val) noexcept {
+      out_->contributed = true;
+      out_->value = val;
+    }
+
+    void clamp(std::optional<double> min_val, std::optional<double> max_val) noexcept {
+      out_->contributed = true;
+      uint32_t mask = 0;
+      if (min_val.has_value()) {
+        mask |= FABLEX_PIPELINE_CLAMP_HAS_MIN;
+        out_->clamp_min = *min_val;
+      }
+      if (max_val.has_value()) {
+        mask |= FABLEX_PIPELINE_CLAMP_HAS_MAX;
+        out_->clamp_max = *max_val;
+      }
+      out_->clamp_mask = mask;
+    }
+
+    void veto(std::string reason) {
+      *veto_buf_ = std::move(reason);
+      out_->veto = true;
+      out_->veto_reason = str(*veto_buf_);
+    }
+
+   private:
+    friend class Host;
+    PipelineEval(std::string_view s, double b, double f, std::string_view c,
+                 FablexPipelineOutput* o, std::string* vb) noexcept
+        : seam(s), base_value(b), final_value(f), context_json(c), out_(o), veto_buf_(vb) {}
+    FablexPipelineOutput* out_;
+    std::string* veto_buf_;
+  };
+
+  using PipelineHandler = std::function<void(PipelineEval&)>;
+
+  /// Registers a raw C pipeline callback for `phase` (`FABLEX_PIPELINE_PHASE_*`) on `seam`.
   std::optional<uint64_t> pipeline_register(std::string_view seam, uint32_t phase,
                                             FablexPipelineCallbackFn cb, void* user_data = nullptr,
                                             int32_t priority = 0, uint32_t flags = 0) const {
@@ -216,6 +261,24 @@ class Host {
                                 cb, user_data, &handle) != FablexStatus_Ok) {
       return std::nullopt;
     }
+    return handle;
+  }
+
+  /// Registers an exception-safe C++ lambda/std::function pipeline handler on `seam`.
+  /// Exceptions thrown inside `handler` are caught before crossing into FableExt, and
+  /// strings passed to `PipelineEval::veto` stay alive across callback return.
+  std::optional<uint64_t> pipeline_register(std::string_view seam, uint32_t phase,
+                                            PipelineHandler handler, int32_t priority = 0,
+                                            uint32_t flags = 0) {
+    if (!FABLEX_HOST_HAS(api_, pipeline_register)) return std::nullopt;
+    auto slot = std::make_unique<PipelineSlot>();
+    slot->handler = std::move(handler);
+    uint64_t handle = 0;
+    const FablexStatus st =
+        api_->pipeline_register(api_->host_ctx, str(mod_id_), str(seam), phase, priority, flags,
+                                &Host::on_pipeline, slot.get(), &handle);
+    if (st != FablexStatus_Ok) return std::nullopt;
+    pipeline_handlers_.push_back(std::move(slot));
     return handle;
   }
 
@@ -236,6 +299,17 @@ class Host {
   FablexStatus pipeline_remove(uint64_t handle) const {
     if (!FABLEX_HOST_HAS(api_, pipeline_remove)) return FablexStatus_ErrNotFound;
     return api_->pipeline_remove(api_->host_ctx, str(mod_id_), handle);
+  }
+
+  /// Invokes a named actuator (`AdjustGold`, `SpawnItem`, `ModifyStat`, `SetNpcAttitude`,
+  /// `ShowToast`, `PlayStockEmote`, `SetWorldFlag`, `RegisterInteractPrompt`) and returns
+  /// the UTF-8 JSON `ActuatorOutcome`.
+  std::optional<std::string> actuate(std::string_view name,
+                                     std::string_view args_json = "{}") const {
+    if (!FABLEX_HOST_HAS(api_, actuate)) return std::nullopt;
+    return read_buffer([&](uint8_t* buf, size_t cap, size_t* len) {
+      return api_->actuate(api_->host_ctx, str(mod_id_), str(name), str(args_json), buf, cap, len);
+    });
   }
 
   // Implementation detail, public only so it can be tested.
@@ -292,6 +366,11 @@ class Host {
     return std::nullopt;
   }
 
+  struct PipelineSlot {
+    PipelineHandler handler;
+    std::string last_veto;
+  };
+
   static void on_event(void* user_data, FablexStr topic, FablexStr json) {
     try {
       (*static_cast<EventHandler*>(user_data))(view(topic), view(json));
@@ -300,9 +379,25 @@ class Host {
     }
   }
 
+  static void on_pipeline(void* user_data, FablexStr seam, double base_value, double final_value,
+                          FablexStr context_json, FablexPipelineOutput* out) {
+    if (user_data == nullptr || out == nullptr) return;
+    *out = FablexPipelineOutput{};
+    auto* slot = static_cast<PipelineSlot*>(user_data);
+    try {
+      PipelineEval eval(view(seam), base_value, final_value, view(context_json), out,
+                        &slot->last_veto);
+      slot->handler(eval);
+    } catch (...) {
+      // Never let an exception cross into FableExt; drop partial contributions on throw.
+      *out = FablexPipelineOutput{};
+    }
+  }
+
   const FablexHostApi* api_ = nullptr;
   std::string_view mod_id_;
   std::vector<std::unique_ptr<EventHandler>> handlers_;
+  std::vector<std::unique_ptr<PipelineSlot>> pipeline_handlers_;
 };
 
 /// Base class for a plugin. Override what you need; FABLEX_PLUGIN wires it up.
@@ -375,10 +470,13 @@ struct Entry {
   static FablexStatus entry(const FablexHostApi* host, FablexPluginVTable* out,
                             std::string_view id) noexcept {
     if (host == nullptr || out == nullptr) return FablexStatus_ErrInvalidArg;
-    // Same major version, and a table at least as long as the oldest one this header
-    // supports (everything up to `log`). Newer functions are checked call by call.
-    if (host->abi_major != FABLEX_ABI_MAJOR ||
-        host->struct_size < offsetof(FablexHostApi, log) + sizeof(host->log)) {
+    // Validate struct_size and ABI compatibility BEFORE calling instance() so static plugin
+    // constructors never execute against an incompatible host. While ABI major is 0, every
+    // minor version is breaking and must match exactly; for major >= 1, host minor >= plugin minor.
+    const bool minor_ok = (FABLEX_ABI_MAJOR == 0) ? (host->abi_minor == FABLEX_ABI_MINOR)
+                                                  : (host->abi_minor >= FABLEX_ABI_MINOR);
+    if (host->struct_size < offsetof(FablexHostApi, log) + sizeof(host->log) ||
+        host->abi_major != FABLEX_ABI_MAJOR || !minor_ok) {
       return FablexStatus_ErrAbiMismatch;
     }
     mod_id() = id;

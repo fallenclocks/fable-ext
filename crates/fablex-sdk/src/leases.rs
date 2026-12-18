@@ -24,7 +24,7 @@
 use core::ffi::c_void;
 use std::sync::Arc;
 
-use fablex_abi::{FablexHostApi, FablexStatus, FablexStr};
+use fablex_abi::{FablexStatus, FablexStr};
 use serde_json::Value as JsonValue;
 
 use crate::error::SdkError;
@@ -150,7 +150,8 @@ unsafe extern "C" fn release_trampoline(user_data: *mut c_void, token: u64, json
 
 /// A held lease. Dropping it releases the lease (if still held) and frees the callback.
 pub struct LeaseGuard {
-    raw: *const FablexHostApi,
+    host_ctx: *mut c_void,
+    lease_release: Option<unsafe extern "C" fn(*mut c_void, FablexStr, u64) -> FablexStatus>,
     mod_id: Arc<str>,
     token: u64,
     callback: Option<OwnedCallback>,
@@ -208,13 +209,11 @@ impl LeaseGuard {
             return Ok(false);
         }
         let token = core::mem::take(&mut self.token);
-        // SAFETY: `raw` validated at construction and kept alive by the host until unload.
-        let api = unsafe { &*self.raw };
-        let Some(f) = api.lease_release else {
+        let Some(f) = self.lease_release else {
             return Ok(false);
         };
-        // SAFETY: validated host vtable; the string lives for the call.
-        let status = unsafe { f(api.host_ctx, FablexStr::from_str(&self.mod_id), token) };
+        // SAFETY: validated host vtable function pointer and `host_ctx` live until unload.
+        let status = unsafe { f(self.host_ctx, FablexStr::from_str(&self.mod_id), token) };
         match status {
             FablexStatus::Ok => Ok(true),
             FablexStatus::ErrNotFound => Ok(false),
@@ -288,7 +287,8 @@ impl HostApi<'_> {
         let callback = cb_box.map(|p| unsafe { OwnedCallback::from_raw_box(p) });
         match status {
             FablexStatus::Ok => Ok(LeaseGuard {
-                raw: self.raw(),
+                host_ctx: self.raw().host_ctx,
+                lease_release: self.raw().lease_release,
                 mod_id: Arc::from(mod_id),
                 token,
                 callback,

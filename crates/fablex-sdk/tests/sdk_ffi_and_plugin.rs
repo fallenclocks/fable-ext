@@ -2241,3 +2241,42 @@ fn interop_provide_call_and_actor_cosave_through_the_sdk() {
         })
     ));
 }
+
+#[test]
+fn prefix_vtable_copy_zero_fills_trailing_fields_without_reading_past_prefix() {
+    #[repr(C, align(8))]
+    struct PrefixOnlyBuf([u8; fablex_sdk::MIN_BASE_HOST_API_SIZE]);
+
+    let mut state = FakeHostState::new_all_domains();
+    let mut full = state.host_api();
+    full.struct_size = fablex_sdk::MIN_BASE_HOST_API_SIZE as u32;
+
+    let mut prefix = PrefixOnlyBuf([0xFFu8; fablex_sdk::MIN_BASE_HOST_API_SIZE]);
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            (&full as *const FablexHostApi).cast::<u8>(),
+            prefix.0.as_mut_ptr(),
+            fablex_sdk::MIN_BASE_HOST_API_SIZE,
+        );
+    }
+    let ptr = prefix.0.as_ptr().cast::<FablexHostApi>();
+    let host = unsafe { HostApi::from_raw_with_min_size(ptr, fablex_sdk::MIN_BASE_HOST_API_SIZE) }
+        .expect("prefix table validates")
+        .with_mod_id("prefix_mod")
+        .expect("mod_id");
+
+    // Base fields inside prefix work normally.
+    host.log(FablexLogLevel::Info, "hello from prefix")
+        .expect("log");
+    // Trailing fields outside the prefix were zero-filled to None instead of reading out-of-bounds.
+    assert!(matches!(
+        host.actuate("AdjustGold", "{}"),
+        Err(SdkError::MissingFunctionPointer {
+            field: "actuate",
+            ..
+        })
+    ));
+    let kept = host.keep().expect("keep");
+    kept.log(FablexLogLevel::Debug, "kept prefix");
+    assert_eq!(state.logs.len(), 2);
+}

@@ -154,6 +154,10 @@ pub fn generate_id_catalogue(table: &IdTable) -> GeneratedIdCatalogue {
     for (id, entry) in &table.ids {
         let key = id_to_const_name(id);
         let kind = kind_label(entry.kind);
+        let tier_note = entry
+            .tier
+            .map(|t| format!(" [tier: {}]", t.as_str()))
+            .unwrap_or_default();
         let field_note = entry
             .field
             .as_ref()
@@ -164,7 +168,10 @@ pub fn generate_id_catalogue(table: &IdTable) -> GeneratedIdCatalogue {
         } else {
             format!(" — {}", entry.description.replace('\n', " "))
         };
-        let _ = writeln!(lua, "---@field {key} '\"{id}\"' {kind}{field_note}{desc}");
+        let _ = writeln!(
+            lua,
+            "---@field {key} '\"{id}\"' {kind}{tier_note}{field_note}{desc}"
+        );
     }
     let _ = writeln!(lua, "FablexIds = {{}}");
 
@@ -185,15 +192,19 @@ pub fn generate_id_catalogue(table: &IdTable) -> GeneratedIdCatalogue {
     for (id, entry) in &table.ids {
         let key = id_to_const_name(id);
         let kind = kind_label(entry.kind);
+        let tier_suffix = entry
+            .tier
+            .map(|t| format!(", tier: {}", t.as_str()))
+            .unwrap_or_default();
         if let Some(field) = &entry.field {
             let _ = writeln!(
                 c_header,
-                "/* kind: {kind}, owner: {}, type: {} */",
+                "/* kind: {kind}{tier_suffix}, owner: {}, type: {} */",
                 field.owner,
                 value_type_label(field.value_type)
             );
         } else {
-            let _ = writeln!(c_header, "/* kind: {kind} */");
+            let _ = writeln!(c_header, "/* kind: {kind}{tier_suffix} */");
         }
         let _ = writeln!(c_header, "#define FABLEX_ID_{key} \"{id}\"");
     }
@@ -220,15 +231,19 @@ pub fn generate_id_catalogue(table: &IdTable) -> GeneratedIdCatalogue {
     for (id, entry) in &table.ids {
         let key = id_to_const_name(id);
         let kind = kind_label(entry.kind);
+        let tier_doc = entry
+            .tier
+            .map(|t| format!(", tier `{}`", t.as_str()))
+            .unwrap_or_default();
         if let Some(field) = &entry.field {
             let _ = writeln!(
                 rust,
-                "/// `{id}` (`{kind}`, `{}` on `{}`).",
+                "/// `{id}` (`{kind}`{tier_doc}, `{}` on `{}`).",
                 value_type_label(field.value_type),
                 field.owner
             );
         } else {
-            let _ = writeln!(rust, "/// `{id}` (`{kind}`).");
+            let _ = writeln!(rust, "/// `{id}` (`{kind}`{tier_doc}).");
         }
         let _ = writeln!(rust, "pub const {key}: &str = \"{id}\";");
     }
@@ -405,9 +420,9 @@ mod tests {
             "game": "fable",
             "table_version": 4,
             "ids": {
-                "combat.apply_damage": { "kind": "function", "description": "Apply damage", "signatures": fn_sig },
-                "economy.calc_price": { "kind": "function", "signatures": fn_sig },
-                "game.world_loaded": { "kind": "function", "signatures": fn_sig },
+                "combat.apply_damage": { "kind": "function", "tier": "common", "description": "Apply damage", "signatures": fn_sig },
+                "economy.calc_price": { "kind": "function", "tier": "domain", "signatures": fn_sig },
+                "game.world_loaded": { "kind": "function", "tier": "boot", "signatures": fn_sig },
                 "hero.health": {
                     "kind": "field_offset",
                     "description": "Hero health",
@@ -445,6 +460,9 @@ mod tests {
         assert!(cat
             .rust
             .contains("pub const HERO_HEALTH: &str = \"hero.health\";"));
+        assert!(cat.lua.contains("[tier: boot]"));
+        assert!(cat.c_header.contains("tier: boot"));
+        assert!(cat.rust.contains("tier `boot`"));
         assert!(!cat.lua.contains("\r\n"));
         assert!(!cat.c_header.contains("\r\n"));
         assert!(!cat.rust.contains("\r\n"));

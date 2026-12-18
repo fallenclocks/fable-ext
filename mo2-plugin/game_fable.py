@@ -1,9 +1,11 @@
 """Mod Organizer 2 game support plugin for Fable (2027) on Steam.
 
 Targets Steam exclusively, scopes ``dataDirectory`` strictly to
-``<SteamGameRoot>/FableExtMods``, normalizes Nexus/FOMOD mod archives via
-``FableModDataChecker``, isolates saves with adjacent ``<save_slot>.fablex``
-co-save sidecars, and guards USVFS against ``SteamAPI_RestartAppIfNecessary``.
+``<SteamGameRoot>/FableExtMods``, normalizes Nexus/FOMOD/runtime archives via
+``FableModDataChecker``, auto-deploys ``version.dll`` from installed FableExt
+runtime mods to ``<SteamGameRoot>/version.dll``, isolates saves with adjacent
+``<save_slot>.fablex`` co-save sidecars (with Steam Cloud ``userdata`` fallback),
+and guards USVFS against ``SteamAPI_RestartAppIfNecessary``.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shutil
 import sys
 from pathlib import Path
 from typing import Any, ClassVar
@@ -39,6 +42,7 @@ _VDF_KV_RE = re.compile(r'"((?:\\.|[^"\\])*)"\s+"((?:\\.|[^"\\])*)"')
 _DEFAULT_STEAM_APP_ID = "2769570"
 _KNOWN_STEAM_APP_IDS: tuple[str, ...] = ("2769570", "1234567")
 _SAVE_EXTENSIONS: tuple[str, ...] = ("sav", "fablesave")
+_DEFAULT_SAVE_EXTENSIONS_CSV = "sav,fablesave"
 
 
 def _unescape_vdf_string(raw: str) -> str:
@@ -138,6 +142,33 @@ def _candidate_steam_roots() -> list[Path]:
     return candidates
 
 
+def discover_steam_userdata_saves_dir(app_id: str) -> Path | None:
+    """Probe Steam ``userdata/<userid>/<appid>/remote`` when Documents saves do not exist yet."""
+    clean_id = app_id.strip()
+    if not clean_id:
+        return None
+    matches: list[Path] = []
+    for root in _candidate_steam_roots():
+        userdata = root / "userdata"
+        if not userdata.is_dir():
+            continue
+        try:
+            user_dirs = sorted(
+                (p for p in userdata.iterdir() if p.is_dir() and p.name.isdigit()),
+                key=lambda p: p.name,
+            )
+        except OSError:
+            continue
+        for user_dir in user_dirs:
+            remote = user_dir / clean_id / "remote"
+            if remote.is_dir():
+                matches.append(remote)
+    if not matches:
+        return None
+    matches.sort(key=lambda p: p.stat().st_mtime if p.exists() else 0.0, reverse=True)
+    return matches[0]
+
+
 def _has_game_binary(directory: Path, binary_name: str = "Fable.exe") -> bool:
     if not directory.is_dir():
         return False
@@ -154,10 +185,14 @@ def _has_game_binary(directory: Path, binary_name: str = "Fable.exe") -> bool:
         return False
 
 
-def discover_fable_steam_path(binary_name: str = "Fable.exe") -> Path | None:
+def discover_fable_steam_path(
+    binary_name: str = "Fable.exe",
+    extra_app_ids: tuple[str, ...] = (),
+) -> Path | None:
     """Discover Fable (2027) installation root from Steam libraries and registry."""
     checked_roots: set[str] = set()
     library_roots: list[Path] = []
+    app_ids = tuple(dict.fromkeys([*extra_app_ids, *_KNOWN_STEAM_APP_IDS]))
 
     for candidate in _candidate_steam_roots():
         if _has_game_binary(candidate, binary_name):
@@ -186,7 +221,9 @@ def discover_fable_steam_path(binary_name: str = "Fable.exe") -> Path | None:
         if not steamapps.is_dir():
             continue
 
-        for app_id in _KNOWN_STEAM_APP_IDS:
+        for app_id in app_ids:
+            if not app_id:
+                continue
             acf_path = steamapps / f"appmanifest_{app_id}.acf"
             if acf_path.is_file():
                 try:
@@ -311,11 +348,7 @@ class FableModDataChecker(mobase.ModDataChecker):  # type: ignore[misc]
             and fable_ext_dir.isDir()
             and _tree_has_valid_root_layout(fable_ext_dir)
         ):
-            # Files beside FableExtMods/ (the runtime zip's version.dll, INSTALL.txt and
-            # fallback-winhttp/) belong in the game root, which MO2 doesn't manage. Left in,
-            # they would appear inside FableExtMods/, so drop them from the mod.
-            for sibling in [e for e in filetree if e is not fable_ext_dir]:
-                sibling.detach()
+            self._stash_proxy_and_clean_siblings(filetree, fable_ext_dir)
             self._unwrap_directory(filetree, fable_ext_dir)
             return filetree
 
@@ -332,11 +365,28 @@ class FableModDataChecker(mobase.ModDataChecker):  # type: ignore[misc]
                 and nested_fext.isDir()
                 and _tree_has_valid_root_layout(nested_fext)
             ):
+                self._stash_proxy_and_clean_siblings(wrapper, nested_fext)
                 self._unwrap_directory(wrapper, nested_fext)
                 self._unwrap_directory(filetree, wrapper)
                 return filetree
 
         return None
+
+    @staticmethod
+    def _stash_proxy_and_clean_siblings(parent: Any, fable_ext_dir: Any) -> None:
+        """Stash top-level ``version.dll`` into ``_bin/version.dll`` for auto-deploy on launch,
+        and detach root-only docs/fallbacks so they do not pollute ``FableExtMods/``."""
+        bin_dir = _find_child_ci(fable_ext_dir, "_bin")
+        for sibling in [e for e in parent if e is not fable_ext_dir]:
+            if (
+                sibling.isFile()
+                and str(sibling.name()).lower() == "version.dll"
+                and bin_dir is not None
+                and bin_dir.isDir()
+            ):
+                bin_dir.move(sibling, "version.dll", mobase.IFileTree.InsertPolicy.REPLACE)
+            else:
+                sibling.detach()
 
     @staticmethod
     def _unwrap_directory(target_parent: Any, wrapper_dir: Any) -> None:
@@ -384,7 +434,8 @@ class FableGame(BasicGame):  # type: ignore[misc]
     Author: ClassVar[str] = "FableExt Contributors"
     Description: ClassVar[str] = (
         "Mod Organizer 2 support for Fable (2027) on Steam with FableExtMods "
-        "scoping, FableModDataChecker, co-save isolation, and USVFS Steam guard."
+        "scoping, FableModDataChecker, zero-step version.dll deployment, "
+        "co-save isolation, and USVFS Steam guard."
     )
     Version: ClassVar[str] = "0.1.0"
 
@@ -418,21 +469,83 @@ class FableGame(BasicGame):  # type: ignore[misc]
             organizer.onAboutToRun(self._on_about_to_run)
         return True
 
+    def _setting(self, key: str, default: Any = None) -> Any:
+        if self._organizer is not None and hasattr(self._organizer, "pluginSetting"):
+            val = self._organizer.pluginSetting(self.name(), key)
+            if val is not None:
+                return val
+        return default
+
     def settings(self) -> list[Any]:
-        """Expose plugin settings controlling Steam AppID USVFS relaunch protection."""
+        """Expose launch-day configurable Steam AppID, save path/ext, and proxy auto-deploy."""
         return [
             mobase.PluginSetting(
                 "ensure_steam_appid_txt",
                 "Ensure steam_appid.txt exists before launching Fable.exe under MO2 USVFS",
                 True,
             ),
+            mobase.PluginSetting(
+                "auto_deploy_proxy_dll",
+                "Automatically copy version.dll from installed FableExt runtime mod into game root before launch",
+                True,
+            ),
+            mobase.PluginSetting(
+                "steam_app_id",
+                "Override Fable Steam AppID if needed on release day (leave default 2769570)",
+                _DEFAULT_STEAM_APP_ID,
+            ),
+            mobase.PluginSetting(
+                "saves_directory",
+                "Optional explicit save directory override (empty probes Documents/My Games/Fable/Saves then Steam userdata)",
+                "",
+            ),
+            mobase.PluginSetting(
+                "save_extensions",
+                "Comma-separated save file extensions recognized by MO2 profile saves",
+                _DEFAULT_SAVE_EXTENSIONS_CSV,
+            ),
         ]
+
+    def steamAPPId(self) -> str:
+        """Return configured ``steam_app_id`` setting or default ``GameSteamId``."""
+        override = self._setting("steam_app_id", "")
+        if isinstance(override, str) and override.strip():
+            return override.strip()
+        return super().steamAPPId()
+
+    def savesDirectory(self) -> Any:
+        """Resolve explicit ``saves_directory`` setting, Documents saves, or Steam ``userdata`` remote saves."""
+        override = self._setting("saves_directory", "")
+        if isinstance(override, str) and override.strip():
+            expanded = os.path.expandvars(os.path.expanduser(override.strip()))
+            return QDir(expanded)
+
+        default_qdir = super().savesDirectory()
+        default_path = Path(default_qdir.absolutePath())
+        if default_path.is_dir():
+            return default_qdir
+
+        steam_remote = discover_steam_userdata_saves_dir(self.steamAPPId())
+        if steam_remote is not None:
+            return QDir(str(steam_remote))
+        return default_qdir
+
+    def _configured_save_extensions(self) -> tuple[str, ...]:
+        raw_csv = self._setting("save_extensions", _DEFAULT_SAVE_EXTENSIONS_CSV)
+        parsed: list[str] = []
+        if isinstance(raw_csv, str):
+            for tok in raw_csv.split(","):
+                clean = tok.strip().lstrip(".").lower()
+                if clean:
+                    parsed.append(clean)
+        declared_ext = self.GameSaveExtension.lstrip(".").lower()
+        return tuple(dict.fromkeys([ext for ext in (declared_ext, *parsed, *_SAVE_EXTENSIONS) if ext]))
 
     def detectGame(self) -> None:
         """Locate Fable (2027) via Steam registry entries and libraryfolders.vdf."""
         if self._gamePath and self.looksValid(QDir(self._gamePath)):
             return
-        discovered = discover_fable_steam_path(self.binaryName())
+        discovered = discover_fable_steam_path(self.binaryName(), (self.steamAPPId(),))
         if discovered is not None:
             self.setGamePath(str(discovered))
 
@@ -473,10 +586,7 @@ class FableGame(BasicGame):  # type: ignore[misc]
         if not root.is_dir():
             return []
 
-        declared_ext = self.GameSaveExtension.lstrip(".").lower()
-        allowed_exts: tuple[str, ...] = tuple(
-            dict.fromkeys([ext for ext in (declared_ext, *_SAVE_EXTENSIONS) if ext])
-        )
+        allowed_exts = self._configured_save_extensions()
         saves: list[Any] = []
         for item in sorted(root.iterdir(), key=lambda p: p.name.lower()):
             if not item.is_file():
@@ -486,13 +596,50 @@ class FableGame(BasicGame):  # type: ignore[misc]
                 saves.append(FableSaveGame(item))
         return saves
 
+    def _find_staged_proxy_dll(self, game_root: Path) -> Path | None:
+        """Locate ``version.dll`` from the highest-priority active MO2 mod or ``FableExtMods/_bin``."""
+        candidates: list[Path] = []
+        if self._organizer is not None and hasattr(self._organizer, "modList"):
+            mod_list = self._organizer.modList()
+            if mod_list is not None and hasattr(mod_list, "allModsByProfilePriority"):
+                active_flag = getattr(getattr(mobase, "ModState", None), "ACTIVE", 2)
+                for mod_name in reversed(list(mod_list.allModsByProfilePriority())):
+                    state = mod_list.state(mod_name)
+                    if not (int(state) & int(active_flag)):
+                        continue
+                    mod_obj = mod_list.getMod(mod_name)
+                    if mod_obj is None:
+                        continue
+                    mod_dir = Path(mod_obj.absolutePath())
+                    for rel in (Path("_bin/version.dll"), Path("version.dll")):
+                        cand = mod_dir / rel
+                        if cand.is_file():
+                            candidates.append(cand)
+        direct_bin = game_root / "FableExtMods" / "_bin" / "version.dll"
+        if direct_bin.is_file():
+            candidates.append(direct_bin)
+        return candidates[0] if candidates else None
+
+    def _sync_proxy_dll_to_game_root(self, game_root: Path) -> None:
+        """Copy ``version.dll`` into ``<SteamGameRoot>/version.dll`` when missing or updated."""
+        src = self._find_staged_proxy_dll(game_root)
+        if src is None:
+            return
+        dst = game_root / "version.dll"
+        try:
+            if dst.is_file() and dst.read_bytes() == src.read_bytes():
+                return
+            shutil.copy2(src, dst)
+        except OSError as exc:
+            _LOG.warning("Could not auto-deploy version.dll to %s: %s", dst, exc)
+
     def _on_about_to_run(
         self,
         app_name: str,
         _working_dir: Any = None,
         _arguments: str = "",
     ) -> bool:
-        """Guard against ``SteamAPI_RestartAppIfNecessary`` escaping MO2 USVFS."""
+        """Auto-deploy ``version.dll`` and guard against ``SteamAPI_RestartAppIfNecessary``."""
         exe_name = Path(str(app_name)).name.lower()
         if exe_name and exe_name != self.binaryName().lower():
             return True
@@ -501,21 +648,25 @@ class FableGame(BasicGame):  # type: ignore[misc]
         os.environ.setdefault("SteamAppId", app_id)
         os.environ.setdefault("SteamGameId", app_id)
 
-        ensure_txt = True
-        if self._organizer is not None and hasattr(self._organizer, "pluginSetting"):
-            setting_val = self._organizer.pluginSetting(self.name(), "ensure_steam_appid_txt")
-            if isinstance(setting_val, bool):
-                ensure_txt = setting_val
+        ensure_txt = self._setting("ensure_steam_appid_txt", True)
+        if not isinstance(ensure_txt, bool):
+            ensure_txt = True
+        auto_proxy = self._setting("auto_deploy_proxy_dll", True)
+        if not isinstance(auto_proxy, bool):
+            auto_proxy = True
 
-        if ensure_txt and self._gamePath:
+        if self._gamePath:
             game_root = Path(self._gamePath)
             if game_root.is_dir():
-                appid_file = game_root / "steam_appid.txt"
-                if not appid_file.exists():
-                    try:
-                        appid_file.write_text(f"{app_id}\n", encoding="utf-8")
-                    except OSError as exc:
-                        _LOG.warning("Could not write steam_appid.txt guard: %s", exc)
+                if auto_proxy:
+                    self._sync_proxy_dll_to_game_root(game_root)
+                if ensure_txt:
+                    appid_file = game_root / "steam_appid.txt"
+                    if not appid_file.exists():
+                        try:
+                            appid_file.write_text(f"{app_id}\n", encoding="utf-8")
+                        except OSError as exc:
+                            _LOG.warning("Could not write steam_appid.txt guard: %s", exc)
         return True
 
 

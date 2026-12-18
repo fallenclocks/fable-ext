@@ -5,7 +5,7 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
+use std::ffi::{c_void, CString};
 
 use fablex_abi::{FablexLeaseReleasedFn, FablexStatus, FablexStr};
 use fablex_bridge_api::{
@@ -13,7 +13,9 @@ use fablex_bridge_api::{
     PersistentActorId,
 };
 
-use crate::native_loader::{copy_bytes_two_call, NativeHostContext};
+use crate::native_loader::{
+    call_closure_seh_guarded, catch_host_status, copy_bytes_two_call, NativeHostContext,
+};
 
 unsafe fn ctx_ref<'a>(raw: *mut c_void) -> Option<&'a NativeHostContext> {
     if raw.is_null() {
@@ -44,8 +46,12 @@ fn key_from(kind: &str, actor_id: u64, key: &str) -> LeaseKey {
     }
 }
 
-/// Wraps a native release callback. It runs only for reasons the holder survives.
-fn native_callback(func: FablexLeaseReleasedFn, user_data: *mut c_void) -> Option<LeaseCallback> {
+/// Wraps a native release callback under SEH + breadcrumbs. It runs only for reasons the holder survives.
+fn native_callback(
+    mod_id_c: CString,
+    func: FablexLeaseReleasedFn,
+    user_data: *mut c_void,
+) -> Option<LeaseCallback> {
     let func = func?;
     let ud = user_data as usize;
     Some(Box::new(move |ev| {
@@ -53,15 +59,15 @@ fn native_callback(func: FablexLeaseReleasedFn, user_data: *mut c_void) -> Optio
             return;
         }
         let json = serde_json::to_string(ev).unwrap_or_default();
+        let token = ev.lease.token.0;
         // SAFETY: the plugin registered `func`/`user_data` and keeps them valid while it is
         // loaded; its leases are released (without this call) before it unloads.
-        unsafe {
-            func(
-                ud as *mut c_void,
-                ev.lease.token.0,
-                FablexStr::from_str(&json),
-            )
-        };
+        let _ = call_closure_seh_guarded(&mod_id_c, c"lease_released", || {
+            unsafe {
+                func(ud as *mut c_void, token, FablexStr::from_str(&json));
+            }
+            0
+        });
     }))
 }
 
@@ -79,47 +85,55 @@ pub(crate) unsafe extern "C" fn host_lease_acquire(
     user_data: *mut c_void,
     out_token: *mut u64,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let (Ok(mod_str), Ok(kind), Ok(key), Ok(tag), Ok(intent)) = (
-        unsafe { mod_id.as_str() },
-        unsafe { kind.as_str() },
-        unsafe { key.as_str() },
-        unsafe { tag.as_str() },
-        unsafe { intent.as_str() },
-    ) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Some(priority) = LeasePriority::from_u32(priority) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let intent = if intent.is_empty() {
-        None
-    } else {
-        match HideIntent::parse(intent) {
-            Some(i) => Some(i),
-            None => return FablexStatus::ErrInvalidArg,
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
         }
-    };
-    if out_token.is_null() {
-        return FablexStatus::ErrInvalidArg;
-    }
-    let mut req = LeaseRequest::new(mod_str, key_from(kind, actor_id, key))
-        .priority(priority)
-        .tag(tag);
-    req.intent = intent;
-    match ctx
-        .leases
-        .acquire(req, native_callback(on_release, user_data))
-    {
-        Ok(grant) => {
-            // SAFETY: checked non-null above; the caller owns the slot.
-            unsafe { *out_token = grant.token.0 };
-            FablexStatus::Ok
+        let (Ok(mod_str), Ok(kind), Ok(key), Ok(tag), Ok(intent)) = (
+            unsafe { mod_id.as_str() },
+            unsafe { kind.as_str() },
+            unsafe { key.as_str() },
+            unsafe { tag.as_str() },
+            unsafe { intent.as_str() },
+        ) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(mod_id_c) = CString::new(mod_str) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Some(priority) = LeasePriority::from_u32(priority) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let intent = if intent.is_empty() {
+            None
+        } else {
+            match HideIntent::parse(intent) {
+                Some(i) => Some(i),
+                None => return FablexStatus::ErrInvalidArg,
+            }
+        };
+        if out_token.is_null() {
+            return FablexStatus::ErrInvalidArg;
         }
-        Err(e) => status_for(&e),
-    }
+        let mut req = LeaseRequest::new(mod_str, key_from(kind, actor_id, key))
+            .priority(priority)
+            .tag(tag);
+        req.intent = intent;
+        match ctx
+            .leases
+            .acquire(req, native_callback(mod_id_c, on_release, user_data))
+        {
+            Ok(grant) => {
+                // SAFETY: checked non-null above; the caller owns the slot.
+                unsafe { *out_token = grant.token.0 };
+                FablexStatus::Ok
+            }
+            Err(e) => status_for(&e),
+        }
+    })
 }
 
 pub(crate) unsafe extern "C" fn host_lease_release(
@@ -127,16 +141,21 @@ pub(crate) unsafe extern "C" fn host_lease_release(
     mod_id: FablexStr,
     token: u64,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    match ctx.leases.release(mod_str, LeaseToken(token)) {
-        Ok(_) => FablexStatus::Ok,
-        Err(e) => status_for(&e),
-    }
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        match ctx.leases.release(mod_str, LeaseToken(token)) {
+            Ok(_) => FablexStatus::Ok,
+            Err(e) => status_for(&e),
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -150,23 +169,28 @@ pub(crate) unsafe extern "C" fn host_lease_check(
     buf_cap: usize,
     out_len: *mut usize,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let (Ok(_caller), Ok(kind), Ok(key)) = (
-        unsafe { mod_id.as_str() },
-        unsafe { kind.as_str() },
-        unsafe { key.as_str() },
-    ) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    match ctx.leases.check(&key_from(kind, actor_id, key)) {
-        Some(info) => {
-            let bytes = serde_json::to_vec(&info).unwrap_or_default();
-            unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
         }
-        None => FablexStatus::ErrNotFound,
-    }
+        let (Ok(_caller), Ok(kind), Ok(key)) = (
+            unsafe { mod_id.as_str() },
+            unsafe { kind.as_str() },
+            unsafe { key.as_str() },
+        ) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        match ctx.leases.check(&key_from(kind, actor_id, key)) {
+            Some(info) => {
+                let bytes = serde_json::to_vec(&info).unwrap_or_default();
+                unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+            }
+            None => FablexStatus::ErrNotFound,
+        }
+    })
 }
 
 #[cfg(test)]

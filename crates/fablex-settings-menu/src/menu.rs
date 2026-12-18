@@ -1,4 +1,5 @@
-//! The settings window: a mod list on the left, the selected mod's pages on the right.
+//! The settings window: a pinned **Mod Status** view and mod list on the left,
+//! and the selected mod's pages (or live Mod Status dashboard) on the right.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -10,7 +11,10 @@ use fablex_sdk::config_ui::{Page, Setting, SettingKind};
 use fablex_sdk::{get_dotted, Modifiers};
 use serde_json::{Number, Value};
 
-use crate::backend::SettingsBackend;
+use crate::backend::{ModStatusEntry, ModStatusKind, SettingsBackend};
+
+/// Synthetic sidebar selection ID representing the pinned **Mod Status** page.
+pub const MOD_STATUS_ITEM_ID: &str = "__fablex_mod_status__";
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 const RED: [f32; 4] = [1.0, 0.45, 0.4, 1.0];
@@ -74,7 +78,8 @@ impl SettingsMenu {
         }
     }
 
-    /// Selects the mod shown on the right (for deep links such as "open my mod's page").
+    /// Selects the mod shown on the right (for deep links such as "open my mod's page",
+    /// or [`MOD_STATUS_ITEM_ID`] for the pinned Mod Status view).
     pub fn select_mod(&self, mod_id: &str) {
         self.lock().selected = Some(mod_id.to_owned());
     }
@@ -94,12 +99,18 @@ impl SettingsMenu {
     /// Draws one frame of the menu.
     pub fn draw(&self, ui: &mut dyn WidgetUi) {
         let mods = self.backend.mods();
+        let has_status_page = self.backend.has_status_page();
+        let statuses = if has_status_page {
+            self.backend.mod_statuses()
+        } else {
+            Vec::new()
+        };
         let backend = &*self.backend;
         let mut guard = self.lock();
         let st = &mut *guard;
         st.key_uses = current_key_uses(&mods);
 
-        if mods.is_empty() {
+        if !has_status_page && mods.is_empty() {
             ui.text_wrapped(
                 "No installed mod has settings yet. A mod gets a page here by shipping a config.ui.toml file.",
             );
@@ -111,12 +122,23 @@ impl SettingsMenu {
             .iter()
             .filter(|m| filter.is_empty() || mod_matches(m, &filter))
             .collect();
-        let selected_visible = st
-            .selected
-            .as_ref()
-            .is_some_and(|id| visible.iter().any(|m| &m.mod_id == id));
+
+        let status_selected = has_status_page
+            && st
+                .selected
+                .as_deref()
+                .is_some_and(|id| id == MOD_STATUS_ITEM_ID);
+        let selected_visible = status_selected
+            || st
+                .selected
+                .as_ref()
+                .is_some_and(|id| visible.iter().any(|m| &m.mod_id == id));
         if !selected_visible {
-            st.selected = visible.first().map(|m| m.mod_id.clone());
+            st.selected = if has_status_page {
+                Some(MOD_STATUS_ITEM_ID.to_owned())
+            } else {
+                visible.first().map(|m| m.mod_id.clone())
+            };
         }
 
         let avail = ui.content_region_avail();
@@ -132,7 +154,19 @@ impl SettingsMenu {
                 },
             );
             ui.separator();
-            if visible.is_empty() {
+            if has_status_page {
+                let is_sel = st.selected.as_deref() == Some(MOD_STATUS_ITEM_ID);
+                if ui.selectable(&format!("Mod Status##{MOD_STATUS_ITEM_ID}"), is_sel) && !is_sel {
+                    st.selected = Some(MOD_STATUS_ITEM_ID.to_owned());
+                    st.drafts.clear();
+                    st.capturing = None;
+                    st.status = None;
+                }
+                if !mods.is_empty() {
+                    ui.separator();
+                }
+            }
+            if visible.is_empty() && !has_status_page {
                 ui.text_disabled("Nothing matches.");
             }
             for m in &visible {
@@ -147,6 +181,10 @@ impl SettingsMenu {
         });
         ui.same_line();
         ui.child("page", [0.0, 0.0], false, &mut |ui| {
+            if has_status_page && st.selected.as_deref() == Some(MOD_STATUS_ITEM_ID) {
+                draw_status_page(ui, &statuses, mods.is_empty(), &filter, st, backend);
+                return;
+            }
             let Some(m) = visible
                 .iter()
                 .find(|m| st.selected.as_deref() == Some(m.mod_id.as_str()))
@@ -160,6 +198,172 @@ impl SettingsMenu {
 
 fn contains(hay: &str, needle: &str) -> bool {
     hay.to_lowercase().contains(needle)
+}
+
+fn status_matches(entry: &ModStatusEntry, filter: &str) -> bool {
+    contains(&entry.name, filter)
+        || contains(&entry.mod_id, filter)
+        || contains(entry.status.label(), filter)
+        || entry.reason.as_deref().is_some_and(|r| contains(r, filter))
+        || entry.codes.iter().any(|c| contains(c, filter))
+}
+
+fn draw_status_page(
+    ui: &mut dyn WidgetUi,
+    statuses: &[ModStatusEntry],
+    no_settings_pages: bool,
+    filter: &str,
+    st: &mut MenuState,
+    backend: &dyn SettingsBackend,
+) {
+    let mut active = 0usize;
+    let mut disabled = 0usize;
+    let mut suspended = 0usize;
+    let mut quarantined = 0usize;
+    for s in statuses {
+        match s.status {
+            ModStatusKind::Active => active += 1,
+            ModStatusKind::Disabled => disabled += 1,
+            ModStatusKind::Suspended => suspended += 1,
+            ModStatusKind::Quarantined => quarantined += 1,
+        }
+    }
+
+    ui.text("Mod Status");
+    ui.same_line();
+    ui.text_disabled(&format!(
+        "{active} active, {disabled} disabled, {suspended} suspended, {quarantined} quarantined"
+    ));
+    ui.same_line();
+    if ui.small_button("Save Support Summary##export_support_summary") {
+        match backend.export_support_summary() {
+            Ok(path) => {
+                st.status = Some(Status {
+                    text: format!("Saved support summary to {path}"),
+                    error: false,
+                });
+            }
+            Err(err) => {
+                st.status = Some(Status {
+                    text: format!("Could not save support summary: {err}"),
+                    error: true,
+                });
+            }
+        }
+    }
+
+    if let Some(status) = &st.status {
+        ui.text_colored(if status.error { RED } else { GREEN }, &status.text);
+    }
+    if no_settings_pages {
+        ui.text_disabled("Mods add custom settings pages here by shipping a config.ui.toml file.");
+    }
+    ui.separator();
+
+    if statuses.is_empty() {
+        ui.text_wrapped("No mods were found in FableExtMods/.");
+        return;
+    }
+
+    let matching: Vec<&ModStatusEntry> = statuses
+        .iter()
+        .filter(|e| filter.is_empty() || status_matches(e, filter))
+        .collect();
+    if matching.is_empty() {
+        ui.text_disabled("No mods match the current search filter.");
+        return;
+    }
+
+    for entry in matching {
+        ui.with_id(&entry.mod_id, &mut |ui| {
+            let color = match entry.status {
+                ModStatusKind::Active => GREEN,
+                ModStatusKind::Disabled | ModStatusKind::Suspended => YELLOW,
+                ModStatusKind::Quarantined => RED,
+            };
+            ui.text_colored(color, &format!("[{}]", entry.status.label()));
+            ui.same_line();
+            ui.text(&entry.name);
+            ui.same_line();
+            ui.text_disabled(&format!("{} v{}", entry.mod_id, entry.version));
+
+            if entry.has_lua && entry.status != ModStatusKind::Disabled {
+                ui.same_line();
+                if ui.small_button(&format!("Reload Lua##reload_{}", entry.mod_id)) {
+                    match backend.reload_lua_mod(&entry.mod_id) {
+                        Ok(()) => {
+                            st.status = Some(Status {
+                                text: format!("Reloaded Lua scripts for '{}'.", entry.mod_id),
+                                error: false,
+                            });
+                        }
+                        Err(err) => {
+                            st.status = Some(Status {
+                                text: format!("Lua reload failed for '{}': {err}", entry.mod_id),
+                                error: true,
+                            });
+                        }
+                    }
+                }
+            }
+
+            ui.same_line();
+            let toggle_label = if entry.disabled_next_boot {
+                format!("Enable Next Boot##toggle_{}", entry.mod_id)
+            } else {
+                format!("Disable Next Boot##toggle_{}", entry.mod_id)
+            };
+            if ui.small_button(&toggle_label) {
+                let target = !entry.disabled_next_boot;
+                match backend.set_mod_disabled_next_boot(&entry.mod_id, target) {
+                    Ok(()) => {
+                        st.restart_needed.insert(entry.mod_id.clone());
+                        st.status = Some(Status {
+                            text: if target {
+                                format!(
+                                    "'{}' will stay disabled on the next game launch.",
+                                    entry.mod_id
+                                )
+                            } else {
+                                format!(
+                                    "'{}' will be enabled on the next game launch.",
+                                    entry.mod_id
+                                )
+                            },
+                            error: false,
+                        });
+                    }
+                    Err(err) => {
+                        st.status = Some(Status {
+                            text: format!("Could not update '{}': {err}", entry.mod_id),
+                            error: true,
+                        });
+                    }
+                }
+            }
+
+            if let Some(reason) = entry.reason.as_deref().filter(|r| !r.is_empty()) {
+                let detail = if entry.codes.is_empty() {
+                    reason.to_owned()
+                } else {
+                    format!("{reason} ({})", entry.codes.join(", "))
+                };
+                ui.text_wrapped(&detail);
+            } else if !entry.codes.is_empty() {
+                ui.text_disabled(&format!("({})", entry.codes.join(", ")));
+            }
+
+            if entry.disabled_next_boot && entry.status != ModStatusKind::Disabled {
+                ui.text_colored(YELLOW, "Marked to disable on the next game launch.");
+            } else if !entry.disabled_next_boot
+                && entry.status == ModStatusKind::Disabled
+                && entry.reason.as_deref() == Some("Disabled by player in Mod Settings")
+            {
+                ui.text_colored(GREEN, "Marked to re-enable on the next game launch.");
+            }
+            ui.spacing();
+        });
+    }
 }
 
 fn setting_matches(s: &Setting, filter: &str) -> bool {

@@ -602,6 +602,7 @@ fn emit_field_into(
         id.to_owned(),
         IdEntry {
             kind: IdKind::FieldOffset,
+            tier: None,
             description: description.to_owned(),
             signatures: vec![sig],
             path_arg: None,
@@ -648,6 +649,7 @@ fn emit_into(
         IdTable::new("fable")
     };
     // Keep metadata someone already worked out for this ID.
+    let previous_tier = table.ids.get(id).and_then(|e| e.tier);
     let previous_path_arg = table.ids.get(id).and_then(|e| e.path_arg);
     let previous_prototype = table.ids.get(id).and_then(|e| e.prototype.clone());
     let previous_success_return = table.ids.get(id).and_then(|e| e.success_return);
@@ -655,6 +657,7 @@ fn emit_into(
         id.to_owned(),
         IdEntry {
             kind: IdKind::Function,
+            tier: previous_tier,
             description: description.to_owned(),
             signatures: proposals.iter().map(|p| p.signature.clone()).collect(),
             path_arg: previous_path_arg,
@@ -924,6 +927,7 @@ pub fn standin_table(bytes: &[u8]) -> Result<(IdTable, String), String> {
         .map_err(|e| format!("pattern: {e}"))?;
         let entry_def = |description: &str| IdEntry {
             kind: IdKind::Function,
+            tier: None,
             description: description.to_owned(),
             signatures: vec![sig.clone()],
             path_arg: None,

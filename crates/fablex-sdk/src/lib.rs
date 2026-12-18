@@ -12,8 +12,10 @@
 //! that is (today `Present`, switchable to `game.update` via `[boot] tick_source`).
 //!
 //! Native function detours installed with [`HostApi::hook_install`] run on **whichever game
-//! thread invokes the hooked function**. Off the frame thread, only [`HostApi::log`] is safe to
-//! call directly; marshal work back to `on_tick` before calling other host functions.
+//! thread invokes the hooked function**. Off the frame thread, only [`HostApi::log`] and
+//! read-only queries (`resolve_id`, `resolve_field`, `build_info_json`, `config_toml`,
+//! `has_capability`, `query_interface`) are safe to call directly; frame-thread-only operations
+//! return `FablexStatus::ErrConflict` off-thread.
 
 #![deny(missing_docs)]
 
@@ -79,7 +81,7 @@ pub use fablex_abi::{
 };
 pub use ffi::MAX_HOST_BUFFER_BYTES;
 pub use field::{FieldOffset, FieldScalar};
-pub use host::{HostActorCoSave, HostApi, HostCoSave, KeptHost};
+pub use host::{HostActorCoSave, HostApi, HostCoSave, KeptHost, MIN_BASE_HOST_API_SIZE};
 pub use interop::InterfaceHandler;
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
 pub use leases::{LeaseEvent, LeaseGuard, LeasePriority, LeaseSpec};

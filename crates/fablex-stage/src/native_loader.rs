@@ -161,6 +161,7 @@ impl NativePluginManager {
     /// Constructs a new [`NativePluginManager`] with a pinned [`FablexHostApi`].
     #[must_use]
     pub fn new(host_ctx: NativeHostContext) -> Self {
+        host_ctx.interop_state.bind_current_thread();
         let mut ctx_box = Box::new(host_ctx);
         let ctx_ptr: *mut NativeHostContext = &mut *ctx_box;
         let host_api = Box::new(FablexHostApi {
@@ -207,6 +208,13 @@ impl NativePluginManager {
             supervisor_policy: Mutex::new(SupervisorPolicy::default()),
             frame_counter: AtomicU64::new(0),
             notices: None,
+        }
+    }
+
+    /// Binds the current OS thread as the active frame/callback thread for `FablexHostApi`.
+    pub(crate) fn bind_current_thread(&self) {
+        if let Some(ref ctx) = self.host_ctx {
+            ctx.interop_state.bind_current_thread();
         }
     }
 
@@ -276,6 +284,7 @@ impl NativePluginManager {
     /// `fablex_plugin_entry` / `on_register` are removed first, so nothing keeps pointing
     /// into unloaded code. Other loaded plugins are untouched.
     pub fn load_plugin(&mut self, mod_id: &str, dll_path: &Path) -> Result<(), String> {
+        self.bind_current_thread();
         let lib = load_plugin_library(dll_path)?;
         self.set_loading(Some(mod_id));
         let init = self.init_plugin(mod_id, dll_path, &lib);
@@ -365,7 +374,7 @@ impl NativePluginManager {
 
         let mod_id_c =
             CString::new(mod_id).map_err(|e| format!("invalid mod_id '{mod_id}': {e}"))?;
-        let mut vtable = FablexPluginVTable::empty();
+        let mut vtable = FablexPluginVTable::uninitialized_header();
 
         let status_code = call_ptr2_guarded(
             &mod_id_c,
@@ -385,38 +394,7 @@ impl NativePluginManager {
             ));
         }
 
-        if (vtable.struct_size as usize) < core::mem::size_of::<FablexPluginVTable>() {
-            return Err(format!(
-                "plugin vtable struct_size {} is too small for '{mod_id}' (expected >= {})",
-                vtable.struct_size,
-                core::mem::size_of::<FablexPluginVTable>()
-            ));
-        }
-        match check_abi_for_host(vtable.abi_major, vtable.abi_minor) {
-            AbiCompatibility::Compatible => {}
-            AbiCompatibility::PluginTooOld => {
-                return Err(format!(
-                    "incompatible plugin ABI {}.{} for '{mod_id}' (host supports {}.{}..={}.{}): update the mod",
-                    vtable.abi_major,
-                    vtable.abi_minor,
-                    FABLEX_ABI_MIN_MAJOR,
-                    FABLEX_ABI_MIN_MINOR,
-                    FABLEX_ABI_MAJOR,
-                    FABLEX_ABI_MINOR
-                ));
-            }
-            AbiCompatibility::HostTooOld => {
-                return Err(format!(
-                    "incompatible plugin ABI {}.{} for '{mod_id}' (host supports {}.{}..={}.{}): update FableExt",
-                    vtable.abi_major,
-                    vtable.abi_minor,
-                    FABLEX_ABI_MIN_MAJOR,
-                    FABLEX_ABI_MIN_MINOR,
-                    FABLEX_ABI_MAJOR,
-                    FABLEX_ABI_MINOR
-                ));
-            }
-        }
+        validate_plugin_vtable_header(mod_id, &vtable)?;
 
         if let Some(on_reg) = vtable.on_register {
             let reg_fn = unsafe {
@@ -445,6 +423,7 @@ impl NativePluginManager {
 
     /// Fires `on_world_pre_init` on every running loaded plugin (Stage 1, after all plugins load).
     pub fn fire_world_pre_init(&self) {
+        self.bind_current_thread();
         let frame = self.frame_counter.load(Ordering::Acquire);
         for plugin in &self.plugins {
             if !self.is_plugin_running(plugin) {
@@ -478,6 +457,7 @@ impl NativePluginManager {
 
     /// Fires `on_world_ready` on every running loaded plugin (when the game reports a loaded world).
     pub fn fire_world_ready(&self) {
+        self.bind_current_thread();
         let frame = self.frame_counter.load(Ordering::Acquire);
         for plugin in &self.plugins {
             if !self.is_plugin_running(plugin) {
@@ -520,6 +500,7 @@ impl NativePluginManager {
     /// advancing per-plugin supervisors, skipping suspended/quarantined plugins, and detaching
     /// hooks on quarantine without unloading the DLL (`F-42`).
     pub fn tick_all_at_frame(&self, frame: u64, dt_seconds: f32) {
+        self.bind_current_thread();
         self.frame_counter.store(frame, Ordering::Release);
         for plugin in &self.plugins {
             let resumed = {
@@ -693,6 +674,7 @@ impl NativePluginManager {
 
     /// Unloads all Tier 3 native plugins in reverse load order (`on_unload` -> library unload).
     pub fn unload_all(&mut self) {
+        self.bind_current_thread();
         while let Some(plugin) = self.plugins.pop() {
             self.unload_one(plugin);
         }
@@ -700,6 +682,7 @@ impl NativePluginManager {
 
     /// Unloads every plugin belonging to `mod_id` (reverse load order), leaving the others.
     pub fn unload_mod(&mut self, mod_id: &str) {
+        self.bind_current_thread();
         let mut idx = self.plugins.len();
         while idx > 0 {
             idx -= 1;
@@ -1003,6 +986,86 @@ fn call_tick_guarded(
     }
 }
 
+/// Validates a plugin-populated `FablexPluginVTable` header (`struct_size` >= `MIN_REQUIRED_SIZE`
+/// and `abi_major` / `abi_minor` compatibility).
+pub(crate) fn validate_plugin_vtable_header(
+    mod_id: &str,
+    vtable: &FablexPluginVTable,
+) -> Result<(), String> {
+    if (vtable.struct_size as usize) < FablexPluginVTable::MIN_REQUIRED_SIZE {
+        return Err(format!(
+            "plugin vtable struct_size {} is too small for '{mod_id}' (expected >= {})",
+            vtable.struct_size,
+            FablexPluginVTable::MIN_REQUIRED_SIZE
+        ));
+    }
+    match check_abi_for_host(vtable.abi_major, vtable.abi_minor) {
+        AbiCompatibility::Compatible => Ok(()),
+        AbiCompatibility::PluginTooOld => Err(format!(
+            "incompatible plugin ABI {}.{} for '{mod_id}' (host supports {}.{}..={}.{}): update the mod",
+            vtable.abi_major,
+            vtable.abi_minor,
+            FABLEX_ABI_MIN_MAJOR,
+            FABLEX_ABI_MIN_MINOR,
+            FABLEX_ABI_MAJOR,
+            FABLEX_ABI_MINOR
+        )),
+        AbiCompatibility::HostTooOld => Err(format!(
+            "incompatible plugin ABI {}.{} for '{mod_id}' (host supports {}.{}..={}.{}): update FableExt",
+            vtable.abi_major,
+            vtable.abi_minor,
+            FABLEX_ABI_MIN_MAJOR,
+            FABLEX_ABI_MIN_MINOR,
+            FABLEX_ABI_MAJOR,
+            FABLEX_ABI_MINOR
+        )),
+    }
+}
+
+/// Invokes an arbitrary host -> native plugin callback closure under `CrumbGuard` + C SEH
+/// attribution (`fablex_seh_call_ptr1` or `sledgehammer_seh::call_ptr1` on Windows).
+pub(crate) fn call_closure_seh_guarded<F: FnOnce() -> i32>(
+    mod_id_c: &CString,
+    site_c: &std::ffi::CStr,
+    f: F,
+) -> i32 {
+    unsafe extern "C" fn trampoline<F: FnOnce() -> i32>(raw: *mut c_void) -> i32 {
+        if raw.is_null() {
+            return FablexStatus::ErrInternal.as_i32();
+        }
+        // SAFETY: `raw` points to stack-owned `Option<F>` valid for this single synchronous call.
+        let slot = unsafe { &mut *raw.cast::<Option<F>>() };
+        let Some(cb) = slot.take() else {
+            return FablexStatus::ErrInternal.as_i32();
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb))
+            .unwrap_or(FablexStatus::ErrInternal.as_i32())
+    }
+    let mut slot: Option<F> = Some(f);
+    let slot_ptr: *mut Option<F> = &mut slot;
+    call_ptr1_guarded(mod_id_c, site_c, Some(trampoline::<F>), slot_ptr.cast())
+}
+
+pub(crate) fn catch_host_status<F: FnOnce() -> FablexStatus>(f: F) -> FablexStatus {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(FablexStatus::ErrInternal)
+}
+
+pub(crate) fn catch_host_ptr<F: FnOnce() -> *const c_void>(f: F) -> *const c_void {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(core::ptr::null())
+}
+
+pub(crate) fn catch_host_bool<F: FnOnce() -> bool>(f: F) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or(false)
+}
+
+/// Checks frame-thread affinity when `host_ctx` is non-null.
+pub(crate) unsafe fn check_frame_thread_if_ctx(host_ctx: *mut c_void) -> Result<(), FablexStatus> {
+    if let Some(ctx) = unsafe { host_ctx_ref(host_ctx) } {
+        ctx.interop_state.check_frame_thread()?;
+    }
+    Ok(())
+}
+
 unsafe fn host_ctx_ref<'a>(raw: *mut c_void) -> Option<&'a NativeHostContext> {
     if raw.is_null() {
         return None;
@@ -1017,36 +1080,38 @@ unsafe extern "C" fn host_log(
     level: FablexLogLevel,
     msg: FablexStr,
 ) -> FablexStatus {
-    let Ok(m) = (unsafe { mod_id.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Ok(text) = (unsafe { msg.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let level_str = match level {
-        FablexLogLevel::Trace => {
-            info!(target: "fablex_native_mod_log", mod_id = m, "{text}");
-            "trace"
-        }
-        FablexLogLevel::Debug => {
-            info!(target: "fablex_native_mod_log", mod_id = m, "{text}");
-            "debug"
-        }
-        FablexLogLevel::Info => {
-            info!(target: "fablex_native_mod_log", mod_id = m, "{text}");
-            "info"
-        }
-        FablexLogLevel::Warn => {
-            warn!(target: "fablex_native_mod_log", mod_id = m, "{text}");
-            "warn"
-        }
-        FablexLogLevel::Error => {
-            error!(target: "fablex_native_mod_log", mod_id = m, "{text}");
-            "error"
-        }
-    };
-    crate::runtime_log::enqueue_mod_log("native", m, level_str, text);
-    FablexStatus::Ok
+    catch_host_status(|| {
+        let Ok(m) = (unsafe { mod_id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(text) = (unsafe { msg.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let level_str = match level {
+            FablexLogLevel::Trace => {
+                info!(target: "fablex_native_mod_log", mod_id = m, "{text}");
+                "trace"
+            }
+            FablexLogLevel::Debug => {
+                info!(target: "fablex_native_mod_log", mod_id = m, "{text}");
+                "debug"
+            }
+            FablexLogLevel::Info => {
+                info!(target: "fablex_native_mod_log", mod_id = m, "{text}");
+                "info"
+            }
+            FablexLogLevel::Warn => {
+                warn!(target: "fablex_native_mod_log", mod_id = m, "{text}");
+                "warn"
+            }
+            FablexLogLevel::Error => {
+                error!(target: "fablex_native_mod_log", mod_id = m, "{text}");
+                "error"
+            }
+        };
+        crate::runtime_log::enqueue_mod_log("native", m, level_str, text);
+        FablexStatus::Ok
+    })
 }
 
 unsafe extern "C" fn host_emit_event(
@@ -1055,21 +1120,26 @@ unsafe extern "C" fn host_emit_event(
     topic: FablexStr,
     json_payload: FablexStr,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Ok(topic_str) = (unsafe { topic.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Ok(payload_str) = (unsafe { json_payload.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let payload: serde_json::Value = serde_json::from_str(payload_str)
-        .unwrap_or_else(|_| serde_json::Value::String(payload_str.to_string()));
-    match ctx.event_bus.emit(topic_str, &payload) {
-        Ok(_) => FablexStatus::Ok,
-        Err(_) => FablexStatus::ErrInvalidArg,
-    }
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let Ok(topic_str) = (unsafe { topic.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(payload_str) = (unsafe { json_payload.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let payload: serde_json::Value = serde_json::from_str(payload_str)
+            .unwrap_or_else(|_| serde_json::Value::String(payload_str.to_string()));
+        match ctx.event_bus.emit(topic_str, &payload) {
+            Ok(_) => FablexStatus::Ok,
+            Err(_) => FablexStatus::ErrInvalidArg,
+        }
+    })
 }
 
 unsafe extern "C" fn host_subscribe_event(
@@ -1080,40 +1150,51 @@ unsafe extern "C" fn host_subscribe_event(
     user_data: *mut c_void,
     out_handle: *mut FablexCallbackHandle,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Ok(topic_str) = (unsafe { topic.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Some(func) = cb else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let topic_owned = topic_str.to_string();
-    let ud = user_data as usize;
-    let Ok(sub_id) = ctx.event_bus.subscribe(
-        mod_str,
-        topic_str,
-        Arc::new(move |_topic, payload| {
-            let json = payload.to_string();
-            unsafe {
-                func(
-                    ud as *mut c_void,
-                    FablexStr::from_str(&topic_owned),
-                    FablexStr::from_str(&json),
-                );
-            }
-        }),
-    ) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    if !out_handle.is_null() {
-        unsafe { *out_handle = FablexCallbackHandle(sub_id) };
-    }
-    FablexStatus::Ok
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(mod_id_c) = CString::new(mod_str) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(topic_str) = (unsafe { topic.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Some(func) = cb else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let topic_owned = topic_str.to_string();
+        let ud = user_data as usize;
+        let Ok(sub_id) = ctx.event_bus.subscribe(
+            mod_str,
+            topic_str,
+            Arc::new(move |_topic, payload| {
+                let json = payload.to_string();
+                let _ = call_closure_seh_guarded(&mod_id_c, c"event_callback", || {
+                    unsafe {
+                        func(
+                            ud as *mut c_void,
+                            FablexStr::from_str(&topic_owned),
+                            FablexStr::from_str(&json),
+                        );
+                    }
+                    0
+                });
+            }),
+        ) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if !out_handle.is_null() {
+            unsafe { *out_handle = FablexCallbackHandle(sub_id) };
+        }
+        FablexStatus::Ok
+    })
 }
 
 unsafe extern "C" fn host_cosave_get(
@@ -1124,21 +1205,27 @@ unsafe extern "C" fn host_cosave_get(
     buf_cap: usize,
     out_len: *mut usize,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let (Ok(mod_str), Ok(key_str)) = (unsafe { mod_id.as_str() }, unsafe { key.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(scoped) = store.scoped(mod_str) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    match scoped.get(key_str) {
-        Ok(Some(bytes)) => copy_bytes_two_call(bytes, out_buf, buf_cap, out_len),
-        Ok(None) => FablexStatus::ErrNotFound,
-        Err(_) => FablexStatus::ErrInvalidArg,
-    }
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let (Ok(mod_str), Ok(key_str)) = (unsafe { mod_id.as_str() }, unsafe { key.as_str() })
+        else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(scoped) = store.scoped(mod_str) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        match scoped.get(key_str) {
+            Ok(Some(bytes)) => unsafe { copy_bytes_two_call(bytes, out_buf, buf_cap, out_len) },
+            Ok(None) => FablexStatus::ErrNotFound,
+            Err(_) => FablexStatus::ErrInvalidArg,
+        }
+    })
 }
 
 unsafe extern "C" fn host_cosave_set(
@@ -1147,24 +1234,29 @@ unsafe extern "C" fn host_cosave_set(
     key: FablexStr,
     value: FablexBytes,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let (Ok(mod_str), Ok(key_str), Ok(bytes)) = (
-        unsafe { mod_id.as_str() },
-        unsafe { key.as_str() },
-        unsafe { value.as_slice() },
-    ) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let mut store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(mut scoped) = store.scoped_mut(mod_str) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    match scoped.set(key_str, bytes.to_vec()) {
-        Ok(()) => FablexStatus::Ok,
-        Err(_) => FablexStatus::ErrInvalidArg,
-    }
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let (Ok(mod_str), Ok(key_str), Ok(bytes)) = (
+            unsafe { mod_id.as_str() },
+            unsafe { key.as_str() },
+            unsafe { value.as_slice() },
+        ) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let mut store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut scoped) = store.scoped_mut(mod_str) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        match scoped.set(key_str, bytes.to_vec()) {
+            Ok(()) => FablexStatus::Ok,
+            Err(_) => FablexStatus::ErrInvalidArg,
+        }
+    })
 }
 
 unsafe extern "C" fn host_cosave_delete(
@@ -1172,21 +1264,27 @@ unsafe extern "C" fn host_cosave_delete(
     mod_id: FablexStr,
     key: FablexStr,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let (Ok(mod_str), Ok(key_str)) = (unsafe { mod_id.as_str() }, unsafe { key.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let mut store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(mut scoped) = store.scoped_mut(mod_str) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    match scoped.delete(key_str) {
-        Ok(true) => FablexStatus::Ok,
-        Ok(false) => FablexStatus::ErrNotFound,
-        Err(_) => FablexStatus::ErrInvalidArg,
-    }
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let (Ok(mod_str), Ok(key_str)) = (unsafe { mod_id.as_str() }, unsafe { key.as_str() })
+        else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let mut store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut scoped) = store.scoped_mut(mod_str) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        match scoped.delete(key_str) {
+            Ok(true) => FablexStatus::Ok,
+            Ok(false) => FablexStatus::ErrNotFound,
+            Err(_) => FablexStatus::ErrInvalidArg,
+        }
+    })
 }
 
 unsafe extern "C" fn host_get_config_toml(
@@ -1196,17 +1294,19 @@ unsafe extern "C" fn host_get_config_toml(
     buf_cap: usize,
     out_len: *mut usize,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let guard = ctx.merged_configs.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(toml_str) = guard.get(mod_str) else {
-        return FablexStatus::ErrNotFound;
-    };
-    copy_bytes_two_call(toml_str.as_bytes(), out_buf, buf_cap, out_len)
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let guard = ctx.merged_configs.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(toml_str) = guard.get(mod_str) else {
+            return FablexStatus::ErrNotFound;
+        };
+        unsafe { copy_bytes_two_call(toml_str.as_bytes(), out_buf, buf_cap, out_len) }
+    })
 }
 
 unsafe extern "C" fn host_query_domain(
@@ -1214,25 +1314,27 @@ unsafe extern "C" fn host_query_domain(
     domain_id: u32,
     min_version: u32,
 ) -> *const c_void {
-    let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
-        return core::ptr::null();
-    };
-    if min_version > FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 {
-        return core::ptr::null();
-    }
-    let Some(dom) = FablexDomainId::from_u32(domain_id) else {
-        return core::ptr::null();
-    };
-    let idx = match dom {
-        FablexDomainId::Character => 0,
-        FablexDomainId::Ui => 1,
-        FablexDomainId::Economy => 2,
-        FablexDomainId::NpcSocial => 3,
-        FablexDomainId::Combat => 4,
-        FablexDomainId::World => 5,
-    };
-    let _ = ctx.domain_available[idx];
-    core::ptr::null()
+    catch_host_ptr(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return core::ptr::null();
+        };
+        if min_version > FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 {
+            return core::ptr::null();
+        }
+        let Some(dom) = FablexDomainId::from_u32(domain_id) else {
+            return core::ptr::null();
+        };
+        let idx = match dom {
+            FablexDomainId::Character => 0,
+            FablexDomainId::Ui => 1,
+            FablexDomainId::Economy => 2,
+            FablexDomainId::NpcSocial => 3,
+            FablexDomainId::Combat => 4,
+            FablexDomainId::World => 5,
+        };
+        let _ = ctx.domain_available[idx];
+        core::ptr::null()
+    })
 }
 
 unsafe extern "C" fn host_actuate(
@@ -1244,41 +1346,46 @@ unsafe extern "C" fn host_actuate(
     buf_cap: usize,
     out_len: *mut usize,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let (Ok(mod_str), Ok(name_str), Ok(args_str)) = (
-        unsafe { mod_id.as_str() },
-        unsafe { name.as_str() },
-        unsafe { args_json.as_str() },
-    ) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let args: serde_json::Value = if args_str.trim().is_empty() {
-        serde_json::json!({})
-    } else {
-        let Ok(parsed) = serde_json::from_str(args_str) else {
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        parsed
-    };
-    let outcome = match &ctx.actuator {
-        Some(f) => f(mod_str, name_str, &args),
-        None => {
-            let persistence = fablex_bridge_api::ActuatorKind::parse(name_str)
-                .map_or(fablex_bridge_api::PersistenceClass::Ephemeral, |k| {
-                    k.default_persistence()
-                });
-            fablex_bridge_api::ActuatorOutcome::unavailable(
-                persistence,
-                format!("actuator '{name_str}' is unavailable in this host context"),
-            )
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
         }
-    };
-    let Ok(bytes) = serde_json::to_vec(&outcome) else {
-        return FablexStatus::ErrInternal;
-    };
-    unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+        let (Ok(mod_str), Ok(name_str), Ok(args_str)) = (
+            unsafe { mod_id.as_str() },
+            unsafe { name.as_str() },
+            unsafe { args_json.as_str() },
+        ) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let args: serde_json::Value = if args_str.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            let Ok(parsed) = serde_json::from_str(args_str) else {
+                return FablexStatus::ErrInvalidArg;
+            };
+            parsed
+        };
+        let outcome = match &ctx.actuator {
+            Some(f) => f(mod_str, name_str, &args),
+            None => {
+                let persistence = fablex_bridge_api::ActuatorKind::parse(name_str)
+                    .map_or(fablex_bridge_api::PersistenceClass::Ephemeral, |k| {
+                        k.default_persistence()
+                    });
+                fablex_bridge_api::ActuatorOutcome::unavailable(
+                    persistence,
+                    format!("actuator '{name_str}' is unavailable in this host context"),
+                )
+            }
+        };
+        let Ok(bytes) = serde_json::to_vec(&outcome) else {
+            return FablexStatus::ErrInternal;
+        };
+        unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+    })
 }
 
 pub(crate) unsafe fn copy_bytes_two_call(
@@ -1924,5 +2031,134 @@ mod config_merge_tests {
             missing_err.contains("fablex_test_helper_279.dll"),
             "missing helper error must name the helper DLL: {missing_err}"
         );
+    }
+
+    #[test]
+    fn uninitialized_plugin_vtable_header_is_rejected() {
+        use fablex_abi::FablexPluginVTable;
+        let uninit = FablexPluginVTable::uninitialized_header();
+        let err = super::validate_plugin_vtable_header("forgot_out_vtable", &uninit).unwrap_err();
+        assert!(err.contains("struct_size 0 is too small"), "{err}");
+
+        let valid = FablexPluginVTable::empty();
+        assert!(super::validate_plugin_vtable_header("ok_plugin", &valid).is_ok());
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn host_api_catches_panics_and_enforces_frame_thread_affinity() {
+        use fablex_abi::{FablexHostApi, FablexLogLevel, FablexStatus, FablexStr};
+        use fablex_bridge_api::LeaseService;
+        use fablex_scene::PipelineRegistry;
+        use fablex_script::{EventBus, InteropRegistry};
+        use fablex_sdk::CoSaveStore;
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        use super::{NativeHostContext, NativePluginManager};
+
+        let mut configs = BTreeMap::new();
+        configs.insert("worker_mod".to_owned(), "rate = 5\n".to_owned());
+        let mgr = NativePluginManager::new(NativeHostContext {
+            event_bus: Arc::new(EventBus::new()),
+            cosave: Arc::new(Mutex::new(CoSaveStore::new())),
+            merged_configs: Mutex::new(configs),
+            domain_available: [false; 6],
+            interop: Arc::new(InteropRegistry::new()),
+            leases: Arc::new(LeaseService::new()),
+            morphs: crate::native_morphs::test_morph_host(),
+            pipelines: Arc::new(PipelineRegistry::new()),
+            interop_state: crate::native_interop::NativeInteropState::default(),
+            pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            actuator: Some(Arc::new(|_, _, _| panic!("simulated actuator panic"))),
+        });
+        let api: FablexHostApi = *mgr.host_api_for_tests();
+        let s = FablexStr::from_str;
+
+        // 1. Panicking actuator on the frame thread is caught and converted to ErrInternal.
+        let mut len = 0usize;
+        let panic_st = unsafe {
+            (api.actuate.unwrap())(
+                api.host_ctx,
+                s("worker_mod"),
+                s("AdjustGold"),
+                s("{}"),
+                core::ptr::null_mut(),
+                0,
+                &mut len,
+            )
+        };
+        assert_eq!(panic_st, FablexStatus::ErrInternal);
+
+        // 2. Off-thread calls: thread-safe functions succeed, frame-thread-only functions return ErrConflict.
+        let api_copy = api;
+        let raw_ctx = api_copy.host_ctx as usize;
+        std::thread::spawn(move || {
+            let ctx = raw_ctx as *mut core::ffi::c_void;
+            // Thread-safe: log, get_config_toml, query_domain, has_capability, query_interface, get_build_info.
+            assert_eq!(
+                unsafe {
+                    (api_copy.log.unwrap())(ctx, s("worker_mod"), FablexLogLevel::Info, s("hi"))
+                },
+                FablexStatus::Ok
+            );
+            let mut cfg_len = 0usize;
+            assert_eq!(
+                unsafe {
+                    (api_copy.get_config_toml.unwrap())(
+                        ctx,
+                        s("worker_mod"),
+                        core::ptr::null_mut(),
+                        0,
+                        &mut cfg_len,
+                    )
+                },
+                FablexStatus::ErrBufferTooSmall
+            );
+            assert!(cfg_len > 0);
+            assert!(unsafe { (api_copy.query_domain.unwrap())(ctx, 1, 1) }.is_null());
+            let _ = unsafe { (api_copy.has_capability.unwrap())(ctx, s("core.interop")) };
+            assert!(unsafe { (api_copy.query_interface.unwrap())(ctx, s("a/b"), s("")) }.is_null());
+            let mut bi_len = 0usize;
+            assert_eq!(
+                unsafe {
+                    (api_copy.get_build_info.unwrap())(ctx, core::ptr::null_mut(), 0, &mut bi_len)
+                },
+                FablexStatus::ErrBufferTooSmall
+            );
+
+            // Frame-thread-only calls must fail closed with ErrConflict off-thread.
+            assert_eq!(
+                unsafe { (api_copy.emit_event.unwrap())(ctx, s("worker_mod"), s("t"), s("{}")) },
+                FablexStatus::ErrConflict
+            );
+            assert_eq!(
+                unsafe {
+                    (api_copy.cosave_get.unwrap())(
+                        ctx,
+                        s("worker_mod"),
+                        s("k"),
+                        core::ptr::null_mut(),
+                        0,
+                        &mut cfg_len,
+                    )
+                },
+                FablexStatus::ErrConflict
+            );
+            assert_eq!(
+                unsafe { (api_copy.lease_release.unwrap())(ctx, s("worker_mod"), 1) },
+                FablexStatus::ErrConflict
+            );
+            assert_eq!(
+                unsafe { (api_copy.morph_clear.unwrap())(ctx, s("worker_mod"), 1, s("")) },
+                FablexStatus::ErrConflict
+            );
+            assert_eq!(
+                unsafe { (api_copy.pipeline_remove.unwrap())(ctx, s("worker_mod"), 1) },
+                FablexStatus::ErrConflict
+            );
+        })
+        .join()
+        .expect("worker thread must not panic");
     }
 }

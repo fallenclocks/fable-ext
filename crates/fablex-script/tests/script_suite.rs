@@ -933,3 +933,52 @@ fn entry_script_linked_outside_the_mod_is_refused() {
     );
     assert!(!host.logs().iter().any(|l| l.message == "outside"));
 }
+
+#[test]
+fn drop_in_lua_mod_auto_discovers_scripts_init_lua_without_tiers_declaration() {
+    let tmp = TempDir::new().unwrap();
+    let mod_dir = tmp.path().join("dropin_init");
+    std::fs::create_dir_all(mod_dir.join("scripts")).unwrap();
+    std::fs::write(
+        mod_dir.join("scripts/init.lua"),
+        "DROPIN_BOOTED = 42\nfablex.log.info('dropin init loaded')\n",
+    )
+    .unwrap();
+
+    // Minimal 4-field manifest omitting abi_version and tiers completely.
+    let mf = ModManifest::from_json_value(
+        json!({
+            "schema_version": 1,
+            "mod_id": "dropin_init",
+            "name": "Drop-In Init",
+            "version": "1.0.0"
+        }),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        fablex_script::default_entry_script(&mod_dir),
+        Some("scripts/init.lua")
+    );
+
+    let host = ScriptHost::with_mock_bridge();
+    host.load_resolved_mods(
+        &[ResolvedMod {
+            mod_id: "dropin_init".to_owned(),
+            priority: 0,
+            manifest: mf,
+            mod_dir: Some(mod_dir),
+            real_path: None,
+            source_mod_name: None,
+        }],
+        None,
+    );
+
+    assert!(!host.is_quarantined("dropin_init"));
+    assert_eq!(
+        host.eval_json_in_mod("dropin_init", "probe", "return DROPIN_BOOTED")
+            .unwrap(),
+        json!(42)
+    );
+}

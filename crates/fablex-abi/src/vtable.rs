@@ -65,7 +65,10 @@ pub struct FablexPipelineOutput {
     pub clamp_min: f64,
     /// Upper clamp bound when `clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MAX != 0`.
     pub clamp_max: f64,
-    /// Optional UTF-8 veto reason string (borrowed for the callback; copied by host).
+    /// Optional UTF-8 veto reason string copied by the host immediately after the callback returns.
+    ///
+    /// MUST reference storage that remains alive past `return` (for example a static literal,
+    /// plugin-owned field, or thread-local buffer — NEVER a callback-local stack temporary).
     pub veto_reason: FablexStr,
 }
 
@@ -106,10 +109,11 @@ pub type FablexPipelineCallbackFn = Option<
     ),
 >;
 
-/// Stable `1.0` host API vtable supplied by `fablex-stage` to Tier 3 native plugins.
+/// Pre-1.0 (`0.x`) C ABI host vtable supplied by `fablex-stage` to Tier 3 native plugins.
 ///
-/// Consumers MUST validate `struct_size >= sizeof(FablexHostApi)` at offset 0 and
-/// check ABI compatibility (`abi_major` / `abi_minor`) before dereferencing fields.
+/// Consumers MUST validate offset-0 `struct_size` before forming references or reading fields
+/// (`struct_size >= sizeof(FablexHostApi)` while `abi_major == 0` with exact `abi_minor` match;
+/// prefix `struct_size` check once `abi_major >= 1`) and verify ABI compatibility.
 ///
 /// The host keeps this table and `host_ctx` valid and unchanged from `fablex_plugin_entry`
 /// until the plugin's `on_unload` returns, so a plugin may store the pointer and call host
@@ -123,14 +127,15 @@ pub type FablexPipelineCallbackFn = Option<
 /// time). Do not rely on which OS thread the frame thread is: today it is driven by DX12
 /// `Present`, and may switch to a `game.update` hook once verified in game.
 ///
-/// Native function hook detours installed via `install_hook` run on **whichever game thread calls
+/// Native function hook detours installed via `hook_install` run on **whichever game thread calls
 /// the hooked function**, which may be a worker or simulation thread concurrently with the frame
 /// thread.
 ///
-/// **Calling host functions off the frame thread:** `log` is safe to call from any thread
-/// (non-blocking bounded queue). All other `FablexHostApi` functions MUST be called from the
-/// frame thread only; synchronize worker-thread results back into `on_tick` until a frame-thread
-/// task-queue host function is available.
+/// **Calling host functions off the frame thread:** `log`, `resolve_id`, `resolve_field`,
+/// `get_build_info`, `get_config_toml`, `has_capability`, `query_interface`, and `query_domain`
+/// are thread-safe and may be called from any thread. All other `FablexHostApi` functions MUST
+/// be called on the active frame/callback thread; off-thread calls are rejected with
+/// [`FablexStatus::ErrConflict`].
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct FablexHostApi {
@@ -632,6 +637,10 @@ pub struct FablexPluginVTable {
 }
 
 impl FablexPluginVTable {
+    /// Minimum prefix size in bytes required by the host through `on_unload`.
+    pub const MIN_REQUIRED_SIZE: usize = core::mem::offset_of!(Self, on_unload)
+        + core::mem::size_of::<Option<unsafe extern "C" fn(*mut c_void) -> FablexStatus>>();
+
     /// Creates an empty `FablexPluginVTable` with `struct_size` and ABI versions
     /// populated and all pointers/callbacks initialized to `NULL`/`None`.
     #[must_use]
@@ -640,6 +649,25 @@ impl FablexPluginVTable {
             struct_size: core::mem::size_of::<Self>() as u32,
             abi_major: FABLEX_ABI_MAJOR,
             abi_minor: FABLEX_ABI_MINOR,
+            plugin_ctx: core::ptr::null_mut(),
+            mod_id: FablexStr::empty(),
+            on_register: None,
+            on_world_pre_init: None,
+            on_world_ready: None,
+            on_tick: None,
+            on_unload: None,
+        }
+    }
+
+    /// Creates a zero-header `FablexPluginVTable` (`struct_size = 0`, `abi_major = 0`,
+    /// `abi_minor = 0`) for hosts passing `out_vtable` into `fablex_plugin_entry`, so a plugin
+    /// that forgets to populate `out_vtable` is deterministically rejected.
+    #[must_use]
+    pub const fn uninitialized_header() -> Self {
+        Self {
+            struct_size: 0,
+            abi_major: 0,
+            abi_minor: 0,
             plugin_ctx: core::ptr::null_mut(),
             mod_id: FablexStr::empty(),
             on_register: None,

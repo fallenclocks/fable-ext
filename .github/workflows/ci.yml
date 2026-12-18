@@ -138,6 +138,7 @@ jobs:
           cargo run -p fablex-cli -- codegen --check
           tmp_c="$(mktemp --suffix=.c)"
           tmp_cpp="$(mktemp --suffix=.cpp)"
+          tmp_bin="$(mktemp)"
           cat <<'EOF' > "$tmp_c"
           #include "sdk-types/fablex_sdk.h"
           int main(void) {
@@ -147,16 +148,20 @@ jobs:
           }
           EOF
           cat <<'EOF' > "$tmp_cpp"
-          #include "sdk-types/fablex_sdk.h"
+          #include "sdk-types/fablex.hpp"
           int main() {
             FablexHostApi host{};
             FablexPluginVTable vt{};
-            return static_cast<int>(sizeof(host) + sizeof(vt) - sizeof(host) - sizeof(vt));
+            fablex::Host wrapper(&host, "ci_mod");
+            return static_cast<int>(sizeof(host) + sizeof(vt) - sizeof(host) - sizeof(vt)) +
+                   (wrapper.valid() ? 0 : 1);
           }
           EOF
           gcc -std=c11 -Wall -Wextra -Werror -I. -fsyntax-only "$tmp_c"
-          g++ -std=c++17 -Wall -Wextra -Werror -I. -fsyntax-only "$tmp_cpp"
-          rm -f "$tmp_c" "$tmp_cpp"
+          g++ -std=c++17 -Wall -Wextra -Werror -I. -Isdk-types -fsyntax-only "$tmp_cpp"
+          g++ -std=c++17 -Wall -Wextra -Werror -Isdk-types sdk-types/tests/cpp/fablex_hpp_test.cpp -o "$tmp_bin"
+          "$tmp_bin"
+          rm -f "$tmp_c" "$tmp_cpp" "$tmp_bin"
 
       - name: Verify SDK crates package cleanly (cargo publish --dry-run, #282)
         if: runner.os == 'Linux'

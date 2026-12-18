@@ -1737,6 +1737,19 @@ impl ScriptHost {
     }
 }
 
+/// Conventional entry-script paths probed when `manifest.json` omits `tiers.scripts`.
+pub const DEFAULT_ENTRY_SCRIPTS: &[&str] = &["scripts/main.lua", "scripts/init.lua"];
+
+/// Returns the first conventional entry script (`scripts/main.lua` or `scripts/init.lua`)
+/// found inside `mod_dir`, if any.
+#[must_use]
+pub fn default_entry_script(mod_dir: &Path) -> Option<&'static str> {
+    DEFAULT_ENTRY_SCRIPTS
+        .iter()
+        .copied()
+        .find(|rel| mod_dir.join(rel).is_file())
+}
+
 fn has_any_entry_scripts(resolved: &ResolvedMod) -> bool {
     if let Some(ref tiers) = resolved.manifest.tiers {
         if !tiers.scripts.is_empty() {
@@ -1744,7 +1757,7 @@ fn has_any_entry_scripts(resolved: &ResolvedMod) -> bool {
         }
     }
     if let Some(ref dir) = resolved.mod_dir {
-        if dir.join("scripts/main.lua").is_file() {
+        if default_entry_script(dir).is_some() {
             return true;
         }
     }
@@ -1780,8 +1793,10 @@ fn collect_entry_scripts(spec: &RegisteredModSpec) -> Result<Vec<(String, String
             }
         }
     }
-    if rel_paths.is_empty() && mod_dir.join("scripts/main.lua").is_file() {
-        rel_paths.push("scripts/main.lua".to_owned());
+    if rel_paths.is_empty() {
+        if let Some(entry) = default_entry_script(mod_dir) {
+            rel_paths.push(entry.to_owned());
+        }
     }
 
     let mut out = Vec::with_capacity(rel_paths.len());

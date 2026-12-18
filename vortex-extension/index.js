@@ -7,10 +7,12 @@ const path = require('path');
 const { actions, selectors, util } = require('vortex-api');
 const check = require('./lib/check');
 const doctor = require('./lib/doctor');
+const installer = require('./lib/installer');
+const logs = require('./lib/logs');
 const nexus = require('./lib/nexus');
 const { runCheck, runDoctor } = require('./lib/runner');
 
-const MODS_FOLDER = 'FableExtMods'; // same layout as mo2-plugin/game_fable.py
+const MODS_FOLDER = installer.MODS_FOLDER; // same layout as mo2-plugin/game_fable.py
 const NOTIF_ID = 'fablex-diagnostics';
 
 function settingsFile() {
@@ -26,6 +28,31 @@ function saveSettings(s) {
 
 function main(context) {
   let last = { diagnostics: [], problems: [], at: null };
+
+  // Zero-step archive installer: normalizes `<mod_id>/manifest.json`, wrapper folders,
+  // root-level `manifest.json`, and the FableExt runtime archive (`version.dll` -> game root,
+  // `FableExtMods/...` -> `FableExtMods/...`).
+  if (typeof context.registerInstaller === 'function') {
+    context.registerInstaller(
+      'fablex-mod-installer',
+      25,
+      (files, gameId) => Promise.resolve(installer.detectSupported(files, gameId)),
+      (files, destinationPath, _gameId) => {
+        let manifestJsonText = '';
+        const rootMf = (files || []).find((f) => installer.normalizeRelPath(f).toLowerCase() === 'manifest.json');
+        if (rootMf && destinationPath) {
+          try {
+            manifestJsonText = fs.readFileSync(path.join(destinationPath, rootMf), 'utf8');
+          } catch (_) {
+            // fall back to destination folder hint
+          }
+        }
+        const modIdHint = destinationPath ? path.basename(destinationPath, path.extname(destinationPath)) : '';
+        const instructions = installer.planInstall(files, { manifestJsonText, modIdHint });
+        return Promise.resolve({ instructions });
+      },
+    );
+  }
 
   const gameInfo = (state) => {
     const gameId = selectors.activeGameId(state);
@@ -89,6 +116,17 @@ function main(context) {
     if (!res) { context.api.sendNotification({ type: 'info', message: 'Select Fable as the active game to run the FableExt doctor.', displayMS: 4000 }); return; }
     const text = res.report ? doctor.formatDoctorText(res.report) : `${res.problem.short}\n${res.problem.long}`;
     context.api.showDialog(res.report && !doctor.problemChecks(res.report).length ? 'info' : 'error', 'FableExt doctor', { text }, [{ label: 'Close' }]);
+  }, () => check.isFableGame(selectors.activeGameId(context.api.getState())));
+
+  // Zero-CLI plain-text log viewer in the Mods page toolbar.
+  context.registerAction('mod-icons', 302, 'log', {}, 'View FableExt Log', () => {
+    const info = gameInfo(context.api.getState());
+    if (!info) {
+      context.api.sendNotification({ type: 'info', message: 'Select Fable as the active game to view FableExt logs.', displayMS: 4000 });
+      return;
+    }
+    const res = logs.readPlainLogText({ modsDir: info.modsDir, fsLike: fs });
+    context.api.showDialog('info', 'FableExt Runtime Log', { text: `${res.source}\n\n${res.text}` }, [{ label: 'Close' }]);
   }, () => check.isFableGame(selectors.activeGameId(context.api.getState())));
 
   // On-demand action in the Mods page toolbar.
@@ -161,4 +199,4 @@ function main(context) {
   return true;
 }
 
-module.exports = { default: main };
+module.exports = { default: main, saveSettings };

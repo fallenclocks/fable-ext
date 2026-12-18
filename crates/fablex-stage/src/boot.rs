@@ -20,9 +20,9 @@
 //! Settings are read from the file only (not environment variables) because Steam drops the
 //! environment when it relaunches a game.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Default maximum bytes kept for parked (uninstalled) mod co-save data (16 MiB).
 pub const DEFAULT_COSAVE_PARKED_BYTES_MAX: usize = 16 * 1024 * 1024;
@@ -210,6 +210,8 @@ pub struct BootConfig {
     pub pipeline_winners: BTreeMap<String, String>,
     /// `[supervisor]`: mod fault supervision policy.
     pub supervisor: SupervisorConfig,
+    /// `[vfs] strict_format_check` (default `false`): refuse recognized ForzaTech containers with newer version bytes / TFIT-encrypted `.slt` instead of mounting with warning.
+    pub vfs_strict_format_check: bool,
 }
 
 /// Default for [`BootConfig::lua_frame_budget_us`] (2 ms).
@@ -251,6 +253,7 @@ impl Default for BootConfig {
             cosave_actor_limits: fablex_sdk::ActorLimits::default(),
             pipeline_winners: BTreeMap::new(),
             supervisor: SupervisorConfig::default(),
+            vfs_strict_format_check: false,
         }
     }
 }
@@ -395,6 +398,13 @@ impl BootConfig {
                 cfg.supervisor.forgive_frames = v;
             }
         }
+        if let Some(strict) = val
+            .get("vfs")
+            .and_then(|v| v.get("strict_format_check"))
+            .and_then(toml::Value::as_bool)
+        {
+            cfg.vfs_strict_format_check = strict;
+        }
         cfg
     }
 }
@@ -432,6 +442,79 @@ pub fn current_exe_file_name() -> String {
         .ok()
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_default()
+}
+
+/// Player-toggled disabled-mod list persisted under `<mods_dir>/_config/disabled_mods.toml`.
+pub const DISABLED_MODS_FILE: &str = "disabled_mods.toml";
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct DisabledModsDoc {
+    #[serde(default)]
+    disabled: Vec<String>,
+}
+
+/// Path to `<mods_dir>/_config/disabled_mods.toml`.
+#[must_use]
+pub fn disabled_mods_path(mods_dir: &Path) -> PathBuf {
+    mods_dir.join("_config").join(DISABLED_MODS_FILE)
+}
+
+/// Loads the player's disabled-mod set from `<mods_dir>/_config/disabled_mods.toml`.
+#[must_use]
+pub fn load_user_disabled_mods(mods_dir: &Path) -> BTreeSet<String> {
+    let path = disabled_mods_path(mods_dir);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return BTreeSet::new();
+    };
+    let Ok(doc) = toml::from_str::<DisabledModsDoc>(&raw) else {
+        return BTreeSet::new();
+    };
+    doc.disabled
+        .into_iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Atomically writes `disabled` to `<mods_dir>/_config/disabled_mods.toml`.
+pub fn save_user_disabled_mods(mods_dir: &Path, disabled: &BTreeSet<String>) -> Result<(), String> {
+    let path = disabled_mods_path(mods_dir);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let doc = DisabledModsDoc {
+        disabled: disabled.iter().cloned().collect(),
+    };
+    let mut text = String::from(
+        "# Managed by FableExt Mod Settings (F10). Mods listed here stay disabled at boot.\n",
+    );
+    let body =
+        toml::to_string_pretty(&doc).map_err(|e| format!("encode disabled_mods.toml: {e}"))?;
+    text.push_str(&body);
+    let tmp = path.with_extension("toml.tmp");
+    fs::write(&tmp, text.as_bytes()).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    if fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&path);
+        fs::rename(&tmp, &path).map_err(|e| format!("commit {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Updates whether `mod_id` is disabled for the next launch in `<mods_dir>/_config/disabled_mods.toml`.
+pub fn set_user_mod_disabled(
+    mods_dir: &Path,
+    mod_id: &str,
+    disabled: bool,
+) -> Result<BTreeSet<String>, String> {
+    fablex_sdk::validate_mod_id(mod_id).map_err(|e| e.to_string())?;
+    let mut set = load_user_disabled_mods(mods_dir);
+    if disabled {
+        set.insert(mod_id.to_owned());
+    } else {
+        set.remove(mod_id);
+    }
+    save_user_disabled_mods(mods_dir, &set)?;
+    Ok(set)
 }
 
 #[cfg(test)]
@@ -529,5 +612,21 @@ mod tests {
             BootConfig::parse("[boot]\ntick_source = \"bogus\"\n").tick_source,
             TickSource::Present
         );
+    }
+
+    #[test]
+    fn parses_vfs_strict_format_check_and_persists_disabled_mods_toml() {
+        assert!(!BootConfig::default().vfs_strict_format_check);
+        assert!(BootConfig::parse("[vfs]\nstrict_format_check = true\n").vfs_strict_format_check);
+        assert!(!BootConfig::parse("[vfs]\nstrict_format_check = false\n").vfs_strict_format_check);
+
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(load_user_disabled_mods(tmp.path()).is_empty());
+        let s1 = set_user_mod_disabled(tmp.path(), "broken_mod", true).unwrap();
+        assert!(s1.contains("broken_mod"));
+        assert_eq!(load_user_disabled_mods(tmp.path()), s1);
+        let s2 = set_user_mod_disabled(tmp.path(), "broken_mod", false).unwrap();
+        assert!(s2.is_empty());
+        assert!(load_user_disabled_mods(tmp.path()).is_empty());
     }
 }

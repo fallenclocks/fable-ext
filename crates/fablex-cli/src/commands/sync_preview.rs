@@ -973,6 +973,7 @@ pub fn execute(args: &SyncPreviewArgs) -> Result<(), String> {
                     sym.key.clone(),
                     IdEntry {
                         kind: sym.kind,
+                        tier: None,
                         description: String::new(),
                         signatures,
                         path_arg: None,

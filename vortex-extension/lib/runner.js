@@ -1,19 +1,31 @@
 'use strict';
-// Runs the CLI. Uses only node core modules, so it is testable without Vortex.
+// Runs the CLI (with a pure-JS fallback to `_runtime/logs/fablex.log` & `fablex.jsonl`
+// when `fablex` CLI is not installed). Uses only node core modules so it is testable without Vortex.
 
 const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const check = require('./check');
 const doctor = require('./doctor');
+const logs = require('./logs');
 
 function runCheck({ modsDir, explicitPath, includeWarnings = true, includeInfo = false, timeoutMs = 15000, env = process.env, exec = execFile }) {
   const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch (_) { return false; } };
   const { found, searched } = check.findBinary({ explicitPath, env }, isFile);
   if (!found) {
+    const fallback = modsDir
+      ? logs.diagnosticsFromRuntimeLogs({ modsDir, fsLike: fs, includeWarnings, includeInfo })
+      : { foundRuntimeLogs: false, diagnostics: [] };
+    if (fallback.foundRuntimeLogs) {
+      return Promise.resolve({
+        problems: [],
+        diagnostics: fallback.diagnostics,
+        fromRuntimeLogs: true,
+      });
+    }
     return Promise.resolve({
-      problems: [{ severity: 'warning', short: "FableExt CLI ('fablex') not found; conflict checks disabled",
-        long: `Searched: ${searched.slice(0, 8).join(', ')} ...\nSet cliPath in the extension settings file, set FABLEX_BIN, or add fablex to PATH. Mod folders are not searched, so a mod cannot substitute its own fablex.exe.` }],
+      problems: [{ severity: 'warning', short: "FableExt CLI ('fablex') not found; using post-launch runtime logs once Fable runs",
+        long: `Searched: ${searched.slice(0, 8).join(', ')} ...\nLaunch Fable once so FableExt writes _runtime/logs/fablex.log, or set cliPath / FABLEX_BIN for pre-launch checks. Mod folders are not searched, so a mod cannot substitute its own fablex.exe.` }],
       diagnostics: [],
     });
   }

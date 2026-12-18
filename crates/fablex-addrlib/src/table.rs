@@ -69,8 +69,9 @@ const TABLE_KEYS: [&str; 6] = [
     "min_reader",
 ];
 /// Keys of one ID this build knows.
-const ID_KEYS: [&str; 8] = [
+const ID_KEYS: [&str; 9] = [
     "kind",
+    "tier",
     "description",
     "signatures",
     "path_arg",
@@ -217,11 +218,44 @@ impl SuccessReturn {
 }
 
 /// Definition of one stable ID.
+/// Patch-day criticality tier of an ID in `fablex-ids.json`.
+///
+/// Separating critical `boot` hooks (`game.world_loaded`, `game.save_game`, `game.load_game`,
+/// `game.update`) from `common` shared mod IDs and optional `domain` RPG hooks lets patch-day
+/// hotfixes ship a 5-ID `boot` update first so 90%+ of data/Lua mods keep running while
+/// lower-tier signatures are verified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdTier {
+    /// Core lifecycle/tick hooks needed by FableExt itself on patch day.
+    Boot,
+    /// High-traffic shared gameplay/actor IDs used across general mods.
+    Common,
+    /// Optional `0.x-experimental` domain bridge IDs.
+    Domain,
+}
+
+impl IdTier {
+    /// Lowercase snake_case label matching `fablex-ids.json`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Boot => "boot",
+            Self::Common => "common",
+            Self::Domain => "domain",
+        }
+    }
+}
+
+/// One named game anchor in `fablex-ids.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdEntry {
     /// What the ID points at.
     pub kind: IdKind,
+    /// Optional patch-day criticality tier (`boot`, `common`, `domain`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier: Option<IdTier>,
     /// Short description for modders.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -876,6 +910,10 @@ fn read_id_tolerant(
         None => return Err("no \"kind\"".to_owned()),
     };
     let is_field = kind == IdKind::FieldOffset;
+    let tier: Option<IdTier> = match obj.get("tier") {
+        None | Some(Value::Null) => None,
+        Some(v) => serde_json::from_value(v.clone()).ok(),
+    };
     let description = obj
         .get("description")
         .and_then(Value::as_str)
@@ -951,6 +989,7 @@ fn read_id_tolerant(
     note_unknown_keys(obj, &ID_KEYS, "ids.*.", report);
     Ok(IdEntry {
         kind,
+        tier,
         description,
         signatures,
         path_arg,

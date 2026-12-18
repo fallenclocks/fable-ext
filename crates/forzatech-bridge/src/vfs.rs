@@ -545,23 +545,39 @@ pub fn validate_bxml_payload(bytes: &[u8]) -> BridgeResult<usize> {
     Ok(doc.root.tag.len())
 }
 
-/// Validates that `bytes` match the ForzaTech container magic claimed by `vpath`'s extension
-/// (`F-72` asset breaker mount-time check).
+/// Outcome of mount-time ForzaTech asset header validation under `[vfs] strict_format_check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetValidation {
+    /// Header matches a supported ForzaTech container version cleanly.
+    Valid,
+    /// Recognized container or encrypted `.slt` whose inner version/encryption is unverified
+    /// pre-launch; allowed with an `FX-W431` warning when `strict_format_check = false`.
+    Warn(String),
+}
+
+/// Validates that `bytes` match the ForzaTech container magic claimed by `vpath`'s extension,
+/// honoring `[vfs] strict_format_check`.
 ///
-/// Unknown extensions pass unconditionally; known ForzaTech extensions whose bytes do not
-/// match the expected [`forzatech_formats::AssetFormat`] return a descriptive error so the
-/// caller refuses to mount that single file and falls back to the game's own asset.
-pub fn validate_asset_magic(vpath: &str, bytes: &[u8]) -> Result<(), String> {
+/// Clear cross-format mismatches (for example arbitrary garbage or a PNG renamed `.bxml`) are
+/// always refused (`Err`), while recognized ForzaTech containers with a newer container version
+/// byte (e.g. `BXML` v3+) or TFIT-encrypted `.slt` databases return [`AssetValidation::Warn`]
+/// when `strict_format_check = false` and `Err` when `strict_format_check = true`.
+pub fn validate_asset_magic_with_policy(
+    vpath: &str,
+    bytes: &[u8],
+    strict_format_check: bool,
+) -> Result<AssetValidation, String> {
+    use forzatech_formats::bxml::{BXML_MAGIC, BXML_MAX_VERSION};
     use forzatech_formats::{detect_format, AssetFormat};
 
     let Some(ext) = vpath.rsplit('.').next().filter(|_| vpath.contains('.')) else {
-        return Ok(());
+        return Ok(AssetValidation::Valid);
     };
     let ext_lower = ext.to_ascii_lowercase();
     let (expected, detected) = match ext_lower.as_str() {
         "bxml" => (AssetFormat::Bxml, detect_format(bytes, None)),
         "str" => (AssetFormat::StrTable, detect_format(bytes, None)),
-        "slt" => (AssetFormat::SltSqlite, detect_format(bytes, None)),
+        "slt" => (AssetFormat::SltSqlite, detect_format(bytes, Some(vpath))),
         "minizip" => (AssetFormat::MiniZip, detect_format(bytes, None)),
         "zip" => (AssetFormat::ZipArchive, detect_format(bytes, Some(vpath))),
         "modelbin" => (AssetFormat::ModelBin, detect_format(bytes, Some(vpath))),
@@ -577,18 +593,61 @@ pub fn validate_asset_magic(vpath: &str, bytes: &[u8]) -> Result<(), String> {
             }
             (AssetFormat::SwatchBin, detect_format(bytes, Some(vpath)))
         }
-        _ => return Ok(()),
+        _ => return Ok(AssetValidation::Valid),
     };
+
+    if ext_lower == "slt" && detected == AssetFormat::SltEncryptedTfit {
+        if bytes.len() < 16 {
+            return Err(format!(
+                "asset '{vpath}' is too short ({} bytes) for a ForzaTech .slt database",
+                bytes.len()
+            ));
+        }
+        let msg = format!(
+            "asset '{vpath}' is a non-SQLite / TFIT-encrypted .slt container (pre-launch decoder unverified)"
+        );
+        return if strict_format_check {
+            Err(msg)
+        } else {
+            Ok(AssetValidation::Warn(msg))
+        };
+    }
+
     if detected != expected {
         return Err(format!(
             "asset '{vpath}' claims '.{ext_lower}' ({expected:?}) but content detected as {detected:?}"
         ));
     }
-    Ok(())
+
+    if ext_lower == "bxml" && bytes.len() >= 5 && bytes[..4] == BXML_MAGIC {
+        let ver = bytes[4];
+        if ver > BXML_MAX_VERSION {
+            let msg = format!(
+                "asset '{vpath}' carries BXML container version {ver} (pre-launch codec verified up to v{BXML_MAX_VERSION})"
+            );
+            return if strict_format_check {
+                Err(msg)
+            } else {
+                Ok(AssetValidation::Warn(msg))
+            };
+        }
+    }
+
+    Ok(AssetValidation::Valid)
 }
 
-/// Reads the header prefix of `disk_path` (up to 4 KiB) and runs [`validate_asset_magic`].
-pub fn validate_asset_file_format(vpath: &str, disk_path: &Path) -> Result<(), String> {
+/// Validates that `bytes` match the ForzaTech container magic claimed by `vpath`'s extension
+/// (`F-72` asset breaker mount-time check) using the default non-strict container policy.
+pub fn validate_asset_magic(vpath: &str, bytes: &[u8]) -> Result<(), String> {
+    validate_asset_magic_with_policy(vpath, bytes, false).map(|_| ())
+}
+
+/// Reads the header prefix of `disk_path` (up to 4 KiB) and runs [`validate_asset_magic_with_policy`].
+pub fn validate_asset_file_format_with_policy(
+    vpath: &str,
+    disk_path: &Path,
+    strict_format_check: bool,
+) -> Result<AssetValidation, String> {
     use std::io::Read;
     let mut file = fs::File::open(disk_path)
         .map_err(|e| format!("unable to open asset '{}': {e}", disk_path.display()))?;
@@ -597,7 +656,12 @@ pub fn validate_asset_file_format(vpath: &str, disk_path: &Path) -> Result<(), S
         .read(&mut buf)
         .map_err(|e| format!("unable to read asset '{}': {e}", disk_path.display()))?;
     buf.truncate(n);
-    validate_asset_magic(vpath, &buf)
+    validate_asset_magic_with_policy(vpath, &buf, strict_format_check)
+}
+
+/// Reads the header prefix of `disk_path` (up to 4 KiB) and runs [`validate_asset_magic`].
+pub fn validate_asset_file_format(vpath: &str, disk_path: &Path) -> Result<(), String> {
+    validate_asset_file_format_with_policy(vpath, disk_path, false).map(|_| ())
 }
 
 #[cfg(test)]

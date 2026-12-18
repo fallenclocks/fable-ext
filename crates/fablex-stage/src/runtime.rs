@@ -168,6 +168,8 @@ pub struct StageRuntime {
     exe_name: String,
     /// Diagnostic codes for each disabled mod (for `last_boot.json` and selftest).
     disabled_codes: BTreeMap<String, Vec<String>>,
+    /// Plain-English disable reason per disabled mod (for the F10 Mod Status page).
+    disabled_reasons: BTreeMap<String, String>,
     /// Effective boot safe mode for this session (`#277`).
     effective_safe_mode: BootSafeMode,
     /// `true` when the automatic boot-loop guard skipped native plugins (`#277`).
@@ -751,6 +753,7 @@ pub(crate) fn stage0_armed(
     // A failing mod is disabled together with its dependents; the rest still boot.
     // When `[boot] safe_mode = "no_mods"` is active, skip mod loading completely.
     let mut tx = TransactionLog::new();
+    let user_disabled_mods = crate::boot::load_user_disabled_mods(&mods_dir);
     let check_opts = SceneCheckOptions {
         available_domains: Some(domain_availability_map(&*bridge)),
         available_capabilities: Some(live_capabilities(&*bridge)),
@@ -759,6 +762,7 @@ pub(crate) fn stage0_armed(
             .clone()
             .or_else(|| gating_build_string(&identity.info)),
         pipeline_winners: boot_cfg.pipeline_winners.clone(),
+        excluded_mods: user_disabled_mods.clone(),
         ..SceneCheckOptions::default()
     };
     let check_opts_for_stage1 = check_opts.clone();
@@ -767,6 +771,7 @@ pub(crate) fn stage0_armed(
         load_order,
         disabled_mods,
         disabled_codes,
+        disabled_reasons,
         patched_documents,
         vfs,
         content_reg,
@@ -793,6 +798,7 @@ pub(crate) fn stage0_armed(
             BTreeSet::new(),
             BTreeMap::new(),
             BTreeMap::new(),
+            BTreeMap::new(),
             Default::default(),
             Default::default(),
             Vec::new(),
@@ -801,14 +807,25 @@ pub(crate) fn stage0_armed(
     } else {
         let isolated = check_with_isolation(&mods_dir, &check_opts);
         let outcome = isolated.outcome;
-        let disabled_mods: BTreeSet<String> =
+        let mut disabled_mods: BTreeSet<String> =
             isolated.disabled.iter().map(|d| d.mod_id.clone()).collect();
-        // Codes per disabled mod, for the self-test report and `last_boot.json`.
+        // Codes and plain-English reasons per disabled mod, for `last_boot.json`, self-test, and F10 Mod Status.
         let mut disabled_codes: BTreeMap<String, Vec<String>> = isolated
             .disabled
             .iter()
             .map(|d| (d.mod_id.clone(), d.codes.clone()))
             .collect();
+        let mut disabled_reasons: BTreeMap<String, String> = isolated
+            .disabled
+            .iter()
+            .map(|d| (d.mod_id.clone(), d.reason.clone()))
+            .collect();
+        for id in &user_disabled_mods {
+            if mods_dir.join(id).is_dir() && disabled_mods.insert(id.clone()) {
+                disabled_reasons
+                    .insert(id.clone(), "Disabled by player in Mod Settings".to_owned());
+            }
+        }
         for diag in &outcome.report.diagnostics {
             emit_log(
                 &mods_dir,
@@ -870,15 +887,13 @@ pub(crate) fn stage0_armed(
             let mut disabled_mods = disabled_mods;
             for id in &required.disabled {
                 if disabled_mods.insert(id.clone()) {
+                    let reason = "required address-library IDs did not resolve for this game build";
                     disabled_codes.insert(id.clone(), vec!["FX-E304".to_owned()]);
+                    disabled_reasons.insert(id.clone(), reason.to_owned());
                     emit_log(
                         &mods_dir,
                         cw,
-                        &mod_disabled_log_line(
-                            id,
-                            &["FX-E304".to_owned()],
-                            "required address-library IDs did not resolve for this game build",
-                        ),
+                        &mod_disabled_log_line(id, &["FX-E304".to_owned()], reason),
                     );
                 }
             }
@@ -890,6 +905,7 @@ pub(crate) fn stage0_armed(
             for disabled in &rerun.disabled {
                 if disabled_mods.insert(disabled.mod_id.clone()) {
                     disabled_codes.insert(disabled.mod_id.clone(), disabled.codes.clone());
+                    disabled_reasons.insert(disabled.mod_id.clone(), disabled.reason.clone());
                     emit_log(
                         &mods_dir,
                         cw,
@@ -927,6 +943,7 @@ pub(crate) fn stage0_armed(
             outcome.report.load_order,
             disabled_mods,
             disabled_codes,
+            disabled_reasons,
             outcome.patched_documents,
             outcome.vfs,
             outcome.content,
@@ -954,6 +971,7 @@ pub(crate) fn stage0_armed(
         &bridge,
         &mut tx,
         None,
+        boot_cfg.vfs_strict_format_check,
     ) {
         let report = tx.rollback(err.clone(), load_order.clone());
         bridge.shutdown();
@@ -1078,6 +1096,7 @@ pub(crate) fn stage0_armed(
         safety,
         exe_name,
         disabled_codes,
+        disabled_reasons,
         effective_safe_mode,
         boot_loop_guarded: loop_decision.boot_loop_guarded,
         boot_loop_unfinished_starts: loop_decision.prior_unfinished_starts,
@@ -1404,6 +1423,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
                         )
                     };
                     rt.disabled_codes.insert(id.clone(), codes.clone());
+                    rt.disabled_reasons.insert(id.clone(), reason.clone());
                     rt.log(&mod_disabled_log_line(&id, &codes, &reason));
                 }
                 break;
@@ -1459,11 +1479,19 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     update_crashwatch_snapshots(rt);
 
     // Optional mod settings menu (overlay window; native pause-menu adapter once one exists).
+    let menu_catalog = build_settings_mod_catalog(rt);
+    let build_label = format!(
+        "{} (steam_build_id={})",
+        rt.identity.info.exe_version, rt.identity.info.steam_build_id
+    );
     let (menu_outcome, menu_warning) = crate::settings_menu::install_from_config(
         &mods_dir,
         rt.flags.overlay_enabled,
         &rt.bridge,
         &script_host,
+        menu_catalog,
+        build_label,
+        Arc::clone(&rt.notices),
         None,
     );
     if let Some(w) = menu_warning {
@@ -1813,15 +1841,32 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     if let Some(ref mut reloader) = live.hot_reloader {
         let events = reloader.process_reloads(&live.script_host);
         for (mod_id, ok) in events {
+            let msg = if ok {
+                format!("Hot-reloaded Lua scripts for '{mod_id}'")
+            } else {
+                format!("Hot-reload failed for '{mod_id}'; previous version kept running")
+            };
             let line = serde_json::json!({
                 "code": if ok { "FX-I020" } else { "FX-E401" },
                 "level": if ok { "info" } else { "error" },
                 "component": "fablex-hot-reload",
                 "mod_id": mod_id,
                 "reloaded": ok,
+                "message": msg,
             })
             .to_string();
             emit_log(&rt.mods_dir, rt.crashwatch.as_ref(), &line);
+            rt.notices.push(
+                if ok { "FX-I020" } else { "FX-E401" },
+                Some(mod_id),
+                if ok {
+                    crate::notices::NoticeSeverity::Info
+                } else {
+                    crate::notices::NoticeSeverity::Error
+                },
+                msg,
+                rt.frames_ticked,
+            );
         }
     }
 
@@ -2246,6 +2291,7 @@ fn fire_world_ready_locked(rt: &mut StageRuntime, source: &str) {
         })
         .to_string(),
     );
+    live.native_plugins.bind_current_thread();
     let mut ctx = HookContext::new(HookPoint::WorldReady);
     live.script_host
         .dispatch_hook(&HookPoint::WorldReady, &mut ctx);
@@ -2631,6 +2677,7 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     };
 
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    live.native_plugins.bind_current_thread();
     let payload = serde_json::json!({ "save_path": save_path.to_string_lossy() });
     let mut save_ctx = HookContext::new(HookPoint::SaveWrite);
     save_ctx.data.insert(
@@ -3181,6 +3228,7 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     }
     rt.current_save = Some(save_path.to_path_buf());
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    live.native_plugins.bind_current_thread();
     // Leases are never saved: a loaded save starts with none (holders are told).
     live.script_host.reset_actor_state();
     // Rule 9: restore isolated mod content for installed mods; absent mods' items stay parked.
@@ -3424,54 +3472,59 @@ pub fn poll_hot_reloads_now() -> Vec<(String, bool)> {
     }
 }
 
+fn catch_c_i32<F: FnOnce() -> i32>(f: F) -> i32 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or(FablexStatus::ErrInternal.as_i32())
+}
+
 /// C ABI entry point called by `fablex-proxy` after the loader lock: runs Stage 0 only.
 /// Stage 1 follows at the first DX12 Present (or the fallback timer, or `fablex_tick`).
 #[no_mangle]
 pub extern "C" fn fablex_bootstrap() -> i32 {
-    match boot_stage0(None) {
+    catch_c_i32(|| match boot_stage0(None) {
         Ok(()) => FablexStatus::Ok.as_i32(),
         Err(err) => {
             error!("{err}");
             FablexStatus::ErrInternal.as_i32()
         }
-    }
+    })
 }
 
 /// C ABI per-frame tick for hosts that drive frames themselves (`dt_seconds` frame delta).
 /// Not needed in-game: the Present hook ticks the runtime.
 #[no_mangle]
 pub extern "C" fn fablex_tick(dt_seconds: f32) -> i32 {
-    tick_runtime(dt_seconds).as_i32()
+    catch_c_i32(|| tick_runtime(dt_seconds).as_i32())
 }
 
 /// C ABI graceful shutdown export.
 #[no_mangle]
 pub extern "C" fn fablex_shutdown() -> i32 {
-    shutdown_runtime().as_i32()
+    catch_c_i32(|| shutdown_runtime().as_i32())
 }
 
 /// C ABI predicate returning `1` once Stage 0 has completed (hooks and VFS live), else `0`.
 #[no_mangle]
 pub extern "C" fn fablex_is_bootstrapped() -> i32 {
-    i32::from(boot_stage() >= BootStage::Stage0)
+    std::panic::catch_unwind(|| i32::from(boot_stage() >= BootStage::Stage0)).unwrap_or(0)
 }
 
 /// C ABI boot stage: `0` not booted, `1` Stage 0 done, `2` Stage 1 done (mods running).
 #[no_mangle]
 pub extern "C" fn fablex_boot_stage() -> i32 {
-    i32::from(BOOT_STAGE.load(Ordering::Acquire))
+    std::panic::catch_unwind(|| i32::from(BOOT_STAGE.load(Ordering::Acquire))).unwrap_or(0)
 }
 
 /// C ABI count of runtime ticks since Stage 1 (lets test hosts check the Present path).
 #[no_mangle]
 pub extern "C" fn fablex_frames_ticked() -> u64 {
-    frames_ticked()
+    std::panic::catch_unwind(frames_ticked).unwrap_or(0)
 }
 
 /// C ABI "a game world finished loading" notification; fires `on_world_ready`.
 #[no_mangle]
 pub extern "C" fn fablex_notify_world_ready() -> i32 {
-    notify_world_ready().as_i32()
+    catch_c_i32(|| notify_world_ready().as_i32())
 }
 
 unsafe fn path_from_utf8(ptr: *const u8, len: usize) -> Option<PathBuf> {
@@ -3491,13 +3544,15 @@ unsafe fn path_from_utf8(ptr: *const u8, len: usize) -> Option<PathBuf> {
 /// `save_path_utf8` must point to `len` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn fablex_notify_game_saving(save_path_utf8: *const u8, len: usize) -> i32 {
-    let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
-        return FablexStatus::ErrInvalidArg.as_i32();
-    };
-    match notify_game_saving(&path) {
-        Ok(_) => FablexStatus::Ok.as_i32(),
-        Err(_) => FablexStatus::ErrInternal.as_i32(),
-    }
+    catch_c_i32(|| {
+        let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
+            return FablexStatus::ErrInvalidArg.as_i32();
+        };
+        match notify_game_saving(&path) {
+            Ok(_) => FablexStatus::Ok.as_i32(),
+            Err(_) => FablexStatus::ErrInternal.as_i32(),
+        }
+    })
 }
 
 /// C ABI "the game wrote this save file" notification (UTF-8 path); writes the co-save.
@@ -3507,13 +3562,15 @@ pub unsafe extern "C" fn fablex_notify_game_saving(save_path_utf8: *const u8, le
 /// `save_path_utf8` must point to `len` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn fablex_notify_game_saved(save_path_utf8: *const u8, len: usize) -> i32 {
-    let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
-        return FablexStatus::ErrInvalidArg.as_i32();
-    };
-    match notify_game_saved(&path) {
-        Ok(_) => FablexStatus::Ok.as_i32(),
-        Err(_) => FablexStatus::ErrInternal.as_i32(),
-    }
+    catch_c_i32(|| {
+        let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
+            return FablexStatus::ErrInvalidArg.as_i32();
+        };
+        match notify_game_saved(&path) {
+            Ok(_) => FablexStatus::Ok.as_i32(),
+            Err(_) => FablexStatus::ErrInternal.as_i32(),
+        }
+    })
 }
 
 /// C ABI "the game loaded this save file" notification (UTF-8 path); loads the co-save.
@@ -3523,13 +3580,15 @@ pub unsafe extern "C" fn fablex_notify_game_saved(save_path_utf8: *const u8, len
 /// `save_path_utf8` must point to `len` readable bytes.
 #[no_mangle]
 pub unsafe extern "C" fn fablex_notify_game_loaded(save_path_utf8: *const u8, len: usize) -> i32 {
-    let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
-        return FablexStatus::ErrInvalidArg.as_i32();
-    };
-    match notify_game_loaded(&path) {
-        Ok(()) => FablexStatus::Ok.as_i32(),
-        Err(_) => FablexStatus::ErrInternal.as_i32(),
-    }
+    catch_c_i32(|| {
+        let Some(path) = (unsafe { path_from_utf8(save_path_utf8, len) }) else {
+            return FablexStatus::ErrInvalidArg.as_i32();
+        };
+        match notify_game_loaded(&path) {
+            Ok(()) => FablexStatus::Ok.as_i32(),
+            Err(_) => FablexStatus::ErrInternal.as_i32(),
+        }
+    })
 }
 
 /// C ABI helper allowing host test binaries to pass an explicit UTF-8 `mods_dir` (Stage 0).
@@ -3542,20 +3601,22 @@ pub unsafe extern "C" fn fablex_bootstrap_with_mods_dir(
     mods_dir_utf8: *const u8,
     len: usize,
 ) -> i32 {
-    let path_opt = if mods_dir_utf8.is_null() || len == 0 {
-        None
-    } else {
-        // SAFETY: Caller supplies valid readable UTF-8 slice of length `len`.
-        let slice = unsafe { core::slice::from_raw_parts(mods_dir_utf8, len) };
-        std::str::from_utf8(slice).ok().map(PathBuf::from)
-    };
-    match boot_stage0(path_opt.as_deref()) {
-        Ok(()) => FablexStatus::Ok.as_i32(),
-        Err(err) => {
-            error!("{err}");
-            FablexStatus::ErrInternal.as_i32()
+    catch_c_i32(|| {
+        let path_opt = if mods_dir_utf8.is_null() || len == 0 {
+            None
+        } else {
+            // SAFETY: Caller supplies valid readable UTF-8 slice of length `len`.
+            let slice = unsafe { core::slice::from_raw_parts(mods_dir_utf8, len) };
+            std::str::from_utf8(slice).ok().map(PathBuf::from)
+        };
+        match boot_stage0(path_opt.as_deref()) {
+            Ok(()) => FablexStatus::Ok.as_i32(),
+            Err(err) => {
+                error!("{err}");
+                FablexStatus::ErrInternal.as_i32()
+            }
         }
-    }
+    })
 }
 
 fn update_crashwatch_snapshots(rt: &StageRuntime) {
@@ -3800,6 +3861,139 @@ fn reconcile_content_ids(rt: &mut StageRuntime, saved: &BTreeMap<String, u32>) -
     lines
 }
 
+/// Pluggable serializer converting a patched [`DataDocument`] into engine container bytes
+/// keyed by target virtual-path extension (`.bxml` today; swap or add retail codecs at launch).
+pub trait DataCodec: Send + Sync {
+    /// Lowercase file extension without leading dot (for example `"bxml"`).
+    fn extension(&self) -> &'static str;
+
+    /// Encodes `doc` into raw container bytes for `vpath`.
+    fn encode(&self, vpath: &VPath, doc: &DataDocument) -> Result<Vec<u8>, String>;
+}
+
+struct BxmlDataCodec;
+
+impl DataCodec for BxmlDataCodec {
+    fn extension(&self) -> &'static str {
+        "bxml"
+    }
+
+    fn encode(&self, vpath: &VPath, doc: &DataDocument) -> Result<Vec<u8>, String> {
+        fablex_bxml::data_to_bxml_document(doc)
+            .and_then(|bxml| bxml.to_bytes())
+            .map_err(|e| format!("serialize patched doc '{vpath}' as .bxml: {e}"))
+    }
+}
+
+/// Extension-keyed registry of [`DataCodec`] implementations.
+pub struct DataCodecRegistry {
+    by_ext: BTreeMap<String, Box<dyn DataCodec>>,
+}
+
+impl std::fmt::Debug for DataCodecRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DataCodecRegistry")
+            .field("extensions", &self.by_ext.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl Default for DataCodecRegistry {
+    fn default() -> Self {
+        let mut reg = Self {
+            by_ext: BTreeMap::new(),
+        };
+        reg.register(Box::new(BxmlDataCodec));
+        reg
+    }
+}
+
+impl DataCodecRegistry {
+    /// Registers a codec under its lowercase extension.
+    pub fn register(&mut self, codec: Box<dyn DataCodec>) {
+        self.by_ext
+            .insert(codec.extension().to_ascii_lowercase(), codec);
+    }
+
+    /// Encodes `doc` using the codec matching `vpath`'s extension (falling back to `.bxml`
+    /// when no extension is present).
+    pub fn encode(&self, vpath: &VPath, doc: &DataDocument) -> Result<Vec<u8>, String> {
+        let ext = vpath
+            .as_str()
+            .rsplit(['/', '\\'])
+            .next()
+            .and_then(|leaf| leaf.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()))
+            .unwrap_or_else(|| "bxml".to_owned());
+        let codec = self.by_ext.get(&ext).ok_or_else(|| {
+            format!("no DataCodec registered for patched target '{vpath}' (extension '.{ext}')")
+        })?;
+        codec.encode(vpath, doc)
+    }
+}
+
+fn build_settings_mod_catalog(rt: &StageRuntime) -> Vec<crate::settings_menu::ModCatalogEntry> {
+    let mut out = Vec::with_capacity(rt.resolved_mods.len() + rt.disabled_mods.len());
+    let mut seen = BTreeSet::new();
+    for m in &rt.resolved_mods {
+        seen.insert(m.mod_id.clone());
+        let boot_disabled = rt.disabled_mods.contains(&m.mod_id);
+        let has_lua = m
+            .manifest
+            .tiers
+            .as_ref()
+            .is_some_and(|t| !t.scripts.is_empty())
+            || m.mod_dir
+                .as_deref()
+                .and_then(fablex_script::default_entry_script)
+                .is_some();
+        out.push(crate::settings_menu::ModCatalogEntry {
+            mod_id: m.mod_id.clone(),
+            name: m.manifest.name.clone(),
+            version: m.manifest.version.clone(),
+            boot_disabled,
+            boot_reason: rt.disabled_reasons.get(&m.mod_id).cloned(),
+            boot_codes: rt
+                .disabled_codes
+                .get(&m.mod_id)
+                .cloned()
+                .unwrap_or_default(),
+            has_lua,
+        });
+    }
+    for mod_id in &rt.disabled_mods {
+        if !seen.insert(mod_id.clone()) {
+            continue;
+        }
+        let mod_dir = rt.mods_dir.join(mod_id);
+        let parsed_mf = fs::read_to_string(mod_dir.join("manifest.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok());
+        let name = parsed_mf
+            .as_ref()
+            .and_then(|v| v.get("name"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(mod_id.as_str())
+            .to_owned();
+        let version = parsed_mf
+            .as_ref()
+            .and_then(|v| v.get("version"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned();
+        let has_lua = fablex_script::default_entry_script(&mod_dir).is_some();
+        out.push(crate::settings_menu::ModCatalogEntry {
+            mod_id: mod_id.clone(),
+            name,
+            version,
+            boot_disabled: true,
+            boot_reason: rt.disabled_reasons.get(mod_id).cloned(),
+            boot_codes: rt.disabled_codes.get(mod_id).cloned().unwrap_or_default(),
+            has_lua,
+        });
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn materialize_cache_and_vfs(
     mods_dir: &Path,
@@ -3810,11 +4004,13 @@ fn materialize_cache_and_vfs(
     bridge: &Arc<ForzaTechBridge>,
     tx: &mut TransactionLog,
     notices: Option<&crate::notices::NoticeQueue>,
+    strict_format_check: bool,
 ) -> Result<(), String> {
     let cache_dir = mods_dir.join("_runtime").join("cache");
     fs::create_dir_all(&cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
 
     let mut content_cache = crate::content_cache::ContentCache::open_for_boot(&cache_dir);
+    let codecs = DataCodecRegistry::default();
     let fablex_version = env!("CARGO_PKG_VERSION");
 
     // Every override goes into one batch: the bridge rebuilds its redirect index once, so
@@ -3839,11 +4035,7 @@ fn materialize_cache_and_vfs(
             &key,
             vpath.as_str(),
             crate::content_cache::CachedKind::AuthoredDoc,
-            || {
-                fablex_bxml::data_to_bxml_document(doc)
-                    .and_then(|bxml| bxml.to_bytes())
-                    .map_err(|e| format!("serialize patched doc '{vpath}' as .bxml: {e}"))
-            },
+            || codecs.encode(vpath, doc),
         )?;
         mounts.push((vpath.clone(), OverrideSource::FilePath(obj_path)));
     }
@@ -3888,29 +4080,43 @@ fn materialize_cache_and_vfs(
                 continue;
             }
         }
-        if let Err(reason) =
-            crate::asset_breaker::validate_override_source(layer.vpath.as_str(), &layer.source)
-        {
-            warn!(
-                code = "FX-W431",
-                mod_id = %layer.mod_id,
-                vpath = %layer.vpath,
-                fault = "asset_refused",
-                "{reason}"
-            );
-            if let Some(q) = notices {
-                q.push(
-                    "FX-W431",
-                    Some(layer.mod_id.clone()),
-                    crate::notices::NoticeSeverity::Warn,
-                    format!(
-                        "Refused mismatched asset '{}' from mod '{}': {reason}",
-                        layer.vpath, layer.mod_id
-                    ),
-                    0,
+        match crate::asset_breaker::validate_override_source_with_policy(
+            layer.vpath.as_str(),
+            &layer.source,
+            strict_format_check,
+        ) {
+            Ok(forzatech_bridge::vfs::AssetValidation::Valid) => {}
+            Ok(forzatech_bridge::vfs::AssetValidation::Warn(note)) => {
+                warn!(
+                    code = "FX-W431",
+                    mod_id = %layer.mod_id,
+                    vpath = %layer.vpath,
+                    fault = "asset_unverified_format",
+                    "{note}"
                 );
             }
-            continue;
+            Err(reason) => {
+                warn!(
+                    code = "FX-W431",
+                    mod_id = %layer.mod_id,
+                    vpath = %layer.vpath,
+                    fault = "asset_refused",
+                    "{reason}"
+                );
+                if let Some(q) = notices {
+                    q.push(
+                        "FX-W431",
+                        Some(layer.mod_id.clone()),
+                        crate::notices::NoticeSeverity::Warn,
+                        format!(
+                            "Refused mismatched asset '{}' from mod '{}': {reason}",
+                            layer.vpath, layer.mod_id
+                        ),
+                        0,
+                    );
+                }
+                continue;
+            }
         }
         mounts.push((layer.vpath.clone(), layer.source.clone()));
         mounted_vfs_layers += 1;
@@ -3954,6 +4160,10 @@ fn remount_without_disabled(rt: &mut StageRuntime, old_tx: TransactionLog) -> Tr
     let isolated = check_with_isolation(&rt.mods_dir, &opts);
     for extra in &isolated.disabled {
         if rt.disabled_mods.insert(extra.mod_id.clone()) {
+            rt.disabled_codes
+                .insert(extra.mod_id.clone(), extra.codes.clone());
+            rt.disabled_reasons
+                .insert(extra.mod_id.clone(), extra.reason.clone());
             rt.log(&mod_disabled_log_line(
                 &extra.mod_id,
                 &extra.codes,
@@ -3981,6 +4191,7 @@ fn remount_without_disabled(rt: &mut StageRuntime, old_tx: TransactionLog) -> Tr
         &rt.bridge,
         &mut tx,
         Some(&rt.notices),
+        rt.boot_cfg.vfs_strict_format_check,
     ) {
         Ok(()) => serde_json::json!({
             "code": "FX-I005",
