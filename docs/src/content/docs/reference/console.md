@@ -34,7 +34,7 @@ Lines you type run on the next frame, inside the same per-frame Lua budget as mo
 | Input | Effect |
 | :--- | :--- |
 | `help` | List commands. |
-| `mods` | List loaded mods with `active` or `quarantined` status, then a `quarantined:` summary line. |
+| `mods` | List loaded mods with `active`, `suspended` or `quarantined` status, then a `quarantined:` summary line. See [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine). |
 | `perf` | Each Lua mod's per-frame cost, slowest first: average, last and peak milliseconds, runs, runs postponed by the shared budget (`late`), per-tick overruns (`over`), throttle interval (`every`), and pending timers and tasks. The first line shows `[lua]` settings. |
 | `ids [filter]` | List address library IDs: name, kind (`function`, `data`, `vtable`, `field` with its type), `resolved` or `unresolved`, the address or field offset, and where it came from (`table`, `cache`, `scan`) or why it failed. The filter is a case-insensitive substring. |
 | `types [filter]` | List the game's classes found through RTTI, with vtable slot and field counts. See [Game Object Explorer](/reference/explorer/). |
@@ -42,6 +42,8 @@ Lines you type run on the next frame, inside the same per-frame Lua budget as mo
 | `inspect <0xaddr or data ID>` | Read-only view of a live object: its type, known field values and first words. |
 | `actor list` | List loaded actors (up to 200): handle, template and persistent ID. |
 | `actor explain player` or `actor explain <handle>` | Why the actor looks the way it does: facts, tags, equipment, the body that won with its mod, rule and reason, any code, and every rule that lost, plus any [leases](/reference/leases/) on the actor (holder, kind, slot, tag). See [Character data](/reference/character-data/#why-does-this-actor-look-like-this). |
+| `trace <seam> [count\|off]` | Turn on tracing for a [value pipeline](/reference/lua/pipeline/) seam (such as `economy.price`) and show its last evaluations (10 by default): each mod's step and the result. `off` stops it. With no seam, lists the known seams and how many handlers each has. |
+| `mark [list\|status\|press\|stop\|<action>]` | Developer sessions only: label what you are about to do in the game for Sledgehammer's discovery tools. `mark <action>` starts a labelled action from `run-directions/fable.json`, `press` marks the moment of the key press, `stop` ends it, `list` shows the actions. Not switched on in the game yet: until it is, it answers that action marks are not enabled. |
 | `reload <mod_id>` | Reload a Lua mod from disk with a fresh VM, the same as hot reload does after a save. It also brings back a quarantined mod once you have fixed it. If a script has a syntax error the old version keeps running and the error is shown. |
 | `clear` | Clear the visible buffer. |
 | `lua <code>` | Run Lua in the console VM. |
@@ -55,7 +57,7 @@ Blank input is ignored, and input longer than 4096 bytes is rejected.
 Plain input runs in a sandboxed VM named `fablex-console`. It is an ordinary mod VM, so the same sandbox, memory limit and instruction quota apply as for any Tier 2 mod. Results are pretty-printed with caps (depth 4, 32 items per table, 200 characters per string, 200 lines per result).
 
 - A failing console line quarantines the console VM, and the console boots a fresh one on the next line. Variables you defined are lost.
-- `run <mod_id> <code>` has the host's normal semantics: an error or quota trip there **quarantines that mod** just as if its own callback had failed. Use it deliberately.
+- `run <mod_id> <code>` has the host's normal semantics: an error there counts as a strike against that mod, and a memory or instruction limit trip **quarantines it**, just as if its own callback had failed. Use it deliberately.
 
 ```text
 > mods

@@ -23,7 +23,7 @@ inputs:
     required: false
     default: "60"
   fablex-bin:
-    description: "Path to the `fablex` executable (defaults to `fablex` on PATH, or builds from source when inside a FableExt checkout)."
+    description: "Path to the `fablex` executable (default: `fablex` on PATH). This action does not install it."
     required: false
     default: "fablex"
 

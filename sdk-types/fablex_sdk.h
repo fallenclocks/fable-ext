@@ -1020,7 +1020,7 @@ typedef struct FablexHostApi {
   /**
    * Invokes a named actuator (`AdjustGold`, `SpawnItem`, `ModifyStat`, `SetNpcAttitude`,
    * `ShowToast`, `PlayStockEmote`, `SetWorldFlag`, `RegisterInteractPrompt`) through the
-   * core's validated, capability-gated actuator door (`F-75`).
+   * core's validated, capability-gated actuator door.
    *
    * Writes the UTF-8 JSON `ActuatorOutcome` (`status`, `persistence`, optional `reason`,
    * `detail`, `result`) into `out_buf` using the two-call buffer convention of `cosave_get`.

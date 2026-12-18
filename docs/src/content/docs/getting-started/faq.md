@@ -43,9 +43,11 @@ When the game crashes, FableExt writes `FableExtMods/_runtime/crash_reports/cras
 | :--- | :--- |
 | `crash.dmp` | A Windows minidump: the call stacks and registers of the game's threads, the list of loaded DLLs with their full paths, and the memory of those stacks. |
 | `attribution.json` | Which mod was running when the game crashed, and the error code. |
+| `causal.json` | The error, the DLL it happened in, and which mods (if any) had just been called, most likely first. |
+| `last_boot.json`, `proxy_boot.txt` | How the last game start went: FableExt version, game build, which mods loaded or were turned off, and whether `version.dll` could load FableExt. |
 | `load_order.json`, `mod_graph.json` | Your installed mods, their versions and dependencies. |
 | `domains.json` | Which game features were available. |
-| `environment.json` | Game build, FableExt ABI version, whether the overlay and recon were on, and the path of your `FableExtMods` folder. |
+| `environment.json` | Game build, FableExt version and commit, ABI version, whether the overlay and recon were on, and the path of your `FableExtMods` folder. |
 | `recent_logs.jsonl` | The last FableExt log lines before the crash. |
 
 Things to know before you share one:

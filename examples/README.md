@@ -23,7 +23,7 @@ lines that prove it works, and run `check_examples.py --write-docs`.
 
 ## Quick Verification Commands
 
-Validate all three starter mods together (manifests, `.patch.json` schemas, Lua 5.4 syntax, and ForzaTech binary asset headers):
+Validate every example together (manifests, `.patch.json` schemas, Lua 5.4 syntax, and ForzaTech binary asset headers):
 
 ```bash
 cargo run -p fablex-cli -- check examples

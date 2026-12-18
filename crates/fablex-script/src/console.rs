@@ -590,7 +590,7 @@ impl Console {
         );
         self.out("clear                 clear the console");
         self.out("lua <code>            run Lua in the console VM (plain input does too)");
-        self.out("run <mod_id> <code>   run Lua inside a mod's VM (errors quarantine that mod)");
+        self.out("run <mod_id> <code>   run Lua inside a mod's VM (errors count against that mod)");
     }
 
     fn cmd_mark(&mut self, rest: &str) {

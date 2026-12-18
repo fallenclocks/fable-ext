@@ -19,7 +19,7 @@ To fix a reported divergence:
 
 - Prefer `add`, `multiply`, and `clamp` over `set` whenever you adjust a base number.
 - Use `set_if_default` for gentle defaults that should yield to intentional overhauls.
-- When two mods intentionally override the same field, declare an explicit `priority` or `load_after` relationship.
+- When two mods intentionally override the same field, give the pipeline `override` an explicit `priority`, or declare `load_after` in the manifest (patches have no `priority`: `load_after` is the only way to order two `set` patches).
 
 ## Check scripted sessions in the mock game
 
@@ -31,22 +31,35 @@ fablex run ./test-mods --frames 120 --permute 20 --seed 42
 
 ## Add permutation testing to GitHub Actions
 
-FableExt ships a composite GitHub Action at `.github/actions/fablex-permute` that you can add to your mod repository in three lines:
+FableExt ships a composite GitHub Action at `.github/actions/fablex-permute`. It runs `fablex check --permute` (and, with `run-mock: "true"`, `fablex run --permute`) but does not install FableExt, so put `fablex` on the runner's `PATH` first, or pass its path in `fablex-bin`:
 
 ```yaml
+- name: Install the fablex CLI
+  env:
+    GH_TOKEN: ${{ github.token }}
+  run: |
+    gh release download --repo fallenclocks/fable-ext --pattern '*-linux-x64-cli.tar.gz'
+    mkdir -p "$RUNNER_TEMP/fablex" && tar -xzf ./*-linux-x64-cli.tar.gz -C "$RUNNER_TEMP/fablex"
+    echo "$RUNNER_TEMP/fablex" >> "$GITHUB_PATH"
 - uses: fallenclocks/fable-ext/.github/actions/fablex-permute@main
   with:
     mods-dir: ./test-mods
     permutations: "100"
 ```
 
-Set `run-mock: "true"` as well if your repository includes scripted Lua tests alongside `fablex-mock`.
+`run-mock: "true"` also needs `fablex-mock`, which the Linux download does not include yet: build it from source (see [The tools](/tutorials/#the-tools)) or run that job on Windows with the `win64-sdk-cli` zip.
 
 ## Record and replay `.fablex-repro` bug reports
 
-When a player or test hits a hard-to-reproduce script or supervisor bug, FableExt's flight recorder captures bridge calls, frame ticks, and the per-session PRNG seed into a `.fablex-repro` archive (`fablex.repro/1`). Repro archives hold only `manifest.json`, `bridge.jsonl`, `cosave.fablex`, `log.jsonl`, `settings.toml`, and optional `causal.json` — never game files or mod files — so they are safe to attach to public issue trackers.
+A `.fablex-repro` archive (`fablex.repro/1`) holds one mock-game session: its bridge calls, frame ticks and per-session random seed. Record one with `--record-repro`:
 
-Replay a report locally against your mod folder with the exact recorded seed and bridge responses:
+```bash
+fablex run ./my-mods --frames 600 --seed 42 --record-repro bug.fablex-repro
+```
+
+Repro archives hold only `manifest.json`, `bridge.jsonl`, `cosave.fablex`, `log.jsonl`, `settings.toml`, and optional `causal.json`, never game files or mod files, so they are safe to attach to public issue trackers. The game itself does not write repro archives yet: a player's crash report zip is what to ask for from the game.
+
+Replay one against your mod folder with the exact recorded seed and bridge responses:
 
 ```bash
 fablex run ./my-mods --repro bug.fablex-repro

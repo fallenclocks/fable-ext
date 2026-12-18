@@ -23,7 +23,7 @@ fablex new economy_rebalance --tier asset
 
 Every scaffolded mod directory contains:
 
-- `manifest.json` — Validated against [`manifest.schema.json`](/schemas/manifest.schema.json) (`schema_version: 1`, `mod_id` matching `^[a-z0-9][a-z0-9_-]{1,63}$`, SemVer `version`, and `abi_version`).
+- `manifest.json` — Validated against [`manifest.schema.json`](/schemas/manifest.schema.json) (`schema_version: 1`, `mod_id` matching `^[a-z0-9][a-z0-9_-]{1,63}$`, and SemVer `version`). Only the Rust and C++ templates add `abi_version`, because only mods with native plugins need it.
 - `config.defaults.toml` — Default settings shipped inside the mod archive.
 - The language's entry point and a `README.md` with the commands for it. Lua mods get the API types in `.fablex/types/` for autocomplete; C++ mods get `include/fablex_sdk.h` and the C++ wrapper `include/fablex.hpp`.
 

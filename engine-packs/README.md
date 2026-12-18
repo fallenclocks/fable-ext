@@ -7,4 +7,4 @@
 - **Lists of names.** `list_names` is `never`.
 - **Recipes.** None yet. Fable's first recipes come from day-one discovery, with origin `own`.
 
-CI checks the pack with `sledgehammer-discover pack check` at a pinned Sledgehammer commit (`.github/workflows/engine-pack.yml`). That pin is separate from the crates the mod builds against.
+CI checks the pack with `sledgehammer-discover pack check` at the Sledgehammer commit the mod builds against (`.github/workflows/engine-pack.yml` reads it from the workspace `Cargo.toml`).

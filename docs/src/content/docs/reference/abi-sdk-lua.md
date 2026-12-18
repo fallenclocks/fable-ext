@@ -15,7 +15,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
 ## C ABI Header (`fablex_sdk.h`)
 
 - **Artifact:** `sdk-types/fablex_sdk.h` (generated from `crates/fablex-abi` via `cbindgen = "0.29"` with LF line endings and verified against C11 `-std=c11` and C++17 `-std=c++17` in CI).
-- **ABI Constants:** `FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 3` (pre-1.0: every minor bump is breaking, so plugins must match the host minor exactly; see the [stability policy](/reference/stability/)), `FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 = 1`, domain IDs `1..=6`, and required DLL export `fablex_plugin_entry`.
+- **ABI Constants:** `FABLEX_ABI_MAJOR = 0`, `FABLEX_ABI_MINOR = 3`, and the oldest ABI the host still loads, `FABLEX_ABI_MIN_MAJOR`.`FABLEX_ABI_MIN_MINOR` (today also `0.3`, so before 1.0 a plugin must match the host minor; a plugin outside the range fails with `FX-E108`, which says whether to update the mod or FableExt; see the [stability policy](/reference/stability/)), `FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1 = 1`, domain IDs `1..=6`, and required DLL export `fablex_plugin_entry`.
 - **Core Structs:**
   - `FablexStr { ptr: *const u8, len: usize }` and `FablexBytes { ptr: *const u8, len: usize }`
   - `FablexVec3 { x: f32, y: f32, z: f32 }`
@@ -34,7 +34,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
 
 - **`FablexPlugin` & `export_fablex_plugin!`:** Safe trait wrapper around `FablexPluginVTable` with an automatic `std::panic::catch_unwind` FFI barrier.
 - **`HostApi::keep()` → `KeptHost`:** only `on_register` receives the host; keep a `KeptHost` there to log, send events, or use the co-save and config from `on_world_ready`, `on_tick` and the other callbacks. The host keeps its API table valid until `on_unload` returns (the same rule holds for C and C++ plugins that store the `FablexHostApi` pointer).
-- **Dependency:** `fablex new <id> --lang rust` writes `fablex-sdk = { git = "https://github.com/fallenclocks/fable-ext", branch = "main" }` into `Cargo.toml` (or a `path` entry with `--sdk-path`). Domain clients (`try_query_*`, `DomainQueries`) need the `experimental-domains` feature and are parked: the host returns `NULL` for every domain (see [RPG domains](/reference/rpg-domains/)).
+- **Dependency:** `fablex new <id> --lang rust` writes `fablex-sdk = { git = "https://github.com/fallenclocks/fable-ext", tag = "<release tag>" }` into `Cargo.toml` when `fablex` is a release build, pinned to that release, or `branch = "main"` from a development build (with a comment to pin a tag before you release), or a `path` entry with `--sdk-path`. It also writes `.cargo/config.toml` with `+crt-static`, so the plugin DLL does not need the Visual C++ Redistributable (`fablex check` warns with `FX-W406` when a plugin imports it). Domain clients (`try_query_*`, `DomainQueries`) need the `experimental-domains` feature and are parked: the host returns `NULL` for every domain (see [RPG domains](/reference/rpg-domains/)).
 - **Other `HostApi` methods:**
   - `provide_interface`, `call_interface`, `query_interface` ([Expose a framework API](/cookbook/expose-a-framework-api/))
   - `has_capability` (see the capability table below)
@@ -84,7 +84,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
 }
 ```
 
-3. Open the mod folder, open `scripts/init.lua` and type `fablex.` to get completion, signatures, descriptions and type checking. After updating FableExt, refresh the stubs with `fablex codegen --out-dir .fablex/types`.
+3. Open the mod folder, open `scripts/init.lua` and type `fablex.` to get completion, signatures, descriptions and type checking. After updating FableExt, copy `fablex_api.lua` and `fablex_api.json` from the `sdk-types/` folder of the new SDK download into `.fablex/types/` (`fablex codegen` only works inside a FableExt source checkout).
 
 ## Framework interop
 
@@ -130,7 +130,7 @@ Capabilities say what the engine bridge can do in the running game. Require one 
 | `actuator.set_world_flag` | The `SetWorldFlag` actuator stores mod-owned `<mod_id>:<flag>` flags in the co-save. Always on. |
 | `actuator.register_interact_prompt` | The `RegisterInteractPrompt` actuator is wired on this build. |
 
-Today `core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, and `pipeline.v1` are always on; the remaining engine-backed capabilities turn on as the game is mapped. The mock game (`fablex run`) also turns on `content.items`, `cosave.isolation`, the two `leases.*` effects, and, with one player actor, `actors.*`, `bodies.assign`, and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
+Today `core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, `pipeline.v1`, `actuator.show_toast` and `actuator.set_world_flag` are always on; the remaining engine-backed capabilities turn on as the game is mapped. The mock game (`fablex run`) also turns on `content.items`, `cosave.isolation`, the two `leases.*` effects, and, with one player actor, `actors.*`, `bodies.assign`, and `morphs.apply`. `fablex check --capabilities actors.identity,actors.enumerate` checks mods as if those were present.
 
 ## Per-actor co-saves
 
@@ -154,6 +154,7 @@ Both artifacts are generated from Rust and checked by tests, so they cannot sile
 ```bash
 cargo test -p fablex-script luals   # fablex_api.lua matches the generator
 cargo test -p fablex-abi            # fablex_sdk.h matches cbindgen output
+fablex codegen --check              # every file in sdk-types/, the ID catalogues included
 ```
 
 If either fails, regenerate the file and commit it.

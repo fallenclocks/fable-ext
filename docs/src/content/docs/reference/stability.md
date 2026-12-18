@@ -38,7 +38,7 @@ These Lua namespaces touch the game and were designed against a mock before laun
 | :--- | :--- |
 | Native plugin ABI (`fablex_sdk.h`, `abi_version`) | Checked only for mods that ship native plugin DLLs (`tiers.plugins`); Lua and data mods may omit `abi_version`. The host declares an inclusive supported ABI range (`FABLEX_ABI_MIN_MAJOR.FABLEX_ABI_MIN_MINOR`..=`FABLEX_ABI_MAJOR.FABLEX_ABI_MINOR`, currently `0.3..=0.3`) so moving to `1.0` can keep accepting plugins built for the last `0.x` ABI without forcing rebuilds. Out-of-range plugins fail with `FX-E108` stating whether to update the mod or update FableExt. New host functions are only ever appended to the end of the table, and the Rust SDK marks old functions with `#[deprecated]`. |
 | RPG domains (`fablex.domains.*`, `required_domains`) | Parked until the game is mapped; see [RPG Domains](/reference/rpg-domains/). |
-| Capability names beyond `core.interop`, `core.leases` and `cosave.actor` | They turn on as the game is mapped; see [capability flags](/reference/abi-sdk-lua/#capability-flags). |
+| Capability names other than the always-on ones (`core.interop`, `core.leases`, `cosave.actor`, `cosave.pairing`, `patch.set_if_default`, `pipeline.v1`, `actuator.show_toast`, `actuator.set_world_flag`) | They turn on as the game is mapped; see [capability flags](/reference/abi-sdk-lua/#capability-flags). |
 | Item, stat and address IDs | They name things in the game, so they come from the game build. See below. |
 
 ## Deprecation
@@ -60,7 +60,7 @@ FableExt does not change shape because of a game patch. Instead, availability ch
 
 - **Gameplay functions report unavailable.** `fablex.player.is_available()` (and the same on `inventory` and `stats`) returns `false` when the game code it needs could not be found on the new build, until a new ID table covers it. The functions still exist and still take the same arguments; call `is_available()` first and do nothing when it is `false`.
 - **Only mods that need a missing ID are paused.** A mod that lists an ID in `requires_ids` that does not resolve on the new build is disabled with `FX-E304`. Every other mod keeps loading. See [Address Library](/reference/address-library/).
-- **The fix is a new ID table, not a new mod.** Most patches only need a refreshed ID table. Mods do not need to be rebuilt for a game patch (a FableExt ABI minor change is different: see `FX-E108` above).
+- **The fix is a new ID table, not a new mod.** Most patches only need a refreshed ID table. Mods do not need to be rebuilt for a game patch (a FableExt update that drops the plugin's ABI version from its supported range is different: see `FX-E108` above).
 
 A major game update can be different: if the game's engine or compiler changes so much that many IDs cannot be found again, FableExt moves forward with the new game version and says so in the release notes. Authors will be told which IDs are gone and what replaces them. See [Era breaks](/reference/address-library/#era-breaks).
 

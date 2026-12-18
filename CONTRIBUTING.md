@@ -81,12 +81,10 @@ Never share the private key file (the one without `.pub`), and never put it in t
 
 A maintainer can add the **in-game test waived** label when a change on a listed path can't affect the game, for example a comment-only edit. Only people with triage access can add labels.
 
-## Not affiliated with Microsoft
-
 ## Symbolizing a player crash dump (maintainers)
 
-Every release and self-test build publishes a separate `win64-symbols.zip` archive containing the
-line-table PDBs for every shipped DLL and EXE (`version/fablex_proxy.pdb`,
+Every release publishes a separate `win64-symbols.zip` archive (self-test bundle runs upload their
+own symbols artifact) containing the line-table PDBs for every shipped DLL and EXE (`version/fablex_proxy.pdb`,
 `fallback-winhttp/fablex_proxy.pdb`, `fablex_core.pdb`, `fablex_crashwatch.pdb`, `fablex.pdb`,
 `fablex_mock.pdb`).
 
@@ -108,5 +106,7 @@ cargo publish --dry-run -p fablex-abi -p fablex-sdk
 cargo publish -p fablex-abi
 cargo publish -p fablex-sdk
 ```
+
+## Not affiliated with Microsoft
 
 FableExt is an unofficial fan project. Don't use Fable or Xbox logos or artwork in the repository, docs or release pages, and don't describe FableExt as official or endorsed.

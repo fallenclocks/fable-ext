@@ -565,19 +565,19 @@ Windows reported that the GPU was removed or reset. This is usually a driver, ov
 3. Turn off the FableExt overlay: `overlay_enabled = false` under `[ui]` in FableExtMods/_config/fablex.toml.
 4. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
-### `FX-E401`: A Lua mod hit an error and was paused
+### `FX-E401`: A Lua mod hit an error
 
-One script mod crashed. FableExt stopped only that mod; the game and other mods keep running.
+A script mod hit an error, so FableExt skipped that one call. The game and other mods keep running. If the errors keep coming, FableExt pauses the mod for a while, and then turns it off until the game restarts.
 
 1. Check the mod's Nexus page for an update.
 2. Disable the mod if it keeps happening.
 3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
-*For the mod's author:* Fix the error at the file and line in the traceback; hot reload clears the quarantine.
+*For the mod's author:* Fix the error at the file and line in the traceback. Three errors within 600 frames suspend the mod (FX-W430); repeated suspensions quarantine it. Hot reload starts it again with a clean record.
 
-### `FX-E402`: A Lua mod used too much memory or time and was paused
+### `FX-E402`: A Lua mod used too much memory or time and was turned off
 
-A script mod was slowing your game down too much, so FableExt stopped it to protect your frame rate.
+A script mod was using too much memory or slowing your game down too much, so FableExt turned it off until the game restarts to protect your game.
 
 1. Check the mod's Nexus page for an update.
 2. Disable the mod if it keeps happening.
@@ -612,14 +612,14 @@ A native (DLL) mod crashed. FableExt wrote a crash report that names the mod.
 
 *For the mod's author:* Open `crash.dmp` from the bundle in a debugger; `attribution.json` names the callback that faulted.
 
-### `FX-E406`: A mod's DLL reported an error
+### `FX-E406`: A mod's DLL reported an error, or a DLL it needs is missing
 
-A native (DLL) mod reported that something went wrong. The game keeps running.
+A native (DLL) mod reported that something went wrong, and the game keeps running. `fablex check` and `fablex doctor` use the same code when a mod's DLL needs another DLL that is not installed: that mod's DLL then fails to load.
 
-1. Check the mod's Nexus page for an update.
+1. Check the mod's Nexus page for an update, or for another file it says to install.
 2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
-*For the mod's author:* Look up the `FablexStatus` code in the log next to your `mod_id`.
+*For the mod's author:* Look up the `FablexStatus` code in the log next to your `mod_id`. For a missing DLL, ship it in `plugins/` beside your plugin, or link it statically.
 
 ### `FX-E407`: A mod was switched off while the game started
 
@@ -937,6 +937,12 @@ One mod asked another for something and the answering mod hit an error. Both kee
 
 *For the mod's author:* Check the error in the log; validate arguments in your handlers and return clear errors.
 
+### `FX-W405`: A native plugin's error was handled, so it is not blamed
+
+A native plugin hit an error, but the game or FableExt handled it and kept running. FableExt no longer blames that plugin, so a later, unrelated crash is not pinned on it.
+
+*For the mod's author:* If you see this often, the plugin is faulting inside a guarded call: check `recent_logs.jsonl` for what ran just before.
+
 ### `FX-W406`: A native plugin links the Visual C++ runtime dynamically
 
 The native plugin imports `VCRUNTIME140*.dll` or `MSVCP140*.dll`. Players without the matching Visual C++ Redistributable installed will fail to load it with Windows error 126.
@@ -947,7 +953,7 @@ The native plugin imports `VCRUNTIME140*.dll` or `MSVCP140*.dll`. Players withou
 
 ### `FX-W410`: A Lua mod took too long in one frame
 
-That frame's work for the mod was cut short. The mod keeps running; three of these close together pause it (FX-E402).
+That frame's work for the mod was cut short. The mod keeps running; three of these close together pause it for a while (FX-W430), and if it keeps happening it is turned off (FX-E402).
 
 1. If your game stutters, try disabling the mod named in the message.
 
@@ -998,5 +1004,4 @@ FableExt skipped mounting one asset file because its content did not match its f
 1. Update the mod, or run `fablex doctor --reset-asset-strikes` to try the file again.
 
 *For the mod's author:* Re-export the named asset in the expected ForzaTech format and verify it with `fablex check`.
-
 <!-- END GENERATED -->

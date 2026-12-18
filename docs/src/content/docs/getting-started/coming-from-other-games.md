@@ -27,7 +27,7 @@ If you have modded Skyrim or Cyberpunk 2077, most of FableExt will feel familiar
 | ESP/ESL records, TweakXL / ArchiveXL | [New items and files](/reference/new-content/) (namespaced content records) and [patches](/cookbook/tier1-patches-and-assets/) that stack with other mods. |
 | KID / SPID-style distribution, OBody-style body assignment | [Character data](/reference/character-data/): tags, rules and body packages. Opinionated preset pools and body-picking menus are left to framework mods built on top. |
 | Mod-to-mod APIs (SKSE messaging, a framework's exported functions) | [Events and interop](/cookbook/expose-a-framework-api/). |
-| "This plugin needs SKSE 2.2.x" | The manifest's `abi_version` and the [stability policy](/reference/stability/). |
+| "This plugin needs SKSE 2.2.x" | The manifest's `requires_fablex` (the FableExt versions a mod works with), `abi_version` for native plugins, and the [stability policy](/reference/stability/). |
 
 ## What is different
 

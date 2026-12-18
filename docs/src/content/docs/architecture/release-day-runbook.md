@@ -17,7 +17,9 @@ Nothing from the game goes into the repository, an issue or CI output, apart fro
 | `fablex recon <exe>` | EXE import table: which proxy DLL loads, DirectStorage, Streamline | No |
 | `fablex recon <install> --assets` | Install survey: archives, compression and encryption, a parsed sample of `.modelbin` meshes, middleware DLLs, anti-cheat files | No |
 | `fablex addrlib find` | Finds candidate functions by string, RVA or RTTI class, and proposes signatures that are checked to resolve back to them | No |
+| `fablex addrlib validate --exe` | Checks that every `function` ID in a table lands on the start of a function in this EXE | No |
 | `fablex addrlib regen` | Records each ID's offset for this build and reports broken IDs | No |
+| `fablex run tests/canary-mod --canary-out` | Writes the canary report that the ID table publish workflow requires (mock game) | No |
 | `Run-SelfTest-Fable.cmd` | The in-game self-test, including the `world.hook` case | Yes |
 
 All of them are in the self-test bundle (`fable-ext-selftest-win64`, from the latest *Self-test bundle* run on `main`).
@@ -41,12 +43,14 @@ The release workflow is rehearsed end to end before the day, so Feb 18 only adds
    python3 scripts/release/verify_release.py rc1 --tag v0.1.0-rc.1
    ```
 
-   It checks the outer and inner `SHA256SUMS.txt`, that the runtime zip extracts into the game root with `version.dll` at the top and nothing else stray beside it, that every DLL and EXE is x64, and that no game file type or `.pdb` slipped in. It also prints the shipped `overlay_enabled` default.
+   It checks the outer and inner `SHA256SUMS.txt`, that the runtime zip extracts into the game root with `version.dll` at the top and nothing else stray beside it, that every DLL and EXE is x64 and links the Visual C++ runtime statically, that no game file type or `.pdb` slipped in, that `fablex.toml` is not shipped (only `fablex.example.toml`), that `Start-FableExt-SafeMode.cmd` and `Run-FableExt-Doctor.cmd` are there, and that the separate `win64-symbols.zip` holds PDBs that match the shipped DLLs. It also prints the shipped `overlay_enabled` default.
 4. **VirusTotal:** upload each DLL and EXE from the runtime and SDK zips (not the zips). Uploads are public, which is fine for open-source builds. Note any detections, with the engine names, in the Nexus email thread.
 5. **Rehearse from the zip** on Cyberpunk 2077 (#39): install the release runtime, not a dev build, and run the full self-test.
 6. Fix anything found on `main` and tag `rc.2`. Candidates are never deleted, so links in the Nexus thread keep working.
 
-On Feb 18 the final tag `v0.1.0` goes on the last candidate's commit plus only the day-one changes: the Steam AppID (#38) and the overlay default that the Fable overlay check decides.
+On Feb 18 the final tag `v0.1.0` goes on the last candidate's commit plus only the day-one changes: the Steam AppID (#38) and the overlay default that the Fable overlay check decides. The `[core] runtime` default is decided before this, at the Sledgehammer go or no-go (#237, Jan 25), so it is already in the candidates.
+
+After the final tag builds cleanly, publish `fablex-abi` and then `fablex-sdk` to crates.io, as in the release runbook in `CONTRIBUTING.md`, so `fablex new --lang rust` projects pinned to the tag can build.
 
 ## On the day
 
@@ -105,16 +109,30 @@ For each one:
      --into local\recon\<run>\fablex-ids.candidates.json
    ```
 
-4. Save and load need the save file's path. If the function takes it as an argument, add `"path_arg": { "index": 1, "encoding": "utf16" }` to the ID (0 = first argument). If not, set `[lifecycle] save_dir` in `fablex.toml` (see [Runtime Configuration](/reference/runtime-config/)); the newest file there is used.
-5. Copy the candidate table to `FableExtMods\_bin\fablex-ids.json` in the bundle's test install, run `Run-SelfTest-Fable.cmd` again, load a save in game, save once. `world.hook` must PASS, and `FX-I060` lines in the log name each bound hook.
+4. For `game.save_game`, add `"success_return"` (`"non_zero"`, `"zero"` or `"bool_true"`) if the function's return value says whether the save worked: a failed save then leaves the previous co-save untouched. Without it every save counts as a success. See [Lifecycle IDs](/reference/address-library/#lifecycle-ids).
+5. Save and load need the save file's path. If the function takes it as an argument, add `"path_arg": { "index": 1, "encoding": "utf16" }` to the ID (0 = first argument). If not, set `[lifecycle] save_dir` in `fablex.toml` (see [Runtime Configuration](/reference/runtime-config/)); the newest file there is used.
+6. Check the table against the EXE: `.\bin\fablex.exe addrlib validate local\recon\<run>\fablex-ids.candidates.json --exe "<exe>"`. A function ID that lands inside a function instead of at its start is refused here, before it can crash a hook.
+7. Copy the candidate table to `FableExtMods\_bin\fablex-ids.json` in the bundle's test install, run `Run-SelfTest-Fable.cmd` again, load a save in game, save once. `world.hook` must PASS, and `FX-I060` lines in the log name each bound hook.
 
 A lifecycle function must take only integer or pointer arguments and return nothing or an integer: the hook forwards eight integer arguments and an integer return. A function with `float` arguments needs a different candidate.
+
+Optional, if time allows: `game.update`, the game's per-frame update function. With it in the table, `[boot] tick_source = "game_update"` ticks mods from the game's own update instead of `Present`; without it nothing changes. IDs that Lua mods will hook (`fablex.addr.hook`) also need a `prototype` (argument and return types), or the hook is refused; see [Address Library & Hooks](/reference/address-library/).
 
 ### T+2 h: publish the ID table
 
 1. Set `FABLE_EXE_NAME` on the runner and run the **Address library regeneration** workflow, as in step 4 of the [Day-One Checklist](/architecture/fable-day-one/).
 2. Put the confirmed `game.*` entries (signatures only, no `recon.sample_function`) into `data/addrlib/fablex-ids.json` in a pull request. The regeneration run records their offsets for this build.
-3. Commit the confirmed profile values (`games/fable.psd1`, including the `Recon.Grep` terms that worked) in the same or a second pull request, with the in-game report as a comment.
+3. **Add the canary report** to the same pull request. The **Address library publish** workflow refuses to release a table without `data/addrlib/canary/<exe sha256>.json` for the newest build:
+
+   ```powershell
+   .\bin\fablex.exe run tests\canary-mod --id-table data\addrlib\fablex-ids.json `
+     --canary-out data\addrlib\canary\<exe sha256>.json --exe-sha256 <exe sha256>
+   .\bin\fablex.exe addrlib verify-canary --table data\addrlib\fablex-ids.json `
+     --report data\addrlib\canary\<exe sha256>.json --exe-sha256 <exe sha256>
+   ```
+
+   The SHA-256 is the build's `exe_sha256` in the table. The canary runs in the mock game: it checks that the table loads and its IDs resolve, and that reading health, a gold round trip and a file override work through the public API. It does not replace the in-game self-test.
+4. Commit the confirmed profile values (`games/fable.psd1`, including the `Recon.Grep` terms that worked) in the same or a second pull request, with the in-game report as a comment.
 
 ### Then
 

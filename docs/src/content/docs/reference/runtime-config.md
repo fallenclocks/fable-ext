@@ -15,7 +15,9 @@ The proxy (`version.dll`) loads `fablex_core.dll` while the game is still starti
 4. **World ready**: fires once when the game reports the world is loaded (`FX-I004`).
 5. **Exit**: an `ExitProcess` hook applies any queued lifecycle events (so a save written on the game's last frame still runs `on_save` and writes its co-save), dispatches `on_shutdown`, flushes `fablex.jsonl` and co-saves (bounded to 2 seconds), and returns without unhooking or unloading native DLLs while Windows terminates other threads. Full teardown (unhooking and DLL unload) is reserved for in-process restarts in tests and the mock game.
 
-Stage 0 starts by clearing `FableExtMods/_runtime/cache/`: everything in it is rebuilt each start, so files left by removed mods or a crash never pile up. Only `build_identity.json` is kept, which saves hashing the game executable on every start.
+Early in Stage 0, FableExt creates `_config/fablex.toml` from the built-in defaults if the file is missing (the runtime zip ships only `fablex.example.toml`, so an update never resets your settings), and moves the last session's `fablex.jsonl` to `fablex.prev.jsonl`.
+
+It then tidies `FableExtMods/_runtime/cache/`, so files left by removed mods or a crash never pile up. Loose files there are deleted each start. Four entries are kept: `build_identity.json` (saves hashing the game executable on every start), and the content cache: `objects/`, `index.json` and `digest_memo.json`. The content cache holds patched documents built from mod files (never game bytes), named by their BLAKE3 hash. Each object is checked against its hash when read and rebuilt if it does not match. An object that no start has used in more than 10 starts is deleted.
 
 If a native plugin fails to load in Stage 1, that mod and its dependents are disabled and the data patches and VFS files mounted in Stage 0 are rebuilt without them (`FX-I005`).
 
@@ -33,13 +35,14 @@ recon = false
 
 [core]
 # Which plumbing (hooks, crash handling, file and swapchain hooks, boot) FableExt runs
-# on: "fablex", its own and the default, or "sledgehammer", the shared runtime, which
-# is still being wired. Leave this out. With "sledgehammer", the parts already wired
-# (today: boot, with the safety gate and the Stage 1 fallback, file, swapchain and
-# function hooks, the native-plugin crash guard and crash reports) run on Sledgehammer
-# and the rest on FableExt's own code; the FX-I001 line names the runtime and lists
-# both sets of parts. An unknown value logs FX-W004 and FableExt runs on its own
-# plumbing. Mods see no difference.
+# on: "fablex", its own and the default for now, or "sledgehammer", the shared runtime.
+# Every part is wired: with "sledgehammer", boot (with the safety gate and the Stage 1
+# fallback), file and swapchain hooks, function hooks, the native-plugin crash guard,
+# crash reports and the save boundary all run on Sledgehammer. The FX-I001 line names
+# the runtime and lists the parts. Sledgehammer becomes the default only after it
+# passes the in-game self-test on the test games; until then, leave this out. An
+# unknown value logs FX-W004 and FableExt runs on its own plumbing. Mods see no
+# difference.
 # runtime = "fablex"
 
 [boot]
@@ -99,8 +102,9 @@ throttle_slow_mods = true
 # file version in the game executable, build gating is skipped (FX-W002); Steam build
 # ids are logged but never compared against game_build_range.
 # game_build_override = "1.0.0.0"
-# Optional hotkey driving console action-mark recording (`mark <action>`) into
-# `_runtime/marks/<session>.jsonl` for Sledgehammer differential discovery. Unset by default.
+# Reserved: hotkey for the console's action marks (`mark <action>`), which will write
+# `_runtime/marks/<session>.jsonl` for Sledgehammer's discovery tools. Read but not used
+# yet: the in-game recorder is not switched on. Unset by default.
 # mark_key = "F8"
 
 [lifecycle]

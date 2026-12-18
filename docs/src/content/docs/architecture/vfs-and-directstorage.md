@@ -15,13 +15,15 @@ Running inside **Mod Organizer 2's USVFS** alongside Windows 11 **DirectStorage*
 4. If no IAT slot could be patched (packed EXE, imports resolved at runtime), `DllMain` starts a fallback thread that boots the runtime as soon as the loader lock is released. When hooks were installed, the same thread still starts as a safety net: it waits 5 seconds and boots only if no hooked import was reached outside the loader lock by then. CI covers this path with `FABLEX_PROXY_FORCE_FALLBACK=1`.
 5. The proxy sets `FABLEX_PROXY_BOOT` (`iat`, `export-stub` or `fallback-thread`) before loading the core, so recon logs show which path fired.
 
+`fablex-proxy-sledgehammer`, the same proxy built on Sledgehammer's shared proxy crate, keeps this layout and these switches. It does not ship until it has passed in-game testing, and it is independent of `[core] runtime`: both proxies load the same core DLL, and the core picks the runtime.
+
 ## 2. Hook Layering Above MO2 USVFS & DirectStorage
 
 MO2's USVFS hooks `ntdll.dll` (`NtCreateFile`, `NtOpenFile`, `NtQueryDirectoryFile`). Hooking `NtCreateFile` inside a mod framework causes trampoline collisions and mutex re-entrancy deadlocks.
 
 - **Primary Strategy:** Hook ForzaTech's **logical asset / VFS mount layer** where `Media\...` paths resolve before DirectStorage archive offset reads.
 - **OS / DirectStorage Fallback:** Hook strictly *above* USVFS (`CreateFileW` and `IDStorageFactory::OpenFile`) guarded by a thread-local re-entrancy flag (`TL_IN_HOOK`), so rewritten `FableExtMods/...` paths still traverse USVFS cleanly.
-- **Pre-Materialized Merge Cache:** All `.bxml` patches are merged during boot into `FableExtMods/_runtime/cache/` (or held as `OverrideSource::InMemory` compatible with `DSTORAGE_REQUEST_SOURCE_MEMORY`) before asset streaming begins—zero nested I/O inside file hooks.
+- **Pre-Materialized Merge Cache:** All `.bxml` patches are merged during boot into `FableExtMods/_runtime/cache/objects/`, named by content hash and reused across starts (or held as `OverrideSource::InMemory` compatible with `DSTORAGE_REQUEST_SOURCE_MEMORY`) before asset streaming begins—zero nested I/O inside file hooks.
 - **USVFS-Safe Hot-Reload:** Because `ReadDirectoryChangesW` misses edits under virtualized MO2 views, `fablex-stage` uses `notify::PollWatcher` (250–500ms) prioritizing `real_path` directories exported by `fablex_mo2_sync.py`.
 
 ## 3. DX12 Overlay & Frame Generation Resilience

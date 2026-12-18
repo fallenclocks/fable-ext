@@ -23,7 +23,8 @@ pub struct Cli {
 pub enum Commands {
     /// Scaffold a new FableExt mod: `--lang lua`, `--lang rust`, `--lang cpp`, or `--tier asset`.
     New(NewArgs),
-    /// Run mods in a headless mock game (no game install needed), optionally hot-reloading.
+    /// Quick-check mods in a headless mock game, optionally hot-reloading. Test in the real game
+    /// too (`fablex dev`).
     Run(RunArgs),
     /// Work on a mod in the real game: check it, copy it into `FableExtMods/`, turn on hot
     /// reload, and keep it in sync while you edit.
@@ -233,7 +234,7 @@ pub struct DoctorArgs {
     #[arg(long)]
     pub no_hash: bool,
     /// Clear `_runtime/asset_strikes.json` so suspected assets disabled after repeated crashes
-    /// are tried again on the next launch (`F-72`).
+    /// are tried again on the next launch.
     #[arg(long)]
     pub reset_asset_strikes: bool,
     /// Print the report as JSON (for Vortex, MO2 and bug reports).
@@ -377,19 +378,19 @@ pub struct RunArgs {
     /// Optional address-library ID table (`fablex-ids.json`) to seed mock addressing.
     #[arg(long, value_name = "ID_TABLE")]
     pub id_table: Option<PathBuf>,
-    /// Deterministic PRNG seed for `math.random` (`F-77`) and `--permute` (`F-78`).
+    /// Deterministic PRNG seed for `math.random` and `--permute`.
     #[arg(long, value_name = "SEED")]
     pub seed: Option<u64>,
-    /// Replay a recorded `.fablex-repro` archive (`F-77`).
+    /// Replay a recorded `.fablex-repro` archive.
     #[arg(long, value_name = "FILE", conflicts_with = "watch")]
     pub repro: Option<PathBuf>,
-    /// Record this session into a `.fablex-repro` archive (`F-77`).
+    /// Record this session into a `.fablex-repro` archive.
     #[arg(long, value_name = "FILE", conflicts_with = "watch")]
     pub record_repro: Option<PathBuf>,
-    /// Run N constrained valid load-order permutations and verify identical final co-save (`F-78`).
+    /// Run N constrained valid load-order permutations and verify identical final co-save.
     #[arg(long, value_name = "N", conflicts_with = "watch")]
     pub permute: Option<usize>,
-    /// Write a `fablex.canary-report/1` JSON report after running the canary mod (`§8.4`, `F-82`).
+    /// Write a `fablex.canary-report/1` JSON report after running the canary mod.
     #[arg(long, value_name = "FILE", conflicts_with = "watch")]
     pub canary_out: Option<PathBuf>,
     /// Optional lowercase 64-hex EXE SHA-256 recorded in `--canary-out`.
@@ -446,10 +447,10 @@ pub struct CheckArgs {
     #[arg(long, value_name = "SEED", requires = "explain_template")]
     pub explain_seed: Option<u64>,
     /// Shuffle valid load orders N times inside solver constraints and report any patch target
-    /// or standing value pipeline seam whose result depends on load order (`F-78`).
+    /// or standing value pipeline seam whose result depends on load order.
     #[arg(long, value_name = "N")]
     pub permute: Option<usize>,
-    /// Deterministic RNG seed for `--permute` (`F-78`, defaults to `1`).
+    /// Deterministic RNG seed for `--permute` (defaults to `1`).
     #[arg(long, value_name = "SEED")]
     pub seed: Option<u64>,
 }
@@ -677,7 +678,7 @@ pub enum AddrlibCommand {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Verify a `fablex.canary-report/1` file against an ID table (`§8.4`, `F-82`): checks
+    /// Verify a `fablex.canary-report/1` file against an ID table: checks
     /// schema, `passed == true`, all four required checks, `table_digest` SHA-256 match, and
     /// `exe_sha256` presence in `table.builds`.
     VerifyCanary {

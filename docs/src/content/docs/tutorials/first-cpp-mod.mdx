@@ -1,6 +1,6 @@
 ---
 title: Your first C++ mod
-description: Make, run and package a native FableExt plugin in C++ with CMake in about ten minutes, without the game installed.
+description: Make, run and package a native FableExt plugin in C++ with CMake in about ten minutes, checking it in the mock game and then in Fable.
 ---
 
 import { Code, Aside } from '@astrojs/starlight/components';
@@ -40,7 +40,7 @@ first-cpp-mod/
 └── plugins/                 release builds go here for packaging
 ```
 
-## 2. Run it without the game
+## 2. Run it in the mock game
 
 ```bash
 fablex run .
@@ -100,8 +100,9 @@ How it fits together:
 - **Tolerant of older hosts, not of other ABI versions:** each `Host` call first checks
   that the running FableExt has that function, so a call your FableExt does not offer
   gets a clean "not found" instead of a crash. This does not make a build portable across
-  ABI versions: while the ABI is `0.x`, a FableExt with a different minor version refuses
-  the plugin (`FX-E108`) and you rebuild against its headers. An exception thrown from a callback is caught
+  ABI versions: a FableExt older than your headers refuses the plugin, and so does a newer
+  FableExt whose supported ABI range no longer includes yours (both `FX-E108`); then you
+  rebuild against its headers. An exception thrown from a callback is caught
   and reported against your mod; it never reaches the game.
 
 Change `announce_every_seconds` in `FableExtMods/_config/first-cpp-mod.toml` (or pass

@@ -13,7 +13,6 @@ This recipe builds the [Flame Sword example](https://github.com/fallenclocks/fab
   "mod_id": "flame-sword",
   "name": "Flame Sword",
   "version": "0.1.0",
-  "abi_version": "0.3",
   "author": "You",
   "tiers": { "scripts": ["scripts/init.lua"] }
 }

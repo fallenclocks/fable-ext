@@ -41,7 +41,6 @@ Put your mod's Nexus Mods ID (the number in its page URL, `nexusmods.com/fable20
   "mod_id": "my_mod",
   "name": "My Mod",
   "version": "1.0.0",
-  "abi_version": "0.3",
   "nexus_mod_id": 1234
 }
 ```

@@ -49,7 +49,7 @@ Use `requires_ids` and `is_available()` so your mod fails narrowly; see the [sta
 
 1. Install the new ID table and run your mod. `FX-E304` names any ID in your `requires_ids` that no longer resolves; the ID table's release notes list retired IDs and their replacements.
 2. If your manifest sets `game_build_range`, widen it once your mod works on the new build (otherwise it is refused with `FX-E103`).
-3. Native plugins don't need a rebuild for a game patch. They do need one if FableExt's ABI minor version changes (`FX-E108`, see the [stability policy](/reference/stability/)).
+3. Native plugins don't need a rebuild for a game patch. They need one only when a FableExt update stops accepting the ABI version they were built for (`FX-E108`, see the [stability policy](/reference/stability/)): each FableExt build accepts a range of ABI versions, so most FableExt updates need no rebuild either.
 4. Fix any `FX-E404` deprecation warnings in your log while you are there.
 
 After a major update that FableExt treats as an [era break](/reference/address-library/#era-breaks), FableExt moves forward with the new game version. Mods built for the old version aren't kept working: their authors update them.

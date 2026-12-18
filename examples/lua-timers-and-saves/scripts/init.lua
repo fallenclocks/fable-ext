@@ -1,5 +1,5 @@
 -- Timers and Saves: small patterns every Lua mod ends up needing.
--- Run it without the game:  fablex run examples/lua-timers-and-saves
+-- Quick check in the mock game:  fablex run examples/lua-timers-and-saves
 
 -- Co-save: per-save storage only this mod can read. It is written next to the game save.
 local visits = (fablex.cosave.get("visits") or 0) + 1

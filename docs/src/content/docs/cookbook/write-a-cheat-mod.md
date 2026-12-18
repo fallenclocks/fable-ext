@@ -29,7 +29,6 @@ The gameplay API is not an RPG domain, so no `required_domains` entry is needed.
   "mod_id": "friendly_hero",
   "name": "Friendly Hero",
   "version": "0.1.0",
-  "abi_version": "0.3",
   "description": "God mode toggle and a damage multiplier.",
   "tiers": {
     "scripts": ["scripts/init.lua"]
@@ -226,7 +225,7 @@ On a bridge with no gameplay support, the last line raises `fablex.inventory.kno
 
 ## 6. What happens when something goes wrong
 
-Each mod runs in its own VM. If any callback raises a Lua error or exceeds `lua_limits`, the host emits a structured diagnostic (`FX-E401` for errors, `FX-E402` for quota trips), detaches all of that mod's callbacks, and marks the mod **quarantined**. Other mods and the game keep running. `mods` in the console shows `quarantined`, and hot-reloading a fixed script boots a fresh VM.
+Each mod runs in its own VM. If a callback raises a Lua error, the host logs a structured diagnostic (`FX-E401`) and drops that call. Repeated errors suspend the mod for a while (`FX-W430`) and, if they continue, **quarantine** it: all its callbacks are detached. Going over `max_memory_bytes` or `max_instructions_per_call` quarantines it at once (`FX-E402`). Other mods and the game keep running. `mods` in the console shows `active`, `suspended` or `quarantined`, and hot-reloading a fixed script boots a fresh VM with a clean record. See [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine).
 
 A cheat mod should therefore never rely on a bare call succeeding: guard with `is_available()`, check `known_items()` before using a name, and wrap optional work in `pcall` if you want the rest of the callback to continue.
 

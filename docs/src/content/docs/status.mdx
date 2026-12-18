@@ -32,6 +32,12 @@ This part updates by itself: when a Fable patch comes out, FableExt's patch-day 
 | Content ID ledger v2 | Locked (mock-verified) | Stable `range_u32` + `hash_u64` ledger with range reallocation (`FX-W248`) and zero raw numeric IDs on the Lua/C API surface. |
 | Mod fault supervisor & quarantine | Locked (mock-verified) | Rolling-window suspension (`[supervisor]`) before full quarantine, with exhaustive zero-residue teardown verified across all registries and co-save data preserved. |
 | Crash breadcrumbs & address codegen | Locked (offline-verified) | Lock-free per-thread breadcrumb ring buffer and `fablex codegen` ID/table artifacts ready for Sledgehammer launch-day sync. |
+| Shared contracts & actuators | Built (mock-verified) | `fablex.contracts` (multi-provider answers) and `fablex.act` (eight typed game actions such as gold, items and stats, gated by capability). Engine actions switch on as they are mapped. |
+| Lua function hooks | Built (tested on a DX12 test host) | Register-preserving x64 hooks for IDs with a `prototype` (up to 8 arguments), several mods chaining on one function, hook time counted in `perf`. |
+| Start-up safety | Built (offline-verified) | Start without mods (`Start-FableExt-SafeMode.cmd`, `[boot] safe_mode`), automatic boot-loop guard, `proxy_boot.txt` and `last_boot.json` read by `fablex doctor`, missing-DLL checks for native plugins. |
+| Saves | Built (mock-verified) | Failed game saves leave the previous co-save untouched; `fablex save show/diff/verify/park`; save-boundary hooks on both runtimes. |
+| Crash reports | Built (offline-verified) | `causal.json` ranks the mods most likely involved, on both runtimes; release builds ship PDB symbols and the commit hash. |
+| Sledgehammer runtime | Wired, not default | Every part runs on Sledgehammer with `[core] runtime = "sledgehammer"`. It becomes the default after the in-game self-test passes on the test games. |
 
 ## Notices
 

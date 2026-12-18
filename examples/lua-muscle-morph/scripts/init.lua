@@ -1,5 +1,5 @@
 -- Muscle Morph: the hero grows more muscular as strength rises, smoothly, like the classic
--- Fable games. Run it without the game:  fablex run examples/lua-muscle-morph
+-- Fable games. Quick check in the mock game:  fablex run examples/lua-muscle-morph
 --
 -- character/morphs.json declares the channel. A body mesh with a shape key of the same name
 -- (made in Blender) is what changes in game; any other mod can add to the same channel.

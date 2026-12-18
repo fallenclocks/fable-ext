@@ -13,14 +13,17 @@ When a mod misbehaves, FableExt's log usually says why. Drop the log or a crash 
 
 | File | Where it is | When to use it |
 | :--- | :--- | :--- |
-| `fablex.jsonl` | `FableExtMods/_runtime/logs/` in the game folder | Anything that went wrong while the game was running, or FableExt not starting at all. |
+| `fablex.jsonl` | `FableExtMods/_runtime/logs/` in the game folder | Anything that went wrong while the game was running, or FableExt not starting at all. It holds the latest game start only. |
+| `fablex.prev.jsonl` | The same folder | The game start before that. Each start moves the old `fablex.jsonl` here, so use this one if you have started the game again since the problem. |
 | `crash_report_<number>.zip` | `FableExtMods/_runtime/crash_reports/` | The game closed suddenly. Pick the newest one. |
 
 With Mod Organizer 2, the `_runtime` folder may be in MO2's **overwrite** folder instead.
 
+If FableExt did not start at all, there may be no `fablex.jsonl`. `proxy_boot.txt` in the same folder then says whether `version.dll` ran and why it could not load FableExt; `fablex doctor` reads it for you.
+
 ## What it shows
 
-- The **FableExt version** and the **game build** of the last game start (the log keeps several; the reader uses the last one).
+- The **FableExt version** and the **game build** of that game start.
 - **How far it got**: FableExt started, mods loaded, or the game world loaded with mods running.
 - **Mods FableExt turned off** for that game start, and why.
 - Each **FX code** in the log, with the mods it names and the same fix steps as [Troubleshooting](/getting-started/troubleshooting/) and `fablex explain`.
