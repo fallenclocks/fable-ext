@@ -234,6 +234,7 @@ fn run_single_save_case(with_save_dir: bool) {
         ID_SAVE_GAME.to_owned(),
         IdEntry {
             kind: IdKind::Function,
+            tier: Some(fablex_addrlib::IdTier::Boot),
             description: String::new(),
             signatures: Vec::new(),
             path_arg: (!with_save_dir).then_some(PathArg {

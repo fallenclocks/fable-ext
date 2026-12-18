@@ -634,7 +634,10 @@ typedef struct FablexPipelineOutput {
    */
   double clamp_max;
   /**
-   * Optional UTF-8 veto reason string (borrowed for the callback; copied by host).
+   * Optional UTF-8 veto reason string copied by the host immediately after the callback returns.
+   *
+   * MUST reference storage that remains alive past `return` (for example a static literal,
+   * plugin-owned field, or thread-local buffer — NEVER a callback-local stack temporary).
    */
   struct FablexStr veto_reason;
 } FablexPipelineOutput;
@@ -653,10 +656,11 @@ typedef void (*FablexPipelineCallbackFn)(void *user_data,
                                          struct FablexPipelineOutput *out);
 
 /**
- * Stable `1.0` host API vtable supplied by `fablex-stage` to Tier 3 native plugins.
+ * Pre-1.0 (`0.x`) C ABI host vtable supplied by `fablex-stage` to Tier 3 native plugins.
  *
- * Consumers MUST validate `struct_size >= sizeof(FablexHostApi)` at offset 0 and
- * check ABI compatibility (`abi_major` / `abi_minor`) before dereferencing fields.
+ * Consumers MUST validate offset-0 `struct_size` before forming references or reading fields
+ * (`struct_size >= sizeof(FablexHostApi)` while `abi_major == 0` with exact `abi_minor` match;
+ * prefix `struct_size` check once `abi_major >= 1`) and verify ABI compatibility.
  *
  * The host keeps this table and `host_ctx` valid and unchanged from `fablex_plugin_entry`
  * until the plugin's `on_unload` returns, so a plugin may store the pointer and call host
@@ -670,14 +674,15 @@ typedef void (*FablexPipelineCallbackFn)(void *user_data,
  * time). Do not rely on which OS thread the frame thread is: today it is driven by DX12
  * `Present`, and may switch to a `game.update` hook once verified in game.
  *
- * Native function hook detours installed via `install_hook` run on **whichever game thread calls
+ * Native function hook detours installed via `hook_install` run on **whichever game thread calls
  * the hooked function**, which may be a worker or simulation thread concurrently with the frame
  * thread.
  *
- * **Calling host functions off the frame thread:** `log` is safe to call from any thread
- * (non-blocking bounded queue). All other `FablexHostApi` functions MUST be called from the
- * frame thread only; synchronize worker-thread results back into `on_tick` until a frame-thread
- * task-queue host function is available.
+ * **Calling host functions off the frame thread:** `log`, `resolve_id`, `resolve_field`,
+ * `get_build_info`, `get_config_toml`, `has_capability`, `query_interface`, and `query_domain`
+ * are thread-safe and may be called from any thread. All other `FablexHostApi` functions MUST
+ * be called on the active frame/callback thread; off-thread calls are rejected with
+ * [`FablexStatus::ErrConflict`].
  */
 typedef struct FablexHostApi {
   /**

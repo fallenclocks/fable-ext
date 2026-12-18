@@ -28,8 +28,8 @@ use crate::error::SdkError;
 #[cfg(feature = "experimental-domains")]
 use crate::ffi::validate_v0_min_version;
 use crate::ffi::{
-    catch_void_ffi_panic, check_host_status, read_host_bytes, retain_callback, validate_vtable_ptr,
-    OwnedCallback,
+    catch_void_ffi_panic, check_host_status, read_host_bytes, retain_callback,
+    validate_prefix_vtable_copy, OwnedCallback,
 };
 
 type EventHandlerFn = Box<dyn Fn(&str, &str) + Send + Sync>;
@@ -63,17 +63,38 @@ unsafe extern "C" fn event_trampoline(
     });
 }
 
+/// Minimum base prefix size of [`FablexHostApi`] through `query_domain`.
+pub const MIN_BASE_HOST_API_SIZE: usize = core::mem::offset_of!(FablexHostApi, query_domain)
+    + core::mem::size_of::<Option<unsafe extern "C" fn(*mut c_void, u32, u32) -> *const c_void>>();
+
+const REQUIRED_HOST_API_SIZE: usize = if FABLEX_ABI_MAJOR == 0 {
+    core::mem::size_of::<FablexHostApi>()
+} else {
+    MIN_BASE_HOST_API_SIZE
+};
+
 /// A host handle a plugin may keep for as long as it is loaded (see [`HostApi::keep`]).
+///
+/// # Threading contract
+///
+/// `KeptHost` is `Send + Sync` so plugins may store it in global/plugin state across callbacks.
+/// However, only [`KeptHost::log`] and read-only queries (`resolve_id`, `resolve_field`,
+/// `build_info_json`, `config_toml`, `has_capability`, `query_interface`) may be called from
+/// arbitrary worker or detour threads. Frame-thread-only operations (`emit_event`,
+/// `subscribe_event`, co-saves, hooks, leases, morphs, pipelines, `actuate`) return
+/// `FablexStatus::ErrConflict` if invoked off the active frame/callback thread.
 pub struct KeptHost {
     raw: *const FablexHostApi,
+    min_required_size: usize,
     mod_id: std::sync::Arc<str>,
 }
 
-// SAFETY: The host API is a table of thread-safe host functions and an opaque context the
-// host keeps alive, unchanged, until the plugin's `on_unload` returns.
+// SAFETY: The `FablexHostApi` table and `host_ctx` remain alive and immutable until `on_unload`
+// returns, and the host enforces thread-affinity checks (`ErrConflict`) on non-thread-safe entry
+// points so off-thread calls never cause data races or UB.
 #[allow(unsafe_code)]
 unsafe impl Send for KeptHost {}
-// SAFETY: As above; the table is never written after the plugin receives it.
+// SAFETY: As above; the vtable is immutable and non-thread-safe host operations fail closed.
 #[allow(unsafe_code)]
 unsafe impl Sync for KeptHost {}
 
@@ -86,7 +107,10 @@ impl fmt::Debug for KeptHost {
 }
 
 impl KeptHost {
-    /// A [`HostApi`] bound to this plugin's `mod_id`, for logging, events, co-saves and config.
+    /// A [`HostApi`] bound to this plugin's `mod_id`.
+    ///
+    /// Note: frame-thread-only operations on the returned [`HostApi`] will return
+    /// `FablexStatus::ErrConflict` if called off FableExt's frame/callback thread.
     ///
     /// # Errors
     ///
@@ -96,12 +120,12 @@ impl KeptHost {
         // unchanged until `on_unload` returns; the returned borrow cannot outlive `self`.
         #[allow(unsafe_code)]
         unsafe {
-            HostApi::from_raw_for_mod(self.raw, &self.mod_id)
+            HostApi::from_raw_with_min_size(self.raw, self.min_required_size)?
+                .with_mod_id(&self.mod_id)
         }
     }
 
-    /// Writes a log line attributed to this plugin. Errors are ignored: logging never fails a
-    /// callback.
+    /// Writes a log line attributed to this plugin (safe from any thread). Errors are ignored.
     pub fn log(&self, level: FablexLogLevel, msg: &str) {
         if let Ok(api) = self.api() {
             let _ = api.log(level, msg);
@@ -111,7 +135,10 @@ impl KeptHost {
 
 /// Safe Rust wrapper around a validated [`FablexHostApi`] vtable.
 pub struct HostApi<'a> {
-    raw: &'a FablexHostApi,
+    raw_ptr: *const FablexHostApi,
+    min_required_size: usize,
+    raw: FablexHostApi,
+    _lifetime: core::marker::PhantomData<&'a FablexHostApi>,
     mod_id: Option<&'a str>,
     cleanup_sink: Option<&'a Mutex<Vec<OwnedCallback>>>,
 }
@@ -140,66 +167,91 @@ impl<'a> HostApi<'a> {
     /// `FablexHostApi` and any vtables it returns must remain valid and immutable for `'a`.
     #[allow(unsafe_code)]
     pub unsafe fn from_raw(raw: *const FablexHostApi) -> Result<Self, SdkError> {
-        // SAFETY: Caller upholds the `validate_vtable_ptr` preconditions for `'a`.
-        let raw_ref = unsafe { validate_vtable_ptr(raw, "FablexHostApi")? };
+        // SAFETY: Caller upholds the `from_raw_with_min_size` preconditions for `'a`.
+        unsafe { Self::from_raw_with_min_size(raw, REQUIRED_HOST_API_SIZE) }
+    }
+
+    /// Validates a raw [`FablexHostApi`] pointer requiring at least `min_required` bytes
+    /// (`MIN_BASE_HOST_API_SIZE..=size_of::<FablexHostApi>()`), copying only the initialized
+    /// prefix `min(raw.struct_size, size_of::<FablexHostApi>())` and zero-filling any newer
+    /// optional fields (`None`) so forward-compatible `1.x` prefix tables never read out of bounds.
+    ///
+    /// # Safety
+    ///
+    /// If `raw` is non-null and properly aligned, at least its 4-byte `struct_size` header
+    /// must be readable, and if `struct_size >= min_required`, at least
+    /// `min(struct_size as usize, size_of::<FablexHostApi>())` bytes at `raw` must remain
+    /// valid and initialized for `'a`.
+    #[allow(unsafe_code)]
+    pub unsafe fn from_raw_with_min_size(
+        raw: *const FablexHostApi,
+        min_required: usize,
+    ) -> Result<Self, SdkError> {
+        let clamped_min = min_required.clamp(
+            MIN_BASE_HOST_API_SIZE,
+            core::mem::size_of::<FablexHostApi>(),
+        );
+        // SAFETY: Caller upholds `validate_prefix_vtable_copy` preconditions.
+        let (copied, _) =
+            unsafe { validate_prefix_vtable_copy(raw, clamped_min, "FablexHostApi")? };
 
         if !is_abi_compatible(
             FABLEX_ABI_MAJOR,
             FABLEX_ABI_MINOR,
-            raw_ref.abi_major,
-            raw_ref.abi_minor,
+            copied.abi_major,
+            copied.abi_minor,
         ) {
             return Err(SdkError::AbiMismatch {
                 plugin_major: FABLEX_ABI_MAJOR,
                 plugin_minor: FABLEX_ABI_MINOR,
-                host_major: raw_ref.abi_major,
-                host_minor: raw_ref.abi_minor,
+                host_major: copied.abi_major,
+                host_minor: copied.abi_minor,
             });
         }
 
-        if raw_ref.log.is_none() {
+        if copied.log.is_none() {
             return Err(SdkError::MissingFunctionPointer {
                 context: "FablexHostApi",
                 field: "log",
             });
         }
-        if raw_ref.emit_event.is_none() {
+        if copied.emit_event.is_none() {
             return Err(SdkError::MissingFunctionPointer {
                 context: "FablexHostApi",
                 field: "emit_event",
             });
         }
-        if raw_ref.subscribe_event.is_none() {
+        if copied.subscribe_event.is_none() {
             return Err(SdkError::MissingFunctionPointer {
                 context: "FablexHostApi",
                 field: "subscribe_event",
             });
         }
-        if raw_ref.cosave_get.is_none() {
+        if copied.cosave_get.is_none() {
             return Err(SdkError::MissingFunctionPointer {
                 context: "FablexHostApi",
                 field: "cosave_get",
             });
         }
-        if raw_ref.cosave_set.is_none() {
+        if copied.cosave_set.is_none() {
             return Err(SdkError::MissingFunctionPointer {
                 context: "FablexHostApi",
                 field: "cosave_set",
             });
         }
-        if raw_ref.cosave_delete.is_none() {
+        if copied.cosave_delete.is_none() {
             return Err(SdkError::MissingFunctionPointer {
                 context: "FablexHostApi",
                 field: "cosave_delete",
             });
         }
-        if raw_ref.get_config_toml.is_none() {
+        if copied.get_config_toml.is_none() {
             return Err(SdkError::MissingFunctionPointer {
                 context: "FablexHostApi",
                 field: "get_config_toml",
             });
         }
-        if raw_ref.query_domain.is_none() {
+        if copied.query_domain.is_none() {
             return Err(SdkError::MissingFunctionPointer {
                 context: "FablexHostApi",
                 field: "query_domain",
@@ -207,7 +259,10 @@ impl<'a> HostApi<'a> {
         }
 
         Ok(Self {
-            raw: raw_ref,
+            raw_ptr: raw,
+            min_required_size: clamped_min,
+            raw: copied,
+            _lifetime: core::marker::PhantomData,
             mod_id: None,
             cleanup_sink: None,
         })
@@ -256,7 +311,8 @@ impl<'a> HostApi<'a> {
             detail: "no mod_id is bound to this host handle".to_owned(),
         })?;
         Ok(KeptHost {
-            raw: core::ptr::from_ref(self.raw),
+            raw: self.raw_ptr,
+            min_required_size: self.min_required_size,
             mod_id: mod_id.into(),
         })
     }
@@ -267,8 +323,8 @@ impl<'a> HostApi<'a> {
         (self.raw.abi_major, self.raw.abi_minor)
     }
 
-    pub(crate) fn raw(&self) -> &'a FablexHostApi {
-        self.raw
+    pub(crate) fn raw(&self) -> &FablexHostApi {
+        &self.raw
     }
 
     pub(crate) fn cleanup_sink(&self) -> Option<&'a Mutex<Vec<OwnedCallback>>> {
@@ -680,6 +736,7 @@ impl<'a> HostApi<'a> {
         };
         Ok(HostCoSave {
             raw: self.raw,
+            _lifetime: core::marker::PhantomData,
             mod_id,
         })
     }
@@ -689,6 +746,7 @@ impl<'a> HostApi<'a> {
         validate_mod_id(mod_id)?;
         Ok(HostCoSave {
             raw: self.raw,
+            _lifetime: core::marker::PhantomData,
             mod_id,
         })
     }
@@ -870,7 +928,8 @@ impl<'a> HostApi<'a> {
 
 /// Safe host-backed co-save handle scoped strictly to a single validated `mod_id`.
 pub struct HostCoSave<'a> {
-    raw: &'a FablexHostApi,
+    raw: FablexHostApi,
+    _lifetime: core::marker::PhantomData<&'a FablexHostApi>,
     mod_id: &'a str,
 }
 
@@ -896,6 +955,7 @@ impl<'a> HostCoSave<'a> {
         }
         Ok(HostActorCoSave {
             raw: self.raw,
+            _lifetime: core::marker::PhantomData,
             mod_id: self.mod_id,
             actor_id,
         })
@@ -988,7 +1048,8 @@ impl<'a> HostCoSave<'a> {
 /// Host-backed per-actor co-save handle for one mod and one actor (ABI 0.2).
 #[derive(Debug)]
 pub struct HostActorCoSave<'a> {
-    raw: &'a FablexHostApi,
+    raw: FablexHostApi,
+    _lifetime: core::marker::PhantomData<&'a FablexHostApi>,
     mod_id: &'a str,
     actor_id: u64,
 }

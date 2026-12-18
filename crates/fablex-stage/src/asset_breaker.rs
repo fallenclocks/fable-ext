@@ -118,14 +118,34 @@ pub fn digest_override_source(source: &OverrideSource) -> Result<String, String>
     }
 }
 
-/// Validates an [`OverrideSource`] against its claimed ForzaTech format at mount time.
-pub fn validate_override_source(vpath: &str, source: &OverrideSource) -> Result<(), String> {
+/// Validates an [`OverrideSource`] against its claimed ForzaTech format at mount time
+/// using `[vfs] strict_format_check` policy.
+pub fn validate_override_source_with_policy(
+    vpath: &str,
+    source: &OverrideSource,
+    strict_format_check: bool,
+) -> Result<forzatech_bridge::vfs::AssetValidation, String> {
     match source {
-        OverrideSource::FilePath(p) => forzatech_bridge::vfs::validate_asset_file_format(vpath, p),
+        OverrideSource::FilePath(p) => {
+            forzatech_bridge::vfs::validate_asset_file_format_with_policy(
+                vpath,
+                p,
+                strict_format_check,
+            )
+        }
         OverrideSource::InMemory { bytes, .. } => {
-            forzatech_bridge::vfs::validate_asset_magic(vpath, bytes)
+            forzatech_bridge::vfs::validate_asset_magic_with_policy(
+                vpath,
+                bytes,
+                strict_format_check,
+            )
         }
     }
+}
+
+/// Validates an [`OverrideSource`] against its claimed ForzaTech format at mount time.
+pub fn validate_override_source(vpath: &str, source: &OverrideSource) -> Result<(), String> {
+    validate_override_source_with_policy(vpath, source, false).map(|_| ())
 }
 
 impl AssetStrikes {
@@ -420,7 +440,31 @@ mod tests {
         assert!(err.contains("data/items.bxml"), "{err}");
 
         let ok_bxml = OverrideSource::in_memory(&b"BXML\x01\x00\x00\x00"[..]);
-        assert!(validate_override_source("data/items.bxml", &ok_bxml).is_ok());
+        assert_eq!(
+            validate_override_source_with_policy("data/items.bxml", &ok_bxml, true),
+            Ok(forzatech_bridge::vfs::AssetValidation::Valid)
+        );
+
+        // Newer BXML container version byte (v5) and encrypted TFIT .slt warn when
+        // strict_format_check = false, and refuse when strict_format_check = true.
+        let future_bxml = OverrideSource::in_memory(&b"BXML\x05\x00\x00\x00"[..]);
+        assert!(matches!(
+            validate_override_source_with_policy("data/items.bxml", &future_bxml, false),
+            Ok(forzatech_bridge::vfs::AssetValidation::Warn(_))
+        ));
+        assert!(
+            validate_override_source_with_policy("data/items.bxml", &future_bxml, true).is_err()
+        );
+
+        let encrypted_slt = OverrideSource::in_memory(&[0xAA; 32][..]);
+        assert!(matches!(
+            validate_override_source_with_policy("data/db/items.slt", &encrypted_slt, false),
+            Ok(forzatech_bridge::vfs::AssetValidation::Warn(_))
+        ));
+        assert!(
+            validate_override_source_with_policy("data/db/items.slt", &encrypted_slt, true)
+                .is_err()
+        );
 
         let unknown_ext = OverrideSource::in_memory(&b"anything"[..]);
         assert!(validate_override_source("data/readme.txt", &unknown_ext).is_ok());

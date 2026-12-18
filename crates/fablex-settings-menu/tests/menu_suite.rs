@@ -523,3 +523,111 @@ fn selftest_demo_page_is_listed() {
     );
     assert!(ui.drew("button:F7##menu_demo.hotkey"));
 }
+
+#[test]
+fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summary() {
+    use fablex_settings_menu::{ModStatusEntry, ModStatusKind, MOD_STATUS_ITEM_ID};
+
+    struct StatusBackend {
+        entries: Mutex<Vec<ModStatusEntry>>,
+        reloaded: Mutex<Vec<String>>,
+        exported: AtomicBool,
+    }
+
+    impl SettingsBackend for StatusBackend {
+        fn mods(&self) -> Vec<fablex_script::ModSettings> {
+            Vec::new()
+        }
+
+        fn set(&self, _mod_id: &str, _key: &str, _value: Value) -> Result<Value, String> {
+            Err("no settings".to_owned())
+        }
+
+        fn has_status_page(&self) -> bool {
+            true
+        }
+
+        fn mod_statuses(&self) -> Vec<ModStatusEntry> {
+            self.entries.lock().unwrap().clone()
+        }
+
+        fn reload_lua_mod(&self, mod_id: &str) -> Result<(), String> {
+            self.reloaded.lock().unwrap().push(mod_id.to_owned());
+            Ok(())
+        }
+
+        fn set_mod_disabled_next_boot(&self, mod_id: &str, disabled: bool) -> Result<(), String> {
+            let mut list = self.entries.lock().unwrap();
+            if let Some(e) = list.iter_mut().find(|e| e.mod_id == mod_id) {
+                e.disabled_next_boot = disabled;
+            }
+            Ok(())
+        }
+
+        fn export_support_summary(&self) -> Result<String, String> {
+            self.exported.store(true, Ordering::SeqCst);
+            Ok("_runtime/logs/support_summary.txt".to_owned())
+        }
+    }
+
+    let backend = Arc::new(StatusBackend {
+        entries: Mutex::new(vec![
+            ModStatusEntry {
+                mod_id: "dropin_lua".into(),
+                name: "Drop-In Lua".into(),
+                version: "1.0.0".into(),
+                status: ModStatusKind::Active,
+                reason: None,
+                codes: Vec::new(),
+                has_lua: true,
+                disabled_next_boot: false,
+            },
+            ModStatusEntry {
+                mod_id: "old_patch_mod".into(),
+                name: "Old Patch Mod".into(),
+                version: "0.9.0".into(),
+                status: ModStatusKind::Disabled,
+                reason: Some("2 game addresses not found after patch".into()),
+                codes: vec!["FX-E304".into()],
+                has_lua: false,
+                disabled_next_boot: false,
+            },
+        ]),
+        reloaded: Mutex::new(Vec::new()),
+        exported: AtomicBool::new(false),
+    });
+
+    let menu = SettingsMenu::new(Arc::clone(&backend) as Arc<dyn SettingsBackend>);
+    let mut ui = RecordingUi::new();
+    menu.draw(&mut ui);
+
+    assert!(ui.drew(&format!(
+        "selectable:Mod Status##{MOD_STATUS_ITEM_ID} (selected)"
+    )));
+    assert!(ui.drew("text:[Active]"));
+    assert!(ui.drew("text:[Disabled]"));
+    assert!(
+        ui.log
+            .iter()
+            .any(|l| l.contains("2 game addresses not found after patch (FX-E304)")),
+        "{:#?}",
+        ui.log
+    );
+
+    ui.click("Reload Lua##reload_dropin_lua");
+    ui.click("Disable Next Boot##toggle_dropin_lua");
+    ui.click("Save Support Summary##export_support_summary");
+    ui.log.clear();
+    menu.draw(&mut ui);
+
+    assert_eq!(*backend.reloaded.lock().unwrap(), vec!["dropin_lua"]);
+    assert!(backend.exported.load(Ordering::SeqCst));
+    assert!(
+        backend.entries.lock().unwrap()[0].disabled_next_boot,
+        "toggle must flip disabled_next_boot"
+    );
+
+    ui.log.clear();
+    menu.draw(&mut ui);
+    assert!(ui.drew("button:Enable Next Boot##toggle_dropin_lua"));
+}

@@ -158,6 +158,7 @@ fn issue297_leaf_function_resolves_and_second_sig_wins_over_mid_function_first_s
         "test.leaf_fn".into(),
         IdEntry {
             kind: IdKind::Function,
+            tier: Some(fablex_addrlib::IdTier::Boot),
             description: "leaf".into(),
             signatures: vec![Signature::Pattern {
                 pattern: BytePattern::parse("B8 37 13 00 00 83 C0 01 C3").unwrap(),
@@ -174,6 +175,7 @@ fn issue297_leaf_function_resolves_and_second_sig_wins_over_mid_function_first_s
         "test.fallback_fn".into(),
         IdEntry {
             kind: IdKind::Function,
+            tier: None,
             description: "two-sig fallback".into(),
             signatures: vec![
                 // Stale offset -12 from 0x210 -> lands at 0x204 (inside fn2, NOT start 0x200).
@@ -254,6 +256,7 @@ fn build_many_two_sig_ids(
             id.clone(),
             IdEntry {
                 kind: IdKind::Function,
+                tier: None,
                 description: format!("synthetic #{i}"),
                 signatures: vec![
                     Signature::Pattern {
@@ -380,6 +383,7 @@ fn issue289_verified_once_zero_full_passes_byte_mutation_and_fingerprint_change(
             "bench.extra_fp".into(),
             IdEntry {
                 kind: IdKind::Function,
+                tier: None,
                 description: "fingerprint bump".into(),
                 signatures: table.ids["bench.fn_0000"].signatures.clone(),
                 path_arg: None,

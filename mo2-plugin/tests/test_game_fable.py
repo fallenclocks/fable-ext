@@ -285,3 +285,46 @@ def test_data_checker_accepts_runtime_zip_with_example_toml_only(mo2_env: dict[s
     assert fixed.exists("_config/fablex.example.toml")
     assert not fixed.exists("_config/fablex.toml")
     assert not fixed.exists("version.dll")
+    assert fixed.exists("_bin/version.dll")
+
+
+def test_zero_step_proxy_auto_deploy_configurable_settings_and_userdata_saves(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game, org, game_dir = _make_org(mo2_env, tmp_path)
+    fake_mod_cls = mo2_env["FakeModInterface"]
+
+    # Stage a FableExt runtime mod with _bin/version.dll (as stashed by FableModDataChecker.fix)
+    runtime_mod_dir = Path(org.modsPath()) / "FableExt Runtime"
+    (runtime_mod_dir / "_bin").mkdir(parents=True)
+    proxy_bytes = b"MZ_FABLEX_PROXY_V1"
+    (runtime_mod_dir / "_bin" / "version.dll").write_bytes(proxy_bytes)
+    org._mod_list._mods["FableExt Runtime"] = fake_mod_cls(
+        "FableExt Runtime", runtime_mod_dir, priority=0
+    )
+
+    # Custom Steam AppID + custom save extension via MO2 plugin settings
+    org.set_setting(game.name(), "steam_app_id", "9998887")
+    org.set_setting(game.name(), "save_extensions", "sav,fablesave,slot")
+    assert game.steamAPPId() == "9998887"
+
+    # Steam Cloud userdata/<uid>/<appid>/remote fallback when Documents/My Games/Fable/Saves is absent
+    steam_root = tmp_path / "SteamCloudRoot"
+    remote_saves = steam_root / "userdata" / "12345678" / "9998887" / "remote"
+    remote_saves.mkdir(parents=True)
+    (remote_saves / "autosave.slot").write_bytes(b"SLOTDATA")
+    (remote_saves / "autosave.fablex").write_bytes(b"FXCS")
+    monkeypatch.setenv("FABLE_STEAM_DIR", str(steam_root))
+
+    resolved_saves = Path(game.savesDirectory().absolutePath())
+    assert resolved_saves == remote_saves.resolve()
+    saves = game.listSaves(game.savesDirectory())
+    assert len(saves) == 1
+    assert any(Path(f).name == "autosave.fablex" for f in saves[0].allFiles())
+
+    # Launching Fable.exe auto-copies version.dll into <SteamGameRoot>/version.dll
+    assert not (game_dir / "version.dll").exists()
+    assert all(org.trigger_about_to_run("Fable.exe"))
+    assert (game_dir / "version.dll").read_bytes() == proxy_bytes
+    assert (game_dir / "steam_appid.txt").read_text(encoding="utf-8").strip() == "9998887"
+

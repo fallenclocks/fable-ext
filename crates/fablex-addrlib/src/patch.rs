@@ -70,6 +70,7 @@ pub fn drill_table(image: &PeImage<'_>, samples: usize) -> IdTable {
             name,
             crate::table::IdEntry {
                 kind: anchor.kind,
+                tier: None,
                 description: "Patch-day rehearsal sample".to_owned(),
                 signatures: anchor.signatures,
                 path_arg: None,

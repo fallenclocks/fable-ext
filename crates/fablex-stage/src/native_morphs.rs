@@ -13,7 +13,7 @@ use fablex_abi::{
 use fablex_bridge_api::PersistentActorId;
 use fablex_script::{MorphCurve, MorphError, MorphStatus, MorphWrite};
 
-use crate::native_loader::NativeHostContext;
+use crate::native_loader::{catch_host_status, NativeHostContext};
 
 unsafe fn ctx_ref<'a>(raw: *mut c_void) -> Option<&'a NativeHostContext> {
     if raw.is_null() {
@@ -32,7 +32,7 @@ fn status_for(err: &MorphError) -> FablexStatus {
     }
 }
 
-/// Reads `(ctx, mod_id, actor, channel)` or returns `ErrInvalidArg`.
+/// Reads `(ctx, mod_id, actor, channel)` or returns `ErrInvalidArg` / `ErrConflict`.
 unsafe fn args<'a>(
     host_ctx: *mut c_void,
     mod_id: FablexStr,
@@ -40,6 +40,7 @@ unsafe fn args<'a>(
     channel: FablexStr,
 ) -> Result<(&'a NativeHostContext, String, PersistentActorId, String), FablexStatus> {
     let ctx = unsafe { ctx_ref(host_ctx) }.ok_or(FablexStatus::ErrInvalidArg)?;
+    ctx.interop_state.check_frame_thread()?;
     let (Ok(m), Ok(c)) = (unsafe { mod_id.as_str() }, unsafe { channel.as_str() }) else {
         return Err(FablexStatus::ErrInvalidArg);
     };
@@ -61,38 +62,40 @@ pub(crate) unsafe extern "C" fn host_morph_set(
     flags: u32,
     out_status: *mut u32,
 ) -> FablexStatus {
-    let (ctx, m, id, c) = match unsafe { args(host_ctx, mod_id, actor_id, channel) } {
-        Ok(v) => v,
-        Err(s) => return s,
-    };
-    if flags & !(FABLEX_MORPH_LINEAR | FABLEX_MORPH_NO_SAVE) != 0 {
-        return FablexStatus::ErrInvalidArg;
-    }
-    let w = MorphWrite {
-        value,
-        over: over_seconds,
-        curve: if flags & FABLEX_MORPH_LINEAR != 0 {
-            MorphCurve::Linear
-        } else {
-            MorphCurve::Smooth
-        },
-        save: flags & FABLEX_MORPH_NO_SAVE == 0,
-    };
-    match ctx.morphs.set(&m, id, &c, w) {
-        Ok(status) => {
-            if !out_status.is_null() {
-                let raw = match status {
-                    MorphStatus::Applied => FABLEX_MORPH_APPLIED,
-                    MorphStatus::Pending => FABLEX_MORPH_PENDING,
-                    MorphStatus::NotAppliedYet => FABLEX_MORPH_NOT_APPLIED_YET,
-                };
-                // SAFETY: checked non-null; the caller owns the slot.
-                unsafe { *out_status = raw };
-            }
-            FablexStatus::Ok
+    catch_host_status(|| {
+        let (ctx, m, id, c) = match unsafe { args(host_ctx, mod_id, actor_id, channel) } {
+            Ok(v) => v,
+            Err(s) => return s,
+        };
+        if flags & !(FABLEX_MORPH_LINEAR | FABLEX_MORPH_NO_SAVE) != 0 {
+            return FablexStatus::ErrInvalidArg;
         }
-        Err(e) => status_for(&e),
-    }
+        let w = MorphWrite {
+            value,
+            over: over_seconds,
+            curve: if flags & FABLEX_MORPH_LINEAR != 0 {
+                MorphCurve::Linear
+            } else {
+                MorphCurve::Smooth
+            },
+            save: flags & FABLEX_MORPH_NO_SAVE == 0,
+        };
+        match ctx.morphs.set(&m, id, &c, w) {
+            Ok(status) => {
+                if !out_status.is_null() {
+                    let raw = match status {
+                        MorphStatus::Applied => FABLEX_MORPH_APPLIED,
+                        MorphStatus::Pending => FABLEX_MORPH_PENDING,
+                        MorphStatus::NotAppliedYet => FABLEX_MORPH_NOT_APPLIED_YET,
+                    };
+                    // SAFETY: checked non-null; the caller owns the slot.
+                    unsafe { *out_status = raw };
+                }
+                FablexStatus::Ok
+            }
+            Err(e) => status_for(&e),
+        }
+    })
 }
 
 pub(crate) unsafe extern "C" fn host_morph_get(
@@ -102,22 +105,24 @@ pub(crate) unsafe extern "C" fn host_morph_get(
     channel: FablexStr,
     out_value: *mut f32,
 ) -> FablexStatus {
-    let (ctx, m, id, c) = match unsafe { args(host_ctx, mod_id, actor_id, channel) } {
-        Ok(v) => v,
-        Err(s) => return s,
-    };
-    if out_value.is_null() {
-        return FablexStatus::ErrInvalidArg;
-    }
-    match ctx.morphs.get(&m, id, &c) {
-        Ok(Some(v)) => {
-            // SAFETY: checked non-null.
-            unsafe { *out_value = v };
-            FablexStatus::Ok
+    catch_host_status(|| {
+        let (ctx, m, id, c) = match unsafe { args(host_ctx, mod_id, actor_id, channel) } {
+            Ok(v) => v,
+            Err(s) => return s,
+        };
+        if out_value.is_null() {
+            return FablexStatus::ErrInvalidArg;
         }
-        Ok(None) => FablexStatus::ErrNotFound,
-        Err(e) => status_for(&e),
-    }
+        match ctx.morphs.get(&m, id, &c) {
+            Ok(Some(v)) => {
+                // SAFETY: checked non-null.
+                unsafe { *out_value = v };
+                FablexStatus::Ok
+            }
+            Ok(None) => FablexStatus::ErrNotFound,
+            Err(e) => status_for(&e),
+        }
+    })
 }
 
 pub(crate) unsafe extern "C" fn host_morph_value(
@@ -127,21 +132,23 @@ pub(crate) unsafe extern "C" fn host_morph_value(
     channel: FablexStr,
     out_value: *mut f32,
 ) -> FablexStatus {
-    let (ctx, _, id, c) = match unsafe { args(host_ctx, mod_id, actor_id, channel) } {
-        Ok(v) => v,
-        Err(s) => return s,
-    };
-    if out_value.is_null() {
-        return FablexStatus::ErrInvalidArg;
-    }
-    match ctx.morphs.value(id, &c) {
-        Ok(v) => {
-            // SAFETY: checked non-null.
-            unsafe { *out_value = v };
-            FablexStatus::Ok
+    catch_host_status(|| {
+        let (ctx, _, id, c) = match unsafe { args(host_ctx, mod_id, actor_id, channel) } {
+            Ok(v) => v,
+            Err(s) => return s,
+        };
+        if out_value.is_null() {
+            return FablexStatus::ErrInvalidArg;
         }
-        Err(e) => status_for(&e),
-    }
+        match ctx.morphs.value(id, &c) {
+            Ok(v) => {
+                // SAFETY: checked non-null.
+                unsafe { *out_value = v };
+                FablexStatus::Ok
+            }
+            Err(e) => status_for(&e),
+        }
+    })
 }
 
 pub(crate) unsafe extern "C" fn host_morph_clear(
@@ -150,16 +157,18 @@ pub(crate) unsafe extern "C" fn host_morph_clear(
     actor_id: u64,
     channel: FablexStr,
 ) -> FablexStatus {
-    let (ctx, m, id, c) = match unsafe { args(host_ctx, mod_id, actor_id, channel) } {
-        Ok(v) => v,
-        Err(s) => return s,
-    };
-    let channel = (!c.is_empty()).then_some(c.as_str());
-    match ctx.morphs.clear(&m, id, channel) {
-        Ok(true) => FablexStatus::Ok,
-        Ok(false) => FablexStatus::ErrNotFound,
-        Err(e) => status_for(&e),
-    }
+    catch_host_status(|| {
+        let (ctx, m, id, c) = match unsafe { args(host_ctx, mod_id, actor_id, channel) } {
+            Ok(v) => v,
+            Err(s) => return s,
+        };
+        let channel = (!c.is_empty()).then_some(c.as_str());
+        match ctx.morphs.clear(&m, id, channel) {
+            Ok(true) => FablexStatus::Ok,
+            Ok(false) => FablexStatus::ErrNotFound,
+            Err(e) => status_for(&e),
+        }
+    })
 }
 
 /// A morph host with no channels and no actors, for plugin manager tests.

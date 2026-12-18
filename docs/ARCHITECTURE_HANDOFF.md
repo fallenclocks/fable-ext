@@ -150,7 +150,7 @@ MO2's `game_fable.py` sets `dataDirectory` strictly to `<SteamGameRoot>\FableExt
 ### 4.1 `crates/fablex-abi` & `crates/fablex-sdk` (Stable C ABI + Rust Ergonomics)
 - **`fablex-abi` (Pure `#[repr(C)]`, Zero Heavy Deps):**
   - Defines all cross-DLL boundary types: `FablexStr { ptr: *const u8, len: usize }`, opaque `u64` handles, `FablexStatus` error codes, `struct_size: u32`, and `abi_major` / `abi_minor` negotiation.
-  - **`FablexPluginVTable`:** `struct_size`, `abi_version`, `on_register`, `on_world_pre_init`, `on_world_ready`, `on_tick(dt)`, `on_unload`.
+  - **`FablexPluginVTable`:** `struct_size`, `abi_major`, `abi_minor`, `plugin_ctx`, `mod_id`, `on_register`, `on_world_pre_init`, `on_world_ready`, `on_tick(dt)`, `on_unload`.
   - **COM-Style Capability Discovery:** Instead of passing unstable Rust `&dyn` trait objects over FFI, `FablexHostApi` exposes `query_domain(domain_id: u32, min_version: u32) -> *const c_void`, returning versioned `#[repr(C)]` domain vtables (e.g., `FablexEconomyV0`). New fields append safely via `struct_size` / version bumps.
   - Auto-generates `sdk-types/fablex_sdk.h` via `cbindgen` in CI.
 - **`fablex-sdk` (Rust Author Ergonomics):**

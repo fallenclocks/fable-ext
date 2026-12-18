@@ -9,15 +9,20 @@
 //! workspaces reload cleanly by watching `real_path` (from `fablex_load_order.json`)
 //! when available, falling back to the staged mod directory and `_config/`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fablex_scene::LoadOrderFile;
 use fablex_script::ScriptHost;
 use notify::{Config, Event, PollWatcher, RecursiveMode, Watcher};
 use tracing::{info, warn};
+
+/// Default quiet-window settle delay applied by [`HotReloader::process_reloads`] so rapid
+/// multi-step editor save operations (truncate + write + rename) do not trigger false
+/// mid-write syntax errors.
+pub const HOT_RELOAD_DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// Mapping between a loaded mod ID and its effective watch root (`real_path` or staged dir).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +36,7 @@ pub struct WatchedModRoot {
 /// USVFS-safe polling watcher monitoring Lua scripts and `_config/*.toml` overrides.
 pub struct HotReloader {
     watcher: PollWatcher,
-    dirty_mods: Arc<Mutex<BTreeSet<String>>>,
+    dirty_mods: Arc<Mutex<BTreeMap<String, Instant>>>,
     watched_roots: Vec<WatchedModRoot>,
 }
 
@@ -83,7 +88,7 @@ impl HotReloader {
 
     /// Starts [`PollWatcher`] with a 200ms poll interval and content-compare hashing.
     pub fn start(mods_dir: &Path, watched_roots: Vec<WatchedModRoot>) -> notify::Result<Self> {
-        let dirty_mods = Arc::new(Mutex::new(BTreeSet::new()));
+        let dirty_mods = Arc::new(Mutex::new(BTreeMap::new()));
         let dirty_ref = Arc::clone(&dirty_mods);
         let mapping: Vec<(String, String)> = watched_roots
             .iter()
@@ -101,6 +106,7 @@ impl HotReloader {
                 let Ok(event) = res else {
                     return;
                 };
+                let now = Instant::now();
                 for path in &event.paths {
                     let ext = path
                         .extension()
@@ -114,13 +120,13 @@ impl HotReloader {
                     let mut guard = dirty_ref.lock().unwrap_or_else(|e| e.into_inner());
                     if norm.starts_with(&config_key) && ext.as_deref() == Some("toml") {
                         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                            guard.insert(stem.to_ascii_lowercase());
+                            guard.insert(stem.to_ascii_lowercase(), now);
                         }
                         continue;
                     }
                     for (root_key, mod_id) in &mapping {
                         if norm.starts_with(root_key) {
-                            guard.insert(mod_id.clone());
+                            guard.insert(mod_id.clone(), now);
                         }
                     }
                 }
@@ -161,33 +167,57 @@ impl HotReloader {
         &self.watched_roots
     }
 
-    /// Marks `mod_id` dirty manually (e.g., programmatic reload test).
+    /// Marks `mod_id` dirty manually (e.g., programmatic reload test), resetting its settle timer.
     pub fn mark_dirty(&self, mod_id: &str) {
         self.dirty_mods
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(mod_id.to_string());
+            .insert(mod_id.to_string(), Instant::now());
     }
 
-    /// Drains all dirty mod identifiers discovered since the last drain.
+    /// Drains all dirty mod identifiers discovered since the last drain immediately (ignoring
+    /// the settle window).
     #[must_use]
     pub fn drain_dirty_mods(&self) -> Vec<String> {
         let mut guard = self.dirty_mods.lock().unwrap_or_else(|e| e.into_inner());
-        let list: Vec<String> = guard.iter().cloned().collect();
+        let list: Vec<String> = guard.keys().cloned().collect();
         guard.clear();
         list
     }
 
-    /// Polls once synchronously, then reloads every modified mod (tests and tools).
-    pub fn process_reloads_now(&mut self, script_host: &ScriptHost) -> Vec<(String, bool)> {
-        self.poll_now();
-        self.process_reloads(script_host)
+    /// Drains only dirty mod identifiers whose last file-change timestamp has been quiet for
+    /// at least `quiet_window`, keeping actively-written files queued until settled.
+    #[must_use]
+    pub fn drain_settled_dirty_mods(&self, quiet_window: Duration) -> Vec<String> {
+        let now = Instant::now();
+        let mut guard = self.dirty_mods.lock().unwrap_or_else(|e| e.into_inner());
+        let settled: Vec<String> = guard
+            .iter()
+            .filter(|(_, ts)| now.saturating_duration_since(**ts) >= quiet_window)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &settled {
+            guard.remove(id);
+        }
+        settled
     }
 
-    /// Reloads mods the background poller marked dirty. Cheap when nothing changed, so it is
-    /// safe to call every frame (it never scans the disk itself).
-    pub fn process_reloads(&mut self, script_host: &ScriptHost) -> Vec<(String, bool)> {
+    /// Polls once synchronously, then reloads every modified mod immediately (tests and tools).
+    pub fn process_reloads_now(&mut self, script_host: &ScriptHost) -> Vec<(String, bool)> {
+        self.poll_now();
         let dirty = self.drain_dirty_mods();
+        Self::reload_dirty_list(dirty, script_host)
+    }
+
+    /// Reloads mods the background poller marked dirty once they have settled for
+    /// [`HOT_RELOAD_DEBOUNCE`] (150 ms). Cheap when nothing changed, so it is safe to call
+    /// every frame (it never scans the disk itself).
+    pub fn process_reloads(&mut self, script_host: &ScriptHost) -> Vec<(String, bool)> {
+        let dirty = self.drain_settled_dirty_mods(HOT_RELOAD_DEBOUNCE);
+        Self::reload_dirty_list(dirty, script_host)
+    }
+
+    fn reload_dirty_list(dirty: Vec<String>, script_host: &ScriptHost) -> Vec<(String, bool)> {
         let mut results = Vec::with_capacity(dirty.len());
         for mod_id in dirty {
             match script_host.reload_mod(&mod_id) {
@@ -218,4 +248,35 @@ fn normalize_path_key(path: &Path) -> String {
         .strip_prefix(r"\\?\")
         .unwrap_or(&abs.to_string_lossy().replace('/', "\\"))
         .to_ascii_lowercase()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debounce_waits_for_quiet_window_while_immediate_drain_flushes() {
+        let dir = tempfile::tempdir().unwrap();
+        let reloader = HotReloader::start(dir.path(), Vec::new()).unwrap();
+
+        reloader.mark_dirty("quick_edit");
+        assert!(
+            reloader
+                .drain_settled_dirty_mods(HOT_RELOAD_DEBOUNCE)
+                .is_empty(),
+            "freshly edited mod must wait for the 150ms quiet window"
+        );
+        // Zero quiet window / drain_dirty_mods still flushes immediately for synchronous callers.
+        assert_eq!(
+            reloader.drain_settled_dirty_mods(Duration::ZERO),
+            vec!["quick_edit".to_owned()]
+        );
+
+        reloader.mark_dirty("settled_edit");
+        std::thread::sleep(HOT_RELOAD_DEBOUNCE + Duration::from_millis(20));
+        assert_eq!(
+            reloader.drain_settled_dirty_mods(HOT_RELOAD_DEBOUNCE),
+            vec!["settled_edit".to_owned()]
+        );
+    }
 }

@@ -7,7 +7,8 @@
 #![allow(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::ffi::c_void;
+use std::ffi::{c_void, CString};
+use std::mem::MaybeUninit;
 use std::sync::{Arc, Mutex};
 
 use fablex_abi::{
@@ -20,7 +21,7 @@ use fablex_abi::{
 use fablex_bridge_api::{HookContext, Op};
 use fablex_scene::{PipelineCallback, PipelineError, PipelineHandle, ValidateDecision};
 
-use crate::native_loader::NativeHostContext;
+use crate::native_loader::{call_closure_seh_guarded, catch_host_status, NativeHostContext};
 
 /// Ownership table for native pipeline handles (`handle -> mod_id`).
 #[derive(Debug, Default)]
@@ -89,7 +90,49 @@ fn encode_context_json(ctx: &HookContext) -> Option<String> {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct SanitizedPipelineOutput {
+    contributed: bool,
+    veto: bool,
+    clamp_mask: u32,
+    value: f64,
+    clamp_min: f64,
+    clamp_max: f64,
+    veto_reason: FablexStr,
+}
+
+/// Reads a plugin-populated `FablexPipelineOutput` buffer without ever materializing a Rust
+/// `bool` over raw C/C++ bytes (`2..=255` would otherwise be immediate UB).
+unsafe fn read_sanitized_pipeline_output(
+    ptr: *const FablexPipelineOutput,
+) -> SanitizedPipelineOutput {
+    let base = ptr.cast::<u8>();
+    let contributed = unsafe {
+        base.add(core::mem::offset_of!(FablexPipelineOutput, contributed))
+            .read()
+    } != 0;
+    let veto = unsafe {
+        base.add(core::mem::offset_of!(FablexPipelineOutput, veto))
+            .read()
+    } != 0;
+    let clamp_mask = unsafe { core::ptr::addr_of!((*ptr).clamp_mask).read() };
+    let value = unsafe { core::ptr::addr_of!((*ptr).value).read() };
+    let clamp_min = unsafe { core::ptr::addr_of!((*ptr).clamp_min).read() };
+    let clamp_max = unsafe { core::ptr::addr_of!((*ptr).clamp_max).read() };
+    let veto_reason = unsafe { core::ptr::addr_of!((*ptr).veto_reason).read() };
+    SanitizedPipelineOutput {
+        contributed,
+        veto,
+        clamp_mask,
+        value,
+        clamp_min,
+        clamp_max,
+        veto_reason,
+    }
+}
+
 fn call_native(
+    mod_id_c: &CString,
     func: unsafe extern "C" fn(
         *mut c_void,
         FablexStr,
@@ -103,22 +146,30 @@ fn call_native(
     base_value: f64,
     final_value: f64,
     ctx: &HookContext,
-) -> (FablexPipelineOutput, String) {
+) -> (SanitizedPipelineOutput, String) {
     let owned_json = encode_context_json(ctx);
     let json_str = owned_json.as_deref().unwrap_or("{}");
-    let mut out = FablexPipelineOutput::empty();
+    let mut raw_out = MaybeUninit::<FablexPipelineOutput>::zeroed();
+    let out_ptr = raw_out.as_mut_ptr();
     // SAFETY: plugin registered `func`/`user_data` and stays loaded until `detach_mod` runs
-    // prior to `on_unload`. `out` is stack-owned and valid for the duration of the call.
-    unsafe {
-        func(
-            ud as *mut c_void,
-            FablexStr::from_str(seam),
-            base_value,
-            final_value,
-            FablexStr::from_str(json_str),
-            &mut out,
-        );
+    // prior to `on_unload`. `raw_out` is stack-owned, zero-initialized, and read via raw bytes.
+    let rc = call_closure_seh_guarded(mod_id_c, c"pipeline_callback", || {
+        unsafe {
+            func(
+                ud as *mut c_void,
+                FablexStr::from_str(seam),
+                base_value,
+                final_value,
+                FablexStr::from_str(json_str),
+                out_ptr,
+            );
+        }
+        0
+    });
+    if rc != 0 {
+        return (SanitizedPipelineOutput::default(), String::new());
     }
+    let out = unsafe { read_sanitized_pipeline_output(raw_out.as_ptr()) };
     let veto_reason = if out.veto && !out.veto_reason.ptr.is_null() && out.veto_reason.len > 0 {
         // SAFETY: plugin documented `veto_reason` valid through return of callback.
         unsafe { out.veto_reason.as_str() }
@@ -142,98 +193,122 @@ pub(crate) unsafe extern "C" fn host_pipeline_register(
     user_data: *mut c_void,
     out_handle: *mut u64,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let (Ok(mod_str), Ok(seam_str)) = (unsafe { mod_id.as_str() }, unsafe { seam.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Some(func) = cb else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    if mod_str.is_empty() || seam_str.is_empty() || out_handle.is_null() {
-        return FablexStatus::ErrInvalidArg;
-    }
-    if flags & !FABLEX_PIPELINE_FLAG_WEAK != 0 {
-        return FablexStatus::ErrInvalidArg;
-    }
-    let weak = flags & FABLEX_PIPELINE_FLAG_WEAK != 0;
-    let ud = user_data as usize;
-    let seam_owned: Arc<str> = Arc::from(seam_str);
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let (Ok(mod_str), Ok(seam_str)) = (unsafe { mod_id.as_str() }, unsafe { seam.as_str() })
+        else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(mod_id_c) = CString::new(mod_str) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Some(func) = cb else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if mod_str.is_empty() || seam_str.is_empty() || out_handle.is_null() {
+            return FablexStatus::ErrInvalidArg;
+        }
+        if flags & !FABLEX_PIPELINE_FLAG_WEAK != 0 {
+            return FablexStatus::ErrInvalidArg;
+        }
+        let weak = flags & FABLEX_PIPELINE_FLAG_WEAK != 0;
+        let ud = user_data as usize;
+        let seam_owned: Arc<str> = Arc::from(seam_str);
+        let mod_c_arc = Arc::new(mod_id_c);
 
-    let callback = match phase {
-        FABLEX_PIPELINE_PHASE_VALIDATE => {
-            let seam_c = Arc::clone(&seam_owned);
-            PipelineCallback::Validate(Arc::new(move |hook_ctx| {
-                let (out, reason) = call_native(func, ud, &seam_c, 0.0, 0.0, hook_ctx);
-                if out.veto {
-                    ValidateDecision::Veto(if reason.is_empty() {
-                        "vetoed by native plugin".to_owned()
+        let callback = match phase {
+            FABLEX_PIPELINE_PHASE_VALIDATE => {
+                let seam_c = Arc::clone(&seam_owned);
+                let mc = Arc::clone(&mod_c_arc);
+                PipelineCallback::Validate(Arc::new(move |hook_ctx| {
+                    let (out, reason) = call_native(&mc, func, ud, &seam_c, 0.0, 0.0, hook_ctx);
+                    if out.veto {
+                        ValidateDecision::Veto(if reason.is_empty() {
+                            "vetoed by native plugin".to_owned()
+                        } else {
+                            reason
+                        })
                     } else {
-                        reason
-                    })
-                } else {
-                    ValidateDecision::Allow
-                }
-            }))
-        }
-        FABLEX_PIPELINE_PHASE_BASE_OVERRIDE => {
-            let seam_c = Arc::clone(&seam_owned);
-            PipelineCallback::Override {
-                priority,
-                weak,
-                cb: Arc::new(move |hook_ctx| {
-                    let (out, _) = call_native(func, ud, &seam_c, 0.0, 0.0, hook_ctx);
-                    out.contributed.then_some(out.value)
-                }),
+                        ValidateDecision::Allow
+                    }
+                }))
             }
-        }
-        FABLEX_PIPELINE_PHASE_ADDITIVE => {
-            let seam_c = Arc::clone(&seam_owned);
-            PipelineCallback::Add(Arc::new(move |hook_ctx| {
-                let (out, _) = call_native(func, ud, &seam_c, 0.0, 0.0, hook_ctx);
-                out.contributed.then_some(out.value)
-            }))
-        }
-        FABLEX_PIPELINE_PHASE_MULTIPLICATIVE => {
-            let seam_c = Arc::clone(&seam_owned);
-            PipelineCallback::Multiply(Arc::new(move |hook_ctx| {
-                let (out, _) = call_native(func, ud, &seam_c, 0.0, 0.0, hook_ctx);
-                out.contributed.then_some(out.value)
-            }))
-        }
-        FABLEX_PIPELINE_PHASE_CLAMP => {
-            let seam_c = Arc::clone(&seam_owned);
-            PipelineCallback::Clamp(Arc::new(move |hook_ctx| {
-                let (out, _) = call_native(func, ud, &seam_c, 0.0, 0.0, hook_ctx);
-                if !out.contributed {
-                    return None;
+            FABLEX_PIPELINE_PHASE_BASE_OVERRIDE => {
+                let seam_c = Arc::clone(&seam_owned);
+                let mc = Arc::clone(&mod_c_arc);
+                PipelineCallback::Override {
+                    priority,
+                    weak,
+                    cb: Arc::new(move |hook_ctx| {
+                        let (out, _) = call_native(&mc, func, ud, &seam_c, 0.0, 0.0, hook_ctx);
+                        out.contributed.then_some(out.value)
+                    }),
                 }
-                let min =
-                    (out.clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MIN != 0).then_some(out.clamp_min);
-                let max =
-                    (out.clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MAX != 0).then_some(out.clamp_max);
-                Some((min, max))
-            }))
-        }
-        FABLEX_PIPELINE_PHASE_POST_COMMIT => {
-            let seam_c = Arc::clone(&seam_owned);
-            PipelineCallback::PostCommit(Arc::new(move |hook_ctx, outcome| {
-                let _ = call_native(func, ud, &seam_c, outcome.base, outcome.value, hook_ctx);
-            }))
-        }
-        _ => return FablexStatus::ErrInvalidArg,
-    };
+            }
+            FABLEX_PIPELINE_PHASE_ADDITIVE => {
+                let seam_c = Arc::clone(&seam_owned);
+                let mc = Arc::clone(&mod_c_arc);
+                PipelineCallback::Add(Arc::new(move |hook_ctx| {
+                    let (out, _) = call_native(&mc, func, ud, &seam_c, 0.0, 0.0, hook_ctx);
+                    out.contributed.then_some(out.value)
+                }))
+            }
+            FABLEX_PIPELINE_PHASE_MULTIPLICATIVE => {
+                let seam_c = Arc::clone(&seam_owned);
+                let mc = Arc::clone(&mod_c_arc);
+                PipelineCallback::Multiply(Arc::new(move |hook_ctx| {
+                    let (out, _) = call_native(&mc, func, ud, &seam_c, 0.0, 0.0, hook_ctx);
+                    out.contributed.then_some(out.value)
+                }))
+            }
+            FABLEX_PIPELINE_PHASE_CLAMP => {
+                let seam_c = Arc::clone(&seam_owned);
+                let mc = Arc::clone(&mod_c_arc);
+                PipelineCallback::Clamp(Arc::new(move |hook_ctx| {
+                    let (out, _) = call_native(&mc, func, ud, &seam_c, 0.0, 0.0, hook_ctx);
+                    if !out.contributed {
+                        return None;
+                    }
+                    let min = (out.clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MIN != 0)
+                        .then_some(out.clamp_min);
+                    let max = (out.clamp_mask & FABLEX_PIPELINE_CLAMP_HAS_MAX != 0)
+                        .then_some(out.clamp_max);
+                    Some((min, max))
+                }))
+            }
+            FABLEX_PIPELINE_PHASE_POST_COMMIT => {
+                let seam_c = Arc::clone(&seam_owned);
+                let mc = Arc::clone(&mod_c_arc);
+                PipelineCallback::PostCommit(Arc::new(move |hook_ctx, outcome| {
+                    let _ = call_native(
+                        &mc,
+                        func,
+                        ud,
+                        &seam_c,
+                        outcome.base,
+                        outcome.value,
+                        hook_ctx,
+                    );
+                }))
+            }
+            _ => return FablexStatus::ErrInvalidArg,
+        };
 
-    match ctx.pipelines.register(mod_str, seam_str, callback) {
-        Ok(handle) => {
-            ctx.pipeline_state.record(handle.raw(), mod_str);
-            // SAFETY: checked non-null above; caller owns output slot.
-            unsafe { *out_handle = handle.raw() };
-            FablexStatus::Ok
+        match ctx.pipelines.register(mod_str, seam_str, callback) {
+            Ok(handle) => {
+                ctx.pipeline_state.record(handle.raw(), mod_str);
+                // SAFETY: checked non-null above; caller owns output slot.
+                unsafe { *out_handle = handle.raw() };
+                FablexStatus::Ok
+            }
+            Err(e) => status_for(&e),
         }
-        Err(e) => status_for(&e),
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -248,59 +323,65 @@ pub(crate) unsafe extern "C" fn host_pipeline_constant(
     max_value: f64,
     out_handle: *mut u64,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let (Ok(mod_str), Ok(seam_str)) = (unsafe { mod_id.as_str() }, unsafe { seam.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    if mod_str.is_empty() || seam_str.is_empty() || out_handle.is_null() {
-        return FablexStatus::ErrInvalidArg;
-    }
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let (Ok(mod_str), Ok(seam_str)) = (unsafe { mod_id.as_str() }, unsafe { seam.as_str() })
+        else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if mod_str.is_empty() || seam_str.is_empty() || out_handle.is_null() {
+            return FablexStatus::ErrInvalidArg;
+        }
 
-    let op = match phase {
-        FABLEX_PIPELINE_PHASE_BASE_OVERRIDE => {
-            if flags & !FABLEX_PIPELINE_FLAG_WEAK != 0 {
-                return FablexStatus::ErrInvalidArg;
+        let op = match phase {
+            FABLEX_PIPELINE_PHASE_BASE_OVERRIDE => {
+                if flags & !FABLEX_PIPELINE_FLAG_WEAK != 0 {
+                    return FablexStatus::ErrInvalidArg;
+                }
+                Op::Override {
+                    value,
+                    priority,
+                    weak: flags & FABLEX_PIPELINE_FLAG_WEAK != 0,
+                }
             }
-            Op::Override {
-                value,
-                priority,
-                weak: flags & FABLEX_PIPELINE_FLAG_WEAK != 0,
+            FABLEX_PIPELINE_PHASE_ADDITIVE => {
+                if flags != 0 {
+                    return FablexStatus::ErrInvalidArg;
+                }
+                Op::Add(value)
             }
-        }
-        FABLEX_PIPELINE_PHASE_ADDITIVE => {
-            if flags != 0 {
-                return FablexStatus::ErrInvalidArg;
+            FABLEX_PIPELINE_PHASE_MULTIPLICATIVE => {
+                if flags != 0 {
+                    return FablexStatus::ErrInvalidArg;
+                }
+                Op::Multiply(value)
             }
-            Op::Add(value)
-        }
-        FABLEX_PIPELINE_PHASE_MULTIPLICATIVE => {
-            if flags != 0 {
-                return FablexStatus::ErrInvalidArg;
+            FABLEX_PIPELINE_PHASE_CLAMP => {
+                if flags & !(FABLEX_PIPELINE_CLAMP_HAS_MIN | FABLEX_PIPELINE_CLAMP_HAS_MAX) != 0 {
+                    return FablexStatus::ErrInvalidArg;
+                }
+                let min = (flags & FABLEX_PIPELINE_CLAMP_HAS_MIN != 0).then_some(value);
+                let max = (flags & FABLEX_PIPELINE_CLAMP_HAS_MAX != 0).then_some(max_value);
+                Op::Clamp { min, max }
             }
-            Op::Multiply(value)
-        }
-        FABLEX_PIPELINE_PHASE_CLAMP => {
-            if flags & !(FABLEX_PIPELINE_CLAMP_HAS_MIN | FABLEX_PIPELINE_CLAMP_HAS_MAX) != 0 {
-                return FablexStatus::ErrInvalidArg;
-            }
-            let min = (flags & FABLEX_PIPELINE_CLAMP_HAS_MIN != 0).then_some(value);
-            let max = (flags & FABLEX_PIPELINE_CLAMP_HAS_MAX != 0).then_some(max_value);
-            Op::Clamp { min, max }
-        }
-        _ => return FablexStatus::ErrInvalidArg,
-    };
+            _ => return FablexStatus::ErrInvalidArg,
+        };
 
-    match ctx.pipelines.register_constant(mod_str, seam_str, op) {
-        Ok(handle) => {
-            ctx.pipeline_state.record(handle.raw(), mod_str);
-            // SAFETY: checked non-null above; caller owns output slot.
-            unsafe { *out_handle = handle.raw() };
-            FablexStatus::Ok
+        match ctx.pipelines.register_constant(mod_str, seam_str, op) {
+            Ok(handle) => {
+                ctx.pipeline_state.record(handle.raw(), mod_str);
+                // SAFETY: checked non-null above; caller owns output slot.
+                unsafe { *out_handle = handle.raw() };
+                FablexStatus::Ok
+            }
+            Err(e) => status_for(&e),
         }
-        Err(e) => status_for(&e),
-    }
+    })
 }
 
 pub(crate) unsafe extern "C" fn host_pipeline_remove(
@@ -308,23 +389,28 @@ pub(crate) unsafe extern "C" fn host_pipeline_remove(
     mod_id: FablexStr,
     handle: u64,
 ) -> FablexStatus {
-    let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
-        return FablexStatus::ErrInvalidArg;
-    };
-    if mod_str.is_empty() || handle == 0 {
-        return FablexStatus::ErrInvalidArg;
-    }
-    if let Err(st) = ctx.pipeline_state.take_if_owner(handle, mod_str) {
-        return st;
-    }
-    if ctx.pipelines.detach_handle(PipelineHandle(handle)) {
-        FablexStatus::Ok
-    } else {
-        FablexStatus::ErrNotFound
-    }
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if mod_str.is_empty() || handle == 0 {
+            return FablexStatus::ErrInvalidArg;
+        }
+        if let Err(st) = ctx.pipeline_state.take_if_owner(handle, mod_str) {
+            return st;
+        }
+        if ctx.pipelines.detach_handle(PipelineHandle(handle)) {
+            FablexStatus::Ok
+        } else {
+            FablexStatus::ErrNotFound
+        }
+    })
 }
 
 #[cfg(test)]
@@ -521,5 +607,47 @@ mod tests {
         assert_eq!(pipelines.count_for_mod("native_all_phases"), 1);
         mgr.release_leases_for_tests("native_all_phases");
         assert_eq!(pipelines.count_for_mod("native_all_phases"), 0);
+    }
+
+    #[test]
+    fn non_canonical_c_bool_bytes_in_pipeline_output_are_sanitized_without_ub() {
+        unsafe extern "C" fn dirty_bool_cb(
+            _ud: *mut c_void,
+            _seam: FablexStr,
+            _base: f64,
+            _final_val: f64,
+            _ctx: FablexStr,
+            out: *mut FablexPipelineOutput,
+        ) {
+            let raw = out.cast::<u8>();
+            unsafe {
+                raw.add(core::mem::offset_of!(FablexPipelineOutput, contributed))
+                    .write(0x02);
+                raw.add(core::mem::offset_of!(FablexPipelineOutput, veto))
+                    .write(0xFF);
+                core::ptr::addr_of_mut!((*out).value).write(15.0);
+            }
+        }
+
+        let (mgr, pipelines) = test_mgr();
+        let api = mgr.host_api_for_tests();
+        let reg = api.pipeline_register.expect("pipeline_register");
+        let mut handle = 0u64;
+        let st = unsafe {
+            reg(
+                api.host_ctx,
+                FablexStr::from_str("native_all_phases"),
+                FablexStr::from_str("economy.price"),
+                FABLEX_PIPELINE_PHASE_ADDITIVE,
+                0,
+                0,
+                Some(dirty_bool_cb),
+                core::ptr::null_mut(),
+                &mut handle,
+            )
+        };
+        assert_eq!(st, FablexStatus::Ok);
+        let outcome = pipelines.evaluate("economy.price", 25.0, &HookContext::tick(0.016));
+        assert!((outcome.value - 40.0).abs() < 1e-9);
     }
 }

@@ -67,7 +67,7 @@ pub use frame::{
     SupervisorPolicy, SupervisorState,
 };
 pub use gameplay::TIME_SKIPPED_TOPIC;
-pub use host::{ScriptHost, ScriptHostOptions};
+pub use host::{default_entry_script, ScriptHost, ScriptHostOptions};
 pub use interop::{InterfaceInfo, InteropError, InteropInvoker, InteropRegistry, ProviderKind};
 pub use lua_windows::{MAX_WIDGETS_PER_WINDOW, MAX_WINDOWS_PER_MOD};
 pub use mod_config::{ConfigChangeSource, ConfigSetError, ModSettings, CONFIG_CHANGED_TOPIC};

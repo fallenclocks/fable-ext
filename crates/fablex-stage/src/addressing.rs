@@ -670,11 +670,20 @@ impl AddressingHost {
                             DEFAULT_RESOLVE_MAX_THREADS,
                         );
                         let elapsed_ms = started.elapsed().as_millis();
+                        let boot_failed = res
+                            .failed
+                            .keys()
+                            .filter(|id| {
+                                table.ids.get(*id).and_then(|e| e.tier)
+                                    == Some(fablex_addrlib::IdTier::Boot)
+                            })
+                            .count();
                         log.push(format!(
-                            "address library: {}: {} resolved, {} failed in {} ms (full_passes={}, table={}, cache={}, scanned={})",
+                            "address library: {}: {} resolved, {} failed (boot_tier_failed={}) in {} ms (full_passes={}, table={}, cache={}, scanned={})",
                             res.build_label(),
                             res.resolved.len(),
                             res.failed.len(),
+                            boot_failed,
                             elapsed_ms,
                             stats.total_full_passes(),
                             stats.table_hits,
@@ -682,8 +691,14 @@ impl AddressingHost {
                             stats.scanned,
                         ));
                         for (id, failure) in &res.failed {
+                            let tier_tag = table
+                                .ids
+                                .get(id)
+                                .and_then(|e| e.tier)
+                                .map(|t| format!(" [tier={}]", t.as_str()))
+                                .unwrap_or_default();
                             log.push(format!(
-                                "FX-E302: ID '{id}' unresolved: {}",
+                                "FX-E302: ID '{id}'{tier_tag} unresolved: {}",
                                 failure.summary()
                             ));
                         }
@@ -1462,30 +1477,33 @@ pub(crate) mod ffi {
         id: FablexStr,
         out_address: *mut u64,
     ) -> FablexStatus {
-        let (Ok(mod_str), Ok(id_str)) = (unsafe { mod_id.as_str() }, unsafe { id.as_str() }) else {
-            return FablexStatus::ErrInvalidArg;
-        };
-        if out_address.is_null() {
-            return FablexStatus::ErrInvalidArg;
-        }
-        let Some(host) = active() else {
-            return FablexStatus::ErrNotFound;
-        };
-        match host.resolve_id(id_str) {
-            Ok(addr) => {
-                // SAFETY: Checked non-null above; caller provides a writable u64.
-                unsafe { *out_address = addr };
-                FablexStatus::Ok
+        crate::native_loader::catch_host_status(|| {
+            let (Ok(mod_str), Ok(id_str)) = (unsafe { mod_id.as_str() }, unsafe { id.as_str() })
+            else {
+                return FablexStatus::ErrInvalidArg;
+            };
+            if out_address.is_null() {
+                return FablexStatus::ErrInvalidArg;
             }
-            Err(why) => {
-                warn!(
-                    mod_id = mod_str,
-                    id = id_str,
-                    "FX-E302: resolve_id failed: {why}"
-                );
-                FablexStatus::ErrNotFound
+            let Some(host) = active() else {
+                return FablexStatus::ErrNotFound;
+            };
+            match host.resolve_id(id_str) {
+                Ok(addr) => {
+                    // SAFETY: Checked non-null above; caller provides a writable u64.
+                    unsafe { *out_address = addr };
+                    FablexStatus::Ok
+                }
+                Err(why) => {
+                    warn!(
+                        mod_id = mod_str,
+                        id = id_str,
+                        "FX-E302: resolve_id failed: {why}"
+                    );
+                    FablexStatus::ErrNotFound
+                }
             }
-        }
+        })
     }
 
     /// `FABLEX_VALUE_*` code of a value type.
@@ -1514,35 +1532,38 @@ pub(crate) mod ffi {
         out_offset: *mut u32,
         out_value_type: *mut u32,
     ) -> FablexStatus {
-        let (Ok(mod_str), Ok(id_str)) = (unsafe { mod_id.as_str() }, unsafe { id.as_str() }) else {
-            return FablexStatus::ErrInvalidArg;
-        };
-        if out_offset.is_null() {
-            return FablexStatus::ErrInvalidArg;
-        }
-        let Some(host) = active() else {
-            return FablexStatus::ErrNotFound;
-        };
-        match host.field(id_str) {
-            Ok(field) => {
-                // SAFETY: Checked non-null above; `out_value_type` may be NULL.
-                unsafe {
-                    *out_offset = field.offset;
-                    if !out_value_type.is_null() {
-                        *out_value_type = value_type_code(field.value_type);
+        crate::native_loader::catch_host_status(|| {
+            let (Ok(mod_str), Ok(id_str)) = (unsafe { mod_id.as_str() }, unsafe { id.as_str() })
+            else {
+                return FablexStatus::ErrInvalidArg;
+            };
+            if out_offset.is_null() {
+                return FablexStatus::ErrInvalidArg;
+            }
+            let Some(host) = active() else {
+                return FablexStatus::ErrNotFound;
+            };
+            match host.field(id_str) {
+                Ok(field) => {
+                    // SAFETY: Checked non-null above; `out_value_type` may be NULL.
+                    unsafe {
+                        *out_offset = field.offset;
+                        if !out_value_type.is_null() {
+                            *out_value_type = value_type_code(field.value_type);
+                        }
                     }
+                    FablexStatus::Ok
                 }
-                FablexStatus::Ok
+                Err(why) => {
+                    warn!(
+                        mod_id = mod_str,
+                        id = id_str,
+                        "FX-E302: resolve_field failed: {why}"
+                    );
+                    FablexStatus::ErrNotFound
+                }
             }
-            Err(why) => {
-                warn!(
-                    mod_id = mod_str,
-                    id = id_str,
-                    "FX-E302: resolve_field failed: {why}"
-                );
-                FablexStatus::ErrNotFound
-            }
-        }
+        })
     }
 
     pub(crate) unsafe extern "C" fn host_get_build_info(
@@ -1551,71 +1572,88 @@ pub(crate) mod ffi {
         buf_cap: usize,
         out_len: *mut usize,
     ) -> FablexStatus {
-        let json = active().map_or_else(
-            || serde_json::json!({ "table_version": null }).to_string(),
-            |h| h.build_info().to_string(),
-        );
-        // SAFETY: Two-call sizing contract documented on `FablexHostApi::get_build_info`.
-        unsafe {
-            crate::native_loader::copy_bytes_two_call(json.as_bytes(), out_buf, buf_cap, out_len)
-        }
+        crate::native_loader::catch_host_status(|| {
+            let json = active().map_or_else(
+                || serde_json::json!({ "table_version": null }).to_string(),
+                |h| h.build_info().to_string(),
+            );
+            // SAFETY: Two-call sizing contract documented on `FablexHostApi::get_build_info`.
+            unsafe {
+                crate::native_loader::copy_bytes_two_call(
+                    json.as_bytes(),
+                    out_buf,
+                    buf_cap,
+                    out_len,
+                )
+            }
+        })
     }
 
     pub(crate) unsafe extern "C" fn host_hook_install(
-        _host_ctx: *mut c_void,
+        host_ctx: *mut c_void,
         mod_id: FablexStr,
         target: u64,
         detour: *const c_void,
         out_original: *mut *const c_void,
         out_handle: *mut u64,
     ) -> FablexStatus {
-        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
-            return FablexStatus::ErrInvalidArg;
-        };
-        if detour.is_null() || out_original.is_null() || out_handle.is_null() {
-            return FablexStatus::ErrInvalidArg;
-        }
-        let Some(host) = active() else {
-            return FablexStatus::ErrDomainUnavailable;
-        };
-        match host.hook_native(mod_str, target, detour as usize) {
-            Ok((handle, original)) => {
-                // SAFETY: Out-pointers checked non-null above.
-                unsafe {
-                    *out_original = original as *const c_void;
-                    *out_handle = handle;
+        crate::native_loader::catch_host_status(|| {
+            if let Err(st) = unsafe { crate::native_loader::check_frame_thread_if_ctx(host_ctx) } {
+                return st;
+            }
+            let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+                return FablexStatus::ErrInvalidArg;
+            };
+            if detour.is_null() || out_original.is_null() || out_handle.is_null() {
+                return FablexStatus::ErrInvalidArg;
+            }
+            let Some(host) = active() else {
+                return FablexStatus::ErrDomainUnavailable;
+            };
+            match host.hook_native(mod_str, target, detour as usize) {
+                Ok((handle, original)) => {
+                    // SAFETY: Out-pointers checked non-null above.
+                    unsafe {
+                        *out_original = original as *const c_void;
+                        *out_handle = handle;
+                    }
+                    info!(
+                        mod_id = mod_str,
+                        "hook installed on {target:#X} (handle {handle})"
+                    );
+                    FablexStatus::Ok
                 }
-                info!(
-                    mod_id = mod_str,
-                    "hook installed on {target:#X} (handle {handle})"
-                );
-                FablexStatus::Ok
+                Err(err) => {
+                    warn!(
+                        mod_id = mod_str,
+                        "hook_install on {target:#X} refused: {err}"
+                    );
+                    status_for(&err)
+                }
             }
-            Err(err) => {
-                warn!(
-                    mod_id = mod_str,
-                    "hook_install on {target:#X} refused: {err}"
-                );
-                status_for(&err)
-            }
-        }
+        })
     }
 
     pub(crate) unsafe extern "C" fn host_hook_remove(
-        _host_ctx: *mut c_void,
+        host_ctx: *mut c_void,
         mod_id: FablexStr,
         handle: u64,
     ) -> FablexStatus {
-        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
-            return FablexStatus::ErrInvalidArg;
-        };
-        let Some(host) = active() else {
-            return FablexStatus::ErrNotFound;
-        };
-        match host.unhook(mod_str, handle) {
-            Ok(()) => FablexStatus::Ok,
-            Err(err) => status_for(&err),
-        }
+        crate::native_loader::catch_host_status(|| {
+            if let Err(st) = unsafe { crate::native_loader::check_frame_thread_if_ctx(host_ctx) } {
+                return st;
+            }
+            let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+                return FablexStatus::ErrInvalidArg;
+            };
+            let Some(host) = active() else {
+                return FablexStatus::ErrNotFound;
+            };
+            match host.unhook(mod_str, handle) {
+                Ok(()) => FablexStatus::Ok,
+                Err(err) => status_for(&err),
+            }
+        })
     }
 }
 

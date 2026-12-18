@@ -1,0 +1,185 @@
+'use strict';
+// Pure-JS archive layout normalizer for Vortex `context.registerInstaller`.
+// Ensures casual downloads (<mod_id>/manifest.json, single wrapper folder, root
+// manifest.json, or the FableExt runtime zip with version.dll + FableExtMods/)
+// deploy into `<GameRoot>/FableExtMods/...` and `<GameRoot>/version.dll` with
+// zero manual file moves.
+
+const path = require('path');
+const { isFableGame } = require('./check');
+
+const MODS_FOLDER = 'FableExtMods';
+const MOD_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+const FRAMEWORK_DIRS = new Set(['_bin', '_config']);
+
+function normalizeRelPath(raw) {
+  return String(raw || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/\/+/g, '/');
+}
+
+function isFileEntry(rel) {
+  return Boolean(rel) && !rel.endsWith('/');
+}
+
+function hasFomodConfig(normFiles) {
+  return normFiles.some((f) => {
+    const low = f.toLowerCase();
+    return low === 'fomod/moduleconfig.xml' || low.endsWith('/fomod/moduleconfig.xml');
+  });
+}
+
+function sanitizeModId(raw) {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^[^a-z0-9]+/, '')
+    .slice(0, 64);
+  if (MOD_ID_RE.test(cleaned)) return cleaned;
+  return cleaned.length === 1 ? `${cleaned}0` : 'dropped_mod';
+}
+
+function detectSupported(files, gameId) {
+  if (!isFableGame(gameId)) return { supported: false, requiredFiles: [] };
+  const norm = (Array.isArray(files) ? files : []).map(normalizeRelPath).filter(isFileEntry);
+  if (!norm.length || hasFomodConfig(norm)) {
+    return { supported: false, requiredFiles: [] };
+  }
+  const hasManifest = norm.some((f) => path.posix.basename(f).toLowerCase() === 'manifest.json');
+  const hasFramework = norm.some((f) => {
+    const parts = f.toLowerCase().split('/');
+    const fextIdx = parts.indexOf('fableextmods');
+    if (fextIdx >= 0 && parts[fextIdx + 1] && FRAMEWORK_DIRS.has(parts[fextIdx + 1])) return true;
+    return FRAMEWORK_DIRS.has(parts[0]);
+  });
+  return { supported: hasManifest || hasFramework, requiredFiles: [] };
+}
+
+function toCopy(source, destination) {
+  return {
+    type: 'copy',
+    source: source.replace(/\//g, path.sep),
+    destination: destination.replace(/\//g, path.sep),
+  };
+}
+
+// Plans Vortex copy instructions from normalized archive file list.
+// `options.modIdHint` or `options.manifestJsonText` resolves top-level `manifest.json` zips.
+function planInstall(files, options = {}) {
+  const rawList = Array.isArray(files) ? files : [];
+  const entries = rawList
+    .map((orig) => ({ orig: String(orig), norm: normalizeRelPath(orig) }))
+    .filter((e) => isFileEntry(e.norm));
+
+  if (!entries.length) return [];
+
+  // Unwrap a single outer wrapper directory if every file shares `<wrapper>/...`
+  // and `<wrapper>` itself is not `FableExtMods`, `_bin`, `_config`, or a `<mod_id>` with `<mod_id>/manifest.json`.
+  let prefix = '';
+  const topSegments = new Set(entries.map((e) => e.norm.split('/')[0]));
+  if (topSegments.size === 1) {
+    const only = [...topSegments][0];
+    const low = only.toLowerCase();
+    const hasDirectManifest = entries.some((e) => e.norm.toLowerCase() === `${low}/manifest.json`);
+    if (
+      low !== 'fableextmods' &&
+      !FRAMEWORK_DIRS.has(low) &&
+      !hasDirectManifest &&
+      entries.every((e) => e.norm.includes('/'))
+    ) {
+      prefix = `${only}/`;
+    }
+  }
+
+  const stripped = entries.map((e) => ({
+    orig: e.orig,
+    rel: prefix && e.norm.startsWith(prefix) ? e.norm.slice(prefix.length) : e.norm,
+  }));
+
+  // Case 1: Archive already has `FableExtMods/...` (e.g. FableExt runtime zip or full-root mod archive).
+  const hasFableExtRoot = stripped.some((e) => e.rel.toLowerCase().startsWith('fableextmods/'));
+  if (hasFableExtRoot) {
+    const instructions = [];
+    for (const e of stripped) {
+      const low = e.rel.toLowerCase();
+      if (low.startsWith('fableextmods/')) {
+        const sub = e.rel.slice('fableextmods/'.length);
+        if (sub && !sub.toLowerCase().startsWith('_runtime/')) {
+          instructions.push(toCopy(e.orig, `${MODS_FOLDER}/${sub}`));
+        }
+      } else if (low === 'version.dll') {
+        instructions.push(toCopy(e.orig, 'version.dll'));
+      }
+    }
+    return instructions;
+  }
+
+  // Case 2: Framework-only archive (`_bin/...`, `_config/...`) without `FableExtMods/` prefix.
+  const hasFrameworkRoot = stripped.some((e) => FRAMEWORK_DIRS.has(e.rel.split('/')[0].toLowerCase()));
+  if (hasFrameworkRoot) {
+    const instructions = [];
+    for (const e of stripped) {
+      const low = e.rel.toLowerCase();
+      if (low === 'version.dll') {
+        instructions.push(toCopy(e.orig, 'version.dll'));
+      } else if (!low.startsWith('_runtime/')) {
+        instructions.push(toCopy(e.orig, `${MODS_FOLDER}/${e.rel}`));
+      }
+    }
+    return instructions;
+  }
+
+  // Case 3: Standard `<mod_id>/manifest.json` at root.
+  const modRoots = new Set();
+  for (const e of stripped) {
+    const parts = e.rel.split('/');
+    if (parts.length === 2 && parts[1].toLowerCase() === 'manifest.json' && MOD_ID_RE.test(parts[0])) {
+      modRoots.add(parts[0]);
+    }
+  }
+  if (modRoots.size > 0) {
+    const instructions = [];
+    for (const e of stripped) {
+      const top = e.rel.split('/')[0];
+      if (modRoots.has(top)) {
+        instructions.push(toCopy(e.orig, `${MODS_FOLDER}/${e.rel}`));
+      } else if (e.rel.toLowerCase() === 'version.dll') {
+        instructions.push(toCopy(e.orig, 'version.dll'));
+      }
+    }
+    return instructions;
+  }
+
+  // Case 4: Casual drop-in zip where `manifest.json` is right at the archive root.
+  const rootManifest = stripped.find((e) => e.rel.toLowerCase() === 'manifest.json');
+  if (rootManifest) {
+    let modId = '';
+    if (typeof options.manifestJsonText === 'string' && options.manifestJsonText.trim()) {
+      try {
+        const parsed = JSON.parse(options.manifestJsonText);
+        if (parsed && typeof parsed.mod_id === 'string' && MOD_ID_RE.test(parsed.mod_id)) {
+          modId = parsed.mod_id;
+        }
+      } catch (_) {
+        // fall back to modIdHint
+      }
+    }
+    if (!modId) {
+      modId = sanitizeModId(options.modIdHint || 'dropped_mod');
+    }
+    return stripped.map((e) => toCopy(e.orig, `${MODS_FOLDER}/${modId}/${e.rel}`));
+  }
+
+  return [];
+}
+
+module.exports = {
+  MODS_FOLDER,
+  MOD_ID_RE,
+  normalizeRelPath,
+  sanitizeModId,
+  detectSupported,
+  planInstall,
+};

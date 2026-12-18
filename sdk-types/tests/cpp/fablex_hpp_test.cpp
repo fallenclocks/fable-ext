@@ -69,10 +69,15 @@ FablexStatus fake_cosave_set(void*, FablexStr, FablexStr, FablexBytes v) {
 uint64_t g_last_pipe_handle = 0;
 uint32_t g_last_pipe_phase = 99;
 double g_last_pipe_value = 0.0;
+FablexPipelineCallbackFn g_last_pipe_cb = nullptr;
+void* g_last_pipe_ud = nullptr;
+int g_probe_constructed = 0;
 
 FablexStatus fake_pipeline_register(void*, FablexStr, FablexStr, uint32_t phase, int32_t, uint32_t,
-                                    FablexPipelineCallbackFn, void*, uint64_t* out_handle) {
+                                    FablexPipelineCallbackFn cb, void* ud, uint64_t* out_handle) {
   g_last_pipe_phase = phase;
+  g_last_pipe_cb = cb;
+  g_last_pipe_ud = ud;
   *out_handle = ++g_last_pipe_handle;
   return FablexStatus_Ok;
 }
@@ -89,6 +94,15 @@ FablexStatus fake_pipeline_remove(void*, FablexStr, uint64_t handle) {
   return handle == g_last_pipe_handle ? FablexStatus_Ok : FablexStatus_ErrNotFound;
 }
 
+FablexStatus fake_actuate(void*, FablexStr mod, FablexStr name, FablexStr args, uint8_t* buf,
+                          size_t cap, size_t* len) {
+  std::string out = std::string("{\"status\":\"accepted\",\"mod\":\"") +
+                    std::string(fablex::view(mod)) + "\",\"act\":\"" +
+                    std::string(fablex::view(name)) + "\",\"args\":" +
+                    std::string(fablex::view(args)) + "}";
+  return copy_out(out, buf, cap, len);
+}
+
 FablexHostApi full_host() {
   FablexHostApi h{};
   h.struct_size = sizeof(FablexHostApi);
@@ -103,10 +117,12 @@ FablexHostApi full_host() {
   h.pipeline_register = fake_pipeline_register;
   h.pipeline_remove = fake_pipeline_remove;
   h.pipeline_constant = fake_pipeline_constant;
+  h.actuate = fake_actuate;
   return h;
 }
 
 struct Probe : fablex::Plugin {
+  Probe() { ++g_probe_constructed; }
   int registered = 0;
   int ticks = 0;
   void on_register(fablex::Host& host) override {
@@ -123,17 +139,24 @@ struct Probe : fablex::Plugin {
 FABLEX_PLUGIN(Probe, "probe-mod")
 
 int main() {
-  // Entry: ABI checks and vtable.
+  // Entry: ABI checks must reject incompatible 0.x minor BEFORE constructing static Probe!
   FablexHostApi host = full_host();
-  FablexPluginVTable vt{};
-  CHECK(fablex_plugin_entry(&host, &vt) == FablexStatus_Ok);
-  CHECK(vt.struct_size == sizeof(FablexPluginVTable));
-  CHECK(fablex::view(vt.mod_id) == "probe-mod");
+  FablexPluginVTable vt2{};
+  CHECK(fablex_plugin_entry(nullptr, &vt2) == FablexStatus_ErrInvalidArg);
+  FablexHostApi wrong_minor = host;
+  wrong_minor.abi_minor = FABLEX_ABI_MINOR + 1;
+  CHECK(fablex_plugin_entry(&wrong_minor, &vt2) == FablexStatus_ErrAbiMismatch);
+  CHECK(g_probe_constructed == 0);
   FablexHostApi wrong = host;
   wrong.abi_major = FABLEX_ABI_MAJOR + 1;
-  FablexPluginVTable vt2{};
   CHECK(fablex_plugin_entry(&wrong, &vt2) == FablexStatus_ErrAbiMismatch);
-  CHECK(fablex_plugin_entry(nullptr, &vt2) == FablexStatus_ErrInvalidArg);
+  CHECK(g_probe_constructed == 0);
+
+  FablexPluginVTable vt{};
+  CHECK(fablex_plugin_entry(&host, &vt) == FablexStatus_Ok);
+  CHECK(g_probe_constructed == 1);
+  CHECK(vt.struct_size == sizeof(FablexPluginVTable));
+  CHECK(fablex::view(vt.mod_id) == "probe-mod");
 
   // Callbacks reach the class; exceptions become ErrInternal.
   CHECK(vt.on_register(vt.plugin_ctx, &host) == FablexStatus_Ok);
@@ -176,6 +199,36 @@ int main() {
       });
   CHECK(rh.has_value() && *rh == 2);
   CHECK(h.pipeline_remove(*rh) == FablexStatus_Ok);
+
+  // Exception-safe std::function pipeline overload + owned veto_reason lifetime.
+  bool throw_now = false;
+  auto safe_h = h.pipeline_register(
+      "test.veto_seam", FABLEX_PIPELINE_PHASE_VALIDATE,
+      [&](fablex::Host::PipelineEval& eval) {
+        if (throw_now) {
+          eval.contribute(99.0);
+          throw 123;
+        }
+        // Temporary std::string: owned inside Host::PipelineSlot so veto_reason never dangles!
+        eval.veto(std::string("shop closed for ") + std::string(eval.seam));
+      });
+  CHECK(safe_h.has_value() && *safe_h == 3);
+  CHECK(g_last_pipe_cb != nullptr);
+  FablexPipelineOutput pout{};
+  g_last_pipe_cb(g_last_pipe_ud, fablex::str("test.veto_seam"), 10.0, 10.0, fablex::str("{}"),
+                 &pout);
+  CHECK(pout.veto);
+  CHECK(fablex::view(pout.veto_reason) == "shop closed for test.veto_seam");
+  throw_now = true;
+  g_last_pipe_cb(g_last_pipe_ud, fablex::str("test.veto_seam"), 10.0, 10.0, fablex::str("{}"),
+                 &pout);
+  CHECK(!pout.contributed && !pout.veto);
+  CHECK(h.pipeline_remove(*safe_h) == FablexStatus_Ok);
+
+  // Actuate wrapper (ABI 0.3).
+  auto act_res = h.actuate("AdjustGold", "{\"amount\":50}");
+  CHECK(act_res.has_value());
+  CHECK(act_res->find("\"act\":\"AdjustGold\"") != std::string::npos);
 
   // An older, shorter host table: functions past its end report "not found" and are
   // never read.

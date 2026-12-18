@@ -26,8 +26,8 @@ use fablex_bridge_api::{
     OverlayUiRegistry, UiWindowHandle, WidgetUi, WindowSpec,
 };
 
-pub use backend::SettingsBackend;
-pub use menu::SettingsMenu;
+pub use backend::{ModStatusEntry, ModStatusKind, SettingsBackend};
+pub use menu::{SettingsMenu, MOD_STATUS_ITEM_ID};
 pub use pause_menu::{
     choose_attachment, PauseMenuAdapter, PauseMenuAttachment, PauseMenuEntry, PauseMenuError,
     PauseMenuMode, PauseMenuSelect,

@@ -183,6 +183,7 @@ impl Candidate {
         };
         Ok(IdEntry {
             kind: self.kind,
+            tier: None,
             description: String::new(),
             signatures: self.signatures.clone(),
             path_arg: None,

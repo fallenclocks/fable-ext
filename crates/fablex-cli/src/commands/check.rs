@@ -488,6 +488,10 @@ fn snapshot_order_outcomes(
             .tiers
             .as_ref()
             .is_some_and(|t| !t.scripts.is_empty())
+            || m.mod_dir
+                .as_deref()
+                .and_then(fablex_script::default_entry_script)
+                .is_some()
     });
     if has_scripts {
         let host = fablex_script::ScriptHost::new(fablex_script::ScriptHostOptions {
