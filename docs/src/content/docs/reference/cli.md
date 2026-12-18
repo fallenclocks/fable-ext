@@ -26,7 +26,7 @@ Native scaffolds list `plugins/<name>.dll` in `manifest.json`; `fablex run` also
 
 ## `fablex run`
 
-Run mods in a headless mock game: no game install, no Windows needed.
+Quick-check mods in a headless mock game. It runs on any OS and needs no game files, but it is not the game: test in the game with [`fablex dev`](#fablex-dev) before you release.
 
 ```bash
 fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame <n>]
@@ -242,7 +242,7 @@ fablex observations check <exchange.json> [--json]
 ## `fablex addrlib`
 
 ```bash
-fablex addrlib validate <table>
+fablex addrlib validate <table> [--exe <game.exe>]
 fablex addrlib scan  --table <table> --exe <game.exe> [--json]
 fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--exe-version <v>] [--write] [--report-md <file>] [--report-json <file>]
 fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> [--field <offset>] | --rtti <class> | --self-check [N]) [--json]
@@ -253,9 +253,12 @@ fablex addrlib drill --old-exe <old.exe> --new-exe <new.exe> [--samples N] [--js
 fablex addrlib manifest --table <table> --out supported-builds.json
 fablex addrlib verify-canary --table <table> --report <canary.json> [--exe-sha256 <hex>] [--json]
 fablex addrlib sample --pair --out <dir>
+fablex addrlib preview-review --table <table> --exe <game.exe> --bundle <file> --selection <file> --review <file>
 ```
 
-`validate`, `scan` and `regen` are described in [Address Library & Hooks](/reference/address-library/#regenerating-after-a-game-patch).
+`preview-review` prints a candidate table from a local offline review; see [Preview an offline review](/reference/address-library/#preview-an-offline-review).
+
+`validate --exe` also checks that every `function` row of the table lands on the start of a function in that EXE (from its exception directory), which catches an address that a search moved into the middle of a function. `validate`, `scan` and `regen` are described in [Address Library & Hooks](/reference/address-library/#regenerating-after-a-game-patch).
 
 `find` is for writing new IDs. It reads the EXE on disk and never runs it:
 
@@ -353,3 +356,29 @@ fablex api config --json         # matches as JSON
 
 It exits `1` when nothing matches. The data comes from the same source as the editor
 autocomplete, and a test checks it against the functions that really exist at runtime.
+
+## `fablex save`
+
+Look inside the `.fablex` co-save files that FableExt keeps next to each game save. Every command reads the file only, except `park --drop`.
+
+```bash
+fablex save show   <save>.fablex [--json]                  # header, pairing and what each mod stores
+fablex save diff   <older>.fablex <newer>.fablex [--journal] [--json]
+fablex save verify <save>.fablex [--save <save>] [--json]
+fablex save park   <save>.fablex [--list | --drop <mod_id>] [--json]
+```
+
+- `show` prints the format version, the save it is paired with, and each mod's keys and sizes.
+- `diff` lists the keys each mod changed between two co-saves. With `--journal`, or when the older file is missing, it shows the change journal stored in the newer file instead.
+- `verify` checks the co-save's checksums and, with `--save`, that it belongs to that game save (the SHA-256 pairing). It exits `1` if either check fails.
+- `park` lists data kept for mods that are no longer installed (see [Co-saves](/reference/runtime-config/#co-saves)). `--drop <mod_id>` deletes that mod's parked data and rewrites the file, so copy the file first if you may want it back.
+
+## `fablex sync-preview`
+
+The checker that Sledgehammer Desktop runs during its `package-sync-v1` table sync. It reads a verified Sledgehammer address package, projects it onto the current ID table and writes a candidate table, without touching the baseline. Developers only; see [Sync from Sledgehammer Desktop](/reference/address-library/#sync-from-sledgehammer-desktop-package-sync-v1) for the full command and what it checks.
+
+```bash
+fablex sync-preview --json --exe <game.exe> --baseline data/addrlib/fablex-ids.json \
+  --package <dir> --library <name> --manifest-sha256 <hex> --out-candidate <file> \
+  [--parent-manifest <file>] [--requirements <file>] [--field-specs <file> --field-specs-sha256 <hex>]
+```

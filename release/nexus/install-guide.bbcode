@@ -48,7 +48,7 @@ Double-click [font=Courier New]FableExtMods\Run-FableExt-Doctor.cmd[/font]. It c
 [list]
 [*][b]Windows Defender removes version.dll:[/b] check its SHA-256 against [font=Courier New]SHA256SUMS.txt[/font] on the release page, then allow it. See [url=https://fablex.dev/getting-started/verifying-downloads/]Verifying downloads[/url].
 [*][b]Mods say an ID is missing after a game update:[/b] install the new ID table for your game build, or the newest FableExt.
-[*][b]The game crashes on start:[/b] delete [font=Courier New]version.dll[/font] to play without mods, then [url=https://github.com/fallenclocks/fable-ext/issues/new/choose]report it[/url] with the doctor report and the newest [font=Courier New]crash_report_*.zip[/font] (delete [font=Courier New]crash.dmp[/font] from the zip first: it holds parts of the game's memory).
+[*][b]The game crashes on start:[/b] after two crashed starts, FableExt skips native plugins on the third start by itself. To start once with no mods, double-click [font=Courier New]FableExtMods\Start-FableExt-SafeMode.cmd[/font]. If it still crashes, delete [font=Courier New]version.dll[/font] to play without FableExt, then [url=https://github.com/fallenclocks/fable-ext/issues/new/choose]report it[/url] with the doctor report and the newest [font=Courier New]crash_report_*.zip[/font] (delete [font=Courier New]crash.dmp[/font] from the zip first: it holds parts of the game's memory).
 [*][b]FX-E502 in the log:[/b] you have the Store or Game Pass version, which isn't supported.
 [*][b]Turn FableExt off for a while:[/b] create an empty file named [font=Courier New]DISABLE_FABLEX[/font] in [font=Courier New]FableExtMods\_config\[/font].
 [/list]

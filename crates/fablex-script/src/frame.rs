@@ -10,8 +10,9 @@
 //!   passes it, the remaining mods wait for the next frame, which starts with them. A
 //!   deferred mod's next `on_tick` gets the summed `dt`, so game time stays right.
 //! * **Per-mod instruction cap** (`lua_limits.max_instructions_per_tick`, default 100,000).
-//!   Going over stops that mod's work for the frame (`FX-W410`). Three overruns close
-//!   together quarantine it (`FX-E402`).
+//!   Going over stops that mod's work for the frame (`FX-W410`). Each overrun is a strike
+//!   for the mod's [`Supervisor`]: three close together suspend it (`FX-W430`), and
+//!   repeated suspensions quarantine it (`FX-E402`).
 //! * **Throttling** ([`FrameSettings::slow_mod`], default 1 ms). A mod whose average frame
 //!   cost stays above the threshold gets a warning (`FX-W411`) and then runs every 2nd,
 //!   4th, then 8th frame. It returns to every frame once it is fast again (`FX-I411`).

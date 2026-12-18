@@ -646,20 +646,20 @@
   },
   {
     "code": "FX-E401",
-    "title": "A Lua mod hit an error and was paused",
-    "meaning": "One script mod crashed. FableExt stopped only that mod; the game and other mods keep running.",
+    "title": "A Lua mod hit an error",
+    "meaning": "A script mod hit an error, so FableExt skipped that one call. The game and other mods keep running. If the errors keep coming, FableExt pauses the mod for a while, and then turns it off until the game restarts.",
     "player_steps": [
       "Check the mod's Nexus page for an update.",
       "Disable the mod if it keeps happening.",
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
-    "author_fix": "Fix the error at the file and line in the traceback; hot reload clears the quarantine.",
+    "author_fix": "Fix the error at the file and line in the traceback. Three errors within 600 frames suspend the mod (FX-W430); repeated suspensions quarantine it. Hot reload starts it again with a clean record.",
     "audience": "author"
   },
   {
     "code": "FX-E402",
-    "title": "A Lua mod used too much memory or time and was paused",
-    "meaning": "A script mod was slowing your game down too much, so FableExt stopped it to protect your frame rate.",
+    "title": "A Lua mod used too much memory or time and was turned off",
+    "meaning": "A script mod was using too much memory or slowing your game down too much, so FableExt turned it off until the game restarts to protect your game.",
     "player_steps": [
       "Check the mod's Nexus page for an update.",
       "Disable the mod if it keeps happening.",
@@ -1219,7 +1219,7 @@
   {
     "code": "FX-W410",
     "title": "A Lua mod took too long in one frame",
-    "meaning": "That frame's work for the mod was cut short. The mod keeps running; three of these close together pause it (FX-E402).",
+    "meaning": "That frame's work for the mod was cut short. The mod keeps running; three of these close together pause it for a while (FX-W430), and if it keeps happening it is turned off (FX-E402).",
     "player_steps": [
       "If your game stutters, try disabling the mod named in the message."
     ],

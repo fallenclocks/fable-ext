@@ -314,13 +314,13 @@
           "type": "integer",
           "minimum": 1000,
           "default": 100000,
-          "description": "Maximum Lua VM instructions for one mod's work in a single frame (on_tick, timers, tasks, tick hooks), clamped to max_instructions_per_call. Going over stops that frame's work with FX-W410; three overruns close together quarantine the mod (FX-E402)."
+          "description": "Maximum Lua VM instructions for one mod's work in a single frame (on_tick, timers, tasks, tick hooks), clamped to max_instructions_per_call. Going over stops that frame's work with FX-W410; three overruns close together suspend the mod (FX-W430), and repeated suspensions quarantine it (FX-E402)."
         },
         "max_run_ms": {
           "type": "integer",
           "minimum": 1,
           "maximum": 60000,
-          "description": "Optional hard wall-clock time limit per callback run in milliseconds (off by default)."
+          "description": "Optional hard wall-clock time limit per callback run in milliseconds (off by default). A run over the limit counts as a strike against the mod."
         }
       }
     },

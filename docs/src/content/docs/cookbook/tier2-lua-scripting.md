@@ -15,7 +15,6 @@ Declare your entry script and optional sandbox limits in `manifest.json`:
   "mod_id": "guild_bounty_tracker",
   "name": "Guild Bounty Tracker",
   "version": "1.0.0",
-  "abi_version": "0.3",
   "tiers": {
     "scripts": ["scripts/init.lua"]
   },
@@ -65,8 +64,20 @@ Add `bounty_bonus = 50` to `config.defaults.toml` so players can change it in th
 ## Sandbox Guarantees & Hot-Reload
 
 - **Stripped Unsafe Globals:** `io`, `os`, `debug`, `package.loadlib`, `dofile`, and `loadfile` are stripped; `require` is confined strictly to the mod's own `scripts/` directory.
-- **Deterministic Quotas (`FX-E401` / `FX-E402`):** Runtime/syntax errors emit `FX-E401` with file/line tracebacks; exceeding `max_memory_bytes` or `max_instructions_per_call` aborts cleanly with `FX-E402`. Pattern matching in `string.find`/`match`/`gmatch`/`gsub` counts toward the instruction budget too, so a catastrophic backtracking pattern is stopped like any runaway loop. In both cases, **only the offending mod is quarantined** (its callbacks are detached)—healthy mods and Fable continue running.
+- **Deterministic Quotas (`FX-E401` / `FX-E402`):** Runtime/syntax errors emit `FX-E401` with file/line tracebacks; exceeding `max_memory_bytes` or `max_instructions_per_call` aborts cleanly with `FX-E402`. Pattern matching in `string.find`/`match`/`gmatch`/`gsub` counts toward the instruction budget too, so a catastrophic backtracking pattern is stopped like any runaway loop. Healthy mods and Fable keep running either way; see [Strikes, suspension and quarantine](#strikes-suspension-and-quarantine) for what happens to the mod.
+- **Seeded `math.random`:** each mod gets its own random number generator, seeded per session, so a recorded session (`fablex run --record-repro`) replays with the same numbers. `math.randomseed(x)` reseeds only your mod's generator. Don't use it for anything that must be unpredictable.
 - **Atomic Hot-Reload:** with `[dev] hot_reload = true` in `_config/fablex.toml` (or `fablex run --watch` outside the game), saving a file under `scripts/`, the mod's `config.defaults.toml` or its `_config/<mod_id>.toml` reloads that mod. The new scripts are syntax-checked first: if one has an error, the file and line are reported and the **previous version keeps running**. Otherwise the old VM's callbacks are detached and a fresh VM boots with zero leaked closures, then receives `on_init`, `on_world_pre_init` and `on_world_ready` again (only those the game has reached) and finally `on_reload()` if you define it.
+
+## Strikes, suspension and quarantine
+
+A Lua error (`FX-E401`), a per-frame overrun (`FX-W410`), a host call FableExt refuses, or a run longer than `lua_limits.max_run_ms` (off by default) is a **strike**. The failing call is dropped and the mod keeps running.
+
+- **Three strikes within 600 frames** (about 10 seconds at 60 fps) **suspend** the mod for 600 frames (`FX-W430`): its callbacks, timers and pipeline handlers are skipped and its [leases](/reference/leases/) are released, but everything it registered stays in place. It then resumes (`FX-I430`). Each later suspension lasts twice as long.
+- **After two suspensions**, the next three strikes **quarantine** the mod: everything it registered is detached until it is reloaded. Its co-save data is kept.
+- **Going over `max_memory_bytes` or `max_instructions_per_call`** quarantines the mod at once (`FX-E402`), because its VM can no longer be trusted.
+- 36,000 frames (about 10 minutes) without a strike clear the suspension count, and a reload (hot reload or the console's `reload`) starts the mod with a clean record.
+
+Players can tune these numbers under `[supervisor]` in [`fablex.toml`](/reference/runtime-config/). The console's `mods` command shows each mod as `active`, `suspended` or `quarantined`.
 
 ## Keep frames smooth
 
@@ -74,7 +85,7 @@ Lua runs on the **frame thread** (do not rely on which OS thread that is: today 
 
 | Limit | Default | What happens when it is hit |
 | :--- | :--- | :--- |
-| `lua_limits.max_instructions_per_tick` | 100,000 instructions (roughly 0.3 to 1 ms) | Your work for that frame (`on_tick`, timers, tasks, `tick` hooks) is stopped and `FX-W410` is logged. `pcall` cannot catch it. Three overruns within about 10 seconds quarantine the mod (`FX-E402`). |
+| `lua_limits.max_instructions_per_tick` | 100,000 instructions (roughly 0.3 to 1 ms) | Your work for that frame (`on_tick`, timers, tasks, `tick` hooks) is stopped and `FX-W410` is logged. `pcall` cannot catch it. Each overrun is a strike: three within about 10 seconds suspend the mod (`FX-W430`), as described below. |
 | `lua.frame_budget_ms` (player setting) | 2 ms shared by all Lua mods | Mods that have not run yet this frame run next frame instead. Their `on_tick` then gets the combined `dt`, so timers and game time stay correct. |
 | `lua.slow_mod_ms` (player setting) | 1 ms average | `FX-W411`, then the mod runs every 2nd, 4th, then 8th frame until it is fast again. |
 
@@ -108,7 +119,7 @@ end)
 - A repeating timer that falls behind (a long frame, or your mod was throttled) fires once, not in a burst.
 - `fablex.wait` and `fablex.yield` only work inside `fablex.task`.
 - Each mod can have up to 10,000 pending timers and tasks.
-- An error inside a timer or task quarantines the mod, like any other callback (`FX-E401`).
+- An error inside a timer or task counts as a strike against the mod, like an error in any other callback (`FX-E401`).
 
 **Measure.** Type `perf` in the console to see each mod's average, last and peak milliseconds per frame, how often it ran late, and whether it is throttled.
 

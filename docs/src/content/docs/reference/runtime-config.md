@@ -33,13 +33,14 @@ recon = false
 
 [core]
 # Which plumbing (hooks, crash handling, file and swapchain hooks, boot) FableExt runs
-# on: "fablex", its own and the default, or "sledgehammer", the shared runtime, which
-# is still being wired. Leave this out. With "sledgehammer", the parts already wired
-# (today: boot, with the safety gate and the Stage 1 fallback, file, swapchain and
-# function hooks, the native-plugin crash guard and crash reports) run on Sledgehammer
-# and the rest on FableExt's own code; the FX-I001 line names the runtime and lists
-# both sets of parts. An unknown value logs FX-W004 and FableExt runs on its own
-# plumbing. Mods see no difference.
+# on: "fablex", its own and the default for now, or "sledgehammer", the shared runtime.
+# Every part is wired: with "sledgehammer", boot (with the safety gate and the Stage 1
+# fallback), file and swapchain hooks, function hooks, the native-plugin crash guard,
+# crash reports and the save boundary all run on Sledgehammer. The FX-I001 line names
+# the runtime and lists the parts. Sledgehammer becomes the default only after it
+# passes the in-game self-test on the test games; until then, leave this out. An
+# unknown value logs FX-W004 and FableExt runs on its own plumbing. Mods see no
+# difference.
 # runtime = "fablex"
 
 [boot]
@@ -99,8 +100,9 @@ throttle_slow_mods = true
 # file version in the game executable, build gating is skipped (FX-W002); Steam build
 # ids are logged but never compared against game_build_range.
 # game_build_override = "1.0.0.0"
-# Optional hotkey driving console action-mark recording (`mark <action>`) into
-# `_runtime/marks/<session>.jsonl` for Sledgehammer differential discovery. Unset by default.
+# Reserved: hotkey for the console's action marks (`mark <action>`), which will write
+# `_runtime/marks/<session>.jsonl` for Sledgehammer's discovery tools. Read but not used
+# yet: the in-game recorder is not switched on. Unset by default.
 # mark_key = "F8"
 
 [lifecycle]
