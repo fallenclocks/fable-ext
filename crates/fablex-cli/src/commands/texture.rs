@@ -2,14 +2,13 @@
 //! unpacker, inspector, and DirectX 12 texture safety linter.
 
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use forzatech_formats::{
-    compile_dds_to_swatchbin, lint_dds_summary, lint_texture_summary, parse_dds, parse_guid_str,
-    parse_swatchbin, unpack_swatchbin_to_dds, DdsSummary, SwatchBinSummary, SwatchOutputContainer,
-    TextureLintFinding, TextureLintSeverity, DDS_MAGIC,
+    compile_dds_to_swatchbin, extract_zip_entry_from_file, lint_dds_summary, lint_texture_summary,
+    parse_dds, parse_guid_str, parse_swatchbin, unpack_swatchbin_to_dds, DdsSummary,
+    SwatchBinSummary, SwatchOutputContainer, TextureLintFinding, TextureLintSeverity, DDS_MAGIC,
 };
 use serde::Serialize;
 
@@ -107,6 +106,11 @@ struct TextureUnpackReport {
     archive_entry: Option<String>,
     output: String,
     source_summary: SwatchBinSummary,
+    /// Dimensions and mip count of the written DDS (fewer mips than the source for a streaming
+    /// stub, which holds only the smallest levels).
+    written_width: u32,
+    written_height: u32,
+    written_mip_count: u16,
     bytes_written: usize,
 }
 
@@ -135,32 +139,16 @@ struct TextureCheckReport {
 
 fn read_texture_source(file: &Path, entry: Option<&str>) -> Result<(Vec<u8>, String), String> {
     if let Some(member) = entry {
-        let f = fs::File::open(file)
-            .map_err(|e| format!("failed to open archive '{}': {e}", file.display()))?;
-        let mut archive = zip::ZipArchive::new(f)
-            .map_err(|e| format!("failed to read zip archive '{}': {e}", file.display()))?;
-        let zip_file = archive.by_name(member).map_err(|e| {
+        // Game archives use ForzaTech's own ZIP methods (LZX, encrypted entries), which the
+        // generic zip crate can't read: go through the format crate's archive reader (which
+        // also explains that `.minizip` streaming containers can't be read by entry).
+        let cap = usize::try_from(MAX_TEXTURE_FILE_BYTES).unwrap_or(usize::MAX);
+        let buf = extract_zip_entry_from_file(file, member, cap).map_err(|e| {
             format!(
-                "entry '{member}' not found in archive '{}': {e}",
+                "failed extracting '{member}' from archive '{}': {e}",
                 file.display()
             )
         })?;
-        if zip_file.size() > MAX_TEXTURE_FILE_BYTES {
-            return Err(format!(
-                "archive entry '{member}' ({} bytes) exceeds 256 MiB texture CLI limit",
-                zip_file.size()
-            ));
-        }
-        let mut buf = Vec::with_capacity(zip_file.size() as usize);
-        zip_file
-            .take(MAX_TEXTURE_FILE_BYTES + 1)
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("failed extracting '{member}': {e}"))?;
-        if (buf.len() as u64) > MAX_TEXTURE_FILE_BYTES {
-            return Err(format!(
-                "archive entry '{member}' exceeds 256 MiB texture CLI limit"
-            ));
-        }
         Ok((buf, member.to_owned()))
     } else {
         let meta =
@@ -399,7 +387,25 @@ fn cmd_unpack(
 ) -> Result<ExitCode, String> {
     let (swatch_bytes, hint_name) = read_texture_source(input, entry)?;
     let (summary, dds_bytes) = unpack_swatchbin_to_dds(&swatch_bytes, is_pb_hint(&hint_name))
-        .map_err(|e| format!("failed unpacking '{hint_name}' to DDS: {e}"))?;
+        .map_err(|e| {
+            if matches!(
+                e,
+                forzatech_formats::FormatError::Truncated {
+                    context: "swatchbin.unpack.streaming_stub",
+                    ..
+                }
+            ) {
+                format!(
+                    "'{hint_name}' is a streaming stub: its high-resolution mips live in a streaming archive and the mips it holds don't form a complete tail ({e})"
+                )
+            } else {
+                format!("failed unpacking '{hint_name}' to DDS: {e}")
+            }
+        })?;
+    // A streaming stub unpacks to only the tail mips it holds; report what was written.
+    let written = parse_dds(&dds_bytes)
+        .map_err(|e| format!("unpacked DDS for '{hint_name}' did not re-parse: {e}"))?
+        .summary;
 
     let dest = match out {
         Some(p) => p.to_path_buf(),
@@ -421,6 +427,9 @@ fn cmd_unpack(
         archive_entry: entry.map(str::to_owned),
         output: dest.display().to_string(),
         source_summary: summary,
+        written_width: written.width,
+        written_height: written.height,
+        written_mip_count: written.mip_count,
         bytes_written: dds_bytes.len(),
     };
 
@@ -432,13 +441,22 @@ fn cmd_unpack(
     } else {
         println!(
             "Unpacked {}x{} {:?} ({} mips) -> {} ({} bytes)",
-            report.source_summary.width,
-            report.source_summary.height,
+            report.written_width,
+            report.written_height,
             report.source_summary.dxgi_format,
-            report.source_summary.mip_count,
+            report.written_mip_count,
             report.output,
             report.bytes_written
         );
+        if report.written_mip_count < report.source_summary.mip_count {
+            println!(
+                "  [note] streaming stub: the source holds only the {} smallest of {} mips ({}x{} base); the rest live in a streaming archive.",
+                report.written_mip_count,
+                report.source_summary.mip_count,
+                report.source_summary.width,
+                report.source_summary.height
+            );
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

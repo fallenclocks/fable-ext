@@ -333,7 +333,7 @@ pub fn parse_dds(bytes: &[u8]) -> Result<DdsTexture<'_>, FormatError> {
     let pf_b_mask = reader.read_u32_le("dds.pf.b_mask")?;
     let pf_a_mask = reader.read_u32_le("dds.pf.a_mask")?;
 
-    let _caps = reader.read_u32_le("dds.header.caps")?;
+    let caps = reader.read_u32_le("dds.header.caps")?;
     let caps2 = reader.read_u32_le("dds.header.caps2")?;
     reader.skip(12, "dds.header.caps3_4_reserved2")?;
     debug_assert_eq!(reader.position(), 128);
@@ -348,12 +348,16 @@ pub fn parse_dds(bytes: &[u8]) -> Result<DdsTexture<'_>, FormatError> {
         });
     }
 
-    let mip_count_u32 = if (flags & DDSD_MIPMAPCOUNT) != 0 && raw_mips > 0 {
+    // DirectXTex reads `mipMapCount` whatever the flags say, and some exporters store a mip
+    // count without setting DDSD_MIPMAPCOUNT. Trust it when either mip flag is set; otherwise
+    // it is upgraded below when the payload holds the whole chain.
+    let mips_flagged = (flags & DDSD_MIPMAPCOUNT) != 0 || (caps & DDSCAPS_MIPMAP) != 0;
+    let mip_count_u32 = if mips_flagged && raw_mips > 0 {
         raw_mips
     } else {
         1
     };
-    let mip_count = u16::try_from(mip_count_u32).map_err(|_| FormatError::BoundsOverflow {
+    let mut mip_count = u16::try_from(mip_count_u32).map_err(|_| FormatError::BoundsOverflow {
         context: "dds.mip_count",
         detail: format!("mip_count {mip_count_u32} exceeds u16::MAX"),
     })?;
@@ -425,6 +429,23 @@ pub fn parse_dds(bytes: &[u8]) -> Result<DdsTexture<'_>, FormatError> {
     };
 
     let payload = &bytes[reader.position()..];
+    if !mips_flagged && raw_mips > 1 {
+        if let Ok(raw_mip_u16) = u16::try_from(raw_mips) {
+            let full_chain = expected_texture_payload_bytes(
+                width,
+                height,
+                depth,
+                raw_mip_u16,
+                array_size,
+                dxgi_format,
+            )
+            .ok()
+            .flatten();
+            if full_chain.is_some_and(|need| payload.len() >= need) {
+                mip_count = raw_mip_u16;
+            }
+        }
+    }
     let expected =
         expected_texture_payload_bytes(width, height, depth, mip_count, array_size, dxgi_format)?;
     if let Some(need) = expected {
@@ -702,7 +723,7 @@ pub fn unpack_swatchbin_to_dds(
         .texture_guid
         .as_deref()
         .and_then(|g| parse_guid_str(g).ok());
-    let spec = SwatchBinSpec {
+    let mut spec = SwatchBinSpec {
         width: summary.width,
         height: summary.height,
         depth: summary.depth,
@@ -712,8 +733,57 @@ pub fn unpack_swatchbin_to_dds(
         is_cubemap: summary.is_cubemap,
         guid,
     };
+    let full_chain = expected_texture_payload_bytes(
+        spec.width,
+        spec.height,
+        spec.depth,
+        spec.mip_count,
+        spec.array_size,
+        spec.dxgi_format,
+    )?;
+    if let Some(need) = full_chain {
+        if payload.len() < need {
+            // Shipped textures are often streaming stubs: the base container holds only the
+            // smallest (tail) mips and the high-resolution levels live in a streaming archive.
+            // Write a DDS of the mips that are present when the payload is exactly such a tail.
+            spec = streaming_tail_spec(&spec, payload.len())?.ok_or(FormatError::Truncated {
+                context: "swatchbin.unpack.streaming_stub",
+                offset: 0,
+                needed: need,
+                available: payload.len(),
+            })?;
+        }
+    }
     let dds = encode_dds(&spec, payload)?;
     Ok((summary, dds))
+}
+
+/// For a payload shorter than the full mip chain, returns the spec of the largest tail of mips
+/// (the smallest levels) whose size matches `payload_len` exactly, with the base dimensions of
+/// the first mip present. Returns `None` when no tail matches.
+fn streaming_tail_spec(
+    spec: &SwatchBinSpec,
+    payload_len: usize,
+) -> Result<Option<SwatchBinSpec>, FormatError> {
+    for kept in (1..spec.mip_count).rev() {
+        let first = u32::from(spec.mip_count - kept);
+        let level = |dim: u32| dim.checked_shr(first).unwrap_or(0).max(1);
+        let (w, h, d) = (level(spec.width), level(spec.height), level(spec.depth));
+        if let Some(size) =
+            expected_texture_payload_bytes(w, h, d, kept, spec.array_size, spec.dxgi_format)?
+        {
+            if size == payload_len {
+                return Ok(Some(SwatchBinSpec {
+                    width: w,
+                    height: h,
+                    depth: d,
+                    mip_count: kept,
+                    ..spec.clone()
+                }));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn looks_like_normal_map_path(path_hint: &str) -> bool {
@@ -1025,5 +1095,76 @@ mod tests {
         assert!(rules.contains(&"mip_count_overflow"), "{findings:?}");
         assert!(rules.contains(&"payload_size_mismatch"), "{findings:?}");
         assert!(rules.contains(&"normal_map_srgb"), "{findings:?}");
+    }
+
+    fn bc7_spec(mips: u16) -> SwatchBinSpec {
+        SwatchBinSpec {
+            width: 8,
+            height: 8,
+            depth: 1,
+            mip_count: mips,
+            array_size: 1,
+            dxgi_format: DxgiFormat::Bc7Unorm,
+            is_cubemap: false,
+            guid: None,
+        }
+    }
+
+    #[test]
+    fn mip_count_without_ddsd_flag_is_kept_when_payload_holds_the_chain() {
+        // 8x8 BC7 with 4 mips: 64 + 16 + 16 + 16 bytes.
+        let payload = vec![0xAB; 112];
+        let mut dds = encode_dds(&bc7_spec(4), &payload).unwrap();
+        // Clear DDSD_MIPMAPCOUNT (header flags, offset 8) and DDSCAPS_MIPMAP (caps, offset 108)
+        // like some exporters do, leaving mipMapCount (offset 28) set.
+        let flags = u32::from_le_bytes(dds[8..12].try_into().unwrap()) & !DDSD_MIPMAPCOUNT;
+        dds[8..12].copy_from_slice(&flags.to_le_bytes());
+        let caps = u32::from_le_bytes(dds[108..112].try_into().unwrap()) & !DDSCAPS_MIPMAP;
+        dds[108..112].copy_from_slice(&caps.to_le_bytes());
+        assert_eq!(u32::from_le_bytes(dds[28..32].try_into().unwrap()), 4);
+
+        let parsed = parse_dds(&dds).unwrap();
+        assert_eq!(parsed.summary.mip_count, 4);
+        assert_eq!(parsed.summary.expected_payload_size, Some(112));
+        let (sw, _) =
+            compile_dds_to_swatchbin(&dds, SwatchOutputContainer::GrubPc, None, None).unwrap();
+        assert_eq!(sw.mip_count, 4);
+        assert_eq!(sw.payload_size, 112);
+    }
+
+    #[test]
+    fn durango_container_refuses_volume_textures() {
+        let spec = SwatchBinSpec {
+            width: 4,
+            height: 4,
+            depth: 2,
+            mip_count: 1,
+            array_size: 1,
+            dxgi_format: DxgiFormat::R8G8B8A8Unorm,
+            is_cubemap: false,
+            guid: None,
+        };
+        let dds = encode_dds(&spec, &[0u8; 128]).unwrap();
+        assert!(
+            compile_dds_to_swatchbin(&dds, SwatchOutputContainer::GrubDurango, None, None).is_err()
+        );
+        assert!(compile_dds_to_swatchbin(&dds, SwatchOutputContainer::GrubPc, None, None).is_ok());
+    }
+
+    #[test]
+    fn streaming_stub_unpacks_to_its_tail_mips() {
+        // Header says 8x8 with 4 mips, but the payload holds only the 2 smallest (2x2, 1x1).
+        let stub = encode_swatchbin_grub_pc(&bc7_spec(4), &[0x5A; 32]).unwrap();
+        let (src, dds) = unpack_swatchbin_to_dds(&stub, false).unwrap();
+        assert_eq!(src.mip_count, 4);
+        let written = parse_dds(&dds).unwrap();
+        assert_eq!(written.summary.width, 2);
+        assert_eq!(written.summary.height, 2);
+        assert_eq!(written.summary.mip_count, 2);
+        assert_eq!(written.payload.len(), 32);
+
+        // A short payload that is not a whole tail is still refused.
+        let odd = encode_swatchbin_grub_pc(&bc7_spec(4), &[0x5A; 40]).unwrap();
+        assert!(unpack_swatchbin_to_dds(&odd, false).is_err());
     }
 }

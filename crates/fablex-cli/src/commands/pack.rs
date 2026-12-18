@@ -277,16 +277,20 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
     }
 
     diagnostics.extend(vfs.take_diagnostics());
-    let single_resolved = [fablex_scene::ResolvedMod {
+    let single_resolved = fablex_scene::ResolvedMod {
         mod_id: manifest.mod_id.clone(),
         manifest: manifest.clone(),
         mod_dir: Some(mod_dir.to_path_buf()),
         real_path: None,
         source_mod_name: None,
         priority: 0,
-    }];
-    diagnostics.extend(fablex_scene::collect_spatial_deltas(&single_resolved).diagnostics);
-    diagnostics.extend(fablex_scene::collect_quest_graphs(&single_resolved).diagnostics);
+    };
+    // Packaging sees only this mod, so references into declared dependencies are trusted here
+    // and verified by `fablex check` on a full mods folder.
+    diagnostics
+        .extend(fablex_scene::collect_spatial_deltas_for_package(&single_resolved).diagnostics);
+    diagnostics
+        .extend(fablex_scene::collect_quest_graphs_for_package(&single_resolved).diagnostics);
     validate_mod_world_and_quest_schemas(&schemas, &manifest.mod_id, mod_dir, &mut diagnostics);
     diagnostics.extend(fablex_script::check_mod_scripts(
         &manifest.mod_id,

@@ -138,6 +138,12 @@ pub enum PatchGenError {
         /// Raw 64-bit FNV/hash of the unkeyed entry.
         key_hash: u64,
     },
+    /// Matched sibling elements were reordered; patches can insert and remove elements but
+    /// cannot move them.
+    SiblingOrderChanged {
+        /// Parent selector path whose children were reordered.
+        parent_path: String,
+    },
     /// Generated patch failed schema validation or round-trip replay check.
     VerificationFailed {
         /// Explanation of what diverged.
@@ -172,6 +178,10 @@ impl fmt::Display for PatchGenError {
             Self::UnkeyedStrEntry { key_hash } => write!(
                 f,
                 ".str entry with hash 0x{key_hash:016x} has no string key name (keyed selector requires '@id')"
+            ),
+            Self::SiblingOrderChanged { parent_path } => write!(
+                f,
+                "children of '{parent_path}' were reordered; a patch cannot move existing elements; keep the original order or ship a full asset override"
             ),
             Self::VerificationFailed { reason } => {
                 write!(f, "synthesized patch failed self-verification: {reason}")
@@ -515,15 +525,23 @@ fn diff_node_pair(
     }
 
     // Pass C: single unkeyed container tag match (e.g. `<Weapons>`, `<Stats>`, `<Config>`).
+    // Elements that carry a key (`id`, `name`, ...) are never paired with a different key here:
+    // a removed `<Weapon id='bow'>` and an added `<Weapon id='katana'>` are a remove plus an add,
+    // not an in-place rename.
     for (e_idx, e_child) in edited.children.iter().enumerate() {
-        if matched_edited_to_base[e_idx].is_some() {
+        if matched_edited_to_base[e_idx].is_some() || edited_identities[e_idx].primary_key.is_some()
+        {
             continue;
         }
         let same_tag_in_base: Vec<usize> = base
             .children
             .iter()
             .enumerate()
-            .filter(|(bi, bc)| matched_base_to_edited[*bi].is_none() && bc.tag == e_child.tag)
+            .filter(|(bi, bc)| {
+                matched_base_to_edited[*bi].is_none()
+                    && bc.tag == e_child.tag
+                    && base_identities[*bi].primary_key.is_none()
+            })
             .map(|(bi, _)| bi)
             .collect();
         let same_tag_in_edited_unmatched = edited
@@ -573,50 +591,95 @@ fn diff_node_pair(
         .filter(|bi| matched_base_to_edited[*bi].is_some())
         .collect();
 
-    // First append/upsert all newly added children into `surviving_siblings` so Pass 2 selectors
-    // for matched nodes are guaranteed not to collide with newly added nodes.
+    // Patches can insert and remove siblings but cannot move them. If the matched children
+    // appear in a different relative order in `edited`, no patch reproduces that order: refuse
+    // instead of silently emitting a patch that leaves the old order in place.
+    let matched_order: Vec<usize> = matched_edited_to_base.iter().flatten().copied().collect();
+    if matched_order.windows(2).any(|w| w[0] > w[1]) {
+        return Err(PatchGenError::SiblingOrderChanged {
+            parent_path: parent_path_str,
+        });
+    }
+
+    // Insert all newly added children (in `edited` order) before Pass 2 so Pass 2 selectors for
+    // matched nodes are guaranteed not to collide with newly added nodes. A new child that has a
+    // matched sibling after it is placed with `insert_before` that sibling, so its position in
+    // the patched document matches `edited`; trailing new children are appended (or upserted).
     let mut staged_matched: Vec<(usize, usize)> = Vec::new();
     for (e_idx, e_child) in edited.children.iter().enumerate() {
         if let Some(b_idx) = matched_edited_to_base[e_idx] {
             staged_matched.push((b_idx, e_idx));
-        } else {
-            let serialized = data_node_to_patch_json(e_child);
-            if options.prefer_upsert {
-                if let Some(key_pred) = primary_single_predicate(e_child) {
-                    let already_collides = surviving_siblings.iter().any(|sib| {
-                        sib.tag == e_child.tag
-                            && sib
-                                .attributes
-                                .get(&key_pred.attr)
-                                .is_some_and(|v| v.matches_predicate(&key_pred.value))
-                    });
-                    if !already_collides {
-                        let mut child_segs = node_segments.to_vec();
-                        child_segs.push(PathSegment {
-                            tag: e_child.tag.clone(),
-                            predicates: vec![key_pred],
-                        });
-                        let upsert_path = segments_to_keyed_path(&child_segs, None)?;
-                        ops.push(make_basic_op(
-                            PatchOpKind::Upsert,
-                            upsert_path,
-                            Some(serialized),
-                            None,
-                        ));
-                        surviving_siblings.push(e_child.clone());
-                        continue;
-                    }
-                }
-            }
-            let parent_path = segments_to_keyed_path(node_segments, None)?;
+            continue;
+        }
+        let serialized = data_node_to_patch_json(e_child);
+        let next_anchor = matched_edited_to_base[e_idx + 1..]
+            .iter()
+            .flatten()
+            .next()
+            .copied();
+        if let Some(anchor_b_idx) = next_anchor {
+            let anchor = &base.children[anchor_b_idx];
+            let anchor_pos = surviving_base_indices
+                .iter()
+                .position(|&x| x == anchor_b_idx)
+                .expect("matched base index is in surviving_base_indices");
+            let preds = unique_predicates_among_siblings(
+                anchor,
+                anchor_pos,
+                &surviving_siblings,
+                None,
+                &parent_path_str,
+            )?;
+            let mut anchor_segs = node_segments.to_vec();
+            anchor_segs.push(PathSegment {
+                tag: anchor.tag.clone(),
+                predicates: preds,
+            });
+            let anchor_path = segments_to_keyed_path(&anchor_segs, None)?;
             ops.push(make_basic_op(
-                PatchOpKind::Append,
-                parent_path,
+                PatchOpKind::InsertBefore,
+                anchor_path,
                 Some(serialized),
                 None,
             ));
             surviving_siblings.push(e_child.clone());
+            continue;
         }
+        if options.prefer_upsert {
+            if let Some(key_pred) = primary_single_predicate(e_child) {
+                let already_collides = surviving_siblings.iter().any(|sib| {
+                    sib.tag == e_child.tag
+                        && sib
+                            .attributes
+                            .get(&key_pred.attr)
+                            .is_some_and(|v| v.matches_predicate(&key_pred.value))
+                });
+                if !already_collides {
+                    let mut child_segs = node_segments.to_vec();
+                    child_segs.push(PathSegment {
+                        tag: e_child.tag.clone(),
+                        predicates: vec![key_pred],
+                    });
+                    let upsert_path = segments_to_keyed_path(&child_segs, None)?;
+                    ops.push(make_basic_op(
+                        PatchOpKind::Upsert,
+                        upsert_path,
+                        Some(serialized),
+                        None,
+                    ));
+                    surviving_siblings.push(e_child.clone());
+                    continue;
+                }
+            }
+        }
+        let parent_path = segments_to_keyed_path(node_segments, None)?;
+        ops.push(make_basic_op(
+            PatchOpKind::Append,
+            parent_path,
+            Some(serialized),
+            None,
+        ));
+        surviving_siblings.push(e_child.clone());
     }
 
     // Now recurse into matched pairs using predicates unique across `surviving_siblings`.
@@ -1110,26 +1173,16 @@ fn finalize_and_verify_data_patch(
     })
 }
 
+/// Compares two nodes including the order of their children (sibling order is meaningful in
+/// game data, so a patch that leaves siblings in a different order is not a faithful replay).
 fn nodes_semantically_equal(a: &DataNode, b: &DataNode) -> bool {
-    if a.tag != b.tag || a.attributes != b.attributes || a.children.len() != b.children.len() {
-        return false;
-    }
-    if a.children == b.children {
-        return true;
-    }
-    let mut used = vec![false; b.children.len()];
-    for ac in &a.children {
-        let Some((idx, _)) = b
-            .children
+    a.tag == b.tag
+        && a.attributes == b.attributes
+        && a.children.len() == b.children.len()
+        && a.children
             .iter()
-            .enumerate()
-            .find(|(i, bc)| !used[*i] && nodes_semantically_equal(ac, bc))
-        else {
-            return false;
-        };
-        used[idx] = true;
-    }
-    true
+            .zip(&b.children)
+            .all(|(ac, bc)| nodes_semantically_equal(ac, bc))
 }
 
 fn count_ops(doc: &PatchDocument) -> BTreeMap<String, usize> {
@@ -1315,5 +1368,46 @@ mod tests {
             synthesize_bxml_patch(&base, &base, &bad_opts),
             Err(PatchGenError::InvalidTarget { .. })
         ));
+    }
+
+    fn loot(ids: &[&str]) -> BxmlDocument {
+        let mut root = BxmlNode::new("Loot");
+        for id in ids {
+            root = root.with_child(BxmlNode::new("Item").with_attr("id", *id));
+        }
+        BxmlDocument::new(root)
+    }
+
+    #[test]
+    fn reordering_siblings_is_refused_instead_of_reported_as_no_changes() {
+        let opts = PatchGenOptions::new("Media/Data/Loot.bxml");
+        let err = synthesize_bxml_patch(&loot(&["a", "b"]), &loot(&["b", "a"]), &opts).unwrap_err();
+        assert!(
+            matches!(err, PatchGenError::SiblingOrderChanged { .. }),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn new_sibling_inserted_mid_list_keeps_its_position() {
+        for prefer_upsert in [false, true] {
+            let mut opts = PatchGenOptions::new("Media/Data/Loot.bxml");
+            opts.prefer_upsert = prefer_upsert;
+            let outcome =
+                synthesize_bxml_patch(&loot(&["a", "b"]), &loot(&["a", "x", "y", "b"]), &opts)
+                    .unwrap();
+            let PatchGenOutcome::Generated {
+                document, verified, ..
+            } = outcome
+            else {
+                panic!("expected a patch");
+            };
+            assert!(verified);
+            assert!(document
+                .operations
+                .iter()
+                .all(|op| op.op == PatchOpKind::InsertBefore));
+            assert_eq!(document.operations.len(), 2);
+        }
     }
 }

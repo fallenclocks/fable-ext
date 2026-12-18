@@ -101,7 +101,9 @@ fn disabled_mods_path(mods_dir: &Path) -> PathBuf {
     mods_dir.join(DISABLED_MODS_REL)
 }
 
-fn load_disabled_mods(mods_dir: &Path) -> (BTreeSet<String>, bool) {
+/// Reads the player's `_config/disabled_mods.toml` (empty when missing or unreadable) and
+/// whether the file existed.
+pub(crate) fn load_disabled_mods(mods_dir: &Path) -> (BTreeSet<String>, bool) {
     let path = disabled_mods_path(mods_dir);
     let existed = path.is_file();
     let Ok(raw) = fs::read_to_string(&path) else {
@@ -575,11 +577,21 @@ fn run_probe_shell(
     mods_dir: &Path,
     active_mods_csv: &str,
 ) -> Result<Option<i32>, String> {
-    let mut cmd = if cfg!(windows) {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        // `cmd.exe` does not understand the `\"` escaping that `Command::arg` applies, so a probe
+        // such as `findstr /C:"name"` would search for the wrong text. Pass the command verbatim:
+        // with `/S /C "..."`, cmd strips exactly the outer quotes and runs the rest unchanged.
         let mut c = Command::new("cmd");
-        c.arg("/C").arg(command_str);
+        c.arg("/D")
+            .arg("/S")
+            .arg("/C")
+            .raw_arg(format!("\"{command_str}\""));
         c
-    } else {
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
         let mut c = Command::new("sh");
         c.arg("-c").arg(command_str);
         c

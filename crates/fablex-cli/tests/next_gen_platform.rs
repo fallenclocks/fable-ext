@@ -593,6 +593,20 @@ fn world_spatial_deltas_and_quest_graphs_compose_and_pack_cleanly() {
     assert!(archive
         .by_name("bowerstone_festival/quests/festival_opening.json")
         .is_ok());
+
+    // Packing Mod B on its own must trust its declared dependency's objects (only a full mods
+    // folder can verify them): moving `bowerstone_festival:banner_north` is not an error here.
+    let out_b = tmp.path().join("bowerstone_lighting.zip");
+    let (pack_b_code, pack_b_out, pack_b_err) = run_fablex(&[
+        "pack",
+        mod_b.to_str().unwrap(),
+        "--out",
+        out_b.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        pack_b_code, 0,
+        "pack of dependent mod failed: {pack_b_out}\n{pack_b_err}"
+    );
 }
 
 fn write_simple_mod(mods_dir: &Path, mod_id: &str, version: &str, deps: &[&str]) {
@@ -716,4 +730,96 @@ fn bisect_and_lock_cli_isolate_dag_faults_and_detect_content_drift() {
         .unwrap()
         .iter()
         .any(|d| d["kind"] == "content_modified" && d["mod_id"] == "weather_fx"));
+}
+
+#[test]
+fn failed_or_absent_cosave_migrations_do_not_block_other_mods_or_run_on_old_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mods_dir = dir.join("FableExtMods");
+    let write_manifest = |mod_id: &str, cosave: Value| {
+        let mod_dir = mods_dir.join(mod_id);
+        fs::create_dir_all(&mod_dir).unwrap();
+        fs::write(
+            mod_dir.join("manifest.json"),
+            serde_json::to_string_pretty(&json!({
+                "schema_version": 1,
+                "mod_id": mod_id,
+                "name": mod_id,
+                "version": "2.0.0",
+                "cosave": cosave
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    // Declarative migration that works.
+    write_manifest(
+        "good_bank",
+        json!({ "schema": 2, "migrations": [
+            { "from": 1, "to": 2, "ops": [ { "op": "rename_key", "from": "gold", "to": "crowns" } ] }
+        ] }),
+    );
+    // Upgrades its data in its own Lua: schema 2, no `migrations`.
+    write_manifest("lua_upgrader", json!({ "schema": 2 }));
+    // Declarative migration whose stored data has the wrong shape (string, not number).
+    write_manifest(
+        "bad_bank",
+        json!({ "schema": 2, "migrations": [
+            { "from": 1, "to": 2, "ops": [ { "op": "transform_number", "key": "gold", "scale": 2 } ] }
+        ] }),
+    );
+
+    let save_file = dir.join("slot02.sav");
+    fs::write(&save_file, b"synthetic-save-slot-02").unwrap();
+    let cosave_file = fablex_sdk::cosave_path_for_save(&save_file);
+    let mut store = CoSaveStore::new();
+    for (mod_id, value) in [
+        ("good_bank", json!(10)),
+        ("lua_upgrader", json!(5)),
+        ("bad_bank", json!("lots")),
+    ] {
+        store
+            .scoped_mut(mod_id)
+            .unwrap()
+            .set_json("gold", &value)
+            .unwrap();
+        store.set_mod_schema_version(mod_id, 1).unwrap();
+    }
+    store.save_to_file(&cosave_file).unwrap();
+
+    // Runtime: the mod whose migration failed is disabled for this save (its new code must
+    // not run on v1 data, and its schema must not be stamped on save); the others keep running.
+    let outcome = check_mods_dir(&mods_dir, &Default::default());
+    assert!(outcome.report.ok, "{:?}", outcome.report.diagnostics);
+    let host = ScriptHost::new(ScriptHostOptions {
+        engine_bridge: Arc::new(MockEngineBridge::new().with_all_mock_domains()),
+        multiplexer: Arc::new(CallbackMultiplexer::new()),
+        cosave: Arc::new(Mutex::new(
+            CoSaveStore::load_from_file(&cosave_file).unwrap(),
+        )),
+        config_override_dir: None,
+    });
+    host.load_resolved_mods(&outcome.resolved_mods, None);
+    let disabled = host.save_disabled_mods();
+    assert!(disabled.contains("bad_bank"), "{disabled:?}");
+    assert!(!disabled.contains("good_bank") && !disabled.contains("lua_upgrader"));
+
+    // CLI: `save migrate` skips the Lua-upgraded mod instead of aborting everything, and
+    // reports the broken one.
+    std::fs::remove_dir_all(mods_dir.join("bad_bank")).unwrap();
+    let (code, out, err) = run_fablex(&[
+        "save",
+        "migrate",
+        save_file.to_str().unwrap(),
+        "--mods",
+        mods_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stdout: {out}\nstderr: {err}");
+    let rep: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(rep["migrated_mods"], 1);
+    let migrated = CoSaveStore::load_from_file(&cosave_file).unwrap();
+    assert_eq!(migrated.mod_schema_version("good_bank"), Some(2));
+    assert_eq!(migrated.mod_schema_version("lua_upgrader"), Some(1));
 }

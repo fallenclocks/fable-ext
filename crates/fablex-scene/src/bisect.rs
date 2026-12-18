@@ -4,19 +4,24 @@
 //! a dependent mod (`FX-E102`). [`BisectSessionState`] operates directly on the solved dependency DAG:
 //!
 //! 1. Every candidate test set `T` is **ancestor-closed** (`m in T => required_deps(m) subset T`),
-//!    guaranteeing zero synthetic missing-dependency failures during bisection.
-//! 2. In any finite acyclic mod graph with `|suspects| >= 2`, at least one non-trivial
+//!    guaranteeing zero synthetic missing-dependency failures during bisection. Required
+//!    dependencies are `dependencies` plus the provider mod of every `requires_interfaces`
+//!    entry (the solver disables a mod whose interface provider is missing, `FX-E110`).
+//! 2. The first probe always runs the full mod set. If the fault does not reproduce with every
+//!    mod enabled, no single mod is to blame and the session ends with `NoSingleCulprit` instead
+//!    of naming a mod that was never part of a failing probe.
+//! 3. In any finite acyclic mod graph with `|suspects| >= 2`, at least one non-trivial
 //!    ancestor-closed split `good U prefix` with `1 <= |prefix| < |suspects|` is mathematically
 //!    guaranteed to exist (even on a linear dependency chain `A <- B <- C <- D`), isolating any
 //!    single-mod fault in `O(log N)` tests.
-//! 3. Optional suspect weights (from crash reports, causal breadcrumbs, runtime strikes, and mod
+//! 4. Optional suspect weights (from crash reports, causal breadcrumbs, runtime strikes, and mod
 //!    trust levels) rank prime suspects up front and bias splits so high-risk mods are tested first.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::ModTrustLevel;
+use crate::manifest::{split_interface_name, ModTrustLevel};
 use crate::solver::ResolvedMod;
 
 /// Schema tag persisted in `_runtime/bisect_state.json`.
@@ -145,14 +150,23 @@ impl BisectSessionState {
 
         let mut dependencies: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for m in resolved_mods {
-            let deps: Vec<String> = m
+            let mut deps: BTreeSet<String> = m
                 .manifest
                 .dependencies
                 .keys()
                 .filter(|d| all_set.contains(d.as_str()))
                 .cloned()
                 .collect();
-            dependencies.insert(m.mod_id.clone(), deps);
+            // An interface provider is a hard requirement too: without it the solver disables
+            // the requiring mod (`FX-E110`), which would skew the probe's verdict.
+            for full in m.manifest.requires_interfaces.keys() {
+                if let Ok((provider, _)) = split_interface_name(full) {
+                    if provider != m.mod_id && all_set.contains(provider) {
+                        deps.insert(provider.to_owned());
+                    }
+                }
+            }
+            dependencies.insert(m.mod_id.clone(), deps.into_iter().collect());
         }
 
         let ranked_suspects = rank_suspects(resolved_mods, extra_evidence);
@@ -256,7 +270,7 @@ impl BisectSessionState {
                 steps_taken: self.history.len(),
             };
         }
-        if self.suspect_mods.len() == 1 && !self.history.is_empty() {
+        if self.suspect_mods.len() == 1 && self.suspect_was_in_bad_probe(&self.suspect_mods[0]) {
             let culprit = self.suspect_mods[0].clone();
             let mut seed = BTreeSet::new();
             seed.insert(culprit.clone());
@@ -293,20 +307,33 @@ impl BisectSessionState {
         }
     }
 
+    /// `true` once `mod_id` was enabled in at least one probe that came back `bad`.
+    fn suspect_was_in_bad_probe(&self, mod_id: &str) -> bool {
+        self.history
+            .iter()
+            .any(|h| h.verdict == BisectVerdict::Bad && h.tested_mods.iter().any(|m| m == mod_id))
+    }
+
     fn recompute_next_test(&mut self) {
         if self.suspect_mods.is_empty() {
             self.current_test_mods = None;
             return;
         }
-        if self.suspect_mods.len() == 1 && !self.history.is_empty() {
-            self.current_test_mods = None;
+        if self.history.is_empty() {
+            // Baseline: confirm the fault reproduces with every mod enabled before blaming any
+            // single mod. A `good` verdict here ends the session with `NoSingleCulprit`.
+            self.current_test_mods = Some(self.all_mods.clone());
             return;
         }
         if self.suspect_mods.len() == 1 {
-            // Single mod installed from the start: test that mod directly once to verify it's bad.
-            let mut seeds = self.good_mods.clone();
-            seeds.insert(self.suspect_mods[0].clone());
-            self.current_test_mods = Some(self.ancestor_closure(&seeds));
+            if self.suspect_was_in_bad_probe(&self.suspect_mods[0]) {
+                self.current_test_mods = None;
+            } else {
+                // Never name a culprit that no failing probe has covered: test it directly.
+                let mut seeds = self.good_mods.clone();
+                seeds.insert(self.suspect_mods[0].clone());
+                self.current_test_mods = Some(self.ancestor_closure(&seeds));
+            }
             return;
         }
 
@@ -496,12 +523,93 @@ mod tests {
                     BisectOutcome::Isolated { culprit, .. } => {
                         assert_eq!(culprit, true_culprit);
                         assert!(
-                            steps <= 5,
-                            "expected O(log N) convergence (<= 5 steps for 10 mods), took {steps} for {true_culprit}"
+                            steps <= 6,
+                            "expected O(log N) convergence (<= 6 steps for 10 mods, including the full-set baseline), took {steps} for {true_culprit}"
                         );
                         break;
                     }
                     other => panic!("unexpected outcome for {true_culprit}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fault_without_any_single_mod_never_blames_an_untested_mod() {
+        // The fault happens in vanilla (or needs A and B together): every probe that does not
+        // reproduce it must not lead to an innocent mod being named the culprit.
+        let mods = vec![make_mod("mod_a", &[], false), make_mod("mod_b", &[], false)];
+        let mut session = BisectSessionState::start(&mods, Vec::new(), false, &BTreeMap::new());
+        match session.outcome() {
+            BisectOutcome::InProgress { test_mods, .. } => {
+                assert_eq!(test_mods, vec!["mod_a".to_owned(), "mod_b".to_owned()]);
+            }
+            other => panic!("expected the full-set baseline first, got {other:?}"),
+        }
+        let out = session.record_verdict(BisectVerdict::Good).unwrap();
+        assert!(
+            matches!(out, BisectOutcome::NoSingleCulprit { .. }),
+            "{out:?}"
+        );
+
+        // Interaction fault: full set bad, each half good -> no single culprit.
+        let mut session = BisectSessionState::start(&mods, Vec::new(), false, &BTreeMap::new());
+        session.record_verdict(BisectVerdict::Bad).unwrap();
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            assert!(guard < 10);
+            match session.outcome() {
+                BisectOutcome::InProgress { test_mods, .. } => {
+                    let both = test_mods.len() == 2;
+                    let v = if both {
+                        BisectVerdict::Bad
+                    } else {
+                        BisectVerdict::Good
+                    };
+                    session.record_verdict(v).unwrap();
+                }
+                BisectOutcome::Isolated { culprit, .. } => {
+                    // Only acceptable if the culprit was part of a failing probe.
+                    assert!(session.suspect_was_in_bad_probe(&culprit));
+                    break;
+                }
+                BisectOutcome::NoSingleCulprit { .. } => break,
+            }
+        }
+    }
+
+    #[test]
+    fn interface_providers_stay_enabled_with_the_mods_that_require_them() {
+        let mut hud = make_mod("hud", &[], false);
+        hud.manifest
+            .requires_interfaces
+            .insert("ui_core/widgets".to_owned(), "^1".to_owned());
+        let mods = vec![
+            make_mod("ui_core", &[], false),
+            make_mod("weather", &[], false),
+            hud,
+        ];
+        for true_culprit in ["ui_core", "weather", "hud"] {
+            let mut session = BisectSessionState::start(&mods, Vec::new(), false, &BTreeMap::new());
+            loop {
+                match session.outcome() {
+                    BisectOutcome::InProgress { test_mods, .. } => {
+                        if test_mods.iter().any(|m| m == "hud") {
+                            assert!(test_mods.iter().any(|m| m == "ui_core"), "{test_mods:?}");
+                        }
+                        let v = if test_mods.iter().any(|m| m == true_culprit) {
+                            BisectVerdict::Bad
+                        } else {
+                            BisectVerdict::Good
+                        };
+                        session.record_verdict(v).unwrap();
+                    }
+                    BisectOutcome::Isolated { culprit, .. } => {
+                        assert_eq!(culprit, true_culprit);
+                        break;
+                    }
+                    other => panic!("unexpected outcome {other:?}"),
                 }
             }
         }

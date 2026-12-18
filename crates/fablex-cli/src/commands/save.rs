@@ -699,7 +699,15 @@ fn cmd_migrate(
     let cosave_path = resolve_cosave_target(file);
     let original = CoSaveStore::load_from_file(&cosave_path)
         .map_err(|e| format!("failed to load co-save '{}': {e}", cosave_path.display()))?;
-    let outcome = check_mods_dir(mods_dir, &SceneCheckOptions::default());
+    // Player-disabled mods don't run, so their data is not migrated (the runtime would not either).
+    let (player_disabled, _) = super::bisect::load_disabled_mods(mods_dir);
+    let outcome = check_mods_dir(
+        mods_dir,
+        &SceneCheckOptions {
+            excluded_mods: player_disabled,
+            ..SceneCheckOptions::default()
+        },
+    );
 
     let mut working = original;
     let mut reports = Vec::new();
@@ -708,7 +716,9 @@ fn cmd_migrate(
 
     for resolved in &outcome.resolved_mods {
         let target_schema = resolved.manifest.cosave.map_or(1, |c| c.schema.max(1));
-        if resolved.manifest.cosave_migrations.is_empty() && target_schema <= 1 {
+        // Same rule as the runtime: only mods that declare `cosave.migrations` are migrated
+        // here. A mod with `cosave.schema > 1` and no steps upgrades its data in its own code.
+        if resolved.manifest.cosave_migrations.is_empty() || target_schema <= 1 {
             continue;
         }
         match working.migrate_mod_schema(

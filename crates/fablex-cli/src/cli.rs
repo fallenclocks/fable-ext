@@ -169,9 +169,9 @@ pub struct TextureArgs {
 pub enum TextureCommand {
     /// Inspect `.dds`, `.swatchbin`, or `.pb` texture dimensions, format, mip chain, and D3D12 lints.
     Info {
-        /// Path to a `.dds`, `.swatchbin`, `.pb`, or `.zip`/`.minizip` archive (with `--entry`).
+        /// Path to a `.dds`, `.swatchbin`, `.pb`, or `.zip` game archive (with `--entry`).
         file: PathBuf,
-        /// Optional archive member path inside a `.zip`/`.minizip` archive.
+        /// Optional archive member path inside a `.zip` game archive.
         #[arg(long, value_name = "ARCHIVE_PATH")]
         entry: Option<String>,
         /// Emit machine-readable JSON on stdout.
@@ -206,12 +206,12 @@ pub enum TextureCommand {
     },
     /// Extract a ForzaTech `.swatchbin` or `.pb` container into a standard `DX10` `.dds` file.
     Unpack {
-        /// Input `.swatchbin`, `.pb`, or `.zip`/`.minizip` archive (with `--entry`).
+        /// Input `.swatchbin`, `.pb`, or `.zip` game archive (with `--entry`).
         input: PathBuf,
         /// Output `.dds` path (defaults to `<input>.dds`).
         #[arg(short, long, value_name = "PATH")]
         out: Option<PathBuf>,
-        /// Optional archive member path inside a `.zip`/`.minizip` archive.
+        /// Optional archive member path inside a `.zip` game archive.
         #[arg(long, value_name = "ARCHIVE_PATH")]
         entry: Option<String>,
         /// Emit machine-readable JSON on stdout.
@@ -394,7 +394,8 @@ pub enum LockCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Compare two `fablex.lock.json` lockfiles (or `FableExtMods/` directories) for drift.
+    /// Compare two `fablex.lock.json` lockfiles for drift. A `FableExtMods/` directory is hashed
+    /// from the files on disk (a lockfile saved inside it is ignored; pass its path instead).
     Diff {
         /// Baseline lockfile or `FableExtMods/` directory.
         a: PathBuf,

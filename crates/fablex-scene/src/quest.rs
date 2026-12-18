@@ -538,24 +538,37 @@ impl QuestGraphDocument {
     }
 }
 
+/// Maximum length of the sanitized part of a quest or flag co-save slug.
+const MAX_QUEST_SLUG_BYTES: usize = 96;
+
+/// Maps a quest graph ID or world flag (`<mod_id>:<name>`) to a co-save slug segment.
+///
+/// Names that are already valid slug characters and at most [`MAX_QUEST_SLUG_BYTES`] long map
+/// to themselves. Any other name (one containing `/` or another character a slug cannot hold,
+/// or one that is too long) gets a readable prefix plus a hash of the full name, so two
+/// different names such as `act1/intro` and `act1_intro` can never share one co-save key.
 fn sanitize_quest_slug(graph_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+
     let local = graph_id
         .split_once(':')
         .map_or(graph_id, |(_, short)| short);
-    let mut out: String = local
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if out.len() > 96 {
-        out.truncate(96);
+    let is_slug_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
+    if !local.is_empty() && local.len() <= MAX_QUEST_SLUG_BYTES && local.chars().all(is_slug_char) {
+        return local.to_owned();
     }
-    out
+    let readable: String = local
+        .chars()
+        .map(|c| if is_slug_char(c) { c } else { '_' })
+        .take(MAX_QUEST_SLUG_BYTES - 18)
+        .collect();
+    let digest = Sha256::digest(local.as_bytes());
+    let mut hash = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(hash, "{b:02x}");
+    }
+    format!("{readable}-h{hash}")
 }
 
 fn validate_quest_actuator_call(
@@ -658,9 +671,35 @@ pub struct CollectedQuestGraphs {
 /// every graph, transition, cross-mod reference, and actuator call.
 #[must_use]
 pub fn collect_quest_graphs(ordered_mods: &[ResolvedMod]) -> CollectedQuestGraphs {
+    collect_quest_graphs_inner(ordered_mods, false)
+}
+
+/// Validates one mod's `quests/*.json` on its own (`fablex pack`), without its dependencies
+/// installed: references to a declared dependency's quests and items are assumed to resolve,
+/// since only a full mods folder (`fablex check`) can verify them.
+#[must_use]
+pub fn collect_quest_graphs_for_package(resolved: &ResolvedMod) -> CollectedQuestGraphs {
+    collect_quest_graphs_inner(std::slice::from_ref(resolved), true)
+}
+
+fn collect_quest_graphs_inner(
+    ordered_mods: &[ResolvedMod],
+    standalone: bool,
+) -> CollectedQuestGraphs {
     let mut registry = QuestGraphRegistry::default();
     let mut diagnostics = Vec::new();
-    let loaded_ids: BTreeSet<&str> = ordered_mods.iter().map(|m| m.mod_id.as_str()).collect();
+    let mut loaded_ids: BTreeSet<&str> = ordered_mods.iter().map(|m| m.mod_id.as_str()).collect();
+    if standalone {
+        for m in ordered_mods {
+            loaded_ids.extend(
+                m.manifest
+                    .dependencies
+                    .keys()
+                    .chain(m.manifest.optional_dependencies.keys())
+                    .map(String::as_str),
+            );
+        }
+    }
 
     for resolved in ordered_mods {
         let Some(ref mod_dir) = resolved.mod_dir else {
@@ -691,6 +730,31 @@ pub fn collect_quest_graphs(ordered_mods: &[ResolvedMod]) -> CollectedQuestGraph
                 }
             };
 
+            if let Some(existing) = registry.graphs.values().find(|g| {
+                g.owner_mod == resolved.mod_id
+                    && g.graph.id != doc.id
+                    && g.graph.state_cosave_slug() == doc.state_cosave_slug()
+            }) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        ErrorCode::FxE241,
+                        Severity::Error,
+                        format!(
+                            "Quest graph ID '{}' shares a co-save key with '{}'",
+                            doc.id, existing.graph.id
+                        ),
+                        vec![resolved.mod_id.clone()],
+                        format!(
+                            "Both quest graphs would store their state under '{}' in mod '{}', so one would overwrite the other.",
+                            doc.state_cosave_slug(),
+                            resolved.mod_id
+                        ),
+                        "Rename one of the quest graphs.",
+                    )
+                    .with_location(loc),
+                );
+                continue;
+            }
             if let Some(existing) = registry.graphs.get(&doc.id) {
                 diagnostics.push(
                     Diagnostic::new(
@@ -961,13 +1025,17 @@ impl QuestGraphEngine {
             return Ok(None);
         };
 
-        for call in &tr.effects {
-            actuator_outcomes.push(execute_quest_actuator(store, mod_id, call, actuators)?);
-        }
+        // Commit the transition BEFORE running its effects. If an effect fails part way (for
+        // example a co-save write hits the entry or size cap), the effects that already ran
+        // (gold, items) must not run again the next time the event fires: effects run at most
+        // once per transition.
         {
             let mut scoped = store.scoped_mut(mod_id)?;
             scoped.set_json(&state_slug, &tr.to)?;
             scoped.set_json(&done_slug, &next_spec.terminal)?;
+        }
+        for call in &tr.effects {
+            actuator_outcomes.push(execute_quest_actuator(store, mod_id, call, actuators)?);
         }
         for call in &next_spec.on_enter {
             actuator_outcomes.push(execute_quest_actuator(store, mod_id, call, actuators)?);
@@ -1244,5 +1312,24 @@ mod tests {
             None,
         );
         assert!(illegal_flag.is_err());
+    }
+
+    #[test]
+    fn quest_and_flag_slugs_never_collide_and_stay_valid() {
+        // Plain names keep their readable slug (existing saves stay compatible).
+        assert_eq!(sanitize_quest_slug("m:lost_seal_done"), "lost_seal_done");
+        // `/` and `_` used to map to the same key.
+        let a = sanitize_quest_slug("m:act1/intro");
+        let b = sanitize_quest_slug("m:act1_intro");
+        assert_ne!(a, b);
+        // Long names that share a 96-byte prefix stay distinct.
+        let long_a = format!("m:{}a", "x".repeat(120));
+        let long_b = format!("m:{}b", "x".repeat(120));
+        let (sa, sb) = (sanitize_quest_slug(&long_a), sanitize_quest_slug(&long_b));
+        assert_ne!(sa, sb);
+        for slug in [a, b, sa, sb] {
+            assert!(slug.len() <= MAX_QUEST_SLUG_BYTES, "{slug}");
+            fablex_sdk::validate_cosave_slug(&format!("quest.{slug}.completed")).unwrap();
+        }
     }
 }

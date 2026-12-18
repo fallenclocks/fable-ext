@@ -93,10 +93,10 @@ pub use pipeline::{
     MAX_TRACES_PER_SEAM, STACK_CONTRIBUTION_CAP,
 };
 pub use quest::{
-    collect_quest_graphs, CollectedQuestGraphs, QuestActuatorCall, QuestAttachment,
-    QuestAttachmentKind, QuestGraphDocument, QuestGraphEngine, QuestGraphRegistry, QuestStateSpec,
-    QuestStepOutcome, QuestTransition, RegisteredQuestGraph, MAX_QUEST_ATTACHMENTS,
-    MAX_QUEST_STATES, MAX_STATE_ITEMS, QUESTS_DIR, QUEST_GRAPH_SCHEMA,
+    collect_quest_graphs, collect_quest_graphs_for_package, CollectedQuestGraphs,
+    QuestActuatorCall, QuestAttachment, QuestAttachmentKind, QuestGraphDocument, QuestGraphEngine,
+    QuestGraphRegistry, QuestStateSpec, QuestStepOutcome, QuestTransition, RegisteredQuestGraph,
+    MAX_QUEST_ATTACHMENTS, MAX_QUEST_STATES, MAX_STATE_ITEMS, QUESTS_DIR, QUEST_GRAPH_SCHEMA,
 };
 pub use rollback::{RollbackReport, TransactionLog};
 pub use selector::{
@@ -108,9 +108,9 @@ pub use solver::{
     ResolvedMod, SolveOptions, SolvedLoadOrder, PHASE0_DOMAIN_VERSION,
 };
 pub use spatial::{
-    collect_spatial_deltas, split_spatial_namespaced_id, CollectedSpatialDeltas, RegionSpatialPlan,
-    ResolvedSpatialAdd, ResolvedSpatialMove, SpatialAddObject, SpatialDeltaDocument,
-    SpatialDeltaRegistry, SpatialMoveObject, SpatialTransform, MAX_SPATIAL_OPS_PER_KIND,
-    SPATIAL_DELTA_SCHEMA, WORLD_DIR,
+    collect_spatial_deltas, collect_spatial_deltas_for_package, split_spatial_namespaced_id,
+    CollectedSpatialDeltas, RegionSpatialPlan, ResolvedSpatialAdd, ResolvedSpatialMove,
+    SpatialAddObject, SpatialDeltaDocument, SpatialDeltaRegistry, SpatialMoveObject,
+    SpatialTransform, MAX_SPATIAL_OPS_PER_KIND, SPATIAL_DELTA_SCHEMA, WORLD_DIR,
 };
 pub use vfs::{VfsLayer, VfsRegistry};

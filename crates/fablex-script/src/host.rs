@@ -338,6 +338,7 @@ impl ScriptHost {
         let mut reports = Vec::new();
         let mut pending_logs: Vec<(String, &'static str, String)> = Vec::new();
         let mut pending_diags: Vec<Diagnostic> = Vec::new();
+        let mut failed: BTreeSet<String> = BTreeSet::new();
         {
             let mut store = self.shared.cosave.lock().unwrap_or_else(|e| e.into_inner());
             for (mod_id, (target_schema, steps)) in &schemas {
@@ -362,10 +363,13 @@ impl ScriptHost {
                         reports.push(rep);
                     }
                     Err(err) => {
+                        failed.insert(mod_id.clone());
                         pending_logs.push((
                             mod_id.clone(),
                             "error",
-                            format!("Co-save schema migration failed (rolled back cleanly): {err}"),
+                            format!(
+                                "Co-save schema migration failed (rolled back cleanly); mod disabled for this save and its data kept parked: {err}"
+                            ),
                         ));
                         pending_diags.push(Diagnostic::new(
                             ErrorCode::FxE401,
@@ -373,10 +377,30 @@ impl ScriptHost {
                             format!("Co-save migration failed for mod '{mod_id}'"),
                             vec![mod_id.clone()],
                             err.to_string(),
-                            "Verify `cosave.migrations` in manifest.json matches the stored JSON value shapes for each key.",
+                            "The mod is disabled for this save and its data is kept parked. Verify `cosave.migrations` in manifest.json matches the stored JSON value shapes for each key, then load the save again.",
                         ));
                     }
                 }
+            }
+        }
+        // A mod whose stored data could not be migrated must not run its new code against the
+        // old data shape, and the save path must not stamp the new schema over unmigrated data.
+        // Disable it for this save (like `FX-E409`): its data stays parked and the migration is
+        // retried on the next load.
+        if !failed.is_empty() {
+            {
+                let mut guard = self
+                    .shared
+                    .save_disabled
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.extend(failed.iter().cloned());
+            }
+            for mod_id in &failed {
+                self.shared.pipelines.set_mod_suspended(mod_id, true);
+                self.shared
+                    .leases
+                    .release_mod(mod_id, fablex_bridge_api::LeaseReleaseReason::SaveLoad);
             }
         }
         for (mod_id, level, msg) in pending_logs {

@@ -1189,6 +1189,17 @@ pub fn encode_swatchbin_grub_durango(
             detail: "mip_count exceeds u8::MAX for Durango TXCH".to_string(),
         });
     }
+    // The Durango TXCH header has no depth field (readers assume depth 1), so a volume
+    // texture's slices would sit behind a header that describes a single 2D slice.
+    if spec.depth > 1 {
+        return Err(FormatError::BoundsOverflow {
+            context: "swatchbin.encode_durango",
+            detail: format!(
+                "3D volume textures (depth {}) cannot be stored in a Durango TXCH container; use grub-pc or direct-txcb",
+                spec.depth
+            ),
+        });
+    }
 
     let (encoding, color_profile) = dxgi_to_forzatech_encoding(spec.dxgi_format);
     let raw_flags =

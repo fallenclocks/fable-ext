@@ -420,9 +420,36 @@ pub struct CollectedSpatialDeltas {
 /// cross-mod references, and composes per-region [`RegionSpatialPlan`]s.
 #[must_use]
 pub fn collect_spatial_deltas(ordered_mods: &[ResolvedMod]) -> CollectedSpatialDeltas {
+    collect_spatial_deltas_inner(ordered_mods, false)
+}
+
+/// Validates one mod's `world/*.json` on its own (`fablex pack`), without its dependencies
+/// installed: references to a declared dependency's templates and objects are assumed to
+/// resolve, since only a full mods folder (`fablex check`) can verify them.
+#[must_use]
+pub fn collect_spatial_deltas_for_package(resolved: &ResolvedMod) -> CollectedSpatialDeltas {
+    collect_spatial_deltas_inner(std::slice::from_ref(resolved), true)
+}
+
+fn collect_spatial_deltas_inner(
+    ordered_mods: &[ResolvedMod],
+    standalone: bool,
+) -> CollectedSpatialDeltas {
     let mut registry = SpatialDeltaRegistry::default();
     let mut diagnostics = Vec::new();
-    let loaded_ids: BTreeSet<&str> = ordered_mods.iter().map(|m| m.mod_id.as_str()).collect();
+    let mut loaded_ids: BTreeSet<&str> = ordered_mods.iter().map(|m| m.mod_id.as_str()).collect();
+    let present_mods: BTreeSet<&str> = loaded_ids.clone();
+    if standalone {
+        for m in ordered_mods {
+            loaded_ids.extend(
+                m.manifest
+                    .dependencies
+                    .keys()
+                    .chain(m.manifest.optional_dependencies.keys())
+                    .map(String::as_str),
+            );
+        }
+    }
     let mut global_added_owners: BTreeMap<String, (String, String)> = BTreeMap::new();
 
     struct PendingMove {
@@ -585,7 +612,13 @@ pub fn collect_spatial_deltas(ordered_mods: &[ResolvedMod]) -> CollectedSpatialD
                 );
                 continue;
             }
-            if target_ns != "fable" && !global_added_owners.contains_key(&pm.mv.target) {
+            // Standalone packaging can't see a dependency's added objects: only objects of the
+            // mods actually present are checked.
+            let can_verify_target = !standalone || present_mods.contains(target_ns);
+            if target_ns != "fable"
+                && can_verify_target
+                && !global_added_owners.contains_key(&pm.mv.target)
+            {
                 diagnostics.push(
                     Diagnostic::new(
                         ErrorCode::FxE242,

@@ -335,15 +335,24 @@ fn compute_overall_lock_digest(
     hex_digest(&h.finalize())
 }
 
+/// Loads a lockfile, or builds one from the files on disk when `path` is a `FableExtMods/`
+/// folder. A folder is always hashed fresh (a `fablex.lock.json` saved inside it may be stale);
+/// pass that file's path explicitly to compare against the saved lockfile instead.
 fn load_lockfile_or_dir(path: &Path) -> Result<FablexLockfile, String> {
     if path.is_dir() {
-        let candidate = path.join(DEFAULT_LOCKFILE_NAME);
-        if candidate.is_file() {
-            return read_lockfile_json(&candidate);
-        }
         return build_lockfile(path, None, false);
     }
     read_lockfile_json(path)
+}
+
+/// `true` for a 64-character lowercase or uppercase hex SHA-256 digest.
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// First 12 characters of a digest for display (the whole string when shorter).
+fn short_digest(s: &str) -> &str {
+    s.get(..12).unwrap_or(s)
 }
 
 fn read_lockfile_json(path: &Path) -> Result<FablexLockfile, String> {
@@ -357,6 +366,33 @@ fn read_lockfile_json(path: &Path) -> Result<FablexLockfile, String> {
             parsed.schema,
             path.display()
         ));
+    }
+    let bad_digest = |what: String, value: &str| {
+        format!(
+            "invalid lockfile '{}': {what} is not a 64-character SHA-256 hex digest ('{value}')",
+            path.display()
+        )
+    };
+    if !is_sha256_hex(&parsed.lock_digest) {
+        return Err(bad_digest("lock_digest".to_owned(), &parsed.lock_digest));
+    }
+    for m in &parsed.mods {
+        for (field, value) in [
+            ("manifest_sha256", &m.manifest_sha256),
+            ("tree_sha256", &m.tree_sha256),
+        ] {
+            if !is_sha256_hex(value) {
+                return Err(bad_digest(format!("mods['{}'].{field}", m.mod_id), value));
+            }
+        }
+        for f in &m.files {
+            if !is_sha256_hex(&f.sha256) {
+                return Err(bad_digest(
+                    format!("mods['{}'].files['{}'].sha256", m.mod_id, f.path),
+                    &f.sha256,
+                ));
+            }
+        }
     }
     Ok(parsed)
 }
@@ -403,7 +439,7 @@ fn cmd_export(
         println!(
             "Exported lockfile ({} active mod(s), digest {}...) -> {}",
             lockfile.mods.len(),
-            &lockfile.lock_digest[..12],
+            short_digest(&lockfile.lock_digest),
             dest.display()
         );
     }
@@ -577,7 +613,7 @@ fn cmd_verify(mods_dir: &Path, lock_path: Option<&Path>, json: bool) -> Result<E
             "[OK] {} matches {} (digest {}...)",
             report.mods_dir,
             report.lockfile,
-            &report.actual_digest[..12]
+            short_digest(&report.actual_digest)
         );
     } else {
         println!(
@@ -633,7 +669,7 @@ fn cmd_diff(a: &Path, b: &Path, json: bool) -> Result<ExitCode, String> {
             "Lock states '{}' and '{}' are identical (digest {}...).",
             report.a,
             report.b,
-            &report.digest_a[..12]
+            short_digest(&report.digest_a)
         );
     } else {
         println!(
@@ -669,8 +705,8 @@ fn print_drifts(drifts: &[LockDrift]) {
                 actual_tree_sha256,
             } => println!(
                 "  ~ mod '{mod_id}' files modified ({}... -> {}...)",
-                &expected_tree_sha256[..12],
-                &actual_tree_sha256[..12]
+                short_digest(expected_tree_sha256),
+                short_digest(actual_tree_sha256)
             ),
             LockDrift::LoadOrderChanged { expected, actual } => println!(
                 "  ~ load order changed:\n      expected: [{}]\n      actual:   [{}]",
