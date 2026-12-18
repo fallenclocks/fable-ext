@@ -16,6 +16,7 @@ Nothing from the game goes into the repository or into CI output: no EXE, no gam
 - [ ] Set the **runner's environment** (on the PC, never in the repository): `FABLE_GAME_DIR` = the install folder, for example `D:\SteamLibrary\steamapps\common\Fable`; `FABLE_EXE_NAME` is set on day one.
 - [ ] Set the **repository variable** `FABLE_STEAM_APP_ID` = `2769570` (Settings > Secrets and variables > Actions > Variables).
 - [ ] Set the **`ADDRLIB_PR_TOKEN` secret** (fine-grained token with contents and pull-request write on this repository), so CI runs on the regeneration pull requests.
+- [ ] **Decide the runtime** at the Sledgehammer go or no-go (#237, Jan 25): whether `[core] runtime` defaults to `sledgehammer` at launch. Run the day-one self-test on the runtime that ships (`-Runtime sledgehammer`, or the `*-Sledgehammer.cmd` files, for the Sledgehammer one).
 - [ ] Download the newest **self-test bundle** (`fable-ext-selftest-win64` from the latest *Self-test bundle* run on `main`) and extract it, as in `README.txt`.
 
 ## On Feb 18, in order
@@ -60,8 +61,11 @@ The Steam app ID (`2769570`) is already confirmed from the store page.
 - [ ] Pick the three lifecycle functions (`game.world_loaded`, `game.save_game`, `game.load_game`) from the recon's `candidates.md` and write them into a candidate table with `fablex addrlib find --emit-id`, as in the [Release-Day Runbook](/architecture/release-day-runbook/#t1-h-pick-the-lifecycle-functions-30-to-90-min-the-one-manual-step), or run Sledgehammer's two-stage `package-sync-v1` flow (`sledgehammer-discover goals sync-preview` -> `goals sync-apply`, which validates `data/addrlib/fablex-ids.json` through `fablex sync-preview --field-specs` and commits onto a fresh local branch without touching `main`). Confirm them in game (`world.hook` passes), then merge into `data/addrlib/fablex-ids.json` in a pull request.
 - [ ] Before launch day, verify the clean-room ForzaTech Day-1 + Day-2 rehearsal fixture suite passes locally (`cargo test --locked -p fablex-cli --test day1_rehearsal`): it checks `sledgehammer.toml`, `engine-packs/forzatech.json`, `run-directions/fable.json`, `fablex recon`, empty-baseline `fablex sync-preview --field-specs`, and Build v1 -> v2 patch holds (`min_reader = 2`).
 
+- [ ] For `game.save_game`, set `success_return` if its return value says whether the save worked, so a failed save never overwrites a good co-save. Optionally find `game.update` for `[boot] tick_source = "game_update"`.
+- [ ] Run `fablex addrlib validate <candidate table> --exe "<game exe>"` before using the table: it refuses a function ID that lands inside a function.
 - [ ] Set `FABLE_EXE_NAME` on the runner to the `ExeRel` from step 3, and restart the runner so it picks it up.
 - [ ] Run the **Address library regeneration** workflow (Actions > Address library regeneration > Run workflow on `main`). The `regen` job runs on the PC, reads the Steam build ID from `appmanifest_2769570.acf` and the EXE in place, and opens a pull request that changes only `data/addrlib/fablex-ids.json`.
+- [ ] Add the **canary report** for the build to that pull request (`data/addrlib/canary/<exe sha256>.json`, from `fablex run tests/canary-mod --id-table ... --canary-out ...`, as in the [Release-Day Runbook](/architecture/release-day-runbook/#t2-h-publish-the-id-table)). Without it the publish workflow refuses to release the table.
 - [ ] Review that pull request. IDs reported as **broken** need a new signature before anything that uses them works; until then, mods that need them are disabled with `FX-E304`, which is the designed behavior.
 - [ ] After every game update: run the workflow again (or enable its schedule once the runner is stable).
 
