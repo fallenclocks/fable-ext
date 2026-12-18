@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+pub mod bisect;
 pub mod check;
 pub mod content;
 pub mod content_ids;
@@ -22,10 +23,12 @@ pub mod multiplexer;
 pub mod patch;
 pub mod patch_plan;
 pub mod pipeline;
+pub mod quest;
 pub mod required_ids;
 pub mod rollback;
 pub mod selector;
 pub mod solver;
+pub mod spatial;
 pub mod vfs;
 
 /// Canonical workspace crate name for `fablex-scene`.
@@ -39,6 +42,10 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_addrlib::CRATE_NAME,
 ];
 
+pub use bisect::{
+    rank_suspects, BisectHistoryEntry, BisectOutcome, BisectSessionState, BisectSuspectScore,
+    BisectVerdict, BISECT_STATE_SCHEMA,
+};
 pub use check::{check_mods_dir, SceneCheckOptions, SceneCheckOutcome};
 pub use content::{
     additive_owner, additive_vpath, ContentKind, ContentRecord, ContentRegistry, ADDITIVE_ROOT,
@@ -85,6 +92,12 @@ pub use pipeline::{
     PipelineRegistry, PipelineTraceEntry, PostCommitFn, ValidateDecision, ValidateFn,
     MAX_TRACES_PER_SEAM, STACK_CONTRIBUTION_CAP,
 };
+pub use quest::{
+    collect_quest_graphs, CollectedQuestGraphs, QuestActuatorCall, QuestAttachment,
+    QuestAttachmentKind, QuestGraphDocument, QuestGraphEngine, QuestGraphRegistry, QuestStateSpec,
+    QuestStepOutcome, QuestTransition, RegisteredQuestGraph, MAX_QUEST_ATTACHMENTS,
+    MAX_QUEST_STATES, MAX_STATE_ITEMS, QUESTS_DIR, QUEST_GRAPH_SCHEMA,
+};
 pub use rollback::{RollbackReport, TransactionLog};
 pub use selector::{
     get_node_by_indices, get_node_by_indices_mut, AttrPredicate, KeyedPath, PathSegment,
@@ -93,5 +106,11 @@ pub use solver::{
     discover_mods_dir, discover_mods_dir_with_options, generate_valid_load_orders,
     parse_game_build_semver, DiscoveredMods, LoadOrderInput, LoadOrderSolver, ModCandidate,
     ResolvedMod, SolveOptions, SolvedLoadOrder, PHASE0_DOMAIN_VERSION,
+};
+pub use spatial::{
+    collect_spatial_deltas, split_spatial_namespaced_id, CollectedSpatialDeltas, RegionSpatialPlan,
+    ResolvedSpatialAdd, ResolvedSpatialMove, SpatialAddObject, SpatialDeltaDocument,
+    SpatialDeltaRegistry, SpatialMoveObject, SpatialTransform, MAX_SPATIAL_OPS_PER_KIND,
+    SPATIAL_DELTA_SCHEMA, WORLD_DIR,
 };
 pub use vfs::{VfsLayer, VfsRegistry};

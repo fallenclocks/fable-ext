@@ -17,10 +17,11 @@ pub mod schemas;
 use std::process::ExitCode;
 
 pub use cli::{
-    AddrlibArgs, AddrlibCommand, ApiArgs, CheckArgs, Cli, CodegenArgs, Commands, DoctorArgs,
-    ExplainArgs, InspectArgs, MeshArgs, MeshCommand, ModManager, ModTier, NewArgs,
-    ObservationsArgs, ObservationsCommand, PackArgs, ReconArgs, SaveArgs, SaveCommand,
-    SyncPreviewArgs,
+    AddrlibArgs, AddrlibCommand, ApiArgs, BisectArgs, BisectCommand, CheckArgs, Cli, CodegenArgs,
+    Commands, DoctorArgs, ExplainArgs, InspectArgs, LockArgs, LockCommand, MeshArgs, MeshCommand,
+    ModManager, ModTier, NewArgs, ObservationsArgs, ObservationsCommand, PackArgs, PatchGenArgs,
+    PatchNumericMode, ReconArgs, SaveArgs, SaveCommand, SyncPreviewArgs, TextureArgs,
+    TextureCommand, TextureContainerArg,
 };
 
 /// Canonical workspace crate name for `fablex-cli`.
@@ -161,6 +162,34 @@ pub fn run(cli: Cli) -> ExitCode {
             }
         },
         Commands::Save(args) => match commands::save::execute(&args) {
+            Ok(code) => code,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Texture(args) => match commands::texture::execute(&args) {
+            Ok(code) => code,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::PatchGen(args) => match commands::patch_gen::execute(&args) {
+            Ok(code) => code,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Bisect(args) => match commands::bisect::execute(&args) {
+            Ok(code) => code,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Lock(args) => match commands::lock::execute(&args) {
             Ok(code) => code,
             Err(err) => {
                 eprintln!("error: {err}");

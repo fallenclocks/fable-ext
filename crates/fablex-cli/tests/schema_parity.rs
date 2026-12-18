@@ -99,7 +99,31 @@ fn manifest_schema_and_rust_model_parity() {
             "max_run_ms": 4
         },
         "pipeline_overrides": ["economy.price"],
-        "cosave": { "schema": 2 },
+        "cosave": {
+            "schema": 3,
+            "migrations": [
+                {
+                    "from": 1,
+                    "to": 2,
+                    "description": "Upgrade v1 keys to v2",
+                    "ops": [
+                        { "op": "rename_key", "from": "old_gold", "to": "gold", "overwrite": false },
+                        { "op": "copy_key", "scope": "actor", "from": "rep", "to": "rep_backup" },
+                        { "op": "delete_key", "key": "obsolete_flag" },
+                        { "op": "set_default", "key": "tier", "value": "bronze" },
+                        { "op": "set_value", "key": "migrated_v2", "value": true },
+                        { "op": "transform_number", "key": "gold", "scale": 10, "offset": 5, "min": 0, "max": 999999, "round": true }
+                    ]
+                },
+                {
+                    "from": 2,
+                    "to": 3,
+                    "ops": [
+                        { "op": "wrap_in_object", "key": "gold", "field": "amount", "defaults": { "currency": "crowns" } }
+                    ]
+                }
+            ]
+        },
         "contracts": {
             "provides": ["contract.economy.tax"],
             "uses": ["contract.crime.witness", "oakvale_overhaul:reputation"]
@@ -132,6 +156,10 @@ fn manifest_schema_and_rust_model_parity() {
         json!({"schema_version": 1, "mod_id": "ok_id", "name": "NoVer", "abi_version": "0.3"}),
         json!({"schema_version": 1, "mod_id": "ok_id", "name": "Extra", "version": "1.0.0", "abi_version": "0.3", "extra": 1}),
         json!({"schema_version": 1, "mod_id": "ok_id", "name": "BadLim", "version": "1.0.0", "abi_version": "0.3", "lua_limits": {"max_memory_bytes": -1}}),
+        json!({"schema_version": 1, "mod_id": "ok_id", "name": "BadMigSlug", "version": "1.0.0", "cosave": {"schema": 2, "migrations": [{"from": 1, "to": 2, "ops": [{"op": "delete_key", "key": ".."}]}]}}),
+        json!({"schema_version": 1, "mod_id": "ok_id", "name": "BadMigColon", "version": "1.0.0", "cosave": {"schema": 2, "migrations": [{"from": 1, "to": 2, "ops": [{"op": "delete_key", "key": "bad:slug"}]}]}}),
+        json!({"schema_version": 1, "mod_id": "ok_id", "name": "BadMigEmptyOps", "version": "1.0.0", "cosave": {"schema": 2, "migrations": [{"from": 1, "to": 2, "ops": []}]}}),
+        json!({"schema_version": 1, "mod_id": "ok_id", "name": "BadMigUnknownOp", "version": "1.0.0", "cosave": {"schema": 2, "migrations": [{"from": 1, "to": 2, "ops": [{"op": "eval_lua", "code": "os.execute()"}]}]}}),
     ];
 
     for (idx, bad) in invalid_manifests.into_iter().enumerate() {

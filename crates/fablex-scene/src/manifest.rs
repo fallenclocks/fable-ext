@@ -297,6 +297,15 @@ pub struct CoSaveManifestConfig {
     pub schema: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CoSaveManifestWire {
+    #[serde(default = "default_cosave_schema")]
+    schema: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    migrations: Vec<fablex_sdk::CoSaveMigrationStep>,
+}
+
 const fn default_cosave_schema() -> u32 {
     1
 }
@@ -344,9 +353,152 @@ pub fn is_valid_contract_name(name: &str) -> bool {
     false
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModManifestWire {
+    schema_version: u32,
+    mod_id: String,
+    name: String,
+    version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    abi_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requires_fablex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    nexus_mod_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    game_build_range: Option<String>,
+    #[serde(default)]
+    dependencies: BTreeMap<String, String>,
+    #[serde(default)]
+    optional_dependencies: BTreeMap<String, String>,
+    #[serde(default)]
+    load_after: Vec<String>,
+    #[serde(default)]
+    required_domains: BTreeMap<DomainId, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    requires_ids: Vec<String>,
+    #[serde(default)]
+    exclusive_paths: Vec<VPath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tiers: Option<TiersConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lua_limits: Option<LuaLimits>,
+    #[serde(default)]
+    keybinds: Vec<KeybindDescriptor>,
+    #[serde(default, skip_serializing_if = "ContentRating::is_general")]
+    content_rating: ContentRating,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    provides: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    requires_interfaces: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    required_capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pipeline_overrides: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cosave: Option<CoSaveManifestWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contracts: Option<ContractsManifestConfig>,
+}
+
+impl From<ModManifestWire> for ModManifest {
+    fn from(w: ModManifestWire) -> Self {
+        let (cosave, cosave_migrations) = match w.cosave {
+            Some(c) => (
+                Some(CoSaveManifestConfig { schema: c.schema }),
+                c.migrations,
+            ),
+            None => (None, Vec::new()),
+        };
+        Self {
+            schema_version: w.schema_version,
+            mod_id: w.mod_id,
+            name: w.name,
+            version: w.version,
+            abi_version: w.abi_version,
+            requires_fablex: w.requires_fablex,
+            author: w.author,
+            description: w.description,
+            license: w.license,
+            homepage: w.homepage,
+            nexus_mod_id: w.nexus_mod_id,
+            game_build_range: w.game_build_range,
+            dependencies: w.dependencies,
+            optional_dependencies: w.optional_dependencies,
+            load_after: w.load_after,
+            required_domains: w.required_domains,
+            requires_ids: w.requires_ids,
+            exclusive_paths: w.exclusive_paths,
+            tiers: w.tiers,
+            lua_limits: w.lua_limits,
+            keybinds: w.keybinds,
+            content_rating: w.content_rating,
+            provides: w.provides,
+            requires_interfaces: w.requires_interfaces,
+            required_capabilities: w.required_capabilities,
+            pipeline_overrides: w.pipeline_overrides,
+            cosave,
+            cosave_migrations,
+            contracts: w.contracts,
+        }
+    }
+}
+
+impl From<ModManifest> for ModManifestWire {
+    fn from(m: ModManifest) -> Self {
+        let cosave = if m.cosave.is_none() && m.cosave_migrations.is_empty() {
+            None
+        } else {
+            Some(CoSaveManifestWire {
+                schema: m.cosave.map_or(1, |c| c.schema),
+                migrations: m.cosave_migrations,
+            })
+        };
+        Self {
+            schema_version: m.schema_version,
+            mod_id: m.mod_id,
+            name: m.name,
+            version: m.version,
+            abi_version: m.abi_version,
+            requires_fablex: m.requires_fablex,
+            author: m.author,
+            description: m.description,
+            license: m.license,
+            homepage: m.homepage,
+            nexus_mod_id: m.nexus_mod_id,
+            game_build_range: m.game_build_range,
+            dependencies: m.dependencies,
+            optional_dependencies: m.optional_dependencies,
+            load_after: m.load_after,
+            required_domains: m.required_domains,
+            requires_ids: m.requires_ids,
+            exclusive_paths: m.exclusive_paths,
+            tiers: m.tiers,
+            lua_limits: m.lua_limits,
+            keybinds: m.keybinds,
+            content_rating: m.content_rating,
+            provides: m.provides,
+            requires_interfaces: m.requires_interfaces,
+            required_capabilities: m.required_capabilities,
+            pipeline_overrides: m.pipeline_overrides,
+            cosave,
+            contracts: m.contracts,
+        }
+    }
+}
+
 /// Canonical deserialized FableExt mod manifest (`<mod_id>/manifest.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "ModManifestWire", into = "ModManifestWire")]
 pub struct ModManifest {
     /// Manifest schema version (locked to `1`).
     pub schema_version: u32,
@@ -358,82 +510,60 @@ pub struct ModManifest {
     pub version: String,
     /// Optional target FableExt C ABI version (`major.minor` or `major.minor.patch`).
     /// Checked only for mods that ship Tier 3 native plugins (`tiers.plugins`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abi_version: Option<String>,
     /// Optional SemVer requirement matched against the running FableExt version
     /// (e.g. `">=0.2.0"`), checked before strict parsing (`FX-E116`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires_fablex: Option<String>,
     /// Optional author or team name (`1..=128` chars).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
     /// Optional short summary (`<= 4096` chars).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Optional SPDX license string (`1..=128` chars).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     /// Optional repository or Nexus Mods HTTP/HTTPS homepage URL.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub homepage: Option<String>,
     /// Optional positive Nexus Mods numeric identifier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nexus_mod_id: Option<u64>,
     /// Optional SemVer requirement matched against the active Fable game build.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_build_range: Option<String>,
     /// Required mod dependencies mapped from `mod_id` to SemVer requirement.
-    #[serde(default)]
     pub dependencies: BTreeMap<String, String>,
     /// Optional mod dependencies ordered earlier and SemVer-checked when installed.
-    #[serde(default)]
     pub optional_dependencies: BTreeMap<String, String>,
     /// Soft ordering hints naming `mod_id`s that should load earlier when installed.
-    #[serde(default)]
     pub load_after: Vec<String>,
     /// Capability-gated `0.x-experimental` RPG domains required by this mod.
-    #[serde(default)]
     pub required_domains: BTreeMap<DomainId, String>,
     /// Address-library IDs this mod needs; an unresolved ID disables only this mod
     /// (and its dependents) with `FX-E304`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires_ids: Vec<String>,
     /// Virtual paths over which this mod claims exclusive ownership (`FX-E209`).
-    #[serde(default)]
     pub exclusive_paths: Vec<VPath>,
     /// Optional declarative tier entrypoints.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tiers: Option<TiersConfig>,
     /// Optional per-mod Lua 5.4 memory and instruction quotas.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lua_limits: Option<LuaLimits>,
     /// Declarative keybind descriptors.
-    #[serde(default)]
     pub keybinds: Vec<KeybindDescriptor>,
     /// Content rating (`general` by default, or `mature`). Information only.
-    #[serde(default, skip_serializing_if = "ContentRating::is_general")]
     pub content_rating: ContentRating,
     /// Interfaces this mod publishes with `fablex.interop.provide`, short name to SemVer
     /// version. Other mods address them as `<this mod_id>/<name>`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub provides: BTreeMap<String, String>,
     /// Interfaces this mod needs, full name `<mod_id>/<name>` to SemVer requirement. A missing
     /// or too-old interface disables this mod with `FX-E110`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub requires_interfaces: BTreeMap<String, String>,
     /// Capability flags this mod needs (`fablex.has`). An absent one disables the mod with
     /// `FX-E111`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_capabilities: Vec<String>,
     /// Value pipeline seams on which this mod is allowed to register an override (e.g.
     /// `economy.price`). Collisions are reported by `fablex check` before launch.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pipeline_overrides: Vec<String>,
     /// Co-save data schema version declaration (default schema `1`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cosave: Option<CoSaveManifestConfig>,
+    /// Declarative forward co-save schema migration steps (`cosave.migrations` in JSON).
+    pub cosave_migrations: Vec<fablex_sdk::CoSaveMigrationStep>,
     /// Shared contracts this mod answers (`provides`) or queries (`uses`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contracts: Option<ContractsManifestConfig>,
 }
 
@@ -958,9 +1088,9 @@ impl ModManifest {
         }
 
         if let Some(cosave) = self.cosave {
-            if cosave.schema == 0 {
-                return Err("cosave.schema must be >= 1".to_owned());
-            }
+            fablex_sdk::validate_cosave_migrations(cosave.schema, &self.cosave_migrations)?;
+        } else if !self.cosave_migrations.is_empty() {
+            fablex_sdk::validate_cosave_migrations(1, &self.cosave_migrations)?;
         }
 
         if let Some(ref contracts) = self.contracts {

@@ -1,16 +1,20 @@
-//! `fablex save` subcommands: `show`, `diff`, `verify`, and `park` (work orders `F-23`, `F-24`).
+//! `fablex save` subcommands: `show`, `diff`, `verify`, `park`, and `migrate`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use fablex_sdk::{hash_file_sha256, CoSaveHeader, CoSaveJournalEntry, CoSaveStore};
+use fablex_scene::{check_mods_dir, SceneCheckOptions};
+use fablex_sdk::{
+    cosave_path_for_save, hash_file_sha256, CoSaveHeader, CoSaveJournalEntry, CoSaveStore,
+    ModMigrationReport, ModMigrationStatus,
+};
 use serde::Serialize;
 
 use crate::cli::{SaveArgs, SaveCommand};
 
-/// Executes `fablex save <show|diff|verify|park>`.
+/// Executes `fablex save <show|diff|verify|park|migrate>`.
 pub fn execute(args: &SaveArgs) -> Result<ExitCode, String> {
     match &args.command {
         SaveCommand::Show { file, json } => cmd_show(file, *json),
@@ -24,6 +28,12 @@ pub fn execute(args: &SaveArgs) -> Result<ExitCode, String> {
         SaveCommand::Park {
             file, drop, json, ..
         } => cmd_park(file, drop.as_deref(), *json),
+        SaveCommand::Migrate {
+            file,
+            mods,
+            dry_run,
+            json,
+        } => cmd_migrate(file, mods, *dry_run, *json),
     }
 }
 
@@ -642,4 +652,139 @@ fn cmd_park(file: &Path, drop_mod: Option<&str>, json: bool) -> Result<ExitCode,
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug, Serialize)]
+struct SaveMigrateErrorRow {
+    mod_id: String,
+    error: String,
+}
+
+#[derive(Debug, Serialize)]
+struct SaveMigrateReport {
+    schema: &'static str,
+    cosave: String,
+    mods_dir: String,
+    dry_run: bool,
+    ok: bool,
+    migrated_mods: usize,
+    reports: Vec<ModMigrationReport>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    errors: Vec<SaveMigrateErrorRow>,
+}
+
+fn resolve_cosave_target(file: &Path) -> PathBuf {
+    let is_cosave = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(fablex_sdk::COSAVE_EXTENSION));
+    if is_cosave {
+        file.to_path_buf()
+    } else {
+        let derived = cosave_path_for_save(file);
+        if derived.is_file() {
+            derived
+        } else {
+            file.to_path_buf()
+        }
+    }
+}
+
+fn cmd_migrate(
+    file: &Path,
+    mods_dir: &Path,
+    dry_run: bool,
+    json: bool,
+) -> Result<ExitCode, String> {
+    let cosave_path = resolve_cosave_target(file);
+    let original = CoSaveStore::load_from_file(&cosave_path)
+        .map_err(|e| format!("failed to load co-save '{}': {e}", cosave_path.display()))?;
+    let outcome = check_mods_dir(mods_dir, &SceneCheckOptions::default());
+
+    let mut working = original;
+    let mut reports = Vec::new();
+    let mut errors = Vec::new();
+    let mut migrated_mods = 0usize;
+
+    for resolved in &outcome.resolved_mods {
+        let target_schema = resolved.manifest.cosave.map_or(1, |c| c.schema.max(1));
+        if resolved.manifest.cosave_migrations.is_empty() && target_schema <= 1 {
+            continue;
+        }
+        match working.migrate_mod_schema(
+            &resolved.mod_id,
+            target_schema,
+            &resolved.manifest.cosave_migrations,
+        ) {
+            Ok(rep) => {
+                if rep.status == ModMigrationStatus::Migrated {
+                    migrated_mods += 1;
+                }
+                reports.push(rep);
+            }
+            Err(err) => {
+                errors.push(SaveMigrateErrorRow {
+                    mod_id: resolved.mod_id.clone(),
+                    error: err.to_string(),
+                });
+            }
+        }
+    }
+
+    let ok = errors.is_empty();
+    if ok && !dry_run && migrated_mods > 0 {
+        working.save_to_file(&cosave_path).map_err(|e| {
+            format!(
+                "failed writing migrated co-save '{}': {e}",
+                cosave_path.display()
+            )
+        })?;
+    }
+
+    let report = SaveMigrateReport {
+        schema: "fablex.save-migrate/1",
+        cosave: cosave_path.display().to_string(),
+        mods_dir: mods_dir.display().to_string(),
+        dry_run,
+        ok,
+        migrated_mods,
+        reports,
+        errors,
+    };
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else if !report.ok {
+        println!(
+            "[FAIL] Co-save migration aborted for {} (no changes written):",
+            report.cosave
+        );
+        for e in &report.errors {
+            println!("  - {}: {}", e.mod_id, e.error);
+        }
+    } else {
+        println!(
+            "[OK] {}{} ({} mod(s) migrated)",
+            report.cosave,
+            if dry_run { " [dry-run]" } else { "" },
+            report.migrated_mods
+        );
+        for r in &report.reports {
+            if r.status == ModMigrationStatus::Migrated {
+                println!(
+                    "  - {}: v{} -> v{} ({} step(s), {} entries changed)",
+                    r.mod_id, r.from_schema, r.to_schema, r.steps_applied, r.entries_changed
+                );
+            }
+        }
+    }
+
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
 }

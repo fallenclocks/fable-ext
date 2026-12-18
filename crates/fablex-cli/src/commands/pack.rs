@@ -16,7 +16,7 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::cli::PackArgs;
 use crate::commands::check::{
     collect_files_sorted, collect_mod_patch_files, validate_manifest_json_schema,
-    validate_mod_assets, validate_patch_json_schema,
+    validate_mod_assets, validate_mod_world_and_quest_schemas, validate_patch_json_schema,
 };
 use crate::schemas::SchemaSuite;
 
@@ -277,6 +277,17 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
     }
 
     diagnostics.extend(vfs.take_diagnostics());
+    let single_resolved = [fablex_scene::ResolvedMod {
+        mod_id: manifest.mod_id.clone(),
+        manifest: manifest.clone(),
+        mod_dir: Some(mod_dir.to_path_buf()),
+        real_path: None,
+        source_mod_name: None,
+        priority: 0,
+    }];
+    diagnostics.extend(fablex_scene::collect_spatial_deltas(&single_resolved).diagnostics);
+    diagnostics.extend(fablex_scene::collect_quest_graphs(&single_resolved).diagnostics);
+    validate_mod_world_and_quest_schemas(&schemas, &manifest.mod_id, mod_dir, &mut diagnostics);
     diagnostics.extend(fablex_script::check_mod_scripts(
         &manifest.mod_id,
         mod_dir,
