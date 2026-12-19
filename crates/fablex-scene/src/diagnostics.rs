@@ -89,6 +89,8 @@ pub enum ErrorCode {
     FxE116,
     /// Mod's `manifest.json` contains a field this FableExt version does not recognize (may need a newer FableExt).
     FxE117,
+    /// Optional settings translation file (`config.ui.<lang>.toml`) mentions an unknown key or is invalid.
+    FxW118,
     /// Invalid `.patch.json` schema or forbidden positional selector (`[N]`).
     FxE201,
     /// Typed value coercion or arithmetic type mismatch against ForzaTech field type.
@@ -204,7 +206,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 69] = [
+    pub const ALL: [Self; 70] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -219,6 +221,7 @@ impl ErrorCode {
         Self::FxE115,
         Self::FxE116,
         Self::FxE117,
+        Self::FxW118,
         Self::FxE201,
         Self::FxE202,
         Self::FxE203,
@@ -294,6 +297,7 @@ impl ErrorCode {
             Self::FxE115 => "FX-E115",
             Self::FxE116 => "FX-E116",
             Self::FxE117 => "FX-E117",
+            Self::FxW118 => "FX-W118",
             Self::FxE201 => "FX-E201",
             Self::FxE202 => "FX-E202",
             Self::FxE203 => "FX-E203",
@@ -369,7 +373,8 @@ impl ErrorCode {
             | Self::FxE114
             | Self::FxE115
             | Self::FxE116
-            | Self::FxE117 => ErrorCategory::ManifestAndLoadOrder,
+            | Self::FxE117
+            | Self::FxW118 => ErrorCategory::ManifestAndLoadOrder,
             Self::FxE201
             | Self::FxE202
             | Self::FxE203
@@ -433,7 +438,8 @@ impl ErrorCode {
     pub const fn default_severity(self) -> Severity {
         match self {
             Self::FxE205 | Self::FxE310 | Self::FxI251 | Self::FxI613 => Severity::Info,
-            Self::FxW243
+            Self::FxW118
+            | Self::FxW243
             | Self::FxW244
             | Self::FxW250
             | Self::FxW406
@@ -519,6 +525,7 @@ impl ErrorCode {
             Self::FxE115 => "Two mods bind the same key by default",
             Self::FxE116 => "Mod requires a newer FableExt version",
             Self::FxE117 => "Mod manifest uses an unrecognized field (may need a newer FableExt)",
+            Self::FxW118 => "Settings translation file mentions an unknown key or is invalid",
             Self::FxE201 => "Invalid patch schema or forbidden positional selector [N]",
             Self::FxE202 => "Typed coercion or arithmetic mismatch in patch operation",
             Self::FxE203 => "Invalid or corrupt ForzaTech binary asset header",
@@ -633,6 +640,7 @@ impl FromStr for ErrorCode {
             "FX-E115" => Ok(Self::FxE115),
             "FX-E116" => Ok(Self::FxE116),
             "FX-E117" => Ok(Self::FxE117),
+            "FX-W118" => Ok(Self::FxW118),
             "FX-E201" => Ok(Self::FxE201),
             "FX-E202" => Ok(Self::FxE202),
             "FX-E203" => Ok(Self::FxE203),

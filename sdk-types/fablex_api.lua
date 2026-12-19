@@ -110,9 +110,11 @@ function FablexConfig.get(key, default) end
 ---@return table<string, FablexJsonValue>
 function FablexConfig.get_all() end
 
---- Stores a value (dotted keys allowed) and saves it to the player's override file.
+--- Stores a value in memory (dotted keys allowed), emits `config.changed`, and queues it
+--- for the debounced background writer (saved shortly after the call, not during it).
 --- Keys declared in config.ui.toml are checked and clamped; nil resets to the default.
---- Raises an error for a value of the wrong type. Returns the value actually stored.
+--- Raises an error for a value of the wrong type; disk write failures log FX-W414 once
+--- while keeping the value in memory. Returns the value actually stored.
 ---@param key string
 ---@param value FablexJsonValue
 ---@return FablexJsonValue stored
@@ -921,8 +923,10 @@ function fablex.after(seconds, callback) end
 function fablex.every(seconds, callback) end
 
 ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.
----Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,
----so heavy work can be spread across frames instead of stalling one.
+---Long loops belong in a task: reaching `max_instructions_per_tick` inside a task pauses
+---it cooperatively until the next frame (with no FX-W410 warning or strike) whenever Lua
+---can yield; other handlers of the same mod may run in between. Inside it, `fablex.yield()`
+---waits for the next frame and `fablex.wait(s)` waits for `s` seconds.
 ---@param fn fun()
 ---@return integer id pass to `fablex.cancel`
 function fablex.task(fn) end

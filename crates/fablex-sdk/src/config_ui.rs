@@ -8,7 +8,7 @@
 //!
 //! Values are exchanged as [`serde_json::Value`], the same type the Lua bindings use.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -229,6 +229,143 @@ pub struct Page {
     pub sections: Vec<Section>,
 }
 
+/// Prefix for optional per-language settings translation files (`config.ui.<lang>.toml`, `#285`).
+pub const CONFIG_UI_TRANSLATION_PREFIX: &str = "config.ui.";
+
+/// Optional translated title/description for a page or section in `config.ui.<lang>.toml` (`#285`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextTranslation {
+    /// Translated heading label.
+    pub label: Option<String>,
+    /// Translated description text.
+    pub description: Option<String>,
+}
+
+/// Optional translated strings for a single setting in `config.ui.<lang>.toml` (`#285`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SettingTranslation {
+    /// Translated setting label.
+    pub label: Option<String>,
+    /// Translated hover tooltip.
+    pub tooltip: Option<String>,
+    /// Translated enum option display labels, keyed by each option's `value`.
+    pub options: BTreeMap<String, String>,
+}
+
+/// Parsed optional sidecar `config.ui.<lang>.toml` (`#285`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfigUiTranslation {
+    /// Optional translated menu title.
+    pub title: Option<String>,
+    /// Page label/description overrides keyed by page `id`.
+    pub pages: BTreeMap<String, TextTranslation>,
+    /// Section label/description overrides keyed by `"<page_id>.<section_id>"` or `"<section_id>"`.
+    pub sections: BTreeMap<String, TextTranslation>,
+    /// Setting label/tooltip/option overrides keyed by the setting's dotted `key`.
+    pub settings: BTreeMap<String, SettingTranslation>,
+}
+
+impl ConfigUiTranslation {
+    /// Parses a settings translation file from TOML text.
+    pub fn from_toml_str(text: &str) -> Result<Self, ConfigUiError> {
+        toml::from_str(text).map_err(|e| ConfigUiError::Parse(Box::new(e)))
+    }
+
+    /// Loads a translation file from `path` with the standard config size ceiling.
+    pub fn load_file(path: &Path) -> Result<Self, ConfigUiError> {
+        match read_file_bounded(path, MAX_CONFIG_FILE_BYTES) {
+            Ok(bytes) => {
+                let text = String::from_utf8(bytes).map_err(|e| ConfigUiError::Io {
+                    path: path.to_path_buf(),
+                    source: io::Error::new(io::ErrorKind::InvalidData, e),
+                })?;
+                Self::from_toml_str(&text)
+            }
+            Err(ReadBoundedError::Io(source)) => Err(ConfigUiError::Io {
+                path: path.to_path_buf(),
+                source,
+            }),
+            Err(ReadBoundedError::FileTooLarge { actual, max }) => {
+                Err(ConfigUiError::FileTooLarge {
+                    path: path.to_path_buf(),
+                    actual,
+                    max,
+                })
+            }
+        }
+    }
+}
+
+/// Normalizes a locale / BCP-47 language tag (e.g. `"de_DE.UTF-8"` -> `"de-de"`).
+#[must_use]
+pub fn normalize_language_tag(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_enc = trimmed.split(['.', '@']).next().unwrap_or(trimmed).trim();
+    if without_enc.is_empty()
+        || without_enc.eq_ignore_ascii_case("c")
+        || without_enc.eq_ignore_ascii_case("posix")
+    {
+        return None;
+    }
+    let normalized: String = without_enc
+        .chars()
+        .map(|c| {
+            if c == '_' {
+                '-'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    if normalized
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && !normalized.starts_with('-')
+        && !normalized.ends_with('-')
+    {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+/// Produces the ordered sidecar lookup chain for a language tag (`"de-AT"` -> `["de-at", "de"]`).
+#[must_use]
+pub fn language_fallback_chain(raw: &str) -> Vec<String> {
+    let Some(norm) = normalize_language_tag(raw) else {
+        return Vec::new();
+    };
+    let mut chain = vec![norm.clone()];
+    if let Some((primary, _)) = norm.split_once('-') {
+        if !primary.is_empty() && !chain.iter().any(|c| c == primary) {
+            chain.push(primary.to_owned());
+        }
+    }
+    chain
+}
+
+/// Best-effort OS-independent UI language detection from standard environment variables
+/// (`FABLEX_UI_LANG`, `LC_ALL`, `LC_MESSAGES`, `LANG`), falling back to `"en"`.
+///
+/// On Windows, the runtime also queries `GetUserDefaultLocaleName` when `[ui] language` is unset.
+#[must_use]
+pub fn detect_system_language() -> String {
+    for var in ["FABLEX_UI_LANG", "LC_ALL", "LC_MESSAGES", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            if let Some(norm) = normalize_language_tag(&val) {
+                return norm;
+            }
+        }
+    }
+    "en".to_owned()
+}
+
 /// Parsed `config.ui.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigUiDocument {
@@ -266,6 +403,168 @@ impl ConfigUiDocument {
                 Err(ConfigUiError::FileTooLarge { path, actual, max })
             }
         }
+    }
+
+    /// Loads `<mod_dir>/config.ui.toml` and, when `lang` is supplied, overlays the best-matching
+    /// optional `config.ui.<lang>.toml` translation sidecar (`#285`).
+    ///
+    /// Missing or unreadable translation files silently fall back to the base text so a broken
+    /// translation never stops a mod from loading (`fablex check` reports issues via `FX-W118`).
+    pub fn load_localized(
+        mod_dir: &Path,
+        lang: Option<&str>,
+    ) -> Result<Option<Self>, ConfigUiError> {
+        let Some(mut doc) = Self::load(mod_dir)? else {
+            return Ok(None);
+        };
+        if let Some(tag) = lang {
+            for candidate in language_fallback_chain(tag) {
+                let sidecar =
+                    mod_dir.join(format!("{CONFIG_UI_TRANSLATION_PREFIX}{candidate}.toml"));
+                if sidecar.is_file() {
+                    if let Ok(tr) = ConfigUiTranslation::load_file(&sidecar) {
+                        doc.apply_translation(&tr);
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(Some(doc))
+    }
+
+    /// Overlays non-empty translated strings from `tr` onto this document (`#285`).
+    /// Unknown keys in `tr` are silently ignored at runtime.
+    pub fn apply_translation(&mut self, tr: &ConfigUiTranslation) {
+        if let Some(title) = tr.title.as_deref().filter(|s| !s.trim().is_empty()) {
+            self.title = Some(title.to_owned());
+        }
+        for page in &mut self.pages {
+            if let Some(pt) = tr.pages.get(&page.id) {
+                if let Some(lbl) = pt.label.as_deref().filter(|s| !s.trim().is_empty()) {
+                    page.label = lbl.to_owned();
+                }
+                if let Some(desc) = pt.description.as_deref().filter(|s| !s.trim().is_empty()) {
+                    page.description = Some(desc.to_owned());
+                }
+            }
+            for section in &mut page.sections {
+                let qualified = format!("{}.{}", page.id, section.id);
+                let st = tr
+                    .sections
+                    .get(&qualified)
+                    .or_else(|| tr.sections.get(&section.id));
+                if let Some(st) = st {
+                    if let Some(lbl) = st.label.as_deref().filter(|s| !s.trim().is_empty()) {
+                        section.label = lbl.to_owned();
+                    }
+                    if let Some(desc) = st.description.as_deref().filter(|s| !s.trim().is_empty()) {
+                        section.description = Some(desc.to_owned());
+                    }
+                }
+                for setting in &mut section.settings {
+                    if let Some(ov) = tr.settings.get(&setting.key) {
+                        if let Some(lbl) = ov.label.as_deref().filter(|s| !s.trim().is_empty()) {
+                            setting.label = lbl.to_owned();
+                        }
+                        if let Some(tip) = ov.tooltip.as_deref().filter(|s| !s.trim().is_empty()) {
+                            setting.tooltip = Some(tip.to_owned());
+                        }
+                        if let SettingKind::Enum { options } = &mut setting.kind {
+                            for opt in options {
+                                if let Some(olbl) =
+                                    ov.options.get(&opt.value).filter(|s| !s.trim().is_empty())
+                                {
+                                    opt.label = olbl.clone();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns every key/id referenced in `tr` that does not exist in this base `config.ui.toml`,
+    /// for `fablex check` (`FX-W118`, `#285`).
+    #[must_use]
+    pub fn unknown_translation_keys(&self, tr: &ConfigUiTranslation) -> Vec<String> {
+        let mut unknown = Vec::new();
+        let page_ids: BTreeSet<&str> = self.pages.iter().map(|p| p.id.as_str()).collect();
+        let mut section_ids: BTreeSet<String> = BTreeSet::new();
+        let mut setting_options: BTreeMap<&str, Option<BTreeSet<&str>>> = BTreeMap::new();
+        for p in &self.pages {
+            for s in &p.sections {
+                section_ids.insert(s.id.clone());
+                section_ids.insert(format!("{}.{}", p.id, s.id));
+                for st in &s.settings {
+                    let opts = match &st.kind {
+                        SettingKind::Enum { options } => {
+                            Some(options.iter().map(|o| o.value.as_str()).collect())
+                        }
+                        _ => None,
+                    };
+                    setting_options.insert(st.key.as_str(), opts);
+                }
+            }
+        }
+        for page_id in tr.pages.keys() {
+            if !page_ids.contains(page_id.as_str()) {
+                unknown.push(format!("pages.{page_id}"));
+            }
+        }
+        for sec_id in tr.sections.keys() {
+            if !section_ids.contains(sec_id) {
+                unknown.push(format!("sections.{sec_id}"));
+            }
+        }
+        for (key, st) in &tr.settings {
+            match setting_options.get(key.as_str()) {
+                None => unknown.push(format!("settings.{key}")),
+                Some(Some(valid_opts)) => {
+                    for opt_val in st.options.keys() {
+                        if !valid_opts.contains(opt_val.as_str()) {
+                            unknown.push(format!("settings.{key}.options.{opt_val}"));
+                        }
+                    }
+                }
+                Some(None) => {
+                    for opt_val in st.options.keys() {
+                        unknown.push(format!("settings.{key}.options.{opt_val}"));
+                    }
+                }
+            }
+        }
+        unknown
+    }
+
+    /// Discovers optional `config.ui.<lang>.toml` sidecars inside `mod_dir`, sorted by language tag.
+    #[must_use]
+    pub fn discover_translation_files(mod_dir: &Path) -> Vec<(String, PathBuf)> {
+        let Ok(entries) = std::fs::read_dir(mod_dir) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if name == CONFIG_UI_FILE_NAME {
+                continue;
+            }
+            if let Some(rest) = name.strip_prefix(CONFIG_UI_TRANSLATION_PREFIX) {
+                if let Some(lang) = rest.strip_suffix(".toml") {
+                    if !lang.is_empty() {
+                        out.push((lang.to_owned(), path));
+                    }
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
     }
 
     /// Loads `<mod_dir>/config.defaults.toml` as a JSON value for
@@ -869,5 +1168,79 @@ label = "Toggle"
             ConfigUiDocument::load(tmp.path()),
             Err(ConfigUiError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn issue285_german_translation_overrides_present_keys_falls_back_and_detects_unknowns() {
+        let tmp = tempfile::tempdir().expect("tmp");
+        std::fs::write(tmp.path().join(CONFIG_UI_FILE_NAME), SAMPLE).expect("write base");
+        let de_toml = r#"
+title = "Beispiel-Einstellungen"
+
+[pages.main]
+label = "Hauptseite"
+
+[sections.general]
+label = "Allgemein"
+
+[settings."general.enabled"]
+label = "Aktiviert"
+tooltip = "Schaltet die Mod ein oder aus."
+
+[settings."ui.mode"]
+label = "Modus"
+[settings."ui.mode".options]
+a = "Kompakt"
+ghost_opt = "Unbekannt"
+
+[settings."does.not.exist"]
+label = "Geister-Einstellung"
+"#;
+        std::fs::write(tmp.path().join("config.ui.de.toml"), de_toml).expect("write de");
+
+        // `de-AT` falls back to `config.ui.de.toml`; unknown keys never cause a runtime error.
+        let localized = ConfigUiDocument::load_localized(tmp.path(), Some("de-AT"))
+            .expect("load_localized ok")
+            .expect("doc present");
+        assert_eq!(localized.title.as_deref(), Some("Beispiel-Einstellungen"));
+        assert_eq!(localized.pages[0].label, "Hauptseite");
+        assert_eq!(localized.pages[0].sections[0].label, "Allgemein");
+        assert_eq!(
+            localized.setting("general.enabled").unwrap().label,
+            "Aktiviert"
+        );
+        assert_eq!(
+            localized
+                .setting("general.enabled")
+                .unwrap()
+                .tooltip
+                .as_deref(),
+            Some("Schaltet die Mod ein oder aus.")
+        );
+        // Unlisted setting falls back to base text.
+        assert_eq!(localized.setting("economy.cap").unwrap().label, "Cap");
+        // Enum option `a` translated, `b` falls back to base text.
+        if let SettingKind::Enum { options } = &localized.setting("ui.mode").unwrap().kind {
+            assert_eq!(options[0].label, "Kompakt");
+            assert_eq!(options[1].label, "B");
+        } else {
+            panic!("expected enum");
+        }
+
+        // Unknown-key checker reports both unknown setting and unknown enum option.
+        let base = ConfigUiDocument::load(tmp.path()).unwrap().unwrap();
+        let discovered = ConfigUiDocument::discover_translation_files(tmp.path());
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].0, "de");
+        let tr = ConfigUiTranslation::load_file(&discovered[0].1).unwrap();
+        let unknown = base.unknown_translation_keys(&tr);
+        assert!(
+            unknown.contains(&"settings.does.not.exist".to_owned()),
+            "{unknown:?}"
+        );
+        assert!(
+            unknown.contains(&"settings.ui.mode.options.ghost_opt".to_owned()),
+            "{unknown:?}"
+        );
     }
 }

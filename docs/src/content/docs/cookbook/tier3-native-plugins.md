@@ -124,7 +124,17 @@ FABLEX_EXPORT FablexStatus fablex_plugin_entry(
 
 The RPG domain vtables (`query_domain`) are parked: the host returns `NULL` for every domain, so do not build on them. See [RPG domains](/reference/rpg-domains/).
 
-> **Errors and crashes (`FX-E406`, `FX-E405`):** Every call from `fablex-stage` into your DLL runs inside a C `__try`/`__except` shim. A `FablexStatus::Err*` return is logged (`FX-E406`) and counts as a strike against your mod, the same as a Lua error: repeated strikes suspend your plugin's callbacks for a while, then quarantine them for the session, and the DLL stays loaded (see [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine)). A hardware fault (`STATUS_ACCESS_VIOLATION`) is never swallowed: it is attributed to your `mod_id` (`FX-E405`) and the game crashes, and `fablex-crashwatch.exe` captures a `crash_report_<timestamp>.zip`. If the game's own handler catches the fault and keeps running, the blame is dropped (`FX-W405`).
+> **Errors and crashes (`FX-E406`, `FX-E405`):** Every call from `fablex-stage` into your DLL (lifecycle callbacks, `on_tick`, `run_on_frame_thread`, event subscribers, interface invocations, pipeline handlers, and lease callbacks) runs inside a C `__try`/`__except` shim and is timed for `perf`. A `FablexStatus::Err*` return is logged (`FX-E406`) and counts as a strike against your mod, the same as a Lua error: repeated strikes suspend your plugin's callbacks for a while, then quarantine them for the session, and the DLL stays loaded (see [Strikes, suspension and quarantine](/cookbook/tier2-lua-scripting/#strikes-suspension-and-quarantine)). A hardware fault (`STATUS_ACCESS_VIOLATION`) is never swallowed: it is attributed to your `mod_id` (`FX-E405`) and the game crashes, and `fablex-crashwatch.exe` captures a `crash_report_<timestamp>.zip`. If the game's own handler catches the fault and keeps running, the blame is dropped (`FX-W405`).
+
+## Threading and `run_on_frame_thread`
+
+All plugin lifecycle callbacks, event subscribers, pipeline handlers, lease callbacks, and `on_tick` run on FableExt's **frame thread** (one callback at a time). Native function detours (`hook_install`) run on whichever game thread invokes the hooked function.
+
+Do slow work (network calls, file I/O, heavy computation) on a worker thread you own, then hand the result back to the frame thread with `run_on_frame_thread`:
+
+- **Callable from any thread:** `log`, `run_on_frame_thread` (plus `KeptHost::run_on_frame_thread` in Rust), and the read-only queries `resolve_id`, `resolve_field`, `get_build_info`, `get_config_toml`, `has_capability`, `query_interface` and `query_domain`. Calling `emit_event` from another thread queues delivery onto the frame thread instead of calling subscribers on your worker thread.
+- **Frame thread only:** every other `FablexHostApi` function (`cosave_*`, `lease_*`, `morph_*`, `pipeline_*`, `actuate`, `call_interface`, etc.). Calling one of these from another thread returns `FablexStatus::ErrConflict`.
+- Queued callbacks run in FIFO order per plugin at the start of the next tick through the same crash guard and timing as `on_tick`. If a plugin's queue fills up, `run_on_frame_thread` returns `FablexStatus::ErrQuotaExceeded`. Any callbacks still queued when a plugin unloads, is quarantined, or is hot-reloaded — or when the game shuts down — are dropped without running.
 
 ## Helper DLLs and Runtime Linkage
 

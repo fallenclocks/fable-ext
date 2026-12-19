@@ -10,7 +10,8 @@ FableExt generates typed IDE and compiler contracts directly from Rust source so
 These two rules apply across both Lua scripts and native plugins from `0.1.0` onward:
 
 - **Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.
-- **A mod's callbacks run one at a time, on a thread the core chooses.** A mod must not keep a game pointer from one callback to the next.
+- **A mod's callbacks run one at a time, on FableExt's frame thread.** Do not rely on which OS thread that is (today DX12 `Present`, switchable to `game.update` via `[boot] tick_source`). A mod must not keep a game pointer from one callback to the next.
+- **Calling back from a native plugin's own thread (`#292`):** Only `log` and `run_on_frame_thread` may be called directly from any thread. Calling `emit_event` from another thread queues delivery onto the frame thread instead of invoking subscribers in place. Use `run_on_frame_thread` to marshal work from worker threads or native detour threads back to the frame thread (callbacks run in FIFO order per plugin at the start of the next tick through the normal crash guard and timing).
 
 ## C ABI Header (`fablex_sdk.h`)
 
@@ -20,7 +21,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `FablexStr { ptr: *const u8, len: usize }` and `FablexBytes { ptr: *const u8, len: usize }`
   - `FablexVec3 { x: f32, y: f32, z: f32 }`
   - `FablexStatus` (`FablexStatus_Ok = 0`, negative error codes)
-  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, `resolve_id`, `get_build_info`, `hook_install`, `hook_remove` (see [Address Library](/reference/address-library/)), and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended, no version bump: check `struct_size`) `resolve_field(host_ctx, mod_id, id, out_offset, out_value_type)` with `FABLEX_VALUE_*` type codes, then `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/)), then `morph_set`, `morph_get`, `morph_value`, `morph_clear` ([smooth body morphing](/cookbook/smooth-body-morphing/)), then (new in 0.3, appended at the end) `pipeline_register`, `pipeline_remove`, `pipeline_constant` ([value pipelines](/reference/lua/pipeline/)), and (appended, no version bump: check `struct_size`) `actuate(host_ctx, mod_id, name, args_json, out_buf, buf_cap, out_len)` ([Shared Contracts & Actuators](/reference/contracts/))
+  - `FablexHostApi`: `struct_size`, `abi_major`, `abi_minor`, `host_ctx`, `log`, `emit_event`, `subscribe_event`, `cosave_get`, `cosave_set`, `cosave_delete`, `get_config_toml`, `query_domain(host_ctx, domain_id, min_version)`, `resolve_id`, `get_build_info`, `hook_install`, `hook_remove` (see [Address Library](/reference/address-library/)), and (new in 0.2, appended at the end) `provide_interface`, `query_interface`, `call_interface`, `has_capability`, `cosave_actor_get`, `cosave_actor_set`, `cosave_actor_delete`, then (appended, no version bump: check `struct_size`) `resolve_field(host_ctx, mod_id, id, out_offset, out_value_type)` with `FABLEX_VALUE_*` type codes, then `lease_acquire`, `lease_release`, `lease_check` ([actor control leases](/reference/leases/)), then `morph_set`, `morph_get`, `morph_value`, `morph_clear` ([smooth body morphing](/cookbook/smooth-body-morphing/)), then (new in 0.3, appended at the end) `pipeline_register`, `pipeline_remove`, `pipeline_constant` ([value pipelines](/reference/lua/pipeline/)), and (appended, no version bump: check `struct_size`) `actuate(host_ctx, mod_id, name, args_json, out_buf, buf_cap, out_len)` ([Shared Contracts & Actuators](/reference/contracts/)), and (appended, no version bump: check `struct_size`) `run_on_frame_thread(host_ctx, mod_id, callback, user_data)` (thread-safe frame-thread task dispatch)
   - `FablexPluginVTable`: `struct_size`, `abi_major`, `abi_minor`, `plugin_ctx`, `mod_id`, `on_register`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_unload`
 
 ## C++ wrapper (`fablex.hpp`)
@@ -43,6 +44,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `morph_set` with `MorphOptions` ([smooth body morphing](/cookbook/smooth-body-morphing/))
   - `pipeline_register`, `pipeline_constant_add`, `pipeline_constant_multiply`, `pipeline_constant_override`, `pipeline_constant_clamp`, `pipeline_remove` (value pipelines, ABI 0.3)
   - `actuate(name, args_json)` ([Shared Contracts & Actuators](/reference/contracts/))
+  - `run_on_frame_thread(closure)` (also on `KeptHost` — safe to call from any thread)
   - `cosave()` and per-actor `cosave().actor(id)`
 - **Layered TOML Config:** Reads immutable `<mod_id>/config.defaults.toml` merged with mutable `FableExtMods/_config/<mod_id>.toml` (atomic temp-file write + rename for MO2 Overwrite safety).
 - **Keybinds:** `KeybindDescriptor` matching `manifest.schema.json` keybind definitions.

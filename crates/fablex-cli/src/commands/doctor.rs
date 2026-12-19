@@ -274,6 +274,9 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
         identity.as_ref().and_then(|i| i.version.as_deref()),
         manager,
     ));
+    if let Some(c) = check_mod_states(&mods_dir, manager) {
+        checks.push(c);
+    }
     checks.push(check_native_mods(&mods_dir, manager));
     if let Some(c) = check_native_dll_deps(&game_dir, &mods_dir, manager) {
         checks.push(c);
@@ -286,6 +289,9 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
         checks.push(c);
     }
     checks.push(check_logs(&mods_dir, proxy_ok));
+    if let Some(c) = check_startup_timings(&mods_dir) {
+        checks.push(c);
+    }
     checks.push(check_crash_reports(&mods_dir));
     if let Some(c) = check_asset_strikes(&mods_dir, opts.reset_asset_strikes) {
         checks.push(c);
@@ -415,8 +421,13 @@ pub fn resolve_game_dir(explicit: Option<&Path>) -> Option<PathBuf> {
         return Some(dir.to_path_buf());
     }
     if let Ok(exe) = std::env::current_exe() {
-        let bin = exe.parent();
-        if let Some(bin) = bin.filter(|b| is_named(b, "_bin")) {
+        let parent = exe.parent();
+        // `<game>/FableExtMods/FableExt Mods.exe`
+        if let Some(mods) = parent.filter(|p| is_named(p, "FableExtMods")) {
+            return mods.parent().map(Path::to_path_buf);
+        }
+        // `<game>/FableExtMods/_bin/fablex.exe`
+        if let Some(bin) = parent.filter(|b| is_named(b, "_bin")) {
             if let Some(mods) = bin.parent().filter(|m| is_named(m, "FableExtMods")) {
                 return mods.parent().map(Path::to_path_buf);
             }
@@ -1344,7 +1355,10 @@ fn check_mod_layout(game_dir: &Path, mods_dir: &Path) -> DoctorCheck {
         if name.eq_ignore_ascii_case("FableExtMods") {
             problems.push((
                 "There is a FableExtMods folder inside FableExtMods.".to_owned(),
-                "Move everything from the inner FableExtMods folder up one level, then delete the empty inner folder.".to_owned(),
+                format!(
+                    "Run `fablex install \"{}\"` (or move everything from the inner FableExtMods folder up one level and delete the empty inner folder).",
+                    entry.display()
+                ),
             ));
             continue;
         }
@@ -1360,7 +1374,8 @@ fn check_mod_layout(game_dir: &Path, mods_dir: &Path) -> DoctorCheck {
                     rel(mods_dir, &inner)
                 ),
                 format!(
-                    "Move the folder {} so it sits directly in FableExtMods as FableExtMods/{inner_name}/, then delete the empty \"{name}\" folder.",
+                    "Run `fablex install \"{}\"` (or move {} to FableExtMods/{inner_name}/ and delete the empty \"{name}\" folder).",
+                    entry.display(),
                     rel(mods_dir, &inner)
                 ),
             ));
@@ -1380,7 +1395,11 @@ fn check_mod_layout(game_dir: &Path, mods_dir: &Path) -> DoctorCheck {
         if let Some(id) = read_mod_id(&entry) {
             problems.push((
                 format!("The mod \"{id}\" is in the game folder instead of FableExtMods."),
-                format!("Move {} into FableExtMods/.", rel(game_dir, &entry)),
+                format!(
+                    "Run `fablex install \"{}\"` (or move {} into FableExtMods/).",
+                    entry.display(),
+                    rel(game_dir, &entry)
+                ),
             ));
         }
     }
@@ -1550,9 +1569,8 @@ fn check_mod_manager(game_dir: &Path, mods_dir: &Path, manager: ModManager) -> D
     if what.is_empty() && !vortex_seen {
         c.status = Status::Info;
         c.title =
-            "No mod manager deployment found (mods installed by hand, or none yet)".to_owned();
-        c = c
-            .fix("Vortex or Mod Organizer 2 is the easiest way to install and remove mods safely.");
+            "No mod manager deployment found (using built-in installer, hand-copied mods, or none yet)".to_owned();
+        c = c.fix("Use FableExt Mods.exe (in FableExtMods/) or `fablex install` to install, switch, and remove mods safely — or Mod Organizer 2 with FableExt's plugin.");
     }
     for w in what {
         c = c.detail(w);
@@ -1633,6 +1651,108 @@ fn check_mods(mods_dir: &Path, game_version: Option<&str>, manager: ModManager) 
         c = c.code(code);
     }
     c
+}
+
+/// Lists every installed mod with its effective state (`on`, `off by the player`,
+/// `off in the manager`, `omitted by fablex_load_order.json`, or `not loaded` with FX code)
+/// (`#286`).
+fn check_mod_states(mods_dir: &Path, manager: ModManager) -> Option<DoctorCheck> {
+    if manager == ModManager::Mo2 || !mods_dir.is_dir() {
+        return None;
+    }
+    let report = fablex_install::list_mods(mods_dir).ok()?;
+    if report.mods.is_empty() && report.state_warning.is_none() {
+        return None;
+    }
+
+    let mut on_count = 0usize;
+    let mut off_player = 0usize;
+    let mut off_manager = 0usize;
+    let mut omitted = 0usize;
+    let mut not_loaded = 0usize;
+
+    let mut details = Vec::new();
+    let mut codes_seen = Vec::new();
+
+    if let Some(warn) = &report.state_warning {
+        details.push(format!("Warning: {warn}"));
+    }
+
+    for m in &report.mods {
+        let ver = if m.version.is_empty() {
+            String::new()
+        } else {
+            format!(" v{}", m.version)
+        };
+        let trust = m.trust_level.display_label();
+        match &m.state {
+            fablex_install::ModLoadState::On => {
+                on_count += 1;
+                details.push(format!("{}{ver} [{trust}]: on", m.mod_id));
+            }
+            fablex_install::ModLoadState::OffByPlayer => {
+                off_player += 1;
+                details.push(format!(
+                    "{}{ver} [{trust}]: off by the player (FX-I011)",
+                    m.mod_id
+                ));
+                codes_seen.push("FX-I011".to_owned());
+            }
+            fablex_install::ModLoadState::OffInManager => {
+                off_manager += 1;
+                details.push(format!(
+                    "{}{ver} [{trust}]: off in the manager (fablex_load_order.json)",
+                    m.mod_id
+                ));
+            }
+            fablex_install::ModLoadState::OmittedFromLoadOrder => {
+                omitted += 1;
+                details.push(format!(
+                    "{}{ver} [{trust}]: not loaded — installed on disk, but omitted by fablex_load_order.json",
+                    m.mod_id
+                ));
+            }
+            fablex_install::ModLoadState::NotLoaded { code, summary, .. } => {
+                not_loaded += 1;
+                details.push(format!(
+                    "{}{ver} [{trust}]: not loaded ({code}: {summary})",
+                    m.mod_id
+                ));
+                codes_seen.push(code.clone());
+            }
+        }
+    }
+
+    let status = if not_loaded > 0 {
+        Status::Fail
+    } else if omitted > 0 || report.state_warning.is_some() {
+        Status::Warn
+    } else {
+        Status::Info
+    };
+
+    let title = format!(
+        "Installed mods ({} total: {on_count} on, {off_player} off by player, {off_manager} off in manager, {omitted} omitted, {not_loaded} not loaded)",
+        report.mods.len()
+    );
+
+    let mut c = DoctorCheck::new("mod_states", status, title);
+    for d in details {
+        c = c.detail(d);
+    }
+    if omitted > 0 {
+        c = c.fix("An existing FableExtMods/fablex_load_order.json omits one or more installed mods (so they will not load). Sync/deploy from your mod manager, or delete fablex_load_order.json if you are not using a manager.");
+    }
+    if off_player > 0 {
+        c = c.fix("To turn a switched-off mod back on, run `fablex mods on <mod_id>` or toggle it in FableExt Mods.exe.");
+    }
+    if report.state_warning.is_some() {
+        c = c.fix("Fix or remove the damaged FableExtMods/_config/fablex_mods.json file.");
+    }
+    for code in codes_seen {
+        c = c.code(&code);
+    }
+    Some(c)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2419,6 +2539,59 @@ fn check_logs(mods_dir: &Path, proxy_ok: bool) -> DoctorCheck {
         c = c.fix("If the game is still on the title screen this is normal. If it closed or froze, check the crash reports below and try without other overlays.");
     }
     c.detail(format!("Full log: {}", rel(mods_dir, &log)))
+}
+
+/// Reads `"component": "fablex-timing"` lines from the last session in `fablex.jsonl` (`#291`).
+fn check_startup_timings(mods_dir: &Path) -> Option<DoctorCheck> {
+    let log = mods_dir.join("_runtime").join("logs").join("fablex.jsonl");
+    let text = read_tail(&log, 512 * 1024)?;
+    let parsed: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .collect();
+    let start = parsed
+        .iter()
+        .rposition(|v| v.get("code").and_then(serde_json::Value::as_str) == Some("FX-I001"))
+        .unwrap_or(0);
+    let session = &parsed[start..];
+
+    let mut steps: Vec<(String, Option<String>, f64)> = Vec::new();
+    let mut total_ms: Option<f64> = None;
+    for v in session {
+        if v.get("component").and_then(serde_json::Value::as_str) != Some("fablex-timing") {
+            continue;
+        }
+        let Some(step) = v.get("step").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(elapsed_ms) = v.get("elapsed_ms").and_then(serde_json::Value::as_f64) else {
+            continue;
+        };
+        let mod_id = v
+            .get("mod_id")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        if step == "boot.to_first_frame" {
+            total_ms = Some(elapsed_ms);
+        }
+        steps.push((step.to_owned(), mod_id, elapsed_ms));
+    }
+    if steps.is_empty() {
+        return None;
+    }
+
+    let title = match total_ms {
+        Some(ms) => format!("Last run startup timing: {ms:.1} ms to first frame"),
+        None => format!("Last run startup timing ({} step(s) recorded)", steps.len()),
+    };
+    let mut c = DoctorCheck::new("startup_timings", Status::Info, title);
+    for (step, mod_id, ms) in &steps {
+        match mod_id {
+            Some(m) => c = c.detail(format!("{step} ({m}): {ms:.2} ms")),
+            None => c = c.detail(format!("{step}: {ms:.2} ms")),
+        }
+    }
+    Some(c)
 }
 
 fn check_crash_reports(mods_dir: &Path) -> DoctorCheck {

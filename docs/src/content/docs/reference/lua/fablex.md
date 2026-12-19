@@ -114,7 +114,7 @@ end)
 fablex.task(fn) -> id: integer
 ```
 
-Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one.
+Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Long loops belong in a task: reaching `max_instructions_per_tick` inside a task pauses it cooperatively until the next frame (with no FX-W410 warning or strike) whenever Lua can yield; other handlers of the same mod may run in between. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` waits for `s` seconds.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -122,7 +122,7 @@ Starts `fn` as a frame task: a coroutine resumed once per frame, from the next f
 
 **Returns:** `integer` id (pass to `fablex.cancel`)
 
-**Errors:** Raises an error if the mod already has too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`).
+**Errors:** Raises an error if the mod already has too many pending timers and tasks. A task that exceeds the per-frame instruction cap across a non-yieldable C boundary (such as a `table.sort` comparator) is stopped with `FX-W410`; normal Lua loops pause automatically until the next frame.
 
 ```lua
 fablex.task(function()

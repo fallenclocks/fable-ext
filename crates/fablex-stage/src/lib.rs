@@ -3,6 +3,8 @@
 
 pub mod addressing;
 pub mod asset_breaker;
+#[cfg(feature = "mockgame")]
+pub mod bench_suite;
 pub mod boot;
 pub mod boot_state;
 pub mod cache_prune;
@@ -10,6 +12,7 @@ pub mod causal;
 pub mod console_window;
 pub mod content_cache;
 pub mod core_runtime;
+pub mod cosave_writer;
 pub mod crash_protocol;
 pub mod crashwatch_session;
 pub mod explorer_window;
@@ -25,6 +28,7 @@ pub mod native_leases;
 pub mod native_loader;
 pub mod native_morphs;
 pub mod native_pipelines;
+pub mod native_runtime;
 pub mod notices;
 pub mod runtime;
 pub mod runtime_log;
@@ -50,10 +54,11 @@ pub use runtime::{
     disabled_mods, fablex_boot_stage, fablex_bootstrap, fablex_bootstrap_with_mods_dir,
     fablex_frames_ticked, fablex_is_bootstrapped, fablex_notify_game_loaded,
     fablex_notify_game_saved, fablex_notify_game_saving, fablex_notify_world_ready,
-    fablex_shutdown, fablex_tick, frames_ticked, notice_history, notify_game_loaded,
-    notify_game_saved, notify_game_saving, notify_world_ready, poll_hot_reloads_now,
-    reconcile_pending_cosaves, resolve_mods_dir, shutdown_runtime, tick_runtime, BootStage,
-    FablexUserFlags, StageRuntime, TOPIC_GAME_LOADED, TOPIC_GAME_SAVING,
+    fablex_shutdown, fablex_tick, flush_cosave_writes, frames_ticked, last_cosave_write_timing,
+    notice_history, notify_game_loaded, notify_game_saved, notify_game_saving, notify_world_ready,
+    poll_hot_reloads_now, reconcile_pending_cosaves, resolve_mods_dir, set_cosave_test_write_delay,
+    shutdown_runtime, tick_runtime, BootStage, FablexUserFlags, StageRuntime, TOPIC_GAME_LOADED,
+    TOPIC_GAME_SAVING,
 };
 
 /// Crate identifier constant.
@@ -751,6 +756,7 @@ mod tests {
             });
             forzatech_bridge::frame::on_present();
             assert_eq!(eval("return SAVED"), serde_json::json!(1));
+            assert!(flush_cosave_writes(std::time::Duration::from_secs(5)));
             assert!(saves.join("slot1.fablex").is_file());
 
             // Without a path, the newest file in lifecycle.save_dir is used.
@@ -765,6 +771,7 @@ mod tests {
                 path: Some(slot1),
             });
             forzatech_bridge::frame::on_present();
+            assert!(flush_cosave_writes(std::time::Duration::from_secs(5)));
             assert!(saves.join("slot2.fablex").is_file());
             assert_eq!(eval("return SAVED"), serde_json::json!(2));
             assert_eq!(eval("return LOADED"), serde_json::json!(1));
@@ -811,6 +818,7 @@ mod tests {
             // once the file's stat settles.
             forzatech_bridge::frame::on_present();
             forzatech_bridge::frame::on_present();
+            assert!(flush_cosave_writes(std::time::Duration::from_secs(5)));
 
             let sidecar = saves.join("slot1.fablex");
             assert!(
@@ -995,6 +1003,7 @@ mod tests {
             host.exec_in_mod("keeper", "set_gold", "GOLD = 1234")
                 .unwrap();
             let sidecar = notify_game_saved(&save).unwrap();
+            assert!(flush_cosave_writes(std::time::Duration::from_secs(5)));
             assert_eq!(sidecar, saves.join("slot1.fablex"));
             assert!(sidecar.is_file());
 
@@ -1031,6 +1040,7 @@ mod tests {
             assert!(saves.join("slot3.fablex").is_dir());
             assert!(!saves.join("slot3.fablex.corrupt").exists());
             notify_game_saved(&locked).unwrap();
+            assert!(flush_cosave_writes(std::time::Duration::from_secs(5)));
             assert!(saves.join("slot3.fablex").is_file());
             assert!(saves.join("slot3.fablex.unread").is_dir());
             shutdown_runtime();
@@ -1260,6 +1270,7 @@ mod tests {
             host.exec_in_mod("quest_mod", "set_v3", "STAGE = 'v3_endgame'")
                 .unwrap();
             let sidecar = notify_game_saved(&save).unwrap();
+            assert!(flush_cosave_writes(std::time::Duration::from_secs(5)));
             let saved_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
             assert_eq!(saved_store.mod_schema_version("quest_mod"), Some(3));
             shutdown_runtime();
@@ -1285,6 +1296,7 @@ mod tests {
             // Saving again while downgraded must keep the v3 data parked and schema_version == 3.
             fs::write(&save, b"save written while v2 disabled").unwrap();
             let sidecar2 = notify_game_saved(&save).unwrap();
+            assert!(flush_cosave_writes(std::time::Duration::from_secs(5)));
             assert_eq!(
                 host.eval_json_in_mod("quest_mod", "saves", "return SAVES")
                     .unwrap(),

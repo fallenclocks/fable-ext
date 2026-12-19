@@ -13,7 +13,8 @@ use crate::manifest::ManifestParseOptions;
 use crate::patch::{ModPatch, PatchDocument, PatchEngine, ProvenanceTrace};
 use crate::quest::{collect_quest_graphs, QuestGraphRegistry};
 use crate::solver::{
-    discover_mods_dir_with_options, LoadOrderInput, LoadOrderSolver, ResolvedMod, SolveOptions,
+    discover_mods_dir_with_options, DiscoveredMods, LoadOrderInput, LoadOrderSolver, ResolvedMod,
+    SolveOptions,
 };
 use crate::spatial::{collect_spatial_deltas, SpatialDeltaRegistry};
 use crate::vfs::VfsRegistry;
@@ -35,6 +36,8 @@ pub struct SceneCheckOptions {
     pub strict: bool,
     /// Mods to treat as disabled (see [`crate::SolveOptions::excluded_mods`]).
     pub excluded_mods: BTreeSet<String>,
+    /// Mods switched off by the player in `_config/fablex_mods.json` (`#286`).
+    pub player_off_mods: BTreeSet<String>,
     /// Base-game item IDs (`fable:*`) when known; `None` accepts any well-formed `fable:`
     /// template in content records.
     pub known_base_items: Option<BTreeSet<String>>,
@@ -93,6 +96,19 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
         }
     };
 
+    check_discovered_mods(discovered, options)
+}
+
+/// Runs scene validation (`LoadOrderSolver` -> `VfsRegistry` -> `PatchEngine` -> content checks)
+/// over a caller-supplied [`DiscoveredMods`] snapshot.
+///
+/// Used by `fablex-install` to preview how newly staged mod(s) interact with currently installed
+/// mods before renaming anything into `FableExtMods/`.
+#[must_use]
+pub fn check_discovered_mods(
+    discovered: DiscoveredMods,
+    options: &SceneCheckOptions,
+) -> SceneCheckOutcome {
     let lo_input = options
         .load_order_path
         .clone()
@@ -105,6 +121,7 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
         available_domains: options.available_domains.clone(),
         available_capabilities: options.available_capabilities.clone(),
         excluded_mods: options.excluded_mods.clone(),
+        player_off_mods: options.player_off_mods.clone(),
     };
 
     let solved =

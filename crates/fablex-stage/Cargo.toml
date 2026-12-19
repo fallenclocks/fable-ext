@@ -22,6 +22,12 @@ name = "fablex-mock"
 path = "src/bin/mock.rs"
 required-features = ["mockgame"]
 
+# Frame-cost benchmark gate (`#283`). Never part of the shipped runtime DLL.
+[[bin]]
+name = "fablex-bench"
+path = "src/bin/bench.rs"
+required-features = ["mockgame"]
+
 [features]
 mockgame = ["fablex-bridge-api/mock", "dep:clap"]
 
@@ -31,6 +37,7 @@ fablex-sdk.workspace = true
 fablex-bridge-api.workspace = true
 fablex-addrlib.workspace = true
 fablex-scene.workspace = true
+fablex-install.workspace = true
 fablex-script.workspace = true
 forzatech-bridge.workspace = true
 fablex-bxml.workspace = true

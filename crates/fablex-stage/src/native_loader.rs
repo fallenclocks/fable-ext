@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use fablex_abi::{
     check_abi_for_host, AbiCompatibility, FablexBytes, FablexCallbackHandle, FablexDomainId,
-    FablexEventCallbackFn, FablexHostApi, FablexLogLevel, FablexPluginVTable, FablexStatus,
-    FablexStr, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR, FABLEX_ABI_MIN_MAJOR, FABLEX_ABI_MIN_MINOR,
-    FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
+    FablexEventCallbackFn, FablexFrameTaskFn, FablexHostApi, FablexLogLevel, FablexPluginVTable,
+    FablexStatus, FablexStr, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR, FABLEX_ABI_MIN_MAJOR,
+    FABLEX_ABI_MIN_MINOR, FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
 };
 use fablex_script::{
     EventBus, Fault, Supervisor, SupervisorAction, SupervisorPolicy, SupervisorState,
@@ -21,33 +21,11 @@ use fablex_sdk::CoSaveStore;
 use libloading::Library;
 use tracing::{error, info, warn};
 
+use crate::native_runtime::{
+    guard_and_time_native_call, sanitize_cstr, NativeFrameQueue, NativePerfTracker,
+    NativeRuntimeSupport,
+};
 use crate::notices::{NoticeQueue, NoticeSeverity};
-
-#[cfg(windows)]
-extern "C" {
-    fn fablex_seh_call_ptr1(
-        mod_id: *const core::ffi::c_char,
-        site: *const core::ffi::c_char,
-        fn_ptr: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
-        ctx: *mut c_void,
-    ) -> i32;
-
-    fn fablex_seh_call_ptr2(
-        mod_id: *const core::ffi::c_char,
-        site: *const core::ffi::c_char,
-        fn_ptr: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>,
-        arg0: *mut c_void,
-        arg1: *mut c_void,
-    ) -> i32;
-
-    fn fablex_seh_call_tick(
-        mod_id: *const core::ffi::c_char,
-        site: *const core::ffi::c_char,
-        fn_ptr: Option<unsafe extern "C" fn(*mut c_void, f32) -> i32>,
-        ctx: *mut c_void,
-        dt_seconds: f32,
-    ) -> i32;
-}
 
 /// Callback invoked by `FablexHostApi::actuate` (`F-75`).
 pub type NativeActuatorFn =
@@ -75,6 +53,8 @@ pub struct NativeHostContext {
     pub interop_state: crate::native_interop::NativeInteropState,
     /// Native pipeline handle ownership bookkeeping (`handle -> mod_id`).
     pub pipeline_state: crate::native_pipelines::NativePipelineState,
+    /// Shared per-plugin timing (`#291`) and frame-thread callback queue (`#292`).
+    pub runtime_state: NativeRuntimeSupport,
     /// Single actuator door shared with Lua's `fablex.act.*` (`F-75`).
     pub actuator: Option<NativeActuatorFn>,
 }
@@ -124,8 +104,6 @@ pub struct LoadedNativePlugin {
     mod_id_c: CString,
     /// Load-order index for lock-free breadcrumb attribution (`F-51`).
     mod_ix: u16,
-    /// Pre-interned breadcrumb site ID for `on_tick`.
-    site_on_tick: u32,
     vtable: FablexPluginVTable,
     supervisor: Mutex<Supervisor>,
     /// Loaded DLL handle. Kept mapped if the plugin is quarantined (Rule 5: never `FreeLibrary`
@@ -200,6 +178,7 @@ impl NativePluginManager {
             pipeline_remove: Some(crate::native_pipelines::host_pipeline_remove),
             pipeline_constant: Some(crate::native_pipelines::host_pipeline_constant),
             actuate: Some(host_actuate),
+            run_on_frame_thread: Some(host_run_on_frame_thread),
         });
         Self {
             plugins: Vec::new(),
@@ -239,6 +218,60 @@ impl NativePluginManager {
         self.notices = Some(notices);
     }
 
+    /// Returns the shared native performance tracker (`#291`), for wiring `perf` in the console.
+    #[must_use]
+    pub fn perf_tracker(&self) -> Option<Arc<NativePerfTracker>> {
+        self.host_ctx
+            .as_ref()
+            .map(|ctx| Arc::clone(&ctx.runtime_state.perf))
+    }
+
+    /// Returns the shared thread-safe frame-thread queue (`#292`).
+    #[must_use]
+    pub fn frame_queue(&self) -> Option<Arc<NativeFrameQueue>> {
+        self.host_ctx
+            .as_ref()
+            .map(|ctx| Arc::clone(&ctx.runtime_state.frame_queue))
+    }
+
+    /// Configures the slow-mod warning threshold for native plugins (`#291`, warn-only).
+    pub fn set_slow_mod_threshold(&self, threshold: std::time::Duration) {
+        if let Some(ref ctx) = self.host_ctx {
+            ctx.runtime_state.perf.set_slow_threshold(threshold);
+        }
+    }
+
+    /// Registers an in-memory plugin vtable without loading a DLL (for tests).
+    #[doc(hidden)]
+    pub fn register_in_memory_plugin_for_tests(
+        &mut self,
+        mod_id: &str,
+        vtable: FablexPluginVTable,
+    ) {
+        let policy = *self
+            .supervisor_policy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref ctx) = self.host_ctx {
+            ctx.runtime_state.perf.register_mod(mod_id);
+            ctx.runtime_state.frame_queue.mark_mod_active(mod_id);
+        }
+        self.plugins.push(LoadedNativePlugin {
+            mod_id: mod_id.to_owned(),
+            mod_id_c: CString::new(mod_id).expect("valid mod_id"),
+            mod_ix: fablex_bridge_api::breadcrumbs::mod_index(mod_id),
+            vtable,
+            supervisor: Mutex::new(Supervisor::new(policy)),
+            library: None,
+        });
+    }
+
+    /// Exposes the pinned host vtable pointer for integration tests.
+    #[doc(hidden)]
+    pub fn host_api_for_tests(&self) -> &FablexHostApi {
+        self.host_api.as_deref().expect("host api")
+    }
+
     /// Returns the supervisor state of the first loaded native plugin belonging to `mod_id`.
     #[must_use]
     pub fn plugin_supervisor_state(&self, mod_id: &str) -> Option<SupervisorState> {
@@ -248,28 +281,6 @@ impl NativePluginManager {
                 .unwrap_or_else(|e| e.into_inner())
                 .state()
         })
-    }
-
-    /// Registers an in-memory plugin vtable without loading a DLL (for supervision tests).
-    #[cfg(test)]
-    pub(crate) fn register_in_memory_plugin_for_tests(
-        &mut self,
-        mod_id: &str,
-        vtable: FablexPluginVTable,
-    ) {
-        let policy = *self
-            .supervisor_policy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        self.plugins.push(LoadedNativePlugin {
-            mod_id: mod_id.to_owned(),
-            mod_id_c: CString::new(mod_id).expect("valid mod_id"),
-            mod_ix: fablex_bridge_api::breadcrumbs::mod_index(mod_id),
-            site_on_tick: fablex_bridge_api::breadcrumbs::intern_site("on_tick"),
-            vtable,
-            supervisor: Mutex::new(Supervisor::new(policy)),
-            library: None,
-        });
     }
 
     /// Loads and initializes a Tier 3 plugin DLL attributed to `mod_id`.
@@ -286,6 +297,10 @@ impl NativePluginManager {
     pub fn load_plugin(&mut self, mod_id: &str, dll_path: &Path) -> Result<(), String> {
         self.bind_current_thread();
         let lib = load_plugin_library(dll_path)?;
+        if let Some(ref ctx) = self.host_ctx {
+            ctx.runtime_state.perf.register_mod(mod_id);
+            ctx.runtime_state.frame_queue.mark_mod_active(mod_id);
+        }
         self.set_loading(Some(mod_id));
         let init = self.init_plugin(mod_id, dll_path, &lib);
         self.set_loading(None);
@@ -299,7 +314,6 @@ impl NativePluginManager {
                     mod_id: mod_id.to_string(),
                     mod_id_c,
                     mod_ix: fablex_bridge_api::breadcrumbs::mod_index(mod_id),
-                    site_on_tick: fablex_bridge_api::breadcrumbs::intern_site("on_tick"),
                     vtable,
                     supervisor: Mutex::new(Supervisor::new(policy)),
                     library: Some(lib),
@@ -307,8 +321,12 @@ impl NativePluginManager {
                 Ok(())
             }
             Err(err) => {
-                // Detach subscriptions and remove hooks while the DLL is still mapped, so no
-                // callback or detour can run into unloaded code; only then free the library.
+                // Detach subscriptions, queued frame tasks, and hooks while the DLL is still
+                // mapped, so no callback or detour can run into unloaded code; only then free.
+                if let Some(ref ctx) = self.host_ctx {
+                    ctx.runtime_state.frame_queue.drop_mod(mod_id);
+                    ctx.runtime_state.perf.remove_mod(mod_id);
+                }
                 self.detach_mod_subscriptions(mod_id);
                 crate::addressing::unhook_mod(mod_id);
                 drop(lib);
@@ -375,17 +393,19 @@ impl NativePluginManager {
         let mod_id_c =
             CString::new(mod_id).map_err(|e| format!("invalid mod_id '{mod_id}': {e}"))?;
         let mut vtable = FablexPluginVTable::uninitialized_header();
+        let perf = self
+            .host_ctx
+            .as_ref()
+            .map(|c| c.runtime_state.perf.as_ref());
 
-        let status_code = call_ptr2_guarded(
-            &mod_id_c,
-            c"fablex_plugin_entry",
-            Some(unsafe {
-                core::mem::transmute::<EntryFn, unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>(
-                    entry_fn,
-                )
-            }),
-            host_ptr as *mut c_void,
-            (&mut vtable as *mut FablexPluginVTable).cast(),
+        let vtable_ptr: *mut FablexPluginVTable = &mut vtable;
+        let status_code = guard_and_time_native_call(
+            mod_id,
+            Some(mod_id_c.as_c_str()),
+            "fablex_plugin_entry",
+            Some(c"fablex_plugin_entry"),
+            perf,
+            || unsafe { entry_fn(host_ptr, vtable_ptr) }.as_i32(),
         );
 
         if status_code != FablexStatus::Ok.as_i32() {
@@ -397,18 +417,14 @@ impl NativePluginManager {
         validate_plugin_vtable_header(mod_id, &vtable)?;
 
         if let Some(on_reg) = vtable.on_register {
-            let reg_fn = unsafe {
-                core::mem::transmute::<
-                    unsafe extern "C" fn(*mut c_void, *const FablexHostApi) -> FablexStatus,
-                    unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32,
-                >(on_reg)
-            };
-            let rc = call_ptr2_guarded(
-                &mod_id_c,
-                c"on_register",
-                Some(reg_fn),
-                vtable.plugin_ctx,
-                host_ptr as *mut c_void,
+            let plugin_ctx = vtable.plugin_ctx;
+            let rc = guard_and_time_native_call(
+                mod_id,
+                Some(mod_id_c.as_c_str()),
+                "on_register",
+                Some(c"on_register"),
+                perf,
+                || unsafe { on_reg(plugin_ctx, host_ptr) }.as_i32(),
             );
             if rc != FablexStatus::Ok.as_i32() {
                 return Err(format!("on_register returned status {rc} for '{mod_id}'"));
@@ -425,22 +441,23 @@ impl NativePluginManager {
     pub fn fire_world_pre_init(&self) {
         self.bind_current_thread();
         let frame = self.frame_counter.load(Ordering::Acquire);
+        let perf = self
+            .host_ctx
+            .as_ref()
+            .map(|c| c.runtime_state.perf.as_ref());
         for plugin in &self.plugins {
             if !self.is_plugin_running(plugin) {
                 continue;
             }
             if let Some(cb) = plugin.vtable.on_world_pre_init {
-                let f = unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                        unsafe extern "C" fn(*mut c_void) -> i32,
-                    >(cb)
-                };
-                let rc = call_ptr1_guarded(
-                    &plugin.mod_id_c,
-                    c"on_world_pre_init",
-                    Some(f),
-                    plugin.vtable.plugin_ctx,
+                let plugin_ctx = plugin.vtable.plugin_ctx;
+                let rc = guard_and_time_native_call(
+                    &plugin.mod_id,
+                    Some(plugin.mod_id_c.as_c_str()),
+                    "on_world_pre_init",
+                    Some(c"on_world_pre_init"),
+                    perf,
+                    || unsafe { cb(plugin_ctx) }.as_i32(),
                 );
                 if rc != FablexStatus::Ok.as_i32() {
                     self.handle_native_fault(
@@ -459,22 +476,23 @@ impl NativePluginManager {
     pub fn fire_world_ready(&self) {
         self.bind_current_thread();
         let frame = self.frame_counter.load(Ordering::Acquire);
+        let perf = self
+            .host_ctx
+            .as_ref()
+            .map(|c| c.runtime_state.perf.as_ref());
         for plugin in &self.plugins {
             if !self.is_plugin_running(plugin) {
                 continue;
             }
             if let Some(cb) = plugin.vtable.on_world_ready {
-                let f = unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                        unsafe extern "C" fn(*mut c_void) -> i32,
-                    >(cb)
-                };
-                let rc = call_ptr1_guarded(
-                    &plugin.mod_id_c,
-                    c"on_world_ready",
-                    Some(f),
-                    plugin.vtable.plugin_ctx,
+                let plugin_ctx = plugin.vtable.plugin_ctx;
+                let rc = guard_and_time_native_call(
+                    &plugin.mod_id,
+                    Some(plugin.mod_id_c.as_c_str()),
+                    "on_world_ready",
+                    Some(c"on_world_ready"),
+                    perf,
+                    || unsafe { cb(plugin_ctx) }.as_i32(),
                 );
                 if rc != FablexStatus::Ok.as_i32() {
                     self.handle_native_fault(
@@ -496,12 +514,28 @@ impl NativePluginManager {
         self.tick_all_at_frame(frame, dt_seconds);
     }
 
-    /// Invokes `on_tick` on every loaded Tier 3 native plugin at explicit runtime `frame`,
-    /// advancing per-plugin supervisors, skipping suspended/quarantined plugins, and detaching
-    /// hooks on quarantine without unloading the DLL (`F-42`).
+    /// Invokes queued frame-thread callbacks and `on_tick` on every loaded Tier 3 native plugin
+    /// at explicit runtime `frame`, advancing per-plugin supervisors, tracking per-plugin frame
+    /// cost (`#291`), skipping suspended/quarantined plugins, and detaching hooks on quarantine
+    /// without unloading the DLL (`F-42`).
     pub fn tick_all_at_frame(&self, frame: u64, dt_seconds: f32) {
         self.bind_current_thread();
         self.frame_counter.store(frame, Ordering::Release);
+        let perf = self
+            .host_ctx
+            .as_ref()
+            .map(|c| c.runtime_state.perf.as_ref());
+
+        if let Some(ref ctx) = self.host_ctx {
+            ctx.runtime_state
+                .frame_queue
+                .set_frame_thread(std::thread::current().id());
+            // Deliver any off-frame `emit_event` calls on the frame thread before ticks run (`#292`).
+            for queued_ev in ctx.runtime_state.frame_queue.drain_events() {
+                let _ = ctx.event_bus.emit(&queued_ev.topic, &queued_ev.payload);
+            }
+        }
+
         for plugin in &self.plugins {
             let resumed = {
                 let mut sup = plugin.supervisor.lock().unwrap_or_else(|e| e.into_inner());
@@ -540,32 +574,67 @@ impl NativePluginManager {
             if !self.is_plugin_running(plugin) {
                 continue;
             }
+
+            // Drain `run_on_frame_thread` callbacks queued for this plugin in FIFO order (`#292`),
+            // through the same guard and timing as `on_tick` (`#291`).
+            if let Some(ref ctx) = self.host_ctx {
+                let tasks = ctx
+                    .runtime_state
+                    .frame_queue
+                    .drain_tasks_for_mod(&plugin.mod_id);
+                for task in tasks {
+                    let cb = task.callback;
+                    let ud = task.user_data;
+                    let _ = guard_and_time_native_call(
+                        &plugin.mod_id,
+                        Some(plugin.mod_id_c.as_c_str()),
+                        "run_on_frame_thread",
+                        Some(c"run_on_frame_thread"),
+                        perf,
+                        || {
+                            unsafe { cb(ud as *mut c_void) };
+                            FablexStatus::Ok.as_i32()
+                        },
+                    );
+                }
+            }
+
             if let Some(on_tick) = plugin.vtable.on_tick {
-                let tick_fn = unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "C" fn(*mut c_void, f32) -> FablexStatus,
-                        unsafe extern "C" fn(*mut c_void, f32) -> i32,
-                    >(on_tick)
-                };
-                let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
-                    fablex_bridge_api::breadcrumbs::Boundary::NativeCallback,
-                    fablex_bridge_api::breadcrumbs::Mark {
-                        mod_ix: plugin.mod_ix,
-                        site: plugin.site_on_tick,
-                        frame: frame as u32,
-                        t_us: fablex_bridge_api::breadcrumbs::now_us(),
-                        arg: 0,
-                    },
-                );
-                let rc = call_tick_guarded(
-                    &plugin.mod_id_c,
-                    c"on_tick",
-                    Some(tick_fn),
-                    plugin.vtable.plugin_ctx,
-                    dt_seconds,
+                let plugin_ctx = plugin.vtable.plugin_ctx;
+                let rc = guard_and_time_native_call(
+                    &plugin.mod_id,
+                    Some(plugin.mod_id_c.as_c_str()),
+                    "on_tick",
+                    Some(c"on_tick"),
+                    perf,
+                    || unsafe { on_tick(plugin_ctx, dt_seconds) }.as_i32(),
                 );
                 if rc != FablexStatus::Ok.as_i32() {
                     self.handle_native_fault(plugin, "on_tick", rc, Fault::NativeStatus, frame);
+                }
+            }
+
+            if let Some(tracker) = perf {
+                if let Some(avg_ms) = tracker.finish_frame_for_mod(&plugin.mod_id) {
+                    let msg = format!(
+                        "Native plugin '{}' is slow (avg {:.2} ms/frame); not throttled — run `perf` in the console for breakdown",
+                        plugin.mod_id, avg_ms
+                    );
+                    warn!(
+                        code = "FX-W413",
+                        mod_id = %plugin.mod_id,
+                        avg_ms,
+                        "{msg}"
+                    );
+                    if let Some(ref notices) = self.notices {
+                        notices.push(
+                            "FX-W413",
+                            Some(plugin.mod_id.clone()),
+                            NoticeSeverity::Warn,
+                            msg,
+                            frame,
+                        );
+                    }
                 }
             }
         }
@@ -649,6 +718,9 @@ impl NativePluginManager {
                 );
                 // Rule 5: stop calling and detach every registration + detour, keeping the DLL
                 // mapped in memory (`plugin.library` is NOT dropped).
+                if let Some(ref ctx) = self.host_ctx {
+                    ctx.runtime_state.frame_queue.drop_mod(&plugin.mod_id);
+                }
                 self.detach_mod_subscriptions(&plugin.mod_id);
                 crate::addressing::unhook_mod(&plugin.mod_id);
                 let msg = format!(
@@ -675,6 +747,10 @@ impl NativePluginManager {
     /// Unloads all Tier 3 native plugins in reverse load order (`on_unload` -> library unload).
     pub fn unload_all(&mut self) {
         self.bind_current_thread();
+        // At shutdown nothing queued via `run_on_frame_thread` or off-frame `emit_event` runs (`#292`).
+        if let Some(ref ctx) = self.host_ctx {
+            ctx.runtime_state.frame_queue.clear_all();
+        }
         while let Some(plugin) = self.plugins.pop() {
             self.unload_one(plugin);
         }
@@ -683,6 +759,10 @@ impl NativePluginManager {
     /// Unloads every plugin belonging to `mod_id` (reverse load order), leaving the others.
     pub fn unload_mod(&mut self, mod_id: &str) {
         self.bind_current_thread();
+        if let Some(ref ctx) = self.host_ctx {
+            ctx.runtime_state.frame_queue.drop_mod(mod_id);
+            ctx.runtime_state.perf.remove_mod(mod_id);
+        }
         let mut idx = self.plugins.len();
         while idx > 0 {
             idx -= 1;
@@ -694,6 +774,9 @@ impl NativePluginManager {
     }
 
     fn unload_one(&self, mut plugin: LoadedNativePlugin) {
+        if let Some(ref ctx) = self.host_ctx {
+            ctx.runtime_state.frame_queue.drop_mod(&plugin.mod_id);
+        }
         let quarantined = plugin
             .supervisor
             .lock()
@@ -705,19 +788,23 @@ impl NativePluginManager {
         self.detach_mod_interfaces(&plugin.mod_id);
         if !quarantined {
             if let Some(on_unload) = plugin.vtable.on_unload {
-                let unload_fn = unsafe {
-                    core::mem::transmute::<
-                        unsafe extern "C" fn(*mut c_void) -> FablexStatus,
-                        unsafe extern "C" fn(*mut c_void) -> i32,
-                    >(on_unload)
-                };
-                let _ = call_ptr1_guarded(
-                    &plugin.mod_id_c,
-                    c"on_unload",
-                    Some(unload_fn),
-                    plugin.vtable.plugin_ctx,
+                let plugin_ctx = plugin.vtable.plugin_ctx;
+                let perf = self
+                    .host_ctx
+                    .as_ref()
+                    .map(|c| c.runtime_state.perf.as_ref());
+                let _ = guard_and_time_native_call(
+                    &plugin.mod_id,
+                    Some(plugin.mod_id_c.as_c_str()),
+                    "on_unload",
+                    Some(c"on_unload"),
+                    perf,
+                    || unsafe { on_unload(plugin_ctx) }.as_i32(),
                 );
             }
+        }
+        if let Some(ref ctx) = self.host_ctx {
+            ctx.runtime_state.perf.remove_mod(&plugin.mod_id);
         }
         // Drop subscriptions before the library goes away so nothing calls into unloaded code.
         self.detach_mod_subscriptions(&plugin.mod_id);
@@ -729,11 +816,6 @@ impl NativePluginManager {
             }
         }
         drop(plugin);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn host_api_for_tests(&self) -> &FablexHostApi {
-        self.host_api.as_deref().expect("host api")
     }
 
     /// The unload path's first step (interfaces and leases), for tests without a DLL.
@@ -859,133 +941,6 @@ fn format_plugin_load_error(
     msg
 }
 
-/// What FableExt's C guard returns for a missing callback; Sledgehammer's guards take a
-/// function, so the loader returns the same value itself.
-#[cfg(windows)]
-const NULL_CALLBACK_STATUS: i32 = -1;
-
-/// Native plugin calls go through Sledgehammer's SEH guard (`sh_seh_*`) on
-/// `[core] runtime = "sledgehammer"`, so faults reach Sledgehammer's crashwatch, and
-/// through FableExt's own (`fablex_seh_*`) otherwise.
-#[cfg(windows)]
-fn sledgehammer_guards() -> bool {
-    crate::core_runtime::active_runs_on_sledgehammer(crate::SledgehammerPart::Seh)
-}
-
-fn call_ptr1_guarded(
-    mod_id_c: &CString,
-    site_c: &std::ffi::CStr,
-    func: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
-    ctx: *mut c_void,
-) -> i32 {
-    let mod_ix = fablex_bridge_api::breadcrumbs::mod_index(mod_id_c.to_str().unwrap_or(""));
-    let site = fablex_bridge_api::breadcrumbs::intern_site(site_c.to_str().unwrap_or("native"));
-    let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
-        fablex_bridge_api::breadcrumbs::Boundary::NativeCallback,
-        fablex_bridge_api::breadcrumbs::Mark {
-            mod_ix,
-            site,
-            frame: fablex_bridge_api::breadcrumbs::current_frame(),
-            t_us: fablex_bridge_api::breadcrumbs::now_us(),
-            arg: 0,
-        },
-    );
-    #[cfg(windows)]
-    {
-        if sledgehammer_guards() {
-            let Some(f) = func else {
-                return NULL_CALLBACK_STATUS;
-            };
-            // SAFETY: `f` is the plugin's own callback for `ctx`, as on the fablex path.
-            return unsafe { sledgehammer_seh::call_ptr1(mod_id_c, site_c, f, ctx) };
-        }
-        unsafe { fablex_seh_call_ptr1(mod_id_c.as_ptr(), site_c.as_ptr(), func, ctx) }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (mod_id_c, site_c);
-        match func {
-            Some(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { f(ctx) }))
-                .unwrap_or(FablexStatus::ErrInternal.as_i32()),
-            None => FablexStatus::Ok.as_i32(),
-        }
-    }
-}
-
-fn call_ptr2_guarded(
-    mod_id_c: &CString,
-    site_c: &std::ffi::CStr,
-    func: Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32>,
-    arg0: *mut c_void,
-    arg1: *mut c_void,
-) -> i32 {
-    let mod_ix = fablex_bridge_api::breadcrumbs::mod_index(mod_id_c.to_str().unwrap_or(""));
-    let site = fablex_bridge_api::breadcrumbs::intern_site(site_c.to_str().unwrap_or("native"));
-    let _crumb = fablex_bridge_api::breadcrumbs::CrumbGuard::enter_global(
-        fablex_bridge_api::breadcrumbs::Boundary::NativeCallback,
-        fablex_bridge_api::breadcrumbs::Mark {
-            mod_ix,
-            site,
-            frame: fablex_bridge_api::breadcrumbs::current_frame(),
-            t_us: fablex_bridge_api::breadcrumbs::now_us(),
-            arg: 0,
-        },
-    );
-    #[cfg(windows)]
-    {
-        if sledgehammer_guards() {
-            let Some(f) = func else {
-                return NULL_CALLBACK_STATUS;
-            };
-            // SAFETY: `f` is the plugin's own callback for these arguments.
-            return unsafe { sledgehammer_seh::call_ptr2(mod_id_c, site_c, f, arg0, arg1) };
-        }
-        unsafe { fablex_seh_call_ptr2(mod_id_c.as_ptr(), site_c.as_ptr(), func, arg0, arg1) }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (mod_id_c, site_c);
-        match func {
-            Some(f) => {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { f(arg0, arg1) }))
-                    .unwrap_or(FablexStatus::ErrInternal.as_i32())
-            }
-            None => FablexStatus::Ok.as_i32(),
-        }
-    }
-}
-
-fn call_tick_guarded(
-    mod_id_c: &CString,
-    site_c: &std::ffi::CStr,
-    func: Option<unsafe extern "C" fn(*mut c_void, f32) -> i32>,
-    ctx: *mut c_void,
-    dt_seconds: f32,
-) -> i32 {
-    #[cfg(windows)]
-    {
-        if sledgehammer_guards() {
-            let Some(f) = func else {
-                return NULL_CALLBACK_STATUS;
-            };
-            // SAFETY: `f` is the plugin's own tick callback for `ctx`.
-            return unsafe { sledgehammer_seh::call_tick(mod_id_c, site_c, f, ctx, dt_seconds) };
-        }
-        unsafe { fablex_seh_call_tick(mod_id_c.as_ptr(), site_c.as_ptr(), func, ctx, dt_seconds) }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (mod_id_c, site_c);
-        match func {
-            Some(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                f(ctx, dt_seconds)
-            }))
-            .unwrap_or(FablexStatus::ErrInternal.as_i32()),
-            None => FablexStatus::Ok.as_i32(),
-        }
-    }
-}
-
 /// Validates a plugin-populated `FablexPluginVTable` header (`struct_size` >= `MIN_REQUIRED_SIZE`
 /// and `abi_major` / `abi_minor` compatibility).
 pub(crate) fn validate_plugin_vtable_header(
@@ -1020,30 +975,6 @@ pub(crate) fn validate_plugin_vtable_header(
             FABLEX_ABI_MINOR
         )),
     }
-}
-
-/// Invokes an arbitrary host -> native plugin callback closure under `CrumbGuard` + C SEH
-/// attribution (`fablex_seh_call_ptr1` or `sledgehammer_seh::call_ptr1` on Windows).
-pub(crate) fn call_closure_seh_guarded<F: FnOnce() -> i32>(
-    mod_id_c: &CString,
-    site_c: &std::ffi::CStr,
-    f: F,
-) -> i32 {
-    unsafe extern "C" fn trampoline<F: FnOnce() -> i32>(raw: *mut c_void) -> i32 {
-        if raw.is_null() {
-            return FablexStatus::ErrInternal.as_i32();
-        }
-        // SAFETY: `raw` points to stack-owned `Option<F>` valid for this single synchronous call.
-        let slot = unsafe { &mut *raw.cast::<Option<F>>() };
-        let Some(cb) = slot.take() else {
-            return FablexStatus::ErrInternal.as_i32();
-        };
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(cb))
-            .unwrap_or(FablexStatus::ErrInternal.as_i32())
-    }
-    let mut slot: Option<F> = Some(f);
-    let slot_ptr: *mut Option<F> = &mut slot;
-    call_ptr1_guarded(mod_id_c, site_c, Some(trampoline::<F>), slot_ptr.cast())
 }
 
 pub(crate) fn catch_host_status<F: FnOnce() -> FablexStatus>(f: F) -> FablexStatus {
@@ -1124,21 +1055,49 @@ unsafe extern "C" fn host_emit_event(
         let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        if let Err(st) = ctx.interop_state.check_frame_thread() {
-            return st;
-        }
         let Ok(topic_str) = (unsafe { topic.as_str() }) else {
             return FablexStatus::ErrInvalidArg;
         };
         let Ok(payload_str) = (unsafe { json_payload.as_str() }) else {
             return FablexStatus::ErrInvalidArg;
         };
+        if topic_str.is_empty() {
+            return FablexStatus::ErrInvalidArg;
+        }
         let payload: serde_json::Value = serde_json::from_str(payload_str)
             .unwrap_or_else(|_| serde_json::Value::String(payload_str.to_string()));
+        // If called off the frame thread, queue onto the frame thread so Lua and native
+        // subscribers never execute on a plugin's worker thread (`#292`).
+        if ctx.interop_state.check_frame_thread().is_err() {
+            return ctx
+                .runtime_state
+                .frame_queue
+                .enqueue_event(topic_str.to_owned(), payload);
+        }
         match ctx.event_bus.emit(topic_str, &payload) {
             Ok(_) => FablexStatus::Ok,
             Err(_) => FablexStatus::ErrInvalidArg,
         }
+    })
+}
+
+unsafe extern "C" fn host_run_on_frame_thread(
+    host_ctx: *mut c_void,
+    mod_id: FablexStr,
+    callback: FablexFrameTaskFn,
+    user_data: *mut c_void,
+) -> FablexStatus {
+    // Callable from any thread (`#292`); only the panic guard applies, not frame affinity.
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        ctx.runtime_state
+            .frame_queue
+            .enqueue_task(mod_str, callback, user_data)
     })
 }
 
@@ -1160,32 +1119,41 @@ unsafe extern "C" fn host_subscribe_event(
         let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
             return FablexStatus::ErrInvalidArg;
         };
-        let Ok(mod_id_c) = CString::new(mod_str) else {
-            return FablexStatus::ErrInvalidArg;
-        };
         let Ok(topic_str) = (unsafe { topic.as_str() }) else {
             return FablexStatus::ErrInvalidArg;
         };
         let Some(func) = cb else {
             return FablexStatus::ErrInvalidArg;
         };
+        let mod_owned = mod_str.to_owned();
+        let mod_c = sanitize_cstr(mod_str);
         let topic_owned = topic_str.to_string();
+        let site_owned = format!("event:{topic_owned}");
+        let site_c = sanitize_cstr(&site_owned);
+        let perf = Arc::clone(&ctx.runtime_state.perf);
         let ud = user_data as usize;
         let Ok(sub_id) = ctx.event_bus.subscribe(
             mod_str,
             topic_str,
             Arc::new(move |_topic, payload| {
                 let json = payload.to_string();
-                let _ = call_closure_seh_guarded(&mod_id_c, c"event_callback", || {
-                    unsafe {
-                        func(
-                            ud as *mut c_void,
-                            FablexStr::from_str(&topic_owned),
-                            FablexStr::from_str(&json),
-                        );
-                    }
-                    0
-                });
+                let _ = guard_and_time_native_call(
+                    &mod_owned,
+                    Some(mod_c.as_c_str()),
+                    &site_owned,
+                    Some(site_c.as_c_str()),
+                    Some(perf.as_ref()),
+                    || {
+                        unsafe {
+                            func(
+                                ud as *mut c_void,
+                                FablexStr::from_str(&topic_owned),
+                                FablexStr::from_str(&json),
+                            );
+                        }
+                        FablexStatus::Ok.as_i32()
+                    },
+                );
             }),
         ) else {
             return FablexStatus::ErrInvalidArg;
@@ -1456,6 +1424,7 @@ mod interop_tests {
             pipelines: Arc::new(fablex_scene::PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            runtime_state: crate::native_runtime::NativeRuntimeSupport::default(),
             actuator: None,
         });
         (mgr, interop)
@@ -1812,6 +1781,7 @@ mod config_merge_tests {
             pipelines: Arc::new(PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            runtime_state: crate::native_runtime::NativeRuntimeSupport::default(),
             actuator: None,
         });
         mgr.set_notices(Arc::clone(&notices));
@@ -1910,6 +1880,7 @@ mod config_merge_tests {
             pipelines: Arc::new(PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            runtime_state: crate::native_runtime::NativeRuntimeSupport::default(),
             actuator: Some(Arc::new(move |m, n, a| sh.actuate(m, n, a))),
         });
 
@@ -2070,6 +2041,7 @@ mod config_merge_tests {
             pipelines: Arc::new(PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            runtime_state: crate::native_runtime::NativeRuntimeSupport::default(),
             actuator: Some(Arc::new(|_, _, _| panic!("simulated actuator panic"))),
         });
         let api: FablexHostApi = *mgr.host_api_for_tests();
@@ -2127,11 +2099,13 @@ mod config_merge_tests {
                 FablexStatus::ErrBufferTooSmall
             );
 
-            // Frame-thread-only calls must fail closed with ErrConflict off-thread.
+            // Off-thread `emit_event` is queued for the frame thread instead of rejected (`#292`).
             assert_eq!(
                 unsafe { (api_copy.emit_event.unwrap())(ctx, s("worker_mod"), s("t"), s("{}")) },
-                FablexStatus::ErrConflict
+                FablexStatus::Ok
             );
+
+            // Frame-thread-only calls must fail closed with ErrConflict off-thread.
             assert_eq!(
                 unsafe {
                     (api_copy.cosave_get.unwrap())(

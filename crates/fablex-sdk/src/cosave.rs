@@ -2097,13 +2097,18 @@ impl CoSaveStore {
         }
     }
 
-    /// Atomically persists this co-save store to `path` via sibling temp + sync + rename.
-    pub fn save_to_file(&self, path: &Path) -> Result<(), CoSaveError> {
-        let bytes = self.to_bytes()?;
-        atomic_write_file(path, &bytes).map_err(|source| CoSaveError::Io {
+    /// Atomically persists pre-serialized co-save `bytes` to `path` via sibling temp + sync + rename.
+    pub fn write_bytes_to_file(path: &Path, bytes: &[u8]) -> Result<(), CoSaveError> {
+        atomic_write_file(path, bytes).map_err(|source| CoSaveError::Io {
             path: path.to_path_buf(),
             source,
         })
+    }
+
+    /// Atomically persists this co-save store to `path` via sibling temp + sync + rename.
+    pub fn save_to_file(&self, path: &Path) -> Result<(), CoSaveError> {
+        let bytes = self.to_bytes()?;
+        Self::write_bytes_to_file(path, &bytes)
     }
 
     /// Loads the `<save_slot>.fablex` sidecar paired with `save_path`.

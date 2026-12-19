@@ -1207,6 +1207,16 @@
     "audience": "author"
   },
   {
+    "code": "FX-W118",
+    "title": "A mod's settings translation has a problem",
+    "meaning": "A translated settings file (`config.ui.<lang>.toml`) names a setting the mod does not have, or cannot be read. The unknown text is ignored and the menu falls back to the mod's own wording. Nothing else changes.",
+    "player_steps": [
+      "Nothing to do as a player."
+    ],
+    "author_fix": "Remove stale keys from the translation file or add the matching setting in config.ui.toml, and fix any TOML syntax errors.",
+    "audience": "author"
+  },
+  {
     "code": "FX-W405",
     "title": "A native plugin's error was handled, so it is not blamed",
     "meaning": "A native plugin hit an error, but the game or FableExt handled it and kept running. FableExt no longer blames that plugin, so a later, unrelated crash is not pinned on it.",

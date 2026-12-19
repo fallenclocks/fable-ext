@@ -488,7 +488,7 @@ fn enqueue_active_raw(line: String) {
 /// Flushes all queued log lines to disk, waiting up to [`FLUSH_TIMEOUT`].
 ///
 /// Safe to call from shutdown and process exit paths.
-pub(crate) fn flush_active() {
+pub fn flush_active() {
     let tx = {
         let slot = active_slot().lock().unwrap_or_else(|e| e.into_inner());
         slot.as_ref().map(|s| s.tx.clone())

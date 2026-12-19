@@ -17,6 +17,7 @@ mod bindings;
 mod character;
 mod character_lua;
 pub mod codegen;
+mod config_writer;
 pub mod console;
 mod content_lua;
 pub mod deprecation;
@@ -57,7 +58,9 @@ pub const WORKSPACE_DEPS: &[&str] = &[
 pub use api_json::{generate_api_json, lua_api, LuaApi};
 pub use character::CharacterStats;
 pub use codegen::generate_luals_stubs;
-pub use console::{Console, ConsoleView, IdEntry, IdSource, IdStatus};
+pub use console::{
+    Console, ConsoleView, IdEntry, IdSource, IdStatus, NativePerfEntry, NativePerfSource,
+};
 pub use deprecation::{Deprecation, DEPRECATED_LUA_API};
 pub use events::{
     ActorFilter, ActorSubject, EventBus, EventEmitError, EventHandlerFn, MAX_EVENT_DISPATCH_DEPTH,

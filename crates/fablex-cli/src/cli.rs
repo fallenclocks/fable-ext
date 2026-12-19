@@ -9,7 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[command(
     name = "fablex",
     version = crate::CLI_VERSION,
-    about = "Unified FableExt CLI (new, run, check, inspect, pack, texture, patch-gen, bisect, lock, save, doctor, explain, api)",
+    about = "Unified FableExt CLI (new, run, check, inspect, pack, install, mods, texture, patch-gen, bisect, lock, save, doctor, explain, api)",
     propagate_version = true
 )]
 pub struct Cli {
@@ -35,6 +35,10 @@ pub enum Commands {
     Inspect(InspectArgs),
     /// Run preflight validation and package a mod into a Nexus/MO2-ready `.zip` archive.
     Pack(PackArgs),
+    /// Install one or more mod archives/folders (or an ID table) into `FableExtMods/`.
+    Install(InstallArgs),
+    /// List, switch on/off, or remove installed mods in `FableExtMods/`.
+    Mods(ModsArgs),
     /// Generate or drift-check `sdk-types/fablex_sdk.h`, `fablex_api.lua` and `fablex_api.json`.
     Codegen(CodegenArgs),
     /// Validate, scan and regenerate the address library ID table (`fablex-ids.json`).
@@ -1261,5 +1265,68 @@ pub enum MeshCommand {
     Sample {
         /// Folder to write `sample_body.modelbin` and `sample_body.reference.json` into.
         dir: PathBuf,
+    },
+}
+
+/// Arguments for `fablex install`.
+#[derive(Debug, Clone, Args)]
+pub struct InstallArgs {
+    /// One or more mod `.zip` archives, unpacked mod folders, or a `fablex-ids.json` table/zip.
+    #[arg(required = true, value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
+    /// Path to the Fable game folder (or `FableExtMods/`). Auto-detected when omitted.
+    #[arg(long, value_name = "DIR")]
+    pub game_dir: Option<PathBuf>,
+    /// Skip interactive confirmation prompts (for scripts and automation).
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+    /// Allow replacing an existing mod folder that lacks `.fablex-install.json`.
+    #[arg(long)]
+    pub force: bool,
+}
+
+/// Arguments for `fablex mods`.
+#[derive(Debug, Clone, Args)]
+pub struct ModsArgs {
+    /// Optional subcommand (`list`, `on`, `off`, `remove`). Defaults to `list`.
+    #[command(subcommand)]
+    pub command: Option<ModsCommand>,
+    /// Path to the Fable game folder (or `FableExtMods/`). Auto-detected when omitted.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub game_dir: Option<PathBuf>,
+    /// Emit machine-readable JSON when listing mods.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Subcommands for `fablex mods`.
+#[derive(Debug, Clone, Subcommand)]
+pub enum ModsCommand {
+    /// List all installed mods, their trust labels, on/off states, and load status.
+    List {
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Switch an installed mod ON (removes it from `_config/fablex_mods.json` `off`).
+    On {
+        /// `mod_id` to switch on.
+        mod_id: String,
+    },
+    /// Switch an installed mod OFF (keeps its files and co-save data; applies on next start).
+    Off {
+        /// `mod_id` to switch off.
+        mod_id: String,
+    },
+    /// Move an installed mod folder to the Recycle Bin (keeps `_config/<mod_id>.toml`).
+    Remove {
+        /// `mod_id` to remove.
+        mod_id: String,
+        /// Allow removing a folder that lacks `.fablex-install.json`.
+        #[arg(long)]
+        force: bool,
+        /// Skip the confirmation prompt.
+        #[arg(short = 'y', long)]
+        yes: bool,
     },
 }

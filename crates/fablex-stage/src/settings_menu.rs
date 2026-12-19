@@ -325,6 +325,7 @@ pub enum MenuInstallOutcome {
 pub fn install_from_config(
     mods_dir: &Path,
     overlay_enabled: bool,
+    ui_language: Option<&str>,
     bridge: &ForzaTechBridge,
     script_host: &Arc<ScriptHost>,
     catalog: Vec<ModCatalogEntry>,
@@ -335,7 +336,10 @@ pub fn install_from_config(
     let root = fs::read_to_string(mods_dir.join("_config").join("fablex.toml"))
         .ok()
         .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
-    let (options, warning) = MenuOptions::from_fablex_toml(root.as_ref());
+    let (mut options, warning) = MenuOptions::from_fablex_toml(root.as_ref());
+    if options.language.is_none() {
+        options.language = ui_language.map(str::to_owned);
+    }
     if !overlay_enabled {
         return (MenuInstallOutcome::OverlayOff, warning);
     }

@@ -226,7 +226,9 @@ pub(crate) struct HostShared {
     /// Number of diagnostics removed by `take_diagnostics`. Only changed while the
     /// `diagnostics` lock is held, so `drained + len` is a monotonic sequence number.
     pub diagnostics_drained: std::sync::atomic::AtomicU64,
-    pub(crate) logs: Mutex<BoundedLogBuffer>,
+    pub(crate) logs: Arc<Mutex<BoundedLogBuffer>>,
+    /// Coalescing background settings override writer (`#290`).
+    pub(crate) config_writer: crate::config_writer::ConfigWriteQueue,
     pub addressing: RwLock<Option<Arc<dyn fablex_addrlib::Addressing>>>,
     /// Game-time clock for timers and tasks, in microseconds. Advanced by each frame's
     /// `dt`, so it stops while the game is not presenting frames.
@@ -267,6 +269,8 @@ pub(crate) struct HostShared {
     pub off_frame_warned: Mutex<BTreeSet<(String, String)>>,
     /// `(mod_id, id)` pairs that already logged an overlapping Lua hook warning (`#270`).
     pub overlap_hook_warned: Mutex<BTreeSet<(String, String)>>,
+    /// Active UI language tag for localized `config.ui.<lang>.toml` sidecars (`#285`).
+    pub ui_language: RwLock<Option<String>>,
 }
 
 impl HostShared {
@@ -293,6 +297,37 @@ impl HostShared {
             Arc::clone(&engine_bridge),
             Arc::clone(&cosave),
         ));
+        let logs = Arc::new(Mutex::new(BoundedLogBuffer::default()));
+        let logs_for_writer = Arc::clone(&logs);
+        let config_writer = crate::config_writer::ConfigWriteQueue::new(Arc::new(
+            move |mod_id, level, message| {
+                match level {
+                    "trace" => {
+                        tracing::trace!(target: "fablex_lua_mod_log", mod_id, %message, "fablex.config")
+                    }
+                    "debug" => {
+                        tracing::debug!(target: "fablex_lua_mod_log", mod_id, %message, "fablex.config")
+                    }
+                    "info" => {
+                        tracing::info!(target: "fablex_lua_mod_log", mod_id, %message, "fablex.config")
+                    }
+                    "warn" => {
+                        tracing::warn!(target: "fablex_lua_mod_log", mod_id, %message, "fablex.config")
+                    }
+                    _ => {
+                        tracing::error!(target: "fablex_lua_mod_log", mod_id, %message, "fablex.config")
+                    }
+                }
+                logs_for_writer
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(ScriptLogEntry {
+                        mod_id: mod_id.to_owned(),
+                        level,
+                        message,
+                    });
+            },
+        ));
         Self {
             engine_bridge,
             multiplexer,
@@ -308,7 +343,8 @@ impl HostShared {
             save_disabled: RwLock::new(BTreeSet::new()),
             diagnostics: Mutex::new(Vec::new()),
             diagnostics_drained: std::sync::atomic::AtomicU64::new(0),
-            logs: Mutex::new(BoundedLogBuffer::default()),
+            logs,
+            config_writer,
             addressing: RwLock::new(None),
             clock_us: AtomicU64::new(0),
             soft_overruns: Mutex::new(Vec::new()),
@@ -327,6 +363,7 @@ impl HostShared {
             hook_costs: Mutex::new(HashMap::new()),
             off_frame_warned: Mutex::new(BTreeSet::new()),
             overlap_hook_warned: Mutex::new(BTreeSet::new()),
+            ui_language: RwLock::new(None),
         }
     }
 

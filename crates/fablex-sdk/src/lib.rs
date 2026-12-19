@@ -12,10 +12,13 @@
 //! that is (today `Present`, switchable to `game.update` via `[boot] tick_source`).
 //!
 //! Native function detours installed with [`HostApi::hook_install`] run on **whichever game
-//! thread invokes the hooked function**. Off the frame thread, only [`HostApi::log`] and
-//! read-only queries (`resolve_id`, `resolve_field`, `build_info_json`, `config_toml`,
-//! `has_capability`, `query_interface`) are safe to call directly; frame-thread-only operations
-//! return `FablexStatus::ErrConflict` off-thread.
+//! thread invokes the hooked function**. Off the frame thread, [`HostApi::log`],
+//! [`HostApi::run_on_frame_thread`] (or [`KeptHost::run_on_frame_thread`]) and read-only queries
+//! (`resolve_id`, `resolve_field`, `build_info_json`, `config_toml`, `has_capability`,
+//! `query_interface`) are safe to call directly. Calling [`HostApi::emit_event`] from another
+//! thread queues delivery onto the frame thread instead of invoking subscribers in place. Other
+//! frame-thread-only operations return `FablexStatus::ErrConflict` off-thread; marshal that work
+//! back to the frame thread with [`HostApi::run_on_frame_thread`].
 
 #![deny(missing_docs)]
 
@@ -53,8 +56,10 @@ pub use config_path::{
     changed_leaf_keys, diff_against_defaults, get_dotted, set_dotted, ConfigPathError,
 };
 pub use config_ui::{
-    ConfigUiDocument, ConfigUiError, ConfigUiIssue, ConfigValueError, Setting, SettingKind,
-    CONFIG_UI_FILE_NAME, CONFIG_UI_SCHEMA_VERSION,
+    detect_system_language, language_fallback_chain, normalize_language_tag, ConfigUiDocument,
+    ConfigUiError, ConfigUiIssue, ConfigUiTranslation, ConfigValueError, Setting, SettingKind,
+    SettingTranslation, TextTranslation, CONFIG_UI_FILE_NAME, CONFIG_UI_SCHEMA_VERSION,
+    CONFIG_UI_TRANSLATION_PREFIX,
 };
 pub use cosave::{
     cosave_path_for_save, crc32_ieee, validate_cosave_slug, validate_namespaced_key, ActorCoSave,

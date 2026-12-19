@@ -1,6 +1,6 @@
 ---
 title: CLI Reference (fablex)
-description: Command reference for fablex new, run, dev, check, inspect, mesh, pack, codegen, recon, addrlib, explore, doctor, explain and api.
+description: Command reference for fablex new, run, dev, check, inspect, mesh, pack, install, mods, codegen, recon, addrlib, explore, doctor, explain and api.
 ---
 
 The `fablex` executable (`crates/fablex-cli`) is the cross-platform developer and CI tool for FableExt.
@@ -174,6 +174,35 @@ fablex pack <mod_dir> [--out <zip_path>] [--fomod]
 ```
 
 Passing `--fomod` generates standard `fomod/info.xml` and `fomod/ModuleConfig.xml` metadata compatible with Mod Organizer 2 and Vortex.
+
+## `fablex install`
+
+Install one or more mod `.zip` archives, unpacked mod folders, or a standalone ID table (`fablex-ids.json`) directly into `FableExtMods/` (powered by `crates/fablex-install`, shared with `FableExt Mods.exe`):
+
+```bash
+fablex install <zip_or_folder>... [--game-dir <dir>] [--yes] [--force]
+```
+
+- Auto-detects the game folder the same way `fablex doctor` does (`--game-dir` overrides it).
+- Unpacks safely into `FableExtMods/_incoming/<random>/` with path-traversal, reserved-device-name, symlink, case-collision, entry-count, byte-size, and compression-ratio guards, copies Mark of the Web onto extracted `.dll` files, runs the full scene check against installed mods, prints each mod's trust label (`sandboxed`, `game memory access`, `native`), and prompts before moving into `FableExtMods/<mod_id>/` (`--yes` skips the prompt).
+- On updates, sends the previous folder to the Windows Recycle Bin and preserves `_config/<mod_id>.toml`.
+- Refuses to overwrite a folder without `.fablex-install.json` (for example one deployed by a mod manager or copied by hand) unless `--force` is passed, and refuses while the game is running (`FableExtMods/_runtime/running.lock`).
+- Recognizes standalone ID table zips (`FableExtMods/_bin/fablex-ids.json`), refuses the FableExt runtime zip with unpack instructions, ignores layout-only `fomod/` folders, and refuses choice FOMODs or `.7z`/`.rar` archives with clear instructions.
+
+## `fablex mods`
+
+List, switch on/off, or remove installed mods in `FableExtMods/`:
+
+```bash
+fablex mods [list] [--game-dir <dir>] [--json]
+fablex mods on <mod_id> [--game-dir <dir>]
+fablex mods off <mod_id> [--game-dir <dir>]
+fablex mods remove <mod_id> [--game-dir <dir>] [--force] [--yes]
+```
+
+- `list` (the default) prints every installed mod's version, trust label, built-in/external installer status, effective state (`on`, `off (player)`, `off (manager)`, `off (omitted)`, or `not loaded`), and any blocking FX code. Pass `--json` for structured output.
+- `on` / `off` updates `FableExtMods/_config/fablex_mods.json` atomically. Switching works even while the game is running (changes apply on the next start), and switched-off mods keep their co-save data intact.
+- `remove` sends the mod folder to the Windows Recycle Bin while keeping `_config/<mod_id>.toml`. Refuses while the game is running or when `.fablex-install.json` is missing (unless `--force` is passed).
 
 ## `fablex codegen`
 

@@ -135,9 +135,11 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Every config key as one table.\n\
          ---@return table<string, FablexJsonValue>\n\
          function FablexConfig.get_all() end\n\n\
-         --- Stores a value (dotted keys allowed) and saves it to the player's override file.\n\
+         --- Stores a value in memory (dotted keys allowed), emits `config.changed`, and queues it\n\
+         --- for the debounced background writer (saved shortly after the call, not during it).\n\
          --- Keys declared in config.ui.toml are checked and clamped; nil resets to the default.\n\
-         --- Raises an error for a value of the wrong type. Returns the value actually stored.\n\
+         --- Raises an error for a value of the wrong type; disk write failures log FX-W414 once\n\
+         --- while keeping the value in memory. Returns the value actually stored.\n\
          ---@param key string\n\
          ---@param value FablexJsonValue\n\
          ---@return FablexJsonValue stored\n\
@@ -861,8 +863,10 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@return integer id pass to `fablex.cancel`\n\
          function fablex.every(seconds, callback) end\n\n\
          ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.\n\
-         ---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,\n\
-         ---so heavy work can be spread across frames instead of stalling one.\n\
+         ---Long loops belong in a task: reaching `max_instructions_per_tick` inside a task pauses\n\
+         ---it cooperatively until the next frame (with no FX-W410 warning or strike) whenever Lua\n\
+         ---can yield; other handlers of the same mod may run in between. Inside it, `fablex.yield()`\n\
+         ---waits for the next frame and `fablex.wait(s)` waits for `s` seconds.\n\
          ---@param fn fun()\n\
          ---@return integer id pass to `fablex.cancel`\n\
          function fablex.task(fn) end\n\n\

@@ -477,6 +477,8 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
             let Some(vm_ref) = weak_vm.upgrade() else {
                 return Ok(false);
             };
+            // #290: flush pending debounced writes before reading the override file from disk.
+            host_c.config_writer.flush_mod(&vm_ref.mod_id);
             let loaded = load_effective_config_map(
                 vm_ref.mod_dir.as_deref(),
                 host_c.config_override_dir.as_deref(),

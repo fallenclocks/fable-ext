@@ -9,8 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use fablex_sdk::{
-    changed_leaf_keys, diff_against_defaults, get_dotted, save_user_config_override, set_dotted,
-    ConfigPathError, ConfigUiDocument, ConfigValueError,
+    changed_leaf_keys, diff_against_defaults, get_dotted, set_dotted, ConfigPathError,
+    ConfigUiDocument, ConfigValueError,
 };
 use serde::Serialize;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
@@ -93,9 +93,10 @@ pub(crate) struct ModConfigSource {
 }
 
 impl ModConfigSource {
-    /// Reads `config.defaults.toml` and `config.ui.toml`. A missing or broken file leaves
-    /// that part empty: `fablex check` reports broken files to the author.
-    pub fn load(mod_dir: Option<&Path>) -> Self {
+    /// Reads `config.defaults.toml` and `config.ui.toml` (plus an optional `config.ui.<lang>.toml`
+    /// translation sidecar when `lang` is set, `#285`). A missing or broken file leaves that part
+    /// empty: `fablex check` reports broken files to the author.
+    pub fn load_with_language(mod_dir: Option<&Path>, lang: Option<&str>) -> Self {
         let Some(dir) = mod_dir else {
             return Self::default();
         };
@@ -103,7 +104,7 @@ impl ModConfigSource {
             Ok(JsonValue::Object(m)) => m,
             _ => JsonMap::new(),
         };
-        let ui = match ConfigUiDocument::load(dir) {
+        let ui = match ConfigUiDocument::load_localized(dir, lang) {
             Ok(Some(doc)) if doc.validate_structure().is_empty() => Some(Arc::new(doc)),
             Ok(Some(_)) => {
                 tracing::warn!(
@@ -163,10 +164,11 @@ pub(crate) fn apply_config_change(
         }
         if let Some(ref dir) = shared.config_override_dir {
             let diff = diff_against_defaults(&guard, &vm.config_source.defaults);
-            if let Err(e) = save_user_config_override(dir, &vm.mod_id, &JsonValue::Object(diff)) {
-                let _ = set_dotted(&mut guard, key, old.clone().unwrap_or(JsonValue::Null));
-                return Err(ConfigSetError::Save(e.to_string()));
-            }
+            // #290: enqueue onto the debounced background writer instead of flushing synchronously
+            // on the frame thread. Write errors log FX-W414 once and keep the value in memory.
+            shared
+                .config_writer
+                .enqueue(dir, &vm.mod_id, JsonValue::Object(diff));
         }
         old
     };

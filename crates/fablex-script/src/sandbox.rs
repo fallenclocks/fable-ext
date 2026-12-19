@@ -82,6 +82,13 @@ pub(crate) struct QuotaState {
     /// A host binding already reported `Fault::InvalidCall` during the current callback so
     /// `invoke_mod_callback` drops the call without double-striking as `Fault::ScriptError`.
     pub invalid_call_reported: AtomicBool,
+    /// `true` while resuming a `fablex.task` coroutine so reaching `max_instructions_per_tick`
+    /// cooperatively pauses via `VmState::Yield` instead of aborting (`#293`).
+    pub in_task: AtomicBool,
+    /// Set when `quota_hook_tick` asked the active `fablex.task` to yield at the instruction cap.
+    pub task_pause_requested: AtomicBool,
+    /// Total cooperative task pauses triggered at the instruction cap for this mod (`#293`).
+    pub task_pauses: AtomicU64,
 }
 
 impl QuotaState {
@@ -108,6 +115,9 @@ impl QuotaState {
             tripped_tick: AtomicBool::new(false),
             tripped_slow_run: AtomicBool::new(false),
             invalid_call_reported: AtomicBool::new(false),
+            in_task: AtomicBool::new(false),
+            task_pause_requested: AtomicBool::new(false),
+            task_pauses: AtomicU64::new(0),
         }
     }
 
@@ -212,6 +222,13 @@ impl QuotaState {
         ))
     }
 
+    /// Marks the active call as resuming a `fablex.task` coroutine (`#293`).
+    pub fn enter_task(&self) -> QuotaTaskGuard<'_> {
+        self.task_pause_requested.store(false, Ordering::Release);
+        self.in_task.store(true, Ordering::Release);
+        QuotaTaskGuard { quota: self }
+    }
+
     pub fn enter_call(&self) -> QuotaCallGuard<'_> {
         let prev_depth = self.active_calls.fetch_add(1, Ordering::AcqRel);
         if prev_depth == 0 {
@@ -232,6 +249,16 @@ impl QuotaState {
             );
         }
         QuotaCallGuard { quota: self }
+    }
+}
+
+pub(crate) struct QuotaTaskGuard<'a> {
+    quota: &'a QuotaState,
+}
+
+impl Drop for QuotaTaskGuard<'_> {
+    fn drop(&mut self) {
+        self.quota.in_task.store(false, Ordering::Release);
     }
 }
 
@@ -308,7 +335,22 @@ fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState) -> LuaResult<VmState> {
         }
         let step = u64::from(q.step);
         let prev = q.instructions.fetch_add(step, Ordering::AcqRel);
-        if prev.saturating_add(step) > q.call_limit.load(Ordering::Acquire) {
+        let next_count = prev.saturating_add(step);
+        let limit = q.call_limit.load(Ordering::Acquire);
+        if next_count > limit {
+            if q.in_task.load(Ordering::Acquire) && q.frame_call.load(Ordering::Acquire) {
+                // Inside `fablex.task`: pause cooperatively at the cap via `VmState::Yield`
+                // so the task continues on the next frame with zero FX-W410 / strike (`#293`).
+                // If Lua cannot yield (e.g. inside a C callback), fall through past the margin
+                // to the normal hard stop.
+                let margin = limit.saturating_add(u64::from(q.step).saturating_mul(2));
+                if !q.task_pause_requested.swap(true, Ordering::AcqRel) {
+                    return Ok(VmState::Yield);
+                }
+                if next_count <= margin {
+                    return Ok(VmState::Yield);
+                }
+            }
             q.trip_instruction_limit();
             return Err(q.instruction_error(""));
         }

@@ -18,10 +18,10 @@ use std::process::ExitCode;
 
 pub use cli::{
     AddrlibArgs, AddrlibCommand, ApiArgs, BisectArgs, BisectCommand, CheckArgs, Cli, CodegenArgs,
-    Commands, DoctorArgs, ExplainArgs, InspectArgs, LockArgs, LockCommand, MeshArgs, MeshCommand,
-    ModManager, ModTier, NewArgs, ObservationsArgs, ObservationsCommand, PackArgs, PatchGenArgs,
-    PatchNumericMode, ReconArgs, SaveArgs, SaveCommand, SyncPreviewArgs, TextureArgs,
-    TextureCommand, TextureContainerArg,
+    Commands, DoctorArgs, ExplainArgs, InspectArgs, InstallArgs, LockArgs, LockCommand, MeshArgs,
+    MeshCommand, ModManager, ModTier, ModsArgs, ModsCommand, NewArgs, ObservationsArgs,
+    ObservationsCommand, PackArgs, PatchGenArgs, PatchNumericMode, ReconArgs, SaveArgs,
+    SaveCommand, SyncPreviewArgs, TextureArgs, TextureCommand, TextureContainerArg,
 };
 
 /// Canonical workspace crate name for `fablex-cli`.
@@ -60,6 +60,7 @@ pub const WORKSPACE_DEPS: &[&str] = &[
     fablex_bridge_api::CRATE_NAME,
     fablex_addrlib::CRATE_NAME,
     fablex_scene::CRATE_NAME,
+    fablex_install::CRATE_NAME,
     fablex_character::CRATE_NAME,
     fablex_script::CRATE_NAME,
     "fablex-bxml",
@@ -112,6 +113,20 @@ pub fn run(cli: Cli) -> ExitCode {
             }
         },
         Commands::Pack(args) => match commands::pack::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Install(args) => match commands::install::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Mods(args) => match commands::mods::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

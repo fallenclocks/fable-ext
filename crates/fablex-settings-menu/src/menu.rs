@@ -12,6 +12,7 @@ use fablex_sdk::{get_dotted, Modifiers};
 use serde_json::{Number, Value};
 
 use crate::backend::{ModStatusEntry, ModStatusKind, SettingsBackend};
+use crate::strings::MenuStrings;
 
 /// Synthetic sidebar selection ID representing the pinned **Mod Status** page.
 pub const MOD_STATUS_ITEM_ID: &str = "__fablex_mod_status__";
@@ -59,6 +60,7 @@ struct MenuState {
 /// it is drawn, so values changed by scripts show up immediately.
 pub struct SettingsMenu {
     backend: Arc<dyn SettingsBackend>,
+    strings: MenuStrings,
     state: Mutex<MenuState>,
 }
 
@@ -69,11 +71,18 @@ impl std::fmt::Debug for SettingsMenu {
 }
 
 impl SettingsMenu {
-    /// Creates a menu over `backend`.
+    /// Creates a menu over `backend` using base English built-in UI strings.
     #[must_use]
     pub fn new(backend: Arc<dyn SettingsBackend>) -> Self {
+        Self::with_language(backend, None)
+    }
+
+    /// Creates a menu over `backend` using localized built-in UI strings for `lang` (`#285`).
+    #[must_use]
+    pub fn with_language(backend: Arc<dyn SettingsBackend>, lang: Option<&str>) -> Self {
         Self {
             backend,
+            strings: MenuStrings::for_language(lang),
             state: Mutex::new(MenuState::default()),
         }
     }
@@ -111,9 +120,7 @@ impl SettingsMenu {
         st.key_uses = current_key_uses(&mods);
 
         if !has_status_page && mods.is_empty() {
-            ui.text_wrapped(
-                "No installed mod has settings yet. A mod gets a page here by shipping a config.ui.toml file.",
-            );
+            ui.text_wrapped(self.strings.no_mods_with_settings);
             return;
         }
 
@@ -149,7 +156,7 @@ impl SettingsMenu {
                 "##search",
                 &mut st.search,
                 fablex_bridge_api::InputTextOptions {
-                    hint: Some("Search mods and settings"),
+                    hint: Some(self.strings.search_hint),
                     ..Default::default()
                 },
             );
@@ -167,7 +174,7 @@ impl SettingsMenu {
                 }
             }
             if visible.is_empty() && !has_status_page {
-                ui.text_disabled("Nothing matches.");
+                ui.text_disabled(self.strings.nothing_matches);
             }
             for m in &visible {
                 let is_sel = st.selected.as_deref() == Some(m.mod_id.as_str());
@@ -191,7 +198,7 @@ impl SettingsMenu {
             else {
                 return;
             };
-            draw_mod(ui, m, &filter, st, backend);
+            draw_mod(ui, m, &filter, st, backend, self.strings);
         });
     }
 }
@@ -384,16 +391,14 @@ fn draw_mod(
     filter: &str,
     st: &mut MenuState,
     backend: &dyn SettingsBackend,
+    strings: MenuStrings,
 ) {
     let title = m.ui.title.as_deref().unwrap_or(&m.name);
     ui.text(title);
     ui.same_line();
     ui.text_disabled(&m.mod_id);
     if st.restart_needed.contains(&m.mod_id) {
-        ui.text_colored(
-            YELLOW,
-            "Some changes take effect after you restart the game.",
-        );
+        ui.text_colored(YELLOW, strings.restart_banner);
     }
     if let Some(status) = &st.status {
         ui.text_colored(if status.error { RED } else { GREEN }, &status.text);
@@ -420,12 +425,12 @@ fn draw_mod(
             })
             .collect();
     if pages.len() == 1 {
-        draw_page(ui, m, pages[0], setting_filter, st, backend);
+        draw_page(ui, m, pages[0], setting_filter, st, backend, strings);
     } else {
         ui.tab_bar("pages", &mut |ui| {
             for page in &pages {
                 ui.tab_item(&format!("{}##{}", page.label, page.id), &mut |ui| {
-                    draw_page(ui, m, page, setting_filter, st, backend);
+                    draw_page(ui, m, page, setting_filter, st, backend, strings);
                 });
             }
         });
@@ -439,6 +444,7 @@ fn draw_page(
     filter: &str,
     st: &mut MenuState,
     backend: &dyn SettingsBackend,
+    strings: MenuStrings,
 ) {
     if let Some(d) = &page.description {
         ui.text_wrapped(d);
@@ -460,7 +466,9 @@ fn draw_page(
             ui.text_wrapped(d);
         }
         for s in settings {
-            ui.with_id(&s.key, &mut |ui| draw_setting(ui, m, s, st, backend));
+            ui.with_id(&s.key, &mut |ui| {
+                draw_setting(ui, m, s, st, backend, strings)
+            });
         }
         ui.spacing();
     }
@@ -472,7 +480,7 @@ fn draw_page(
         .filter(|s| !is_default(m, &s.key))
         .collect();
     ui.disabled(changed.is_empty(), &mut |ui| {
-        if ui.button(&format!("Reset page to defaults##{}", page.id)) {
+        if ui.button(&format!("{}##{}", strings.reset_page_button, page.id)) {
             let mut failed = 0usize;
             let mut restart = false;
             for s in &changed {
@@ -521,6 +529,7 @@ fn draw_setting(
     s: &Setting,
     st: &mut MenuState,
     backend: &dyn SettingsBackend,
+    strings: MenuStrings,
 ) {
     let id: SettingId = (m.mod_id.clone(), s.key.clone());
     let current = get_dotted(&m.values, &s.key)
@@ -603,7 +612,7 @@ fn draw_setting(
             ui.text(&s.label);
             ui.same_line();
             if st.capturing.as_ref() == Some(&id) {
-                ui.button(&format!("Press a key...##{}", s.key));
+                ui.button(&format!("{}##{}", strings.press_a_key, s.key));
                 if let Some(chord) = ui.capture_key_chord() {
                     st.capturing = None;
                     commit = chord_to_value(chord);
@@ -622,10 +631,14 @@ fn draw_setting(
                     }
                 }
                 ui.same_line();
-                if ui.small_button(&format!("Cancel##{}", s.key)) {
+                if ui.small_button(&format!("{}##{}", strings.cancel, s.key)) {
                     st.capturing = None;
                 }
-            } else if ui.button(&format!("{}##{}", keybind_display(&current), s.key)) {
+            } else if ui.button(&format!(
+                "{}##{}",
+                keybind_display_localized(&current, strings.not_set),
+                s.key
+            )) {
                 st.capturing = Some(id.clone());
                 st.status = None;
             }
@@ -634,7 +647,10 @@ fn draw_setting(
                 .filter(|o| !o.is_empty())
             {
                 ui.same_line();
-                ui.text_colored(YELLOW, &format!("Also used by {}", others.join(", ")));
+                ui.text_colored(
+                    YELLOW,
+                    &format!("{} {}", strings.also_used_by_prefix, others.join(", ")),
+                );
             }
         }
     }
@@ -644,11 +660,11 @@ fn draw_setting(
     }
     if s.requires_restart {
         ui.same_line();
-        ui.text_disabled("(restart)");
+        ui.text_disabled(strings.restart_badge);
     }
     if get_dotted(&m.defaults, &s.key).is_some() && !is_default(m, &s.key) {
         ui.same_line();
-        if ui.small_button(&format!("Reset##{}", s.key)) {
+        if ui.small_button(&format!("{}##{}", strings.reset_button, s.key)) {
             st.drafts.remove(&id);
             commit = Some(Value::Null);
         }
@@ -698,8 +714,12 @@ pub fn chord_to_value(chord: KeyChord) -> Option<Value> {
 /// "Ctrl+Shift+F8" for a keybind value; "(not set)" when it has no key.
 #[must_use]
 pub fn keybind_display(value: &Value) -> String {
+    keybind_display_localized(value, "(not set)")
+}
+
+fn keybind_display_localized(value: &Value, not_set: &str) -> String {
     let Some(key) = value.get("key").and_then(Value::as_str) else {
-        return "(not set)".to_owned();
+        return not_set.to_owned();
     };
     let mods: Modifiers = value
         .get("modifiers")

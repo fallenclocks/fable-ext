@@ -397,6 +397,8 @@ pub struct ModFrameStats {
     pub timers: usize,
     /// Live `fablex.task` coroutines.
     pub tasks: usize,
+    /// Cooperative pauses triggered by `fablex.task` reaching the instruction cap (`#293`).
+    pub task_pauses: u64,
     /// Total `fablex.addr.hook` callback invocations attributed to this mod (`#270`).
     pub hook_calls: u64,
     /// Cumulative wall time spent inside this mod's `fablex.addr.hook` callbacks (`#270`).

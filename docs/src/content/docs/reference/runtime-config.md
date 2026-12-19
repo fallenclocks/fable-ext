@@ -72,6 +72,9 @@ explorer_hotkey = "F9"    # key that opens it
 fallback_fonts = true
 # A font file of your own (.ttf, .otf or .ttc), used first for every script.
 # fallback_font_path = "C:\\Fonts\\NotoSansCJK-Regular.ttc"
+# Language for FableExt's settings menu and optional mod `config.ui.<lang>.toml` sidecars
+# (BCP-47 tag such as "de" or "ja"). Defaults to the system UI language when omitted.
+# language = "en"
 
 [settings_menu]           # optional mod settings menu; needs the overlay
 enabled = true
@@ -146,6 +149,22 @@ plan = "_selftest/plan.json"
 Both `[lua]` times accept 0 to 100 ms. See [Keep frames smooth](/cookbook/tier2-lua-scripting/#keep-frames-smooth) for what mod authors should do.
 
 The executable name for Fable is not confirmed until Early Access, so the shipped config leaves `allowed_exes` unset (any executable except the built-in deny list).
+
+## Player mod switch list (`fablex_mods.json`)
+
+Mods switched off via `fablex mods off <mod_id>` or `FableExt Mods.exe` are stored in `FableExtMods/_config/fablex_mods.json`:
+
+```json
+{
+  "schema_version": 1,
+  "off": ["mod_a", "mod_b"]
+}
+```
+
+- Any installed mod **not** listed in `off` loads normally (hand-copied mods need no entry here). Unknown keys and unknown mod IDs are ignored, and an unreadable or truncated file logs a warning and is treated as empty.
+- At boot, switched-off mods are logged at info with `FX-I011` (`"switched off by the player"`), skipped by the load-order solver, and treated as installed by co-save cleanup so their save data stays intact across saves. Another mod that requires a switched-off mod reports `"installed but switched off"` (`FX-E102`).
+- This file is never shipped inside a release zip, so updating FableExt preserves your switches. Nothing in FableExt writes `fablex_load_order.json` (that file belongs exclusively to external mod managers such as Mod Organizer 2).
+- While the game is running, FableExt holds an exclusive OS file lock on `FableExtMods/_runtime/running.lock` (released automatically on exit or crash) so `fablex install`, `fablex mods remove`, and `FableExt Mods.exe` prevent file edits mid-session while still allowing on/off switches for the next start.
 
 ## Co-saves
 

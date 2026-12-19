@@ -156,6 +156,10 @@ pub struct MockReport {
     pub final_cosave_bytes: Vec<u8>,
     /// Supervisor lifecycle decisions recorded during the session (`F-77`).
     pub supervisor_events: Vec<String>,
+    /// Startup step timings `(step, elapsed_ms)` recorded during this session (`#291`).
+    pub startup_timings: Vec<(String, f64)>,
+    /// Structured `fablex-timing` JSONL lines produced during startup (`#291`).
+    pub timing_logs: Vec<String>,
     /// Cross-VM events emitted during the session (`(frame, topic, payload)`, `F-77`).
     pub event_log: Vec<(u64, String, serde_json::Value)>,
 }
@@ -181,6 +185,10 @@ impl MockReport {
             })).collect::<Vec<_>>(),
             "errors": self.errors,
             "missing_expectations": self.missing_expectations,
+            "startup_timings": self.startup_timings.iter().map(|(step, ms)| serde_json::json!({
+                "step": step,
+                "elapsed_ms": ms,
+            })).collect::<Vec<_>>(),
             "logs": self.logs,
         })
     }
@@ -362,7 +370,15 @@ fn resolve_inputs(inputs: &[PathBuf]) -> (Vec<ResolvedMod>, Vec<String>) {
             Err(d) => diags.push(d),
         }
     }
-    let solved = LoadOrderSolver::solve(&candidates, diags, &SolveOptions::default());
+    let mut solve_opts = SolveOptions::default();
+    for input in inputs {
+        if !input.join("manifest.json").is_file() {
+            let (state, _) = fablex_install::load_mods_state(input);
+            solve_opts.excluded_mods.extend(state.off.iter().cloned());
+            solve_opts.player_off_mods.extend(state.off);
+        }
+    }
+    let solved = LoadOrderSolver::solve(&candidates, diags, &solve_opts);
     let errors = solved
         .diagnostics
         .iter()
@@ -612,11 +628,33 @@ fn format_frame_event(frame: u64, ev: &fablex_script::FrameEvent) -> Option<Stri
     }
 }
 
+fn record_mock_timing(
+    report: &mut MockReport,
+    step: &str,
+    mod_id: Option<&str>,
+    elapsed: Duration,
+) {
+    let elapsed_ms = elapsed.as_secs_f64() * 1_000.0;
+    report.startup_timings.push((step.to_owned(), elapsed_ms));
+    let mut obj = serde_json::json!({
+        "level": "info",
+        "component": "fablex-timing",
+        "step": step,
+        "elapsed_ms": elapsed_ms,
+        "message": format!("Startup step '{step}' finished in {elapsed_ms:.2} ms"),
+    });
+    if let Some(m) = mod_id {
+        obj["mod_id"] = serde_json::Value::String(m.to_owned());
+    }
+    report.timing_logs.push(obj.to_string());
+}
+
 fn run_with_mods(
     options: &MockOptions,
     mut mods: Vec<ResolvedMod>,
     solve_errors: Vec<String>,
 ) -> MockReport {
+    let session_start = Instant::now();
     let mut report = MockReport::default();
 
     for e in solve_errors {
@@ -690,6 +728,7 @@ fn run_with_mods(
     let replay_bridge: Option<Arc<fablex_bridge_api::ReplayBridge>>;
     let bridge: Arc<dyn EngineBridge>;
 
+    let bridge_start = Instant::now();
     if let Some(ref repro) = loaded_repro {
         let rb = match fablex_bridge_api::ReplayBridge::from_jsonl(&repro.bridge_jsonl) {
             Ok(b) => Arc::new(b),
@@ -809,6 +848,8 @@ fn run_with_mods(
     // The mock game's address library: field IDs and `deref` work on its heap
     // (`fablex explore --mock` shows the same objects), plus any IDs from the accepted
     // `fablex-ids.json` table (or `--id-table`). Hooks are refused: no code runs.
+    record_mock_timing(&mut report, "bridge_init", None, bridge_start.elapsed());
+    let addr_start = Instant::now();
     let extra_table = match &options.id_table {
         Some(path) => match fablex_addrlib::IdTable::load(path) {
             Ok(t) => Some(t),
@@ -844,6 +885,7 @@ fn run_with_mods(
     }
     let mods = req_outcome.kept;
     host.set_addressing(Some(addressing));
+    record_mock_timing(&mut report, "address_resolve", None, addr_start.elapsed());
     // Lease effects (paused AI, hidden equipment) are recorded, not drawn.
     host.leases()
         .set_effects(Some(Arc::new(fablex_bridge_api::MockLeaseEffects::new())));
@@ -873,6 +915,7 @@ fn run_with_mods(
         say!("  load   {} {}", m.mod_id, m.manifest.version);
         report.loaded.push(m.mod_id.clone());
     }
+    let content_start = Instant::now();
     if let Some(ref mb) = mock_bridge {
         host.set_content(Some(Arc::new(load_mock_content(
             &mods,
@@ -880,6 +923,7 @@ fn run_with_mods(
             &mut report,
         ))));
     }
+    record_mock_timing(&mut report, "content_load", None, content_start.elapsed());
 
     // Native plugins first, as in the game.
     let mut merged_configs = BTreeMap::new();
@@ -905,6 +949,7 @@ fn run_with_mods(
         pipelines: Arc::clone(host.pipelines()),
         interop_state: crate::native_interop::NativeInteropState::default(),
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+        runtime_state: crate::native_runtime::NativeRuntimeSupport::default(),
         actuator: Some(Arc::new(move |mod_id, name, args| {
             host_for_act.actuate(mod_id, name, args)
         })),
@@ -937,8 +982,17 @@ fn run_with_mods(
                 continue;
             };
             say!("  plugin {} <- {}", m.mod_id, file.display());
+            let plugin_start = Instant::now();
             match natives.load_plugin(&m.mod_id, &file) {
-                Ok(()) => report.plugins.push((m.mod_id.clone(), file)),
+                Ok(()) => {
+                    record_mock_timing(
+                        &mut report,
+                        &format!("native_plugin:{}", m.mod_id),
+                        Some(&m.mod_id),
+                        plugin_start.elapsed(),
+                    );
+                    report.plugins.push((m.mod_id.clone(), file));
+                }
                 Err(err) => {
                     let msg = format!("[{}] {err}", m.mod_id);
                     eprintln!("  error  {msg}");
@@ -949,7 +1003,15 @@ fn run_with_mods(
     }
     printer.drain(&host, 0, &mut report);
 
-    host.load_resolved_mods(&mods, None);
+    let lua_timings = host.load_resolved_mods_timed(&mods, None);
+    for (mod_id, elapsed) in lua_timings {
+        record_mock_timing(
+            &mut report,
+            &format!("lua_mod:{mod_id}"),
+            Some(&mod_id),
+            elapsed,
+        );
+    }
     printer.drain(&host, 0, &mut report);
 
     let world_ready = |host: &ScriptHost, natives: &NativePluginManager| {
@@ -1013,6 +1075,7 @@ fn run_with_mods(
         }
         report.frames = frame;
     } else {
+        let init_start = Instant::now();
         if let Some(ref rec) = recording_bridge {
             rec.record_lifecycle("on_init");
         }
@@ -1022,6 +1085,7 @@ fn run_with_mods(
         }
         let _ = host.dispatch_lifecycle_global("on_world_pre_init", None);
         natives.fire_world_pre_init();
+        record_mock_timing(&mut report, "init_lifecycle", None, init_start.elapsed());
         printer.drain(&host, 0, &mut report);
 
         let mut reloader = if options.watch {
@@ -1104,6 +1168,15 @@ fn run_with_mods(
                 }
             }
             natives.tick_all(options.dt_seconds);
+            if frame == 1 {
+                record_mock_timing(&mut report, "first_frame", None, started.elapsed());
+                record_mock_timing(
+                    &mut report,
+                    "boot.to_first_frame",
+                    None,
+                    session_start.elapsed(),
+                );
+            }
             if frame == u64::from(options.world_ready_frame) {
                 if let Some(ref rec) = recording_bridge {
                     rec.record_lifecycle("on_world_ready");

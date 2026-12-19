@@ -205,10 +205,15 @@ jobs:
           cargo build -p fablex-cli
           cargo build -p fablex-stage --features mockgame --bin fablex-mock
 
-      - name: Mock game tests and Clippy (mockgame feature)
+      - name: Mock game tests, frame-cost benchmark gate (#283), and Clippy (mockgame feature)
         run: |
           cargo test -p fablex-stage --features mockgame --lib mockgame
+          cargo test -p fablex-stage --features mockgame --lib bench_suite
           cargo clippy -p fablex-stage --features mockgame --all-targets -- -D warnings
+
+      - name: Enforce frame-cost benchmark gate in release (Linux, #283)
+        if: runner.os == 'Linux'
+        run: cargo run --release -p fablex-stage --features mockgame --bin fablex-bench
 
       - name: Docs gallery page matches examples/gallery.toml
         if: runner.os == 'Linux'

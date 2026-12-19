@@ -80,6 +80,8 @@ fn load(host: &ScriptHost, id: &str, script: &str, dir: &Path) {
 }
 
 fn override_file(f: &Fixture) -> toml::Value {
+    // Overrides are written by a debounced background writer (`#290`): flush before reading.
+    f.host.flush_config_writes();
     let text = std::fs::read_to_string(f.override_dir.join("cheaty.toml")).unwrap();
     toml::from_str(&text).unwrap()
 }

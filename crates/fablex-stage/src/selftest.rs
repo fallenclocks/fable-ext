@@ -622,6 +622,10 @@ pub struct TickFacts {
     pub lua_mod_dir: Option<PathBuf>,
     /// `SELFTEST_REV` as seen inside the Lua VM.
     pub lua_rev: Option<i64>,
+    /// Measured wall-clock duration of FableExt's tick body on this frame, in microseconds (`#283`).
+    pub tick_cost_us: f64,
+    /// Number of active mods (Lua + native) during this tick (`#283`).
+    pub active_mod_count: usize,
 }
 
 /// Something the runtime must do outside its lock, requested by the runner.
@@ -670,6 +674,9 @@ pub struct Runner {
     live_since_frame: Option<u64>,
     world_since_frame: Option<u64>,
     dt_samples: Vec<f32>,
+    tick_cost_samples_us: Vec<f64>,
+    idle_tick_samples_us: Vec<f64>,
+    measurement_emitted: bool,
     hot_reload_written_at: Option<u64>,
     cosave_requested: bool,
     mods_dir: PathBuf,
@@ -712,6 +719,9 @@ impl Runner {
             live_since_frame: None,
             world_since_frame: None,
             dt_samples: Vec::new(),
+            tick_cost_samples_us: Vec::new(),
+            idle_tick_samples_us: Vec::new(),
+            measurement_emitted: false,
             hot_reload_written_at: None,
             cosave_requested: false,
             mods_dir,
@@ -1027,7 +1037,44 @@ impl Runner {
         if facts.dt_seconds.is_finite() && self.dt_samples.len() < 100_000 {
             self.dt_samples.push(facts.dt_seconds);
         }
+        if facts.tick_cost_us.is_finite()
+            && facts.tick_cost_us >= 0.0
+            && self.tick_cost_samples_us.len() < 100_000
+        {
+            if facts.active_mod_count == 0 {
+                self.idle_tick_samples_us.push(facts.tick_cost_us);
+            } else {
+                self.tick_cost_samples_us.push(facts.tick_cost_us);
+            }
+        }
         if since_live >= budgets.tick_sample_frames {
+            if !self.measurement_emitted {
+                self.measurement_emitted = true;
+                let (loaded_med, loaded_p99) = sample_percentiles(&self.tick_cost_samples_us);
+                let (idle_med, idle_p99) = sample_percentiles(&self.idle_tick_samples_us);
+                let delta_us = if !self.idle_tick_samples_us.is_empty()
+                    && !self.tick_cost_samples_us.is_empty()
+                {
+                    Some(loaded_med - idle_med)
+                } else {
+                    None
+                };
+                let meas = json!({
+                    "type": "measurement",
+                    "nonce": self.plan.nonce,
+                    "frame": frame,
+                    "kind": "frame_cost",
+                    "active_mod_count": facts.active_mod_count,
+                    "loaded_samples": self.tick_cost_samples_us.len(),
+                    "loaded_median_us": loaded_med,
+                    "loaded_p99_us": loaded_p99,
+                    "idle_samples": self.idle_tick_samples_us.len(),
+                    "idle_median_us": idle_med,
+                    "idle_p99_us": idle_p99,
+                    "delta_over_idle_us": delta_us,
+                });
+                self.sink.write_line(&meas.to_string());
+            }
             if self.wants("frame.ticking") {
                 let st = if facts.frames_presented > 0 {
                     Status::Pass
@@ -1049,7 +1096,15 @@ impl Runner {
                 } else {
                     Status::Fail
                 };
-                let detail = format!("mean_dt={mean:.4}s, max_dt={max:.3}s");
+                let samples = if !self.tick_cost_samples_us.is_empty() {
+                    &self.tick_cost_samples_us
+                } else {
+                    &self.idle_tick_samples_us
+                };
+                let (med_us, p99_us) = sample_percentiles(samples);
+                let detail = format!(
+                    "mean_dt={mean:.4}s, max_dt={max:.3}s, tick_med={med_us:.1}us, tick_p99={p99_us:.1}us"
+                );
                 self.settle("frame.dt_sane", st, &detail, frame);
             }
         }
@@ -1261,12 +1316,32 @@ impl Runner {
                 *counts.entry(st.as_str()).or_default() += 1;
             }
         }
+        let (loaded_med, loaded_p99) = sample_percentiles(&self.tick_cost_samples_us);
+        let (idle_med, _) = sample_percentiles(&self.idle_tick_samples_us);
         let line = json!({
             "type": "done", "nonce": self.plan.nonce, "frame": frame,
             "t_ms": self.elapsed_ms(), "counts": counts,
+            "frame_cost_median_us": loaded_med,
+            "frame_cost_p99_us": loaded_p99,
+            "idle_frame_cost_median_us": idle_med,
         });
         self.sink.write_line(&line.to_string());
     }
+}
+
+fn sample_percentiles(samples: &[f64]) -> (f64, f64) {
+    if samples.is_empty() {
+        return (0.0, 0.0);
+    }
+    let mut sorted: Vec<f64> = samples.iter().copied().filter(|v| v.is_finite()).collect();
+    if sorted.is_empty() {
+        return (0.0, 0.0);
+    }
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let med = sorted[(sorted.len() - 1) / 2];
+    let p99_idx = (((sorted.len() - 1) as f64) * 0.99).round() as usize;
+    let p99 = sorted[p99_idx.min(sorted.len() - 1)];
+    (med, p99)
 }
 
 fn truncate(s: &str, max: usize) -> String {

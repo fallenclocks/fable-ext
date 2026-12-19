@@ -317,8 +317,8 @@ class FablexMo2Sync(mobase.IPlugin):  # type: ignore[misc]
             ),
             mobase.PluginSetting(
                 "include_disabled_mods",
-                "Include unchecked mods with enabled=false in fablex_load_order.json",
-                False,
+                "Include unchecked mods with enabled=false in fablex_load_order.json so FableExt keeps their co-save data",
+                True,
             ),
             mobase.PluginSetting(
                 "fill_nexus_ids",
@@ -377,7 +377,7 @@ class FablexMo2Sync(mobase.IPlugin):  # type: ignore[misc]
             raise RuntimeError(msg)
 
         include_real_paths = self._get_bool_setting("include_real_paths", True)
-        include_disabled = self._get_bool_setting("include_disabled_mods", False)
+        include_disabled = self._get_bool_setting("include_disabled_mods", True)
 
         mod_list = self._organizer.modList()
         profile = self._organizer.profile() if hasattr(self._organizer, "profile") else None

@@ -18,6 +18,7 @@
 pub mod backend;
 pub mod menu;
 pub mod pause_menu;
+pub mod strings;
 
 use std::sync::{Arc, Weak};
 
@@ -32,6 +33,7 @@ pub use pause_menu::{
     choose_attachment, PauseMenuAdapter, PauseMenuAttachment, PauseMenuEntry, PauseMenuError,
     PauseMenuMode, PauseMenuSelect,
 };
+pub use strings::MenuStrings;
 
 /// Overlay window id of the settings menu.
 pub const WINDOW_ID: &str = "fablex.settings";
@@ -57,6 +59,9 @@ pub struct MenuOptions {
     pub pause_menu_ids: Vec<String>,
     /// Close the settings window when the pause menu closes (default `true`).
     pub close_with_pause_menu: bool,
+    /// Active UI language tag from `[ui] language` in `fablex.toml` (defaults to system UI language, `#285`).
+    #[serde(skip)]
+    pub language: Option<String>,
 }
 
 impl Default for MenuOptions {
@@ -67,23 +72,42 @@ impl Default for MenuOptions {
             pause_menu: PauseMenuMode::Auto,
             pause_menu_ids: Vec::new(),
             close_with_pause_menu: true,
+            language: None,
         }
     }
 }
 
 impl MenuOptions {
-    /// Reads the `[settings_menu]` table of a parsed `fablex.toml`. A malformed table is
-    /// reported and replaced by the defaults, so a typo never removes the menu silently.
+    /// Reads the `[settings_menu]` table (and `[ui] language`, `#285`) of a parsed `fablex.toml`.
+    /// A malformed table is reported and replaced by the defaults, so a typo never removes the menu silently.
     pub fn from_fablex_toml(root: Option<&toml::Value>) -> (Self, Option<String>) {
+        let ui_lang = root
+            .and_then(|r| r.get("ui"))
+            .and_then(|u| u.get("language"))
+            .and_then(toml::Value::as_str)
+            .and_then(fablex_sdk::normalize_language_tag);
         let Some(table) = root.and_then(|r| r.get("settings_menu")) else {
-            return (Self::default(), None);
+            let d = Self {
+                language: ui_lang,
+                ..Self::default()
+            };
+            return (d, None);
         };
         match table.clone().try_into::<Self>() {
-            Ok(o) => (o, None),
-            Err(e) => (
-                Self::default(),
-                Some(format!("[settings_menu] in fablex.toml ignored: {e}")),
-            ),
+            Ok(mut o) => {
+                o.language = ui_lang;
+                (o, None)
+            }
+            Err(e) => {
+                let d = Self {
+                    language: ui_lang,
+                    ..Self::default()
+                };
+                (
+                    d,
+                    Some(format!("[settings_menu] in fablex.toml ignored: {e}")),
+                )
+            }
         }
     }
 
@@ -169,7 +193,11 @@ pub fn install(
     options: &MenuOptions,
     adapter: Option<Arc<dyn PauseMenuAdapter>>,
 ) -> BridgeResult<InstalledMenu> {
-    let menu = Arc::new(SettingsMenu::new(backend));
+    let strings = MenuStrings::for_language(options.language.as_deref());
+    let menu = Arc::new(SettingsMenu::with_language(
+        backend,
+        options.language.as_deref(),
+    ));
     let hotkey = match options.hotkey_chord() {
         Ok(k) => k,
         Err(e) => {
@@ -181,7 +209,7 @@ pub fn install(
     let draw_menu = Arc::clone(&menu);
     let cb: fablex_bridge_api::WindowDrawCallback =
         Arc::new(move |ui: &mut dyn WidgetUi| draw_menu.draw(ui));
-    let mut spec = WindowSpec::interactive(WINDOW_ID, "Mod Settings");
+    let mut spec = WindowSpec::interactive(WINDOW_ID, strings.window_title);
     spec.default_size = [0.62, 0.7];
     spec.default_pos = [0.19, 0.15];
     spec.toggle_key = hotkey;
@@ -217,7 +245,7 @@ pub fn install(
             let a = adapter.expect("native attachment implies an adapter");
             let weak = Arc::downgrade(registry);
             let entry = PauseMenuEntry {
-                label: "Mod Settings".to_owned(),
+                label: strings.window_title.to_owned(),
                 hotkey_hint: hotkey.map(|k| k.to_string()),
             };
             let on_select: PauseMenuSelect = Arc::new(move || {
@@ -231,12 +259,12 @@ pub fn install(
                     tracing::warn!(adapter = a.name(), error = %e, "native pause menu entry failed; using the overlay hint");
                     a.uninstall();
                     installed.attachment = PauseMenuAttachment::OverlayHint;
-                    installed.hint = Some(register_hint(registry, hotkey)?);
+                    installed.hint = Some(register_hint(registry, hotkey, strings)?);
                 }
             }
         }
         PauseMenuAttachment::OverlayHint => {
-            installed.hint = Some(register_hint(registry, hotkey)?);
+            installed.hint = Some(register_hint(registry, hotkey, strings)?);
         }
         PauseMenuAttachment::HotkeyOnly => {}
     }
@@ -277,10 +305,11 @@ pub fn install(
 fn register_hint(
     registry: &Arc<OverlayUiRegistry>,
     hotkey: Option<KeyChord>,
+    strings: MenuStrings,
 ) -> BridgeResult<UiWindowHandle> {
     let text = match hotkey {
-        Some(k) => format!("Mod Settings: press {k}"),
-        None => "Mod Settings: no hotkey set ([settings_menu] hotkey in fablex.toml)".to_owned(),
+        Some(k) => format!("{} {k}", strings.hint_press_prefix),
+        None => strings.hint_no_hotkey.to_owned(),
     };
     let mut spec = WindowSpec::interactive(HINT_WINDOW_ID, "FableExt");
     spec.captures_input = InputCaptureState::default();

@@ -656,6 +656,11 @@ typedef void (*FablexPipelineCallbackFn)(void *user_data,
                                          struct FablexPipelineOutput *out);
 
 /**
+ * Callback scheduled by a native plugin via `FablexHostApi::run_on_frame_thread` (`#292`).
+ */
+typedef void (*FablexFrameTaskFn)(void *user_data);
+
+/**
  * Pre-1.0 (`0.x`) C ABI host vtable supplied by `fablex-stage` to Tier 3 native plugins.
  *
  * Consumers MUST validate offset-0 `struct_size` before forming references or reading fields
@@ -678,11 +683,13 @@ typedef void (*FablexPipelineCallbackFn)(void *user_data,
  * the hooked function**, which may be a worker or simulation thread concurrently with the frame
  * thread.
  *
- * **Calling host functions off the frame thread:** `log`, `resolve_id`, `resolve_field`,
- * `get_build_info`, `get_config_toml`, `has_capability`, `query_interface`, and `query_domain`
- * are thread-safe and may be called from any thread. All other `FablexHostApi` functions MUST
- * be called on the active frame/callback thread; off-thread calls are rejected with
- * [`FablexStatus::ErrConflict`].
+ * **Calling host functions off the frame thread:** `log`, `run_on_frame_thread`, `resolve_id`,
+ * `resolve_field`, `get_build_info`, `get_config_toml`, `has_capability`, `query_interface`, and
+ * `query_domain` are thread-safe and may be called from any thread. Calling `emit_event` from
+ * another thread queues delivery onto the frame thread instead of running subscribers in place.
+ * All other `FablexHostApi` functions MUST be called on the active frame/callback thread;
+ * off-thread calls are rejected with [`FablexStatus::ErrConflict`]. Marshal such work back to the
+ * frame thread with `run_on_frame_thread`.
  */
 typedef struct FablexHostApi {
   /**
@@ -1038,6 +1045,19 @@ typedef struct FablexHostApi {
                           uint8_t *out_buf,
                           size_t buf_cap,
                           size_t *out_len);
+  /**
+   * Schedules `callback(user_data)` to run on FableExt's frame thread at the start of the
+   * next tick, in the order `mod_id` queued it (`#292`).
+   *
+   * Safe to call from any thread, including the frame thread. Returns
+   * `FablexStatus::ErrQuotaExceeded` if `mod_id`'s queue is full. Queued callbacks are
+   * dropped without running when `mod_id` unloads, is quarantined, or is hot-reloaded, or
+   * when the runtime shuts down. Purely additive: check `struct_size` before calling.
+   */
+  FablexStatus (*run_on_frame_thread)(void *host_ctx,
+                                      struct FablexStr mod_id,
+                                      FablexFrameTaskFn callback,
+                                      void *user_data);
 } FablexHostApi;
 
 /**

@@ -121,7 +121,7 @@ end)
 '''
 
 ["fablex.task"]
-errors = "Raises an error if the mod already has too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`)."
+errors = "Raises an error if the mod already has too many pending timers and tasks. A task that exceeds the per-frame instruction cap across a non-yieldable C boundary (such as a `table.sort` comparator) is stopped with `FX-W410`; normal Lua loops pause automatically until the next frame."
 example = '''
 fablex.task(function()
   for i = 1, 3 do
@@ -196,7 +196,7 @@ end
 '''
 
 ["fablex.config.set"]
-errors = "Raises an error when the value has the wrong type for a key declared in `config.ui.toml`, or when the player's override file cannot be written."
+errors = "Raises an error when the value has the wrong type for a key declared in `config.ui.toml`. Disk writes happen shortly after on a background writer; a read-only override directory logs `FX-W414` once instead of raising a Lua error."
 example = '''
 fablex.config.set("cheats.god_mode", true)
 '''

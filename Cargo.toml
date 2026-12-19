@@ -14,7 +14,9 @@ members = [
     "crates/fablex-proxy-sledgehammer",
     "crates/fablex-stage",
     "crates/fablex-bxml",
+    "crates/fablex-install",
     "crates/fablex-cli",
+    "crates/fablex-mods-app",
     "crates/fablex-settings-menu",
     "tests/dummy-dx12-host",
     "tests/dummy-dx12-host/faulty-plugin",
@@ -43,6 +45,7 @@ fablex-proxy = { path = "crates/fablex-proxy" }
 fablex-proxy-sledgehammer = { path = "crates/fablex-proxy-sledgehammer" }
 fablex-stage = { path = "crates/fablex-stage" }
 fablex-bxml = { path = "crates/fablex-bxml" }
+fablex-install = { path = "crates/fablex-install" }
 fablex-cli = { path = "crates/fablex-cli" }
 fablex-settings-menu = { path = "crates/fablex-settings-menu" }
 
@@ -79,6 +82,10 @@ windows = "0.62"
 windows-core = "0.62"
 imgui = "0.12"
 minhook = "0.9"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "wgpu_no_default_features"] }
+egui = { version = "0.38.1", default-features = false }
+wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] }
+egui_kittest = { version = "0.38.1", default-features = false }
 
 # Sledgehammer, the shared runtime behind the `[core] runtime` switch, pinned to an exact
 # revision. Bump the rev here and `SLEDGEHAMMER_REV` in

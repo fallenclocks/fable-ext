@@ -262,11 +262,34 @@ pub struct ConsoleView {
     pub scroll_to_bottom: bool,
 }
 
+/// Per-native-plugin performance snapshot rendered by the console's `perf` command (`#291`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NativePerfEntry {
+    /// Owning mod ID.
+    pub mod_id: String,
+    /// Moving average time per frame in milliseconds.
+    pub avg_ms: f64,
+    /// Most recent frame time in milliseconds.
+    pub last_ms: f64,
+    /// Peak frame time in milliseconds.
+    pub peak_ms: f64,
+    /// Total ticks/calls measured.
+    pub runs: u64,
+    /// Longest single host-to-plugin call in milliseconds.
+    pub slowest_call_ms: f64,
+    /// Call site of the longest single call (e.g. `"on_tick"`, `"event:..."`).
+    pub slowest_site: String,
+}
+
+/// Callback supplying live native plugin timing snapshots to the console's `perf` command (`#291`).
+pub type NativePerfSource = Arc<dyn Fn() -> Vec<NativePerfEntry> + Send + Sync>;
+
 /// The console state machine.
 pub struct Console {
     host: Arc<ScriptHost>,
     ids: Option<Arc<dyn IdSource>>,
     explorer: Option<Arc<dyn Explorer>>,
+    native_perf: Option<NativePerfSource>,
     action_marks: Option<Arc<Mutex<ActionMarkController>>>,
     lines: VecDeque<ConsoleLine>,
     capacity: usize,
@@ -311,6 +334,7 @@ impl Console {
             host,
             ids: None,
             explorer: None,
+            native_perf: None,
             action_marks: None,
             lines: VecDeque::new(),
             capacity: line_capacity.max(1),
@@ -331,6 +355,13 @@ impl Console {
     #[must_use]
     pub fn with_id_source(mut self, ids: Arc<dyn IdSource>) -> Self {
         self.ids = Some(ids);
+        self
+    }
+
+    /// Attaches a live native plugin timing source for `perf` (`#291`).
+    #[must_use]
+    pub fn with_native_perf(mut self, source: NativePerfSource) -> Self {
+        self.native_perf = Some(source);
         self
     }
 
@@ -807,37 +838,60 @@ impl Console {
             }
         ));
         self.print_cosave_sizes(&host);
-        if stats.is_empty() {
-            self.out("no Lua mod has run per-frame work yet");
+        let native_stats = self
+            .native_perf
+            .as_ref()
+            .map(|src| src())
+            .unwrap_or_default();
+        if stats.is_empty() && native_stats.is_empty() {
+            self.out("no Lua or native mod has run per-frame work yet");
             return;
         }
-        self.out("mod                       avg ms   last ms   peak ms   runs  late  over  every  timers  tasks   hooks");
-        for st in stats {
-            let hook_col = if st.hook_calls > 0 {
-                format!(
-                    "{} ({:.2}ms)",
-                    st.hook_calls,
-                    st.hook_time.as_secs_f64() * 1000.0
-                )
-            } else {
-                "-".to_owned()
-            };
-            self.out(&format!(
-                "{:<24} {:>7.3} {:>9.3} {:>9.3} {:>6} {:>5} {:>5} {:>6} {:>7} {:>6}  {}",
-                st.mod_id,
-                st.avg_ms,
-                st.last.as_secs_f64() * 1000.0,
-                st.peak.as_secs_f64() * 1000.0,
-                st.runs,
-                st.deferred,
-                st.overruns,
-                st.interval,
-                st.timers,
-                st.tasks,
-                hook_col
-            ));
+        if !stats.is_empty() {
+            self.out("mod                       avg ms   last ms   peak ms   runs  late  over pauses  every  timers  tasks   hooks");
+            for st in stats {
+                let hook_col = if st.hook_calls > 0 {
+                    format!(
+                        "{} ({:.2}ms)",
+                        st.hook_calls,
+                        st.hook_time.as_secs_f64() * 1000.0
+                    )
+                } else {
+                    "-".to_owned()
+                };
+                self.out(&format!(
+                    "{:<24} {:>7.3} {:>9.3} {:>9.3} {:>6} {:>5} {:>5} {:>6} {:>6} {:>7} {:>6}  {}",
+                    st.mod_id,
+                    st.avg_ms,
+                    st.last.as_secs_f64() * 1000.0,
+                    st.peak.as_secs_f64() * 1000.0,
+                    st.runs,
+                    st.deferred,
+                    st.overruns,
+                    st.task_pauses,
+                    st.interval,
+                    st.timers,
+                    st.tasks,
+                    hook_col
+                ));
+            }
+            self.out("late = runs postponed by the shared budget; over = per-frame instruction overruns; pauses = cooperative fablex.task pauses; every = runs every N frames");
         }
-        self.out("late = runs postponed by the shared budget; over = per-frame instruction overruns; every = runs every N frames");
+        if !native_stats.is_empty() {
+            self.out("native plugin             avg ms   last ms   peak ms   runs  slowest call");
+            for ns in native_stats {
+                let slowest = if ns.slowest_site.is_empty() {
+                    "-".to_owned()
+                } else {
+                    format!("{:.3}ms ({})", ns.slowest_call_ms, ns.slowest_site)
+                };
+                self.out(&format!(
+                    "{:<24} {:>7.3} {:>9.3} {:>9.3} {:>6}  {}",
+                    ns.mod_id, ns.avg_ms, ns.last_ms, ns.peak_ms, ns.runs, slowest
+                ));
+            }
+            self.out("note: native plugins' own direct game hooks are called directly by the game and are not included above");
+        }
     }
 
     /// Per-mod co-save size, so a mod near its per-actor limit is easy to spot.

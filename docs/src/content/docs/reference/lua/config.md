@@ -50,7 +50,7 @@ end
 fablex.config.set(key, value) -> stored: FablexJsonValue
 ```
 
-Stores a value (dotted keys allowed) and saves it to the player's override file. Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type. Returns the value actually stored.
+Stores a value in memory (dotted keys allowed), emits `config.changed`, and queues it for the debounced background writer (saved shortly after the call, not during it). Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type; disk write failures log FX-W414 once while keeping the value in memory. Returns the value actually stored.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -59,7 +59,7 @@ Stores a value (dotted keys allowed) and saves it to the player's override file.
 
 **Returns:** `FablexJsonValue` stored
 
-**Errors:** Raises an error when the value has the wrong type for a key declared in `config.ui.toml`, or when the player's override file cannot be written.
+**Errors:** Raises an error when the value has the wrong type for a key declared in `config.ui.toml`. Disk writes happen shortly after on a background writer; a read-only override directory logs `FX-W414` once instead of raising a Lua error.
 
 ```lua
 fablex.config.set("cheats.god_mode", true)

@@ -358,7 +358,11 @@ pub(crate) fn should_exclude_relative(rel: &Path) -> bool {
     };
     if matches!(
         file_name,
-        ".DS_Store" | "Thumbs.db" | "fablex_load_order.json"
+        ".DS_Store"
+            | "Thumbs.db"
+            | "fablex_load_order.json"
+            | ".fablex-install.json"
+            | ".fablex-dev"
     ) {
         return true;
     }

@@ -46,7 +46,7 @@ pub use bisect::{
     rank_suspects, BisectHistoryEntry, BisectOutcome, BisectSessionState, BisectSuspectScore,
     BisectVerdict, BISECT_STATE_SCHEMA,
 };
-pub use check::{check_mods_dir, SceneCheckOptions, SceneCheckOutcome};
+pub use check::{check_discovered_mods, check_mods_dir, SceneCheckOptions, SceneCheckOutcome};
 pub use content::{
     additive_owner, additive_vpath, ContentKind, ContentRecord, ContentRegistry, ADDITIVE_ROOT,
     CONTENT_DIR, NEW_ASSETS_DIR,

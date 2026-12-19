@@ -176,7 +176,7 @@
     {
       "path": "fablex.config.set",
       "signature": "fablex.config.set(key, value)",
-      "description": "Stores a value (dotted keys allowed) and saves it to the player's override file. Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type. Returns the value actually stored.",
+      "description": "Stores a value in memory (dotted keys allowed), emits `config.changed`, and queues it for the debounced background writer (saved shortly after the call, not during it). Keys declared in config.ui.toml are checked and clamped; nil resets to the default. Raises an error for a value of the wrong type; disk write failures log FX-W414 once while keeping the value in memory. Returns the value actually stored.",
       "stability": "stable",
       "params": [
         {
@@ -2098,7 +2098,7 @@
     {
       "path": "fablex.task",
       "signature": "fablex.task(fn)",
-      "description": "Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one.",
+      "description": "Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Long loops belong in a task: reaching `max_instructions_per_tick` inside a task pauses it cooperatively until the next frame (with no FX-W410 warning or strike) whenever Lua can yield; other handlers of the same mod may run in between. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` waits for `s` seconds.",
       "stability": "stable",
       "params": [
         {

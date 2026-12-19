@@ -97,6 +97,7 @@ fn engine_agnostic_crates_do_not_depend_on_forzatech_formats() {
         "fablex-sdk",
         "fablex-bridge-api",
         "fablex-scene",
+        "fablex-install",
         "fablex-character",
         "fablex-script",
         "fablex-proxy",
@@ -149,6 +150,15 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
             ]),
         ),
         (
+            "fablex-install",
+            BTreeSet::from([
+                "fablex-addrlib",
+                "fablex-bridge-api",
+                "fablex-scene",
+                "fablex-sdk",
+            ]),
+        ),
+        (
             "fablex-cli",
             BTreeSet::from([
                 "fablex-abi",
@@ -157,6 +167,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-bridge-api",
                 "fablex-addrlib",
                 "fablex-scene",
+                "fablex-install",
                 "fablex-character",
                 "fablex-script",
                 "fablex-bxml",
@@ -183,6 +194,12 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
             "fablex-settings-menu",
             BTreeSet::from(["fablex-sdk", "fablex-bridge-api", "fablex-script"]),
         ),
+        // Windows desktop mod installer app (`#287`): links `fablex-install` + `fablex-cli`
+        // (doctor/codes) directly, never duplicating install logic.
+        (
+            "fablex-mods-app",
+            BTreeSet::from(["fablex-cli", "fablex-install", "fablex-scene"]),
+        ),
         (
             "fablex-stage",
             BTreeSet::from([
@@ -191,6 +208,7 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-bridge-api",
                 "fablex-addrlib",
                 "fablex-scene",
+                "fablex-install",
                 "fablex-script",
                 "forzatech-bridge",
                 "fablex-bxml",
@@ -256,6 +274,7 @@ fn cli_runtime_constants_and_forzatech_link_ready() {
         "fablex-bridge-api",
         "fablex-addrlib",
         "fablex-scene",
+        "fablex-install",
         "fablex-character",
         "fablex-script",
         "fablex-bxml",

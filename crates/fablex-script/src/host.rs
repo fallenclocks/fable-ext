@@ -109,7 +109,31 @@ impl std::fmt::Debug for ScriptHost {
     }
 }
 
+impl Drop for ScriptHost {
+    fn drop(&mut self) {
+        self.shared.config_writer.shutdown();
+    }
+}
+
 impl ScriptHost {
+    /// Flushes all pending debounced `fablex.config.set` override writes to disk (`#290`).
+    ///
+    /// Called on shutdown, process exit (`#272`), and before external reloads.
+    pub fn flush_config_writes(&self) {
+        self.shared.config_writer.flush_all();
+    }
+
+    /// Configures the minimum interval between background config override disk writes (`#290`).
+    pub fn set_config_write_debounce(&self, debounce: Duration) {
+        self.shared.config_writer.set_debounce(debounce);
+    }
+
+    /// Total background config override writes completed since this host started (`#290`).
+    #[must_use]
+    pub fn config_writes_completed(&self) -> u64 {
+        self.shared.config_writer.writes_completed()
+    }
+
     /// Creates a new [`ScriptHost`] with the supplied bridge, multiplexer, and co-save store.
     #[must_use]
     pub fn new(options: ScriptHostOptions) -> Self {
@@ -412,6 +436,26 @@ impl ScriptHost {
         reports
     }
 
+    /// Sets the active UI language tag used when loading optional `config.ui.<lang>.toml`
+    /// settings translation files (`#285`). Call before [`Self::load_resolved_mods`].
+    pub fn set_ui_language(&self, lang: Option<String>) {
+        *self
+            .shared
+            .ui_language
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = lang;
+    }
+
+    /// Returns the active UI language tag, if configured (`#285`).
+    #[must_use]
+    pub fn ui_language(&self) -> Option<String> {
+        self.shared
+            .ui_language
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// Returns the set of mods currently disabled for the active save (e.g. `FX-E409`).
     #[must_use]
     pub fn save_disabled_mods(&self) -> BTreeSet<String> {
@@ -430,8 +474,18 @@ impl ScriptHost {
     pub fn load_resolved_mods(
         &self,
         resolved_mods: &[ResolvedMod],
-        mut tx: Option<&mut TransactionLog>,
+        tx: Option<&mut TransactionLog>,
     ) {
+        let _ = self.load_resolved_mods_timed(resolved_mods, tx);
+    }
+
+    /// Same as [`Self::load_resolved_mods`], returning `(mod_id, load_duration)` for each
+    /// Lua mod loaded (`#291`).
+    pub fn load_resolved_mods_timed(
+        &self,
+        resolved_mods: &[ResolvedMod],
+        mut tx: Option<&mut TransactionLog>,
+    ) -> Vec<(String, Duration)> {
         let ids: Vec<String> = resolved_mods.iter().map(|m| m.mod_id.clone()).collect();
         self.shared.pipelines.set_load_order(&ids);
         fablex_bridge_api::breadcrumbs::set_load_order(&ids);
@@ -465,11 +519,13 @@ impl ScriptHost {
         let _ = self.migrate_loaded_cosave();
         self.load_character_data(resolved_mods, tx.as_deref_mut());
 
+        let mut timings = Vec::new();
         for (idx, resolved) in resolved_mods.iter().enumerate() {
             let has_scripts = has_any_entry_scripts(resolved);
             if !has_scripts {
                 continue;
             }
+            let mod_start = Instant::now();
             let spec = RegisteredModSpec {
                 mod_id: resolved.mod_id.clone(),
                 manifest: resolved.manifest.clone(),
@@ -478,6 +534,7 @@ impl ScriptHost {
                 inline_scripts: Vec::new(),
             };
             let _ = self.boot_mod_spec(spec);
+            timings.push((resolved.mod_id.clone(), mod_start.elapsed()));
 
             if let Some(ref mut log) = tx {
                 let shared = Arc::clone(&self.shared);
@@ -501,6 +558,7 @@ impl ScriptHost {
                 });
             }
         }
+        timings
     }
 
     /// Loads every mod's `character/*.json` (tags, body packages, rules) and the user's
@@ -810,7 +868,10 @@ impl ScriptHost {
             next_cb_token: AtomicU64::new(1),
             handles: Mutex::new(ModOwnedHandles::default()),
             config: RwLock::new(config_map),
-            config_source: crate::mod_config::ModConfigSource::load(spec.mod_dir.as_deref()),
+            config_source: crate::mod_config::ModConfigSource::load_with_language(
+                spec.mod_dir.as_deref(),
+                self.ui_language().as_deref(),
+            ),
             scheduler: Mutex::new(crate::scheduler::ModScheduler::default()),
             loading: AtomicBool::new(true),
             ui_windows: Mutex::new(Vec::new()),
@@ -1067,6 +1128,7 @@ impl ScriptHost {
                 let sched = vm.scheduler.lock().unwrap_or_else(|e| e.into_inner());
                 st.timers = sched.timer_count();
                 st.tasks = sched.task_count();
+                st.task_pauses = vm.quota.task_pauses.load(Ordering::Relaxed);
             }
         }
         out.sort_by(|a, b| {
@@ -1527,6 +1589,8 @@ impl ScriptHost {
     /// order and only those already fired), then `on_reload()` if the mod defines it.
     #[allow(clippy::result_large_err)]
     pub fn reload_mod(&self, mod_id: &str) -> Result<(), Diagnostic> {
+        // #290: flush pending debounced settings before hot reload re-reads `_config/<mod_id>.toml`.
+        self.shared.config_writer.flush_mod(mod_id);
         let spec = self
             .specs
             .read()
@@ -2013,14 +2077,40 @@ fn run_mod_frame(v: &ModVmHandle, dt: f64, now: u64) -> mlua::Result<()> {
             finish(v);
             continue;
         }
-        let yielded = match thread.resume::<MultiValue>(()) {
+        let resumed = {
+            let _task_guard = v.quota.enter_task();
+            thread.resume::<MultiValue>(())
+        };
+        let yielded = match resumed {
             Ok(values) => values,
             Err(err) => {
+                if v.quota.task_pause_requested.swap(false, Ordering::AcqRel)
+                    && !v.quota.is_tripped()
+                {
+                    // Lua refused `VmState::Yield` across a C-call boundary (e.g. `table.sort`):
+                    // convert cleanly into the standard FX-W410 overrun without counting a pause.
+                    v.quota.trip_instruction_limit();
+                    finish(v);
+                    return Err(v
+                        .quota
+                        .instruction_error(" (task cannot pause across C call boundary)"));
+                }
                 finish(v);
                 return Err(err);
             }
         };
         if thread.status() == ThreadStatus::Resumable {
+            if v.quota.task_pause_requested.swap(false, Ordering::AcqRel) {
+                // Cooperative pause at the instruction cap (`#293`): continue on the next frame
+                // with a fresh instruction count, and stop running further tasks for this mod in
+                // this frame without emitting FX-W410 or recording a strike.
+                v.quota.task_pauses.fetch_add(1, Ordering::Relaxed);
+                v.scheduler
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .set_task_wake(id, now.saturating_add(1));
+                break;
+            }
             let wait_us = match yielded.into_iter().next() {
                 Some(Value::Number(secs)) if secs.is_finite() && secs > 0.0 => {
                     (secs * 1_000_000.0).round() as u64

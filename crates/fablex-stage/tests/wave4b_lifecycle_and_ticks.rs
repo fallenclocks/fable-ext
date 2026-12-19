@@ -18,8 +18,8 @@ use fablex_core::boot::TickSource;
 use fablex_core::lifecycle::{self, ID_SAVE_GAME};
 use fablex_core::runtime::{active_tick_source, on_tick_from_source, set_active_tick_source};
 use fablex_core::{
-    boot_stage0, boot_stage1, frames_ticked, notify_game_saved, shutdown_runtime, tick_runtime,
-    CoreRuntime,
+    boot_stage0, boot_stage1, flush_cosave_writes, frames_ticked, notify_game_saved,
+    shutdown_runtime, tick_runtime, CoreRuntime,
 };
 
 #[derive(Default, Clone)]
@@ -219,6 +219,7 @@ fn run_single_save_case(with_save_dir: bool) {
     let save1 = saves_dir.join("slot1.sav");
     fs::write(&save1, b"initial save bytes v1").unwrap();
     let cosave1 = notify_game_saved(&save1).expect("initial co-save written");
+    assert!(flush_cosave_writes(std::time::Duration::from_secs(5)));
     let initial_cosave_bytes = fs::read(&cosave1).expect("read initial co-save");
     assert!(!initial_cosave_bytes.is_empty());
 
@@ -338,6 +339,7 @@ fn run_single_save_case(with_save_dir: bool) {
         serde_json::json!(2),
         "on_save must run once for a successful save"
     );
+    assert!(flush_cosave_writes(std::time::Duration::from_secs(5)));
     let updated_cosave_bytes = fs::read(&cosave1).unwrap();
     assert_ne!(
         updated_cosave_bytes, initial_cosave_bytes,

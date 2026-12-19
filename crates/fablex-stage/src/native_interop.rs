@@ -7,7 +7,7 @@
 #![allow(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::ffi::{c_void, CString};
+use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
@@ -18,9 +18,9 @@ use serde_json::Value as JsonValue;
 use tracing::warn;
 
 use crate::native_loader::{
-    call_closure_seh_guarded, catch_host_bool, catch_host_ptr, catch_host_status,
-    copy_bytes_two_call, NativeHostContext,
+    catch_host_bool, catch_host_ptr, catch_host_status, copy_bytes_two_call, NativeHostContext,
 };
+use crate::native_runtime::{guard_and_time_native_call, sanitize_cstr, NativePerfTracker};
 
 /// First buffer offered to a native provider's `invoke_fn` (64 KiB).
 const FIRST_RESULT_BUFFER: usize = 64 * 1024;
@@ -82,9 +82,10 @@ fn status_for(err: &InteropError) -> FablexStatus {
     }
 }
 
-/// Wraps a native `invoke_fn` as a registry invoker (JSON in, JSON out) under SEH + breadcrumbs.
+/// Wraps a native `invoke_fn` as a registry invoker (JSON in, JSON out), routed through
+/// the unified SEH guard and timing helper (`#291`).
 fn native_invoker(
-    mod_id_c: CString,
+    owner_mod: String,
     full: String,
     func: unsafe extern "C" fn(
         *mut c_void,
@@ -95,30 +96,40 @@ fn native_invoker(
         *mut usize,
     ) -> FablexStatus,
     ctx: usize,
+    perf: Arc<NativePerfTracker>,
 ) -> InteropInvoker {
+    let mod_c = sanitize_cstr(&owner_mod);
     Arc::new(move |method: &str, args: &JsonValue| {
         let args_text = args.to_string();
+        let site = format!("interface:{full}.{method}");
+        let site_c = sanitize_cstr(&site);
         let mut cap = FIRST_RESULT_BUFFER;
         for _ in 0..2 {
             let mut buf = vec![0u8; cap];
             let mut out_len = 0usize;
-            let buf_ptr = buf.as_mut_ptr();
-            let buf_len = buf.len();
-            let out_len_ptr: *mut usize = &mut out_len;
-            // SAFETY: the provider registered `func`/`ctx` and keeps them valid until its
-            // interfaces are detached (before its library unloads).
-            let raw_rc = call_closure_seh_guarded(&mod_id_c, c"interface_invoke", || unsafe {
-                func(
-                    ctx as *mut c_void,
-                    FablexStr::from_str(method),
-                    FablexStr::from_str(&args_text),
-                    buf_ptr,
-                    buf_len,
-                    out_len_ptr,
-                )
-                .as_i32()
-            });
-            let status = FablexStatus::from_i32(raw_rc).unwrap_or(FablexStatus::ErrInternal);
+            let raw_status = guard_and_time_native_call(
+                &owner_mod,
+                Some(mod_c.as_c_str()),
+                &site,
+                Some(site_c.as_c_str()),
+                Some(perf.as_ref()),
+                || {
+                    // SAFETY: the provider registered `func`/`ctx` and keeps them valid until its
+                    // interfaces are detached (before its library unloads).
+                    unsafe {
+                        func(
+                            ctx as *mut c_void,
+                            FablexStr::from_str(method),
+                            FablexStr::from_str(&args_text),
+                            buf.as_mut_ptr(),
+                            buf.len(),
+                            &mut out_len,
+                        )
+                    }
+                    .as_i32()
+                },
+            );
+            let status = status_from_i32(raw_status);
             match status {
                 FablexStatus::Ok if out_len <= buf.len() => {
                     buf.truncate(out_len);
@@ -157,6 +168,21 @@ fn native_invoker(
     })
 }
 
+fn status_from_i32(raw: i32) -> FablexStatus {
+    match raw {
+        0 => FablexStatus::Ok,
+        -1 => FablexStatus::ErrInvalidArg,
+        -2 => FablexStatus::ErrNotFound,
+        -3 => FablexStatus::ErrBufferTooSmall,
+        -4 => FablexStatus::ErrConflict,
+        -5 => FablexStatus::ErrAbiMismatch,
+        -6 => FablexStatus::ErrDomainUnavailable,
+        -7 => FablexStatus::ErrPermissionDenied,
+        -8 => FablexStatus::ErrQuotaExceeded,
+        _ => FablexStatus::ErrInternal,
+    }
+}
+
 pub(crate) unsafe extern "C" fn host_provide_interface(
     host_ctx: *mut c_void,
     mod_id: FablexStr,
@@ -180,9 +206,6 @@ pub(crate) unsafe extern "C" fn host_provide_interface(
         ) else {
             return FablexStatus::ErrInvalidArg;
         };
-        let Ok(mod_id_c) = CString::new(mod_str) else {
-            return FablexStatus::ErrInvalidArg;
-        };
         let Some(func) = invoke_fn else {
             return FablexStatus::ErrInvalidArg;
         };
@@ -201,7 +224,13 @@ pub(crate) unsafe extern "C" fn host_provide_interface(
             return FablexStatus::ErrPermissionDenied;
         }
         let full = format!("{mod_str}/{name_str}");
-        let invoker = native_invoker(mod_id_c, full, func, invoke_ctx as usize);
+        let invoker = native_invoker(
+            mod_str.to_owned(),
+            full,
+            func,
+            invoke_ctx as usize,
+            Arc::clone(&ctx.runtime_state.perf),
+        );
         match ctx.interop.provide(
             mod_str,
             name_str,

@@ -95,6 +95,7 @@ pub fn boot_stage() -> BootStage {
 struct LiveRuntime {
     script_host: Arc<ScriptHost>,
     cosave: Arc<Mutex<CoSaveStore>>,
+    cosave_writer: crate::cosave_writer::CosaveWriteQueue,
     native_plugins: NativePluginManager,
     hot_reloader: Option<HotReloader>,
     /// Monotonic sequence cursor into `script_host.diagnostics_since(...)` (`#268`).
@@ -180,11 +181,17 @@ pub struct StageRuntime {
     boot_health_cleared: bool,
     /// Stage 1's re-check found a stricter verdict: no mods load this session.
     disarmed: bool,
+    /// Exclusive OS file lock held on `FableExtMods/_runtime/running.lock` while the game runs (`#286`).
+    running_lock: Option<fablex_install::RunningLockGuard>,
     /// `ExitProcess` path (`#272`) has already run: hooks and native plugins stay mapped until
     /// Windows terminates the process, while ticks/queries treat the runtime as stopped.
     exited: bool,
     /// Core notices queue (supervisor suspensions/resumes/quarantines, toasts; `F-43`).
     notices: Arc<crate::notices::NoticeQueue>,
+    /// Monotonic timestamp captured at Stage 0 start for `boot.to_first_frame` timing (`#291`).
+    boot_start: Instant,
+    /// `true` once `boot.to_first_frame` has been logged after frame 1 (`#291`).
+    first_frame_logged: bool,
 }
 
 impl std::fmt::Debug for StageRuntime {
@@ -229,6 +236,27 @@ fn emit_log(mods_dir: &Path, cw: Option<&CrashWatch>, line: &str) {
     }
 }
 
+fn emit_timing_log(
+    mods_dir: &Path,
+    cw: Option<&CrashWatch>,
+    step: &str,
+    mod_id: Option<&str>,
+    elapsed: Duration,
+) {
+    let elapsed_ms = elapsed.as_secs_f64() * 1_000.0;
+    let mut obj = serde_json::json!({
+        "level": "info",
+        "component": "fablex-timing",
+        "step": step,
+        "elapsed_ms": elapsed_ms,
+        "message": format!("Startup step '{step}' took {elapsed_ms:.2} ms"),
+    });
+    if let Some(m) = mod_id {
+        obj["mod_id"] = serde_json::Value::String(m.to_owned());
+    }
+    emit_log(mods_dir, cw, &obj.to_string());
+}
+
 /// User-level `_config/fablex.toml` flags parsed during bootstrap.
 #[derive(Debug, Clone, Default)]
 pub struct FablexUserFlags {
@@ -257,9 +285,37 @@ pub struct FablexUserFlags {
     pub mark_key: Option<String>,
     /// `ui.fallback_fonts` (default `true`) and `ui.fallback_font_path`.
     pub overlay_fonts: forzatech_bridge::config::OverlayFontConfig,
+    /// `ui.language` (BCP-47 tag, e.g. `"de"`; defaults to system UI language, `#285`).
+    pub ui_language: String,
     /// `core.runtime`: which plumbing this session runs on (`FX-W004` when the setting
     /// could not be followed).
     pub core_runtime: crate::core_runtime::RuntimeSelection,
+}
+
+#[cfg(windows)]
+fn detect_os_ui_language() -> String {
+    extern "system" {
+        fn GetUserDefaultLocaleName(lp_locale_name: *mut u16, cch_locale_name: i32) -> i32;
+    }
+    if std::env::var_os("FABLEX_UI_LANG").is_some() {
+        return fablex_sdk::detect_system_language();
+    }
+    let mut buf = [0u16; 85];
+    // SAFETY: `buf` is a valid writable UTF-16 buffer of length `buf.len()`.
+    let len = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    if len > 1 {
+        let slice = &buf[..(len as usize - 1)];
+        let raw = String::from_utf16_lossy(slice);
+        if let Some(norm) = fablex_sdk::normalize_language_tag(&raw) {
+            return norm;
+        }
+    }
+    fablex_sdk::detect_system_language()
+}
+
+#[cfg(not(windows))]
+fn detect_os_ui_language() -> String {
+    fablex_sdk::detect_system_language()
 }
 
 impl FablexUserFlags {
@@ -278,6 +334,7 @@ impl FablexUserFlags {
         let mut console_enabled = true;
         let mut console_hotkey = None;
         let mut overlay_fonts = forzatech_bridge::config::OverlayFontConfig::default();
+        let mut ui_language: Option<String> = None;
         let mut explorer_enabled = true;
         let mut explorer_hotkey = None;
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
@@ -323,6 +380,10 @@ impl FablexUserFlags {
                 .and_then(toml::Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(std::path::PathBuf::from);
+            ui_language = ui
+                .and_then(|t| t.get("language"))
+                .and_then(toml::Value::as_str)
+                .and_then(fablex_sdk::normalize_language_tag);
             if let Some(flag) = ui
                 .and_then(|t| t.get("explorer_enabled"))
                 .and_then(toml::Value::as_bool)
@@ -357,6 +418,7 @@ impl FablexUserFlags {
             game_build_override,
             mark_key,
             overlay_fonts,
+            ui_language: ui_language.unwrap_or_else(detect_os_ui_language),
             core_runtime,
         }
     }
@@ -589,6 +651,7 @@ pub(crate) fn stage0_armed(
     slot: &mut Option<StageRuntime>,
     armed: ArmedStage0,
 ) -> Result<(), String> {
+    let boot_start = Instant::now();
     let ArmedStage0 {
         mods_dir,
         boot_cfg,
@@ -599,6 +662,9 @@ pub(crate) fn stage0_armed(
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("logs"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("cache"));
     let _ = fs::create_dir_all(mods_dir.join("_runtime").join("crash_reports"));
+    // Hold `_runtime/running.lock` for the lifetime of this game session so `fablex install`,
+    // `fablex mods remove`, and `FableExt Mods.exe` know the game is running (#286).
+    let running_lock = fablex_install::acquire_running_lock(&mods_dir).ok();
     // Create `_config/fablex.toml` once from built-in defaults if missing so updates that
     // stop shipping `fablex.toml` still give players an editable settings file (#288).
     let _ = fablex_scene::ensure_default_fablex_toml(&mods_dir);
@@ -749,6 +815,54 @@ pub(crate) fn stage0_armed(
         );
     }
 
+    // Read player on/off switch state (`_config/fablex_mods.json`, #286) before the first solve.
+    let (player_mods_state, player_state_warn) = fablex_install::load_mods_state(&mods_dir);
+    if let Some(warn) = player_state_warn {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "level": "warn",
+                "component": "fablex-install",
+                "message": warn,
+            })
+            .to_string(),
+        );
+    }
+    let player_off_installed: BTreeSet<String> = player_mods_state
+        .off
+        .iter()
+        .filter(|id| mods_dir.join(id).is_dir())
+        .cloned()
+        .collect();
+    for mod_id in &player_off_installed {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-I011",
+                "level": "info",
+                "component": "fablex-stage",
+                "mod_id": mod_id,
+                "message": format!("Mod '{mod_id}' is switched off by the player"),
+            })
+            .to_string(),
+        );
+    }
+    // Also record mods disabled (`enabled: false`) in `fablex_load_order.json` (e.g. unticked
+    // in MO2) as disabled rather than uninstalled so co-save cleanup preserves their data (#286).
+    let manager_disabled: BTreeSet<String> =
+        fablex_scene::LoadOrderFile::from_file(&mods_dir.join("fablex_load_order.json"))
+            .ok()
+            .map(|lo| {
+                lo.mods
+                    .into_iter()
+                    .filter(|e| !e.enabled)
+                    .map(|e| e.mod_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+
     // Discovery, manifest/schema checks, load-order solver, VFS + patch dry-run.
     // A failing mod is disabled together with its dependents; the rest still boot.
     // When `[boot] safe_mode = "no_mods"` is active, skip mod loading completely.
@@ -762,7 +876,18 @@ pub(crate) fn stage0_armed(
             .clone()
             .or_else(|| gating_build_string(&identity.info)),
         pipeline_winners: boot_cfg.pipeline_winners.clone(),
-        excluded_mods: user_disabled_mods.clone(),
+        // Both player switches count: the F10 Mod Status list (`_config/disabled_mods.toml`)
+        // and the installer's on/off list (`_config/fablex_mods.json`, #286).
+        excluded_mods: user_disabled_mods
+            .iter()
+            .chain(player_mods_state.off.iter())
+            .cloned()
+            .collect(),
+        player_off_mods: user_disabled_mods
+            .iter()
+            .chain(player_mods_state.off.iter())
+            .cloned()
+            .collect(),
         ..SceneCheckOptions::default()
     };
     let check_opts_for_stage1 = check_opts.clone();
@@ -778,7 +903,15 @@ pub(crate) fn stage0_armed(
         content_diags,
         addressing,
     ) = if effective_safe_mode == BootSafeMode::NoMods {
+        let addr_start = Instant::now();
         let (addressing, addr_log) = crate::addressing::boot_for_runtime(&mods_dir, &*bridge);
+        emit_timing_log(
+            &mods_dir,
+            cw,
+            "stage0.address_resolve",
+            None,
+            addr_start.elapsed(),
+        );
         for msg in &addr_log {
             emit_log(
                 &mods_dir,
@@ -805,10 +938,20 @@ pub(crate) fn stage0_armed(
             addressing,
         )
     } else {
+        let scene_start = Instant::now();
         let isolated = check_with_isolation(&mods_dir, &check_opts);
+        emit_timing_log(
+            &mods_dir,
+            cw,
+            "stage0.scene_check",
+            None,
+            scene_start.elapsed(),
+        );
         let outcome = isolated.outcome;
         let mut disabled_mods: BTreeSet<String> =
             isolated.disabled.iter().map(|d| d.mod_id.clone()).collect();
+        disabled_mods.extend(player_off_installed.iter().cloned());
+        disabled_mods.extend(manager_disabled.iter().cloned());
         // Codes and plain-English reasons per disabled mod, for `last_boot.json`, self-test, and F10 Mod Status.
         let mut disabled_codes: BTreeMap<String, Vec<String>> = isolated
             .disabled
@@ -825,6 +968,11 @@ pub(crate) fn stage0_armed(
                 disabled_reasons
                     .insert(id.clone(), "Disabled by player in Mod Settings".to_owned());
             }
+        }
+        for id in &player_off_installed {
+            disabled_reasons
+                .entry(id.clone())
+                .or_insert_with(|| "Switched off by the player".to_owned());
         }
         for diag in &outcome.report.diagnostics {
             emit_log(
@@ -852,7 +1000,15 @@ pub(crate) fn stage0_armed(
         // `requires_ids` did not resolve (FX-E304), with their dependents. This runs before any
         // file is mounted, so a disabled mod contributes no VFS override or data patch either:
         // the preflight is re-run with those mods excluded.
+        let addr_start = Instant::now();
         let (addressing, addr_log) = crate::addressing::boot_for_runtime(&mods_dir, &*bridge);
+        emit_timing_log(
+            &mods_dir,
+            cw,
+            "stage0.address_resolve",
+            None,
+            addr_start.elapsed(),
+        );
         for msg in &addr_log {
             emit_log(
                 &mods_dir,
@@ -962,6 +1118,7 @@ pub(crate) fn stage0_armed(
         .exe_sha256
         .as_deref()
         .unwrap_or(identity.info.exe_version.as_str());
+    let vfs_start = Instant::now();
     if let Err(err) = materialize_cache_and_vfs(
         &mods_dir,
         &patched_documents,
@@ -980,6 +1137,13 @@ pub(crate) fn stage0_armed(
             report.reverted_steps.len()
         ));
     }
+    emit_timing_log(
+        &mods_dir,
+        cw,
+        "stage0.cache_vfs_mount",
+        None,
+        vfs_start.elapsed(),
+    );
     // Content problems drop only the record at fault (see isolation), so log them here.
     for diag in content_diags.iter().filter(|d| {
         matches!(
@@ -1067,6 +1231,8 @@ pub(crate) fn stage0_armed(
         }
     }
 
+    emit_timing_log(&mods_dir, cw, "stage0.total", None, boot_start.elapsed());
+
     let selftest_disabled = disabled_codes.clone();
     let rt = StageRuntime {
         mods_dir,
@@ -1102,8 +1268,11 @@ pub(crate) fn stage0_armed(
         boot_loop_unfinished_starts: loop_decision.prior_unfinished_starts,
         boot_health_cleared: false,
         disarmed: false,
+        running_lock,
         exited: false,
         notices: Arc::new(crate::notices::NoticeQueue::new()),
+        boot_start,
+        first_frame_logged: false,
     };
     for line in safety_log_lines(&rt.safety, "stage0") {
         rt.log(&line); // Warnings only (for example FX-W503); blocking verdicts returned above.
@@ -1208,6 +1377,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         rt.safety = recheck;
         return;
     }
+    let stage1_start = Instant::now();
     trigger.clone_into(&mut rt.stage1_trigger);
     rt.log(
         &serde_json::json!({
@@ -1238,6 +1408,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         // Always set: `fablex.config.set` and the settings menu create `_config/` on first save.
         config_override_dir: Some(cfg_override_dir.clone()),
     }));
+    script_host.set_ui_language(Some(rt.flags.ui_language.clone()));
     script_host.set_addressing(
         crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
     );
@@ -1286,8 +1457,11 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         max_suspensions: rt.boot_cfg.supervisor.max_suspensions,
         forgive_frames: rt.boot_cfg.supervisor.forgive_frames,
     });
+    let native_runtime_state = crate::native_runtime::NativeRuntimeSupport::default();
+    let perf_for_console = Arc::clone(&native_runtime_state.perf);
     let mut console = fablex_script::Console::new(Arc::clone(&script_host))
-        .with_id_source(Arc::new(crate::console_window::AddressingIds));
+        .with_id_source(Arc::new(crate::console_window::AddressingIds))
+        .with_native_perf(Arc::new(move || perf_for_console.snapshot()));
     if let Some(host) = crate::addressing::active() {
         let explorer: Arc<dyn fablex_bridge_api::Explorer> =
             Arc::new(crate::explorer_window::GameExplorer::for_game(host));
@@ -1322,10 +1496,12 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         pipelines: Arc::clone(script_host.pipelines()),
         interop_state: crate::native_interop::NativeInteropState::default(),
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+        runtime_state: native_runtime_state,
         actuator: Some(Arc::new(move |mod_id, name, args| {
             sh_for_act.actuate(mod_id, name, args)
         })),
     });
+    native_plugins.set_slow_mod_threshold(Duration::from_micros(rt.boot_cfg.lua_slow_mod_us));
     native_plugins.set_supervisor_policy(fablex_script::SupervisorPolicy {
         window_frames: rt.boot_cfg.supervisor.window_frames,
         strikes_to_suspend: rt.boot_cfg.supervisor.strikes_to_suspend,
@@ -1404,6 +1580,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
                 })
                 .to_string(),
             );
+            let plugin_load_start = Instant::now();
             if let Err(err) = native_plugins.load_plugin(&resolved.mod_id, &dll_path) {
                 // Disable this mod and everything that requires it; keep the rest.
                 for id in dependents_closure(&resolved.mod_id, &resolved_mods) {
@@ -1427,6 +1604,14 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
                     rt.log(&mod_disabled_log_line(&id, &codes, &reason));
                 }
                 break;
+            } else {
+                emit_timing_log(
+                    &rt.mods_dir,
+                    rt.crashwatch.as_ref(),
+                    "stage1.native_plugin",
+                    Some(&resolved.mod_id),
+                    plugin_load_start.elapsed(),
+                );
             }
         }
     }
@@ -1443,7 +1628,16 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         .filter(|m| !rt.disabled_mods.contains(&m.mod_id))
         .cloned()
         .collect();
-    script_host.load_resolved_mods(&lua_mods, Some(&mut tx));
+    let lua_timings = script_host.load_resolved_mods_timed(&lua_mods, Some(&mut tx));
+    for (mod_id, elapsed) in lua_timings {
+        emit_timing_log(
+            &rt.mods_dir,
+            rt.crashwatch.as_ref(),
+            "stage1.lua_mod",
+            Some(&mod_id),
+            elapsed,
+        );
+    }
     let (boot_diags, script_diag_seq) = script_host.diagnostics_since(0);
     for diag in boot_diags {
         rt.log(&script_diagnostic_log_line(&diag));
@@ -1471,6 +1665,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     rt.live = Some(LiveRuntime {
         script_host: Arc::clone(&script_host),
         cosave,
+        cosave_writer: crate::cosave_writer::CosaveWriteQueue::new(),
         native_plugins,
         hot_reloader,
         script_diag_seq,
@@ -1487,6 +1682,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     let (menu_outcome, menu_warning) = crate::settings_menu::install_from_config(
         &mods_dir,
         rt.flags.overlay_enabled,
+        Some(rt.flags.ui_language.as_str()),
         &rt.bridge,
         &script_host,
         menu_catalog,
@@ -1537,6 +1733,13 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         fablex_bridge_api::level0_save_observer().set_save_dir(None);
     }
     set_stage(BootStage::Running);
+    emit_timing_log(
+        &rt.mods_dir,
+        rt.crashwatch.as_ref(),
+        "stage1.total",
+        None,
+        stage1_start.elapsed(),
+    );
     // Write `FableExtMods/_runtime/logs/last_boot.json` (`#276`) so `fablex doctor` and crash
     // bundles can compare the last completed Stage 1 boot against `proxy_boot.txt`.
     let loaded_mods: Vec<String> = rt
@@ -1723,6 +1926,7 @@ pub(crate) fn process_exit_locked() -> bool {
             return true;
         }
         rt.exited = true;
+        rt.running_lock = None;
         rt.log(
             &serde_json::json!({
                 "code": "FX-I006",
@@ -1745,6 +1949,11 @@ pub(crate) fn process_exit_locked() -> bool {
                 let _ = live
                     .script_host
                     .dispatch_lifecycle_global("on_shutdown", None);
+                // Flush debounced mod settings (`#290`) and queued co-saves (`#294`) before exit.
+                live.script_host.flush_config_writes();
+                let _ = live
+                    .cosave_writer
+                    .flush_all(crate::cosave_writer::DEFAULT_COSAVE_FLUSH_TIMEOUT);
             }
             drain_script_logs_and_diagnostics_locked(rt);
         }
@@ -1810,6 +2019,7 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     if rt.live.is_none() || rt.exited {
         return;
     }
+    let tick_start = Instant::now();
     apply_lifecycle_events_locked(rt);
     if !rt.pending_saves.is_empty() {
         reconcile_pending_cosaves_locked(rt, false);
@@ -1980,8 +2190,20 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         rt.boot_health_cleared = true;
     }
 
+    if !rt.first_frame_logged && rt.frames_ticked >= 1 {
+        rt.first_frame_logged = true;
+        emit_timing_log(
+            &rt.mods_dir,
+            rt.crashwatch.as_ref(),
+            "boot.to_first_frame",
+            None,
+            rt.boot_start.elapsed(),
+        );
+    }
+
+    let tick_cost_us = tick_start.elapsed().as_secs_f64() * 1_000_000.0;
     if crate::selftest::is_active() {
-        selftest_tick_locked(rt, dt_seconds);
+        selftest_tick_locked(rt, dt_seconds, tick_cost_us);
     }
 }
 
@@ -2066,7 +2288,7 @@ fn selftest_boot_facts(
 }
 
 /// Feeds one tick to the self-test runner (runtime lock held).
-fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
+fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32, tick_cost_us: f64) {
     use crate::selftest::{Deferred, LUA_MOD_ID, NATIVE_MOD_ID};
     let Some(live) = rt.live.as_ref() else {
         return;
@@ -2101,6 +2323,12 @@ fn selftest_tick_locked(rt: &StageRuntime, dt_seconds: f32) {
             .find(|m| m.mod_id == LUA_MOD_ID)
             .and_then(|m| m.mod_dir.clone()),
         lua_rev,
+        tick_cost_us,
+        active_mod_count: rt
+            .resolved_mods
+            .iter()
+            .filter(|m| !rt.disabled_mods.contains(&m.mod_id))
+            .count(),
     };
     if rt.flags.overlay_enabled && !SELFTEST_PANEL.swap(true, Ordering::AcqRel) {
         // Something visible for the manual overlay check: a small panel with a frame
@@ -2169,6 +2397,10 @@ fn selftest_cosave_roundtrip(save_path: &Path) -> Result<String, String> {
     }
     fs::write(save_path, b"fablex self-test scratch save\n").map_err(|e| e.to_string())?;
     let cosave = notify_game_saved(save_path)?;
+    if !flush_cosave_writes(crate::cosave_writer::DEFAULT_COSAVE_FLUSH_TIMEOUT) {
+        return Err("co-save background write timed out".to_owned());
+    }
+    let write_timing = last_cosave_write_timing();
     let size = fs::metadata(&cosave)
         .map_err(|e| format!("co-save not written: {e}"))?
         .len();
@@ -2176,7 +2408,13 @@ fn selftest_cosave_roundtrip(save_path: &Path) -> Result<String, String> {
         return Err("co-save file is empty".to_owned());
     }
     notify_game_loaded(save_path)?;
-    Ok(format!("co-save written ({size} bytes) and read back"))
+    match write_timing {
+        Some(t) => Ok(format!(
+            "co-save written ({size} bytes in {:.2} ms) and read back",
+            t.elapsed_ms
+        )),
+        None => Ok(format!("co-save written ({size} bytes) and read back")),
+    }
 }
 
 /// Structured log line for a frame-runner event (`FX-W410`, `FX-W411`, `FX-I411`, `FX-W412`).
@@ -2777,21 +3015,12 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
             );
             store.set_content_ids(&rows);
         }
-        let save_res = store.save_to_file(&sidecar);
-        if save_res.is_ok() {
+        let bytes_res = store.to_bytes();
+        if bytes_res.is_ok() {
             store.clear_journal();
         }
-        (sweep, save_res)
+        (sweep, bytes_res)
     };
-    if result.is_ok() {
-        let _ = fs::remove_file(&pending_path);
-        live.script_host
-            .set_cosave_pairing(if bound_hash.is_some() {
-                PairingState::Paired
-            } else {
-                PairingState::Fresh
-            });
-    }
     let mut sweep_lines = Vec::new();
     if sweep.dropped_actor_entries > 0 {
         sweep_lines.push(serde_json::json!({
@@ -2834,57 +3063,76 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     for line in sweep_lines {
         rt.log(&line.to_string());
     }
-    let line = match &result {
-        Ok(()) => serde_json::json!({
-            "code": "FX-I030",
-            "level": "info",
-            "component": "fablex-cosave",
-            "message": "Co-save written",
-            "path": sidecar.to_string_lossy(),
-        }),
-        Err(err) => serde_json::json!({
-            "code": "FX-E403",
-            "level": "error",
-            "component": "fablex-cosave",
-            "message": format!("Co-save write failed: {err}"),
-            "path": sidecar.to_string_lossy(),
-        }),
+    let bytes = match result {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            rt.log(
+                &serde_json::json!({
+                    "code": "FX-W060",
+                    "level": "warn",
+                    "component": "fablex-cosave",
+                    "message": format!("Co-save serialization failed: {err}"),
+                    "path": sidecar.to_string_lossy(),
+                })
+                .to_string(),
+            );
+            return Err(err.to_string());
+        }
     };
-    rt.log(&line.to_string());
-    crate::runtime_log::flush_active();
-    result.map_err(|e| e.to_string())?;
+    let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
+    live.script_host
+        .set_cosave_pairing(if bound_hash.is_some() {
+            PairingState::Paired
+        } else {
+            PairingState::Fresh
+        });
+    // Hand the serialized bytes off to the background co-save writer so write/sync/rename
+    // never blocks the frame thread (`#294`).
+    live.cosave_writer.enqueue(
+        rt.mods_dir.clone(),
+        sidecar.clone(),
+        bytes,
+        Some(pending_path),
+    );
     rt.current_save = Some(save_path.to_path_buf());
     Ok(sidecar)
 }
 
 /// Scans sibling `*.fablex` headers in `save_path`'s folder (excluding `own_sidecar`), sorted
-/// stably by path, reading at most 160 bytes per file.
-fn scan_sibling_cosave_headers(save_path: &Path, own_sidecar: &Path) -> Vec<(PathBuf, CoSaveMeta)> {
-    let Some(dir) = save_path.parent() else {
-        return Vec::new();
-    };
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p != own_sidecar
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case(fablex_sdk::COSAVE_EXTENSION))
-        })
-        .collect();
-    paths.sort();
-    let mut out = Vec::with_capacity(paths.len());
-    for path in paths {
-        if let Ok(hdr) = CoSaveStore::read_header_from_file(&path) {
-            out.push((path, hdr.to_meta()));
+/// stably by path, overlaying any newer queued/in-flight background co-save writes (`#294`).
+fn scan_sibling_cosave_headers(
+    save_path: &Path,
+    own_sidecar: &Path,
+    in_memory_siblings: &[(PathBuf, Vec<u8>)],
+) -> Vec<(PathBuf, CoSaveMeta, Option<Vec<u8>>)> {
+    let mut by_path: BTreeMap<PathBuf, (CoSaveMeta, Option<Vec<u8>>)> = BTreeMap::new();
+    if let Some(dir) = save_path.parent() {
+        if let Ok(entries) = fs::read_dir(dir) {
+            let mut paths: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p != own_sidecar
+                        && p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case(fablex_sdk::COSAVE_EXTENSION))
+                })
+                .collect();
+            paths.sort();
+            for path in paths {
+                if let Ok(hdr) = CoSaveStore::read_header_from_file(&path) {
+                    by_path.insert(path, (hdr.to_meta(), None));
+                }
+            }
         }
     }
-    out
+    for (path, bytes) in in_memory_siblings {
+        if let Ok(hdr) = CoSaveStore::read_header_from_bytes(bytes) {
+            by_path.insert(path.clone(), (hdr.to_meta(), Some(bytes.clone())));
+        }
+    }
+    by_path.into_iter().map(|(p, (m, b))| (p, m, b)).collect()
 }
 
 /// Loads `source_path` with retry, turning I/O or body-corruption failures into the standard
@@ -2955,6 +3203,33 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     rt.pending_saves.remove(save_path);
     rt.unread_cosave = None;
 
+    // Consult the background co-save writer first so a load arriving while a save is queued or
+    // in flight reads the newest bytes in memory and never reads an older/half-written file (#294).
+    let in_memory_own = rt
+        .live
+        .as_ref()
+        .and_then(|l| l.cosave_writer.latest_in_memory_bytes(&sidecar));
+    let in_memory_siblings = rt
+        .live
+        .as_ref()
+        .zip(save_path.parent())
+        .map(|(l, dir)| l.cosave_writer.pending_in_dir(dir, &sidecar))
+        .unwrap_or_default();
+
+    let load_own_or_disk = |rt: &mut StageRuntime,
+                            mem: Option<&[u8]>,
+                            source_path: &Path,
+                            intended: PairingState,
+                            success_line: serde_json::Value|
+     -> (CoSaveStore, bool, PairingState, serde_json::Value) {
+        if let Some(bytes) = mem {
+            if let Ok(store) = CoSaveStore::from_bytes(bytes) {
+                return (store, true, intended, success_line);
+            }
+        }
+        load_chosen_cosave(rt, source_path, intended, success_line)
+    };
+
     let save_hash_opt = if save_path.is_file() {
         hash_file_on_worker(save_path.to_path_buf())
     } else {
@@ -2965,20 +3240,26 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
         let save_mtime = file_modified_unix_ms(save_path).unwrap_or_else(|_| unix_now_ms());
         let mut sidecar_io_err: Option<std::io::Error> = None;
         let mut sidecar_corrupt_err: Option<CoSaveError> = None;
-        let finalized_meta = match CoSaveStore::read_header_from_file(&sidecar) {
-            Ok(hdr) => Some(hdr.to_meta()),
-            Err(CoSaveError::Io { ref source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                None
-            }
-            Err(CoSaveError::Io { source, .. }) => {
-                sidecar_io_err = Some(source);
-                None
-            }
-            Err(err) => {
-                sidecar_corrupt_err = Some(err);
-                None
+        let finalized_meta = if let Some(ref bytes) = in_memory_own {
+            CoSaveStore::read_header_from_bytes(bytes)
+                .ok()
+                .map(|h| h.to_meta())
+        } else {
+            match CoSaveStore::read_header_from_file(&sidecar) {
+                Ok(hdr) => Some(hdr.to_meta()),
+                Err(CoSaveError::Io { ref source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    None
+                }
+                Err(CoSaveError::Io { source, .. }) => {
+                    sidecar_io_err = Some(source);
+                    None
+                }
+                Err(err) => {
+                    sidecar_corrupt_err = Some(err);
+                    None
+                }
             }
         };
         let pending_meta = if pending_path.is_file() {
@@ -2988,8 +3269,8 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
         } else {
             None
         };
-        let siblings = scan_sibling_cosave_headers(save_path, &sidecar);
-        let sibling_metas: Vec<CoSaveMeta> = siblings.iter().map(|(_, m)| *m).collect();
+        let siblings = scan_sibling_cosave_headers(save_path, &sidecar, &in_memory_siblings);
+        let sibling_metas: Vec<CoSaveMeta> = siblings.iter().map(|(_, m, _)| *m).collect();
         let decision = pairing::decide(&PairingInputs {
             save_hash,
             save_modified_unix_ms: save_mtime,
@@ -3001,8 +3282,9 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
         });
 
         match decision {
-            Pairing::Paired => load_chosen_cosave(
+            Pairing::Paired => load_own_or_disk(
                 rt,
+                in_memory_own.as_deref(),
                 &sidecar,
                 PairingState::Paired,
                 serde_json::json!({
@@ -3015,9 +3297,10 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
                 }),
             ),
             Pairing::Repaired { index } => {
-                let matched_path = &siblings[index].0;
-                load_chosen_cosave(
+                let (matched_path, _, matched_mem) = &siblings[index];
+                load_own_or_disk(
                     rt,
+                    matched_mem.as_deref(),
                     matched_path,
                     PairingState::Repaired,
                     serde_json::json!({
@@ -3062,8 +3345,9 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
                 ),
             },
             Pairing::Stale { checkpoint } => match rt.boot_cfg.cosave_on_unpaired {
-                UnpairedPolicy::Warn => load_chosen_cosave(
+                UnpairedPolicy::Warn => load_own_or_disk(
                     rt,
+                    in_memory_own.as_deref(),
                     &sidecar,
                     PairingState::Stale,
                     serde_json::json!({
@@ -3141,9 +3425,10 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
                 }
             }
         }
-    } else if sidecar.is_file() {
-        load_chosen_cosave(
+    } else if in_memory_own.is_some() || sidecar.is_file() {
+        load_own_or_disk(
             rt,
+            in_memory_own.as_deref(),
             &sidecar,
             PairingState::Stale,
             serde_json::json!({
@@ -3409,6 +3694,11 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
             let _ = live
                 .script_host
                 .dispatch_lifecycle_global("on_shutdown", None);
+            // Flush debounced mod settings (`#290`) and queued co-saves (`#294`) before unloading.
+            live.script_host.flush_config_writes();
+            let _ = live
+                .cosave_writer
+                .shutdown(crate::cosave_writer::DEFAULT_COSAVE_FLUSH_TIMEOUT);
             let (diags, _) = live.script_host.diagnostics_since(live.script_diag_seq);
             for diag in diags {
                 emit_log(
@@ -3441,6 +3731,32 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
     drop(slot);
     crate::runtime_log::stop_active();
     FablexStatus::Ok
+}
+
+/// Waits up to `timeout` for all queued background co-save writes to finish (`#294`).
+pub fn flush_cosave_writes(timeout: Duration) -> bool {
+    let slot = lock_runtime();
+    slot.as_ref()
+        .and_then(|rt| rt.live.as_ref())
+        .is_none_or(|live| live.cosave_writer.flush_all(timeout))
+}
+
+/// Injects an artificial disk write delay on the active runtime's background co-save writer
+/// (test seam, `#294`).
+pub fn set_cosave_test_write_delay(delay: Duration) {
+    let slot = lock_runtime();
+    if let Some(live) = slot.as_ref().and_then(|rt| rt.live.as_ref()) {
+        live.cosave_writer.set_test_write_delay(delay);
+    }
+}
+
+/// Returns timing stats for the most recent completed co-save write (`#291`, `#294`).
+#[must_use]
+pub fn last_cosave_write_timing() -> Option<crate::cosave_writer::CosaveWriteTiming> {
+    let slot = lock_runtime();
+    slot.as_ref()
+        .and_then(|rt| rt.live.as_ref())
+        .and_then(|live| live.cosave_writer.last_timing())
 }
 
 /// The active Lua [`ScriptHost`], once Stage 1 has run.

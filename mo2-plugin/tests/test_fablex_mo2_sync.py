@@ -138,22 +138,25 @@ def test_sync_skips_disabled_separators_foreign_corrupt_and_dedups(
 
     payload = json.loads((dirs["overwrite_dir"] / "fablex_load_order.json").read_text(encoding="utf-8"))
     assert sync_mod.validate_load_order_payload(payload) == []
-    assert len(payload["mods"]) == 1
-    assert payload["mods"][0]["mod_id"] == "mod_one"
-    assert payload["mods"][0]["source_mod_name"] == "Mod Duplicate"
-    assert payload["mods"][0]["priority"] == 0
+    # Default include_disabled_mods=True preserves unchecked mods with enabled=False so their
+    # co-save data survives across saves (#286).
+    by_id = {m["mod_id"]: m for m in payload["mods"]}
+    assert set(by_id) == {"mod_one", "mod_disabled"}
+    assert by_id["mod_one"]["enabled"] is True
+    assert by_id["mod_one"]["source_mod_name"] == "Mod Duplicate"
+    assert by_id["mod_disabled"]["enabled"] is False
 
-    # Verify include_disabled_mods & include_real_paths toggles
-    org.set_setting(sync.name(), "include_disabled_mods", True)
+    # Verify include_disabled_mods=False & include_real_paths=False toggles
+    org.set_setting(sync.name(), "include_disabled_mods", False)
     org.set_setting(sync.name(), "include_real_paths", False)
     assert all(org.trigger_about_to_run("Fable.exe"))
     payload2 = json.loads(
         (dirs["overwrite_dir"] / "fablex_load_order.json").read_text(encoding="utf-8")
     )
     assert sync_mod.validate_load_order_payload(payload2) == []
-    by_id = {m["mod_id"]: m for m in payload2["mods"]}
-    assert by_id["mod_disabled"]["enabled"] is False
-    assert "real_path" not in by_id["mod_one"]
+    assert len(payload2["mods"]) == 1
+    assert payload2["mods"][0]["mod_id"] == "mod_one"
+    assert "real_path" not in payload2["mods"][0]
 
 
 def test_sync_empty_mods_and_validator_rejects_bad_payloads(

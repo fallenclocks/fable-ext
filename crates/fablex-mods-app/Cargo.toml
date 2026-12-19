@@ -1,0 +1,39 @@
+[package]
+name = "fablex-mods-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FableExt Mods: small Windows desktop app to install, switch, and remove FableExt mods without a mod manager"
+
+[lib]
+name = "fablex_mods_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fablex-mods"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+fablex-install.workspace = true
+fablex-scene.workspace = true
+fablex-cli.workspace = true
+eframe.workspace = true
+egui.workspace = true
+wgpu.workspace = true
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+egui_kittest.workspace = true
+tempfile.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

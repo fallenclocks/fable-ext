@@ -131,6 +131,19 @@ impl KeptHost {
             let _ = api.log(level, msg);
         }
     }
+
+    /// Schedules `f` to run on FableExt's frame thread at the start of the next tick (`#292`).
+    ///
+    /// Safe to call from any thread (including worker threads started by the plugin or the frame
+    /// thread itself). Returns `ErrQuotaExceeded` if this plugin's frame-task queue is full.
+    /// Tasks still queued when the plugin unloads, is quarantined, or is hot-reloaded — or when
+    /// the runtime shuts down — are dropped without running.
+    pub fn run_on_frame_thread<F>(&self, f: F) -> Result<(), SdkError>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.api()?.run_on_frame_thread(f)
+    }
 }
 
 /// Safe Rust wrapper around a validated [`FablexHostApi`] vtable.
@@ -340,6 +353,58 @@ impl<'a> HostApi<'a> {
     /// Emits a structured log line using the bound `mod_id` (or `""` if unbound).
     pub fn log(&self, level: FablexLogLevel, msg: &str) -> Result<(), SdkError> {
         self.log_raw(self.mod_id.unwrap_or(""), level, msg)
+    }
+
+    /// Schedules `f` to run on FableExt's frame thread at the start of the next tick (`#292`).
+    ///
+    /// Safe to call from any thread, including worker threads started by the plugin and the
+    /// frame thread itself. Callbacks run in FIFO order per plugin through the same crash guard
+    /// and timing as `on_tick`. Returns [`SdkError::HostStatus`] with `ErrQuotaExceeded` when
+    /// this plugin's queue is full.
+    #[allow(unsafe_code)]
+    pub fn run_on_frame_thread<F>(&self, f: F) -> Result<(), SdkError>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let Some(host_fn) = self.raw.run_on_frame_thread else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "run_on_frame_thread",
+            });
+        };
+        let boxed: Box<Box<dyn FnOnce() + Send + 'static>> = Box::new(Box::new(f));
+        let user_data = Box::into_raw(boxed).cast::<c_void>();
+
+        unsafe extern "C" fn frame_task_trampoline(user_data: *mut c_void) {
+            if user_data.is_null() {
+                return;
+            }
+            catch_void_ffi_panic(|| {
+                // SAFETY: `user_data` was produced by `Box::into_raw` above and is invoked at most once.
+                let task = unsafe {
+                    Box::from_raw(user_data.cast::<Box<dyn FnOnce() + Send + 'static>>())
+                };
+                task();
+            });
+        }
+
+        // SAFETY: Validated host vtable; `mod_id` slice lives for the duration of the call, and
+        // `user_data` ownership transfers to the trampoline only when the host accepts the task.
+        let status = unsafe {
+            host_fn(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id.unwrap_or("")),
+                Some(frame_task_trampoline),
+                user_data,
+            )
+        };
+        if status != FablexStatus::Ok {
+            // Host refused to queue the task (e.g. `ErrQuotaExceeded`); reclaim the closure now.
+            // SAFETY: `host_fn` returned non-Ok and will not invoke `frame_task_trampoline`.
+            let _ =
+                unsafe { Box::from_raw(user_data.cast::<Box<dyn FnOnce() + Send + 'static>>()) };
+        }
+        check_host_status("run_on_frame_thread", status)
     }
 
     /// Emits a structured log line attributed to an explicit validated `mod_id`.

@@ -5,7 +5,8 @@
 
 #![allow(unsafe_code)]
 
-use std::ffi::{c_void, CString};
+use std::ffi::c_void;
+use std::sync::Arc;
 
 use fablex_abi::{FablexLeaseReleasedFn, FablexStatus, FablexStr};
 use fablex_bridge_api::{
@@ -13,9 +14,8 @@ use fablex_bridge_api::{
     PersistentActorId,
 };
 
-use crate::native_loader::{
-    call_closure_seh_guarded, catch_host_status, copy_bytes_two_call, NativeHostContext,
-};
+use crate::native_loader::{catch_host_status, copy_bytes_two_call, NativeHostContext};
+use crate::native_runtime::{guard_and_time_native_call, sanitize_cstr, NativePerfTracker};
 
 unsafe fn ctx_ref<'a>(raw: *mut c_void) -> Option<&'a NativeHostContext> {
     if raw.is_null() {
@@ -46,28 +46,37 @@ fn key_from(kind: &str, actor_id: u64, key: &str) -> LeaseKey {
     }
 }
 
-/// Wraps a native release callback under SEH + breadcrumbs. It runs only for reasons the holder survives.
+/// Wraps a native release callback through the unified SEH guard and timer (`#291`).
+/// It runs only for reasons the holder survives.
 fn native_callback(
-    mod_id_c: CString,
+    mod_id: &str,
+    perf: Arc<NativePerfTracker>,
     func: FablexLeaseReleasedFn,
     user_data: *mut c_void,
 ) -> Option<LeaseCallback> {
     let func = func?;
     let ud = user_data as usize;
+    let mod_owned = mod_id.to_owned();
+    let mod_c = sanitize_cstr(mod_id);
     Some(Box::new(move |ev| {
         if !ev.reason.notifies_holder() {
             return;
         }
         let json = serde_json::to_string(ev).unwrap_or_default();
         let token = ev.lease.token.0;
-        // SAFETY: the plugin registered `func`/`user_data` and keeps them valid while it is
-        // loaded; its leases are released (without this call) before it unloads.
-        let _ = call_closure_seh_guarded(&mod_id_c, c"lease_released", || {
-            unsafe {
-                func(ud as *mut c_void, token, FablexStr::from_str(&json));
-            }
-            0
-        });
+        let _ = guard_and_time_native_call(
+            &mod_owned,
+            Some(mod_c.as_c_str()),
+            "lease.on_release",
+            Some(c"lease.on_release"),
+            Some(perf.as_ref()),
+            || {
+                // SAFETY: the plugin registered `func`/`user_data` and keeps them valid while it is
+                // loaded; its leases are released (without this call) before it unloads.
+                unsafe { func(ud as *mut c_void, token, FablexStr::from_str(&json)) };
+                FablexStatus::Ok.as_i32()
+            },
+        );
     }))
 }
 
@@ -101,9 +110,6 @@ pub(crate) unsafe extern "C" fn host_lease_acquire(
         ) else {
             return FablexStatus::ErrInvalidArg;
         };
-        let Ok(mod_id_c) = CString::new(mod_str) else {
-            return FablexStatus::ErrInvalidArg;
-        };
         let Some(priority) = LeasePriority::from_u32(priority) else {
             return FablexStatus::ErrInvalidArg;
         };
@@ -122,10 +128,15 @@ pub(crate) unsafe extern "C" fn host_lease_acquire(
             .priority(priority)
             .tag(tag);
         req.intent = intent;
-        match ctx
-            .leases
-            .acquire(req, native_callback(mod_id_c, on_release, user_data))
-        {
+        match ctx.leases.acquire(
+            req,
+            native_callback(
+                mod_str,
+                Arc::clone(&ctx.runtime_state.perf),
+                on_release,
+                user_data,
+            ),
+        ) {
             Ok(grant) => {
                 // SAFETY: checked non-null above; the caller owns the slot.
                 unsafe { *out_token = grant.token.0 };
@@ -264,6 +275,7 @@ mod tests {
             pipelines: Arc::new(fablex_scene::PipelineRegistry::new()),
             interop_state: crate::native_interop::NativeInteropState::default(),
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            runtime_state: crate::native_runtime::NativeRuntimeSupport::default(),
             actuator: None,
         });
         (mgr, leases, fx)

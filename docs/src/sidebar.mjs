@@ -83,6 +83,7 @@ export const sidebar = [
           { label: 'Address Library & Hooks', slug: 'reference/address-library' },
           { label: 'Actor control leases', slug: 'reference/leases' },
           { label: 'Runtime Boot & Config', slug: 'reference/runtime-config' },
+          { label: 'Performance Budget', slug: 'reference/performance-budget' },
           { label: 'RPG Domains (0.x-experimental)', slug: 'reference/rpg-domains' },
         ],
       },

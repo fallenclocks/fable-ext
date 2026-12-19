@@ -336,7 +336,9 @@ fn per_tick_limit_does_not_apply_outside_frames() {
 }
 
 #[test]
-fn a_runaway_task_is_stopped_not_frozen() {
+fn a_runaway_task_pauses_each_frame_instead_of_freezing() {
+    // Since `#293` a task that reaches the instruction cap pauses cooperatively and continues
+    // next frame, instead of being stopped with an over-budget warning.
     let host = host();
     let limits = LuaLimits {
         max_instructions_per_tick: 5_000,
@@ -350,15 +352,18 @@ fn a_runaway_task_is_stopped_not_frozen() {
         None,
     )
     .unwrap();
-    let report = host.run_frame(DT);
-    assert!(report
-        .events
-        .iter()
-        .any(|e| matches!(e, FrameEvent::TickOverBudget { .. })));
-    // The stopped coroutine is dead and gets cleaned up on the next frame.
-    host.run_frame(DT);
+    for _ in 0..3 {
+        let report = host.run_frame(DT);
+        assert!(!report
+            .events
+            .iter()
+            .any(|e| matches!(e, FrameEvent::TickOverBudget { .. })));
+    }
+    assert_eq!(host.mod_status("spin"), Some(ModVmStatus::Active));
     let stats = host.frame_stats();
-    assert_eq!(stats.iter().find(|s| s.mod_id == "spin").unwrap().tasks, 0);
+    let spin = stats.iter().find(|s| s.mod_id == "spin").unwrap();
+    assert_eq!(spin.tasks, 1);
+    assert!(spin.task_pauses >= 3, "task_pauses = {}", spin.task_pauses);
 }
 
 #[test]

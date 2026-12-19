@@ -647,6 +647,7 @@ pub fn run_check_pipeline_with(
 ) -> Result<CheckReport, String> {
     let schemas = SchemaSuite::compile()?;
 
+    let (mods_state, _) = fablex_install::load_mods_state(mods_dir);
     let mut base_opts = SceneCheckOptions {
         load_order_path: load_order_path.map(Path::to_path_buf),
         game_build: game_build.map(str::to_owned),
@@ -654,7 +655,8 @@ pub fn run_check_pipeline_with(
         available_capabilities: capabilities,
         base_documents: BTreeMap::new(),
         strict,
-        excluded_mods: Default::default(),
+        excluded_mods: mods_state.off.clone(),
+        player_off_mods: mods_state.off,
         known_base_items: None,
         pipeline_winners: load_pipeline_winners(mods_dir),
         ..SceneCheckOptions::default()
@@ -1418,6 +1420,48 @@ pub fn validate_config_ui(
             )
             .with_location(loc.clone()),
         );
+    }
+
+    // Optional settings translation sidecars (`config.ui.<lang>.toml`, `#285`): warn via FX-W118
+    // on unknown keys or unreadable files; never fail or block runtime loading.
+    for (lang, tr_path) in fablex_sdk::ConfigUiDocument::discover_translation_files(mod_dir) {
+        let tr_loc = tr_path.display().to_string();
+        match fablex_sdk::ConfigUiTranslation::load_file(&tr_path) {
+            Ok(tr) => {
+                let unknown = doc.unknown_translation_keys(&tr);
+                if !unknown.is_empty() {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            ErrorCode::FxW118,
+                            Severity::Warning,
+                            format!(
+                                "Settings translation '{lang}' for '{mod_id}' mentions unknown key(s): {}",
+                                unknown.join(", ")
+                            ),
+                            vec![mod_id.to_owned()],
+                            "These keys are not declared in config.ui.toml and will be ignored at runtime.",
+                            "Remove stale keys from the translation file or add the matching setting/option in config.ui.toml.",
+                        )
+                        .with_location(tr_loc),
+                    );
+                }
+            }
+            Err(err) => {
+                diagnostics.push(
+                    Diagnostic::new(
+                        ErrorCode::FxW118,
+                        Severity::Warning,
+                        format!(
+                            "Settings translation '{lang}' for '{mod_id}' could not be parsed"
+                        ),
+                        vec![mod_id.to_owned()],
+                        err.to_string(),
+                        "Fix the TOML syntax in the translation file; until then FableExt falls back to config.ui.toml.",
+                    )
+                    .with_location(tr_loc),
+                );
+            }
+        }
     }
 }
 

@@ -217,6 +217,9 @@ pub struct SolveOptions {
     /// Mods the runtime has disabled for this session (failed checks, failed plugins, missing
     /// address-library IDs). They are treated as not enabled, without an `FX-E112` error.
     pub excluded_mods: BTreeSet<String>,
+    /// Mods installed on disk that the player switched off in `_config/fablex_mods.json` (`#286`).
+    /// Used so `FX-E102` says "installed but switched off" rather than "not installed".
+    pub player_off_mods: BTreeSet<String>,
 }
 
 /// Single resolved active mod in load order (ascending priority).
@@ -645,19 +648,40 @@ impl LoadOrderSolver {
             for (dep_id, req_str) in &mf.dependencies {
                 match active_versions.get(dep_id) {
                     None => {
+                        let switched_off =
+                            options.player_off_mods.contains(dep_id) && by_id.contains_key(dep_id);
+                        let (what, why, how_to_fix) = if switched_off {
+                            (
+                                format!(
+                                    "Mod '{id}' requires '{dep_id}' ({req_str}), which is installed but switched off"
+                                ),
+                                format!(
+                                    "Required dependency '{dep_id}' is installed on disk but switched off by the player in fablex_mods.json."
+                                ),
+                                format!(
+                                    "Switch '{dep_id}' back on (`fablex mods on {dep_id}` or in FableExt Mods), or switch '{id}' off too."
+                                ),
+                            )
+                        } else {
+                            (
+                                format!(
+                                    "Mod '{id}' is missing required dependency '{dep_id}' ({req_str})"
+                                ),
+                                format!(
+                                    "Required dependency '{dep_id}' is not installed or not enabled in the current load order."
+                                ),
+                                format!(
+                                    "Install and enable '{dep_id}' satisfying '{req_str}' before '{id}'."
+                                ),
+                            )
+                        };
                         let mut diag = Diagnostic::new(
                             ErrorCode::FxE102,
                             Severity::Error,
-                            format!(
-                                "Mod '{id}' is missing required dependency '{dep_id}' ({req_str})"
-                            ),
+                            what,
                             vec![id.clone()],
-                            format!(
-                                "Required dependency '{dep_id}' is not installed or not enabled in the current load order."
-                            ),
-                            format!(
-                                "Install and enable '{dep_id}' satisfying '{req_str}' before '{id}'."
-                            ),
+                            why,
+                            how_to_fix,
                         );
                         if let Some(ref l) = loc {
                             diag = diag.with_location(l.clone());
