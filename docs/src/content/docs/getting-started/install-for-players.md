@@ -1,5 +1,5 @@
 ---
-title: Install FableExt (players)
+title: Install FableExt for Fable (players)
 description: The short install guide for players, with Mod Organizer 2, Vortex or by hand, checking the install, fixes and uninstalling.
 ---
 

@@ -10,7 +10,7 @@ export default defineConfig({
     starlight({
       title: 'FableExt',
       description:
-        'Clean-room modding framework, Tier 1/2/3 SDK, CLI toolchain, and Mod Organizer 2 suite for Fable on PC.',
+        'Open-source Fable (2027) modding framework, script extender and address library for PC (Steam), with Lua, Rust and C++ SDKs.',
       social: [
         {
           icon: 'github',
@@ -32,16 +32,35 @@ export default defineConfig({
                 name: 'FableExt',
                 url: 'https://fablex.dev/',
                 description:
-                  'Documentation for FableExt, the script extender and address library for Fable on PC.',
+                  'Documentation for FableExt, the open-source modding framework, script extender and address library for Fable (2027) on PC.',
+                about: { '@id': 'https://fablex.dev/#project' },
               },
               {
                 '@type': 'SoftwareSourceCode',
+                '@id': 'https://fablex.dev/#project',
                 name: 'FableExt',
+                alternateName: ['fable-ext', 'fablex'],
                 description:
-                  'Open-source script extender, address library and modding SDK for Fable on PC.',
+                  'Open-source modding framework, script extender and address library for Fable (2027) on PC (Steam).',
+                keywords:
+                  'Fable 2027, Fable modding framework, Fable script extender, Fable address library, Fable mods, Fable mod loader',
                 codeRepository: 'https://github.com/fallenclocks/fable-ext',
-                programmingLanguage: ['Lua', 'Rust', 'C++'],
+                programmingLanguage: ['Rust', 'Lua', 'C++'],
+                runtimePlatform: 'Windows',
+                license: [
+                  'https://spdx.org/licenses/MPL-2.0.html',
+                  'https://spdx.org/licenses/MIT.html',
+                ],
                 url: 'https://fablex.dev/',
+                sameAs: ['https://github.com/fallenclocks/fable-ext'],
+                about: {
+                  '@type': 'VideoGame',
+                  name: 'Fable',
+                  datePublished: '2027-02-23',
+                  author: { '@type': 'Organization', name: 'Playground Games' },
+                  publisher: { '@type': 'Organization', name: 'Xbox Game Studios' },
+                  gamePlatform: 'PC',
+                },
               },
             ],
           }),

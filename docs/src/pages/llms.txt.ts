@@ -5,7 +5,8 @@ export const GET: APIRoute = async () => {
   const lines = [
     '# FableExt',
     '',
-    '> FableExt is an open-source modding framework for the PC game Fable: a Lua 5.4 scripting',
+    '> FableExt is an open-source modding framework, script extender and address library for',
+    '> Fable (2027) on PC (Steam), not for the older Fable games: a Lua 5.4 scripting',
     '> API, a C ABI for native plugins in Rust or C++, an address library, a settings menu and the',
     '> `fablex` command-line tool. `fablex run` loads a mod in a headless mock game for a quick',
     '> check; always test the finished mod in the real game.',
