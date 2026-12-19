@@ -1,5 +1,5 @@
 ---
-title: "Write a cheat mod"
+title: "Write a Fable cheat mod"
 description: Build a Tier 2 Lua cheat mod with the gameplay API (player, inventory, stats), a settings description for a toggle and a multiplier, console testing, and safe failure handling.
 ---
 

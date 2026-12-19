@@ -1,5 +1,5 @@
 ---
-title: "Replace a body mesh (preview)"
+title: "Replace a body mesh in Fable (preview)"
 description: Preview recipe for shipping a replacement body or character mesh as a Tier 1 virtual asset override. Details will change once the game is out.
 ---
 

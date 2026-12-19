@@ -5,7 +5,7 @@ Text to paste into FableExt's Nexus Mods page on release day (issue #66, epic #4
 | Nexus field | Source |
 | :--- | :--- |
 | Name | `FableExt` |
-| Summary (short description) | `The script extender and address library for Fable. Lua and native plugins, game hooks, runtime asset replacement and crash reports. Required by many mods.` |
+| Summary (short description) | `The modding framework, script extender and address library for Fable (2027). Lua and native plugins, game hooks, runtime asset replacement and crash reports. Required by many mods.` |
 | Category | Modders Resources and Tutorials (or Utilities, whichever the Fable page offers) |
 | Adult content | No. Body replacement is described neutrally; adult body mods live on their own pages. |
 | Description tab | [`description.bbcode`](description.bbcode) |

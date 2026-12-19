@@ -6,6 +6,7 @@ export const sidebar = [
   {
     label: 'Getting Started (players)',
     items: [
+      { label: 'What is FableExt?', slug: 'getting-started/what-is-fableext' },
       { label: 'Status', slug: 'status' },
       { label: 'Download & releases', slug: 'releases' },
       { label: 'Install FableExt', slug: 'getting-started/install-for-players' },

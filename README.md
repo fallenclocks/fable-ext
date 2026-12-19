@@ -1,10 +1,12 @@
 # FableExt
 
-**FableExt** is a modular, clean-room modding framework, SDK, CLI toolchain, and Mod Organizer 2 integration suite built for *Fable* (Playground Games / ForzaTech) on PC.
+**FableExt is an open-source modding framework, script extender and address library for *Fable* (2027) on PC (Steam).** It is the shared base that other Fable mods install on, like SKSE and Address Library for Skyrim: Lua 5.4 scripting, native plugins in Rust or C++ through a C ABI, runtime asset and body replacement, an in-game mod settings menu, and a `fablex` CLI and Mod Organizer 2 plugin for mod authors. Mods ask for game functions by stable IDs, so most of them keep working when the game updates.
+
+FableExt targets Playground Games' 2027 *Fable* only. It is not for *Fable: The Lost Chapters*, *Fable Anniversary*, *Fable II* or *Fable III*. The game's Early Access starts on February 18, 2027; FableExt is being built ahead of it and has not been tested on the real game yet.
 
 > **Unofficial.** FableExt is a fan-made project. It is not affiliated with, endorsed by or sponsored by Microsoft, Xbox Game Studios or Playground Games. *Fable* is a trademark of the Microsoft group of companies. FableExt contains no game code or game assets. Its ID tables hold only names, offsets and short search patterns that locate the game's functions at runtime.
 
-**Docs:** [fablex.dev](https://fablex.dev) has tutorials for Lua, Rust and C++, the player install guide and the full reference.
+**Docs:** [fablex.dev](https://fablex.dev) ([What is FableExt?](https://fablex.dev/getting-started/what-is-fableext/)) has tutorials for Lua, Rust and C++, the player install guide and the full reference.
 
 **Sledgehammer Desktop:** Open this folder or [`sledgehammer.toml`](sledgehammer.toml) in Sledgehammer Desktop to load the Fable profile (ForzaTech engine pack, Fable run directions, and `package-sync-v1` table sync for `data/addrlib/fablex-ids.json`). The expected executable name `Fable.exe` is provisional until release.
 
