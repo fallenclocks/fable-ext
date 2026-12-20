@@ -108,10 +108,7 @@ pub fn merged_config_toml(
     {
         Ok(merged) => Some(merged),
         Err(err) => {
-            warn!(
-                mod_id,
-                "config for native plugin could not be merged: {err}"
-            );
+            warn!(mod_id, "mod configuration could not be merged: {err}");
             user_raw
         }
     }
