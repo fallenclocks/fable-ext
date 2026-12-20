@@ -140,6 +140,16 @@ Supported `forzatech-formats` containers and tables:
 
 For a `.modelbin`, `fablex inspect` prints the blob table and points at `fablex mesh info`, which shows more.
 
+### Offline SQLite row patches in Rust
+
+For a synthetic in-memory SQLite database, use `fablex_bxml::patch_plan_to_slt_plan` on a plan built for the final mod selection. Call `forzatech_formats::compile_slt_plan`, review its `warnings`, then pass the complete statement slice to `execute_slt_statements` on the same connection. Keep compiled batches local because they include original cell values. The CLI inspector remains read-only.
+
+A selector such as `Prices[@id='item']/@cost` must match one row by default. Set `expect_matches` to an exact count or use `0` to allow any positive count. Missing rows fail unless `on_missing` is `warn` or `skip`. Structural edits, explicit `value_type`, and guards requiring target data or build evidence are unsupported. Integral edits use checked signed 64-bit arithmetic. Floating-point edits require values within the safe integer range of binary64.
+
+For numeric keys on `INTEGER` and `NUMERIC` columns (including `DECIMAL`), write a signed 64-bit integer such as `-7`. Decimal points and exponents are rejected to prevent rounding to a different row. Nonnumeric IDs remain usable. Keys on `TEXT` columns stay literal.
+
+Use ordinary main-schema rowid tables without a shadowing `rowid` column. The transaction checks the selected rows and original cells again. Conflicts, unexpected row changes, and extra writes from triggers or cascades roll back the batch. Use only trusted source plans and databases. Recompile older batches. Rust callers matching `SltOp` must handle `Matched`, and direct result or statement literals now need `warnings` or `bindings` respectively.
+
 ## `fablex mesh`
 
 Inspect, survey, lint and compile meshes. Full guide: [Mesh tools](/reference/mesh-tools/).

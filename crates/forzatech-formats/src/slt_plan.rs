@@ -8,6 +8,17 @@
 //! Allowed SQLite cell values are whole numbers (`i64`), reals (`f64`), and text (`String`).
 //! Writing `NULL` (or removing a column value) is explicitly refused with
 //! [`SltPlanError::NullWriteRefused`].
+//!
+//! # Compatibility
+//! Plain operations require one row. Use [`SltOp::Matched`] for optional or bulk edits.
+//! Exhaustive matches must handle that variant. New struct literals for [`SltCompileResult`]
+//! and [`SltSqlStatement`] must include `warnings` and `bindings` respectively. Deserialize
+//! source plans and recompile them against the intended database before use. Compiled
+//! batches contain old cell values and row identities, and must stay local and intact.
+//!
+//! Integer seeds and overrides use checked signed 64-bit arithmetic for integral edits.
+//! Fractional arithmetic uses binary64 within the safe integer range, rounding once for
+//! integer columns. The compiler rejects larger floating operands instead of saturating.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,6 +71,18 @@ pub enum SltInputValue {
     Text(String),
 }
 
+/// Policy when a selector has no matching rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SltOnMissing {
+    /// Reject the entire plan.
+    Error,
+    /// Report a skipped contribution.
+    Warn,
+    /// Silently skip this contribution.
+    Skip,
+}
+
 /// Phase-classified operation inside an [`SltContribution`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,6 +110,15 @@ pub enum SltOp {
         /// Optional upper bound.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max: Option<f64>,
+    },
+    /// Nondefault selector constraints. Bare operations require exactly one row.
+    Matched {
+        /// Exact count, or zero to accept any positive count.
+        expect_matches: usize,
+        /// Behavior for zero rows.
+        on_missing: SltOnMissing,
+        /// A single unwrapped scalar operation.
+        op: Box<SltOp>,
     },
     /// Column removal (refused because setting a column absent writes `NULL`).
     Remove,
@@ -219,7 +251,11 @@ impl SltCellSelector {
 /// Single parameterized SQL statement emitted by [`compile_slt_plan`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SltSqlStatement {
-    /// Parameterized SQL `UPDATE` statement (`?1`, `?2`).
+    /// Selector snapshots carried once on the first statement of a compiled batch.
+    /// Execute the complete batch together. Recompile older batches without snapshots.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<(String, Vec<i64>)>,
+    /// Parameterized UPDATE with new value, rowid, and optional old value.
     pub sql: String,
     /// Ordered bound parameter values (never `NULL`).
     pub params: Vec<SltSqlParam>,
@@ -250,6 +286,9 @@ pub struct SltOverrideTie {
 /// Output of [`compile_slt_plan`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SltCompileResult {
+    /// Skipped missing selectors requested with `on_missing: warn`, in plan order.
+    #[serde(default)]
+    pub warnings: Vec<String>,
     /// Parameterized `UPDATE` statements in deterministic `(table, rowid, column)` order.
     pub statements: Vec<SltSqlStatement>,
     /// Bind-time override ties between distinct mods on the same physical cell.
@@ -364,7 +403,7 @@ enum BaseCellValue {
 }
 
 struct TableSchema {
-    columns: BTreeMap<String, ColumnKind>,
+    columns: BTreeMap<String, String>,
 }
 
 struct CellBucket {
@@ -388,44 +427,35 @@ pub fn compile_slt_plan(
         });
     }
 
+    let mut warnings = Vec::new();
+    let mut bindings = Vec::new();
     let mut table_cache: BTreeMap<String, TableSchema> = BTreeMap::new();
     let mut cell_buckets: BTreeMap<(String, i64, String), CellBucket> = BTreeMap::new();
 
     // Pass 1: Resolve all selectors to rowids and read untouched base values.
     for planned in &plan.cells {
+        if planned.contributions.is_empty() {
+            continue;
+        }
         let sel = SltCellSelector::parse(&planned.selector)?;
         if !table_cache.contains_key(&sel.table) {
             let schema = load_table_schema(conn, &sel.table)?;
             table_cache.insert(sel.table.clone(), schema);
         }
         let schema = table_cache.get(&sel.table).expect("just inserted");
-        let Some(&target_col_kind) = schema.columns.get(&sel.column) else {
+        let Some(target_decl) = schema.columns.get(&sel.column) else {
             return Err(SltPlanError::UnknownColumn {
                 table: sel.table,
                 column: sel.column,
             });
         };
-        for pred in &sel.predicates {
-            if !schema.columns.contains_key(&pred.column) {
-                return Err(SltPlanError::UnknownColumn {
-                    table: sel.table,
-                    column: pred.column.clone(),
-                });
-            }
-        }
-
+        let target_col_kind = affinity_to_kind(target_decl);
         let quoted_table = quote_ident(&sel.table);
         let quoted_target = quote_ident(&sel.column);
-        let mut where_clauses = Vec::with_capacity(sel.predicates.len());
-        let mut bind_params: Vec<SltSqlParam> = Vec::with_capacity(sel.predicates.len());
-        for (idx, pred) in sel.predicates.iter().enumerate() {
-            let col_kind = schema.columns[&pred.column];
-            where_clauses.push(format!("{} = ?{}", quote_ident(&pred.column), idx + 1));
-            bind_params.push(coerce_predicate_param(&pred.value, col_kind));
-        }
+        let (predicate, bind_params) = predicates(&sel, schema)?;
+        let mut matched = Vec::new();
         let sql = format!(
-            "SELECT rowid, {quoted_target} FROM {quoted_table} WHERE {} ORDER BY rowid ASC",
-            where_clauses.join(" AND ")
+            "SELECT rowid, {quoted_target} FROM main.{quoted_table} WHERE {predicate} ORDER BY rowid ASC"
         );
         let mut stmt = conn
             .prepare(&sql)
@@ -466,14 +496,62 @@ pub fn compile_slt_plan(
                     });
                 }
             };
+            matched.push(rowid);
             let key = (sel.table.clone(), rowid, sel.column.clone());
-            let entry = cell_buckets.entry(key).or_insert_with(|| CellBucket {
+            cell_buckets.entry(key).or_insert_with(|| CellBucket {
                 base: base_val,
                 col_kind: target_col_kind,
                 contribs: Vec::new(),
             });
-            entry.contribs.extend(planned.contributions.iter().cloned());
         }
+        let mut contributions = Vec::new();
+        for c in &planned.contributions {
+            let (expected, missing, op) = match &c.op {
+                SltOp::Matched {
+                    expect_matches,
+                    on_missing,
+                    op,
+                } => (*expect_matches, *on_missing, op.as_ref()),
+                op => (1, SltOnMissing::Error, op),
+            };
+            let invalid = |reason: String| SltPlanError::InvalidSelector {
+                selector: planned.selector.clone(),
+                reason: format!("mod '{}': {reason}", c.mod_id),
+            };
+            if matches!(op, SltOp::Matched { .. }) {
+                return Err(invalid("nested match policies are unsupported".into()));
+            }
+            if matched.is_empty() {
+                match missing {
+                    SltOnMissing::Skip => {}
+                    SltOnMissing::Warn => warnings.push(format!(
+                        "mod '{}': '{}' matched no rows",
+                        c.mod_id, planned.selector
+                    )),
+                    SltOnMissing::Error => return Err(invalid("matched no rows".into())),
+                }
+                continue;
+            }
+            if expected != 0 && matched.len() != expected {
+                return Err(invalid(format!(
+                    "matched {} rows, expected {expected}",
+                    matched.len()
+                )));
+            }
+            contributions.push(SltContribution {
+                op: op.clone(),
+                ..c.clone()
+            });
+        }
+        for &id in &matched {
+            let key = (sel.table.clone(), id, sel.column.clone());
+            cell_buckets
+                .get_mut(&key)
+                .expect("matched cell")
+                .contribs
+                .extend_from_slice(&contributions);
+        }
+        bindings.push((planned.selector.clone(), matched));
     }
 
     // Pass 2: Resolve each physical cell by the value law and emit parameterized UPDATE SQL.
@@ -530,14 +608,18 @@ pub fn compile_slt_plan(
             }
         };
 
-        let sql = format!(
-            "UPDATE {} SET {} = ?1 WHERE rowid = ?2",
-            quote_ident(table),
-            quote_ident(column)
-        );
+        let mut params = vec![final_param, SltSqlParam::Int(*rowid)];
+        match base {
+            BaseCellValue::Int(i) => params.push(SltSqlParam::Int(*i)),
+            BaseCellValue::Float(f) => params.push(SltSqlParam::Float(*f)),
+            BaseCellValue::Text(s) => params.push(SltSqlParam::Text(s.clone())),
+            BaseCellValue::Null => {}
+        }
+        let sql = update_sql(table, column, params.len() == 3);
         statements.push(SltSqlStatement {
+            bindings: std::mem::take(&mut bindings),
             sql,
-            params: vec![final_param, SltSqlParam::Int(*rowid)],
+            params,
             table: table.clone(),
             rowid: *rowid,
             column: column.clone(),
@@ -545,13 +627,129 @@ pub fn compile_slt_plan(
     }
 
     Ok(SltCompileResult {
+        warnings,
         resolved_cells: statements.len(),
         statements,
         override_ties,
     })
 }
 
-/// Executes a compiled slice of [`SltSqlStatement`]s atomically inside a SQLite transaction.
+// Override schema-level REPLACE and IGNORE policies. A unique-key collision
+// must fail rather than silently deleting an unrelated row.
+fn update_sql(table: &str, column: &str, has_base: bool) -> String {
+    let col = quote_ident(column);
+    let guard = if has_base {
+        format!("typeof({col}) = typeof(?3) AND {col} COLLATE BINARY IS ?3")
+    } else {
+        format!("{col} IS NULL")
+    };
+    format!(
+        "UPDATE OR ABORT main.{} SET {col} = ?1 WHERE rowid = ?2 AND {guard}",
+        quote_ident(table)
+    )
+}
+
+fn predicates(
+    sel: &SltCellSelector,
+    schema: &TableSchema,
+) -> Result<(String, Vec<SltSqlParam>), SltPlanError> {
+    let mut where_clauses = Vec::with_capacity(sel.predicates.len());
+    let mut bind_params: Vec<SltSqlParam> = Vec::with_capacity(sel.predicates.len());
+    for (idx, pred) in sel.predicates.iter().enumerate() {
+        let decl = schema
+            .columns
+            .get(&pred.column)
+            .ok_or_else(|| SltPlanError::UnknownColumn {
+                table: sel.table.clone(),
+                column: pred.column.clone(),
+            })?;
+        where_clauses.push(format!("{} = ?{}", quote_ident(&pred.column), idx + 1));
+        bind_params.push(coerce_predicate_param(&pred.value, predicate_kind(decl))?);
+    }
+    Ok((where_clauses.join(" AND "), bind_params))
+}
+
+// Recheck each original selector once, before the first write. An earlier operation
+// may legitimately change a key used by a later selector in this same batch.
+fn verify_bindings(conn: &Connection, statements: &[SltSqlStatement]) -> Result<(), SltPlanError> {
+    let mut tables = BTreeMap::new();
+    let mut cells = BTreeSet::new();
+    for (raw, expected) in statements.iter().flat_map(|s| &s.bindings) {
+        let sel = SltCellSelector::parse(raw)?;
+        if !tables.contains_key(&sel.table) {
+            tables.insert(sel.table.clone(), load_table_schema(conn, &sel.table)?);
+        }
+        let schema = &tables[&sel.table];
+        if !schema.columns.contains_key(&sel.column) {
+            return Err(SltPlanError::UnknownColumn {
+                table: sel.table,
+                column: sel.column,
+            });
+        }
+        let (predicate, params) = predicates(&sel, schema)?;
+        let sql = format!(
+            "SELECT rowid FROM main.{} WHERE {predicate} ORDER BY rowid",
+            quote_ident(&sel.table)
+        );
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| SltPlanError::Sqlite(e.to_string()))?;
+        let mut rows = stmt
+            .query(params_from_iter(&params))
+            .map_err(|e| SltPlanError::Sqlite(e.to_string()))?;
+        let mut ids = expected.iter();
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| SltPlanError::Sqlite(e.to_string()))?
+        {
+            let id: i64 = row
+                .get(0)
+                .map_err(|e| SltPlanError::Sqlite(e.to_string()))?;
+            if ids.next() != Some(&id) {
+                return Err(SltPlanError::Sqlite(format!(
+                    "stale row selection for '{raw}'"
+                )));
+            }
+            cells.insert((sel.table.clone(), id, sel.column.clone()));
+        }
+        if ids.next().is_some() {
+            return Err(SltPlanError::Sqlite(format!("missing rows for '{raw}'")));
+        }
+    }
+    for stmt in statements {
+        if stmt.params.get(1) != Some(&SltSqlParam::Int(stmt.rowid))
+            || !cells.remove(&(stmt.table.clone(), stmt.rowid, stmt.column.clone()))
+        {
+            return Err(SltPlanError::Sqlite(
+                "duplicate or unbound cell; recompile the complete batch".into(),
+            ));
+        }
+        // Non-NULL cells retain their actual storage class. For a NULL base,
+        // the same declared affinity used by the compiler selects the type.
+        let kind = |p: &SltSqlParam| match p {
+            SltSqlParam::Int(_) => ColumnKind::Int,
+            SltSqlParam::Float(_) => ColumnKind::Float,
+            SltSqlParam::Text(_) => ColumnKind::Text,
+        };
+        let expected = stmt.params.get(2).map_or_else(
+            || affinity_to_kind(&tables[&stmt.table].columns[&stmt.column]),
+            kind,
+        );
+        if kind(&stmt.params[0]) != expected {
+            return Err(SltPlanError::Sqlite(
+                "inconsistent update value type".into(),
+            ));
+        }
+    }
+    if !cells.is_empty() {
+        return Err(SltPlanError::Sqlite("incomplete statement batch".into()));
+    }
+    Ok(())
+}
+
+/// Executes one complete compiled batch in a transaction. Only regenerated SQL is run.
+/// Recompile from trusted plans. Structural checks do not authenticate the supplied values.
+/// Additional writes (for example trigger updates or foreign-key cascades) abort the batch.
 pub fn execute_slt_statements(
     conn: &mut Connection,
     statements: &[SltSqlStatement],
@@ -559,12 +757,50 @@ pub fn execute_slt_statements(
     let tx = conn
         .transaction()
         .map_err(|e| SltPlanError::Sqlite(e.to_string()))?;
+    verify_bindings(&tx, statements)?;
     let mut updated_rows = 0usize;
     for stmt in statements {
+        // verify_bindings already matched both identifiers against parsed selectors.
+        let sql = update_sql(&stmt.table, &stmt.column, stmt.params.len() == 3);
+        if sql != stmt.sql
+            || !matches!(stmt.params.len(), 2 | 3)
+            || stmt
+                .params
+                .iter()
+                .any(|p| matches!(p, SltSqlParam::Float(f) if !f.is_finite()))
+        {
+            return Err(SltPlanError::Sqlite(
+                "noncanonical compiled update or parameters".into(),
+            ));
+        }
+        let before = tx.total_changes();
         let changed = tx
-            .execute(&stmt.sql, params_from_iter(stmt.params.iter()))
+            .execute(&sql, params_from_iter(stmt.params.iter()))
             .map_err(|e| SltPlanError::Sqlite(e.to_string()))?;
-        updated_rows = updated_rows.saturating_add(changed);
+        if changed != 1 || tx.total_changes().checked_sub(before) != Some(1) {
+            return Err(SltPlanError::Sqlite(format!(
+                "stale cell or additional row effects for '{}.{}' at rowid {}",
+                stmt.table, stmt.column, stmt.rowid
+            )));
+        }
+        // SQLite affinity or an INTEGER PRIMARY KEY alias can change the value or
+        // identity being written. Require the planned value at the original rowid.
+        let col = quote_ident(&stmt.column);
+        let read_back = format!(
+            "SELECT EXISTS(SELECT 1 FROM main.{} WHERE rowid = ?2 AND typeof({col}) = typeof(?1) AND {col} COLLATE BINARY IS ?1)",
+            quote_ident(&stmt.table)
+        );
+        let intact: bool = tx
+            .query_row(&read_back, params_from_iter(&stmt.params[..2]), |row| {
+                row.get(0)
+            })
+            .map_err(|e| SltPlanError::Sqlite(e.to_string()))?;
+        if !intact {
+            return Err(SltPlanError::Sqlite(
+                "update changed row identity or value type".into(),
+            ));
+        }
+        updated_rows += 1;
     }
     tx.commit()
         .map_err(|e| SltPlanError::Sqlite(e.to_string()))?;
@@ -599,6 +835,9 @@ fn check_exclusive(
     Ok(())
 }
 
+// Above this bound an adjacent integer can round to the same binary64 value.
+const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
+
 fn resolve_numeric_cell(
     table: &str,
     rowid: i64,
@@ -608,6 +847,18 @@ fn resolve_numeric_cell(
     contribs: &[SltContribution],
     override_ties: &mut Vec<SltOverrideTie>,
 ) -> Result<SltSqlParam, SltPlanError> {
+    let range_error = |owner: &str| SltPlanError::TypeMismatch {
+        mod_id: owner.to_owned(),
+        table: table.to_owned(),
+        rowid,
+        column: column.to_owned(),
+        reason: "integer overflow or loss of precision in floating-point arithmetic".into(),
+    };
+    let mut exact = match base {
+        BaseCellValue::Int(i) => Some(*i),
+        BaseCellValue::Null => Some(0),
+        _ => None,
+    };
     let base_f64 = match base {
         BaseCellValue::Int(i) => *i as f64,
         BaseCellValue::Float(f) => *f,
@@ -622,6 +873,7 @@ fn resolve_numeric_cell(
         priority: i32,
         weak: bool,
         value: f64,
+        exact: Option<i64>,
     }
     let mut overrides: Vec<OvEntry<'_>> = Vec::new();
     let mut adds: Vec<(&str, u32, f64)> = Vec::new();
@@ -665,6 +917,10 @@ fn resolve_numeric_cell(
                     priority: *priority,
                     weak: *weak,
                     value: num,
+                    exact: match value {
+                        SltInputValue::Int(i) => Some(*i),
+                        _ => None,
+                    },
                 });
             }
             SltOp::Add(delta) => {
@@ -713,7 +969,7 @@ fn resolve_numeric_cell(
                     max_bound = Some(max_bound.map_or(hi, |cur| cur.min(hi)));
                 }
             }
-            SltOp::Remove => unreachable!("filtered above"),
+            SltOp::Remove | SltOp::Matched { .. } => unreachable!("filtered above"),
         }
     }
 
@@ -744,18 +1000,60 @@ fn resolve_numeric_cell(
             }
         }
         v = winner.value;
+        exact = winner.exact;
     }
 
-    // Phase 2: Additive in canonical (mod_id, op_seq) order (independent of load order).
+    // Preserve exact INTEGER operands through integral phases. Never clamp a
+    // saturated conversion back into range or allow a later clamp to mask overflow.
     adds.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
-    for (_, _, delta) in adds {
-        v += delta;
-    }
-
-    // Phase 3: Multiplicative in canonical (mod_id, op_seq) order.
     mults.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
-    for (_, _, factor) in mults {
+    let owner = &contribs[0].mod_id;
+    let operands = adds
+        .iter()
+        .chain(&mults)
+        .map(|x| x.2)
+        .chain(min_bound)
+        .chain(max_bound);
+    let mut integral = true;
+    for n in operands {
+        if n.abs() > MAX_SAFE {
+            return Err(range_error(owner));
+        }
+        integral &= n.fract() == 0.0;
+    }
+    if kind == ColumnKind::Int && integral {
+        if let Some(mut i) = exact {
+            for (id, _, delta) in adds {
+                i = i.checked_add(delta as i64).ok_or_else(|| range_error(id))?;
+            }
+            for (id, _, factor) in mults {
+                i = i
+                    .checked_mul(factor as i64)
+                    .ok_or_else(|| range_error(id))?;
+            }
+            if let Some(hi) = max_bound {
+                i = i.min(hi as i64);
+            }
+            if let Some(lo) = min_bound {
+                i = i.max(lo as i64);
+            }
+            return Ok(SltSqlParam::Int(i));
+        }
+    }
+    if !v.is_finite() || v.abs() > MAX_SAFE {
+        return Err(range_error(owner));
+    }
+    for (id, _, delta) in adds {
+        v += delta;
+        if !v.is_finite() || v.abs() > MAX_SAFE {
+            return Err(range_error(id));
+        }
+    }
+    for (id, _, factor) in mults {
         v *= factor;
+        if !v.is_finite() || v.abs() > MAX_SAFE {
+            return Err(range_error(id));
+        }
     }
 
     // Phase 4: Clamp to [highest_min, lowest_max] (matches value_pipeline::resolve).
@@ -782,11 +1080,7 @@ fn resolve_numeric_cell(
     }
 
     match kind {
-        ColumnKind::Int => {
-            let rounded = v.round();
-            let clamped = rounded.clamp(i64::MIN as f64, i64::MAX as f64);
-            Ok(SltSqlParam::Int(clamped as i64))
-        }
+        ColumnKind::Int => Ok(SltSqlParam::Int(v.round() as i64)),
         ColumnKind::Float => Ok(SltSqlParam::Float(v)),
         ColumnKind::Text => unreachable!("numeric path only"),
     }
@@ -841,7 +1135,7 @@ fn resolve_text_cell(
                     reason: "numeric arithmetic/clamp is not valid on text columns".to_owned(),
                 });
             }
-            SltOp::Remove => unreachable!("filtered above"),
+            SltOp::Remove | SltOp::Matched { .. } => unreachable!("filtered above"),
         }
     }
 
@@ -886,7 +1180,7 @@ fn resolve_text_cell(
 fn load_table_schema(conn: &Connection, table: &str) -> Result<TableSchema, SltPlanError> {
     let exists: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            "SELECT COUNT(*) FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND wr = 0 AND name = ?1",
             [table],
             |row| row.get(0),
         )
@@ -898,7 +1192,7 @@ fn load_table_schema(conn: &Connection, table: &str) -> Result<TableSchema, SltP
     }
 
     let mut stmt = conn
-        .prepare("SELECT name, type FROM pragma_table_info(?1)")
+        .prepare("SELECT name, type FROM pragma_table_xinfo(?1, 'main')")
         .map_err(|e| SltPlanError::Sqlite(e.to_string()))?;
     let mut rows = stmt
         .query([table])
@@ -915,7 +1209,12 @@ fn load_table_schema(conn: &Connection, table: &str) -> Result<TableSchema, SltP
             .get::<_, Option<String>>(1)
             .map_err(|e| SltPlanError::Sqlite(e.to_string()))?
             .unwrap_or_default();
-        columns.insert(name, affinity_to_kind(&decl_type));
+        if name.eq_ignore_ascii_case("rowid") {
+            return Err(SltPlanError::Sqlite(format!(
+                "table '{table}' shadows SQLite rowid"
+            )));
+        }
+        columns.insert(name, decl_type);
     }
     Ok(TableSchema { columns })
 }
@@ -931,18 +1230,60 @@ fn affinity_to_kind(decl_type: &str) -> ColumnKind {
     }
 }
 
-fn coerce_predicate_param(raw: &str, col_kind: ColumnKind) -> SltSqlParam {
-    match col_kind {
-        ColumnKind::Int => raw
-            .parse::<i64>()
-            .map_or_else(|_| SltSqlParam::Text(raw.to_owned()), SltSqlParam::Int),
-        ColumnKind::Float => raw
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite())
-            .map_or_else(|| SltSqlParam::Text(raw.to_owned()), SltSqlParam::Float),
-        ColumnKind::Text => SltSqlParam::Text(raw.to_owned()),
+// SQLite affinity precedence matters here: a TEXT binding on a NUMERIC
+// column would be silently reinterpreted as a number before comparison.
+// Keep this distinct from the fallback type for writing a NULL cell.
+fn predicate_kind(decl_type: &str) -> ColumnKind {
+    let upper = decl_type.to_ascii_uppercase();
+    if upper.contains("INT") {
+        ColumnKind::Int
+    } else if upper.is_empty()
+        || ["CHAR", "CLOB", "TEXT", "BLOB"]
+            .iter()
+            .any(|part| upper.contains(*part))
+    {
+        ColumnKind::Text
+    } else if ["REAL", "FLOA", "DOUB"]
+        .iter()
+        .any(|part| upper.contains(*part))
+    {
+        ColumnKind::Float
+    } else {
+        // NUMERIC (including DECIMAL) uses the same exact-key rules as INTEGER.
+        ColumnKind::Int
     }
+}
+
+fn coerce_predicate_param(raw: &str, col_kind: ColumnKind) -> Result<SltSqlParam, SltPlanError> {
+    if !matches!(col_kind, ColumnKind::Text) {
+        // Bind integer selectors directly, never via a rounded REAL or SQLite's
+        // implicit text-to-numeric conversion on an overflowing integer.
+        let token = raw.trim_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b');
+        if let Ok(i) = token.parse::<i64>() {
+            if col_kind == ColumnKind::Float && (i as f64).abs() > MAX_SAFE {
+                return Err(SltPlanError::Sqlite(
+                    "integer selector outside safe REAL range".into(),
+                ));
+            }
+            return Ok(SltSqlParam::Int(i));
+        }
+        if let Ok(f) = token.parse::<f64>() {
+            // This parse only identifies ambiguous syntax for integer keys.
+            // Even a finite value inside MAX_SAFE may have rounded to a neighbor.
+            if col_kind == ColumnKind::Int {
+                return Err(SltPlanError::Sqlite(
+                    "INTEGER and NUMERIC selectors require signed 64-bit integer syntax for numeric keys".into(),
+                ));
+            }
+            if !f.is_finite() || f.abs() > MAX_SAFE {
+                return Err(SltPlanError::Sqlite(
+                    "numeric selector outside exact range".into(),
+                ));
+            }
+            return Ok(SltSqlParam::Float(f));
+        }
+    }
+    Ok(SltSqlParam::Text(raw.to_owned()))
 }
 
 fn quote_ident(name: &str) -> String {
@@ -1047,6 +1388,347 @@ fn parse_table_segment(seg: &str) -> Result<(String, Vec<SltPredicate>), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cell(selector: &str, op: SltOp) -> SltPlannedCell {
+        SltPlannedCell {
+            selector: selector.into(),
+            contributions: vec![SltContribution {
+                mod_id: "fixture".into(),
+                load_index: 0,
+                op_seq: 0,
+                op,
+                exclusive: false,
+            }],
+        }
+    }
+
+    fn compile(
+        db: &Connection,
+        cells: Vec<SltPlannedCell>,
+    ) -> Result<SltCompileResult, SltPlanError> {
+        compile_slt_plan(
+            db,
+            &SltPatchPlan {
+                schema: SLT_PATCH_PLAN_SCHEMA.into(),
+                target: "data/test.slt".into(),
+                cells,
+            },
+        )
+    }
+
+    fn set(value: SltInputValue) -> SltOp {
+        SltOp::Override {
+            value,
+            priority: 0,
+            weak: false,
+        }
+    }
+
+    #[test]
+    fn per_contribution_match_bounds_and_missing_policies() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE T(k TEXT, n INTEGER); INSERT INTO T VALUES ('x',1),('x',2)")
+            .unwrap();
+        let absent = "T[@k='none']/@n";
+        let broad = "T[@k='x']/@n";
+        let policy = |expect_matches, on_missing| SltOp::Matched {
+            expect_matches,
+            on_missing,
+            op: Box::new(SltOp::Add(1.0)),
+        };
+        for selector in [absent, broad] {
+            assert!(compile(&db, vec![cell(selector, SltOp::Add(1.0))]).is_err());
+        }
+        let result = compile(
+            &db,
+            vec![
+                cell(absent, policy(1, SltOnMissing::Warn)),
+                cell(absent, policy(0, SltOnMissing::Skip)),
+            ],
+        )
+        .unwrap();
+        assert!(result.statements.is_empty());
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].contains(absent));
+        for n in [0, 2] {
+            let mut wide = cell(broad, policy(n, SltOnMissing::Error));
+            assert_eq!(compile(&db, vec![wide.clone()]).unwrap().resolved_cells, 2);
+            wide.contributions
+                .extend(cell(broad, SltOp::Add(2.0)).contributions);
+            assert!(compile(&db, vec![wide]).is_err());
+        }
+        assert!(compile(&db, vec![cell(broad, policy(3, SltOnMissing::Skip))]).is_err());
+    }
+
+    #[test]
+    fn rejects_shadowed_rowid_and_stale_or_duplicate_bindings() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE Shadow(RoWiD INTEGER,k TEXT,n INTEGER);
+            INSERT INTO Shadow VALUES (7,'a',1),(7,'b',2);
+            CREATE TABLE T(k TEXT,n INTEGER); INSERT INTO T VALUES ('a',1),('b',2);",
+        )
+        .unwrap();
+        assert!(compile(&db, vec![cell("Shadow[@k='a']/@n", SltOp::Add(1.0))]).is_err());
+        let statements = compile(
+            &db,
+            vec![
+                cell("T[@k='a']/@n", SltOp::Add(1.0)),
+                cell("T[@k='b']/@n", SltOp::Add(1.0)),
+            ],
+        )
+        .unwrap()
+        .statements;
+        let mut duplicate = statements.clone();
+        duplicate.push(statements[1].clone());
+        assert!(execute_slt_statements(&mut db, &duplicate).is_err());
+        for change in [
+            "UPDATE T SET n=9 WHERE k='b'",
+            "UPDATE T SET k='c' WHERE k='b'",
+            "DELETE FROM T WHERE k='b'",
+            "INSERT INTO T VALUES ('b',3)",
+        ] {
+            db.execute_batch("DELETE FROM T; INSERT INTO T VALUES ('a',1),('b',2);")
+                .unwrap();
+            db.execute_batch(change).unwrap();
+            assert!(
+                execute_slt_statements(&mut db, &statements).is_err(),
+                "{change}"
+            );
+            assert_eq!(
+                db.query_row("SELECT n FROM T WHERE k='a'", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_predicates_reject_rounded_neighbors_and_preserve_literal_text() {
+        for declaration in ["INTEGER", "NUMERIC", "DECIMAL(20, 2)"] {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(&format!(
+                "CREATE TABLE T(k {declaration}, n INTEGER);
+                 INSERT INTO T VALUES (1,0),(9007199254740992,0),(9007199254740993,0),('item-1',0),(-7,0);"
+            )).unwrap();
+            let select = |key: &str| {
+                compile(
+                    &db,
+                    vec![cell(&format!("T[@k='{key}']/@n"), SltOp::Add(1.0))],
+                )
+            };
+            for key in [
+                "1.00000000000000001",
+                "9007199254740993.0",
+                "1e0",
+                "9223372036854775808",
+            ] {
+                assert!(select(key).is_err(), "{declaration} accepted {key}");
+            }
+            assert_eq!(select("9007199254740993").unwrap().statements[0].rowid, 3);
+            assert_eq!(select("item-1").unwrap().statements[0].rowid, 4);
+            assert_eq!(select("-7").unwrap().statements[0].rowid, 5);
+        }
+
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE T(k TEXT, n INTEGER);
+            INSERT INTO T VALUES ('1',0),('1.00000000000000001',0);",
+        )
+        .unwrap();
+        let result = compile(
+            &db,
+            vec![cell("T[@k='1.00000000000000001']/@n", SltOp::Add(1.0))],
+        )
+        .unwrap();
+        assert_eq!(result.statements[0].rowid, 2);
+    }
+
+    #[test]
+    fn integer_keys_and_values_never_round_through_real() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE T(k INTEGER,n INTEGER);
+            INSERT INTO T VALUES (9007199254740992,0),(9007199254740993,9007199254740993);",
+        )
+        .unwrap();
+        assert!(coerce_predicate_param("9007199254740993", ColumnKind::Float).is_err());
+        let key = "T[@k='9007199254740993']/@n";
+        let apply = |db: &mut Connection, op| {
+            let plan = compile(db, vec![cell(key, op)]).unwrap();
+            execute_slt_statements(db, &plan.statements).unwrap();
+            db.query_row("SELECT n FROM T WHERE rowid=2", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(apply(&mut db, SltOp::Add(2.0)), 9007199254740995);
+        assert!(compile(&db, vec![cell(key, SltOp::Multiply(0.5))]).is_err());
+        assert_eq!(apply(&mut db, set(SltInputValue::Int(i64::MAX))), i64::MAX);
+        assert!(compile(&db, vec![cell(key, SltOp::Add(1.0))]).is_err());
+        assert!(compile(&db, vec![cell(key, SltOp::Multiply(2.0))]).is_err());
+        assert!(compile(
+            &db,
+            vec![cell("T[@k='18446744073709551615']/@n", SltOp::Add(1.0))]
+        )
+        .is_err());
+        assert_eq!(
+            db.query_row("SELECT n FROM T WHERE rowid=1", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn rejects_edited_sql_parameters_and_target_metadata() {
+        let mut db = create_fixture_db();
+        let batch = compile(
+            &db,
+            vec![cell(
+                "Weapons[@id='sword_iron']/@base_price",
+                SltOp::Add(1.0),
+            )],
+        )
+        .unwrap();
+        for edit in 0..7 {
+            let mut statements = batch.statements.clone();
+            let stmt = &mut statements[0];
+            match edit {
+                0 => stmt.sql = "DELETE FROM Weapons WHERE ?1 IS NOT NULL AND ?2 IS NOT NULL AND ?3 IS NOT NULL".into(),
+                1 => stmt.params[1] = SltSqlParam::Int(2),
+                2 => stmt.params.push(SltSqlParam::Int(99)),
+                3 => stmt.column = "weight".into(),
+                4 => stmt.params[0] = SltSqlParam::Float(f64::NAN),
+                5 => stmt.params[0] = SltSqlParam::Text("wrong type".into()),
+                _ => stmt.table = "Other".into(),
+            }
+            assert!(execute_slt_statements(&mut db, &statements).is_err());
+            assert_eq!(
+                db.query_row("SELECT sum(base_price) FROM Weapons", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                65
+            );
+        }
+    }
+
+    #[test]
+    fn rechecks_schema_before_binding_and_refuses_row_identity_changes() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE T(k INTEGER PRIMARY KEY, n INTEGER);
+            INSERT INTO T VALUES (1,10);",
+        )
+        .unwrap();
+        let moves = compile(&db, vec![cell("T[@k='1']/@k", SltOp::Add(1.0))]).unwrap();
+        assert!(execute_slt_statements(&mut db, &moves.statements).is_err());
+        let edits = compile(&db, vec![cell("T[@k='1']/@n", SltOp::Add(1.0))]).unwrap();
+        db.execute_batch(
+            "ALTER TABLE T RENAME TO Original;
+             CREATE TABLE T(k INTEGER, n INTEGER, rowid INTEGER);
+             INSERT INTO T SELECT k, n, 1 FROM Original;",
+        )
+        .unwrap();
+        assert!(execute_slt_statements(&mut db, &edits.statements).is_err());
+        assert_eq!(
+            db.query_row("SELECT n FROM T WHERE k=1", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            10
+        );
+    }
+
+    #[test]
+    fn aborts_schema_replace_triggers_and_foreign_key_side_effects() {
+        let cases = [
+            ("", "b"),
+            ("CREATE TRIGGER audit AFTER UPDATE ON T BEGIN INSERT INTO Audit VALUES (new.k); END;", "c"),
+            ("CREATE TRIGGER undo AFTER UPDATE ON T BEGIN UPDATE T SET k=old.k WHERE rowid=new.rowid; END;", "c"),
+            ("CREATE TRIGGER silent BEFORE UPDATE ON T BEGIN SELECT RAISE(IGNORE); END;", "c"),
+            ("CREATE TABLE Child(k TEXT REFERENCES T(k) ON UPDATE CASCADE); INSERT INTO Child VALUES ('a');", "c"),
+        ];
+        for (extra, replacement) in cases {
+            let mut db = Connection::open_in_memory().unwrap();
+            db.execute_batch(
+                "PRAGMA foreign_keys=ON; PRAGMA recursive_triggers=OFF;
+                CREATE TABLE T(k TEXT UNIQUE ON CONFLICT REPLACE, n INTEGER);
+                CREATE TABLE Audit(k TEXT); INSERT INTO T VALUES ('a',1),('b',2);",
+            )
+            .unwrap();
+            db.execute_batch(extra).unwrap();
+            let batch = compile(
+                &db,
+                vec![cell(
+                    "T[@k='a']/@k",
+                    set(SltInputValue::Text(replacement.into())),
+                )],
+            )
+            .unwrap();
+            assert!(
+                execute_slt_statements(&mut db, &batch.statements).is_err(),
+                "{extra}"
+            );
+            assert_eq!(
+                db.query_row(
+                    "SELECT count(*) FROM T WHERE (k='a' AND n=1) OR (k='b' AND n=2)",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                2
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM Audit", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn growth_rolls_back_on_late_constraint_then_can_be_applied_and_restored() {
+        for size in [512, 4096, 65536] {
+            let mut db = Connection::open_in_memory().unwrap();
+            db.pragma_update(None, "page_size", size).unwrap();
+            db.execute_batch(
+                "CREATE TABLE T(k TEXT, body TEXT, n INTEGER CHECK(n < 5));
+                INSERT INTO T VALUES ('a','old',1),('b','other',2);",
+            )
+            .unwrap();
+            let number =
+                |db: &Connection, sql: &str| db.query_row(sql, [], |r| r.get::<_, i32>(0)).unwrap();
+            assert_eq!(number(&db, "PRAGMA page_size"), size);
+            let initial = number(&db, "PRAGMA page_count");
+            let body = |text: String| cell("T[@k='a']/@body", set(SltInputValue::Text(text)));
+            let large = "x".repeat(200_000);
+            let batch = compile(
+                &db,
+                vec![body(large.clone()), cell("T[@k='b']/@n", SltOp::Add(9.0))],
+            )
+            .unwrap();
+            assert!(execute_slt_statements(&mut db, &batch.statements).is_err());
+            assert_eq!(number(&db, "PRAGMA page_count"), initial);
+            assert_eq!(number(&db, "SELECT body='old' FROM T WHERE k='a'"), 1);
+            for value in [large, "old".into()] {
+                let batch = compile(&db, vec![body(value.clone())]).unwrap();
+                assert_eq!(
+                    execute_slt_statements(&mut db, &batch.statements).unwrap(),
+                    1
+                );
+                assert_eq!(
+                    db.query_row("SELECT body FROM T WHERE k='a'", [], |r| r
+                        .get::<_, String>(0))
+                        .unwrap(),
+                    value
+                );
+                if value != "old" {
+                    assert!(number(&db, "PRAGMA page_count") > initial);
+                }
+            }
+            assert_eq!(
+                db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                    .unwrap(),
+                "ok"
+            );
+        }
+    }
 
     fn create_fixture_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();

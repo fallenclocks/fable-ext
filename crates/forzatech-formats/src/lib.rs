@@ -64,8 +64,8 @@ pub use slt::{
 };
 pub use slt_plan::{
     compile_slt_plan, execute_slt_statements, SltCellSelector, SltCompileResult, SltContribution,
-    SltInputValue, SltOp, SltOverrideTie, SltPatchPlan, SltPlanError, SltPlannedCell, SltPredicate,
-    SltSqlParam, SltSqlStatement, SLT_PATCH_PLAN_SCHEMA,
+    SltInputValue, SltOnMissing, SltOp, SltOverrideTie, SltPatchPlan, SltPlanError, SltPlannedCell,
+    SltPredicate, SltSqlParam, SltSqlStatement, SLT_PATCH_PLAN_SCHEMA,
 };
 pub use str_table::{
     parse_str_table_summary, StrEncoding, StrEntry, StrFormatKind, StrTable, StrTableSummary,
