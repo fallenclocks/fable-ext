@@ -247,11 +247,8 @@ pub fn inspect_slt_file(path: &Path) -> Result<SltInspection, FormatError> {
             db_pages,
             wal_page_size,
         } => {
-            let valid_wal_bytes = (pages.len() as u64).saturating_mul(wal_page_size as u64);
-            let effective_wal_db_bytes = u64::from(db_pages)
-                .saturating_mul(wal_page_size as u64)
-                .min(size_bytes.saturating_add(valid_wal_bytes));
-            let wal_budget_bytes = size_bytes.max(effective_wal_db_bytes);
+            let wal_budget_bytes =
+                committed_wal_budget(size_bytes, pages.len(), db_pages, wal_page_size);
 
             validate_sqlite_schema_btree_acyclic(
                 size_bytes,
@@ -1197,6 +1194,19 @@ impl ProgressBudget {
     }
 }
 
+fn committed_wal_budget(
+    size_bytes: u64,
+    distinct_pages: usize,
+    db_pages: u32,
+    wal_page_size: usize,
+) -> u64 {
+    let valid_wal_bytes = (distinct_pages as u64).saturating_mul(wal_page_size as u64);
+    let effective_wal_db_bytes = u64::from(db_pages)
+        .saturating_mul(wal_page_size as u64)
+        .min(size_bytes.saturating_add(valid_wal_bytes));
+    size_bytes.max(effective_wal_db_bytes)
+}
+
 fn harden_connection(conn: &mut Connection, budget_bytes: u64) -> Result<(), FormatError> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
         .map_err(sqlite_err)?;
@@ -1556,6 +1566,28 @@ fn sqlite_err(err: rusqlite::Error) -> FormatError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn committed_wal_budget_bounds_sqlite_length_for_forged_db_pages() {
+        let budget = committed_wal_budget(16_384, 1, u32::MAX, 4096);
+        assert_eq!(budget, 20_480);
+
+        let mut conn = Connection::open_in_memory().expect("open SQLite");
+        harden_connection(&mut conn, budget).expect("apply WAL budget");
+        assert_eq!(
+            conn.limit(Limit::SQLITE_LIMIT_LENGTH)
+                .expect("read length limit"),
+            20_480
+        );
+    }
+
+    #[test]
+    fn committed_wal_budget_respects_main_size_and_declared_pages() {
+        assert_eq!(committed_wal_budget(16_384, 3, 2, 4096), 16_384);
+        assert_eq!(committed_wal_budget(16_384, 3, 5, 4096), 20_480);
+        assert_eq!(committed_wal_budget(u64::MAX, 1, 5, 4096), u64::MAX);
+        assert_eq!(committed_wal_budget(16_384, usize::MAX, 5, 4096), 20_480);
+    }
 
     #[test]
     fn progress_budget_trips_and_latches_on_ticks_and_wall_clock() {
