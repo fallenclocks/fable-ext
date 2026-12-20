@@ -21,6 +21,7 @@ on:
     paths:
       - "data/addrlib/fablex-ids.json"
       - "data/addrlib/canary/*.json"
+      - "data/addrlib/evidence/*.json"
   workflow_dispatch:
 
 permissions:
@@ -32,6 +33,7 @@ concurrency:
 
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     name: Release the ID table
     runs-on: ubuntu-latest
     permissions:
@@ -48,7 +50,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build -q -p fablex-cli
+          cargo build -q --locked -p fablex-cli
           fx=target/debug/fablex
           table=data/addrlib/fablex-ids.json
           "$fx" addrlib validate "$table"
@@ -58,6 +60,8 @@ jobs:
           echo "tag=ids-v$version" >> "$GITHUB_OUTPUT"
           mkdir -p _ids
           cp "$table" _ids/fablex-ids.json
+          table=_ids/fablex-ids.json
+          "$fx" addrlib verify-release --table "$table" --canaries data/addrlib/canary --evidence data/addrlib/evidence
           "$fx" addrlib manifest --table "$table" --out _ids/supported-builds.json
           # Mod-manager and hand-install package for Nexus (#35): extracts into the game
           # folder (or installs as an MO2/Vortex mod) as FableExtMods/_bin/fablex-ids.json.
@@ -75,23 +79,6 @@ jobs:
           echo "package=$pkg" >> "$GITHUB_OUTPUT"
           (cd _ids && sha256sum fablex-ids.json supported-builds.json "$pkg" > SHA256SUMS.txt)
           cat _ids/SHA256SUMS.txt
-          newest_sha=$(jq -r '.builds | sort_by(.steam_build_id // 0) | last | .exe_sha256 // empty' _ids/supported-builds.json)
-          echo "newest_sha=$newest_sha" >> "$GITHUB_OUTPUT"
-
-      - name: Verify canary gate (§8.4)
-        if: steps.table.outputs.builds != '0'
-        shell: bash
-        run: |
-          set -euo pipefail
-          fx=target/debug/fablex
-          table=data/addrlib/fablex-ids.json
-          sha="${{ steps.table.outputs.newest_sha }}"
-          report="data/addrlib/canary/${sha}.json"
-          if [[ ! -f "$report" ]]; then
-            echo "::error::Missing canary report $report for newest build $sha (see §8.4)."
-            exit 1
-          fi
-          "$fx" addrlib verify-canary --table "$table" --report "$report" --exe-sha256 "$sha"
 
       - name: Publish the release
         if: steps.table.outputs.builds != '0'

@@ -28,7 +28,7 @@ Nothing reaches players without the maintainer's merge. No game file ever enters
 | Cross-check | `sledgehammer-discover` (optional) | When Sledgehammer's developer tool is found, matches every function of the two builds and carries every registry by key or by handler (`match-builds --carry-registries`). **Report only**: it never changes the table. Its counts go into the pull request and its reports into the run folder, where the agent can use them as a second opinion. |
 | Triage | AI agent (optional) | Reads the report and decides the remaining IDs with `fablex addrlib find`, following [`scripts/patchday/AGENT.md`](https://github.com/fallenclocks/fable-ext/blob/main/scripts/patchday/AGENT.md). It can only write `accept.txt` and `agent-notes.md` in the run folder; the script restores the table afterwards and re-runs the patch with the accepts, so the result is reproducible. |
 | Pull request | `patch-day.ps1` | Commits only `data/addrlib/fablex-ids.json` on `addrlib/steam-build-<id>` and opens a pull request with the report and the agent's notes. It is a **draft** while any ID still needs review. |
-| Release | maintainer + workflow | In-game self-test on the new build, canary report, review, merge. The **Address library publish** workflow checks the canary report (`fablex addrlib verify-canary`) and then creates the `ids-v<table_version>` release. |
+| Release | maintainer + workflow | In-game self-test on the new build, canary report, review, merge. The **Address library publish** workflow checks every review record (`fablex addrlib verify-release`) and then creates the `ids-v<table_version>` release. |
 
 ## One-time setup (maintainer PC)
 
@@ -53,18 +53,11 @@ Nothing reaches players without the maintainer's merge. No game file ever enters
 
    Run it on the table as it was before patch day (`git checkout main -- data/addrlib/fablex-ids.json` first), so the numbers match the report. `ID=#N` picks candidate N from the report (1 is the best). `ID=0xRVA` names a function on the new build directly (function IDs only). Commit and push to the same branch.
 5. Run the in-game self-test with the new table (copy it to `FableExtMods\_bin\fablex-ids.json` in the self-test install, then `Run-SelfTest-Fable.cmd`) and post the report on the pull request. The **In-game test** check requires it for `data/addrlib/**`.
-6. Add the canary report for the new build to the pull request. `patch-day.ps1` does not write it, and the publish workflow refuses to release without it:
-
-   ```powershell
-   .\target\release\fablex.exe run tests\canary-mod --id-table data\addrlib\fablex-ids.json `
-       --canary-out data\addrlib\canary\<new exe sha256>.json --exe-sha256 <new exe sha256>
-   ```
-
-   It runs in the mock game, so it checks the table and the public API, not the game itself.
+6. Record [live canaries and reviewed evidence for every supported build](/reference/address-library/#review-every-supported-build). Recheck older builds against the new table digest too.
 7. Merge. Within a few minutes the `ids-v<N>` release appears with the table, `supported-builds.json` and `SHA256SUMS.txt`.
 8. Upload `fablex-ids-<build>.zip` to the Nexus page as a new version of the optional ID table file (until [`fablex update`](https://github.com/fallenclocks/fable-ext/issues/118) fetches it for players). It overrides the table bundled in the FableExt runtime zip, and the next FableExt release bundles it.
 
-If an ID cannot be fixed today, merging without it is fine: the build entry simply has no offset for it, the runtime tries its signatures, and only mods that need that ID are blocked, with a message naming it.
+If an optional ID cannot be fixed today, merging without it is fine: the build entry simply has no offset for it, the runtime tries its signatures, and only mods that need that ID are blocked, with a message naming it.
 
 ## Reading the report
 

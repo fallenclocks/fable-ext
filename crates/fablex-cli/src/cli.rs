@@ -684,7 +684,7 @@ pub struct RunArgs {
     /// Run N constrained valid load-order permutations and verify identical final co-save.
     #[arg(long, value_name = "N", conflicts_with = "watch")]
     pub permute: Option<usize>,
-    /// Write a `fablex.canary-report/1` JSON report after running the canary mod.
+    /// Write a mock `fablex.canary-report/1` for rehearsal. It cannot authorize release.
     #[arg(long, value_name = "FILE", conflicts_with = "watch")]
     pub canary_out: Option<PathBuf>,
     /// Optional lowercase 64-hex EXE SHA-256 recorded in `--canary-out`.
@@ -851,6 +851,39 @@ pub enum AddrlibCommand {
         /// Print fablex.addrlib-readiness/1 JSON.
         #[arg(long)]
         json: bool,
+    },
+    /// Record local readiness and a manually reviewed live canary for one exact build.
+    RecordEvidence {
+        /// Final candidate table.
+        #[arg(long)]
+        table: PathBuf,
+        /// Local executable, read only.
+        #[arg(long)]
+        exe: PathBuf,
+        /// Live canary for this exact executable and table.
+        #[arg(long)]
+        report: PathBuf,
+        /// JSON counts for independently reviewed trials, including failures.
+        #[arg(long)]
+        trials: PathBuf,
+        /// Confirm manual review of lifecycle semantics and trial outcomes.
+        #[arg(long)]
+        reviewed_semantics: bool,
+        /// New evidence file. Existing files are never overwritten.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Check release records for every build in a staged table without loading any EXE.
+    VerifyRelease {
+        /// Exact table to be packaged.
+        #[arg(long)]
+        table: PathBuf,
+        /// Directory of live canary reports named <exe_sha256>.json.
+        #[arg(long)]
+        canaries: PathBuf,
+        /// Directory of reviewed records named <exe_sha256>.json.
+        #[arg(long)]
+        evidence: PathBuf,
     },
     /// Print a local, reviewed EXE table preview as JSON. Never installs or writes a table.
     PreviewReview {

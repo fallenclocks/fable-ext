@@ -207,6 +207,10 @@ jobs:
           cargo build -p fablex-cli
           cargo build -p fablex-stage --features mockgame --bin fablex-mock
 
+      - name: Check tracked address evidence for every supported build
+        if: runner.os == 'Linux'
+        run: target/debug/fablex addrlib verify-release --table data/addrlib/fablex-ids.json --canaries data/addrlib/canary --evidence data/addrlib/evidence
+
       - name: Mock game tests and Clippy (mockgame feature)
         run: |
           cargo test -p fablex-stage --features mockgame --lib mockgame

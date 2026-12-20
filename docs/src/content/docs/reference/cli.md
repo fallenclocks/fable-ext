@@ -253,12 +253,16 @@ fablex addrlib sample --out <dir> [--variant 0|1|2]
 fablex addrlib patch --table <table> --exe <new.exe> [--old-exe <old.exe>] [--apply high|none] [--accept ID=#N|ID=0xRVA] [--write] [--report-json <file>] [--report-md <file>]
 fablex addrlib drill --old-exe <old.exe> --new-exe <new.exe> [--samples N] [--json] [--table-out <file>]
 fablex addrlib manifest --table <table> --out supported-builds.json
+fablex addrlib record-evidence --table <table> --exe <exe> --report <live.json> --trials <counts.json> --reviewed-semantics --out <new.json>
+fablex addrlib verify-release --table <table> --canaries <dir> --evidence <dir>
 fablex addrlib verify-canary --table <table> --report <canary.json> [--exe-sha256 <hex>] [--json]
 fablex addrlib sample --pair --out <dir>
 fablex addrlib preview-review --table <table> --exe <game.exe> --bundle <file> --selection <file> --review <file>
 ```
 
 `preview-review` prints a candidate table from a local offline review; see [Preview an offline review](/reference/address-library/#preview-an-offline-review).
+
+[Release evidence](/reference/address-library/#review-every-supported-build) is separate from offline verification. `record-evidence` reruns readiness and binds a manual review to the exact EXE, table and live report. `verify-release` checks all listed builds without a local executable. Mock and legacy reports remain usable with `verify-canary` only as offline diagnostics.
 
 `readiness` audits a [first-build candidate](/reference/address-library/#check-the-first-build) from `sync-preview` or manual regeneration. JSON uses `fablex.addrlib-readiness/1`. Exit 2 indicates incomplete verification, including a table-only inventory, a missing or invalid required lifecycle address, a leftover `recon.sample_function`, or a failed supplied canary. `game.update` is optional. Exit 0 without `--report` leaves the canary unchecked. Unlike `validate --exe`, which accepts leaf functions without unwind records, `readiness` requires positive `.pdata` evidence for each required function start. A missing record yields `unconfirmed_start`. Any resolving signature that disagrees with the recorded offset yields `signature_mismatch` and blocks a required ID. Multiple matches (`signature_ambiguous`) and out-of-bounds results (`signature_invalid`) also block required IDs. If all signatures return no match, the ID is `structural_only`. For a required ID this means `passed: false` and exit 2 even when `validate --exe` succeeds. Historical misses are allowed alongside a unique match at the recorded start.
 

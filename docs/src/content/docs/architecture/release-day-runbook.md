@@ -20,7 +20,7 @@ Nothing from the game goes into the repository, an issue or CI output, apart fro
 | `fablex addrlib validate --exe` | Checks recorded offsets against the EXE. Rejects mid-function addresses but allows functions without unwind entries | No |
 | `fablex addrlib readiness` | Checks all three lifecycle functions against this exact build and optionally verifies its canary | No |
 | `fablex addrlib regen` | Records each ID's offset for this build and reports broken IDs | No |
-| `fablex run tests/canary-mod --canary-out` | Writes the canary report that the ID table publish workflow requires (mock game) | No |
+| `fablex run tests/canary-mod --canary-out` | Rehearses the canary in the mock game only | No |
 | `Run-SelfTest-Fable.cmd` | The in-game self-test, including the `world.hook` case | Yes |
 
 All of them are in the self-test bundle (`fable-ext-selftest-win64`, from the latest *Self-test bundle* run on `main`).
@@ -134,18 +134,7 @@ Optional, if time allows: `game.update`, the game's per-frame update function. W
 
 1. Set `FABLE_EXE_NAME` on the runner and run the **Address library regeneration** workflow, as in step 4 of the [Day-One Checklist](/architecture/fable-day-one/).
 2. Put the confirmed `game.*` entries (signatures only, no `recon.sample_function`) into `data/addrlib/fablex-ids.json` in a pull request. The regeneration run records their offsets for this build.
-3. **Add the canary report** to the same pull request. The **Address library publish** workflow refuses to release a table without `data/addrlib/canary/<exe sha256>.json` for the newest build:
-
-   ```powershell
-   .\bin\fablex.exe run tests\canary-mod --id-table data\addrlib\fablex-ids.json `
-     --canary-out data\addrlib\canary\<exe sha256>.json --exe-sha256 <exe sha256>
-   .\bin\fablex.exe addrlib verify-canary --table data\addrlib\fablex-ids.json `
-     --report data\addrlib\canary\<exe sha256>.json --exe-sha256 <exe sha256>
-   ```
-
-   Run `.\bin\fablex.exe addrlib readiness --table data\addrlib\fablex-ids.json --exe $exe --report data\addrlib\canary\<exe sha256>.json` on the same machine to check the final table and report together.
-
-   The SHA-256 is the build's `exe_sha256` in the table. The canary runs in the mock game: it checks that the table loads and its IDs resolve, and that reading health, a gold round trip and a file override work through the public API. It does not replace the in-game self-test.
+3. Add [live canaries and reviewed evidence for every supported build](/reference/address-library/#review-every-supported-build) to the same pull request. Rerun `addrlib verify-release` on the final table. A passing mock rehearsal alone cannot authorize publication.
 4. Commit the confirmed profile values (`games/fable.psd1`, including the `Recon.Grep` terms that worked) in the same or a second pull request, with the in-game report as a comment.
 
 ### Then

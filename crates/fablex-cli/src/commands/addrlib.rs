@@ -3,6 +3,7 @@
 //! `scan` and `regen` read a game EXE from local disk. Their outputs contain only ID
 //! names, RVAs and signature indices, never bytes from the EXE.
 
+mod evidence;
 mod preview;
 mod readiness;
 
@@ -91,11 +92,26 @@ fn verify_snapshot(
     report_path: &Path,
     expected_exe_sha256: Option<&str>,
 ) -> Result<CanaryReport, String> {
-    let actual_table_digest = format!("sha256:{}", sha256_hex(table_bytes));
-
     let report_bytes = read(report_path)?;
-    let report: CanaryReport = serde_json::from_slice(&report_bytes)
-        .map_err(|e| format!("{}: invalid canary report JSON: {e}", report_path.display()))?;
+    verify_report_bytes(
+        table_path,
+        table,
+        table_bytes,
+        &report_bytes,
+        expected_exe_sha256,
+    )
+}
+
+fn verify_report_bytes(
+    table_path: &Path,
+    table: &IdTable,
+    table_bytes: &[u8],
+    report_bytes: &[u8],
+    expected_exe_sha256: Option<&str>,
+) -> Result<CanaryReport, String> {
+    let actual_table_digest = format!("sha256:{}", sha256_hex(table_bytes));
+    let report: CanaryReport = serde_json::from_slice(report_bytes)
+        .map_err(|e| format!("invalid canary report JSON: {e}"))?;
 
     if report.schema != CANARY_REPORT_SCHEMA {
         return Err(format!(
@@ -202,6 +218,25 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
                 &read(review)?,
             )?;
             print_json(&candidate)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        AddrlibCommand::RecordEvidence {
+            table,
+            exe,
+            report,
+            trials,
+            reviewed_semantics,
+            out,
+        } => {
+            evidence::record(table, exe, report, trials, *reviewed_semantics, out)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        AddrlibCommand::VerifyRelease {
+            table,
+            canaries,
+            evidence,
+        } => {
+            evidence::verify(table, canaries, evidence)?;
             Ok(ExitCode::SUCCESS)
         }
         AddrlibCommand::Readiness {
