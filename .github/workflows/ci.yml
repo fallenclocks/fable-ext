@@ -358,10 +358,19 @@ jobs:
         working-directory: vortex-extension
         run: node --test
 
-      - name: Run Linux-compatible E2E test suite
-        # -n auto: one worker per vCPU. Cargo serialises builds on its own lock, and the
-        # shared docs build is guarded by a file lock in conftest.py.
-        run: pytest -c tests/e2e/pytest.ini -m "not windows_runtime" -n auto tests/e2e
+      # Keep parallel builds from holding the shared Cargo target lock or competing
+      # with the formats suite's 50 ms timing check.
+      - name: Prebuild workspace tests
+        timeout-minutes: 15
+        run: cargo test --locked --workspace --no-run
+
+      - name: Run workspace and formats E2E tests serially
+        env:
+          RUST_TEST_THREADS: "1"
+        run: pytest -c tests/e2e/pytest.ini -m "not windows_runtime and serial_e2e" --durations=10 tests/e2e
+
+      - name: Run remaining Linux-compatible E2E tests
+        run: pytest -c tests/e2e/pytest.ini -m "not windows_runtime and not serial_e2e" -n auto --durations=10 tests/e2e
 
   windows-runtime:
     name: Windows x64 Proxy, Exports & DX12 WARP Host

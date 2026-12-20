@@ -104,6 +104,7 @@ def test_inspect_forzatech_lzx_method21_zip(fablex_bin: Path, tmp_path: Path) ->
 
 
 @pytest.mark.tier1
+@pytest.mark.serial_e2e
 def test_forzatech_formats_crate_suite_passes(repo_root: Path) -> None:
     _res, passed = run_cargo_test_crate(repo_root, "forzatech-formats")
     assert passed >= 6, (
