@@ -1318,7 +1318,7 @@ mod tests {
         fs::create_dir_all(mods_dir.join("_config")).unwrap();
         fs::write(
             mods_dir.join("_config/fablex.toml"),
-            format!("[core]\nruntime = \"{runtime_name}\"\n"),
+            format!("[core]\nruntime = \"{runtime_name}\"\n[cosave]\norphan_keep_saves = 0\nparked_bytes_max = 1\n"),
         )
         .unwrap();
         let saves = tmp.path().join("saves");
@@ -1460,6 +1460,24 @@ mod tests {
         bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
         notify_game_loaded(&save).unwrap();
         assert_quest_save_protected(&active_script_host().unwrap());
+        fs::write(&save, b"save after failed migration").unwrap();
+        let sidecar = notify_game_saved(&save).unwrap();
+        let after = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
+        assert!(after.is_mod_parked("quest_mod"));
+        assert_eq!(after.mod_schema_version("quest_mod"), Some(3));
+        let data = after.scoped("quest_mod").unwrap();
+        assert_eq!(
+            data.get_json::<String>("stage").unwrap().as_deref(),
+            Some("v3_endgame")
+        );
+        assert_eq!(
+            data.actor(77)
+                .unwrap()
+                .get_json::<String>("mood")
+                .unwrap()
+                .as_deref(),
+            Some("alert")
+        );
         shutdown_runtime();
     }
 

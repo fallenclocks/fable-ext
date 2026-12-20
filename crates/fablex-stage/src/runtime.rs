@@ -2742,8 +2742,9 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     let now_ms = unix_now_ms();
     let (sweep, result) = {
         let mut store = live.cosave.lock().unwrap_or_else(|e| e.into_inner());
-        let sweep = store.prepare_for_save_with_policy(
+        let sweep = store.prepare_for_save_with_protected_mods(
             &installed,
+            &rt.cosave_disabled_mods,
             live_actors.as_ref(),
             SaveSweepPolicy {
                 parked_bytes_max: rt.boot_cfg.cosave_parked_bytes_max,
