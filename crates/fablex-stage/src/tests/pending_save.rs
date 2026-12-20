@@ -33,6 +33,8 @@ struct Fixture {
     item: PersistedModItem,
 }
 
+mod unread;
+
 fn check_pending_save_isolation(core: &'static str) {
     let cases: &[fn(Fixture)] = &[
         delayed_snapshot_and_fresh_reuse,
@@ -47,6 +49,10 @@ fn check_pending_save_isolation(core: &'static str) {
         overlapping_inventory,
         crash_recovery,
     ];
+    run_cases(core, cases);
+}
+
+fn run_cases(core: &'static str, cases: &[fn(Fixture)]) {
     for case in cases {
         let tmp = tempdir().unwrap();
         let mods = tmp.path().join("FableExtMods");

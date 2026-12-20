@@ -1538,16 +1538,16 @@ mod tests {
             assert!(log.contains("FX-E403"));
 
             // An I/O error (here: the sidecar is a directory) leaves the file in place, and
-            // the next save moves it aside instead of overwriting it.
+            // the next save refuses to move or replace a directory.
             let locked = saves.join("slot3.sav");
             fs::write(&locked, b"x").unwrap();
             fs::create_dir_all(saves.join("slot3.fablex")).unwrap();
             notify_game_loaded(&locked).unwrap();
             assert!(saves.join("slot3.fablex").is_dir());
             assert!(!saves.join("slot3.fablex.corrupt").exists());
-            notify_game_saved(&locked).unwrap();
-            assert!(saves.join("slot3.fablex").is_file());
-            assert!(saves.join("slot3.fablex.unread").is_dir());
+            assert!(notify_game_saved(&locked).is_err());
+            assert!(saves.join("slot3.fablex").is_dir());
+            assert!(!saves.join("slot3.fablex.unread").exists());
             shutdown_runtime();
         });
     }

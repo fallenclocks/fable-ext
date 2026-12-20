@@ -587,10 +587,10 @@ A script mod was using too much memory or slowing your game down too much, so Fa
 
 ### `FX-E403`: FableExt could not save or load its extra save data
 
-Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.
+Mods keep their own data in a `.fablex` file next to each game save. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.
 
 1. Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.
-2. Keep any `.fablex.corrupt` or `.fablex.unread` file and send it with your bug report.
+2. Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.
 3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
 ### `FX-E404`: A Lua mod uses an old FableExt function

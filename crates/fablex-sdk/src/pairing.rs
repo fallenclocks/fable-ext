@@ -15,10 +15,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use crate::cosave::{
-    cosave_path_for_save, crc32_ieee, CoSaveError, CoSaveStore, COSAVE_FLAG_PENDING,
+    cosave_path_for_save, crc32_ieee, CoSaveError, CoSaveHeader, CoSaveStore, COSAVE_FLAG_PENDING,
     COSAVE_FORMAT_VERSION, COSAVE_V3_HEADER_LEN, MAX_COSAVE_FILE_BYTES,
 };
-use crate::fs_util::{atomic_write_file, read_file_bounded, ReadBoundedError};
+use crate::fs_util::{atomic_write_file_checked, read_file_bounded, ReadBoundedError};
 
 /// SHA-256 of a save as the game wrote it.
 pub type SaveHash = [u8; 32];
@@ -285,6 +285,57 @@ pub fn bind_pending_file(
     final_path: &Path,
     save_hash: SaveHash,
 ) -> Result<(), CoSaveError> {
+    bind_pending_inner(pending_path, final_path, save_hash, None).map(|_| ())
+}
+
+/// Binds only the validated pending snapshot selected by the caller and
+/// returns the header actually written, including the updated checksum.
+/// The destination must still match `previous` immediately before publication.
+/// Pass `None` when no destination should exist.
+pub fn bind_pending_file_checked(
+    pending_path: &Path,
+    final_path: &Path,
+    save_hash: SaveHash,
+    expected: &CoSaveHeader,
+    previous: Option<&CoSaveHeader>,
+) -> Result<CoSaveHeader, CoSaveError> {
+    bind_pending_inner(
+        pending_path,
+        final_path,
+        save_hash,
+        Some((expected, previous)),
+    )
+}
+
+fn verify_entry(path: &Path, expected: Option<&CoSaveHeader>) -> io::Result<()> {
+    match (fs::symlink_metadata(path), expected) {
+        (Err(err), None) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        (Ok(meta), Some(header))
+            if meta.is_file()
+                && CoSaveStore::read_header_from_file(path).as_ref().ok() == Some(header) =>
+        {
+            Ok(())
+        }
+        (Err(err), _) => Err(err),
+        _ => Err(io::Error::other(format!(
+            "Co-save entry changed: {}",
+            path.display()
+        ))),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_PUBLISH: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
+    static BEFORE_UNLINK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+fn bind_pending_inner(
+    pending_path: &Path,
+    final_path: &Path,
+    save_hash: SaveHash,
+    expected: Option<(&CoSaveHeader, Option<&CoSaveHeader>)>,
+) -> Result<CoSaveHeader, CoSaveError> {
     let mut bytes =
         read_file_bounded(pending_path, MAX_COSAVE_FILE_BYTES).map_err(|err| match err {
             ReadBoundedError::Io(source) => CoSaveError::Io {
@@ -307,16 +358,47 @@ pub fn bind_pending_file(
             detail: "pending file shorter than 160-byte v3 header",
         });
     }
+    if let Some((expected, _)) = expected {
+        if !header.is_pending() || &header != expected {
+            return Err(CoSaveError::Io {
+                path: pending_path.to_owned(),
+                source: io::Error::other("Pending co-save changed before binding"),
+            });
+        }
+        CoSaveStore::from_bytes(&bytes)?;
+    }
     let new_flags = header.flags & !COSAVE_FLAG_PENDING;
     bytes[6..8].copy_from_slice(&new_flags.to_le_bytes());
     bytes[56..88].copy_from_slice(&save_hash);
     let header_crc = crc32_ieee(&bytes[0..156]);
     bytes[156..160].copy_from_slice(&header_crc.to_le_bytes());
 
-    atomic_write_file(final_path, &bytes).map_err(|source| CoSaveError::Io {
+    let bound = CoSaveStore::read_header_from_bytes(&bytes)?;
+    atomic_write_file_checked(final_path, &bytes, || {
+        if let Some((pending, previous)) = expected {
+            #[cfg(test)]
+            if let Some(replace) = BEFORE_PUBLISH.take() {
+                replace(pending_path, final_path);
+            }
+            verify_entry(pending_path, Some(pending))?;
+            verify_entry(final_path, previous)?;
+        }
+        Ok(())
+    })
+    .map_err(|source| CoSaveError::Io {
         path: final_path.to_path_buf(),
         source,
     })?;
+    if let Some((pending, _)) = expected {
+        #[cfg(test)]
+        if let Some(replace) = BEFORE_UNLINK.take() {
+            replace(pending_path);
+        }
+        verify_entry(pending_path, Some(pending)).map_err(|source| CoSaveError::Io {
+            path: pending_path.to_owned(),
+            source,
+        })?;
+    }
     if let Err(err) = fs::remove_file(pending_path) {
         if err.kind() != io::ErrorKind::NotFound {
             return Err(CoSaveError::Io {
@@ -325,7 +407,7 @@ pub fn bind_pending_file(
             });
         }
     }
-    Ok(())
+    Ok(bound)
 }
 
 #[cfg(test)]
@@ -461,6 +543,109 @@ mod tests {
         assert_eq!(finalize(None, Some(A)), Finalize::Bind(A));
         assert_eq!(finalize(Some(A), Some(A)), Finalize::Discard);
         assert_eq!(finalize(Some(A), None), Finalize::Wait);
+    }
+
+    #[test]
+    fn checked_publication_preserves_replacements_and_cleans_temps() {
+        fn replace(path: &Path) {
+            let mut store = CoSaveStore::new();
+            store.set_checkpoint(99);
+            store.set_pending(path.extension().unwrap() == "pending");
+            store.save_to_file(path).unwrap();
+        }
+        for (change_pending, existing) in [(true, true), (false, true), (false, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let pending = dir.path().join("slot.fablex.pending");
+            let destination = dir.path().join("slot.fablex");
+            let mut store = CoSaveStore::new();
+            if existing {
+                store.save_to_file(&destination).unwrap();
+            }
+            let previous = CoSaveStore::read_header_from_file(&destination).ok();
+            store.set_pending(true);
+            store.save_to_file(&pending).unwrap();
+            let selected = CoSaveStore::read_header_from_file(&pending).unwrap();
+            if change_pending {
+                BEFORE_PUBLISH.set(Some(|pending, _| replace(pending)));
+            } else {
+                BEFORE_PUBLISH.set(Some(|_, destination| replace(destination)));
+            }
+            assert!(bind_pending_file_checked(
+                &pending,
+                &destination,
+                A,
+                &selected,
+                previous.as_ref()
+            )
+            .is_err());
+            assert!(BEFORE_PUBLISH.get().is_none());
+            let after = CoSaveStore::read_header_from_file(&destination).unwrap();
+            let leftover = CoSaveStore::read_header_from_file(&pending).unwrap();
+            if change_pending {
+                assert_eq!(Some(after), previous);
+                assert_eq!(leftover.checkpoint, 99);
+            } else {
+                assert_eq!(after.checkpoint, 99);
+                assert_eq!(leftover, selected);
+            }
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
+    fn checked_bind_keeps_new_pending_after_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = dir.path().join("slot.fablex.pending");
+        let destination = dir.path().join("slot.fablex");
+        let mut store = CoSaveStore::new();
+        store.set_pending(true);
+        store.save_to_file(&pending).unwrap();
+        let selected = CoSaveStore::read_header_from_file(&pending).unwrap();
+        BEFORE_UNLINK.set(Some(|path| {
+            let mut replacement = CoSaveStore::new();
+            replacement.set_pending(true);
+            replacement.set_checkpoint(99);
+            replacement.save_to_file(path).unwrap();
+        }));
+        assert!(bind_pending_file_checked(&pending, &destination, A, &selected, None).is_err());
+        assert_eq!(
+            CoSaveStore::load_from_file(&destination)
+                .unwrap()
+                .save_hash(),
+            Some(A)
+        );
+        assert_eq!(
+            CoSaveStore::read_header_from_file(&pending)
+                .unwrap()
+                .checkpoint,
+            99
+        );
+    }
+
+    #[test]
+    fn checked_bind_rejects_a_different_valid_pending_body() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pending = dir.path().join("slot.fablex.pending");
+        let destination = dir.path().join("slot.fablex");
+        let mut store = CoSaveStore::new();
+        store.set_pending(true);
+        store.scoped_mut("mod_a").unwrap().set("k", b"a").unwrap();
+        store.save_to_file(&pending).unwrap();
+        let selected = CoSaveStore::read_header_from_file(&pending).unwrap();
+        store.scoped_mut("mod_a").unwrap().set("k", b"b").unwrap();
+        store.save_to_file(&pending).unwrap();
+        let replacement = fs::read(&pending).unwrap();
+        assert!(bind_pending_file_checked(&pending, &destination, A, &selected, None).is_err());
+        assert!(!destination.exists());
+        assert_eq!(fs::read(&pending).unwrap(), replacement);
+        let current = CoSaveStore::read_header_from_file(&pending).unwrap();
+        let bound = bind_pending_file_checked(&pending, &destination, A, &current, None).unwrap();
+        assert_eq!(
+            bound,
+            CoSaveStore::load_from_file_with_header(&destination)
+                .unwrap()
+                .0
+        );
     }
 
     #[test]

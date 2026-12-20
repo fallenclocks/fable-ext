@@ -671,10 +671,10 @@
   {
     "code": "FX-E403",
     "title": "FableExt could not save or load its extra save data",
-    "meaning": "Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.",
+    "meaning": "Mods keep their own data in a `.fablex` file next to each game save. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.",
     "player_steps": [
       "Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.",
-      "Keep any `.fablex.corrupt` or `.fablex.unread` file and send it with your bug report.",
+      "Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.",
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
     "author_fix": "",
