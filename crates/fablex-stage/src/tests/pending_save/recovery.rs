@@ -456,3 +456,59 @@ fn later_interrupted_saves_can_bind_but_preserve_the_pre_recovery_destination() 
         }
     });
 }
+
+#[test]
+fn rejected_completions_cannot_retry_from_a_different_world() {
+    run_isolated("recover_receipts", || {
+        for core in ["fablex", "sledgehammer"] {
+            for kind in ["pending", "backup", "observer"] {
+                let tmp = tempdir().unwrap();
+                let mods = tmp.path().join("FableExtMods");
+                install(&mods);
+                let a = tmp.path().join("slots/a.sav");
+                let b = a.with_file_name("b.sav");
+                let sidecar = seed(&a, false);
+                let original = fs::read(&sidecar).unwrap();
+                fs::write(&b, b"other world").unwrap();
+                let blocked = if kind == "pending" {
+                    boot(&mods, core, "off", "");
+                    notify_game_loaded(&a).unwrap();
+                    notify_game_saving(&a).unwrap()
+                } else {
+                    let backup = backup_path(&sidecar);
+                    fs::write(&backup, b"existing backup").unwrap();
+                    backup
+                };
+                boot(&mods, core, "once", "");
+                fs::write(&a, b"recovery write").unwrap();
+                boot(&mods, core, "off", "");
+                active_script_host()
+                    .unwrap()
+                    .exec_in_mod(
+                        "keeper",
+                        "trace",
+                        "SAVES = 0; function on_save() SAVES = SAVES + 1 end",
+                    )
+                    .unwrap();
+                if kind == "observer" {
+                    assert!(fablex_bridge_api::level0_save_observer()
+                        .observe_path(&a, true)
+                        .is_some());
+                    tick();
+                } else {
+                    assert!(notify_game_saved(&a).is_err());
+                }
+                fs::rename(&blocked, blocked.with_extension("archive")).unwrap();
+                notify_game_loaded(&b).unwrap();
+                notify_game_saved(&a).unwrap();
+                assert_eq!(callbacks(), serde_json::json!(0), "{core}/{kind}");
+                assert_eq!(fs::read(&sidecar).unwrap(), original);
+                fs::write(&a, b"new normal write").unwrap();
+                notify_game_saved(&a).unwrap();
+                assert_eq!(callbacks(), serde_json::json!(1));
+                assert_ne!(fs::read(&sidecar).unwrap(), original);
+                shutdown_runtime();
+            }
+        }
+    });
+}
