@@ -631,3 +631,109 @@ fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summar
     menu.draw(&mut ui);
     assert!(ui.drew("button:Enable Next Boot##toggle_dropin_lua"));
 }
+
+#[test]
+fn profiler_page_renders_live_metrics_and_sorts_by_columns() {
+    use fablex_settings_menu::{
+        ModProfilerEntry, ModProfilerSnapshot, ModStatusKind, ProfilerSortBy, MOD_PROFILER_ITEM_ID,
+    };
+
+    struct ProfilerBackend {
+        snapshot: ModProfilerSnapshot,
+    }
+    impl SettingsBackend for ProfilerBackend {
+        fn mods(&self) -> Vec<fablex_script::ModSettings> {
+            Vec::new()
+        }
+        fn set(&self, _m: &str, _k: &str, _v: Value) -> Result<Value, String> {
+            Err("unused".into())
+        }
+        fn has_profiler_page(&self) -> bool {
+            true
+        }
+        fn mod_profiler(&self) -> Option<ModProfilerSnapshot> {
+            Some(self.snapshot.clone())
+        }
+    }
+
+    let backend = Arc::new(ProfilerBackend {
+        snapshot: ModProfilerSnapshot {
+            budget_ms: 2.0,
+            slow_mod_ms: 1.0,
+            throttling_enabled: true,
+            entries: vec![
+                ModProfilerEntry {
+                    mod_id: "fast_mod".into(),
+                    avg_ms: 0.12,
+                    peak_ms: 0.40,
+                    last_ms: 0.10,
+                    deferred: 0,
+                    max_tick_wait_frames: 0,
+                    overruns: 0,
+                    throttle_interval: 1,
+                    active_strikes: 0,
+                    suspensions: 0,
+                    status: ModStatusKind::Active,
+                },
+                ModProfilerEntry {
+                    mod_id: "heavy_mod".into(),
+                    avg_ms: 1.45,
+                    peak_ms: 2.80,
+                    last_ms: 1.50,
+                    deferred: 4,
+                    max_tick_wait_frames: 3,
+                    overruns: 1,
+                    throttle_interval: 2,
+                    active_strikes: 1,
+                    suspensions: 0,
+                    status: ModStatusKind::Active,
+                },
+                ModProfilerEntry {
+                    mod_id: "starved_mod".into(),
+                    avg_ms: 0.25,
+                    peak_ms: 0.60,
+                    last_ms: 0.20,
+                    deferred: 18,
+                    max_tick_wait_frames: 12,
+                    overruns: 3,
+                    throttle_interval: 4,
+                    active_strikes: 2,
+                    suspensions: 1,
+                    status: ModStatusKind::Suspended,
+                },
+            ],
+        },
+    });
+
+    let menu = SettingsMenu::new(backend);
+    menu.select_mod(MOD_PROFILER_ITEM_ID);
+    let mut ui = RecordingUi::new();
+    menu.draw(&mut ui);
+
+    assert!(ui.drew(&format!(
+        "selectable:Mod Profiler##{MOD_PROFILER_ITEM_ID} (selected)"
+    )));
+    // Default sort is AvgMs descending: heavy_mod before starved_mod before fast_mod.
+    let pos = |ui: &RecordingUi, id: &str| {
+        ui.log
+            .iter()
+            .position(|l| l.starts_with("text:") && l.contains(id))
+            .unwrap_or_else(|| panic!("missing {id} in {:#?}", ui.log))
+    };
+    assert!(pos(&ui, "heavy_mod") < pos(&ui, "starved_mod"));
+    assert!(pos(&ui, "starved_mod") < pos(&ui, "fast_mod"));
+
+    // Sort by WaitFrames descending: starved_mod (12f) before heavy_mod (3f) before fast_mod (0f).
+    menu.set_profiler_sort(ProfilerSortBy::WaitFrames, true);
+    ui.log.clear();
+    menu.draw(&mut ui);
+    assert!(pos(&ui, "starved_mod") < pos(&ui, "heavy_mod"));
+    assert!(pos(&ui, "heavy_mod") < pos(&ui, "fast_mod"));
+
+    // Sort by Strikes descending: Suspended starved_mod first.
+    menu.set_profiler_sort(ProfilerSortBy::Strikes, true);
+    ui.log.clear();
+    menu.draw(&mut ui);
+    assert!(pos(&ui, "starved_mod") < pos(&ui, "heavy_mod"));
+    assert!(ui.drew("text:[Suspended]"));
+}

@@ -244,9 +244,20 @@ def make_release(
         folder / f"fable-ext-{tag}-mo2-plugin.zip",
         {"fablex/game_fable.py": b"# py", "fablex/LICENSE-MPL-2.0": b"mpl"},
     )
+    linux_sdk = {
+        k: v
+        for k, v in sdk_files().items()
+        if k not in {"fablex.exe", "fablex-mock.exe", "SHA256SUMS.txt"}
+    }
+    linux_sdk["fablex"] = b"\x7fELF...fablex"
+    linux_sdk["fablex-mock"] = b"\x7fELF...mock"
+    linux_sdk["SHA256SUMS.txt"] = (
+        f"{hashlib.sha256(linux_sdk['fablex']).hexdigest()}  fablex\n"
+        f"{hashlib.sha256(linux_sdk['fablex-mock']).hexdigest()}  fablex-mock\n"
+    ).encode()
     write_tar(
         folder / f"fable-ext-{tag}-linux-x64-cli.tar.gz",
-        {"fablex": b"\x7fELF...", "SHA256SUMS.txt": b"", "sdk-types/fablex_sdk.h": b"", "LICENSE-MIT": b""},
+        linux_sdk,
     )
     write_zip(
         folder / "fablex_mesh_tools-0.1.0.zip",

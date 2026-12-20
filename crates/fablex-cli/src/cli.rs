@@ -6,11 +6,16 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 /// Unified FableExt mod authoring, validation, inspection, packaging, and codegen CLI.
 #[derive(Debug, Parser)]
-#[command(
-    name = "fablex",
-    version = crate::CLI_VERSION,
-    about = "Unified FableExt CLI (new, run, check, inspect, pack, texture, patch-gen, bisect, lock, save, doctor, explain, api)",
-    propagate_version = true
+#[command(name = "fablex", version = crate::CLI_VERSION, propagate_version = true)]
+#[cfg_attr(
+    feature = "full-dev",
+    command(
+        about = "Unified FableExt CLI (new, run, dev, check, inspect, pack, texture, patch-gen, bisect, lock, save, doctor, explain, api)"
+    )
+)]
+#[cfg_attr(
+    not(feature = "full-dev"),
+    command(about = "FableExt player diagnostic CLI (check, doctor, explain)")
 )]
 pub struct Cli {
     /// Subcommand to execute.
@@ -364,6 +369,11 @@ pub enum BisectCommand {
         /// Maximum probe iterations before stopping.
         #[arg(long, default_value_t = 32)]
         max_steps: usize,
+        /// Classify each step automatically from `_runtime/logs/last_boot.json`, new
+        /// `crash_report_*.zip` bundles (`attribution.json` / `causal.json`), and fatal
+        /// `fablex.jsonl` faults even when `--cmd` exits 0 (AUD-13).
+        #[arg(long)]
+        from_telemetry: bool,
         /// Leave bisect state and staged `disabled_mods.toml` on disk instead of restoring on completion.
         #[arg(long)]
         keep_state: bool,
@@ -552,6 +562,15 @@ pub struct DoctorArgs {
     /// Print the report as JSON (for Vortex, MO2 and bug reports).
     #[arg(long)]
     pub json: bool,
+    /// Write a privacy-safe bug-report ZIP (redacted doctor report, logs, and lockfile;
+    /// strictly excludes `crash.dmp` and scrubs local user profile paths). Optionally pass
+    /// a destination `.zip` path; defaults to `<mods_dir>/_runtime/fablex_bug_bundle_<ts>.zip`.
+    #[arg(long, value_name = "PATH", num_args = 0..=1, default_missing_value = "")]
+    pub bundle: Option<PathBuf>,
+    /// Internal helper used by `Start-FableExt-SafeMode.cmd` to atomically create
+    /// `_config/safe_mode_once` without invoking PowerShell.
+    #[arg(long, hide = true)]
+    pub request_safe_mode: bool,
 }
 
 /// Arguments for `fablex dev`.

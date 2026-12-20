@@ -488,6 +488,19 @@ impl HostShared {
             .map_or(SupervisorState::Running, |m| m.supervisor.state())
     }
 
+    /// Returns `(active_strikes, suspensions)` from `mod_id`'s [`Supervisor`].
+    #[must_use]
+    pub fn supervisor_counts(&self, mod_id: &str) -> (u32, u32) {
+        self.frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mods
+            .get(mod_id)
+            .map_or((0, 0), |m| {
+                (m.supervisor.active_strikes(), m.supervisor.suspensions())
+            })
+    }
+
     /// Suspends `mod_id` ("hot quarantine"): releases leases and suspends pipeline handlers
     /// while leaving registrations and VM state intact.
     pub fn suspend_mod_runtime(&self, mod_id: &str, until_frame: u64, cause: Fault) {

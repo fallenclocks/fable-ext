@@ -100,7 +100,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-stage failed" }
           cargo build --release --locked -p fablex-cli
           if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-cli failed" }
-          # Slim player CLI (check, doctor, explain only; drops cbindgen, gltf, sledgehammer-scan, etc.).
+          # Slim player CLI (check, doctor, explain only; drops cbindgen, gltf, patch-tools / sledgehammer-discover, base64, tempfile).
           cargo build --release --locked -p fablex-cli --no-default-features --target-dir target/player-cli
           if ($LASTEXITCODE -ne 0) { throw "cargo build player fablex-cli failed" }
           New-Item -ItemType Directory -Force -Path _stage_win64/player-bin, _stage_win64/symbols/player-cli | Out-Null
@@ -291,8 +291,9 @@ jobs:
           # 2. SDK & CLI bundle
           Copy-Item _stage_win64/bin/fablex.exe "$sdkStage/fablex.exe" -Force
           Copy-Item _stage_win64/bin/fablex-mock.exe "$sdkStage/fablex-mock.exe" -Force
-          python scripts/release/stage_rust_sdk.py "$sdkStage"
+          python scripts/release/stage_rust_sdk.py --platform windows "$sdkStage"
           if ($LASTEXITCODE -ne 0) { throw "SDK source staging failed" }
+          Copy-Item scripts/release/Add-To-Path.ps1 "$sdkStage/Add-To-Path.ps1" -Force
           Copy-Item $licenseFiles "$sdkStage/" -Force
 
           Write-BinarySums $sdkStage "SHA256SUMS.txt"
@@ -350,6 +351,7 @@ jobs:
             "crates/fablex-bridge-api/Cargo.toml",
             "fablex.exe",
             "fablex-mock.exe",
+            "Add-To-Path.ps1",
             "sdk-types/fablex_sdk.h",
             "sdk-types/fablex.hpp",
             "sdk-types/fablex_api.lua",
@@ -363,6 +365,9 @@ jobs:
           )
           # Check the extracted distribution outside the checkout so Cargo cannot
           # accidentally resolve a missing SDK crate from the parent workspace.
+          # Example workspaces deliberately ship without Cargo.lock (each mod author
+          # resolves fresh against the shipped SDK), so `cargo check` uses online-first
+          # resolution rather than `--offline` (AUD-11).
           $smoke = Join-Path $env:RUNNER_TEMP "SDK smoke $([guid]::NewGuid())"
           $sdk = Join-Path $smoke "extracted"
           Expand-Archive -LiteralPath $sdkZip -DestinationPath $sdk
@@ -374,7 +379,7 @@ jobs:
             cargo metadata --offline --no-deps --format-version 1 --manifest-path "$sdk/Cargo.toml" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Invalid SDK workspace" }
             foreach ($project in @("$sdk/examples/first-rust-mod", "$sdk/examples/hero-morph-unlocker", "$smoke/demo")) {
-              cargo check --offline --all-targets --target-dir "$smoke/build" --manifest-path "$project/Cargo.toml"
+              cargo check --all-targets --target-dir "$smoke/build" --manifest-path "$project/Cargo.toml"
               if ($LASTEXITCODE -ne 0) { throw "Extracted SDK check failed in $project" }
             }
           } finally {
@@ -397,7 +402,7 @@ jobs:
           if-no-files-found: error
 
   build-linux-cli:
-    name: Build & Package Linux x64 CLI Bundle
+    name: Build & Package Linux x64 CLI & SDK Bundle
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -414,10 +419,12 @@ jobs:
         with:
           tool: cargo-about
 
-      - name: Build release CLI & verify SDK codegen sync
-        run: cargo run --release --locked -p fablex-cli -- codegen --check
+      - name: Build release CLI, mock host & verify SDK codegen sync
+        run: |
+          cargo run --release --locked -p fablex-cli -- codegen --check
+          cargo build --release --locked -p fablex-stage --features mockgame --bin fablex-mock --target-dir target/mockgame
 
-      - name: Package Linux x64 CLI tarball
+      - name: Package & smoke-test Linux x64 CLI & SDK tarball
         shell: bash
         run: |
           set -euo pipefail
@@ -433,17 +440,30 @@ jobs:
 
           cp target/release/fablex "$stage_dir/fablex"
           chmod +x "$stage_dir/fablex"
-          cp -R sdk-types "$stage_dir/sdk-types"
-          cp -R schemas "$stage_dir/schemas"
-          cp README.md "$stage_dir/README.md"
+          cp target/mockgame/release/fablex-mock "$stage_dir/fablex-mock"
+          chmod +x "$stage_dir/fablex-mock"
+          python3 scripts/release/stage_rust_sdk.py --platform linux "$stage_dir"
           cp LICENSE LICENSE-MIT LICENSE-MPL-2.0 THIRD-PARTY.md third_party/vendored-c-libraries.txt "$stage_dir/"
           cargo about generate --locked --workspace about.hbs -o "$stage_dir/THIRD-PARTY-NOTICES.html"
 
-          (cd "$stage_dir" && sha256sum fablex > SHA256SUMS.txt)
+          (cd "$stage_dir" && sha256sum fablex fablex-mock > SHA256SUMS.txt)
 
           tarball="_dist/fable-ext-${tag}-linux-x64-cli.tar.gz"
-          tar -C "$stage_dir" -czf "$tarball" fablex sdk-types schemas README.md SHA256SUMS.txt LICENSE LICENSE-MIT LICENSE-MPL-2.0 THIRD-PARTY.md vendored-c-libraries.txt THIRD-PARTY-NOTICES.html
+          tar -C "$stage_dir" -czf "$tarball" .
           tar -tzf "$tarball"
+
+          # Extracted Linux SDK smoke test outside the checkout (AUD-10, AUD-11).
+          smoke_dir="$(mktemp -d)"
+          trap 'rm -rf "$smoke_dir"' EXIT
+          sdk_dir="$smoke_dir/extracted"
+          mkdir -p "$sdk_dir"
+          tar -C "$sdk_dir" -xzf "$tarball"
+          "$sdk_dir/fablex" new demo --lang rust --sdk-path "$sdk_dir" --dir "$smoke_dir"
+          cargo metadata --offline --no-deps --format-version 1 --manifest-path "$sdk_dir/Cargo.toml" >/dev/null
+          for proj in "$sdk_dir/examples/first-rust-mod" "$sdk_dir/examples/hero-morph-unlocker" "$smoke_dir/demo"; do
+            cargo check --all-targets --target-dir "$smoke_dir/build" --manifest-path "$proj/Cargo.toml"
+          done
+          "$sdk_dir/fablex" run "$sdk_dir/examples/first-lua-mod" --frames 30
 
       # The Blender add-on is its own download: GPL-3.0-or-later (Blender requires it) and
       # versioned against Blender, so it never goes into the runtime or SDK archives.

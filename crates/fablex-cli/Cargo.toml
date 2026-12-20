@@ -17,7 +17,7 @@ path = "src/main.rs"
 [features]
 # Default includes the full developer/maintainer CLI. Player runtime archives build with
 # `--no-default-features` to keep only `check`, `doctor`, and `explain` and drop heavy
-# dev-only dependencies (cbindgen, gltf, sledgehammer-scan, patch-tools, zip, base64, tempfile).
+# dev-only dependencies (cbindgen, gltf, patch-tools / sledgehammer-discover, base64, tempfile).
 default = ["full-dev"]
 full-dev = [
     "fablex-addrlib/patch-tools",

@@ -601,7 +601,185 @@ fn read_fixed(src: &[AtomicU8], len_atomic: &AtomicU32, fallback: &str) -> Strin
     String::from_utf8(bytes).unwrap_or_else(|_| fallback.to_string())
 }
 
-/// Writes `crash_report_<timestamp>.zip` containing all 7 required artifacts into `crash_dir`.
+/// Human-readable description for common Windows SEH exception codes.
+fn exception_code_label(code_hex: &str) -> &'static str {
+    match code_hex.trim().to_ascii_uppercase().as_str() {
+        "0XC0000005" => "Access Violation (invalid memory read/write)",
+        "0XC00000FD" => "Stack Overflow",
+        "0XC000001D" => "Illegal Instruction",
+        "0XC0000094" => "Integer Divide by Zero",
+        "0XC0000096" => "Privileged Instruction",
+        "0XC0000409" => "Fast-Fail / Stack Buffer Overrun",
+        "0XE06D7363" => "Unhandled C++ Exception",
+        "0X00000000" => "Unknown / No Exception Code",
+        _ => "Unhandled Exception",
+    }
+}
+
+/// Formats a plain-English `SUMMARY.txt` for the root of `crash_report_<timestamp>.zip`
+/// (shared by both the legacy and Sledgehammer crashwatch runtimes, AUD-06).
+#[must_use]
+pub fn format_crash_summary_txt(
+    attribution: &CrashAttribution,
+    causal_json: Option<&str>,
+    environment_json: &str,
+    flight_chunks: &[(String, Vec<u8>)],
+    recent_logs: &[String],
+) -> String {
+    let env_val = serde_json::from_str::<serde_json::Value>(environment_json).ok();
+    let version = env_val
+        .as_ref()
+        .and_then(|v| v.get("fablex_version").and_then(|s| s.as_str()))
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+    let commit = env_val
+        .as_ref()
+        .and_then(|v| v.get("fablex_commit").and_then(|s| s.as_str()))
+        .map(str::to_owned)
+        .or_else(crate::boot_state::build_commit_hash)
+        .unwrap_or_else(|| "unknown".to_owned());
+
+    let causal_val =
+        causal_json.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+    let suspects: Vec<(String, String, Option<String>, Option<String>)> = causal_val
+        .as_ref()
+        .and_then(|v| v.get("suspects").and_then(|s| s.as_array()))
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let mod_id = item.get("mod_id")?.as_str()?.to_owned();
+                    let link = item
+                        .get("link")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("unknown")
+                        .to_owned();
+                    let boundary = item
+                        .get("boundary")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_owned);
+                    let site = item.get("site").and_then(|x| x.as_str()).map(str::to_owned);
+                    Some((mod_id, link, boundary, site))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let direct_mod = (!attribution.mod_id.is_empty() && attribution.mod_id != "unknown")
+        .then_some(attribution.mod_id.as_str());
+    let primary_suspect = direct_mod
+        .map(|m| {
+            format!(
+                "{m} (active guarded callback: {})",
+                attribution.callback_site
+            )
+        })
+        .or_else(|| {
+            suspects.first().map(|(m, link, boundary, site)| {
+                let mut detail = format!("{m} ({link}");
+                if let Some(b) = boundary {
+                    detail.push_str(", ");
+                    detail.push_str(b);
+                }
+                if let Some(s) = site {
+                    detail.push_str(": ");
+                    detail.push_str(s);
+                }
+                detail.push(')');
+                detail
+            })
+        })
+        .unwrap_or_else(|| "unknown (no single mod was active at the crash site)".to_owned());
+
+    let exc_label = exception_code_label(&attribution.exception_code);
+
+    let mut out = String::new();
+    let _ = writeln!(out, "FableExt Crash Report Summary");
+    let _ = writeln!(out, "=============================");
+    let _ = writeln!(out, "FableExt Version:       v{version} (commit {commit})");
+    let _ = writeln!(out, "Most Likely Mod:        {primary_suspect}");
+    let _ = writeln!(
+        out,
+        "Fault Reason:           {} - {} ({})",
+        attribution.error_code, attribution.exception_code, exc_label
+    );
+    let _ = writeln!(out, "Callback Site:          {}", attribution.callback_site);
+    let _ = writeln!(
+        out,
+        "Fault Address / Thread: {} (tid {})",
+        attribution.exception_address, attribution.thread_id
+    );
+
+    if !suspects.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "Ranked Causal Suspects (from causal.json):");
+        for (idx, (mod_id, link, boundary, site)) in suspects.iter().take(5).enumerate() {
+            let _ = write!(out, "  {}. {mod_id} [{link}]", idx + 1);
+            if let Some(b) = boundary {
+                let _ = write!(out, " boundary={b}");
+            }
+            if let Some(s) = site {
+                let _ = write!(out, " site={s}");
+            }
+            let _ = writeln!(out);
+        }
+    }
+
+    // Recent flight-recorder breadcrumbs (newest chunk first, up to 5 recent lines).
+    let mut breadcrumbs: Vec<String> = Vec::new();
+    for (_, bytes) in flight_chunks.iter().rev() {
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            for line in text.lines().rev() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    breadcrumbs.push(trimmed.to_owned());
+                    if breadcrumbs.len() >= 5 {
+                        break;
+                    }
+                }
+            }
+        }
+        if breadcrumbs.len() >= 5 {
+            break;
+        }
+    }
+    breadcrumbs.reverse();
+
+    if !breadcrumbs.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "Recent Flight-Recorder Breadcrumbs:");
+        for line in &breadcrumbs {
+            let _ = writeln!(out, "  {line}");
+        }
+    } else if !recent_logs.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "Recent Runtime Log Entries:");
+        let tail_start = recent_logs.len().saturating_sub(5);
+        for line in &recent_logs[tail_start..] {
+            let _ = writeln!(out, "  {}", line.trim());
+        }
+    }
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "PRIVACY REMINDER:");
+    let _ = writeln!(
+        out,
+        "  Before posting this crash_report_*.zip publicly (GitHub, Nexus Mods, Discord),"
+    );
+    let _ = writeln!(
+        out,
+        "  DELETE `crash.dmp` from the ZIP archive. `crash.dmp` is a Windows memory dump"
+    );
+    let _ = writeln!(
+        out,
+        "  and may contain local paths or process memory. You can also run"
+    );
+    let _ = writeln!(
+        out,
+        "  `fablex doctor --bundle` to build a privacy-safe diagnostic ZIP automatically."
+    );
+    out
+}
+
+/// Writes `crash_report_<timestamp>.zip` containing `SUMMARY.txt` and all required artifacts into `crash_dir`.
 pub fn pack_crash_report_zip(
     crash_dir: &Path,
     crash_dmp_bytes: &[u8],
@@ -616,6 +794,18 @@ pub fn pack_crash_report_zip(
     let file = File::create(&zip_path)?;
     let mut writer = ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    let summary_txt = format_crash_summary_txt(
+        &data.attribution,
+        data.causal_json.as_deref(),
+        &data.environment_json,
+        &data.flight_chunks,
+        &data.recent_logs,
+    );
+    writer
+        .start_file("SUMMARY.txt", opts)
+        .map_err(io::Error::other)?;
+    writer.write_all(summary_txt.as_bytes())?;
 
     writer
         .start_file("crash.dmp", opts)

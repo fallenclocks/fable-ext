@@ -133,6 +133,7 @@ mod tests {
             .map(|r| r.unwrap().into_owned())
             .collect();
         for required in [
+            "SUMMARY.txt",
             "crash.dmp",
             "attribution.json",
             "load_order.json",
@@ -143,6 +144,21 @@ mod tests {
         ] {
             assert!(names.contains(&required.to_string()), "missing {required}");
         }
+
+        let mut summary_str = String::new();
+        archive
+            .by_name("SUMMARY.txt")
+            .unwrap()
+            .read_to_string(&mut summary_str)
+            .unwrap();
+        assert!(summary_str.contains("ci_faulty_native"), "{summary_str}");
+        assert!(summary_str.contains("FX-E405"), "{summary_str}");
+        assert!(summary_str.contains("0xC0000005"), "{summary_str}");
+        assert!(summary_str.contains("crash.dmp"), "{summary_str}");
+        assert!(
+            summary_str.contains("fablex doctor --bundle"),
+            "{summary_str}"
+        );
 
         let mut dmp_read = Vec::new();
         archive

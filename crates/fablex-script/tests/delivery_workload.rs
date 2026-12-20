@@ -288,6 +288,151 @@ fn actor_burst(count: usize) {
     );
 }
 
+#[cfg(target_os = "linux")]
+fn peak_rss_kib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:") {
+            return rest.split_whitespace().next()?.parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peak_rss_kib() -> Option<u64> {
+    None
+}
+
+/// Optional 500 Lua mod + mixed native co-save scale scenario (AUD-14).
+///
+/// Measures per-mod Lua 5.4 VM memory + process peak RSS, co-save save/load latency,
+/// frame percentiles, and `max_tick_wait_frames`.
+#[test]
+#[ignore = "opt-in 500-mod scale and co-save benchmark (AUD-14)"]
+fn scale_500_mods_and_cosave() {
+    let host = ScriptHost::with_mock_bridge();
+    for i in 0..350 {
+        load(
+            &host,
+            &format!("listener_{i}"),
+            r#"
+            calls = 0
+            fablex.events.on("fixture.pulse", function(p)
+                if p.active then calls = calls + 1 end
+            end)
+        "#,
+        );
+    }
+    for i in 0..100 {
+        let phase = (i as f64 + 0.5) / HZ as f64;
+        load(
+            &host,
+            &format!("timer_{i}"),
+            &format!(
+                r#"
+            calls = 0
+            local function beat() calls = calls + 1 end
+            fablex.after({phase}, function()
+                beat()
+                fablex.every(1, beat)
+            end)
+        "#
+            ),
+        );
+    }
+    for i in 0..50 {
+        load(&host, &format!("tick_{i}"), TICK);
+    }
+
+    // Seed co-save state across 500 Lua mods + 20 simulated native plugins.
+    {
+        let mut store = host.cosave().lock().unwrap();
+        for i in 0..500 {
+            let mod_id = format!("lua_mod_{i}");
+            let mut scoped = store.scoped_mut(&mod_id).unwrap();
+            scoped
+                .set("counter", serde_json::to_vec(&json!(i)).unwrap())
+                .expect("seed lua cosave key");
+        }
+        for i in 0..20 {
+            let mod_id = format!("native_plugin_{i}");
+            let mut scoped = store.scoped_mut(&mod_id).unwrap();
+            scoped
+                .set(
+                    "state",
+                    serde_json::to_vec(&json!({"active": true, "rank": i})).unwrap(),
+                )
+                .expect("seed native cosave key");
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cosave_path = tmp.path().join("scale_500.fablex");
+    let save_start = Instant::now();
+    {
+        let store = host.cosave().lock().unwrap();
+        store
+            .save_to_file(&cosave_path)
+            .expect("save 520-mod cosave");
+    }
+    let save_ms = save_start.elapsed().as_secs_f64() * 1000.0;
+
+    let load_start = Instant::now();
+    let loaded =
+        fablex_sdk::CoSaveStore::load_from_file(&cosave_path).expect("load 520-mod cosave");
+    let load_ms = load_start.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(loaded.mods_with_data().len(), 520);
+
+    let payload = json!({"active": true});
+    let frames = 10 * HZ;
+    let mut samples = Vec::with_capacity(frames);
+    let mut deferred = 0usize;
+    let mut budget_warnings = 0usize;
+    for frame in 1..=WARM + frames {
+        let start = Instant::now();
+        if frame.is_multiple_of(HZ) {
+            host.event_bus().emit("fixture.pulse", &payload).unwrap();
+        }
+        let report = host.run_frame(DT);
+        let elapsed = start.elapsed();
+        if frame > WARM {
+            samples.push(elapsed);
+        }
+        deferred += report.mods_deferred;
+        budget_warnings += report
+            .events
+            .iter()
+            .filter(|e| matches!(e, FrameEvent::BudgetExceeded { .. }))
+            .count();
+    }
+
+    let stats = host.frame_stats();
+    let max_wait_frames = stats
+        .iter()
+        .map(|s| s.max_tick_wait_frames)
+        .max()
+        .unwrap_or(0);
+    let lua_heap_bytes: usize = host.lua_memory_bytes().values().copied().sum();
+    let rss_kib = peak_rss_kib();
+    println!(
+        "{}",
+        json!({
+            "workload": "scale_500_mods_and_cosave",
+            "lua_vms": 500,
+            "native_cosave_owners": 20,
+            "lua_heap_mib": (lua_heap_bytes as f64) / (1024.0 * 1024.0),
+            "peak_rss_kib": rss_kib,
+            "cosave_save_ms": save_ms,
+            "cosave_load_ms": load_ms,
+            "deferred": deferred,
+            "max_tick_wait_frames": max_wait_frames,
+            "budget_warnings": budget_warnings,
+            "timing": timing(samples),
+        })
+    );
+}
+
 #[test]
 #[ignore = "opt-in synthetic delivery workload"]
 fn synthetic_delivery() {

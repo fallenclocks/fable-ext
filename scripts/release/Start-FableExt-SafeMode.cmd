@@ -1,15 +1,9 @@
 @echo off
 setlocal DisableDelayedExpansion
-set "FX_SAFE_DIR=%~dp0_config"
+set "FX_SAFE_MODS_DIR=%~dp0"
 rem An empty marker requests NoMods. CreateNew preserves any pending request.
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command ^
-  "$ErrorActionPreference = 'Stop'; try {" ^
-  "  $dir = [IO.Directory]::CreateDirectory($env:FX_SAFE_DIR);" ^
-  "  if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) { exit 1 }" ^
-  "  $path = [IO.Path]::Combine($env:FX_SAFE_DIR, 'safe_mode_once');" ^
-  "  [IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None).Dispose();" ^
-  "  exit 0" ^
-  "} catch { exit 1 }"
+if not exist "%~dp0_bin\fablex.exe" goto failed
+"%~dp0_bin\fablex.exe" doctor --request-safe-mode
 if errorlevel 1 goto failed
 if not errorlevel 0 goto failed
 

@@ -86,8 +86,11 @@ allow_store_build = false # Store/Game Pass builds are refused (FX-E502). Not su
 [lua]
 # Shared Lua time per frame, across all Lua mods. Once a frame's Lua work passes it, the
 # remaining mods run next frame instead (their on_tick gets the combined dt). 0 = never defer.
+# When many mods collectively saturate this budget without any single mod crossing slow_mod_ms,
+# FX-W412 reports worst tick wait frames (starved = true at >= 10 frames) and top contributors.
 frame_budget_ms = 2.0
-# A mod whose Lua work averages more than this per frame is slow: FX-W411, then throttled.
+# A single mod whose Lua work averages more than this per frame is slow: FX-W411, then throttled.
+# Lower this (e.g. 0.5) on large 300-500+ mod lists if individual medium-cost mods cause deferrals.
 slow_mod_ms = 1.0
 # true = slow mods run every 2nd, 4th, then 8th frame until they are fast again (FX-I411).
 # false = only warn.
