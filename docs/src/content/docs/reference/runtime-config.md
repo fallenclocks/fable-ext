@@ -185,4 +185,10 @@ When a save and a subsequent load reach the same frame, only an existing snapsho
 
 Bridges that mix queued hook events and direct notifications must send direct load, world-ready and after-save calls on the frame thread. Direct loads supersede earlier queued loads. Direct world-ready and after-save calls process queued loads first. A direct before-save call cannot run scripts to catch up, so it rejects the capture while a load is queued. Wait for the next frame before starting a new save.
 
+**For players.** If FableExt cannot tell which world a save belongs to, it keeps the previous co-save. Wait for loading to finish and save again. If inventory restoration failed, reload a compatible save first.
+
+**For bridge authors.** After a rejected before-save call, report completion even if it arrives after a load. FableExt ignores that write and its duplicates. Only a readable completion or a successful new before-save call resolves the rejection. A folder event alone cannot override it.
+
+For denied after-only saves and ambiguous folder writes, the first readable observation identifies the skipped bytes if the file was unavailable. A later write with different bytes can resume saving. An explicitly ordered save after the final load in a batch can supersede a fresh folder observation from that batch.
+
 For consecutive saves with identical bytes, send a fresh before-save notification or ensure FableExt observes a new write. A completion notification alone can look like a duplicate.

@@ -115,6 +115,48 @@ struct LiveRuntime {
     script_log_cursor: usize,
 }
 
+/// A direct capture precedes the write. A folder observer may have seen
+/// bytes already, and might never receive a separate completion.
+struct RejectedCapture {
+    generation: u64,
+    state: RejectionState,
+}
+
+enum RejectionState {
+    /// Only an explicit completion or fresh capture can resolve a direct veto.
+    Direct,
+    /// The observer may never receive a completion. An unknown digest needs
+    /// a readable baseline before any later write can be called distinct.
+    Observer(Option<SaveHash>),
+    /// Also suppress observer replays of an already rejected completion.
+    Settled(SaveHash),
+}
+
+impl RejectionState {
+    fn distinct_observation(&mut self, path: &Path, ambiguous: bool) -> Option<SaveHash> {
+        let previous = match self {
+            Self::Direct => return None,
+            Self::Observer(hash) => *hash,
+            Self::Settled(hash) => Some(*hash),
+        };
+        let current = hash_file_on_worker(path.to_path_buf());
+        if current == previous {
+            return None;
+        }
+        if previous.is_none() {
+            // The first readable observation identifies the skipped bytes.
+            *self = Self::Settled(current?);
+            return None;
+        }
+        if ambiguous && (current.is_none() || matches!(self, Self::Observer(_))) {
+            // An unreadable write during a load invalidates even a settled digest.
+            *self = Self::Observer(current);
+            return None;
+        }
+        current
+    }
+}
+
 /// Tracked `.fablex.pending` snapshot waiting for the game's save file to finish writing.
 struct PendingSaveRecord {
     /// None denotes crash recovery. A path alone never identifies a live world.
@@ -191,6 +233,9 @@ pub struct StageRuntime {
     /// a fresh write observation are indistinguishable from a duplicate. None
     /// only covers an unavailable file, never a later readable save.
     finished_saves: BTreeMap<PathBuf, Option<SaveHash>>,
+    /// A failed before-save can precede the write by an arbitrary interval. Key
+    /// by game path, since distinct extensions can share a sidecar.
+    rejected_captures: BTreeMap<PathBuf, RejectedCapture>,
     /// Mods disabled for the currently loaded save due to `FX-E409` (saved co-save schema newer
     /// than installed mod). Their data stays parked and untouched until the mod is updated or
     /// another save is loaded.
@@ -1250,6 +1295,7 @@ pub(crate) fn stage0_armed(
         #[cfg(test)]
         test_persistence: None,
         finished_saves: BTreeMap::new(),
+        rejected_captures: BTreeMap::new(),
         cosave_disabled_mods: BTreeSet::new(),
         crashwatch,
         stage1_trigger: String::new(),
@@ -2950,12 +2996,70 @@ pub fn notify_game_saving(save_path: &Path) -> Result<PathBuf, String> {
     }
     // Draining a load could invoke Lua on the save thread. Wait for the
     // frame thread to establish the active world instead of capturing stale data.
-    if crate::lifecycle::has_queued_load() {
-        return Err(
-            "Cannot capture a save while a load is queued. Wait for the next frame.".into(),
+    let result = if crate::lifecycle::has_queued_load() {
+        Err("Cannot capture a save while a load is queued. Wait for the next frame.".into())
+    } else {
+        game_saving_locked(rt, save_path)
+    };
+    if result.is_err() {
+        reject_capture(rt, save_path, RejectionState::Direct);
+    }
+    result
+}
+
+fn reject_capture(rt: &mut StageRuntime, path: &Path, state: RejectionState) {
+    let slot = path_key(path);
+    // A failed replacement must never cancel an earlier trusted snapshot.
+    if !rt
+        .pending_saves
+        .get(&save_key(path))
+        .is_some_and(|rec| path_key(&rec.save_path) == slot)
+    {
+        rt.rejected_captures.insert(
+            slot,
+            RejectedCapture {
+                generation: rt.save_generation,
+                state,
+            },
         );
     }
-    game_saving_locked(rt, save_path)
+}
+
+// Keep the exact game-path receipt even after a readable completion. A
+// replay through the observer cannot be recognized by the sidecar hash:
+// that file still contains the previous successful save.
+fn rejected_generation(rt: &StageRuntime, path: &Path, hash: Option<SaveHash>) -> Option<u64> {
+    if rt.rejected_captures.is_empty() {
+        return None;
+    }
+    let rejection = rt.rejected_captures.get(&path_key(path))?;
+    match (&rejection.state, hash) {
+        (RejectionState::Settled(previous), Some(current)) if *previous != current => None,
+        _ => Some(rejection.generation),
+    }
+}
+
+// Keep the shared destination receipt for disk recovery. The exact slot
+// needs its own baseline because a failed write may have changed the bytes.
+fn record_skipped_save(rt: &mut StageRuntime, path: &Path, key: PathBuf, hash: Option<SaveHash>) {
+    let slot = path_key(path);
+    let state = if let Some(digest) = hash {
+        rt.finished_saves.insert(key, hash);
+        RejectionState::Settled(digest)
+    } else {
+        rt.finished_saves.entry(key).or_insert(None);
+        if rt
+            .rejected_captures
+            .get(&slot)
+            .is_some_and(|r| matches!(r.state, RejectionState::Direct))
+        {
+            return;
+        }
+        RejectionState::Observer(None)
+    };
+    let generation = rejected_generation(rt, path, hash).unwrap_or(rt.save_generation);
+    rt.rejected_captures
+        .insert(slot, RejectedCapture { generation, state });
 }
 
 fn game_saving_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf, String> {
@@ -2974,6 +3078,9 @@ fn game_saving_locked_with_replaces(
 ) -> Result<PathBuf, String> {
     if rt.awaiting_save_path {
         return Err(paused_save_error(rt));
+    }
+    if rt.inventory_untrusted {
+        return Err("Co-save writes paused until inventory is successfully reloaded.".into());
     }
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
     let sidecar = cosave_path_for_save(save_path);
@@ -2999,9 +3106,6 @@ fn game_saving_locked_with_replaces(
         .values()
         .any(|r| r.is_live(rt) && !r.stripped_mod_items.is_empty());
     let previous_sidecar = CoSaveStore::read_header_from_file(&sidecar).ok();
-    if rt.inventory_untrusted {
-        return Err("Co-save writes paused until inventory is successfully reloaded.".into());
-    }
     // Never hold the store lock across a bridge call. Overlapping captures share
     // the first strip until the last outstanding write completes.
     let capture = if let Some(persistence) = rt.persistence().filter(|_| !already_stripped) {
@@ -3057,6 +3161,7 @@ fn game_saving_locked_with_replaces(
         .filter(|r| r.is_live(rt) && !r.stripped_mod_items.is_empty())
         .map_or(stripped_mod_items, |r| r.stripped_mod_items);
     rt.finished_saves.remove(&key);
+    rt.rejected_captures.remove(&path_key(save_path));
     rt.pending_saves.insert(
         key,
         PendingSaveRecord {
@@ -3130,30 +3235,47 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     } else {
         None
     };
+    let rejected = if pending_record.is_none() {
+        rejected_generation(rt, save_path, now_hash)
+    } else {
+        None
+    };
     if rt.awaiting_save_path {
-        rt.finished_saves.insert(key, now_hash);
+        record_skipped_save(rt, save_path, key, now_hash);
         return Err(paused_save_error(rt));
     }
     // Even a rejected completion belongs to this world. Remember its bytes
     // before checking duplicate receipts so it can never save a later world.
     // A successful capture remains valid if returning its items failed.
     if pending_record.is_none() && rt.inventory_untrusted {
-        rt.finished_saves.insert(key, now_hash);
+        record_skipped_save(rt, save_path, key, now_hash);
         return Err("Co-save writes paused until inventory is successfully reloaded.".into());
     }
     if pending_record.is_none() {
         // Archiving a rejected file must not turn a retry into a live save
         // for a different world. A new capture or changed digest can proceed.
         if let Err(err) = check_recovery_pending(rt, &pending_path) {
-            rt.finished_saves.insert(key, now_hash);
+            record_skipped_save(rt, save_path, key, now_hash);
             return Err(err);
+        }
+        // Only now are the rejected write's bytes known. A prior digest
+        // alone could let the first delayed completion save the wrong world.
+        // Untracked pending files still follow disk recovery below.
+        if let Some(generation) = rejected.filter(|_| !pending_path.is_file()) {
+            record_skipped_save(rt, save_path, key, now_hash);
+            if generation == rt.save_generation {
+                return Err(
+                    "Co-save capture failed. Skipped completion without a snapshot.".into(),
+                );
+            }
+            return Ok(sidecar);
         }
         if let Some(hash) = rt.finished_saves.get(&key) {
             if *hash == now_hash || now_hash.is_none() {
                 return Ok(sidecar);
             }
             if pending_path.is_file() {
-                rt.finished_saves.insert(key, now_hash);
+                record_skipped_save(rt, save_path, key, now_hash);
                 return Err(
                     "Unresolved pending co-save from a different write. Left both files untouched."
                         .into(),
@@ -3164,7 +3286,7 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     // An untracked pending file came from another session, never from this VM.
     if pending_record.is_none() && pending_path.is_file() {
         let record = PendingSaveRecord::from_disk(save_path).map_err(|e| {
-            rt.finished_saves.insert(key.clone(), now_hash);
+            record_skipped_save(rt, save_path, key.clone(), now_hash);
             e.to_string()
         })?;
         finish_pending_snapshot(rt, record)?;
@@ -3172,7 +3294,7 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     }
     if pending_record.is_none() {
         if let Err(err) = protect_recovery_sidecar(rt, save_path, &sidecar) {
-            rt.finished_saves.insert(key, now_hash);
+            record_skipped_save(rt, save_path, key, now_hash);
             return Err(err);
         }
     }
@@ -3181,7 +3303,7 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
         // The live path can remove the pending file on either discard or bind.
         // Refuse both before running callbacks if another writer changed either file.
         if !rec.files_match() {
-            rt.finished_saves.insert(key, now_hash);
+            record_skipped_save(rt, save_path, key, now_hash);
             return Err(
                 "Pending co-save or destination changed. Left both files untouched.".into(),
             );
@@ -3382,6 +3504,7 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     crate::runtime_log::flush_active();
     result.map_err(|e| e.to_string())?;
     rt.finished_saves.insert(key, now_hash);
+    rt.rejected_captures.remove(&path_key(save_path));
     rt.current_save = Some(save_path.to_path_buf());
     Ok(sidecar)
 }
@@ -3954,18 +4077,44 @@ fn capture_level0_writes(rt: &mut StageRuntime, ambiguous: bool) -> BTreeSet<Pat
         if kind != fablex_bridge_api::SaveFileEventKind::Write {
             continue;
         }
-        if ambiguous || rt.awaiting_save_path {
+        // Hash only previously rejected slots, once per observation.
+        let observed_hash = if let Some(rejected) = rt.rejected_captures.get_mut(&path_key(&path)) {
+            let Some(hash) = rejected.state.distinct_observation(&path, ambiguous) else {
+                continue;
+            };
+            Some(hash)
+        } else {
+            None
+        };
+        if !ambiguous && rt.awaiting_save_path {
+            reject_capture(
+                rt,
+                &path,
+                RejectionState::Observer(
+                    observed_hash.or_else(|| hash_file_on_worker(path.clone())),
+                ),
+            );
+            paused_save_error(rt);
+            continue;
+        }
+        if ambiguous {
             let key = save_key(&path);
             if !rt.pending_saves.contains_key(&key)
                 && !pending_cosave_path_for_save(&path).is_file()
             {
-                rt.finished_saves
-                    .insert(key, hash_file_on_worker(path.clone()));
-                skipped.insert(path_key(&path));
-            }
-            if !ambiguous {
-                paused_save_error(rt);
-                continue;
+                let hash = observed_hash.or_else(|| hash_file_on_worker(path.clone()));
+                // An old sidecar receipt cannot identify an unreadable write.
+                // Only a new receipt may yield to this batch's ordered Saved.
+                let fresh = !rt
+                    .finished_saves
+                    .get(&key)
+                    .is_some_and(|prior| hash.is_none() || *prior == hash);
+                if fresh || hash.is_none() {
+                    record_skipped_save(rt, &path, key, hash);
+                }
+                if fresh {
+                    skipped.insert(path_key(&path));
+                }
             }
             rt.log(&serde_json::json!({
                 "code": "FX-W060", "level": "warn", "component": "fablex-lifecycle",
@@ -3983,11 +4132,13 @@ fn capture_level0_writes(rt: &mut StageRuntime, ambiguous: bool) -> BTreeSet<Pat
                 .ok()
                 .and_then(|h| h.save_hash);
             if let Err(err) = game_saving_locked_with_replaces(rt, &path, existing_hash) {
-                let key = save_key(&path);
-                if !rt.pending_saves.contains_key(&key) {
-                    rt.finished_saves
-                        .insert(key, hash_file_on_worker(path.clone()));
-                }
+                reject_capture(
+                    rt,
+                    &path,
+                    RejectionState::Observer(
+                        observed_hash.or_else(|| hash_file_on_worker(path.clone())),
+                    ),
+                );
                 rt.log(
                     &serde_json::json!({
                         "code": "FX-W060", "level": "warn", "component": "fablex-lifecycle",
@@ -4010,9 +4161,8 @@ fn finish_before_queued_load(rt: &mut StageRuntime, path: &Path) -> Result<(), S
         return Err("A different save sharing this sidecar is still pending.".into());
     }
     let Some(mut record) = rt.pending_saves.remove(&key) else {
-        // Suppress a duplicate completion without suppressing a later new write.
-        rt.finished_saves
-            .insert(key, hash_file_on_worker(path.to_path_buf()));
+        let hash = hash_file_on_worker(path.to_path_buf());
+        record_skipped_save(rt, path, key, hash);
         return Err(
             "Save preceded a queued load without a captured snapshot. Co-save skipped.".into(),
         );
@@ -4076,8 +4226,7 @@ fn apply_lifecycle_batch(rt: &mut StageRuntime, followed_by_load: bool) {
                 if rec.files_match() {
                     let _ = fs::remove_file(&rec.pending_path);
                 }
-                rt.finished_saves
-                    .insert(key, hash_file_on_worker(path.clone()));
+                record_skipped_save(rt, path, key, hash_file_on_worker(path.clone()));
             }
         }
         rt.log(
@@ -4124,10 +4273,16 @@ fn apply_lifecycle_batch(rt: &mut StageRuntime, followed_by_load: bool) {
                     });
                 match path {
                     None => Err("Save path unknown. Co-save skipped. Set path_arg on the ID or lifecycle.save_dir in fablex.toml.".into()),
-                    Some(path) if before_load => finish_before_queued_load(rt, &path),
+                    Some(path) if before_load => {
+                        skipped.remove(&path_key(&path));
+                        finish_before_queued_load(rt, &path)
+                    }
                     Some(path) => {
                         if !rt.awaiting_save_path && skipped.remove(&path_key(&path)) {
+                            // Only this batch's fresh ambiguous observation can
+                            // yield to an explicitly ordered post-load save.
                             rt.finished_saves.remove(&save_key(&path));
+                            rt.rejected_captures.remove(&path_key(&path));
                         }
                         game_saved_locked(rt, &path).map(|_| ())
                     }

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 mod recovery;
+mod rejected;
 
 #[derive(Default)]
 struct Inventory(Mutex<Vec<PersistedModItem>>);
@@ -35,10 +36,21 @@ struct Fixture {
     item: PersistedModItem,
 }
 
+fn assert_running_core(core: &str) {
+    assert_eq!(boot_stage(), BootStage::Running);
+    assert_eq!(
+        sledgehammer_boot::stage() == Some(sledgehammer_rt::BootStage::Running),
+        core == "sledgehammer"
+    );
+}
+
 fn check_pending_save_isolation(core: &'static str) {
     let cases: &[fn(Fixture)] = &[
         partial_inventory_restore,
         inventory_failure_receipts,
+        rejected::delayed_first_completion_after_strip_error,
+        rejected::rejected_capture_across_queued_load,
+        rejected::observer_only_recovery_after_rejection,
         late_inventory_bridge,
         delayed_snapshot_and_fresh_reuse,
         replaced_live_files,
@@ -60,6 +72,10 @@ fn check_pending_save_isolation(core: &'static str) {
         overlapping_inventory,
         crash_recovery,
     ];
+    run_cases(core, cases);
+}
+
+fn run_cases(core: &'static str, cases: &[fn(Fixture)]) {
     for case in cases {
         let tmp = tempdir().unwrap();
         let mods = tmp.path().join("FableExtMods");
@@ -89,6 +105,7 @@ fn check_pending_save_isolation(core: &'static str) {
         let _ = shutdown_runtime();
         let _ = crate::lifecycle::drain_events();
         bootstrap_runtime_with_dir(Some(&mods)).unwrap();
+        assert_running_core(core);
         let inventory = Arc::new(Inventory::default());
         runtime::lock_runtime().as_mut().unwrap().test_persistence = Some(inventory.clone());
         let item = PersistedModItem {
@@ -253,6 +270,7 @@ fn check_disabled_save_owners(core: &str) {
     let boot = || {
         let _ = shutdown_runtime();
         bootstrap_runtime_with_dir(Some(&mods)).unwrap();
+        assert_running_core(core);
         runtime::lock_runtime().as_mut().unwrap().test_persistence = Some(inventory.clone());
         notify_game_loaded(&save).unwrap();
     };
@@ -411,6 +429,7 @@ fn loose_root_manifest_cannot_expire_a_hidden_disabled_owner() {
                 }
                 let _ = shutdown_runtime();
                 bootstrap_runtime_with_dir(Some(&mods)).unwrap();
+                assert_running_core(core);
                 notify_game_loaded(&save).unwrap();
                 notify_game_saving(&save).unwrap();
                 fs::write(&save, format!("layout {pass}")).unwrap();
@@ -470,6 +489,7 @@ fn incomplete_discovery_defers_only_inactive_owner_cleanup() {
                 }
                 let _ = shutdown_runtime();
                 bootstrap_runtime_with_dir(Some(&mods)).unwrap();
+                assert_running_core(core);
                 notify_game_loaded(&save).unwrap();
                 let host = active_script_host().unwrap();
                 host.cosave()
@@ -1442,6 +1462,7 @@ fn unreadable_game_file_pauses_writes(f: Fixture) {
     )
     .unwrap();
     bootstrap_runtime_with_dir(Some(&f.mods)).unwrap();
+    assert_running_core(f.core);
     let held = fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
@@ -1599,6 +1620,7 @@ fn restart_with_scan(mods: &std::path::Path, core: &str, saves: &std::path::Path
     )
     .unwrap();
     bootstrap_runtime_with_dir(Some(mods)).unwrap();
+    assert_running_core(core);
 
     fablex_bridge_api::level0_save_observer().set_save_dir(None);
 }
@@ -1686,6 +1708,7 @@ fn shutdown_drops_session_notices(f: Fixture) {
     crate::lifecycle::queue_failed_save_for_test(f.b.clone());
     shutdown_runtime();
     bootstrap_runtime_with_dir(Some(&f.mods)).unwrap();
+    assert_running_core(f.core);
     assert!(!crate::lifecycle::has_queued_load());
     mark("current");
     let pending = notify_game_saving(&f.b).unwrap();
