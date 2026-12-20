@@ -1413,12 +1413,14 @@ impl ScriptHost {
                 fs.frames_over_since_report += 1;
                 fs.deferred_since_report += report.mods_deferred as u64;
             }
-            let max_wait_frames = fs
+            let current_max_wait = fs
                 .mods
                 .values()
-                .map(|m| m.stats.max_tick_wait_frames)
+                .map(crate::frame::ModFrameState::current_tick_wait_frames)
                 .max()
                 .unwrap_or(0);
+            fs.max_wait_since_report = fs.max_wait_since_report.max(current_max_wait);
+            let max_wait_frames = fs.max_wait_since_report;
             let starved = max_wait_frames >= crate::frame::STARVATION_WAIT_FRAMES_THRESHOLD;
             let frames_since = frame_no.saturating_sub(fs.last_budget_report);
             let should_report = fs.frames_over_since_report > 0
@@ -1447,6 +1449,7 @@ impl ScriptHost {
                 });
                 fs.frames_over_since_report = 0;
                 fs.deferred_since_report = 0;
+                fs.max_wait_since_report = 0;
                 fs.last_budget_report = frame_no;
             }
             // Forget mods that are no longer loaded so stats do not pile up across reloads.

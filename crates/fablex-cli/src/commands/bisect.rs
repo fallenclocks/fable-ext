@@ -271,7 +271,8 @@ fn collect_runtime_evidence(mods_dir: &Path) -> BTreeMap<String, (u32, Vec<Strin
                                                 .unwrap_or("causal");
                                             let base_pts: u32 = match link {
                                                 "guarded" | "in_flight" => 90,
-                                                "hook" | "recent" => 60,
+                                                "owns_faulting_module" => 75,
+                                                "recent" => 55,
                                                 _ => 35,
                                             };
                                             let pts = base_pts.saturating_sub((idx as u32) * 15);
@@ -313,41 +314,32 @@ fn collect_runtime_evidence(mods_dir: &Path) -> BTreeMap<String, (u32, Vec<Strin
         }
     }
 
-    // 3. Last completed boot summary (`_runtime/logs/last_boot.json`, AUD-13).
+    // 3. Last completed boot summary (`_runtime/logs/last_boot.json`, schema `fablex.last-boot/1`, AUD-13).
+    // `disabled_mods` is a map `{ "<mod_id>": ["FX-E406", ...] }`.
     let last_boot_path = mods_dir
         .join("_runtime")
         .join("logs")
         .join("last_boot.json");
     if let Ok(raw) = fs::read_to_string(&last_boot_path) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(disabled) = v.get("disabled_mods").and_then(serde_json::Value::as_array) {
-                for item in disabled {
-                    if let Some(m) = item.get("mod_id").and_then(serde_json::Value::as_str) {
-                        let codes: Vec<&str> = item
-                            .get("codes")
-                            .and_then(serde_json::Value::as_array)
-                            .map(|arr| arr.iter().filter_map(serde_json::Value::as_str).collect())
-                            .unwrap_or_default();
-                        let fatal = codes
-                            .iter()
-                            .any(|c| matches!(*c, "FX-E401" | "FX-E402" | "FX-E405" | "FX-E406"));
-                        if fatal {
-                            add(
-                                m,
-                                45,
-                                format!("disabled in last_boot.json ({})", codes.join(", ")),
-                            );
-                        }
-                    }
-                }
-            }
-            if let Some(quarantined) = v
-                .get("quarantined_mods")
-                .and_then(serde_json::Value::as_array)
+            if let Some(disabled) = v
+                .get("disabled_mods")
+                .and_then(serde_json::Value::as_object)
             {
-                for item in quarantined {
-                    if let Some(m) = item.as_str() {
-                        add(m, 55, "quarantined in last_boot.json".to_owned());
+                for (mod_id, codes_val) in disabled {
+                    let codes: Vec<&str> = codes_val
+                        .as_array()
+                        .map(|arr| arr.iter().filter_map(serde_json::Value::as_str).collect())
+                        .unwrap_or_default();
+                    let fatal = codes
+                        .iter()
+                        .any(|c| matches!(*c, "FX-E401" | "FX-E402" | "FX-E405" | "FX-E406"));
+                    if fatal {
+                        add(
+                            mod_id,
+                            45,
+                            format!("disabled in last_boot.json ({})", codes.join(", ")),
+                        );
                     }
                 }
             }
@@ -542,6 +534,26 @@ struct BisectRunReport {
 struct TelemetrySnapshot {
     crash_zips: BTreeSet<String>,
     jsonl_len: usize,
+    unfinished_starts: u64,
+}
+
+fn read_boot_state(mods_dir: &Path) -> (u64, bool) {
+    let path = mods_dir.join("_runtime").join("boot_state.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return (0, false);
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (0, false);
+    };
+    let unfinished = v
+        .get("unfinished_starts")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let guard = v
+        .get("guard_active")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    (unfinished, guard)
 }
 
 impl TelemetrySnapshot {
@@ -558,15 +570,18 @@ impl TelemetrySnapshot {
         let jsonl_len = fs::metadata(mods_dir.join("_runtime").join("logs").join("fablex.jsonl"))
             .map(|m| m.len() as usize)
             .unwrap_or(0);
+        let (unfinished_starts, _) = read_boot_state(mods_dir);
         Self {
             crash_zips,
             jsonl_len,
+            unfinished_starts,
         }
     }
 }
 
-/// Evaluates post-step runtime telemetry (`crash_report_*.zip`, `last_boot.json`, and newly
-/// appended `fablex.jsonl` lines) to classify a bisect step without manual input (AUD-13).
+/// Evaluates post-step runtime telemetry (`crash_report_*.zip`, `_runtime/boot_state.json`,
+/// `_runtime/logs/last_boot.json`, and newly appended `fablex.jsonl` lines) to classify a
+/// bisect step without manual input (AUD-13).
 fn classify_step_from_telemetry(
     mods_dir: &Path,
     before: &TelemetrySnapshot,
@@ -600,56 +615,49 @@ fn classify_step_from_telemetry(
         }
     }
 
-    // 2. Inspect `_runtime/logs/last_boot.json` for failed boot, boot-loop guard, or fatal mod faults.
+    // 2. Inspect `_runtime/boot_state.json` (`fablex.boot-state/1`): an unfinished start
+    // means the game did not reach its first healthy frame.
+    let (unfinished_after, guard_active) = read_boot_state(mods_dir);
+    if unfinished_after > before.unfinished_starts {
+        return Some(format!(
+            "boot_state.json recorded an unfinished start ({unfinished_after})"
+        ));
+    }
+    if guard_active {
+        return Some("boot_state.json reported guard_active=true".to_owned());
+    }
+
+    // 3. Inspect `_runtime/logs/last_boot.json` (`fablex.last-boot/1`) for boot-loop guard
+    // or fatal disabled_mods (`{ "<mod_id>": ["FX-E406", ...] }`).
     let last_boot_path = mods_dir
         .join("_runtime")
         .join("logs")
         .join("last_boot.json");
     if let Ok(raw) = fs::read_to_string(&last_boot_path) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if v.get("stage1_complete")
-                .and_then(serde_json::Value::as_bool)
-                == Some(false)
-            {
-                return Some("last_boot.json reported stage1_complete=false".to_owned());
-            }
             if v.get("boot_loop_guarded")
                 .and_then(serde_json::Value::as_bool)
                 == Some(true)
             {
                 return Some("last_boot.json reported boot_loop_guarded=true".to_owned());
             }
-            if let Some(quarantined) = v
-                .get("quarantined_mods")
-                .and_then(serde_json::Value::as_array)
+            if let Some(disabled) = v
+                .get("disabled_mods")
+                .and_then(serde_json::Value::as_object)
             {
-                for item in quarantined {
-                    if let Some(m) = item.as_str() {
-                        if active_set.is_empty() || active_set.contains(m) {
-                            return Some(format!("last_boot.json quarantined mod '{m}'"));
-                        }
-                    }
-                }
-            }
-            if let Some(disabled) = v.get("disabled_mods").and_then(serde_json::Value::as_array) {
-                for item in disabled {
-                    let Some(m) = item.get("mod_id").and_then(serde_json::Value::as_str) else {
-                        continue;
-                    };
-                    if !active_set.is_empty() && !active_set.contains(m) {
+                for (mod_id, codes_val) in disabled {
+                    if !active_set.is_empty() && !active_set.contains(mod_id.as_str()) {
                         continue;
                     }
-                    let fatal =
-                        item.get("codes")
-                            .and_then(serde_json::Value::as_array)
-                            .is_some_and(|codes| {
-                                codes.iter().filter_map(serde_json::Value::as_str).any(|c| {
-                                    matches!(c, "FX-E401" | "FX-E402" | "FX-E405" | "FX-E406")
-                                })
-                            });
+                    let fatal = codes_val.as_array().is_some_and(|codes| {
+                        codes
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .any(|c| matches!(c, "FX-E401" | "FX-E402" | "FX-E405" | "FX-E406"))
+                    });
                     if fatal {
                         return Some(format!(
-                            "last_boot.json disabled active mod '{m}' with fatal fault"
+                            "last_boot.json disabled active mod '{mod_id}' with fatal fault"
                         ));
                     }
                 }
@@ -960,36 +968,45 @@ mod tests {
             let mut zw = zip::ZipWriter::new(f);
             let opts = zip::write::SimpleFileOptions::default();
             zw.start_file("causal.json", opts).unwrap();
-            zw.write_all(br#"{"suspects":[{"mod_id":"causal_culprit","link":"in_flight"}]}"#)
-                .unwrap();
+            zw.write_all(
+                br#"{"suspects":[{"mod_id":"causal_culprit","link":"in_flight"},{"mod_id":"native_culprit","link":"owns_faulting_module"}]}"#,
+            )
+            .unwrap();
             zw.finish().unwrap();
         }
         fs::write(
             logs_dir.join("last_boot.json"),
-            br#"{"stage1_complete":true,"quarantined_mods":["q_mod"]}"#,
+            br#"{"schema":"fablex.last-boot/1","boot_loop_guarded":false,"disabled_mods":{"bad_boot_mod":["FX-E406"]}}"#,
         )
         .unwrap();
 
         let ev = collect_runtime_evidence(tmp.path());
         assert!(ev.contains_key("causal_culprit"), "{ev:?}");
-        assert!(ev.contains_key("q_mod"), "{ev:?}");
+        assert!(ev.contains_key("native_culprit"), "{ev:?}");
+        assert!(ev.contains_key("bad_boot_mod"), "{ev:?}");
     }
 
     #[test]
     fn telemetry_classifier_flags_failed_boot_and_new_crash_report() {
         let tmp = tempfile::tempdir().unwrap();
-        let crash_dir = tmp.path().join("_runtime").join("crash_reports");
-        let logs_dir = tmp.path().join("_runtime").join("logs");
+        let runtime_dir = tmp.path().join("_runtime");
+        let crash_dir = runtime_dir.join("crash_reports");
+        let logs_dir = runtime_dir.join("logs");
         fs::create_dir_all(&crash_dir).unwrap();
         fs::create_dir_all(&logs_dir).unwrap();
 
         let before = TelemetrySnapshot::capture(tmp.path());
         let active = vec!["mod_a".to_owned(), "mod_b".to_owned()];
 
-        // Clean boot -> Good (None).
+        // Clean boot (`fablex.last-boot/1` + `fablex.boot-state/1`) -> Good (None).
+        fs::write(
+            runtime_dir.join("boot_state.json"),
+            br#"{"schema":"fablex.boot-state/1","unfinished_starts":0,"guard_active":false}"#,
+        )
+        .unwrap();
         fs::write(
             logs_dir.join("last_boot.json"),
-            br#"{"stage1_complete":true,"boot_loop_guarded":false,"disabled_mods":[]}"#,
+            br#"{"schema":"fablex.last-boot/1","boot_loop_guarded":false,"disabled_mods":{}}"#,
         )
         .unwrap();
         assert_eq!(
@@ -997,19 +1014,36 @@ mod tests {
             None
         );
 
-        // Incomplete boot -> Bad.
+        // Unfinished start in boot_state.json -> Bad.
         fs::write(
-            logs_dir.join("last_boot.json"),
-            br#"{"stage1_complete":false}"#,
+            runtime_dir.join("boot_state.json"),
+            br#"{"schema":"fablex.boot-state/1","unfinished_starts":1,"guard_active":false}"#,
         )
         .unwrap();
         let fault = classify_step_from_telemetry(tmp.path(), &before, &active);
-        assert!(fault.is_some(), "incomplete boot should classify as Bad");
+        assert!(fault.is_some(), "unfinished start should classify as Bad");
 
-        // Restore clean boot, add new crash report -> Bad.
+        // Restore boot_state.json, record fatal disabled_mods entry in last_boot.json -> Bad.
+        fs::write(
+            runtime_dir.join("boot_state.json"),
+            br#"{"schema":"fablex.boot-state/1","unfinished_starts":0,"guard_active":false}"#,
+        )
+        .unwrap();
         fs::write(
             logs_dir.join("last_boot.json"),
-            br#"{"stage1_complete":true}"#,
+            br#"{"schema":"fablex.last-boot/1","boot_loop_guarded":false,"disabled_mods":{"mod_a":["FX-E406"]}}"#,
+        )
+        .unwrap();
+        let disabled_fault = classify_step_from_telemetry(tmp.path(), &before, &active);
+        assert!(
+            disabled_fault.is_some(),
+            "fatal disabled_mods map entry should classify as Bad"
+        );
+
+        // Restore clean last_boot.json, add new crash report -> Bad.
+        fs::write(
+            logs_dir.join("last_boot.json"),
+            br#"{"schema":"fablex.last-boot/1","boot_loop_guarded":false,"disabled_mods":{}}"#,
         )
         .unwrap();
         fs::write(crash_dir.join("crash_report_1700000001000.zip"), b"PK").unwrap();

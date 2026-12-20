@@ -599,6 +599,11 @@ impl ModFrameState {
         };
         (action, strikes)
     }
+    /// Current live consecutive wait streak for this mod's `on_tick`.
+    #[must_use]
+    pub const fn current_tick_wait_frames(&self) -> u64 {
+        self.tick_wait_frames
+    }
 }
 
 /// Host-wide frame runner state.
@@ -612,6 +617,7 @@ pub(crate) struct FrameState {
     pub mods: HashMap<String, ModFrameState>,
     pub frames_over_since_report: u64,
     pub deferred_since_report: u64,
+    pub max_wait_since_report: u64,
     pub last_budget_report: u64,
 }
 
