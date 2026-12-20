@@ -110,6 +110,53 @@ def test_t1_10_02_windows_crates_cfg_gating_and_targets(
     assert "fablex-abi" in faulty_toml.get("dependencies", {})
 
 
+def _cargo_failure_context(stdout: str, stderr: str) -> str:
+    def excerpt(stream: str) -> str:
+        tail_start = max(0, len(stream) - 1500)
+        panic = stream.find("panicked at")
+        if panic < 0 or panic >= tail_start:
+            return stream[tail_start:]
+        start = max(0, panic - 120)
+        end = panic + 750
+        if end >= tail_start:
+            return stream[start:]
+        return f"{stream[start:end]}\n...\n{stream[tail_start:]}"
+
+    return f"{excerpt(stdout)}\n{excerpt(stderr)}"
+
+
+@pytest.mark.selfcheck
+def test_cargo_failure_context_preserves_first_panic_and_tail() -> None:
+    first = "thread 'nested' panicked at lib.rs:1\nmissing FX-W003"
+    last = "thread 'outer' panicked at join"
+    output = "x" * 3000 + first + "y" * 3000 + last
+    context = _cargo_failure_context(output, "cargo failed")
+    assert first in context
+    assert context.endswith(output[-1500:] + "\ncargo failed")
+    assert len(context) < 2500
+
+    overlap = "x" * 2000 + first + "y" * 1600
+    context = _cargo_failure_context(overlap, "")
+    assert context.count(first) == 1
+    assert context.endswith(overlap[-1500:] + "\n")
+    assert context.count("y") == 1600
+
+
+@pytest.mark.selfcheck
+def test_cargo_failure_context_handles_streams_independently() -> None:
+    assert (
+        _cargo_failure_context("short", "panicked at test") == "short\npanicked at test"
+    )
+    no_panic = "discard" + "z" * 1500
+    assert _cargo_failure_context(no_panic, "") == no_panic[-1500:] + "\n"
+    stdout = "panicked at stdout" + "a" * 3000
+    stderr = "panicked at stderr" + "b" * 3000
+    context = _cargo_failure_context(stdout, stderr)
+    assert "panicked at stdout" in context
+    assert "panicked at stderr" in context
+    assert len(context) < 5000
+
+
 @pytest.mark.tier1
 def test_t1_10_03_windows_crates_compile_and_pass_cargo_test_cross_platform(
     repo_root: Path,
@@ -121,7 +168,7 @@ def test_t1_10_03_windows_crates_compile_and_pass_cargo_test_cross_platform(
     )
     assert test_res.returncode == 0, (
         f"Cross-platform cargo test failed for Windows runtime crates:\n"
-        f"{test_res.stdout[-1500:]}\n{test_res.stderr[-1500:]}"
+        f"{_cargo_failure_context(test_res.stdout, test_res.stderr)}"
     )
 
     winhttp_chk = run_cargo(

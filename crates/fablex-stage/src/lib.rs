@@ -1042,6 +1042,40 @@ mod tests {
         });
     }
 
+    fn assert_fallback_boot(
+        mods_dir: &std::path::Path,
+        mod_id: &str,
+        probe: &str,
+        expected: serde_json::Value,
+    ) {
+        assert_eq!(boot_stage(), BootStage::Running);
+        let host = active_script_host().expect("fallback Stage 1 started the script host");
+        assert_eq!(
+            host.eval_json_in_mod(mod_id, "probe", probe).unwrap(),
+            expected
+        );
+        drop(host);
+
+        // Running can precede the final log flush. Shutdown joins the writer.
+        assert_eq!(shutdown_runtime(), fablex_abi::FablexStatus::Ok);
+        assert_eq!(boot_stage(), BootStage::NotBooted);
+        let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+        let records: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap_or_else(|err| panic!("{err}: {line}")))
+            .collect();
+        assert!(
+            records.iter().any(|r| r["code"] == "FX-W003"),
+            "missing FX-W003: {log}"
+        );
+        assert!(
+            records
+                .iter()
+                .any(|r| r["code"] == "FX-I003" && r["trigger"] == "fallback-timer"),
+            "missing fallback-timer Stage 1 FX-I003: {log}"
+        );
+    }
+
     /// No Present: Sledgehammer's fallback timer runs Stage 1 and FableExt logs `FX-W003`.
     #[test]
     fn sledgehammer_runtime_stage1_fallback_timer() {
@@ -1062,13 +1096,7 @@ mod tests {
             while boot_stage() != BootStage::Running && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            assert_eq!(boot_stage(), BootStage::Running);
-            assert!(active_script_host().is_some());
-            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
-            assert!(log.contains("FX-W003"), "{log}");
-            assert!(log.contains("\"trigger\":\"fallback-timer\""), "{log}");
-            let _ = shutdown_runtime();
-            assert_eq!(boot_stage(), BootStage::NotBooted);
+            assert_fallback_boot(&mods_dir, "idle", "return X", serde_json::json!(1));
         });
     }
 
@@ -1394,10 +1422,7 @@ mod tests {
             while boot_stage() != BootStage::Running && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            assert_eq!(boot_stage(), BootStage::Running);
-            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
-            assert!(log.contains("FX-W003"), "{log}");
-            shutdown_runtime();
+            assert_fallback_boot(&mods_dir, "quiet", "return LOADED", serde_json::json!(true));
         });
     }
 
