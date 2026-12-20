@@ -1232,3 +1232,424 @@ fn handles_are_owner_scoped_and_host_drop_preserves_external_registrations() {
     assert!(mux.detach_handle(native));
     assert!(bus.unsubscribe(external));
 }
+
+#[test]
+fn self_detached_listener_is_collectible_after_a_nested_quota_trip() {
+    use fablex_script::{FrameEvent, FrameSettings};
+    use std::time::Duration;
+
+    let host = ScriptHost::with_mock_bridge();
+    host.set_frame_settings(FrameSettings {
+        budget: Duration::ZERO,
+        slow_mod: Duration::ZERO,
+        throttle_slow_mods: false,
+    });
+    host.load_inline_mod(
+        "busy",
+        "busy.lua",
+        r#"
+        refs = setmetatable({}, {__mode="v"})
+        finished = 0
+        local id
+        local function listener()
+            assert(fablex.events.off(id))
+            assert(not fablex.events.off(id))
+            local n = 0
+            for i = 1, 12000 do n = n + i end
+        end
+        refs[1] = listener
+        id = fablex.events.on("quota.probe", listener)
+        function on_tick()
+            fablex.events.emit("quota.probe", {})
+            finished = finished + 1
+        end
+    "#,
+        Some(LuaLimits {
+            max_instructions_per_tick: 5000,
+            ..Default::default()
+        }),
+        None,
+    )
+    .unwrap();
+    host.load_inline_mod(
+        "healthy",
+        "healthy.lua",
+        r#"
+        hits, ticks = 0, 0
+        fablex.events.on("quota.probe", function() hits = hits + 1 end)
+        function on_tick() ticks = ticks + 1 end
+    "#,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let first = host.run_frame(1.0 / 60.0);
+    let trips: Vec<_> = first
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            FrameEvent::TickOverBudget {
+                mod_id, strikes, ..
+            } => Some((mod_id.as_str(), *strikes)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(trips, [("busy", 1)]);
+    assert_eq!(host.event_bus().subscriber_count("quota.probe"), 1);
+    assert_eq!(
+        host.eval_json_in_mod(
+            "busy",
+            "collect",
+            r#"
+        collectgarbage("collect")
+        collectgarbage("collect")
+        assert(next(refs) == nil)
+        return finished
+    "#
+        )
+        .unwrap(),
+        json!(0)
+    );
+    let second = host.run_frame(1.0 / 60.0);
+    assert!(!second
+        .events
+        .iter()
+        .any(|e| matches!(e, FrameEvent::TickOverBudget { .. })));
+    assert_eq!(
+        host.eval_json_in_mod("busy", "done", "return finished")
+            .unwrap(),
+        json!(1)
+    );
+    assert_eq!(
+        host.eval_json_in_mod("healthy", "counts", "return {hits, ticks}")
+            .unwrap(),
+        json!([2, 2])
+    );
+}
+
+fn reentrant_teardown_blocks_late_registration(drop_host: bool) {
+    let host = ScriptHost::with_mock_bridge();
+    let bus = host.event_bus().clone();
+    let mux = host.multiplexer().clone();
+    let pipelines = host.pipelines().clone();
+    host.load_inline_mod(
+        "owner",
+        "owner.lua",
+        r#"
+        fablex.events.on("go", function()
+            fablex.events.emit("stop", {})
+            local function late() end
+            pcall(fablex.events.on, "late", late)
+            pcall(fablex.config.on_change, late)
+            pcall(fablex.hooks.on, "tick", late)
+            pcall(function() fablex.pipeline("economy.price"):constant("add", 10) end)
+            pcall(function() fablex.pipeline("economy.price"):add(late) end)
+        end)
+    "#,
+        None,
+        None,
+    )
+    .unwrap();
+    let slot = Arc::new(Mutex::new(Some(host)));
+    let teardown = slot.clone();
+    let stops = Arc::new(Mutex::new(0));
+    let observed = stops.clone();
+    let stop = bus
+        .subscribe(
+            "external",
+            "stop",
+            Arc::new(move |_, _| {
+                *observed.lock().unwrap() += 1;
+                let host = teardown.lock().unwrap().take().unwrap();
+                if drop_host {
+                    drop(host);
+                } else {
+                    host.unload_mod("owner");
+                    teardown.lock().unwrap().replace(host);
+                }
+            }),
+        )
+        .unwrap();
+    let external = mux.register(
+        "external",
+        HookPoint::Tick,
+        0,
+        Arc::new(|_| fablex_bridge_api::HookControl::Continue),
+    );
+    assert_eq!(bus.emit("go", &json!({})).unwrap(), 1);
+    assert_eq!(*stops.lock().unwrap(), 1);
+    assert_eq!(slot.lock().unwrap().is_none(), drop_host);
+    assert_eq!(bus.subscriber_count("go"), 0);
+    assert!(bus.unsubscribe(stop));
+    assert!(mux.detach_handle(external));
+    assert_eq!(pipelines.total_count(), 0);
+    assert_eq!(
+        (
+            bus.subscriber_count("late"),
+            bus.subscriber_count("config.changed"),
+            mux.count_for(&HookPoint::Tick)
+        ),
+        (0, 0, 0)
+    );
+}
+
+#[test]
+fn host_drop_during_emit_rejects_late_registrations() {
+    reentrant_teardown_blocks_late_registration(true);
+}
+
+#[test]
+fn unload_during_emit_rejects_late_registrations() {
+    reentrant_teardown_blocks_late_registration(false);
+}
+
+fn replace_owner_on_event(host: &Arc<ScriptHost>) -> Arc<Mutex<usize>> {
+    let weak = Arc::downgrade(host);
+    let replacements = Arc::new(Mutex::new(0));
+    let observed = replacements.clone();
+    host.event_bus()
+        .subscribe(
+            "external",
+            "replace",
+            Arc::new(move |_, _| {
+                weak.upgrade().unwrap().reload_mod("owner").unwrap();
+                *observed.lock().unwrap() += 1;
+            }),
+        )
+        .unwrap();
+    replacements
+}
+
+#[test]
+fn reentrant_reload_discards_the_retired_owners_fault_and_interop_result() {
+    let host = Arc::new(ScriptHost::with_mock_bridge());
+    host.load_inline_mod(
+        "owner",
+        "owner.lua",
+        r#"
+        hits = 0
+        fablex.events.on("ping", function() hits = hits + 1 end)
+        fablex.events.on("go", function()
+            fablex.events.emit("replace", {})
+            error("retired callback failed")
+        end)
+        fablex.interop.provide("api", "1.0.0", {
+            replace = function()
+                fablex.events.emit("replace", {})
+                return "stale"
+            end,
+            check = function() return "fresh" end
+        })
+    "#,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let replacements = replace_owner_on_event(&host);
+    assert_eq!(host.event_bus().emit("go", &json!({})).unwrap(), 1);
+    assert_eq!(*replacements.lock().unwrap(), 1);
+    assert!(!host.is_quarantined("owner"));
+    assert!(host.diagnostics().is_empty(), "{:?}", host.diagnostics());
+    assert_eq!(host.event_bus().emit("ping", &json!({})).unwrap(), 1);
+    assert_eq!(
+        host.eval_json_in_mod("owner", "hits", "return hits")
+            .unwrap(),
+        json!(1)
+    );
+
+    let result = host
+        .interop()
+        .call("consumer", "owner/api", None, "replace", &json!({}));
+    assert!(matches!(
+        result,
+        Err(fablex_script::InteropError::ProviderUnavailable(_))
+    ));
+    assert_eq!(*replacements.lock().unwrap(), 2);
+    assert_eq!(
+        host.interop()
+            .call("consumer", "owner/api", None, "check", &json!({}))
+            .unwrap(),
+        json!("fresh")
+    );
+    assert!(!host.is_quarantined("owner"));
+    assert!(host.diagnostics().is_empty(), "{:?}", host.diagnostics());
+}
+
+fn reloading_owner(source: &str) -> (Arc<ScriptHost>, Arc<Mutex<usize>>) {
+    let host = Arc::new(ScriptHost::with_mock_bridge());
+    host.load_inline_mod(
+        "owner",
+        "owner.lua",
+        &format!(
+            r#"
+        hits = 0
+        fablex.events.on("ping", function() hits = hits + 1 end)
+        {source}
+    "#
+        ),
+        None,
+        None,
+    )
+    .unwrap();
+    let replacements = replace_owner_on_event(&host);
+    (host, replacements)
+}
+
+fn assert_replacement_receives_ping(host: &ScriptHost, replacements: &Mutex<usize>) {
+    assert_eq!(*replacements.lock().unwrap(), 1);
+    assert_eq!(
+        host.supervisor_state("owner"),
+        fablex_script::SupervisorState::Running
+    );
+    assert_eq!(host.event_bus().emit("ping", &json!({})).unwrap(), 1);
+    assert_eq!(
+        host.eval_json_in_mod("owner", "hits", "return hits")
+            .unwrap(),
+        json!(1)
+    );
+}
+
+#[test]
+fn retired_owner_invalid_pipeline_calls_cannot_suspend_replacement() {
+    let (host, replacements) = reloading_owner(
+        r#"
+        fablex.events.on("go", function()
+            local p = fablex.pipeline("economy.price")
+            fablex.events.emit("replace", {})
+            for i = 1, 3 do
+                pcall(function() p:constant("bogus", 10) end)
+            end
+        end)
+    "#,
+    );
+    assert_eq!(host.event_bus().emit("go", &json!({})).unwrap(), 1);
+    assert_replacement_receives_ping(&host, &replacements);
+}
+
+#[test]
+fn retired_owner_hook_cannot_cancel_or_charge_replacement() {
+    let (host, replacements) = reloading_owner(
+        r#"
+        fablex.hooks.on("tick", function(ctx)
+            fablex.events.emit("replace", {})
+            ctx.cancelled = true
+        end)
+    "#,
+    );
+    let mut ctx = HookContext::tick(0.016);
+    host.dispatch_hook(&HookPoint::Tick, &mut ctx);
+    assert_replacement_receives_ping(&host, &replacements);
+    let calls = host
+        .frame_stats()
+        .into_iter()
+        .find(|s| s.mod_id == "owner")
+        .map_or(0, |s| s.shared_tick_calls);
+    assert_eq!((ctx.cancelled, calls), (false, 0));
+}
+
+#[test]
+fn retired_owner_tick_cannot_charge_replacement() {
+    let (host, replacements) = reloading_owner(
+        r#"
+        function on_tick()
+            fablex.events.emit("replace", {})
+        end
+    "#,
+    );
+    host.run_frame(0.016);
+    assert_replacement_receives_ping(&host, &replacements);
+    let calls = host
+        .frame_stats()
+        .into_iter()
+        .find(|s| s.mod_id == "owner")
+        .map_or(0, |s| s.tick_calls);
+    assert_eq!(calls, 0);
+}
+
+fn completed_tick_owner(heavy: bool) -> Arc<ScriptHost> {
+    let host = Arc::new(ScriptHost::with_mock_bridge());
+    host.set_supervisor_policy(fablex_script::SupervisorPolicy {
+        strikes_to_suspend: 1,
+        ..Default::default()
+    });
+    let work = if heavy {
+        "local n = 0; for i = 1, 12000 do n = n + i end"
+    } else {
+        ""
+    };
+    host.load_inline_mod(
+        "owner",
+        "owner.lua",
+        &format!(
+            r#"
+        hits = 0
+        fablex.events.on("ping", function() hits = hits + 1 end)
+        fablex.hooks.on("tick", function() {work} end)
+    "#
+        ),
+        Some(LuaLimits {
+            max_instructions_per_tick: 5000,
+            ..Default::default()
+        }),
+        None,
+    )
+    .unwrap();
+    host
+}
+
+fn check_completed_tick_reload(heavy: bool) {
+    let host = completed_tick_owner(heavy);
+    let replacements = replace_owner_on_event(&host);
+    let weak = Arc::downgrade(&host);
+    let _handle = host.multiplexer().register(
+        "external",
+        HookPoint::Tick,
+        10,
+        Arc::new(move |_| {
+            let host = weak.upgrade().unwrap();
+            assert!(host
+                .frame_stats()
+                .iter()
+                .any(|s| s.mod_id == "owner" && s.shared_tick_calls == 1));
+            host.event_bus().emit("replace", &json!({})).unwrap();
+            fablex_bridge_api::HookControl::Continue
+        }),
+    );
+    let report = host.run_frame(0.016);
+    assert!(!report.events.iter().any(|e| matches!(e, fablex_script::FrameEvent::TickOverBudget { mod_id, .. } if mod_id == "owner")));
+    assert!(host
+        .frame_stats()
+        .iter()
+        .filter(|s| s.mod_id == "owner")
+        .all(|s| s.runs == 0 && s.shared_tick_calls == 0));
+
+    assert_replacement_receives_ping(&host, &replacements);
+    assert!(host
+        .frame_stats()
+        .iter()
+        .any(|s| s.mod_id == "owner" && s.runs == 1 && s.shared_tick_calls == 0));
+}
+
+#[test]
+fn retired_owner_completed_tick_cost_cannot_follow_reload() {
+    let control = completed_tick_owner(false);
+    control.run_frame(0.016);
+    assert!(control
+        .frame_stats()
+        .iter()
+        .any(|s| s.mod_id == "owner" && s.runs == 1 && s.shared_tick_calls == 1));
+    check_completed_tick_reload(false);
+}
+
+#[test]
+fn retired_owner_completed_tick_overrun_cannot_suspend_replacement() {
+    let control = completed_tick_owner(true);
+    let report = control.run_frame(0.016);
+    assert!(report.events.iter().any(|e| matches!(e, fablex_script::FrameEvent::TickOverBudget { mod_id, strikes: 1, .. } if mod_id == "owner")));
+    assert!(report.events.iter().any(
+        |e| matches!(e, fablex_script::FrameEvent::ModSuspended { mod_id, .. } if mod_id == "owner")
+    ));
+    check_completed_tick_reload(true);
+}

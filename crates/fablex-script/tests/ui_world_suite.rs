@@ -345,3 +345,32 @@ fn without_an_overlay_windows_are_inert_objects() {
         "win:open(); win:toggle(); win:set('god', true)",
     );
 }
+
+#[test]
+fn window_quota_trip_preserves_unattempted_click_and_tick_time() {
+    let (_, reg, host) = host();
+    host.load_inline_mod("menu", "menu.lua", r#"
+        count, elapsed = 0, 0
+        win = fablex.ui.create_window{ id = "actions", title = "Actions", hotkey = "F7" }
+        win:set_widgets{
+            { type = "button", id = "first", label = "First", on_click = function()
+                local n = 0
+                for i = 1, 12000 do n = n + i end
+            end },
+            { type = "button", id = "last", label = "Last", on_click = function() count = count + 1 end }
+        }
+        function on_tick(dt) elapsed = elapsed + dt end
+    "#,Some(fablex_scene::LuaLimits {max_instructions_per_tick:5000,..Default::default()}),None).unwrap();
+    assert!(reg.handle_key(0x76, 0, fablex_sdk::Modifiers::empty()));
+    let mut ui = RecordingUi::new();
+    ui.click("First");
+    ui.click("Last");
+    draw(&reg, &mut ui);
+    host.run_frame(0.25);
+    assert_eq!(eval(&host, "menu", "return {count,elapsed}"), json!([0, 0]));
+    host.run_frame(0.25);
+    assert_eq!(
+        eval(&host, "menu", "return {count,elapsed}"),
+        json!([1, 0.5])
+    );
+}

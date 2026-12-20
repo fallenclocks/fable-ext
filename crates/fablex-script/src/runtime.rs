@@ -161,12 +161,28 @@ impl ModVmHandle {
         }
     }
 
-    pub fn record_handle(&self, handle: DomainCallbackHandle) {
-        self.handles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .items
-            .push(handle);
+    /// An in-flight callback can outlive unload or synchronously replace its own VM.
+    /// Serialize publication with the teardown drain. If the drain won, undo only
+    /// this registration, never the new VM's registrations under the same mod ID.
+    pub fn record_handle(
+        &self,
+        host: &HostShared,
+        handle: DomainCallbackHandle,
+        token: Option<u64>,
+    ) -> LuaResult<()> {
+        {
+            let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+            if self.alive.load(Ordering::Acquire) {
+                handles.items.push(handle);
+                return Ok(());
+            }
+        }
+        host.detach_recorded_handles(vec![handle]);
+        if let Some(token) = token {
+            self.release_lua_value(token);
+        }
+        self.expire_callbacks();
+        Err(mlua::Error::RuntimeError("mod VM unloaded".to_owned()))
     }
 
     pub fn take_handle(&self, handle: DomainCallbackHandle) -> bool {
@@ -416,7 +432,7 @@ impl HostShared {
         let start = Instant::now();
         let mut entered = false;
         let result = self.invoke_mod_callback_inner(weak_vm, false, |vm| call(vm, &mut entered));
-        if !entered {
+        if !entered || !vm.alive.load(Ordering::Acquire) {
             return result;
         }
         let took = start.elapsed();
@@ -537,6 +553,10 @@ impl HostShared {
     ) -> SupervisorAction {
         let action = {
             let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            // A nested reload can leave the old Lua caller running under a reused mod ID.
+            if !vm.alive.load(Ordering::Acquire) {
+                return SupervisorAction::Continue;
+            }
             let frame_no = fs.frame;
             fs.mod_state(&vm.mod_id)
                 .supervisor
@@ -752,6 +772,17 @@ impl HostShared {
         }
     }
 
+    fn record_soft_overrun(&self, vm: &ModVmHandle) {
+        // Nested handlers propagate the trip. Only the outer boundary decides
+        // whether to report it or a simultaneous wall-clock fault.
+        if vm.quota.active_calls.load(Ordering::Acquire) == 0 {
+            self.soft_overruns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(vm.mod_id.clone());
+        }
+    }
+
     /// Runs an interop handler inside the provider `vm` under the provider's quota.
     ///
     /// Unlike [`Self::invoke_mod_callback`], a Lua error raised by the handler does not
@@ -771,6 +802,7 @@ impl HostShared {
         let unavailable = || InteropError::ProviderUnavailable(full.to_owned());
         let vm = weak_vm.upgrade().ok_or_else(unavailable)?;
         if !vm.alive.load(Ordering::Acquire)
+            || vm.quota.frame_blocked()
             || self.is_save_disabled(&vm.mod_id)
             || !self.is_supervisor_running(&vm.mod_id)
         {
@@ -793,16 +825,17 @@ impl HostShared {
             let _guard = vm.quota.enter_call();
             call(&vm)
         };
+        // A reentrant reload invalidates this result and its accounting.
+        if !vm.alive.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
         if let Some(start) = timed {
             let took = start.elapsed();
             let mut costs = self.frame_costs.lock().unwrap_or_else(|e| e.into_inner());
             *costs.entry(vm.mod_id.clone()).or_default() += took;
         }
         if vm.quota.take_soft_trip() {
-            self.soft_overruns
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(vm.mod_id.clone());
+            self.record_soft_overrun(&vm);
             return Err(InteropError::Handler {
                 name: full.to_owned(),
                 method: method.to_owned(),
@@ -872,6 +905,7 @@ impl HostShared {
     {
         let vm = weak_vm.upgrade()?;
         if !vm.alive.load(Ordering::Acquire)
+            || vm.quota.frame_blocked()
             || self.is_save_disabled(&vm.mod_id)
             || !self.is_supervisor_running(&vm.mod_id)
         {
@@ -895,6 +929,10 @@ impl HostShared {
             let _guard = vm.quota.enter_call();
             call(&vm)
         };
+        // A reentrant reload invalidates this result and its accounting.
+        if !vm.alive.load(Ordering::Acquire) {
+            return None;
+        }
         let took = start.elapsed();
         if in_frame {
             let mut costs = self.frame_costs.lock().unwrap_or_else(|e| e.into_inner());
@@ -907,6 +945,12 @@ impl HostShared {
         } else if record_non_frame {
             let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
             fs.mod_state(&vm.mod_id).record_non_frame_call(took);
+        }
+        let soft_trip = vm.quota.take_soft_trip();
+        if soft_trip && vm.quota.active_calls.load(Ordering::Acquire) > 0 {
+            // The outer owner guard includes this nested duration. Leave both
+            // sticky bits for that guard to classify as a single fault.
+            return None;
         }
         let slow_run = vm.quota.take_slow_run_trip()
             || (vm.quota.max_run_ms > 0
@@ -932,13 +976,10 @@ impl HostShared {
             self.report_mod_fault(&vm, Fault::SlowRun, diag);
             return None;
         }
-        if vm.quota.take_soft_trip() {
+        if soft_trip {
             // Per-frame work went over `max_instructions_per_tick`: this call is stopped,
             // the mod keeps running, and the frame runner counts the overrun.
-            self.soft_overruns
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(vm.mod_id.clone());
+            self.record_soft_overrun(&vm);
             return None;
         }
         let invalid_call = vm.quota.take_invalid_call_reported();

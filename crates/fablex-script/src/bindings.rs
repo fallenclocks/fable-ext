@@ -552,7 +552,7 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 .event_bus
                 .subscribe(&vm_ref.mod_id, CONFIG_CHANGED_TOPIC, handler)
                 .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            vm_ref.record_handle(DomainCallbackHandle::EventSub(sub_id));
+            vm_ref.record_handle(&host_on, DomainCallbackHandle::EventSub(sub_id), None)?;
             Ok(sub_id)
         })?,
     )?;
@@ -961,7 +961,7 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 None => host_on.event_bus.subscribe(&vm_ref.mod_id, topic, handler),
             }
             .map_err(|e| LuaError::RuntimeError(e.to_string()))?;
-            vm_ref.record_handle(DomainCallbackHandle::EventSub(sub_id));
+            vm_ref.record_handle(&host_on, DomainCallbackHandle::EventSub(sub_id), None)?;
             Ok(sub_id)
         })?,
     )?;
@@ -987,6 +987,7 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
 
     let weak_emitter = Arc::downgrade(vm);
     let host_emit = Arc::clone(host);
+    let emitter_quota = Arc::clone(&vm.quota);
     tbl.raw_set(
         "emit",
         lua.create_function(move |_, (topic, payload): (String, Option<Value>)| {
@@ -1008,8 +1009,12 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                         "{e} (MAX_EVENT_DISPATCH_DEPTH={MAX_EVENT_DISPATCH_DEPTH})"
                     ))
                 })?;
+            // The dispatch snapshot is gone even if a nested callback exhausted the emitter.
             if let Some(vm) = weak_emitter.upgrade() {
                 vm.expire_callbacks();
+            }
+            if emitter_quota.frame_blocked() {
+                return Err(emitter_quota.instruction_error(" during event dispatch"));
             }
             Ok(count)
         })?,
@@ -1045,6 +1050,9 @@ fn build_hooks_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult
                             let func_ref = callback.function(&v.lua)?;
                             let ctx_tbl = hook_context_to_lua(&v.lua, ctx)?;
                             let result = func_ref.call::<Option<String>>(ctx_tbl.clone());
+                            if !v.alive.load(std::sync::atomic::Ordering::Acquire) {
+                                return Ok(HookControl::Continue);
+                            }
                             if shared_tick {
                                 // No profiling lock spans the callback or context sync.
                                 let mut frame = host_dispatch
@@ -1067,7 +1075,7 @@ fn build_hooks_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult
                     priority.unwrap_or(0),
                     cb,
                 );
-                vm_ref.record_handle(DomainCallbackHandle::Multiplexer(handle));
+                vm_ref.record_handle(&host_on, DomainCallbackHandle::Multiplexer(handle), None)?;
                 Ok(handle.raw())
             },
         )?,
@@ -1310,7 +1318,7 @@ fn build_ui_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<T
                 ui.subscribe_menu_event(cb)
                     .map_err(|e| LuaError::RuntimeError(e.to_string()))
             })?;
-            vm_ref.record_handle(DomainCallbackHandle::UiMenu(handle));
+            vm_ref.record_handle(&host_cb, DomainCallbackHandle::UiMenu(handle), Some(token))?;
             Ok(handle.raw())
         })?,
     )?;
@@ -1359,7 +1367,7 @@ fn build_economy_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaRes
             let handle = with_economy(&host_cb, |ec| {
                 ec.register_price_calc_hook(priority.unwrap_or(0), cb)
             })?;
-            vm_ref.record_handle(DomainCallbackHandle::Economy(handle));
+            vm_ref.record_handle(&host_cb, DomainCallbackHandle::Economy(handle), Some(token))?;
             Ok(handle.raw())
         })?,
     )?;
@@ -1439,7 +1447,11 @@ fn build_npc_social_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> Lua
             let handle = with_npc_social(&host_cb, |n| {
                 n.register_relationship_hook(priority.unwrap_or(0), cb)
             })?;
-            vm_ref.record_handle(DomainCallbackHandle::NpcSocial(handle));
+            vm_ref.record_handle(
+                &host_cb,
+                DomainCallbackHandle::NpcSocial(handle),
+                Some(token),
+            )?;
             Ok(handle.raw())
         })?,
     )?;
@@ -1508,7 +1520,7 @@ fn build_combat_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResu
             let handle = with_combat(&host_cb, |c| {
                 c.register_damage_hook(priority.unwrap_or(0), cb)
             })?;
-            vm_ref.record_handle(DomainCallbackHandle::Combat(handle));
+            vm_ref.record_handle(&host_cb, DomainCallbackHandle::Combat(handle), Some(token))?;
             Ok(handle.raw())
         })?,
     )?;
@@ -1573,7 +1585,7 @@ fn build_world_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
             let cue = VPath::new(&cue_str).map_err(|e| LuaError::RuntimeError(e.to_string()))?;
             let ov = VPath::new(&ov_str).map_err(|e| LuaError::RuntimeError(e.to_string()))?;
             let handle = with_world(&h, |w| w.mount_audio_override(&cue, &ov))?;
-            vm_ref.record_handle(DomainCallbackHandle::WorldAudio(handle));
+            vm_ref.record_handle(&h, DomainCallbackHandle::WorldAudio(handle), None)?;
             Ok(handle.raw())
         })?,
     )?;
@@ -1607,7 +1619,7 @@ fn build_world_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
             let handle = with_world(&host_cb, |w| {
                 w.register_quest_stage_hook(priority.unwrap_or(0), cb)
             })?;
-            vm_ref.record_handle(DomainCallbackHandle::World(handle));
+            vm_ref.record_handle(&host_cb, DomainCallbackHandle::World(handle), Some(token))?;
             Ok(handle.raw())
         })?,
     )?;
@@ -1644,7 +1656,7 @@ fn build_world_domain(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
             let handle = with_world(&host_cb, |w| {
                 w.register_demon_door_hook(priority.unwrap_or(0), cb)
             })?;
-            vm_ref.record_handle(DomainCallbackHandle::World(handle));
+            vm_ref.record_handle(&host_cb, DomainCallbackHandle::World(handle), Some(token))?;
             Ok(handle.raw())
         })?,
     )?;

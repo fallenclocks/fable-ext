@@ -249,6 +249,14 @@ impl ConfigUiDocument {
 
     /// Loads `<mod_dir>/config.ui.toml`; `Ok(None)` when the mod ships none.
     pub fn load(mod_dir: &Path) -> Result<Option<Self>, ConfigUiError> {
+        Self::load_source(mod_dir)?
+            .as_deref()
+            .map(Self::from_toml_str)
+            .transpose()
+    }
+
+    /// Reads the original UI source under the runtime size limit for schema validation.
+    pub fn load_source(mod_dir: &Path) -> Result<Option<String>, ConfigUiError> {
         let path = mod_dir.join(CONFIG_UI_FILE_NAME);
         match read_file_bounded(&path, MAX_CONFIG_FILE_BYTES) {
             Ok(bytes) => {
@@ -256,7 +264,7 @@ impl ConfigUiDocument {
                     path: path.clone(),
                     source: io::Error::new(io::ErrorKind::InvalidData, e),
                 })?;
-                Self::from_toml_str(&text).map(Some)
+                Ok(Some(text))
             }
             Err(ReadBoundedError::Io(source)) if source.kind() == io::ErrorKind::NotFound => {
                 Ok(None)

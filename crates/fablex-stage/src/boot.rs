@@ -194,7 +194,7 @@ pub struct BootConfig {
     /// `lua.throttle_slow_mods`: throttle slow mods (`true`) or only warn (`false`).
     pub lua_throttle_slow_mods: bool,
     /// `lifecycle.save_dir`: the game's save folder (`%VAR%` expanded), used to find
-    /// the save file when the save/load hooks have no `path_arg`.
+    /// the file just written when the save hook has no `path_arg`. Never identifies a load.
     pub lifecycle_save_dir: Option<String>,
     /// `cosave.orphan_keep_saves`: saves an uninstalled mod's co-save data is kept for.
     pub cosave_orphan_keep_saves: u64,
@@ -616,6 +616,78 @@ mod tests {
         );
         assert!(!marker.exists(), "one-shot marker must be deleted on read");
         assert_eq!(consume_safe_mode_once(tmp.path()), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn recovery_launcher_requests_no_mods_without_overwriting_files() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mods = tmp.path().join("Møds & (test) !PATH! %PATH% ' $");
+        fs::create_dir(&mods).unwrap();
+        let name = "Start-FableExt-SafeMode.cmd";
+        let launcher = mods.join(name);
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../scripts/release")
+                .join(name),
+            &launcher,
+        )
+        .unwrap();
+        let config = mods.join("_config");
+        let marker = config.join(SAFE_MODE_ONCE_FILE);
+        let sibling = mods.join("keep.txt");
+        fs::write(&sibling, "keep").unwrap();
+
+        let run = |success: bool| {
+            let output = Command::new("cmd.exe")
+                .raw_arg(r#"/d /v:off /s /c ""%FX_TEST_LAUNCHER%"""#)
+                .env("FX_TEST_LAUNCHER", &launcher)
+                .env("ERRORLEVEL", "0")
+                .current_dir(tmp.path())
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let message = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(
+                output.status.code(),
+                Some(i32::from(!success)),
+                "{output:?}"
+            );
+            assert_eq!(
+                message.contains("Requested the next FableExt start"),
+                success
+            );
+            assert_eq!(message.contains("FX-W081 entry for no_mods"), success);
+            if success {
+                assert!(message.contains("Back up saves and co-saves together"));
+                assert!(message.contains("separate save slot"));
+                assert!(message.contains("does not update mod data"));
+            } else {
+                assert!(message.contains("Check write permissions"));
+                assert!(message.contains("existing _config"));
+            }
+            assert!(!tmp.path().join("_config").exists());
+            assert_eq!(fs::read_to_string(&sibling).unwrap(), "keep");
+        };
+
+        fs::write(&config, "blocked").unwrap();
+        run(false);
+        assert_eq!(fs::read_to_string(&config).unwrap(), "blocked");
+        fs::remove_file(&config).unwrap();
+
+        run(true);
+        assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
+        run(false);
+        assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
+        assert_eq!(consume_safe_mode_once(&mods), Some(BootSafeMode::NoMods));
+        assert_eq!(consume_safe_mode_once(&mods), None);
+
+        fs::write(&marker, "no_native").unwrap();
+        run(false);
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "no_native");
     }
 
     #[test]

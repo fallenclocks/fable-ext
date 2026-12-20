@@ -53,6 +53,8 @@ pub(crate) struct ActorState {
 /// An actor event waiting for Lua delivery, with what filters need.
 #[derive(Debug, Clone)]
 struct QueuedEvent {
+    // Empty on first dispatch. Only IDs survive a deferral, never handlers or VMs.
+    remaining: Vec<u64>,
     event: ActorEvent,
     tags: Arc<Vec<String>>,
 }
@@ -376,6 +378,7 @@ impl CharacterRuntime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push_back(QueuedEvent {
+                    remaining: Vec::new(),
                     event: ActorEvent {
                         kind: ActorEventKind::AppearanceChanged,
                         handle,
@@ -464,7 +467,11 @@ impl CharacterRuntime {
                         .map(|c| Arc::new(c.tag_names))
                 })
                 .unwrap_or_default();
-            queued.push(QueuedEvent { event: ev, tags });
+            queued.push(QueuedEvent {
+                event: ev,
+                tags,
+                remaining: Vec::new(),
+            });
         }
         self.queue
             .lock()
@@ -475,13 +482,23 @@ impl CharacterRuntime {
 
     /// Delivers queued actor events to the bus until `budget` is spent (at least one per call;
     /// a zero budget delivers everything). Returns how many were delivered.
-    pub fn deliver(&self, bus: &EventBus, start: Instant, budget: Duration) -> usize {
+    pub fn deliver(
+        &self,
+        bus: &EventBus,
+        start: Instant,
+        budget: Duration,
+        blocked: impl Fn(&str) -> bool,
+    ) -> usize {
+        let mut deferred = Vec::new();
         let mut delivered = 0usize;
         loop {
-            if delivered > 0 && !budget.is_zero() && start.elapsed() >= budget {
+            if (delivered > 0 || !deferred.is_empty())
+                && !budget.is_zero()
+                && start.elapsed() >= budget
+            {
                 break;
             }
-            let Some(q) = self
+            let Some(mut q) = self
                 .queue
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -490,14 +507,43 @@ impl CharacterRuntime {
                 break;
             };
             let ev = &q.event;
-            let _ = bus.emit_actor(ev.kind.topic(), &q, || {
-                json!({
-                    "actor": ev.handle.to_raw(),
-                    "id": ev.id,
-                    "template": ev.template_id,
-                })
-            });
-            delivered += 1;
+            let mut remaining = Vec::new();
+            let _ = bus.emit_actor_when(
+                ev.kind.topic(),
+                &q,
+                || {
+                    json!({
+                        "actor": ev.handle.to_raw(),
+                        "id": ev.id,
+                        "template": ev.template_id,
+                    })
+                },
+                |id, owner| {
+                    // Subscriptions are appended in registration order, but IDs may
+                    // be allocated concurrently. Search the sorted retry set.
+                    if !q.remaining.is_empty() && q.remaining.binary_search(&id).is_err() {
+                        return false;
+                    }
+                    if blocked(owner) {
+                        remaining.push(id);
+                        return false;
+                    }
+                    true
+                },
+            );
+            if remaining.is_empty() {
+                delivered += 1;
+            } else {
+                remaining.sort_unstable();
+                q.remaining = remaining;
+                deferred.push(q);
+            }
+        }
+        if !deferred.is_empty() {
+            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            for event in deferred.into_iter().rev() {
+                queue.push_front(event);
+            }
         }
         self.inner().stats.events_delivered += delivered as u64;
         delivered
@@ -505,6 +551,7 @@ impl CharacterRuntime {
 
     /// Forgets per-actor state (a save is being loaded; every actor reloads).
     pub fn reset_actors(&self) {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let mut inner = self.inner();
         inner.actors.clear();
         inner.pending.clear();

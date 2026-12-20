@@ -314,6 +314,7 @@ pub struct SaveDirMatcher {
 const IGNORED_SUFFIXES: &[&[u8]] = &[
     b".fablex",
     b".fablex.pending",
+    b".fablex.pending.unread",
     b".fablex.unread",
     b".tmp",
     b".corrupt",
@@ -686,6 +687,16 @@ mod tests {
             obs.observe_wide(&w(r"C:\Users\Hero\Saves\slot1.fablex.pending"), true),
             None
         );
+        for suffix in [
+            "FABLEX.PENDING.UNREAD",
+            "recovery.fablex.unread",
+            "fablex.corrupt",
+            "tmp",
+        ] {
+            let path = w(&format!(r"C:\Users\Hero\Saves\slot1.{suffix}"));
+            assert_eq!(obs.observe_wide(&path, true), None);
+            assert_eq!(obs.observe_wide(&path, false), None);
+        }
         assert_eq!(
             obs.observe_wide(&w(r"C:\Users\Hero\Other\slot1.sav"), true),
             None

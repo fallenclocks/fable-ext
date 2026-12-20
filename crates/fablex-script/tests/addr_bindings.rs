@@ -629,3 +629,52 @@ fn lua_hook_refuses_seam_reserved_target_and_names_the_seam() {
     assert!(msg.contains("fablex.pipeline"), "{msg}");
     assert_eq!(fake.hook_count(), 0);
 }
+
+#[test]
+fn retired_owner_address_hook_cannot_charge_replacement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAddressing::default());
+    let host = Arc::new(ScriptHost::with_mock_bridge());
+    host.set_addressing(Some(fake.clone() as Arc<dyn Addressing>));
+    let m = script_mod(
+        tmp.path(),
+        "probe",
+        &["player.get_health"],
+        r#"fablex.addr.hook("player.get_health", function()
+            fablex.events.emit("replace", {})
+            return 7
+        end)"#,
+    );
+    host.load_resolved_mods(&[m], None);
+    let weak = Arc::downgrade(&host);
+    let calls = Arc::new(Mutex::new(0));
+    let seen = calls.clone();
+    host.event_bus()
+        .subscribe(
+            "external",
+            "replace",
+            Arc::new(move |_, _| {
+                let mut count = seen.lock().unwrap();
+                *count += 1;
+                if *count == 1 {
+                    weak.upgrade().unwrap().reload_mod("probe").unwrap();
+                }
+            }),
+        )
+        .unwrap();
+    let fire = || fake.call_i64(0x1_4000_1000, [0; 4], &|_| 5);
+    assert_eq!(fire(), 5);
+    assert_eq!(*calls.lock().unwrap(), 1);
+    host.run_frame(0.016);
+    assert!(host
+        .frame_stats()
+        .iter()
+        .filter(|s| s.mod_id == "probe")
+        .all(|s| s.hook_calls == 0 && s.runs == 0));
+    assert_eq!(fire(), 7);
+    host.run_frame(0.016);
+    assert!(host
+        .frame_stats()
+        .iter()
+        .any(|s| s.mod_id == "probe" && s.hook_calls == 1));
+}

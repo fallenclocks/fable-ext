@@ -192,6 +192,18 @@ impl EventBus {
         subject: &dyn ActorSubject,
         payload: impl FnOnce() -> JsonValue,
     ) -> Result<usize, EventEmitError> {
+        self.emit_actor_when(topic, subject, payload, |_, _| true)
+    }
+
+    /// Gate matching subscriptions individually so a deferred actor notification
+    /// can resume without replaying it to listeners that already received it.
+    pub(crate) fn emit_actor_when(
+        &self,
+        topic: &str,
+        subject: &dyn ActorSubject,
+        payload: impl FnOnce() -> JsonValue,
+        mut ready: impl FnMut(u64, &str) -> bool,
+    ) -> Result<usize, EventEmitError> {
         if topic.trim().is_empty() {
             return Err(EventEmitError::EmptyTopic);
         }
@@ -209,7 +221,9 @@ impl EventBus {
         let mut payload = Some(payload);
         let mut count = 0usize;
         for sub in snapshot.iter() {
-            if sub.filter.as_ref().is_some_and(|f| !f.matches(subject)) {
+            if sub.filter.as_ref().is_some_and(|f| !f.matches(subject))
+                || !ready(sub.id, &sub.mod_id)
+            {
                 continue;
             }
             let p = built.get_or_insert_with(|| {

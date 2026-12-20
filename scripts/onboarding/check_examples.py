@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 import tomllib
@@ -89,7 +90,9 @@ def load_gallery() -> list[dict]:
 
 def build(mod_dir: Path, kind: str | None) -> None:
     if kind == "cargo":
-        run(["cargo", "build", "--manifest-path", mod_dir / "Cargo.toml"])
+        # Only this example tracks Cargo.lock. Fail instead of rewriting it during onboarding.
+        locked = ["--locked"] if mod_dir == EXAMPLES / "first-rust-mod" else []
+        run(["cargo", "build", *locked, "--manifest-path", mod_dir / "Cargo.toml"])
     elif kind == "cmake":
         build_dir = mod_dir / "build"
         run(["cmake", "-S", mod_dir, "-B", build_dir])
@@ -123,6 +126,95 @@ def check_cpp_wrapper() -> None:
         run(["ctest", "--test-dir", build_dir, "-C", "Debug", "--output-on-failure"])
 
 
+def check_first_run(fablex: Path, mock: Path) -> None:
+    """Paste the printed first command with only an unpacked SDK available."""
+    windows = os.name == "nt"
+    shell = shutil.which("pwsh" if windows else "sh")
+    if not shell:
+        fail("PowerShell 7 on Windows or sh on Unix is required for the first-run test")
+    with tempfile.TemporaryDirectory(prefix="fablex-first-") as tmp:
+        root = Path(tmp)
+        sdk = root / "SDK [1] ' & $test 雪"
+        mods = root / "mod’s [2] ' ; $(echo test) & café"
+        sdk.mkdir()
+        cli = Path(shutil.copy2(fablex, sdk))
+        shutil.copy2(mock, sdk)
+        env = os.environ.copy()
+        env.pop("FABLEX_MOCK", None)
+        env["PATH"] = str(root / "no-global-tools")
+        created = subprocess.run(
+            [cli, "new", "campfire", "--lang", "lua", "--dir", mods.name],
+            cwd=root, env=env, check=True, capture_output=True, encoding="utf-8", timeout=60,
+        )
+        lines = created.stdout.splitlines()
+        label = "Next (PowerShell 7):" if windows else "Next (sh):"
+        first = lines[lines.index(label) + 1]
+        if "--frames 120" not in first or "--watch" in first:
+            fail("the printed first command must finish without user input")
+        args = ["-NoProfile", "-NonInteractive", "-Command"] if windows else ["-c"]
+        # Run from a different directory so a relative path cannot pass by chance.
+        result = subprocess.run(
+            [shell, *args, first], cwd=mods, env=env, capture_output=True,
+            encoding="utf-8", errors="replace", timeout=60,
+        )
+        log = result.stdout + result.stderr
+        if result.returncode or not all(s in log for s in ("Hello from campfire!", "The world is ready.", "PASS")):
+            fail(f"printed command failed: {first}\n{log}")
+        print("PASS  printed first run from an unpacked SDK", flush=True)
+
+
+def stage_starter(mod_dir: Path, kind: str) -> None:
+    """Stage a release build explicitly. Unix tests declare the actual host library."""
+    manifest = mod_dir / "manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    declared = Path(data["tiers"]["plugins"][0])
+    stem = declared.stem
+    extension = ".dll" if os.name == "nt" else ".dylib" if sys.platform == "darwin" else ".so"
+    if kind == "cargo":
+        target = mod_dir / "target"
+        run(["cargo", "build", "--release", "--manifest-path", mod_dir / "Cargo.toml",
+             "--target-dir", target])
+        filename = ("" if os.name == "nt" else "lib") + stem + extension
+        source = target / "release" / filename
+    else:
+        build_dir = mod_dir / "build"
+        run(["cmake", "-S", mod_dir, "-B", build_dir, "-DCMAKE_BUILD_TYPE=Release"])
+        run(["cmake", "--build", build_dir, "--config", "Release"])
+        source = build_dir / "Release" / (stem + extension)
+        if not source.is_file():  # Single-configuration generators.
+            source = build_dir / (stem + extension)
+    if os.name != "nt":
+        declared = declared.with_name(source.name)
+        data["tiers"]["plugins"] = [declared.as_posix()]
+        manifest.write_text(json.dumps(data), encoding="utf-8")
+    shutil.copyfile(source, mod_dir / declared)
+
+
+def check_archives(fablex: Path, mod_dir: Path, expect: list[str]) -> None:
+    """Only extracted files are visible to the mock's mod-relative plugin search."""
+    for fomod in (False, True):
+        with tempfile.TemporaryDirectory(prefix="fablex-install-") as tmp:
+            root = Path(tmp)
+            archive = root / "starter.zip"
+            command: list[str | Path] = [fablex, "pack", mod_dir, "--out", archive]
+            if fomod:
+                command.append("--fomod")
+            run(command)
+            with zipfile.ZipFile(archive) as bundle:
+                if ("fomod/ModuleConfig.xml" in bundle.namelist()) != fomod:
+                    fail(f"unexpected installer layout in {archive}")
+                bundle.extractall(root)
+            installed = root / mod_dir.name
+            for folder in ("target", "build"):
+                if (installed / folder).exists():
+                    fail(f"development output leaked into {archive}")
+            manifest = json.loads((installed / "manifest.json").read_text(encoding="utf-8"))
+            for entry in manifest["tiers"].get("plugins", []):
+                if (installed / entry).read_bytes() != (mod_dir / entry).read_bytes():
+                    fail(f"packaged plugin differs from staged library: {entry}")
+            mock_run(fablex, installed, expect, 10)
+
+
 def check_scaffolds(fablex: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="fablex-scaffolds-") as tmp:
         root = Path(tmp)
@@ -137,8 +229,11 @@ def check_scaffolds(fablex: Path) -> None:
                 cmd += ["--sdk-path", REPO]
             run(cmd)
             mod_dir = root / mod_id
-            build(mod_dir, kind)
-            mock_run(fablex, mod_dir, [f"Hello from {mod_id}!", "The world is ready."], 10)
+            expected = [f"Hello from {mod_id}!", "The world is ready."]
+            if kind:
+                stage_starter(mod_dir, kind)
+            mock_run(fablex, mod_dir, expected, 10)
+            check_archives(fablex, mod_dir, expected)
         print("\n== fablex check over all scaffolds", flush=True)
         run([fablex, "check", root])
         check_assistant_loop(fablex, root / "hello_lua")
@@ -273,6 +368,7 @@ def main() -> None:
     if (args.examples or both) and not args.only:
         check_cpp_wrapper()
     if (args.scaffolds or both) and not args.only:
+        check_first_run(fablex, mock)
         check_scaffolds(fablex)
     print("\nPASS  every example and scaffold built and ran in the mock game")
 

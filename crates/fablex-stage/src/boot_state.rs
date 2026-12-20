@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -137,6 +137,137 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()
     Ok(())
 }
 
+#[derive(Serialize, Deserialize)]
+struct RecoveryBoundary {
+    cutoff_ms: u64,
+    recovery_open: bool,
+}
+
+/// Keep the latest no-mods boot independently of last_boot.json. A later normal
+/// boot must not mistake a recovery save for the completion of an earlier snapshot.
+/// Aging the marker out is unsafe: pairing compares two file times.
+pub(crate) fn recovery_boundary(
+    mods_dir: &Path,
+    mode: BootSafeMode,
+) -> std::io::Result<Option<u64>> {
+    recovery_boundary_with_timeout(mods_dir, mode, Duration::from_millis(250))
+}
+
+fn recovery_boundary_with_timeout(
+    mods_dir: &Path,
+    mode: BootSafeMode,
+    lock_timeout: Duration,
+) -> std::io::Result<Option<u64>> {
+    use std::io::{Error, ErrorKind};
+
+    let dir = mods_dir.join("_runtime");
+    fs::create_dir_all(&dir)?;
+    let path = dir.join("recovery_boundary.json");
+    // Lock a stable file, never the destination replaced by rename. All readers
+    // take the same lock. A nonempty lock file survives an interrupted update,
+    // even if the first marker could not be created. Closing releases the OS lock.
+    let unsafe_flag = dir.join("recovery_boundary.unsafe");
+    let lock = acquire_boundary_lock(&dir, mode, lock_timeout).inspect_err(|_| {
+        // The primary sentinel is unavailable. Never clear this independent
+        // fallback automatically, even if another writer finishes successfully.
+        if mode == BootSafeMode::NoMods {
+            if let Ok(flag) = fs::File::create_new(&unsafe_flag) {
+                let _ = flag.sync_all();
+                #[cfg(unix)]
+                let _ = fs::File::open(&dir).and_then(|dir| dir.sync_all());
+            }
+        }
+    })?;
+    if unsafe_flag.try_exists()? {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "recovery_boundary.unsafe is present",
+        ));
+    }
+    let previous = match fs::File::open(&path) {
+        Ok(file) => {
+            let marker = serde_json::from_reader::<_, RecoveryBoundary>(file)?;
+            if marker.cutoff_ms == 0 {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "zero recovery timestamp",
+                ));
+            }
+            marker
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => RecoveryBoundary {
+            cutoff_ms: 0,
+            recovery_open: false,
+        },
+        Err(err) => return Err(err),
+    };
+    let recovery_open = mode == BootSafeMode::NoMods;
+    if !recovery_open && !previous.recovery_open {
+        return Ok((previous.cutoff_ms > 0).then_some(previous.cutoff_ms));
+    }
+
+    // Close the interval exactly once. This excludes snapshots dated during
+    // recovery without suppressing later ordinary interrupted saves.
+    if !recovery_open {
+        lock.set_len(1)?;
+        lock.sync_all()?;
+    }
+    let cutoff = previous.cutoff_ms.max(fablex_sdk::unix_now_ms());
+    let marker = RecoveryBoundary {
+        cutoff_ms: cutoff,
+        recovery_open,
+    };
+    let next = dir.join("recovery_boundary.next");
+    {
+        let mut file = fs::File::create_new(&next)?;
+        serde_json::to_writer(&mut file, &marker)?;
+        file.sync_all()?;
+    }
+    fs::rename(next, path)?;
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    lock.set_len(0)?;
+    lock.sync_all()?;
+    Ok(Some(cutoff))
+}
+
+fn acquire_boundary_lock(
+    dir: &Path,
+    mode: BootSafeMode,
+    lock_timeout: Duration,
+) -> std::io::Result<fs::File> {
+    use std::io::{Error, ErrorKind};
+    use std::time::Instant;
+
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("recovery_boundary.lock"))?;
+    let start = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < lock_timeout => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    if lock.metadata()?.len() != 0 {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "unfinished recovery marker update",
+        ));
+    }
+    if mode == BootSafeMode::NoMods {
+        lock.set_len(1)?;
+        lock.sync_all()?;
+    }
+    Ok(lock)
+}
+
 /// Records the start of a Stage 0 boot attempt and checks whether the automatic boot-loop
 /// guard should activate (`#277`).
 ///
@@ -232,6 +363,125 @@ pub fn build_commit_hash() -> Option<String> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn recovery_boundary_survives_normal_boots_and_clock_rollback() {
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path();
+        let marker = mods.join("_runtime/recovery_boundary.json");
+        let read = |mode| recovery_boundary(mods, mode).unwrap();
+        assert_eq!(read(BootSafeMode::Off), None);
+        assert_eq!(read(BootSafeMode::NoNative), None);
+        assert!(!marker.exists());
+        fs::create_dir(marker.with_extension("json.tmp")).unwrap();
+        let first = read(BootSafeMode::NoMods).unwrap();
+        assert!(first > 0);
+        let closed = read(BootSafeMode::Off).unwrap();
+        assert!(closed >= first);
+        assert_eq!(read(BootSafeMode::Off), Some(closed));
+        let future = u64::MAX - 1;
+        fs::write(
+            &marker,
+            serde_json::to_vec(&RecoveryBoundary {
+                cutoff_ms: future,
+                recovery_open: true,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(read(BootSafeMode::NoMods), Some(future));
+        assert_eq!(read(BootSafeMode::NoNative), Some(future));
+        for broken in ["", "0", "broken"] {
+            fs::write(&marker, broken).unwrap();
+            assert!(recovery_boundary(mods, BootSafeMode::Off).is_err());
+        }
+    }
+
+    #[test]
+    fn recovery_boundary_serializes_writers_and_readers() {
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path();
+        let first = recovery_boundary(mods, BootSafeMode::NoMods).unwrap();
+        // Exercise serialization independently of the Stage 0 latency budget.
+        // On busy CI disks, queued sync_all calls can take longer than a boot waits.
+        const WORKERS: usize = 8;
+        let start = &std::sync::Barrier::new(WORKERS);
+        let newest = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..WORKERS)
+                .map(|i| {
+                    scope.spawn(move || {
+                        let mode = if i % 2 == 0 {
+                            BootSafeMode::Off
+                        } else {
+                            BootSafeMode::NoMods
+                        };
+                        start.wait();
+                        let cutoff =
+                            recovery_boundary_with_timeout(mods, mode, Duration::from_secs(30))
+                                .unwrap();
+                        assert!(cutoff >= first);
+                        cutoff
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|w| w.join().unwrap())
+                .max()
+                .unwrap()
+        });
+        let marker: RecoveryBoundary = serde_json::from_reader(
+            fs::File::open(mods.join("_runtime/recovery_boundary.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(Some(marker.cutoff_ms), newest);
+        // If the last writer opened recovery, the first normal boot closes it.
+        let closed = recovery_boundary(mods, BootSafeMode::Off).unwrap();
+        if marker.recovery_open {
+            assert!(closed >= newest);
+        } else {
+            assert_eq!(closed, newest);
+        }
+        assert_eq!(recovery_boundary(mods, BootSafeMode::Off).unwrap(), closed);
+    }
+
+    #[test]
+    fn held_recovery_lock_is_bounded_and_only_recovery_marks_the_restart_unsafe() {
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path();
+        let dir = mods.join("_runtime");
+        fs::create_dir_all(&dir).unwrap();
+        let lock = fs::File::create(dir.join("recovery_boundary.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let flag = dir.join("recovery_boundary.unsafe");
+        std::thread::scope(|scope| {
+            let (done, watchdog) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                // Release even if a regression blocks the boot on a blocking lock.
+                let result = watchdog.recv_timeout(std::time::Duration::from_secs(5));
+                drop(lock);
+                result.unwrap();
+            });
+            assert!(recovery_boundary(mods, BootSafeMode::Off).is_err());
+            assert!(!flag.exists());
+            assert!(recovery_boundary(mods, BootSafeMode::NoMods).is_err());
+            assert!(flag.is_file());
+            done.send(()).unwrap();
+        });
+        assert!(recovery_boundary(mods, BootSafeMode::Off).is_err());
+    }
+
+    #[test]
+    fn interrupted_recovery_update_remains_unsafe_across_restart() {
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path();
+        let blocked = mods.join("_runtime/recovery_boundary.next");
+        fs::create_dir_all(&blocked).unwrap();
+        assert!(recovery_boundary(mods, BootSafeMode::NoMods).is_err());
+        fs::remove_dir(blocked).unwrap();
+        assert!(recovery_boundary(mods, BootSafeMode::Off).is_err());
+        assert!(recovery_boundary(mods, BootSafeMode::NoMods).is_err());
+    }
 
     #[test]
     fn two_unfinished_starts_trip_guard_and_one_good_frame_clears_it() {

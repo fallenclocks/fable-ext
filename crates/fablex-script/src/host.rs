@@ -1222,18 +1222,28 @@ impl ScriptHost {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
 
-        // Actor events: core work now, Lua delivery within the frame budget.
-        self.pump_actor_events();
-        // Morph transitions advance on frame time; changed actors go to the engine.
-        for msg in self.shared.morphs.tick(dt_seconds) {
-            self.shared.record_log("fablex-morphs", "warn", msg);
-        }
         with_frame_mode(|| {
+            // Actor events: core work now, Lua delivery within the frame budget.
+            self.pump_actor_events();
+            // Morph transitions advance on frame time; changed actors go to the engine.
+            for msg in self.shared.morphs.tick(dt_seconds) {
+                self.shared.record_log("fablex-morphs", "warn", msg);
+            }
             self.announce_time_skips();
-            report.actor_events_delivered =
-                self.shared
-                    .character
-                    .deliver(&self.shared.event_bus, start, settings.budget);
+            report.actor_events_delivered = self.shared.character.deliver(
+                &self.shared.event_bus,
+                start,
+                settings.budget,
+                |owner| {
+                    crate::sandbox::frame_has_overrun()
+                        && self
+                            .vms
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get(owner)
+                            .is_some_and(|vm| vm.quota.frame_blocked())
+                },
+            );
             let mut ctx = HookContext::tick(dt_seconds);
             self.dispatch_hook(&HookPoint::Tick, &mut ctx);
 
@@ -1259,7 +1269,7 @@ impl ScriptHost {
                     continue;
                 }
                 let has_tick = matches!(
-                    vm.lua.globals().get::<Value>("on_tick"),
+                    vm.lua.globals().raw_get::<Value>("on_tick"),
                     Ok(Value::Function(_))
                 );
                 if !has_tick && !Self::has_other_frame_work(&vm, now) {
@@ -1269,6 +1279,13 @@ impl ScriptHost {
                     let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
                     let m = fs.mod_state(mod_id);
                     m.pending_dt += dt;
+                    if vm.quota.frame_blocked() {
+                        if has_tick {
+                            m.miss_tick(frame_no, dt, false);
+                        }
+                        m.stats.deferred += 1;
+                        continue;
+                    }
                     if !m.throttle_allows_run() {
                         if has_tick {
                             m.miss_tick(frame_no, dt, true);
@@ -1291,9 +1308,20 @@ impl ScriptHost {
                 ran_any = true;
                 report.mods_run += 1;
                 let weak = Arc::downgrade(&vm);
+                let mut tick_attempted = false;
                 self.shared.invoke_mod_callback(&weak, |v| {
-                    run_mod_frame(&self.shared, v, pending_dt, now)
+                    run_mod_frame(&self.shared, v, pending_dt, now, &mut tick_attempted)
                 });
+                if !vm.alive.load(Ordering::Acquire) {
+                    continue;
+                }
+                if has_tick && !tick_attempted && vm.quota.frame_blocked() {
+                    let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
+                    let m = fs.mod_state(mod_id);
+                    m.pending_dt += pending_dt;
+                    m.miss_tick(frame_no, dt, false);
+                    m.stats.deferred += 1;
+                }
             }
             let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             fs.cursor = first_deferred.unwrap_or(0);
@@ -1339,7 +1367,12 @@ impl ScriptHost {
                     report.events.push(ev);
                 }
             }
+            // Nested delivery may report the same trip at several boundaries.
+            let mut charged = std::collections::BTreeSet::new();
             for mod_id in overruns {
+                if !charged.insert(mod_id.clone()) {
+                    continue;
+                }
                 let (action, strikes) = fs.mod_state(&mod_id).record_overrun(frame_no);
                 let quarantined = matches!(action, SupervisorAction::Quarantine { .. });
                 match action {
@@ -1736,8 +1769,18 @@ impl ScriptHost {
     }
 
     fn teardown_existing_vm(&self, mod_id: &str) {
-        // An address hook can run between frames. Its pending charge belongs
-        // to the outgoing VM, even if the replacement has the same mod ID.
+        // Reload can occur between callbacks in one frame. Pending costs and
+        // strikes belong to the outgoing VM even when the mod ID is reused.
+        self.shared
+            .frame_costs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(mod_id);
+        self.shared
+            .soft_overruns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|owner| owner != mod_id);
         self.shared
             .hook_costs
             .lock()
@@ -2066,10 +2109,24 @@ fn collect_entry_scripts(spec: &RegisteredModSpec) -> Result<Vec<(String, String
 /// Runs inside one quota call, so all of it shares the mod's per-tick instruction limit.
 /// Timers are taken one at a time, so if the limit stops the frame early the rest stay
 /// scheduled for the next frame.
-fn run_mod_frame(shared: &HostShared, v: &ModVmHandle, dt: f64, now: u64) -> mlua::Result<()> {
+fn run_mod_frame(
+    shared: &HostShared,
+    v: &ModVmHandle,
+    dt: f64,
+    now: u64,
+    tick_attempted: &mut bool,
+) -> mlua::Result<()> {
     crate::lua_windows::deliver_window_events(v)?;
-    if let Value::Function(on_tick) = v.lua.globals().get::<Value>("on_tick")? {
+    if !v.alive.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if let Value::Function(on_tick) = v.lua.globals().raw_get::<Value>("on_tick")? {
+        v.quota.begin_scheduled_call()?;
+        *tick_attempted = true;
         let result = on_tick.call::<()>(dt);
+        if !v.alive.load(Ordering::Acquire) {
+            return Ok(());
+        }
         {
             let mut frame = shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             let stats = &mut frame.mod_state(&v.mod_id).stats;
@@ -2081,6 +2138,7 @@ fn run_mod_frame(shared: &HostShared, v: &ModVmHandle, dt: f64, now: u64) -> mlu
     }
 
     loop {
+        v.quota.begin_scheduled_call()?;
         let next = v
             .scheduler
             .lock()
@@ -2101,6 +2159,9 @@ fn run_mod_frame(shared: &HostShared, v: &ModVmHandle, dt: f64, now: u64) -> mlu
             v.release_lua_value(token);
         }
         func.call::<()>(())?;
+        if !v.alive.load(Ordering::Acquire) {
+            return Ok(());
+        }
     }
 
     let tasks = v
@@ -2109,6 +2170,7 @@ fn run_mod_frame(shared: &HostShared, v: &ModVmHandle, dt: f64, now: u64) -> mlu
         .unwrap_or_else(|e| e.into_inner())
         .due_tasks(now);
     for work in tasks {
+        v.quota.begin_scheduled_call()?;
         let DueWork::Task { id, token } = work else {
             continue;
         };
@@ -2130,6 +2192,7 @@ fn run_mod_frame(shared: &HostShared, v: &ModVmHandle, dt: f64, now: u64) -> mlu
             finish(v);
             continue;
         }
+        v.quota.before_resume()?;
         let yielded = match thread.resume::<MultiValue>(()) {
             Ok(values) => values,
             Err(err) => {
@@ -2137,6 +2200,9 @@ fn run_mod_frame(shared: &HostShared, v: &ModVmHandle, dt: f64, now: u64) -> mlu
                 return Err(err);
             }
         };
+        if !v.alive.load(Ordering::Acquire) {
+            return Ok(());
+        }
         if thread.status() == ThreadStatus::Resumable {
             let wait_us = match yielded.into_iter().next() {
                 Some(Value::Number(secs)) if secs.is_finite() && secs > 0.0 => {
