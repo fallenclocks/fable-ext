@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -150,6 +150,14 @@ pub(crate) fn recovery_boundary(
     mods_dir: &Path,
     mode: BootSafeMode,
 ) -> std::io::Result<Option<u64>> {
+    recovery_boundary_with_timeout(mods_dir, mode, Duration::from_millis(250))
+}
+
+fn recovery_boundary_with_timeout(
+    mods_dir: &Path,
+    mode: BootSafeMode,
+    lock_timeout: Duration,
+) -> std::io::Result<Option<u64>> {
     use std::io::{Error, ErrorKind};
 
     let dir = mods_dir.join("_runtime");
@@ -159,7 +167,7 @@ pub(crate) fn recovery_boundary(
     // take the same lock. A nonempty lock file survives an interrupted update,
     // even if the first marker could not be created. Closing releases the OS lock.
     let unsafe_flag = dir.join("recovery_boundary.unsafe");
-    let lock = acquire_boundary_lock(&dir, mode).inspect_err(|_| {
+    let lock = acquire_boundary_lock(&dir, mode, lock_timeout).inspect_err(|_| {
         // The primary sentinel is unavailable. Never clear this independent
         // fallback automatically, even if another writer finishes successfully.
         if mode == BootSafeMode::NoMods {
@@ -223,9 +231,13 @@ pub(crate) fn recovery_boundary(
     Ok(Some(cutoff))
 }
 
-fn acquire_boundary_lock(dir: &Path, mode: BootSafeMode) -> std::io::Result<fs::File> {
+fn acquire_boundary_lock(
+    dir: &Path,
+    mode: BootSafeMode,
+    lock_timeout: Duration,
+) -> std::io::Result<fs::File> {
     use std::io::{Error, ErrorKind};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     let lock = fs::OpenOptions::new()
         .read(true)
@@ -237,7 +249,7 @@ fn acquire_boundary_lock(dir: &Path, mode: BootSafeMode) -> std::io::Result<fs::
     loop {
         match lock.try_lock() {
             Ok(()) => break,
-            Err(fs::TryLockError::WouldBlock) if start.elapsed() < Duration::from_millis(250) => {
+            Err(fs::TryLockError::WouldBlock) if start.elapsed() < lock_timeout => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(err) => return Err(err.into()),
@@ -390,8 +402,12 @@ mod tests {
         let tmp = tempdir().unwrap();
         let mods = tmp.path();
         let first = recovery_boundary(mods, BootSafeMode::NoMods).unwrap();
+        // Exercise serialization independently of the Stage 0 latency budget.
+        // On busy CI disks, queued sync_all calls can take longer than a boot waits.
+        const WORKERS: usize = 8;
+        let start = &std::sync::Barrier::new(WORKERS);
         let newest = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..8)
+            let workers: Vec<_> = (0..WORKERS)
                 .map(|i| {
                     scope.spawn(move || {
                         let mode = if i % 2 == 0 {
@@ -399,7 +415,10 @@ mod tests {
                         } else {
                             BootSafeMode::NoMods
                         };
-                        let cutoff = recovery_boundary(mods, mode).unwrap();
+                        start.wait();
+                        let cutoff =
+                            recovery_boundary_with_timeout(mods, mode, Duration::from_secs(30))
+                                .unwrap();
                         assert!(cutoff >= first);
                         cutoff
                     })
@@ -411,9 +430,18 @@ mod tests {
                 .max()
                 .unwrap()
         });
+        let marker: RecoveryBoundary = serde_json::from_reader(
+            fs::File::open(mods.join("_runtime/recovery_boundary.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(Some(marker.cutoff_ms), newest);
         // If the last writer opened recovery, the first normal boot closes it.
         let closed = recovery_boundary(mods, BootSafeMode::Off).unwrap();
-        assert!(closed >= newest);
+        if marker.recovery_open {
+            assert!(closed >= newest);
+        } else {
+            assert_eq!(closed, newest);
+        }
         assert_eq!(recovery_boundary(mods, BootSafeMode::Off).unwrap(), closed);
     }
 
