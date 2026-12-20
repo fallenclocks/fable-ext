@@ -903,7 +903,7 @@ fn run_with_mods(
         leases: Arc::clone(host.leases()),
         morphs: Arc::clone(host.morphs()),
         pipelines: Arc::clone(host.pipelines()),
-        interop_state: crate::native_interop::NativeInteropState::default(),
+        interop_state: crate::native_interop::NativeInteropState::with_save_policy(&host),
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
         actuator: Some(Arc::new(move |mod_id, name, args| {
             host_for_act.actuate(mod_id, name, args)

@@ -1585,18 +1585,120 @@ mod tests {
         });
     }
 
+    fn assert_quest_save_writable(host: &fablex_script::ScriptHost) {
+        assert!(!host.is_save_disabled("quest_mod"));
+        runtime::with_native_api_for_test(|api| {
+            let scoped = api.cosave_for("quest_mod").unwrap();
+            scoped.set("control", b"ok").unwrap();
+            assert!(scoped.delete("control").unwrap());
+            let actor = scoped.actor(77).unwrap();
+            actor.set("mood", b"calm").unwrap();
+            assert!(actor.delete("mood").unwrap());
+        });
+        host.exec_in_mod(
+            "quest_mod",
+            "writes",
+            r#"
+            local actor = fablex.cosave.actor(77)
+            actor.set('mood', 'calm')
+            assert(actor.delete('mood'))
+            fablex.cosave.set('control', 'ok')
+            assert(fablex.cosave.delete('control'))
+        "#,
+        )
+        .unwrap();
+    }
+
+    fn assert_quest_save_protected(host: &fablex_script::ScriptHost) {
+        assert!(host.is_save_disabled("quest_mod"));
+        host.morphs()
+            .load_channels_for_tests(&[("height", 0.0, 1.0)], &["quest_mod"]);
+        let before = host.cosave().lock().unwrap().clone();
+        runtime::with_native_api_for_test(|api| {
+            let api = api.with_mod_id("quest_mod").unwrap();
+            let scoped = api.cosave().unwrap();
+            let actor = scoped.actor(77).unwrap();
+            assert_eq!(scoped.get("stage").unwrap().unwrap(), br#""v3_endgame""#);
+            assert_eq!(actor.get("mood").unwrap().unwrap(), br#""alert""#);
+            for err in [
+                scoped.set("stage", b"overwrite").unwrap_err(),
+                scoped.delete("stage").unwrap_err(),
+                actor.set("mood", b"overwrite").unwrap_err(),
+                actor.delete("mood").unwrap_err(),
+                api.morph_set(77, "height", 0.5, Default::default())
+                    .unwrap_err(),
+                api.morph_clear(77, Some("height")).unwrap_err(),
+            ] {
+                assert_eq!(
+                    err.to_status(),
+                    fablex_abi::FablexStatus::ErrPermissionDenied
+                );
+            }
+            let reply = api
+                .actuate("SetWorldFlag", r#"{"flag":"quest_mod:done","value":true}"#)
+                .unwrap();
+            let result: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(result["reason"], "suspended");
+        });
+        host.exec_in_mod(
+            "quest_mod",
+            "top_level",
+            r#"
+            local function denied(fn, ...)
+                local ok, err = pcall(fn, ...)
+                assert(not ok and string.find(tostring(err), 'disabled for this save', 1, true))
+            end
+            local actor = fablex.cosave.actor(77)
+            denied(fablex.cosave.set, 'stage', 'overwrite')
+            denied(fablex.cosave.delete, 'stage')
+            denied(actor.set, 'mood', 'overwrite')
+            denied(actor.delete, 'mood')
+            assert(actor.get('mood') == 'alert')
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            *host.cosave().lock().unwrap(),
+            before,
+            "including pending journal entries"
+        );
+        runtime::with_native_api_for_test(|api| {
+            let other = api.cosave_for("other_mod").unwrap();
+            other.set("control", b"ok").unwrap();
+            assert!(other.delete("control").unwrap());
+        });
+    }
+
     #[test]
     fn cosave_schema_downgrade_disables_mod_for_save_and_preserves_parked_data() {
-        run_isolated("stage_cosave_schema_downgrade", || {
-            let tmp = tempdir().unwrap();
-            let mods_dir = tmp.path().join("FableExtMods");
-            let saves = tmp.path().join("saves");
-            fs::create_dir_all(&saves).unwrap();
+        run_isolated("cosave_downgrade_fablex", || {
+            check_cosave_schema_downgrade("fablex");
+        });
+    }
 
-            let write_mod_with_schema = |schema: u32| {
-                let dir = mods_dir.join("quest_mod");
-                fs::create_dir_all(dir.join("scripts")).unwrap();
-                fs::write(
+    #[test]
+    fn sledgehammer_cosave_schema_downgrade_preserves_parked_data() {
+        run_isolated("cosave_downgrade_sledgehammer", || {
+            check_cosave_schema_downgrade("sledgehammer");
+        });
+    }
+
+    fn check_cosave_schema_downgrade(runtime_name: &str) {
+        let tmp = tempdir().unwrap();
+        let mods_dir = tmp.path().join("FableExtMods");
+        fs::create_dir_all(mods_dir.join("_config")).unwrap();
+        fs::write(
+            mods_dir.join("_config/fablex.toml"),
+            format!("[core]\nruntime = \"{runtime_name}\"\n[cosave]\norphan_keep_saves = 0\nparked_bytes_max = 1\n"),
+        )
+        .unwrap();
+        let saves = tmp.path().join("saves");
+        fs::create_dir_all(&saves).unwrap();
+
+        let write_mod_with_schema = |schema: u32| {
+            let dir = mods_dir.join("quest_mod");
+            fs::create_dir_all(dir.join("scripts")).unwrap();
+            fs::write(
                     dir.join("manifest.json"),
                     serde_json::json!({
                         "schema_version": 1,
@@ -1605,90 +1707,149 @@ mod tests {
                         "version": format!("{schema}.0.0"),
                         "author": "Test",
                         "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
-                        "cosave": { "schema": schema },
+                        "cosave": { "schema": schema, "migrations": if schema == 4 {
+                            serde_json::json!([{"from":3,"to":4,"ops":[{"op":"transform_number","key":"stage","scale":2}]}])
+                        } else { serde_json::json!([]) } },
                         "tiers": { "scripts": ["scripts/main.lua"] }
                     })
                     .to_string(),
                 )
                 .unwrap();
-                fs::write(
+            fs::write(
                     dir.join("scripts/main.lua"),
                     "LOADS = 0\nSAVES = 0\nSTAGE = ''\n\
                      function on_save() SAVES = SAVES + 1; fablex.cosave.set('stage', STAGE) end\n\
                      function on_load() LOADS = LOADS + 1; STAGE = fablex.cosave.get('stage') or '' end\n",
                 )
                 .unwrap();
-            };
+        };
 
-            let save = saves.join("hero.sav");
-            fs::write(&save, b"save written with schema v3").unwrap();
+        let save = saves.join("hero.sav");
+        fs::write(&save, b"save written with schema v3").unwrap();
 
-            // 1. Save written by schema version 3.
-            write_mod_with_schema(3);
-            let _ = shutdown_runtime();
-            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
-            let host = active_script_host().unwrap();
-            host.exec_in_mod("quest_mod", "set_v3", "STAGE = 'v3_endgame'")
-                .unwrap();
-            let sidecar = notify_game_saved(&save).unwrap();
-            let saved_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
-            assert_eq!(saved_store.mod_schema_version("quest_mod"), Some(3));
-            shutdown_runtime();
+        // 1. Save written by schema version 3.
+        write_mod_with_schema(3);
+        let _ = shutdown_runtime();
+        bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        let host = active_script_host().unwrap();
+        host.exec_in_mod(
+            "quest_mod",
+            "set_v3",
+            "STAGE = 'v3_endgame'; fablex.cosave.actor(77).set('mood', 'alert')",
+        )
+        .unwrap();
+        let sidecar = notify_game_saved(&save).unwrap();
+        let saved_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
+        assert_eq!(saved_store.mod_schema_version("quest_mod"), Some(3));
+        shutdown_runtime();
 
-            // 2. Downgrade mod to schema version 2 and load the v3 save.
-            write_mod_with_schema(2);
-            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
-            let host = active_script_host().unwrap();
-            notify_game_loaded(&save).unwrap();
-            assert!(
-                host.save_disabled_mods().contains("quest_mod"),
-                "downgraded mod must be disabled for this save"
-            );
-            assert_eq!(
-                host.eval_json_in_mod("quest_mod", "check", "return {LOADS, STAGE}")
-                    .unwrap(),
-                serde_json::json!([0, ""]),
-                "downgraded mod's on_load must not run"
-            );
-            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
-            assert!(log.contains("FX-E409"), "expected FX-E409 in log");
+        // 2. Downgrade mod to schema version 2 and load the v3 save.
+        write_mod_with_schema(2);
+        bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        let host = active_script_host().unwrap();
+        notify_game_loaded(&save).unwrap();
+        assert!(
+            host.save_disabled_mods().contains("quest_mod"),
+            "downgraded mod must be disabled for this save"
+        );
+        assert_eq!(
+            host.eval_json_in_mod("quest_mod", "check", "return {LOADS, STAGE}")
+                .unwrap(),
+            serde_json::json!([0, ""]),
+            "downgraded mod's on_load must not run"
+        );
+        let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+        assert!(log.contains("FX-E409"), "expected FX-E409 in log");
 
-            // Saving again while downgraded must keep the v3 data parked and schema_version == 3.
-            fs::write(&save, b"save written while v2 disabled").unwrap();
-            let sidecar2 = notify_game_saved(&save).unwrap();
-            assert_eq!(
-                host.eval_json_in_mod("quest_mod", "saves", "return SAVES")
-                    .unwrap(),
-                serde_json::json!(0),
-                "downgraded mod's on_save must not run"
-            );
-            let parked_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar2).unwrap();
-            assert!(parked_store.is_mod_parked("quest_mod"));
-            assert_eq!(parked_store.mod_schema_version("quest_mod"), Some(3));
-            assert_eq!(
-                parked_store
-                    .scoped("quest_mod")
-                    .unwrap()
-                    .get_json::<String>("stage")
-                    .unwrap()
-                    .as_deref(),
-                Some("v3_endgame")
-            );
-            shutdown_runtime();
+        assert_quest_save_protected(&host);
 
-            // 3. Upgrade back to schema version 3: mod re-enables and reads its preserved data!
-            write_mod_with_schema(3);
-            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
-            let host = active_script_host().unwrap();
-            notify_game_loaded(&save).unwrap();
-            assert!(!host.save_disabled_mods().contains("quest_mod"));
-            assert_eq!(
-                host.eval_json_in_mod("quest_mod", "restored", "return {LOADS, STAGE}")
-                    .unwrap(),
-                serde_json::json!([1, "v3_endgame"])
-            );
-            shutdown_runtime();
-        });
+        // Keep the same VM and native host while switching A -> fresh B -> A.
+        let fresh = saves.join("fresh.sav");
+        fs::write(&fresh, b"fresh save without a sidecar").unwrap();
+        notify_game_loaded(&fresh).unwrap();
+        assert_quest_save_writable(&host);
+        notify_game_loaded(&save).unwrap();
+        assert_quest_save_protected(&host);
+        assert_eq!(
+            host.eval_json_in_mod("quest_mod", "loads", "return LOADS")
+                .unwrap(),
+            serde_json::json!(1),
+            "only the fresh save should have run on_load"
+        );
+
+        // Saving again while downgraded must keep the v3 data parked and schema_version == 3.
+        fs::write(&save, b"save written while v2 disabled").unwrap();
+        let sidecar2 = notify_game_saved(&save).unwrap();
+        assert_eq!(
+            host.eval_json_in_mod("quest_mod", "saves", "return SAVES")
+                .unwrap(),
+            serde_json::json!(0),
+            "downgraded mod's on_save must not run"
+        );
+        let parked_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar2).unwrap();
+        assert!(parked_store.is_mod_parked("quest_mod"));
+        assert_eq!(parked_store.mod_schema_version("quest_mod"), Some(3));
+        assert_eq!(
+            parked_store
+                .scoped("quest_mod")
+                .unwrap()
+                .actor(77)
+                .unwrap()
+                .get_json::<String>("mood")
+                .unwrap()
+                .as_deref(),
+            Some("alert")
+        );
+        assert_eq!(
+            parked_store
+                .scoped("quest_mod")
+                .unwrap()
+                .get_json::<String>("stage")
+                .unwrap()
+                .as_deref(),
+            Some("v3_endgame")
+        );
+        shutdown_runtime();
+
+        // 3. Upgrade back to schema version 3: mod re-enables and reads its preserved data!
+        write_mod_with_schema(3);
+        bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        let host = active_script_host().unwrap();
+        notify_game_loaded(&save).unwrap();
+        assert!(!host.save_disabled_mods().contains("quest_mod"));
+        assert_eq!(
+            host.eval_json_in_mod("quest_mod", "restored", "return {LOADS, STAGE}")
+                .unwrap(),
+            serde_json::json!([1, "v3_endgame"])
+        );
+        // The saved ledger still carries the parked bit until the next sweep.
+        assert_quest_save_writable(&host);
+        shutdown_runtime();
+
+        // 4. The v4 migration expects a number but the saved stage is a string.
+        write_mod_with_schema(4);
+        bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        notify_game_loaded(&save).unwrap();
+        assert_quest_save_protected(&active_script_host().unwrap());
+        fs::write(&save, b"save after failed migration").unwrap();
+        let sidecar = notify_game_saved(&save).unwrap();
+        let after = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
+        assert!(after.is_mod_parked("quest_mod"));
+        assert_eq!(after.mod_schema_version("quest_mod"), Some(3));
+        let data = after.scoped("quest_mod").unwrap();
+        assert_eq!(
+            data.get_json::<String>("stage").unwrap().as_deref(),
+            Some("v3_endgame")
+        );
+        assert_eq!(
+            data.actor(77)
+                .unwrap()
+                .get_json::<String>("mood")
+                .unwrap()
+                .as_deref(),
+            Some("alert")
+        );
+        shutdown_runtime();
     }
 
     #[test]

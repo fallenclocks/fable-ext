@@ -633,6 +633,7 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                 },
             );
             let json_val = lua_to_json(&value)?;
+            host_set.ensure_save_writable(&mod_id)?;
             let mut guard = host_set.cosave.lock().unwrap_or_else(|e| e.into_inner());
             let mut scoped = guard
                 .scoped_mut(&mod_id)
@@ -671,6 +672,7 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                     arg: 0,
                 },
             );
+            host_del.ensure_save_writable(&mod_id)?;
             let mut guard = host_del.cosave.lock().unwrap_or_else(|e| e.into_inner());
             let mut scoped = guard
                 .scoped_mut(&mod_id)
@@ -805,6 +807,7 @@ fn build_actor_cosave_table(
             };
             let key = key.to_str()?.to_owned();
             let json = lua_to_json(&value.unwrap_or(Value::Nil))?;
+            h.ensure_save_writable(&m)?;
             let mut guard = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
             let mut scoped = guard.scoped_mut(&m).map_err(|e| cosave_err("set", e))?;
             let mut view = scoped.actor(actor).map_err(|e| cosave_err("set", e))?;
@@ -829,6 +832,7 @@ fn build_actor_cosave_table(
             ensure_not_in_pure_phase("fablex.cosave.actor:delete")
                 .map_err(LuaError::RuntimeError)?;
             let key = last_string_arg(&args, "delete")?;
+            h.ensure_save_writable(&m)?;
             let mut guard = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
             let mut scoped = guard.scoped_mut(&m).map_err(|e| cosave_err("delete", e))?;
             let removed = scoped

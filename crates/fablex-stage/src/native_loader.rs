@@ -1248,6 +1248,12 @@ unsafe extern "C" fn host_cosave_set(
         ) else {
             return FablexStatus::ErrInvalidArg;
         };
+        if fablex_sdk::validate_cosave_slug(key_str).is_err() {
+            return FablexStatus::ErrInvalidArg;
+        }
+        if ctx.interop_state.save_disabled(mod_str) {
+            return FablexStatus::ErrPermissionDenied;
+        }
         let mut store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut scoped) = store.scoped_mut(mod_str) else {
             return FablexStatus::ErrInvalidArg;
@@ -1275,6 +1281,12 @@ unsafe extern "C" fn host_cosave_delete(
         else {
             return FablexStatus::ErrInvalidArg;
         };
+        if fablex_sdk::validate_cosave_slug(key_str).is_err() {
+            return FablexStatus::ErrInvalidArg;
+        }
+        if ctx.interop_state.save_disabled(mod_str) {
+            return FablexStatus::ErrPermissionDenied;
+        }
         let mut store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut scoped) = store.scoped_mut(mod_str) else {
             return FablexStatus::ErrInvalidArg;

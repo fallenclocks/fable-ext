@@ -30,6 +30,7 @@ const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
 /// Per-context interop and thread-affinity state for native plugins.
 #[derive(Debug, Default)]
 pub struct NativeInteropState {
+    save_policy: Option<std::sync::Weak<fablex_script::ScriptHost>>,
     /// Active frame/callback thread allowed to invoke non-thread-safe `FablexHostApi` calls.
     pub(crate) owner_thread: Mutex<Option<ThreadId>>,
     /// The mod whose `fablex_plugin_entry` / `on_register` is running (`provide_interface`
@@ -42,6 +43,21 @@ pub struct NativeInteropState {
 }
 
 impl NativeInteropState {
+    pub(crate) fn with_save_policy(host: &Arc<fablex_script::ScriptHost>) -> Self {
+        Self {
+            save_policy: Some(Arc::downgrade(host)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn save_disabled(&self, mod_id: &str) -> bool {
+        self.save_policy.as_ref().is_some_and(|policy| {
+            policy
+                .upgrade()
+                .is_none_or(|host| host.is_save_disabled(mod_id))
+        })
+    }
+
     /// Records the current OS thread as the active frame/callback owner.
     pub(crate) fn bind_current_thread(&self) {
         *self.owner_thread.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -391,6 +407,12 @@ pub(crate) unsafe extern "C" fn host_cosave_actor_set(
         ) else {
             return FablexStatus::ErrInvalidArg;
         };
+        if actor_id == 0 || fablex_sdk::validate_cosave_slug(key_str).is_err() {
+            return FablexStatus::ErrInvalidArg;
+        }
+        if ctx.interop_state.save_disabled(mod_str) {
+            return FablexStatus::ErrPermissionDenied;
+        }
         let mut store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
         let result = store
             .scoped_mut(mod_str)
@@ -424,6 +446,12 @@ pub(crate) unsafe extern "C" fn host_cosave_actor_delete(
         else {
             return FablexStatus::ErrInvalidArg;
         };
+        if actor_id == 0 || fablex_sdk::validate_cosave_slug(key_str).is_err() {
+            return FablexStatus::ErrInvalidArg;
+        }
+        if ctx.interop_state.save_disabled(mod_str) {
+            return FablexStatus::ErrPermissionDenied;
+        }
         let mut store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
         match store
             .scoped_mut(mod_str)
