@@ -19,28 +19,37 @@ use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 pub(crate) const QUOTA_SENTINEL: &str = "__FABLEX_FX_E402_QUOTA__";
 
 thread_local! {
-    /// Set while the host runs per-frame Lua work, so the outermost call on this thread
-    /// uses the smaller per-tick instruction limit.
-    static FRAME_MODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Zero outside frame delivery. Nested dispatch inherits the current frame.
+    static FRAME_MODE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static FRAME_OVERRUN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `f` with per-frame quota rules: any outermost mod call started inside it gets the
-/// mod's `max_instructions_per_tick` limit, and going over is a soft trip (see
-/// [`QuotaState::take_soft_trip`]) instead of a quarantine.
+/// Give every owner's callbacks in this frame a shared allowance.
 pub(crate) fn with_frame_mode<R>(f: impl FnOnce() -> R) -> R {
-    struct Reset(bool);
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    if in_frame_mode() {
+        return f();
+    }
+    struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            FRAME_MODE.with(|m| m.set(self.0));
+            FRAME_MODE.set(0);
+            FRAME_OVERRUN.set(false);
         }
     }
-    let _reset = Reset(FRAME_MODE.with(|m| m.replace(true)));
+    let _reset = Reset;
+    FRAME_MODE.set(NEXT.fetch_add(1, Ordering::Relaxed));
     f()
 }
 
 /// True while [`with_frame_mode`] is active on this thread.
 pub(crate) fn in_frame_mode() -> bool {
-    FRAME_MODE.with(std::cell::Cell::get)
+    FRAME_MODE.get() != 0
+}
+
+/// Avoid consulting the list of blocked owners on ordinary actor notifications.
+pub(crate) fn frame_has_overrun() -> bool {
+    FRAME_OVERRUN.get()
 }
 
 static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -63,10 +72,10 @@ pub(crate) struct QuotaState {
     pub max_instructions_per_tick: u64,
     /// Hard wall-clock time limit per run in milliseconds (`0` = disabled; `F-45`).
     pub max_run_ms: u64,
-    /// Limit of the current outermost call: per-call, or per-tick inside frame work.
-    pub call_limit: AtomicU64,
-    /// True while the current outermost call is per-frame work.
-    pub frame_call: AtomicBool,
+    /// Charge only the outermost call. Nested callbacks already contribute to its counter.
+    frame_epoch: AtomicU64,
+    frame_spent: AtomicU64,
+    blocked_epoch: AtomicU64,
     pub step: u32,
     pub active_calls: AtomicUsize,
     pub instructions: AtomicU64,
@@ -97,8 +106,9 @@ impl QuotaState {
             max_instructions,
             max_instructions_per_tick,
             max_run_ms: u64::from(limits.max_run_ms.unwrap_or(0)),
-            call_limit: AtomicU64::new(max_instructions),
-            frame_call: AtomicBool::new(false),
+            frame_epoch: AtomicU64::new(0),
+            frame_spent: AtomicU64::new(0),
+            blocked_epoch: AtomicU64::new(0),
             step,
             active_calls: AtomicUsize::new(0),
             instructions: AtomicU64::new(0),
@@ -138,27 +148,72 @@ impl QuotaState {
         self.tripped_memory.store(true, Ordering::Release);
     }
 
-    /// Instruction limit of the current call (the per-call limit outside any call).
-    #[inline]
-    pub fn current_limit(&self) -> u64 {
-        if self.active_calls.load(Ordering::Acquire) > 0 {
-            self.call_limit.load(Ordering::Acquire)
-        } else {
-            self.max_instructions
+    /// A soft trip stops further delivery until the next frame, even after
+    /// the callback guard has consumed the error.
+    pub fn frame_blocked(&self) -> bool {
+        let epoch = FRAME_MODE.get();
+        epoch != 0 && self.blocked_epoch.load(Ordering::Acquire) == epoch
+    }
+
+    /// The scheduler shares one wall-clock guard for its batch, but each
+    /// top-level scheduled callback has a separate hard instruction limit.
+    /// Never reset a caller's counter from a nested Lua call.
+    pub fn begin_scheduled_call(&self) -> LuaResult<()> {
+        if self.is_tripped() {
+            return Err(self.instruction_error(""));
+        }
+        if self.active_calls.load(Ordering::Acquire) == 1 {
+            self.commit_instructions();
+        }
+        Ok(())
+    }
+
+    fn commit_instructions(&self) {
+        let spent = self.instructions.swap(0, Ordering::AcqRel);
+        if spent > 0 && in_frame_mode() {
+            self.frame_spent.fetch_add(spent, Ordering::AcqRel);
         }
     }
 
-    /// Marks the current call as over its instruction limit: a soft trip for per-frame
-    /// work under the per-tick limit, a hard (quarantining) trip otherwise.
-    pub fn trip_instruction_limit(&self) {
-        let soft = self.active_calls.load(Ordering::Acquire) > 0
-            && self.frame_call.load(Ordering::Acquire)
-            && self.call_limit.load(Ordering::Acquire) < self.max_instructions;
-        if soft {
-            self.tripped_tick.store(true, Ordering::Release);
-        } else {
-            self.trip_instructions();
+    // Lua hook counters are independent for every coroutine. Reserve the
+    // unobserved tail per resume. Scale the interval down for tight budgets
+    // (already capped by the hard limit), reserving at most 63 instructions.
+    fn coroutine_step(&self) -> u32 {
+        (self.max_instructions_per_tick / 512).clamp(1, 64) as u32
+    }
+
+    pub fn before_resume(&self) -> LuaResult<()> {
+        if self.is_tripped() || !self.charge(u64::from(self.coroutine_step() - 1)) {
+            return Err(self.instruction_error(" before resuming coroutine"));
         }
+        Ok(())
+    }
+
+    /// The VM hook and host-side string matcher draw from the same counters.
+    /// Hard per-call exhaustion wins if one charge crosses both limits.
+    pub fn charge(&self, steps: u64) -> bool {
+        let total = self
+            .instructions
+            .fetch_add(steps, Ordering::AcqRel)
+            .saturating_add(steps);
+        if total > self.max_instructions {
+            self.trip_instructions();
+            return false;
+        }
+        let epoch = FRAME_MODE.get();
+        if epoch != 0
+            && self
+                .frame_spent
+                .load(Ordering::Acquire)
+                .saturating_add(total)
+                > self.max_instructions_per_tick
+        {
+            self.blocked_epoch.store(epoch, Ordering::Release);
+            FRAME_OVERRUN.set(true);
+            self.tripped_tick.store(true, Ordering::Release);
+            return false;
+        }
+        true
     }
 
     /// Error raised when the current call is over its instruction limit.
@@ -185,6 +240,11 @@ impl QuotaState {
             || self.tripped_memory.load(Ordering::Acquire)
         {
             return false;
+        }
+        // A nested handler must propagate the trip without clearing it under
+        // its caller (including Lua pcall). Only the outer guard consumes it.
+        if self.active_calls.load(Ordering::Acquire) > 0 {
+            return self.tripped_tick.load(Ordering::Acquire);
         }
         self.tripped_tick.swap(false, Ordering::AcqRel)
     }
@@ -215,21 +275,16 @@ impl QuotaState {
     pub fn enter_call(&self) -> QuotaCallGuard<'_> {
         let prev_depth = self.active_calls.fetch_add(1, Ordering::AcqRel);
         if prev_depth == 0 {
-            let frame = FRAME_MODE.with(std::cell::Cell::get);
+            let epoch = FRAME_MODE.get();
+            if epoch != 0 && self.frame_epoch.load(Ordering::Acquire) != epoch {
+                self.frame_epoch.store(epoch, Ordering::Release);
+                self.frame_spent.store(0, Ordering::Release);
+            }
             self.instructions.store(0, Ordering::Release);
             self.call_start_ns
                 .store(monotonic_now_ns(), Ordering::Release);
             self.tripped_slow_run.store(false, Ordering::Release);
             self.invalid_call_reported.store(false, Ordering::Release);
-            self.frame_call.store(frame, Ordering::Release);
-            self.call_limit.store(
-                if frame {
-                    self.max_instructions_per_tick
-                } else {
-                    self.max_instructions
-                },
-                Ordering::Release,
-            );
         }
         QuotaCallGuard { quota: self }
     }
@@ -239,15 +294,72 @@ pub(crate) struct QuotaCallGuard<'a> {
     quota: &'a QuotaState,
 }
 
+#[test]
+fn coroutine_sampling_scales_with_the_smaller_instruction_limit() {
+    for (tick, hard, expected) in [
+        (1, 1, 1),
+        (5000, 100_000, 9),
+        (100_000, 5000, 9),
+        (u64::MAX, u64::MAX, 64),
+    ] {
+        let quota = QuotaState::new(&LuaLimits {
+            max_instructions_per_tick: tick,
+            max_instructions_per_call: hard,
+            ..Default::default()
+        });
+        assert_eq!(quota.coroutine_step(), expected);
+        assert!(quota.coroutine_step() <= quota.step);
+        let _guard = quota.enter_call();
+        quota.before_resume().unwrap();
+        assert_eq!(
+            quota.instructions.load(Ordering::Acquire),
+            u64::from(expected - 1)
+        );
+    }
+    assert_eq!(QuotaState::new(&LuaLimits::default()).coroutine_step(), 64);
+}
+
+#[test]
+fn equal_limits_distinguish_nested_call_from_cumulative_frame_work() {
+    let limits = LuaLimits {
+        max_instructions_per_call: 5000,
+        max_instructions_per_tick: 5000,
+        ..Default::default()
+    };
+    let quota = QuotaState::new(&limits);
+    with_frame_mode(|| {
+        {
+            let _outer = quota.enter_call();
+            assert!(quota.charge(2000));
+            let _nested = quota.enter_call();
+            assert!(quota.charge(1000));
+        }
+        {
+            let _next = quota.enter_call();
+            assert!(quota.charge(2000));
+            assert!(!quota.charge(1));
+        }
+        assert!(quota.take_soft_trip());
+        assert!(quota.frame_blocked());
+    });
+    assert!(!quota.frame_blocked());
+    with_frame_mode(|| {
+        assert!(!frame_has_overrun());
+        {
+            let _call = quota.enter_call();
+            assert!(quota.charge(5000));
+            assert!(!quota.charge(1));
+        }
+        assert!(!quota.take_soft_trip());
+        assert!(quota.is_tripped());
+    });
+}
+
 impl Drop for QuotaCallGuard<'_> {
     fn drop(&mut self) {
         let prev = self.quota.active_calls.fetch_sub(1, Ordering::AcqRel);
         if prev <= 1 {
-            self.quota.instructions.store(0, Ordering::Release);
-            self.quota.frame_call.store(false, Ordering::Release);
-            self.quota
-                .call_limit
-                .store(self.quota.max_instructions, Ordering::Release);
+            self.quota.commit_instructions();
         }
     }
 }
@@ -261,7 +373,7 @@ pub(crate) fn install_thread_quota_hook_on_lua(
     let triggers = HookTriggers::new().every_nth_instruction(quota.step);
     let q = Arc::clone(quota);
     lua.set_hook(triggers, move |lua_ref, _debug| {
-        quota_hook_tick(lua_ref, &q)
+        quota_hook_tick(lua_ref, &q, q.step)
     })
 }
 
@@ -269,14 +381,14 @@ pub(crate) fn install_thread_quota_hook_on_thread(
     thread: &Thread,
     quota: &Arc<QuotaState>,
 ) -> LuaResult<()> {
-    let triggers = HookTriggers::new().every_nth_instruction(quota.step);
+    let triggers = HookTriggers::new().every_nth_instruction(quota.coroutine_step());
     let q = Arc::clone(quota);
     thread.set_hook(triggers, move |lua_ref, _debug| {
-        quota_hook_tick(lua_ref, &q)
+        quota_hook_tick(lua_ref, &q, q.coroutine_step())
     })
 }
 
-fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState) -> LuaResult<VmState> {
+fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState, step: u32) -> LuaResult<VmState> {
     let mem_cap = q.memory_limit();
     if q.tripped_memory.load(Ordering::Acquire) {
         return Err(LuaError::MemoryError(format!(
@@ -306,10 +418,7 @@ fn quota_hook_tick(lua_ref: &Lua, q: &QuotaState) -> LuaResult<VmState> {
                 return Err(q.slow_run_error());
             }
         }
-        let step = u64::from(q.step);
-        let prev = q.instructions.fetch_add(step, Ordering::AcqRel);
-        if prev.saturating_add(step) > q.call_limit.load(Ordering::Acquire) {
-            q.trip_instruction_limit();
+        if !q.charge(u64::from(step)) {
             return Err(q.instruction_error(""));
         }
     }
@@ -664,6 +773,7 @@ pub(crate) fn create_sandboxed_lua(
 
         let q_resume = Arc::clone(quota);
         let resume_fn = lua.create_function(move |lua_ref, args: MultiValue| {
+            q_resume.before_resume()?;
             let res = orig_resume.call::<MultiValue>(args);
             check_quota_after_protected(lua_ref, &q_resume)?;
             res
@@ -1008,6 +1118,51 @@ pub(crate) fn json_to_lua(lua: &Lua, val: &JsonValue) -> LuaResult<Value> {
                 tbl.raw_set(k.as_str(), json_to_lua(lua, v)?)?;
             }
             Ok(Value::Table(tbl))
+        }
+    }
+}
+
+/// Compare hook cadence using real Lua threads, including creation and resume.
+/// Run with --release --lib measure_coroutine_quota_hooks -- --ignored --nocapture.
+#[test]
+#[ignore = "release timing experiment, not a correctness threshold"]
+fn measure_coroutine_quota_hooks() {
+    let lua = Lua::new();
+    let work = lua
+        .load("return function(n) local x=0 for i=1,n do x=x+i end return x end")
+        .eval::<Function>()
+        .unwrap();
+    for (tasks, iterations) in [(1, 45_000), (64, 100)] {
+        for step in [500, 64, 32, 16] {
+            let quota = Arc::new(QuotaState::new(&LuaLimits::default()));
+            let mut samples = Vec::new();
+            for _ in 0..101 {
+                let start = Instant::now();
+                with_frame_mode(|| {
+                    for _ in 0..tasks {
+                        let _guard = quota.enter_call();
+                        let thread = lua.create_thread(work.clone()).unwrap();
+                        let q = Arc::clone(&quota);
+                        thread
+                            .set_hook(
+                                HookTriggers::new().every_nth_instruction(step),
+                                move |lua, _| quota_hook_tick(lua, &q, step),
+                            )
+                            .unwrap();
+                        // Model the previous 500-step hook without a tail reservation.
+                        if step != 500 {
+                            assert!(quota.charge(u64::from(step - 1)));
+                        }
+                        assert_eq!(
+                            thread.resume::<i64>(iterations).unwrap(),
+                            iterations * (iterations + 1) / 2
+                        );
+                    }
+                });
+                samples.push(start.elapsed());
+            }
+            samples.sort_unstable();
+            eprintln!("{tasks} task(s) x {iterations} additions, hook every {step}: median {:?}, p95 {:?}", samples[50], samples[95]);
         }
     }
 }

@@ -33,16 +33,12 @@ impl<'a> QuotaBudget<'a> {
 impl StepBudget for QuotaBudget<'_> {
     fn charge(&mut self, steps: u64) -> bool {
         let q = self.quota;
-        let total = if q.active_calls.load(Ordering::Acquire) > 0 {
-            q.instructions
-                .fetch_add(steps, Ordering::AcqRel)
-                .saturating_add(steps)
-        } else {
-            self.local = self.local.saturating_add(steps);
-            self.local
-        };
-        if total > q.current_limit() {
-            q.trip_instruction_limit();
+        if q.active_calls.load(Ordering::Acquire) > 0 {
+            return q.charge(steps);
+        }
+        self.local = self.local.saturating_add(steps);
+        if self.local > q.max_instructions {
+            q.trip_instructions();
             return false;
         }
         true

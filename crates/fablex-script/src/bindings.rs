@@ -978,6 +978,7 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
     )?;
 
     let host_emit = Arc::clone(host);
+    let emitter_quota = Arc::clone(&vm.quota);
     tbl.raw_set(
         "emit",
         lua.create_function(move |_, (topic, payload): (String, Option<Value>)| {
@@ -999,6 +1000,9 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                         "{e} (MAX_EVENT_DISPATCH_DEPTH={MAX_EVENT_DISPATCH_DEPTH})"
                     ))
                 })?;
+            if emitter_quota.frame_blocked() {
+                return Err(emitter_quota.instruction_error(" during event dispatch"));
+            }
             Ok(count)
         })?,
     )?;
