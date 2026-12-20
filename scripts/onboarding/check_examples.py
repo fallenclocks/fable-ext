@@ -90,7 +90,9 @@ def load_gallery() -> list[dict]:
 
 def build(mod_dir: Path, kind: str | None) -> None:
     if kind == "cargo":
-        run(["cargo", "build", "--manifest-path", mod_dir / "Cargo.toml"])
+        # Only this example tracks Cargo.lock. Fail instead of rewriting it during onboarding.
+        locked = ["--locked"] if mod_dir == EXAMPLES / "first-rust-mod" else []
+        run(["cargo", "build", *locked, "--manifest-path", mod_dir / "Cargo.toml"])
     elif kind == "cmake":
         build_dir = mod_dir / "build"
         run(["cmake", "-S", mod_dir, "-B", build_dir])

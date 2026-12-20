@@ -68,8 +68,8 @@ Does Fable.exe import version.dll (directly or delay-loaded) and boot fablex_cor
 ```
 
 - **Did the proxy run at all?** `FableExtMods/_runtime/logs/proxy_boot.txt` says which DLL path `version.dll` tried, the Windows error if `fablex_core.dll` would not load, and whether `fablex_bootstrap` ran; `last_boot.json` says how far the core got. `fablex doctor` reads both and explains the error codes. If the proxy never wrote `proxy_boot.txt`, the game did not load it: go to the `winhttp.dll` branch.
-- **Third-party DLL coexistence:** Never replace `dxgi.dll` or `dinput8.dll`. If another mod or wrapper ships its own `version.dll` (or `winhttp.dll`), rename that third-party DLL to `version_chain.dll` (or `winhttp_chain.dll`) next to `Fable.exe` so `fablex-proxy` chains to it automatically.
-- **Steam restart guard:** If `steam_api_detected = true` and `Fable.exe` relaunches outside Mod Organizer 2's USVFS, verify `steam_appid.txt` / MO2 force-load configuration (see [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/)).
+- **Third-party DLL coexistence:** Never replace `dxgi.dll` or `dinput8.dll`. If another mod or wrapper ships its own `version.dll` (or `winhttp.dll`), leave it alone unless you verify its origin and its author supports chaining. Back it up and check the destination is empty before renaming it to `version_chain.dll` (or `winhttp_chain.dll`) next to `Fable.exe` so `fablex-proxy` chains to it automatically.
+- **Steam restart guard:** If `steam_api_detected = true` and `Fable.exe` relaunches outside Mod Organizer 2's USVFS, verify `steam_appid.txt` and the [one-time proxy installation](/getting-started/install-for-players/) (see [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/)).
 
 ### Decision Tree B: VFS Hook Strategy (`recommended_vfs_strategy`)
 
