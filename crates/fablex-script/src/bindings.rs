@@ -21,6 +21,7 @@ use crate::mod_config::{
 };
 use crate::runtime::{DomainCallbackHandle, HostShared, ModVmHandle};
 use crate::sandbox::{install_thread_quota_hook_on_thread, json_to_lua, lua_to_json};
+use crate::scheduler::Lifetime;
 
 /// Longest delay `fablex.after` / `fablex.every` / `fablex.wait` accept (one year).
 const MAX_SCHEDULE_SECONDS: f64 = 31_536_000.0;
@@ -32,6 +33,17 @@ fn seconds_to_us(fname: &str, seconds: f64) -> LuaResult<u64> {
         )));
     }
     Ok((seconds * 1_000_000.0).round() as u64)
+}
+
+fn schedule_lifetime(name: &str, scope: Value) -> LuaResult<Lifetime> {
+    match scope {
+        Value::Nil => Ok(Lifetime::Session),
+        Value::String(s) if s.as_bytes().as_ref() == b"session" => Ok(Lifetime::Session),
+        Value::String(s) if s.as_bytes().as_ref() == b"world" => Ok(Lifetime::World),
+        _ => Err(LuaError::RuntimeError(format!(
+            "{name}: scope must be 'session' or 'world'"
+        ))),
+    }
 }
 
 fn vm_gone() -> LuaError {
@@ -55,7 +67,8 @@ fn install_scheduler_bindings(
         let fname = format!("fablex.{name}");
         tbl.raw_set(
             name,
-            lua.create_function(move |_, (seconds, func): (f64, Function)| {
+            lua.create_function(move |_, (seconds, func, scope): (f64, Function, Value)| {
+                let lifetime = schedule_lifetime(&fname, scope)?;
                 let vm = weak_vm.upgrade().ok_or_else(vm_gone)?;
                 let delay = seconds_to_us(&fname, seconds)?;
                 vm.scheduler
@@ -70,7 +83,7 @@ fn install_scheduler_bindings(
                     .scheduler
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .add_timer(token, due, repeating.then_some(delay));
+                    .add_timer(token, due, repeating.then_some(delay), lifetime);
                 Ok(id)
             })?,
         )?;
@@ -80,7 +93,8 @@ fn install_scheduler_bindings(
     let host_task = Arc::clone(host);
     tbl.raw_set(
         "task",
-        lua.create_function(move |lua, func: Function| {
+        lua.create_function(move |lua, (func, scope): (Function, Value)| {
+            let lifetime = schedule_lifetime("fablex.task", scope)?;
             let vm = weak_vm.upgrade().ok_or_else(vm_gone)?;
             vm.scheduler
                 .lock()
@@ -99,7 +113,7 @@ fn install_scheduler_bindings(
                 .scheduler
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .add_task(token, now.saturating_add(1));
+                .add_task(token, now.saturating_add(1), lifetime);
             Ok(id)
         })?,
     )?;

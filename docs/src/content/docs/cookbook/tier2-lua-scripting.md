@@ -112,8 +112,12 @@ fablex.cancel(id)                                           -- changed our mind
 fablex.task(function()
   fablex.wait(3)                                            -- pause this task for 3 s
   fablex.log.info("done waiting")
-end)
+end, "world")
 ```
+
+**Choose a lifetime.** The last argument of `fablex.after`, `fablex.every` and `fablex.task` is optional. Use `"world"` when work captures an actor, a location or a save-specific value. Use `"session"` (the default) for work that should continue across loads. A session lasts for the mod's Lua VM. Unloading the mod or replacing its VM on hot reload discards both kinds of work. Each new call chooses its own scope, including calls inside another timer or task.
+
+Every load cancels existing world work before load callbacks, even when reloading the same slot or when no path is available. A standalone world-ready transition also starts a new world. The first ready after boot or a load completes that transition, so work created in `on_init` or `on_load` survives the matching ready. A notification that never reaches the world-ready hooks has no effect. Reloading a script replays lifecycle callbacks for that VM without changing worlds for other mods. `fablex.now()` keeps advancing across loads. Cancelling an expired handle returns `false`.
 
 - Nothing you schedule runs in the frame you scheduled it in; the earliest is the next frame.
 - A repeating timer that falls behind (a long frame, or your mod was throttled) fires once, not in a burst.

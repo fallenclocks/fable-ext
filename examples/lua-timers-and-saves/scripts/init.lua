@@ -9,7 +9,7 @@ fablex.log.info(("Visit number %d in this save"):format(visits))
 -- One-shot timer: runs once, half a second of game time from now.
 fablex.after(0.5, function()
   fablex.log.info("Half a second has passed")
-end)
+end, "session") -- Default: continues across loads until the VM is replaced or unloaded.
 
 -- Repeating timer: keep the id to stop it later.
 local beats = 0
@@ -22,7 +22,7 @@ heartbeat = fablex.every(0.25, function()
   end
 end)
 
--- Frame task: long work split across frames so no single frame stalls.
+-- World work stops on a load, even when returning to the same save.
 fablex.task(function()
   local total = 0
   for i = 1, 5 do
@@ -30,7 +30,7 @@ fablex.task(function()
     fablex.yield() -- continue next frame
   end
   fablex.log.info(("Task finished over several frames: total %d"):format(total))
-end)
+end, "world")
 
 -- Save hook: last chance to store state before the game writes its save.
 function on_save()
