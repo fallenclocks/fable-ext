@@ -100,6 +100,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-stage failed" }
           cargo build --release --locked -p fablex-cli
           if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-cli failed" }
+          # Slim player CLI (check, doctor, explain only; drops cbindgen, gltf, sledgehammer-scan, etc.).
+          cargo build --release --locked -p fablex-cli --no-default-features --target-dir target/player-cli
+          if ($LASTEXITCODE -ne 0) { throw "cargo build player fablex-cli failed" }
+          New-Item -ItemType Directory -Force -Path _stage_win64/player-bin, _stage_win64/symbols/player-cli | Out-Null
+          Copy-Item target/player-cli/release/fablex.exe _stage_win64/player-bin/fablex.exe -Force
+          Copy-Item target/player-cli/release/fablex.pdb _stage_win64/symbols/player-cli/fablex.pdb -Force
           # The mock game (`fablex run`) enables the mock engine bridge. Its own target dir keeps
           # that feature out of the fablex_core.dll shipped to players.
           cargo build --release --locked -p fablex-stage --features mockgame --bin fablex-mock --target-dir target/mockgame
@@ -119,6 +125,9 @@ jobs:
             _stage_win64/bin/version.dll _stage_win64/bin/winhttp.dll _stage_win64/bin/fablex_core.dll `
             _stage_win64/bin/fablex-crashwatch.exe _stage_win64/bin/fablex.exe _stage_win64/bin/fablex-mock.exe
           if ($LASTEXITCODE -ne 0) { throw "PE import / PDB guard failed" }
+          python scripts/release/check_pe_imports.py --require-pdb --pdb-dir _stage_win64/symbols/player-cli `
+            _stage_win64/player-bin/fablex.exe
+          if ($LASTEXITCODE -ne 0) { throw "PE import / PDB guard failed for player fablex.exe" }
 
       - name: Package Windows x64 release archives
         shell: pwsh
@@ -159,8 +168,8 @@ jobs:
           Copy-Item _stage_win64/bin/fablex_core.dll "$runtimeStage/FableExtMods/_bin/fablex_core.dll" -Force
           Copy-Item _stage_win64/bin/fablex-crashwatch.exe "$runtimeStage/FableExtMods/_bin/fablex-crashwatch.exe" -Force
           Copy-Item _stage_win64/bin/winhttp.dll "$runtimeStage/fallback-winhttp/winhttp.dll" -Force
-          # Players get the CLI too, for `fablex doctor` (the MO2 plugin also finds it in _bin).
-          Copy-Item _stage_win64/bin/fablex.exe "$runtimeStage/FableExtMods/_bin/fablex.exe" -Force
+          # Players get the slim CLI (`check`, `doctor`, `explain` only; MO2 also finds it in _bin).
+          Copy-Item _stage_win64/player-bin/fablex.exe "$runtimeStage/FableExtMods/_bin/fablex.exe" -Force
           # The ID table for the current game build, bundled so a fresh install needs one
           # download. It is a separate data file under its own name: the standalone ID-table
           # download (_bin/fablex-ids.json, addrlib-publish.yml) overrides it when newer, with

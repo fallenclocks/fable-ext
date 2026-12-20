@@ -8,19 +8,27 @@
 //! [`mod@gltf_in`], writes bytes through a pluggable [`mod@layout`], decodes them again and
 //! compares by value ([`mod@compare`]), and writes glTF with [`mod@gltf_out`].
 
+#[cfg(feature = "full-dev")]
 pub mod compare;
 pub mod decode;
 pub mod extra_bones;
+#[cfg(feature = "full-dev")]
 pub mod gltf_in;
+#[cfg(feature = "full-dev")]
 pub mod gltf_out;
+#[cfg(feature = "full-dev")]
 pub mod info;
 pub mod layout;
 pub mod lint;
 pub mod math;
 pub mod model;
+#[cfg(feature = "full-dev")]
 pub mod pipeline;
+#[cfg(feature = "full-dev")]
 pub mod sample;
+#[cfg(feature = "full-dev")]
 pub mod sidecar;
+#[cfg(feature = "full-dev")]
 pub mod survey;
 
 use std::fs;

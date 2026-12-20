@@ -22,51 +22,69 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// Scaffold a new FableExt mod: `--lang lua`, `--lang rust`, `--lang cpp`, or `--tier asset`.
+    #[cfg(feature = "full-dev")]
     New(NewArgs),
     /// Quick-check mods in a headless mock game, optionally hot-reloading. Test in the real game
     /// too (`fablex dev`).
+    #[cfg(feature = "full-dev")]
     Run(RunArgs),
     /// Work on a mod in the real game: check it, copy it into `FableExtMods/`, turn on hot
     /// reload, and keep it in sync while you edit.
+    #[cfg(feature = "full-dev")]
     Dev(DevArgs),
     /// Validate mod manifests, load order, patches, Lua 5.4 scripts, and ForzaTech assets.
     Check(CheckArgs),
     /// Inspect ForzaTech binary assets, archives, SQLite `.slt` tables, or `.bxml` patch traces.
+    #[cfg(feature = "full-dev")]
     Inspect(InspectArgs),
     /// Run preflight validation and package a mod into a Nexus/MO2-ready `.zip` archive.
+    #[cfg(feature = "full-dev")]
     Pack(PackArgs),
     /// Generate or drift-check `sdk-types/fablex_sdk.h`, `fablex_api.lua` and `fablex_api.json`.
+    #[cfg(feature = "full-dev")]
     Codegen(CodegenArgs),
     /// Validate, scan and regenerate the address library ID table (`fablex-ids.json`).
+    #[cfg(feature = "full-dev")]
     Addrlib(AddrlibArgs),
     /// Analyze Day-1 Recon Mode reports (`recon_report.json` / `recon.log`) or offline PE32+ binaries.
+    #[cfg(feature = "full-dev")]
     Recon(ReconArgs),
     /// Inspect, survey and lint `.modelbin` meshes.
+    #[cfg(feature = "full-dev")]
     Mesh(MeshArgs),
     /// Browse game types (RTTI), address library IDs and, in the mock game, live objects:
     /// the same view as the in-game explorer window and console.
+    #[cfg(feature = "full-dev")]
     Explore(ExploreArgs),
     /// For players: check a FableExt install and explain, in plain words, why it is not working.
     Doctor(DoctorArgs),
     /// Explain an `FX-*` code in plain words and say what to do about it.
     Explain(ExplainArgs),
     /// Look up the Lua API: a function's signature, parameters and description.
+    #[cfg(feature = "full-dev")]
     Api(ApiArgs),
     /// Developer tool: export typed metadata observations for Sledgehammer's offline
     /// discovery, or check an exchange file. Reads the game folder only; prints counts only.
+    #[cfg(feature = "full-dev")]
     Observations(ObservationsArgs),
     /// Inspect, diff, verify, migrate, or manage parked mod data in `<save>.fablex` co-save files.
+    #[cfg(feature = "full-dev")]
     Save(SaveArgs),
     /// Compile, unpack, inspect, and lint `.dds` <-> ForzaTech `.swatchbin` / `.pb` textures.
+    #[cfg(feature = "full-dev")]
     Texture(TextureArgs),
     /// Synthesize an attribute-keyed `.patch.json` diff from `(base, edited)` `.bxml` or `.str` files.
+    #[cfg(feature = "full-dev")]
     PatchGen(PatchGenArgs),
     /// Dependency-aware DAG load-order & crash bisector (`start`, `good`, `bad`, `status`, `reset`, `run`).
+    #[cfg(feature = "full-dev")]
     Bisect(BisectArgs),
     /// Export, verify, or diff deterministic cryptographic modpack & bug-repro lockfiles (`fablex.lock.json`).
+    #[cfg(feature = "full-dev")]
     Lock(LockArgs),
     /// Sledgehammer Desktop `package-sync-v1` checker: read-only preview that projects a
     /// verified address package onto a baseline ID table and writes a staged candidate JSON.
+    #[cfg(feature = "full-dev")]
     SyncPreview(SyncPreviewArgs),
 }
 

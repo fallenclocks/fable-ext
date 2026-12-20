@@ -74,6 +74,7 @@ pub fn format_detection_ready() -> bool {
 /// Dispatches a parsed [`Cli`] command and returns the process [`ExitCode`].
 pub fn run(cli: Cli) -> ExitCode {
     match cli.command {
+        #[cfg(feature = "full-dev")]
         Commands::New(args) => match commands::new::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -81,6 +82,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Run(args) => match commands::run::execute(&args) {
             Ok(code) => code,
             Err(err) => {
@@ -88,6 +90,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Dev(args) => match commands::dev::execute(&args) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::from(1),
@@ -104,6 +107,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Inspect(args) => match commands::inspect::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -111,6 +115,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Pack(args) => match commands::pack::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -118,6 +123,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Codegen(args) => match commands::codegen::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -125,6 +131,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Addrlib(args) => match commands::addrlib::execute(&args) {
             Ok(code) => code,
             Err(err) => {
@@ -147,6 +154,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Api(args) => match commands::api::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -154,6 +162,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Observations(args) => match commands::observations::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -161,6 +170,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Save(args) => match commands::save::execute(&args) {
             Ok(code) => code,
             Err(err) => {
@@ -168,6 +178,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Texture(args) => match commands::texture::execute(&args) {
             Ok(code) => code,
             Err(err) => {
@@ -175,6 +186,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::PatchGen(args) => match commands::patch_gen::execute(&args) {
             Ok(code) => code,
             Err(err) => {
@@ -182,6 +194,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Bisect(args) => match commands::bisect::execute(&args) {
             Ok(code) => code,
             Err(err) => {
@@ -189,6 +202,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Lock(args) => match commands::lock::execute(&args) {
             Ok(code) => code,
             Err(err) => {
@@ -196,6 +210,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Recon(args) => match commands::recon::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
@@ -203,6 +218,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Explore(args) => match commands::explore::execute(&args) {
             Ok(code) => code,
             Err(err) => {
@@ -210,6 +226,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::Mesh(args) => match commands::mesh::execute(&args) {
             Ok(code) => code,
             Err(err) => {
@@ -217,6 +234,7 @@ pub fn run(cli: Cli) -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        #[cfg(feature = "full-dev")]
         Commands::SyncPreview(args) => match commands::sync_preview::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {

@@ -50,7 +50,7 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 
 - **JSON Schemas (Draft 2020-12):** `schemas/manifest.schema.json`, `schemas/patch.schema.json`, and `schemas/load_order.schema.json`.
 - **Mod Organizer 2 & Nexus Integration:** `mo2-plugin/` (`game_fable.py`, `fablex_mo2_sync.py`, `fablex_diagnose.py`) integrates directly with MO2 USVFS, `nxm://`, and `fablex check --json`.
-- **Player install doctor:** `fablex doctor` checks an install (proxy DLL, runtime files, game version vs the ID table, mod folders, mod manager deployment, logs, crash reports) and says what to fix; `fablex explain FX-E304` explains any code. The MO2 plugin and the Vortex extension show its results.
+- **Player install doctor:** `fablex doctor` checks an install (proxy DLL, runtime files, game version vs the ID table, mod folders, mod manager deployment, logs, crash reports) and says what to fix; `fablex explain FX-E304` explains any code. The MO2 plugin (and the optional Vortex diagnostics extension, source in `vortex-extension/`) show its results.
 - **Documentation:** <https://fablex.dev>. Static Astro + Starlight site in `docs/`, served as Cloudflare Workers static assets (`docs/wrangler.toml`).
 
 ## Building & Testing

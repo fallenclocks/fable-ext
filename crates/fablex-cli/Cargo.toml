@@ -14,13 +14,27 @@ path = "src/lib.rs"
 name = "fablex"
 path = "src/main.rs"
 
+[features]
+# Default includes the full developer/maintainer CLI. Player runtime archives build with
+# `--no-default-features` to keep only `check`, `doctor`, and `explain` and drop heavy
+# dev-only dependencies (cbindgen, gltf, sledgehammer-scan, patch-tools, zip, base64, tempfile).
+default = ["full-dev"]
+full-dev = [
+    "fablex-addrlib/patch-tools",
+    "dep:sledgehammer-scan",
+    "dep:cbindgen",
+    "dep:gltf",
+    "dep:base64",
+    "dep:tempfile",
+]
+
 [dependencies]
 fablex-abi.workspace = true
 fablex-sdk.workspace = true
 forzatech-formats.workspace = true
 fablex-bridge-api.workspace = true
-fablex-addrlib = { workspace = true, features = ["patch-tools"] }
-sledgehammer-scan.workspace = true
+fablex-addrlib.workspace = true
+sledgehammer-scan = { workspace = true, optional = true }
 fablex-scene.workspace = true
 fablex-script.workspace = true
 fablex-character.workspace = true
@@ -35,11 +49,11 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 zip.workspace = true
 jsonschema.workspace = true
-cbindgen.workspace = true
+cbindgen = { workspace = true, optional = true }
 sha2.workspace = true
-gltf.workspace = true
-base64.workspace = true
-tempfile.workspace = true
+gltf = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 
 [dev-dependencies]
 fablex-bridge-api = { path = "../fablex-bridge-api", features = ["mock"] }
