@@ -28,6 +28,13 @@ on:
     paths:
       - "crates/fablex-addrlib/**"
       - "crates/fablex-cli/src/commands/addrlib.rs"
+      - "crates/fablex-cli/src/commands/addrlib/**"
+      - "crates/fablex-cli/src/commands/sync_preview.rs"
+      - "scripts/selftest/rehearse_patch.py"
+      - "tests/e2e/test_rehearse_patch.py"
+      # Sledgehammer pin and matching SLEDGEHAMMER_REV constant.
+      - "Cargo.toml"
+      - "crates/fablex-stage/src/core_runtime.rs"
       - "data/addrlib/**"
       - "scripts/addrlib/**"
       - "scripts/patchday/**"
@@ -52,6 +59,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Validate the committed ID table
         run: cargo run -q -p fablex-cli -- addrlib validate data/addrlib/fablex-ids.json
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Rehearse synthetic address reuse and field movement
+        run: python3 scripts/selftest/rehearse_patch.py --cli target/debug/fablex
       - name: Regenerate against sample builds
         shell: bash
         run: |

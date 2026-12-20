@@ -788,13 +788,123 @@ pub enum ReplayStep {
     },
 }
 
+// Flight record v1 stores the displayed error, not its Rust variant. Recover a
+// refusal only when the recorded request reproduces the exact diagnostic. No
+// archive string becomes a static identifier or an input to an engine call.
+fn recorded_response(
+    op: &str,
+    args: &JsonValue,
+    ok: bool,
+    result: &JsonValue,
+    error: Option<&str>,
+) -> BridgeResult<JsonValue> {
+    if ok {
+        return Ok(result.clone());
+    }
+    let Some(message) = error else {
+        return Err(BridgeError::GameplayUnavailable {
+            feature: "replay",
+            reason: format!("recorded '{op}' error"),
+        });
+    };
+    if let Some(err) = request_refusal(op, args, message) {
+        if err.to_string() == message {
+            return Err(err);
+        }
+    }
+
+    // Preserve unavailable reasons without wrapping the original Display text
+    // twice. Only feature names from the bridge contract are eligible.
+    let feature = match op {
+        "item_count" | "add_item" | "remove_item" => "inventory",
+        "stat" | "set_stat" => "stats",
+        "game_time_hours" | "take_time_skips" => "world.time",
+        _ => ActuatorKind::parse(op).map_or("player", ActuatorKind::capability_name),
+    };
+    for feature in [feature, "gameplay", "actuators"] {
+        let prefix = BridgeError::GameplayUnavailable {
+            feature,
+            reason: String::new(),
+        }
+        .to_string();
+        if let Some(reason) = message.strip_prefix(&prefix) {
+            return Err(BridgeError::GameplayUnavailable {
+                feature,
+                reason: reason.to_owned(),
+            });
+        }
+    }
+    Err(BridgeError::GameplayUnavailable {
+        feature: "replay",
+        reason: message.to_owned(),
+    })
+}
+
+fn request_refusal(op: &str, args: &JsonValue, message: &str) -> Option<BridgeError> {
+    use crate::gameplay::{
+        validate_damage_multiplier, validate_gameplay_id, validate_health, validate_item_count,
+        validate_max_health, validate_stat_value,
+    };
+    let number = |field: &str, validate: fn(f64) -> BridgeResult<f64>| {
+        let value = args.get(field)?;
+        if value.is_null() {
+            // JSON encodes non-finite floating-point arguments as null.
+            return [f64::NAN, f64::INFINITY, f64::NEG_INFINITY]
+                .into_iter()
+                .filter_map(|n| validate(n).err())
+                .find(|e| e.to_string() == message);
+        }
+        validate(value.as_f64()?).err()
+    };
+    match op {
+        "set_player_health" => number("health", validate_health),
+        "set_player_max_health" => number("max_health", validate_max_health),
+        "set_damage_multiplier" => number("multiplier", validate_damage_multiplier),
+        "AdjustGold" => match args["amount"].as_i64() {
+            Some(amount) => {
+                validate_item_count(u32::try_from(amount.unsigned_abs()).unwrap_or(u32::MAX)).err()
+            }
+            None => Some(BridgeError::InvalidArgument {
+                param: "amount",
+                reason: "expected integer".into(),
+            }),
+        },
+        "item_count" | "add_item" | "remove_item" | "SpawnItem" | "stat" | "set_stat"
+        | "ModifyStat" => {
+            let (param, kind) = match op {
+                "stat" | "set_stat" | "ModifyStat" => ("stat_id", "stat"),
+                _ => ("item_id", "item"),
+            };
+            let id = args[param].as_str().unwrap_or_default();
+            if let Err(err) = validate_gameplay_id(param, id) {
+                return Some(err);
+            }
+            let unknown = BridgeError::UnknownGameplayId {
+                kind,
+                id: id.to_owned(),
+            };
+            if unknown.to_string() == message {
+                return Some(unknown);
+            }
+            match op {
+                "add_item" | "remove_item" | "SpawnItem" => {
+                    validate_item_count(u32::try_from(args["count"].as_u64()?).ok()?).err()
+                }
+                "set_stat" | "ModifyStat" => number("value", validate_stat_value),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 #[derive(Debug, Default)]
 struct ReplayQueues {
     mounts: VecDeque<(bool, Option<u64>, Option<String>)>,
     unmounts: VecDeque<(bool, Option<String>)>,
     signatures: VecDeque<(bool, Option<u64>, Option<String>)>,
-    gameplay: VecDeque<(String, bool, JsonValue, Option<String>)>,
-    actuators: VecDeque<(String, bool, JsonValue, Option<String>)>,
+    gameplay: VecDeque<(String, BridgeResult<JsonValue>)>,
+    actuators: VecDeque<(String, BridgeResult<JsonValue>)>,
     next_cb_handle: u64,
 }
 
@@ -902,17 +1012,19 @@ impl ReplayBridge {
                 BridgeEvent::RegisterCallback { .. } | BridgeEvent::UnregisterCallback { .. } => {}
                 BridgeEvent::GameplayCall {
                     op,
+                    args,
                     ok,
                     result,
                     error,
-                    ..
                 } => {
-                    queues
-                        .gameplay
-                        .push_back((op.clone(), *ok, result.clone(), error.clone()));
+                    queues.gameplay.push_back((
+                        op.clone(),
+                        recorded_response(op, args, *ok, result, error.as_deref()),
+                    ));
                 }
                 BridgeEvent::ActuatorCall {
                     actuator,
+                    args,
                     ok,
                     result,
                     error,
@@ -920,9 +1032,7 @@ impl ReplayBridge {
                 } => {
                     queues.actuators.push_back((
                         actuator.clone(),
-                        *ok,
-                        result.clone(),
-                        error.clone(),
+                        recorded_response(actuator, args, *ok, result, error.as_deref()),
                     ));
                 }
             }
@@ -970,7 +1080,7 @@ impl ReplayBridge {
 
     fn pop_gp(&self, expected_op: &str) -> BridgeResult<JsonValue> {
         let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((op, ok, result, err)) = q.gameplay.pop_front() else {
+        let Some((op, response)) = q.gameplay.pop_front() else {
             return Err(BridgeError::GameplayUnavailable {
                 feature: "replay",
                 reason: format!(
@@ -986,14 +1096,7 @@ impl ReplayBridge {
                 ),
             });
         }
-        if ok {
-            Ok(result)
-        } else {
-            Err(BridgeError::GameplayUnavailable {
-                feature: "replay",
-                reason: err.unwrap_or_else(|| format!("recorded '{op}' error")),
-            })
-        }
+        response
     }
 }
 
@@ -1186,7 +1289,7 @@ impl ActuatorBridge for ReplayBridge {
         _args: &JsonValue,
     ) -> BridgeResult<JsonValue> {
         let mut q = self.queues.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((name, ok, result, err)) = q.actuators.pop_front() else {
+        let Some((name, response)) = q.actuators.pop_front() else {
             return Err(BridgeError::GameplayUnavailable {
                 feature: "replay",
                 reason: format!(
@@ -1204,14 +1307,7 @@ impl ActuatorBridge for ReplayBridge {
                 ),
             });
         }
-        if ok {
-            Ok(result)
-        } else {
-            Err(BridgeError::GameplayUnavailable {
-                feature: "replay",
-                reason: err.unwrap_or_else(|| format!("recorded actuator '{name}' error")),
-            })
-        }
+        response
     }
 }
 
@@ -1226,6 +1322,73 @@ fn bad_replay_val() -> BridgeError {
 mod tests {
     use super::*;
     use crate::MockEngineBridge;
+
+    #[test]
+    fn replay_recovers_typed_refusals_and_unavailability_from_v1_requests() {
+        let failures = |bridge: &dyn EngineBridge| {
+            let gp = bridge.query_gameplay().unwrap();
+            let act = bridge.query_actuators().unwrap();
+            let request = |kind, args| act.execute_actuator("probe", kind, &args).unwrap_err();
+            vec![
+                gp.item_count("fable:missing").unwrap_err(),
+                gp.stat("fable:missing").unwrap_err(),
+                gp.add_item("fable:gold", 0).unwrap_err(),
+                gp.set_player_health(-1.5).unwrap_err(),
+                gp.set_damage_multiplier(f64::NAN).unwrap_err(),
+                gp.set_stat("invalid", 1.0).unwrap_err(),
+                request(
+                    ActuatorKind::SpawnItem,
+                    json!({"item_id":"fable:missing", "count":1}),
+                ),
+                request(
+                    ActuatorKind::ModifyStat,
+                    json!({"stat_id":"fable:missing", "value":2}),
+                ),
+                request(ActuatorKind::AdjustGold, json!({"amount":false})),
+                request(ActuatorKind::SetNpcAttitude, json!({})),
+            ]
+        };
+        let sink = Arc::new(MemoryRecordSink::new());
+        let bridge = RecordingBridge::new(
+            Arc::new(MockEngineBridge::new().with_mock_gameplay()),
+            sink.clone(),
+        );
+        let recorded = failures(&bridge);
+        assert!(matches!(
+            recorded[0],
+            BridgeError::UnknownGameplayId { kind: "item", .. }
+        ));
+        assert!(matches!(
+            recorded[1],
+            BridgeError::UnknownGameplayId { kind: "stat", .. }
+        ));
+        assert!(matches!(recorded[2], BridgeError::InvalidArgument { .. }));
+        assert!(matches!(
+            recorded.last(),
+            Some(BridgeError::GameplayUnavailable {
+                feature: "actuator.set_npc_attitude",
+                ..
+            })
+        ));
+        let replay = ReplayBridge::from_jsonl(&sink.to_jsonl()).unwrap();
+        assert_eq!(failures(&replay), recorded);
+        assert_eq!(replay.remaining_recorded_calls(), 0);
+
+        // A message for a different ID cannot turn this request into a typed refusal.
+        let mut records = sink.records();
+        let BridgeEvent::GameplayCall { args, .. } = &mut records[1].event else {
+            unreachable!()
+        };
+        args["item_id"] = json!("fable:other");
+        let replay = ReplayBridge::from_records(&records).unwrap();
+        assert!(matches!(
+            replay.item_count("fable:other"),
+            Err(BridgeError::GameplayUnavailable {
+                feature: "replay",
+                ..
+            })
+        ));
+    }
 
     #[test]
     fn recording_and_replay_bridge_round_trip_gameplay_and_actuators() {

@@ -39,6 +39,8 @@ jobs:
           allowed=(
             "examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml"
           )
+          # Handwritten synthetic economy example. Pin the contents as well as the path.
+          echo "7560e3f76a65f8d3a1eb9440b5c4540cc1d4f10bde154d4c65dc18936cae7187  examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml" | sha256sum --check -
           bad=0
           while IFS= read -r f; do
             case "$f" in

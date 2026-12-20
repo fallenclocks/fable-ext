@@ -414,6 +414,9 @@ pub(crate) fn build_bodies_table(
                 return fail(msg);
             }
             {
+                if let Err(e) = h.ensure_save_writable(&mod_id) {
+                    return fail(e.to_string());
+                }
                 let mut store = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
                 let mut scoped = store
                     .scoped_mut(&mod_id)
@@ -454,6 +457,9 @@ pub(crate) fn build_bodies_table(
             let Some((handle, id)) = resolve(world, actor_ref(&actor, "bodies.clear")?) else {
                 return Ok(false);
             };
+            if h.is_save_disabled(&mod_id) {
+                return Ok(false);
+            }
             let removed = {
                 let mut store = h.cosave.lock().unwrap_or_else(|e| e.into_inner());
                 let mut scoped = store

@@ -156,7 +156,27 @@ Resolution order at startup, per ID (policy `VerifiedOnce`):
 3. **Cached build (seen before on this machine):** `_runtime/addrlib/<sha256>.json` stores RVAs and failed IDs from an earlier scan so broken IDs are not rescanned on every launch. Cached addresses still go through the target-kind and `.pdata` function-start check, so a stale mid-function address written by an older version is refused.
 4. **Batched scan (unknown build or unverified first launch):** All needed patterns, C-strings, RIP-relative `lea` references, and RTTI vtables are swept in **one pass per section** using SIMD rare-byte scanning (`memchr`) across a capped number of scoped threads (no global thread pool). Every signature must match **exactly once** and land on a valid target start; a pattern that matches twice is rejected (`FX-E303`), never guessed. Startup logs one summary line with resolve time (`ms`), full passes, and table/cache/scan counts.
 
-For listed builds, `fablex addrlib validate <table.json> --exe <game.exe>` also checks that every listed `function` row for that EXE points to a real function start in `.pdata`.
+`fablex addrlib validate <table.json> --exe <game.exe>` requires a matching build with recorded offsets and checks listed function starts against `.pdata`. Plain `validate` still accepts an empty bootstrap table.
+
+### Check the first build
+
+Before release, run `fablex addrlib readiness --table data/addrlib/fablex-ids.json` to see missing lifecycle IDs. This read-only inventory exits 2 without an executable. After release, work on a local candidate using either route.
+
+- For [Sledgehammer Desktop](#sync-from-sledgehammer-desktop-package-sync-v1), use the file written by `sync-preview --out-candidate`. Check the Steam build ID before publication.
+- For [manual discovery](/architecture/release-day-runbook/), emit the three reviewed functions into a clean candidate. Run `addrlib scan` and then `addrlib regen --write` on that file to record offsets.
+
+```bash
+fablex addrlib validate candidate.json --exe "<game>/Fable.exe"
+fablex addrlib readiness --table candidate.json --exe "<game>/Fable.exe" --json
+```
+
+The three required lifecycle functions must have distinct recorded offsets and matching `.pdata` function starts. A leaf function with no unwind entry can pass `validate --exe` but remains `unconfirmed_start` in `readiness`. Review such bindings manually.
+
+Readiness compares every signature that resolves on this executable with the recorded offset. Even one disagreement yields `signature_mismatch`, including when another signature matches. Only a genuine no-match can be ignored for a historical signature. Multiple matches yield `signature_ambiguous`. An out-of-bounds calculation yields `signature_invalid`. Either blocks a required ID even if another signature agrees. If no signature matches, the ID is `structural_only`. A required ID in this state fails readiness with exit 2, even when `validate --exe` accepts the recorded start. Obtain a unique matching signature for this exact build. An unmatched historical signature is harmless when another signature confirms the recorded start and none conflict or fail. Confirm the function's purpose manually before hooking it. Even matching signatures cannot establish runtime behavior.
+
+For example, after a patch, `sync-preview` updates recorded offsets for known IDs while retaining their existing signatures. If `game.save_game` becomes `structural_only`, review the new function in Sledgehammer and use `fablex addrlib find --exe <exe> --rva <hex> --json` to propose a signature. Verify it uniquely resolves to the reviewed start. Append it to the ID in a copy of the candidate, preserve the older signatures, and rerun readiness on both builds. Generate a fresh canary report for the revised table and rerun readiness with that report. The previous report covers only the original table digest.
+
+Resolve any blockers before the in-game self-test. Review save success and path warnings even on success. Add `--report canary.json` to verify the mock canary against the exact executable hash and table. Without that option, a successful check covers the lifecycle addresses alone.
 
 Signature kinds:
 
@@ -275,6 +295,8 @@ fablex sync-preview --json \
   --manifest-sha256 <64-hex-sha256> \
   --out-candidate "<staged>/candidate.json"
 ```
+
+When running the checker directly, add `--steam-build-id <positive-integer>` or `--exe-version "<version>"` if you have verified them for this exact executable. You can supply both. The checker preserves existing metadata for this executable and never copies values from an older build. It rejects zero build IDs, blank versions and conflicts before writing. The candidate digest includes these values, so generate the canary report after setting them.
 
 `sync-preview` verifies the pinned manifest digest, executable hash, `.shrt` payload, optional `--parent-manifest` release chain, and optional `--requirements` contract, writes the validated candidate table strictly to `--out-candidate` (leaving `--baseline` untouched), and prints a `sledgehammer.sync-preview/1` diff summary. For brand-new `function`, `data`, or `vtable` IDs, it synthesizes and verifies fallback signatures directly against `--exe` and holds newly added IDs on historical builds (`min_reader: 2`) so older builds cannot silently fall back to unreviewed signatures. New `field_offset` IDs must be declared in `fablex-ids.json` first with `field.owner`, `field.type`, and a `field_disp` signature. Stage 2 in Sledgehammer Desktop commits only `data/addrlib/fablex-ids.json` to a new local branch (`sledgehammer/r<release>-<manifest8>`) and never pushes or edits `main`.
 

@@ -17,7 +17,8 @@ Nothing from the game goes into the repository, an issue or CI output, apart fro
 | `fablex recon <exe>` | EXE import table: which proxy DLL loads, DirectStorage, Streamline | No |
 | `fablex recon <install> --assets` | Install survey: archives, compression and encryption, a parsed sample of `.modelbin` meshes, middleware DLLs, anti-cheat files | No |
 | `fablex addrlib find` | Finds candidate functions by string, RVA or RTTI class, and proposes signatures that are checked to resolve back to them | No |
-| `fablex addrlib validate --exe` | Checks that every `function` ID in a table lands on the start of a function in this EXE | No |
+| `fablex addrlib validate --exe` | Checks recorded offsets against the EXE. Rejects mid-function addresses but allows functions without unwind entries | No |
+| `fablex addrlib readiness` | Checks all three lifecycle functions against this exact build and optionally verifies its canary | No |
 | `fablex addrlib regen` | Records each ID's offset for this build and reports broken IDs | No |
 | `fablex run tests/canary-mod --canary-out` | Writes the canary report that the ID table publish workflow requires (mock game) | No |
 | `Run-SelfTest-Fable.cmd` | The in-game self-test, including the `world.hook` case | Yes |
@@ -90,7 +91,9 @@ FableExt hooks three game functions itself and turns them into events every mod 
 | `game.save_game` | writes a save file | co-save written, `on_save` |
 | `game.load_game` | reads a save file | co-save loaded, `on_load` |
 
-For each one:
+**With Sledgehammer Desktop**, open `sledgehammer.toml` in the checkout. Confirm the provisional EXE name, review the lifecycle functions and use [sync-preview](/reference/address-library/#sync-from-sledgehammer-desktop-package-sync-v1) to write a separate candidate. Check its Steam build ID and save metadata, then go to step 6 below. Keep the baseline unchanged during review.
+
+**With the CLI**, start with the empty `fablex-ids.candidates.json` beside `candidates.md`. The tools step writes `recon.sample_function` to `fablex-ids.sample.json` for the drill only. Repeat steps 1 through 3 for each function.
 
 1. Open `local\recon\<run>\candidates.md`. Functions that reference several matching strings are listed first.
 2. Look closer at a candidate:
@@ -111,7 +114,16 @@ For each one:
 
 4. For `game.save_game`, add `"success_return"` (`"non_zero"`, `"zero"` or `"bool_true"`) if the function's return value says whether the save worked: a failed save then leaves the previous co-save untouched. Without it every save counts as a success. See [Lifecycle IDs](/reference/address-library/#lifecycle-ids).
 5. Save and load need the save file's path. If the function takes it as an argument, add `"path_arg": { "index": 1, "encoding": "utf16" }` to the ID (0 = first argument). If not, set `[lifecycle] save_dir` in `fablex.toml` (see [Runtime Configuration](/reference/runtime-config/)); the newest file there is used.
-6. Check the table against the EXE: `.\bin\fablex.exe addrlib validate local\recon\<run>\fablex-ids.candidates.json --exe "<exe>"`. A function ID that lands inside a function instead of at its start is refused here, before it can crash a hook.
+6. Set `$table` to the candidate path and `$exe` to the local EXE. For a manual table, run the first two commands to turn signatures into recorded offsets. For a sync preview with recorded offsets, start at `validate`. Always run `readiness` too. Validation allows missing unwind entries. Readiness requires both a confirmed `.pdata` start and a unique matching signature for each required lifecycle function. If every signature misses, `structural_only` on a required ID means exit 2. Obtain a matching signature for this exact build and rerun readiness. Historical misses alongside a confirmed match are allowed. Stop on any nonzero exit.
+
+   ```powershell
+   .\bin\fablex.exe addrlib scan --table $table --exe $exe
+   .\bin\fablex.exe addrlib regen --table $table --exe $exe --steam-build-id <build> --write
+   .\bin\fablex.exe addrlib validate $table --exe $exe
+   .\bin\fablex.exe addrlib readiness --table $table --exe $exe
+   ```
+
+   Validation checks recorded function starts. Readiness also catches missing lifecycle entries. Neither proves what a function does.
 7. Copy the candidate table to `FableExtMods\_bin\fablex-ids.json` in the bundle's test install, run `Run-SelfTest-Fable.cmd` again, load a save in game, save once. `world.hook` must PASS, and `FX-I060` lines in the log name each bound hook.
 
 A lifecycle function must take only integer or pointer arguments and return nothing or an integer: the hook forwards eight integer arguments and an integer return. A function with `float` arguments needs a different candidate.
@@ -130,6 +142,8 @@ Optional, if time allows: `game.update`, the game's per-frame update function. W
    .\bin\fablex.exe addrlib verify-canary --table data\addrlib\fablex-ids.json `
      --report data\addrlib\canary\<exe sha256>.json --exe-sha256 <exe sha256>
    ```
+
+   Run `.\bin\fablex.exe addrlib readiness --table data\addrlib\fablex-ids.json --exe $exe --report data\addrlib\canary\<exe sha256>.json` on the same machine to check the final table and report together.
 
    The SHA-256 is the build's `exe_sha256` in the table. The canary runs in the mock game: it checks that the table loads and its IDs resolve, and that reading health, a gold round trip and a file override work through the public API. It does not replace the in-game self-test.
 4. Commit the confirmed profile values (`games/fable.psd1`, including the `Recon.Grep` terms that worked) in the same or a second pull request, with the in-game report as a comment.

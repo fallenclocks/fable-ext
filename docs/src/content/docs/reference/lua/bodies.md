@@ -53,7 +53,7 @@ end
 fablex.bodies.assign(actor, package, opts?) -> status: "applied"|"pending"|"not_applied_yet"|nil, error: string?
 ```
 
-Assigns a body package to one actor, stored in this mod's per-actor co-save. Returns "applied", "pending" (applied when the actor's model is ready) or "not_applied_yet" (this game build has no `bodies.assign` capability yet), or nil and an `FX-E602`, `FX-I613` or `FX-E611` message.
+Assigns a body package to one actor, stored in this mod's per-actor co-save. Returns "applied", "pending" (applied when the actor's model is ready) or "not_applied_yet" (this game build has no `bodies.assign` capability yet), or nil and an `FX-E602`, `FX-I613` or `FX-E611` message. Also returns nil and a reason if this mod is disabled for the current save.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -79,7 +79,7 @@ end
 fablex.bodies.clear(actor) -> boolean
 ```
 
-Removes this mod's assignment. Returns true if there was one.
+Removes this mod's assignment. Returns true if there was one. Returns false without removing the assignment if this mod is disabled for the current save.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

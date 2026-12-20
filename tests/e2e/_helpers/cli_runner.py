@@ -213,10 +213,14 @@ def run_cargo_tree(
     crate: str,
     *,
     edges: str = "normal,build",
+    target: str | None = None,
     timeout: float = 120.0,
 ) -> CmdResult:
-    """Run ``cargo tree -p <crate> -e <edges>`` inside ``repo_root``."""
-    return run_cargo(repo_root, ["tree", "-p", crate, "-e", edges], timeout=timeout)
+    """Inspect the host dependency tree unless an explicit target is requested."""
+    args = ["tree", "-p", crate, "-e", edges]
+    if target is not None:
+        args.extend(["--target", target])
+    return run_cargo(repo_root, args, timeout=timeout)
 
 
 def get_cargo_metadata(

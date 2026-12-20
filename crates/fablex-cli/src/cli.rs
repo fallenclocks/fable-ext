@@ -416,6 +416,12 @@ pub struct SyncPreviewArgs {
     /// Exact game executable matched by the address package (read-only).
     #[arg(long, value_name = "PATH")]
     pub exe: PathBuf,
+    /// Known positive Steam build ID for this exact executable.
+    #[arg(long)]
+    pub steam_build_id: Option<u64>,
+    /// Known version string for this exact executable.
+    #[arg(long)]
+    pub exe_version: Option<String>,
     /// Existing baseline `fablex-ids.json` inside the framework checkout (never modified).
     #[arg(long, value_name = "PATH")]
     pub baseline: PathBuf,
@@ -518,6 +524,9 @@ pub struct DoctorArgs {
     /// Do not hash the game `.exe` (faster; skips the game version check).
     #[arg(long)]
     pub no_hash: bool,
+    /// Check without creating missing settings or changing any files.
+    #[arg(long, conflicts_with = "reset_asset_strikes")]
+    pub read_only: bool,
     /// Clear `_runtime/asset_strikes.json` so suspected assets disabled after repeated crashes
     /// are tried again on the next launch.
     #[arg(long)]
@@ -628,8 +637,8 @@ pub struct NewArgs {
     /// Parent directory under which `<mod_id>/` will be created (defaults to current directory).
     #[arg(long, value_name = "PATH")]
     pub dir: Option<PathBuf>,
-    /// Rust only: use a local FableExt checkout for the SDK crates instead of the git repository.
-    #[arg(long, value_name = "FABLE_EXT_CHECKOUT")]
+    /// For Rust mods, use the extracted Windows SDK or a local FableExt checkout.
+    #[arg(long, value_name = "SDK_ROOT")]
     pub sdk_path: Option<PathBuf>,
 }
 
@@ -828,6 +837,21 @@ pub struct AddrlibArgs {
 /// `fablex addrlib` actions.
 #[derive(Debug, Clone, Subcommand)]
 pub enum AddrlibCommand {
+    /// Audit lifecycle IDs and optional canary evidence without writing files. Exits 2 if incomplete.
+    Readiness {
+        /// Address table or Sledgehammer sync-preview candidate.
+        #[arg(long)]
+        table: PathBuf,
+        /// Exact local executable. Without this, only inventory the table.
+        #[arg(long)]
+        exe: Option<PathBuf>,
+        /// Verify this canary report against the exact table and executable.
+        #[arg(long, requires = "exe")]
+        report: Option<PathBuf>,
+        /// Print fablex.addrlib-readiness/1 JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print a local, reviewed EXE table preview as JSON. Never installs or writes a table.
     PreviewReview {
         /// Validated baseline ID table.

@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -473,6 +473,29 @@ fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
         serde_json::from_str(&fs::read_to_string(lua.join(".luarc.json")).unwrap()).unwrap();
     assert_eq!(luarc["workspace.library"][0], ".fablex/types");
 
+    let tasks_path = ".vscode/tasks.json";
+    let config: serde_json::Value =
+        serde_json::from_slice(&fs::read(lua.join(tasks_path)).unwrap()).unwrap();
+    assert_eq!(config["version"], "2.0.0");
+    let tasks = config["tasks"].as_array().unwrap();
+    let expected = [
+        ("Run in mock game", vec!["run", "."]),
+        ("Watch in mock game", vec!["run", ".", "--watch"]),
+        ("Package for FOMOD", vec!["pack", ".", "--fomod"]),
+    ];
+    assert_eq!(tasks.len(), expected.len());
+    for (task, (label, args)) in tasks.iter().zip(expected) {
+        assert_eq!(task["label"], format!("FableExt: {label}"));
+        assert_eq!(task["type"], "process");
+        assert_eq!(task["command"], "fablex");
+        assert_eq!(task["args"], serde_json::json!(args));
+        assert_eq!(task["options"]["cwd"], "${workspaceFolder}");
+        assert!(task.get("runOptions").is_none());
+    }
+    for dir in ["rust-demo", "cpp_demo"] {
+        assert!(!mods_dir.join(dir).join(tasks_path).exists());
+    }
+
     // Every scaffold carries notes for coding assistants, filled in for this mod.
     for (dir, mod_id) in [
         ("lua_demo", "lua_demo"),
@@ -502,7 +525,15 @@ fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
     // Rust: path dependency on this checkout, cdylib named after the plugin in the manifest.
     let rust = mods_dir.join("rust-demo");
     let cargo = fs::read_to_string(rust.join("Cargo.toml")).unwrap();
-    assert!(cargo.contains("fablex-sdk = { path = '") && cargo.contains("name = \"rust_demo\""));
+    let parsed: toml::Table = toml::from_str(&cargo).unwrap();
+    assert_eq!(parsed["lib"]["name"].as_str(), Some("rust_demo"));
+    let sdk = parsed["dependencies"]["fablex-sdk"]["path"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        fs::canonicalize(sdk).unwrap(),
+        fs::canonicalize(repo_root().join("crates/fablex-sdk")).unwrap()
+    );
     let mf: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(rust.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(mf["tiers"]["plugins"][0], "plugins/rust_demo.dll");
@@ -529,31 +560,134 @@ fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
     );
 
     // Pack leaves the editor-only files out.
-    let zip_path = tmp.path().join("lua_demo.zip");
-    let pack = Command::new(fablex_exe())
-        .arg("pack")
-        .arg(&lua)
-        .arg("--out")
-        .arg(&zip_path)
-        .output()
-        .expect("run fablex pack");
-    assert!(
-        pack.status.success(),
-        "{}",
-        String::from_utf8_lossy(&pack.stderr)
-    );
-    let mut zf = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
-    let names: Vec<String> = (0..zf.len())
-        .map(|i| zf.by_index(i).unwrap().name().unwrap().into_owned())
-        .collect();
-    assert!(names.iter().any(|n| n.ends_with("scripts/init.lua")));
-    assert!(
-        !names.iter().any(|n| n.contains(".fablex/")
-            || n.contains(".vscode/")
-            || n.ends_with(".luarc.json")
-            || n.ends_with("AGENTS.md")
-            || n.ends_with("CLAUDE.md")),
-        "editor files must not be packed: {names:?}"
+    for fomod in [false, true] {
+        let zip_path = tmp.path().join(format!("lua_demo-{fomod}.zip"));
+        let mut cmd = Command::new(fablex_exe());
+        cmd.current_dir(&lua).args(["pack", "."]);
+        if fomod {
+            cmd.arg("--fomod");
+        }
+        let pack = cmd
+            .arg("--out")
+            .arg(&zip_path)
+            .output()
+            .expect("run fablex pack");
+        assert!(
+            pack.status.success(),
+            "{}",
+            String::from_utf8_lossy(&pack.stderr)
+        );
+        let mut zf = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
+        let names: Vec<String> = (0..zf.len())
+            .map(|i| zf.by_index(i).unwrap().name().unwrap().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n.ends_with("scripts/init.lua")));
+        assert_eq!(names.iter().any(|n| n == "fomod/info.xml"), fomod);
+        assert!(
+            !names.iter().any(|n| n.contains(".fablex/")
+                || n.contains(".vscode/")
+                || n.ends_with(".luarc.json")
+                || n.ends_with("AGENTS.md")
+                || n.ends_with("CLAUDE.md")),
+            "editor files must not be packed: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn rust_pack_and_dev_omit_only_root_cargo_metadata() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let sdk = root.join("local-sdk-marker");
+    let crate_dir = sdk.join("crates/fablex-sdk");
+    fs::create_dir_all(&crate_dir).unwrap();
+    fs::write(crate_dir.join("Cargo.toml"), "").unwrap();
+    let run = |cmd: &mut Command| {
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(Command::new(fablex_exe())
+        .args(["new", "demo", "--lang", "rust", "--sdk-path"])
+        .arg(&sdk)
+        .arg("--dir")
+        .arg(root));
+    let src = root.join("demo");
+    let manifest = fs::read_to_string(src.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("local-sdk-marker"));
+    let dll = fablex_scene::dll_deps::build_synthetic_pe64_with_imports(&["KERNEL32.dll"]);
+    fs::write(src.join("plugins/demo.dll"), dll).unwrap();
+    let excluded = [
+        "Cargo.toml",
+        ".cargo/config.toml",
+        "CaRgO.LoCk",
+        ".CARGO/sub/local.toml",
+    ];
+    let shipped = [
+        "plugins/demo.dll",
+        "src/lib.rs",
+        "LICENSE",
+        "data/Cargo.toml",
+        "data/Cargo.lock",
+        "data/.cargo/config.toml",
+    ];
+    for name in excluded[2..].iter().chain(&shipped[2..]) {
+        let path = src.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "# fixture").unwrap();
+    }
+    for fomod in [false, true] {
+        let path = root.join(if fomod { "installer.zip" } else { "plain.zip" });
+        let mut cmd = Command::new(fablex_exe());
+        cmd.arg("pack").arg(&src).arg("--out").arg(&path);
+        if fomod {
+            cmd.arg("--fomod");
+        }
+        run(&mut cmd);
+        let mut zip = ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let mut names = Vec::new();
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("local-sdk-marker"));
+            names.push(entry.name().unwrap().into_owned());
+        }
+        for name in shipped {
+            assert!(names.contains(&format!("demo/{name}")), "missing {name}");
+        }
+        for name in excluded {
+            assert!(
+                !names
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(&format!("demo/{name}"))),
+                "packed {name}"
+            );
+        }
+    }
+
+    let deployed = root.join("FableExtMods/demo");
+    fs::create_dir(root.join("FableExtMods")).unwrap();
+    run(Command::new(fablex_exe())
+        .args(["dev", "--once", "--game"])
+        .arg(root)
+        .arg(&src));
+    for name in shipped {
+        assert_eq!(
+            fs::read(deployed.join(name)).unwrap(),
+            fs::read(src.join(name)).unwrap()
+        );
+    }
+    for name in excluded {
+        assert!(src.join(name).is_file());
+        assert!(!deployed.join(name).exists());
+    }
+    assert_eq!(
+        fs::read_to_string(src.join("Cargo.toml")).unwrap(),
+        manifest
     );
 }
 

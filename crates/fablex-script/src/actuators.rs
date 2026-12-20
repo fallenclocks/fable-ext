@@ -55,7 +55,7 @@ pub(crate) fn execute_actuator(
         );
     }
 
-    if !host.is_supervisor_running(mod_id) {
+    if !host.is_supervisor_running(mod_id) || host.is_save_disabled(mod_id) {
         return ActuatorOutcome::refused(
             kind.default_persistence(),
             ActuatorRefusalReason::Suspended,

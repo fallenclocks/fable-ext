@@ -74,7 +74,13 @@ pub(crate) fn build_morphs_table(
             move |lua, (actor, channel, value, opts): (Value, String, f64, Option<Table>)| {
                 let id = persistent_id_of(&h, &actor, "fablex.morphs.set")?;
                 let w = parse_opts(value as f32, opts.as_ref())?;
-                match h.morphs.set(&mod_id, id, &channel, w) {
+                match h.morphs.set_with_save_policy(
+                    &mod_id,
+                    id,
+                    &channel,
+                    w,
+                    h.is_save_disabled(&mod_id),
+                ) {
                     Ok(status) => Ok(MultiValue::from_vec(vec![Value::String(
                         lua.create_string(status.as_str())?,
                     )])),
@@ -116,7 +122,12 @@ pub(crate) fn build_morphs_table(
         "clear",
         lua.create_function(move |lua, (actor, channel): (Value, Option<String>)| {
             let id = persistent_id_of(&h, &actor, "fablex.morphs.clear")?;
-            match h.morphs.clear(&mod_id, id, channel.as_deref()) {
+            match h.morphs.clear_with_save_policy(
+                &mod_id,
+                id,
+                channel.as_deref(),
+                h.is_save_disabled(&mod_id),
+            ) {
                 Ok(had) => Ok(MultiValue::from_vec(vec![Value::Boolean(had)])),
                 Err(e) => refusal(lua, &e),
             }
