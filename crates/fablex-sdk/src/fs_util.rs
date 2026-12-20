@@ -18,6 +18,16 @@ pub(crate) enum ReadBoundedError {
 /// explicit `sync_all()`, handle close prior to rename (Windows NTFS-safe), and
 /// cleanup on any error.
 pub(crate) fn atomic_write_file(target_path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_file_checked(target_path, bytes, || Ok(()))
+}
+
+/// Recheck caller-owned inputs after the slow write and sync, just before rename.
+/// This narrows the race window but does not provide a filesystem compare-and-swap.
+pub(crate) fn atomic_write_file_checked(
+    target_path: &Path,
+    bytes: &[u8],
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let Some(file_name) = target_path.file_name() else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -46,7 +56,7 @@ pub(crate) fn atomic_write_file(target_path: &Path, bytes: &[u8]) -> io::Result<
     // Always drop the file handle before renaming or removing (mandatory on Windows).
     drop(file);
 
-    if let Err(err) = write_res {
+    if let Err(err) = write_res.and_then(|()| before_rename()) {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }

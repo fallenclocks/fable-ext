@@ -595,10 +595,10 @@ A script mod was using too much memory or slowing your game down too much, so Fa
 
 ### `FX-E403`: FableExt could not save or load its extra save data
 
-Mods keep their own data in a `.fablex` file next to each game save. That file could not be written or read, so mods started this session with empty data.
+Mods keep their own data in a `.fablex` file next to each game save. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.
 
 1. Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.
-2. Keep any `.fablex.corrupt` or `.fablex.unread` file and send it with your bug report.
+2. Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.
 3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
 ### `FX-E404`: A Lua mod uses an old FableExt function
@@ -886,7 +886,7 @@ The key in `ui.explorer_hotkey` is not valid or is already used, so the default 
 
 ### `FX-W060`: FableExt could not safely handle mod save data
 
-FableExt could not verify a recovery marker or pending co-save, hook a save or load function, identify the save file, or capture mod data before another world loaded. An unknown load path pauses new mod saves until a load identifies the file.
+FableExt could not verify a recovery marker or pending co-save, hook a save or load function, identify the save file, or capture mod data before another world loaded. An unknown load path pauses new mod saves until a load identifies the file. A failed inventory operation pauses new saves until a successful reload. An incomplete mod scan only defers cleanup of inactive owners. Repair the mod folder layout, permissions or links and restart to resume cleanup.
 
 1. For recovery or pending file warnings, use another slot and follow https://fablex.dev/getting-started/troubleshooting/#protect-saves-during-recovery
 2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.

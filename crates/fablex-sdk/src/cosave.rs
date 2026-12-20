@@ -988,6 +988,10 @@ impl CoSaveStore {
     /// Validates total size, header magic, version, flags, header CRC32 (v3), body CRC32, and
     /// entry-count lower bounds BEFORE allocating any entry storage.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CoSaveError> {
+        Self::decode_with_header(bytes).map(|(_, store)| store)
+    }
+
+    fn decode_with_header(bytes: &[u8]) -> Result<(CoSaveHeader, Self), CoSaveError> {
         if bytes.len() > MAX_COSAVE_FILE_BYTES {
             return Err(CoSaveError::FileTooLarge {
                 actual: bytes.len() as u64,
@@ -1140,7 +1144,7 @@ impl CoSaveStore {
         }
 
         store.rebuild_usage();
-        Ok(store)
+        Ok((header, store))
     }
 
     fn read_extended_sections(
@@ -2158,6 +2162,12 @@ impl CoSaveStore {
 
     /// Loads and validates a co-save sidecar directly from `path`.
     pub fn load_from_file(path: &Path) -> Result<Self, CoSaveError> {
+        Self::load_from_file_with_header(path).map(|(_, store)| store)
+    }
+
+    /// Returns the on-disk header, including checksums, and validated store
+    /// from one bounded read so callers can verify a prior selection.
+    pub fn load_from_file_with_header(path: &Path) -> Result<(CoSaveHeader, Self), CoSaveError> {
         let bytes = read_file_bounded(path, MAX_COSAVE_FILE_BYTES).map_err(|err| match err {
             ReadBoundedError::Io(source) => CoSaveError::Io {
                 path: path.to_path_buf(),
@@ -2167,7 +2177,7 @@ impl CoSaveStore {
                 CoSaveError::FileTooLarge { actual, max }
             }
         })?;
-        Self::from_bytes(&bytes)
+        Self::decode_with_header(&bytes)
     }
 
     /// Loads a co-save sidecar from `path`, returning an empty store ONLY if the file

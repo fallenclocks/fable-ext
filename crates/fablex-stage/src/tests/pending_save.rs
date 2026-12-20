@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 mod recovery;
 mod rejected;
+mod unread;
 
 #[derive(Default)]
 struct Inventory(Mutex<Vec<PersistedModItem>>);
