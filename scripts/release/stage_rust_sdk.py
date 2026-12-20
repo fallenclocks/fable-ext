@@ -61,7 +61,9 @@ def workspace_manifest(root: Path) -> str:
     return result
 
 
-def stage(destination: Path) -> None:
+def stage(destination: Path, *, platform: str = "windows") -> None:
+    if platform not in {"windows", "linux"}:
+        raise ValueError(f"Unsupported SDK platform: {platform!r}")
     sources = ["examples", "sdk-types", "schemas"]
     for crate in CRATES:
         sources.extend([f"crates/{crate}/Cargo.toml", f"crates/{crate}/src"])
@@ -85,7 +87,7 @@ def stage(destination: Path) -> None:
             raise ValueError(f"Unexpected build artifact: {rel}")
         if "plugins" in rel.parts and rel.name != ".gitkeep":
             raise ValueError(f"Unexpected example plugin: {rel}")
-    for name in ["examples", "sdk-types", "schemas", "crates", "Cargo.toml", "README.md", "SDK-START.md", ".cargo", "build.rs"]:
+    for name in ["examples", "sdk-types", "schemas", "crates", "Cargo.toml", "README.md", "SDK-START.md", "SDK-START-LINUX.md", ".cargo", "build.rs"]:
         if (destination / name).exists():
             raise ValueError(f"Use a fresh SDK stage, already present: {destination / name}")
 
@@ -96,10 +98,13 @@ def stage(destination: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / rel, target)
     (destination / "Cargo.toml").write_text(manifest, encoding="utf-8", newline="\n")
-    shutil.copyfile(Path(__file__).with_name("SDK-START.md"), destination / "README.md")
+    readme_src = "SDK-START-LINUX.md" if platform == "linux" else "SDK-START.md"
+    shutil.copyfile(Path(__file__).with_name(readme_src), destination / "README.md")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    stage(parser.parse_args().destination)
+    parser.add_argument("--platform", choices=("windows", "linux"), default="windows")
+    args = parser.parse_args()
+    stage(args.destination, platform=args.platform)

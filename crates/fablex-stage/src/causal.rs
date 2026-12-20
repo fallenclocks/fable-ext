@@ -831,7 +831,7 @@ pub mod win_shm {
             && ctx.bundle.attribution.owner != "unknown")
             .then_some(ctx.bundle.attribution.owner.as_str());
         let host_proc = HANDLE(ctx.host_process as *mut core::ffi::c_void);
-        if let Some(causal_json) = build_causal_json_from_mapping(
+        let causal_json = build_causal_json_from_mapping(
             host_proc,
             mapping_name,
             ctx.exception_code,
@@ -840,10 +840,24 @@ pub mod win_shm {
             guarded,
             load_order_json,
             environment_json,
-        ) {
-            let _ = std::fs::write(ctx.bundle_dir.join("causal.json"), causal_json);
+        );
+        if let Some(ref json) = causal_json {
+            let _ = std::fs::write(ctx.bundle_dir.join("causal.json"), json);
         }
+        let mut flight_chunks: Vec<(String, Vec<u8>)> = Vec::new();
         if let Some(runtime_dir) = ctx.args.crash_dir.parent() {
+            flight_chunks = crate::flight_recorder::collect_flight_chunks(runtime_dir);
+            if !flight_chunks.is_empty() {
+                let flight_dir = ctx.bundle_dir.join("flight");
+                let _ = std::fs::create_dir_all(&flight_dir);
+                for (chunk_name, chunk_bytes) in &flight_chunks {
+                    let clean = std::path::Path::new(chunk_name)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("chunk.jsonl");
+                    let _ = std::fs::write(flight_dir.join(clean), chunk_bytes);
+                }
+            }
             let logs_dir = runtime_dir.join("logs");
             for file_name in ["proxy_boot.txt", "last_boot.json"] {
                 if let Ok(bytes) = std::fs::read(logs_dir.join(file_name)) {
@@ -851,6 +865,23 @@ pub mod win_shm {
                 }
             }
         }
+        let attribution = crate::crash_protocol::CrashAttribution {
+            error_code: crate::crashwatch_session::fx_status_label(ctx.bundle.attribution.status)
+                .to_owned(),
+            mod_id: ctx.bundle.attribution.owner.clone(),
+            callback_site: ctx.bundle.attribution.site.clone(),
+            exception_code: ctx.bundle.attribution.exception_code.clone(),
+            exception_address: ctx.bundle.attribution.exception_address.clone(),
+            thread_id: ctx.bundle.attribution.thread_id,
+        };
+        let summary_txt = crate::crash_protocol::format_crash_summary_txt(
+            &attribution,
+            causal_json.as_deref(),
+            environment_json,
+            &flight_chunks,
+            &ctx.bundle.recent_logs,
+        );
+        let _ = std::fs::write(ctx.bundle_dir.join("SUMMARY.txt"), summary_txt);
     }
 
     fn to_wide_null(s: &str) -> Vec<u16> {
@@ -1187,5 +1218,14 @@ mod tests {
         assert_eq!(parsed.suspects[0].link, "in_flight");
         assert_eq!(parsed.suspects[0].boundary.as_deref(), Some("lua_callback"));
         assert_eq!(parsed.suspects[0].site.as_deref(), Some("on_save"));
+
+        let mut summary_str = String::new();
+        archive
+            .by_name("SUMMARY.txt")
+            .expect("SUMMARY.txt present in sledgehammer runtime zip")
+            .read_to_string(&mut summary_str)
+            .expect("read SUMMARY.txt");
+        assert!(summary_str.contains("mod.beta"), "{summary_str}");
+        assert!(summary_str.contains("crash.dmp"), "{summary_str}");
     }
 }

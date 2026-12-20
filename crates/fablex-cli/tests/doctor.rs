@@ -1059,3 +1059,236 @@ fn doctor_names_missing_native_plugin_dll_and_passes_when_helper_present() {
         ok_rep.checks
     );
 }
+
+#[test]
+fn doctor_request_safe_mode_creates_marker_once_and_preserves_existing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mods = tmp.path().join("FableExtMods");
+    fs::create_dir(&mods).unwrap();
+    let config = mods.join("_config");
+    let marker = config.join("safe_mode_once");
+
+    // A regular file blocking `_config` must cause failure without overwriting it.
+    fs::write(&config, "blocked").unwrap();
+    let blocked = Command::new(env!("CARGO_BIN_EXE_fablex"))
+        .args(["doctor", "--request-safe-mode", "--mods-dir"])
+        .arg(&mods)
+        .output()
+        .unwrap();
+    assert!(!blocked.status.success());
+    assert_eq!(fs::read_to_string(&config).unwrap(), "blocked");
+    fs::remove_file(&config).unwrap();
+
+    // First call creates an empty marker file.
+    let ok = Command::new(env!("CARGO_BIN_EXE_fablex"))
+        .args(["doctor", "--request-safe-mode", "--mods-dir"])
+        .arg(&mods)
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{ok:?}");
+    assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
+
+    // Second call fails and leaves the pending request untouched.
+    fs::write(&marker, "no_native").unwrap();
+    let dup = Command::new(env!("CARGO_BIN_EXE_fablex"))
+        .args(["doctor", "--request-safe-mode"])
+        .env("FX_SAFE_MODS_DIR", &mods)
+        .output()
+        .unwrap();
+    assert!(!dup.status.success());
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "no_native");
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_request_safe_mode_rejects_symlink_config_dir() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mods = tmp.path().join("FableExtMods");
+    let target = tmp.path().join("outside");
+    fs::create_dir_all(&mods).unwrap();
+    fs::create_dir_all(&target).unwrap();
+    symlink(&target, mods.join("_config")).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_fablex"))
+        .args(["doctor", "--request-safe-mode", "--mods-dir"])
+        .arg(&mods)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!target.join("safe_mode_once").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn start_fableext_safemode_cmd_requests_no_mods_without_powershell() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mods = tmp.path().join("Møds & (test) !PATH! %PATH% ' $");
+    fs::create_dir_all(mods.join("_bin")).unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_fablex"),
+        mods.join("_bin").join("fablex.exe"),
+    )
+    .unwrap();
+    let name = "Start-FableExt-SafeMode.cmd";
+    let launcher = mods.join(name);
+    let src_cmd = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/release")
+        .join(name);
+    let raw_cmd = fs::read_to_string(&src_cmd).unwrap();
+    assert!(
+        !raw_cmd.to_ascii_lowercase().contains("powershell"),
+        "Start-FableExt-SafeMode.cmd must not invoke PowerShell"
+    );
+    fs::copy(&src_cmd, &launcher).unwrap();
+
+    let config = mods.join("_config");
+    let marker = config.join("safe_mode_once");
+    let sibling = mods.join("keep.txt");
+    fs::write(&sibling, "keep").unwrap();
+
+    let run = |success: bool| {
+        let output = Command::new("cmd.exe")
+            .raw_arg(r#"/d /v:off /s /c ""%FX_TEST_LAUNCHER%"""#)
+            .env("FX_TEST_LAUNCHER", &launcher)
+            .env("ERRORLEVEL", "0")
+            .current_dir(tmp.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let message = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(!success)),
+            "{output:?}"
+        );
+        assert_eq!(
+            message.contains("Requested the next FableExt start"),
+            success
+        );
+        assert_eq!(message.contains("FX-W081 entry for no_mods"), success);
+        if success {
+            assert!(message.contains("Back up saves and co-saves together"));
+            assert!(message.contains("separate save slot"));
+            assert!(message.contains("does not update mod data"));
+        } else {
+            assert!(message.contains("Check write permissions"));
+            assert!(message.contains("existing _config"));
+        }
+        assert!(!tmp.path().join("_config").exists());
+        assert_eq!(fs::read_to_string(&sibling).unwrap(), "keep");
+    };
+
+    fs::write(&config, "blocked").unwrap();
+    run(false);
+    assert_eq!(fs::read_to_string(&config).unwrap(), "blocked");
+    fs::remove_file(&config).unwrap();
+
+    run(true);
+    assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
+    run(false);
+    assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
+
+    fs::write(&marker, "no_native").unwrap();
+    run(false);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "no_native");
+}
+
+#[test]
+fn doctor_bundle_redacts_user_paths_and_excludes_crash_dumps() {
+    use std::io::Read;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let mods = game.join("FableExtMods");
+    let logs = mods.join("_runtime").join("logs");
+
+    // Seed logs and lockfile with Windows and Unix user-profile paths.
+    write(
+        &logs.join("fablex.jsonl"),
+        concat!(
+            "{\"code\":\"FX-I001\",\"path\":\"C:\\\\Users\\\\SecretPlayer\\\\AppData\\\\Local\\\\Fable\"}\n",
+            "{\"code\":\"FX-I003\",\"unix\":\"/home/secretuser/games/fable\"}\n",
+        )
+        .as_bytes(),
+    );
+    write(
+        &logs.join("proxy_boot.txt"),
+        b"proxy_dir=C:\\Users\\SecretPlayer\\Games\\Fable\n",
+    );
+    write(
+        &logs.join("last_boot.json"),
+        b"{\"mods_dir\":\"C:\\\\Users\\\\SecretPlayer\\\\FableExtMods\"}\n",
+    );
+    write(
+        &mods.join("fablex.lock.json"),
+        b"{\"schema\":\"fablex.lock/1\",\"mods\":[]}\n",
+    );
+
+    // Seed a crash_report_*.zip containing a sensitive `crash.dmp` plus `SUMMARY.txt`.
+    let crash_dir = mods.join("_runtime").join("crash_reports");
+    fs::create_dir_all(&crash_dir).unwrap();
+    let crash_zip = crash_dir.join("crash_report_1700000000000.zip");
+    {
+        let f = fs::File::create(&crash_zip).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("crash.dmp", opts).unwrap();
+        zw.write_all(b"MDMP_SENSITIVE_MEMORY_DUMP_DO_NOT_INCLUDE")
+            .unwrap();
+        zw.start_file("SUMMARY.txt", opts).unwrap();
+        zw.write_all(b"Offending mod: bad_mod (C:\\Users\\SecretPlayer\\Fable)\n")
+            .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let bundle_path = tmp.path().join("out_bundle.zip");
+    let out = Command::new(env!("CARGO_BIN_EXE_fablex"))
+        .args(["doctor", "--read-only", "--game-dir"])
+        .arg(&game)
+        .arg("--bundle")
+        .arg(&bundle_path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(bundle_path.is_file());
+
+    let f = fs::File::open(&bundle_path).unwrap();
+    let mut archive = zip::ZipArchive::new(f).unwrap();
+    let mut names = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        assert!(
+            !name.to_ascii_lowercase().ends_with(".dmp"),
+            "bundle must never include memory dumps: {name}"
+        );
+        let mut body = String::new();
+        entry.read_to_string(&mut body).unwrap();
+        assert!(
+            !body.contains("SecretPlayer") && !body.contains("secretuser"),
+            "user profile name leaked into {name}: {body}"
+        );
+        names.push(name);
+    }
+
+    for expected in [
+        "README.txt",
+        "doctor.json",
+        "doctor.txt",
+        "fablex.jsonl",
+        "proxy_boot.txt",
+        "last_boot.json",
+        "fablex.lock.json",
+        "latest_crash/SUMMARY.txt",
+    ] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "expected {expected} in bundle; got {names:?}"
+        );
+    }
+}

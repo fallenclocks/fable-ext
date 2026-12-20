@@ -1129,6 +1129,12 @@ impl ScriptHost {
         self.shared.supervisor_state(mod_id)
     }
 
+    /// Returns `(active_strikes, suspensions)` recorded by `mod_id`'s supervisor.
+    #[must_use]
+    pub fn supervisor_counts(&self, mod_id: &str) -> (u32, u32) {
+        self.shared.supervisor_counts(mod_id)
+    }
+
     /// Per-mod frame timing, slowest average first (the console's `perf` command).
     #[must_use]
     pub fn frame_stats(&self) -> Vec<ModFrameStats> {
@@ -1407,16 +1413,43 @@ impl ScriptHost {
                 fs.frames_over_since_report += 1;
                 fs.deferred_since_report += report.mods_deferred as u64;
             }
-            if fs.frames_over_since_report > 0
-                && frame_no.saturating_sub(fs.last_budget_report) >= BUDGET_REPORT_INTERVAL_FRAMES
-            {
+            let current_max_wait = fs
+                .mods
+                .values()
+                .map(crate::frame::ModFrameState::current_tick_wait_frames)
+                .max()
+                .unwrap_or(0);
+            fs.max_wait_since_report = fs.max_wait_since_report.max(current_max_wait);
+            let max_wait_frames = fs.max_wait_since_report;
+            let starved = max_wait_frames >= crate::frame::STARVATION_WAIT_FRAMES_THRESHOLD;
+            let frames_since = frame_no.saturating_sub(fs.last_budget_report);
+            let should_report = fs.frames_over_since_report > 0
+                && (frames_since >= BUDGET_REPORT_INTERVAL_FRAMES
+                    || (starved && frames_since >= 60));
+            if should_report {
+                let mut contributors: Vec<(String, f64)> = fs
+                    .mods
+                    .values()
+                    .filter(|m| m.stats.avg_ms > 0.0)
+                    .map(|m| (m.stats.mod_id.clone(), m.stats.avg_ms))
+                    .collect();
+                contributors.sort_by(|a, b| {
+                    b.1.partial_cmp(&a.1)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then_with(|| a.0.cmp(&b.0))
+                });
+                contributors.truncate(3);
                 report.events.push(FrameEvent::BudgetExceeded {
                     frames_over: fs.frames_over_since_report,
                     deferred_runs: fs.deferred_since_report,
                     budget_ms: settings.budget.as_secs_f64() * 1000.0,
+                    max_wait_frames,
+                    starved,
+                    top_contributors: contributors,
                 });
                 fs.frames_over_since_report = 0;
                 fs.deferred_since_report = 0;
+                fs.max_wait_since_report = 0;
                 fs.last_budget_report = frame_no;
             }
             // Forget mods that are no longer loaded so stats do not pile up across reloads.

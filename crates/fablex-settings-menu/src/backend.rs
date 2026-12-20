@@ -50,9 +50,49 @@ pub struct ModStatusEntry {
     pub disabled_next_boot: bool,
 }
 
+/// One row on the pinned F10 **Mod Profiler** view (AUD-08).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModProfilerEntry {
+    /// Canonical `mod_id`.
+    pub mod_id: String,
+    /// Exponential moving average frame time in milliseconds.
+    pub avg_ms: f64,
+    /// Worst observed single-frame time in milliseconds.
+    pub peak_ms: f64,
+    /// Most recent frame time in milliseconds.
+    pub last_ms: f64,
+    /// Total frames postponed by the shared frame budget.
+    pub deferred: u64,
+    /// Longest streak of consecutive frames waiting for a tick.
+    pub max_tick_wait_frames: u64,
+    /// Per-frame instruction-budget overruns (`FX-W410`).
+    pub overruns: u64,
+    /// Current throttling cadence (`1` = every frame, `2` = every 2nd, up to `8`).
+    pub throttle_interval: u32,
+    /// Active strikes inside the supervisor's rolling window.
+    pub active_strikes: u32,
+    /// Suspensions accrued since the last forgiveness or reload.
+    pub suspensions: u32,
+    /// Current lifecycle status (Active, Suspended, Quarantined, Disabled).
+    pub status: ModStatusKind,
+}
+
+/// Live snapshot rendered by the pinned F10 **Mod Profiler** page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModProfilerSnapshot {
+    /// Shared per-frame Lua budget in milliseconds (`[lua_limits] frame_budget_ms`).
+    pub budget_ms: f64,
+    /// Slow-mod warning/throttling threshold in milliseconds (`[lua_limits] slow_mod_ms`).
+    pub slow_mod_ms: f64,
+    /// Whether slow-mod throttling is currently enabled.
+    pub throttling_enabled: bool,
+    /// Per-mod profiler rows.
+    pub entries: Vec<ModProfilerEntry>,
+}
+
 /// Source of the mods shown in the menu and sink for the values and actions the player picks.
 ///
-/// Bare [`ScriptHost`] implements the config-only subset; `fablex-stage` wraps [`ScriptHost`]
+/// Bare [`ScriptHost`] implements the config + profiler subset; `fablex-stage` wraps [`ScriptHost`]
 /// with full boot catalog, Lua reload, `_config/disabled_mods.toml` toggle, and support-summary export.
 pub trait SettingsBackend: Send + Sync {
     /// Mods with a valid `config.ui.toml`, in load order, with their current values.
@@ -73,6 +113,16 @@ pub trait SettingsBackend: Send + Sync {
         Vec::new()
     }
 
+    /// Whether to pin the live **Mod Profiler** view in the left sidebar (AUD-08).
+    fn has_profiler_page(&self) -> bool {
+        false
+    }
+
+    /// Live per-mod frame timing and supervisor metrics for **Mod Profiler**.
+    fn mod_profiler(&self) -> Option<ModProfilerSnapshot> {
+        None
+    }
+
     /// Reloads `mod_id`'s Lua 5.4 VM from disk (`[Reload Lua]`).
     fn reload_lua_mod(&self, _mod_id: &str) -> Result<(), String> {
         Err("Lua reload is not available in this context.".to_owned())
@@ -89,6 +139,44 @@ pub trait SettingsBackend: Send + Sync {
     }
 }
 
+/// Builds a [`ModProfilerSnapshot`] directly from a live [`ScriptHost`].
+#[must_use]
+pub fn profiler_snapshot_from_host(host: &ScriptHost) -> ModProfilerSnapshot {
+    let settings = host.frame_settings();
+    let entries = host
+        .frame_stats()
+        .into_iter()
+        .filter(|s| s.mod_id != "__fablex_console__")
+        .map(|st| {
+            let (active_strikes, suspensions) = host.supervisor_counts(&st.mod_id);
+            let status = match host.mod_status(&st.mod_id) {
+                Some(fablex_script::ModVmStatus::Quarantined) => ModStatusKind::Quarantined,
+                Some(fablex_script::ModVmStatus::Suspended) => ModStatusKind::Suspended,
+                Some(fablex_script::ModVmStatus::Active) | None => ModStatusKind::Active,
+            };
+            ModProfilerEntry {
+                mod_id: st.mod_id,
+                avg_ms: st.avg_ms,
+                peak_ms: st.peak.as_secs_f64() * 1000.0,
+                last_ms: st.last.as_secs_f64() * 1000.0,
+                deferred: st.deferred,
+                max_tick_wait_frames: st.max_tick_wait_frames,
+                overruns: st.overruns,
+                throttle_interval: st.interval,
+                active_strikes,
+                suspensions,
+                status,
+            }
+        })
+        .collect();
+    ModProfilerSnapshot {
+        budget_ms: settings.budget.as_secs_f64() * 1000.0,
+        slow_mod_ms: settings.slow_mod.as_secs_f64() * 1000.0,
+        throttling_enabled: settings.throttle_slow_mods,
+        entries,
+    }
+}
+
 impl SettingsBackend for ScriptHost {
     fn mods(&self) -> Vec<ModSettings> {
         self.mods_with_settings()
@@ -97,5 +185,13 @@ impl SettingsBackend for ScriptHost {
     fn set(&self, mod_id: &str, key: &str, value: Value) -> Result<Value, String> {
         self.set_mod_config_value(mod_id, key, value, ConfigChangeSource::Menu)
             .map_err(|e| e.to_string())
+    }
+
+    fn has_profiler_page(&self) -> bool {
+        !self.frame_stats().is_empty()
+    }
+
+    fn mod_profiler(&self) -> Option<ModProfilerSnapshot> {
+        Some(profiler_snapshot_from_host(self))
     }
 }

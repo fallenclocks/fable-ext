@@ -300,6 +300,10 @@ impl Default for FrameSettings {
     }
 }
 
+/// Consecutive deferred tick wait streak (`max_tick_wait_frames`) at which `FX-W412`
+/// flags multi-frame starvation even when no individual mod exceeds `slow_mod_ms` (AUD-15).
+pub const STARVATION_WAIT_FRAMES_THRESHOLD: u64 = 10;
+
 /// Something the runtime should log after a frame.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FrameEvent {
@@ -332,7 +336,8 @@ pub enum FrameEvent {
         interval: u32,
     },
     /// `FX-W412`: Lua work went over the shared budget and some mods waited a frame.
-    /// Reported at most once per [`BUDGET_REPORT_INTERVAL_FRAMES`].
+    /// Reported at most once per [`BUDGET_REPORT_INTERVAL_FRAMES`] (or earlier when
+    /// multi-frame starvation exceeds [`STARVATION_WAIT_FRAMES_THRESHOLD`]).
     BudgetExceeded {
         /// Frames over budget since the last report.
         frames_over: u64,
@@ -340,6 +345,12 @@ pub enum FrameEvent {
         deferred_runs: u64,
         /// The shared budget, in milliseconds.
         budget_ms: f64,
+        /// Worst consecutive tick wait streak across mods (`max_tick_wait_frames`).
+        max_wait_frames: u64,
+        /// `true` when `max_wait_frames >= STARVATION_WAIT_FRAMES_THRESHOLD` (AUD-15).
+        starved: bool,
+        /// Top 3 mods by average frame cost `(mod_id, avg_ms)` consuming the shared budget.
+        top_contributors: Vec<(String, f64)>,
     },
     /// Mod was temporarily suspended by its [`Supervisor`] until `until_frame`.
     ModSuspended {
@@ -588,6 +599,11 @@ impl ModFrameState {
         };
         (action, strikes)
     }
+    /// Current live consecutive wait streak for this mod's `on_tick`.
+    #[must_use]
+    pub const fn current_tick_wait_frames(&self) -> u64 {
+        self.tick_wait_frames
+    }
 }
 
 /// Host-wide frame runner state.
@@ -601,6 +617,7 @@ pub(crate) struct FrameState {
     pub mods: HashMap<String, ModFrameState>,
     pub frames_over_since_report: u64,
     pub deferred_since_report: u64,
+    pub max_wait_since_report: u64,
     pub last_budget_report: u64,
 }
 

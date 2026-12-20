@@ -23,15 +23,15 @@ FableExt is a requirement for other mods. It doesn't change the game by itself. 
 [*][b]Mod settings menu[/b] (F10, opt-in: turn on the overlay): describe your settings once in [font=Courier New]config.ui.toml[/font] and players get a page of toggles, sliders and key bindings.
 [*][b]In-game console[/b] for testing commands (opt-in: turn on the overlay).
 [*][b]Fault isolation:[/b] a mod that keeps hitting errors is paused, then switched off for the session. The game and the other mods keep running.
-[*][b]Crash reports[/b] that name the mod most likely at fault, plus conflict reports in MO2 and Vortex.
-[*][b]SDK and docs:[/b] [font=Courier New]fablex new[/font] scaffolds a mod in Lua, Rust or C++. Full docs at [url=https://fablex.dev]fablex.dev[/url].
+[*][b]Crash reports[/b] that name the mod most likely at fault (with a plain-English [font=Courier New]SUMMARY.txt[/font]), plus conflict reports in MO2 (and an optional source-only Vortex diagnostics extension in the repository once Vortex ships Fable game support).
+[*][b]SDK and docs:[/b] [font=Courier New]fablex new[/font] scaffolds a mod in Lua, Rust or C++ (using the full developer CLI in the SDK archive). Full docs at [url=https://fablex.dev]fablex.dev[/url].
 [/list]
 
 [size=4][b]Files on this page[/b][/size]
 [list]
-[*][b]FableExt runtime[/b]: the part players need. Goes into the game folder. Includes the ID table for the current game version.
+[*][b]FableExt runtime[/b]: the part players need. Goes into the game folder. Includes the ID table for the current game version and the slim player [font=Courier New]fablex.exe[/font] ([font=Courier New]check[/font], [font=Courier New]doctor[/font], [font=Courier New]explain[/font]).
 [*][b]ID table for game build X[/b]: optional. Only needed after a game update, until the next FableExt release. Overrides the table included with FableExt.
-[*][b]SDK and CLI[/b]: for mod authors only.
+[*][b]SDK and CLI[/b]: for mod authors only (full developer [font=Courier New]fablex.exe[/font], [font=Courier New]fablex-mock.exe[/font], headers, Lua stubs, examples, and Rust SDK crates).
 [*][b]MO2 plugin[/b]: optional. Adds Fable support and conflict checks to Mod Organizer 2.
 [*][b]Blender add-on[/b]: optional, for mesh authors. Exports and builds meshes with the FableExt CLI from Blender 4.5 or newer. Players never need it. Licensed GPL-3.0-or-later, as Blender requires.
 [/list]

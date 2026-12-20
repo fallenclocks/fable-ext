@@ -5,9 +5,11 @@ deployed mod set and shows conflicts, schema errors, missing domains and depende
 cycles inside Vortex. It mirrors the MO2 plugin in `mo2-plugin/fablex_diagnose.py`
 (same CLI invocation, same severity defaults: errors and warnings shown, info hidden).
 
-It is not a game-support extension. It activates only when the active game id is
-`fable` (the constant `FABLE_GAME_ID` in `lib/check.js`; there is a TODO to align it
-with the real Fable game-support extension's id once one exists).
+It is not a game-support extension, and it is **source-only** until a Fable
+game-support extension ships on Vortex (GitHub releases do not publish a
+`fablex-vortex-diagnostics-*.zip` asset yet). It activates only when the active
+game id is `fable` (the constant `FABLE_GAME_ID` in `lib/check.js`; there is a
+TODO to align it with the real Fable game-support extension's id once one exists).
 
 ## What it does
 

@@ -618,77 +618,9 @@ mod tests {
         assert_eq!(consume_safe_mode_once(tmp.path()), None);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn recovery_launcher_requests_no_mods_without_overwriting_files() {
-        use std::os::windows::process::CommandExt;
-        use std::process::{Command, Stdio};
-
-        let tmp = tempfile::tempdir().unwrap();
-        let mods = tmp.path().join("Møds & (test) !PATH! %PATH% ' $");
-        fs::create_dir(&mods).unwrap();
-        let name = "Start-FableExt-SafeMode.cmd";
-        let launcher = mods.join(name);
-        fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../scripts/release")
-                .join(name),
-            &launcher,
-        )
-        .unwrap();
-        let config = mods.join("_config");
-        let marker = config.join(SAFE_MODE_ONCE_FILE);
-        let sibling = mods.join("keep.txt");
-        fs::write(&sibling, "keep").unwrap();
-
-        let run = |success: bool| {
-            let output = Command::new("cmd.exe")
-                .raw_arg(r#"/d /v:off /s /c ""%FX_TEST_LAUNCHER%"""#)
-                .env("FX_TEST_LAUNCHER", &launcher)
-                .env("ERRORLEVEL", "0")
-                .current_dir(tmp.path())
-                .stdin(Stdio::null())
-                .output()
-                .unwrap();
-            let message = String::from_utf8_lossy(&output.stdout);
-            assert_eq!(
-                output.status.code(),
-                Some(i32::from(!success)),
-                "{output:?}"
-            );
-            assert_eq!(
-                message.contains("Requested the next FableExt start"),
-                success
-            );
-            assert_eq!(message.contains("FX-W081 entry for no_mods"), success);
-            if success {
-                assert!(message.contains("Back up saves and co-saves together"));
-                assert!(message.contains("separate save slot"));
-                assert!(message.contains("does not update mod data"));
-            } else {
-                assert!(message.contains("Check write permissions"));
-                assert!(message.contains("existing _config"));
-            }
-            assert!(!tmp.path().join("_config").exists());
-            assert_eq!(fs::read_to_string(&sibling).unwrap(), "keep");
-        };
-
-        fs::write(&config, "blocked").unwrap();
-        run(false);
-        assert_eq!(fs::read_to_string(&config).unwrap(), "blocked");
-        fs::remove_file(&config).unwrap();
-
-        run(true);
-        assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
-        run(false);
-        assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
-        assert_eq!(consume_safe_mode_once(&mods), Some(BootSafeMode::NoMods));
-        assert_eq!(consume_safe_mode_once(&mods), None);
-
-        fs::write(&marker, "no_native").unwrap();
-        run(false);
-        assert_eq!(fs::read_to_string(&marker).unwrap(), "no_native");
-    }
+    // End-to-end Windows execution of `scripts/release/Start-FableExt-SafeMode.cmd` now
+    // lives in `crates/fablex-cli/tests/doctor.rs` so it can stage the real `fablex.exe`
+    // binary under `_bin/fablex.exe` (AUD-02 removed PowerShell from the `.cmd` launcher).
 
     #[test]
     fn parses_tick_source_with_present_default() {

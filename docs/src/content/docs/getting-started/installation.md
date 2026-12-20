@@ -13,12 +13,12 @@ Download the archives for your platform from the [GitHub Releases](https://githu
 
 | Archive | Contents & Target Location |
 | :--- | :--- |
-| `fable-ext-<tag>-win64-runtime.zip` | Runtime shim (`version.dll`), `FableExtMods/_bin/` (`fablex_core.dll`, `fablex-crashwatch.exe`, `fablex.exe` for the doctor), the bundled ID table (`fablex-ids.bundled.json`), `FableExtMods/Run-FableExt-Doctor.cmd`, `FableExtMods/Start-FableExt-SafeMode.cmd`, `FableExtMods/_config/fablex.example.toml` (never `fablex.toml`, so updating keeps your settings; FableExt creates `fablex.toml` on first launch), `FableExtMods/SHA256SUMS.txt`, `fallback-winhttp/winhttp.dll`, and `INSTALL.txt`. Check [proxy selection](#proxy-dll-selection-versiondll-vs-winhttpdll) before extracting into `<SteamGameRoot>/`. |
-| `fable-ext-<tag>-win64-sdk-cli.zip` | Windows `fablex.exe` CLI, `fablex-mock.exe` (the mock game `fablex run` starts), `sdk-types/` (`fablex_sdk.h`, the C++ wrapper `fablex.hpp`, `fablex_api.lua`, `fablex_api.json`, and the ID catalogues `fablex_ids.lua`, `.h`, `.rs`), `schemas/`, examples and a local Rust workspace with `fablex-sdk`, `fablex-abi` and `fablex-bridge-api`. Extract the whole archive and follow the `README.md` in its root. Point `fablex new demo --lang rust --sdk-path <folder>` at the extracted folder. Cargo may download dependencies on first use. |
+| `fable-ext-<tag>-win64-runtime.zip` | Runtime shim (`version.dll`), `FableExtMods/_bin/` (`fablex_core.dll`, `fablex-crashwatch.exe`, and the slim player `fablex.exe` with `check`, `doctor`, and `explain` only), the bundled ID table (`fablex-ids.bundled.json`), `FableExtMods/Run-FableExt-Doctor.cmd`, `FableExtMods/Start-FableExt-SafeMode.cmd`, `FableExtMods/_config/fablex.example.toml` (never `fablex.toml`, so updating keeps your settings; FableExt creates `fablex.toml` on first launch), `FableExtMods/SHA256SUMS.txt`, `fallback-winhttp/winhttp.dll`, and `INSTALL.txt`. Check [proxy selection](#proxy-dll-selection-versiondll-vs-winhttpdll) before extracting into `<SteamGameRoot>/`. |
+| `fable-ext-<tag>-win64-sdk-cli.zip` | Full developer Windows `fablex.exe` CLI (all authoring commands: `new`, `run`, `dev`, `pack`, `bisect`, `lock`, `save`, etc.), `fablex-mock.exe` (the mock game `fablex run` starts), `sdk-types/` (`fablex_sdk.h`, the C++ wrapper `fablex.hpp`, `fablex_api.lua`, `fablex_api.json`, and the ID catalogues `fablex_ids.lua`, `.h`, `.rs`), `schemas/`, examples, optional `Add-To-Path.ps1`, and a local Rust workspace with `fablex-sdk`, `fablex-abi` and `fablex-bridge-api`. Extract the whole archive and follow the `README.md` in its root. Point `fablex new demo --lang rust --sdk-path <folder>` at the extracted folder. Cargo may download dependencies on first use. |
 | `fable-ext-<tag>-mo2-plugin.zip` | `fablex/` Mod Organizer 2 plugin suite (`game_fable.py`, `fablex_mo2_sync.py`, `fablex_diagnose.py`). Extract into your MO2 `plugins/` directory. |
 | `fable-ext-<tag>-win64-symbols.zip` | Debug symbols (`.pdb`) for every shipped DLL and EXE. Players never need it. Maintainers use it to read the function names in a `crash.dmp`. |
 | `fablex_mesh_tools-<version>.zip` | The [Blender add-on](/reference/blender-addon/) for mesh authors, a separate download (GPL-3.0-or-later, versioned with Blender rather than the runtime). Players never need it. Install it from Blender, not into the game. |
-| `fable-ext-<tag>-linux-x64-cli.tar.gz` | Linux x64 `fablex` CLI binary (no `fablex-mock` yet: build it from source for `fablex run`, see [The tools](/tutorials/#the-tools)), `sdk-types/`, `schemas/`, and `README.md` for cross-platform mod authoring and validation. |
+| `fable-ext-<tag>-linux-x64-cli.tar.gz` | Full Linux x64 `fablex` CLI binary, `fablex-mock` (the headless mock game for `fablex run`), `sdk-types/`, `schemas/`, `examples/`, a local Rust SDK workspace (`fablex-abi`, `fablex-sdk`, `fablex-bridge-api`), and `README.md` for cross-platform mod authoring and validation. |
 
 ### Verifying Checksums (`SHA256SUMS.txt`)
 
@@ -35,7 +35,7 @@ Once installed, your Steam game folder looks like this (co-save `.fablex` files 
 │   ├── _bin/
 │   │   ├── fablex_core.dll         # fablex-stage orchestrator loaded post-loader-lock
 │   │   ├── fablex-crashwatch.exe   # Out-of-process minidump & crash bundle writer
-│   │   ├── fablex.exe              # CLI, for `fablex doctor` / `fablex explain`
+│   │   ├── fablex.exe              # Slim player CLI (`check`, `doctor`, `explain` only)
 │   │   └── fablex-ids.bundled.json # Bundled ID table (overridden by a newer fablex-ids.json)
 │   ├── Run-FableExt-Doctor.cmd     # Double-click to check the install
 │   ├── Start-FableExt-SafeMode.cmd # Double-click to start the next launch with no mods

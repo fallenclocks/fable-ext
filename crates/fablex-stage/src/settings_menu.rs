@@ -154,6 +154,16 @@ impl SettingsBackend for StageSettingsBackend {
             .collect()
     }
 
+    fn has_profiler_page(&self) -> bool {
+        true
+    }
+
+    fn mod_profiler(&self) -> Option<fablex_settings_menu::ModProfilerSnapshot> {
+        Some(fablex_settings_menu::profiler_snapshot_from_host(
+            &self.script_host,
+        ))
+    }
+
     fn reload_lua_mod(&self, mod_id: &str) -> Result<(), String> {
         let frame = self.notices.current_frame();
         match self.script_host.reload_mod(mod_id) {

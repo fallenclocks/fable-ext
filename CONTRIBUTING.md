@@ -96,16 +96,16 @@ own symbols artifact) containing the line-table PDBs for every shipped DLL and E
    The debugger matches each module's RSDS GUID and age to the extracted PDB and resolves function
    names and source line numbers inside `fablex_core.dll` and the proxy.
 
-## Publishing the SDK crates (release runbook)
+## Distributing the SDK crates (release runbook)
 
-Before tagging `v0.1.0`, check that `fablex-abi` and `fablex-sdk` are available on crates.io and
-publish them in order after the release tag builds cleanly:
+For `v0.1.0`, `fablex-abi`, `fablex-sdk`, and `fablex-bridge-api` are distributed through the
+GitHub release tag (`fablex new --lang rust` pins `git = "https://github.com/fallenclocks/fable-ext", tag = "v..."`)
+and the standalone `win64-sdk-cli.zip` / `linux-x64-cli.tar.gz` archives (`--sdk-path`), not
+crates.io. Do not add local `readme` paths to SDK crate manifests without also updating
+`scripts/release/stage_rust_sdk.py` and `scripts/release/verify_release.py`.
 
-```bash
-cargo publish --dry-run -p fablex-abi -p fablex-sdk
-cargo publish -p fablex-abi
-cargo publish -p fablex-sdk
-```
+Verify the staged standalone SDK workspace before tagging by running the **FableExt Release**
+workflow dry run (`workflow_dispatch`).
 
 ## Not affiliated with Microsoft
 

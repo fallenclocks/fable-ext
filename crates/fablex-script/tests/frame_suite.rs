@@ -1386,3 +1386,84 @@ fn repeated_manual_resumes_spend_the_frame_allowance_and_leave_peers_running() {
     host.run_frame(DT);
     assert_eq!(eval(&host, "peer", "{ticks, tasks}"), json!([2, 2]));
 }
+
+#[test]
+fn cumulative_budget_starvation_reports_wait_frames_and_contributors() {
+    let host = ScriptHost::with_mock_bridge();
+    // Very tight shared budget (1 us) with high slow_mod threshold (100 ms) so no single mod
+    // triggers FX-W411, yet 15 ticking mods starve across frames (AUD-15).
+    host.set_frame_settings(FrameSettings {
+        budget: Duration::from_micros(1),
+        slow_mod: Duration::from_millis(100),
+        throttle_slow_mods: true,
+    });
+    for i in 0..15 {
+        load(
+            &host,
+            &format!("mod_{i:02}"),
+            "function on_tick() local s = 0; for j = 1, 200 do s = s + j end end",
+        );
+    }
+
+    let mut saw_starved = None;
+    for _ in 0..120 {
+        let rep = host.run_frame(DT);
+        for ev in rep.events {
+            if let FrameEvent::BudgetExceeded {
+                max_wait_frames,
+                starved,
+                top_contributors,
+                ..
+            } = ev
+            {
+                if starved {
+                    saw_starved = Some((max_wait_frames, top_contributors));
+                }
+            }
+        }
+        if saw_starved.is_some() {
+            break;
+        }
+    }
+    let (max_wait, contributors) =
+        saw_starved.expect("expected BudgetExceeded with starved=true under saturated budget");
+    assert!(
+        max_wait >= 10,
+        "expected max_wait_frames >= 10, got {max_wait}"
+    );
+    assert!(
+        !contributors.is_empty() && contributors.len() <= 3,
+        "expected 1..=3 top contributors, got {contributors:?}"
+    );
+
+    // Once contention drops to 3 mods (max wait = 2 frames under 1 ns budget), the next
+    // BudgetExceeded reporting window must clear `starved` instead of staying latched forever.
+    for i in 3..15 {
+        host.unload_mod(&format!("mod_{i:02}"));
+    }
+    // Drain any in-progress wait streaks on the remaining 3 mods, then run across
+    // `BUDGET_REPORT_INTERVAL_FRAMES` (600) so the post-recovery window emits.
+    for _ in 0..5 {
+        host.run_frame(DT);
+    }
+    let mut saw_recovered = None;
+    for _ in 0..700 {
+        let rep = host.run_frame(DT);
+        for ev in rep.events {
+            if let FrameEvent::BudgetExceeded {
+                max_wait_frames,
+                starved,
+                ..
+            } = ev
+            {
+                saw_recovered = Some((max_wait_frames, starved));
+            }
+        }
+    }
+    let (recovered_wait, still_starved) =
+        saw_recovered.expect("expected subsequent BudgetExceeded report");
+    assert!(
+        !still_starved && recovered_wait < 10,
+        "expected starved=false after contention cleared, got starved={still_starved}, max_wait_frames={recovered_wait}"
+    );
+}

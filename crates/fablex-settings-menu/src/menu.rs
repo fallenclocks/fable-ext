@@ -11,10 +11,86 @@ use fablex_sdk::config_ui::{Page, Setting, SettingKind};
 use fablex_sdk::{get_dotted, Modifiers};
 use serde_json::{Number, Value};
 
-use crate::backend::{ModStatusEntry, ModStatusKind, SettingsBackend};
+use crate::backend::{
+    ModProfilerEntry, ModProfilerSnapshot, ModStatusEntry, ModStatusKind, SettingsBackend,
+};
 
 /// Synthetic sidebar selection ID representing the pinned **Mod Status** page.
 pub const MOD_STATUS_ITEM_ID: &str = "__fablex_mod_status__";
+
+/// Synthetic sidebar selection ID representing the pinned live **Mod Profiler** page (AUD-08).
+pub const MOD_PROFILER_ITEM_ID: &str = "__fablex_mod_profiler__";
+
+/// Sort column for the live **Mod Profiler** overlay view.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProfilerSortBy {
+    /// Sort by exponential moving average frame cost (ms).
+    #[default]
+    AvgMs,
+    /// Sort by peak observed frame cost (ms).
+    PeakMs,
+    /// Sort by worst tick wait streak (`max_tick_wait_frames`) and deferred frames.
+    WaitFrames,
+    /// Sort by active supervisor strikes, suspensions, and fault status.
+    Strikes,
+    /// Sort alphabetically by `mod_id`.
+    Name,
+}
+
+impl ProfilerSortBy {
+    /// Short button label for the profiler sort bar.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::AvgMs => "Avg ms",
+            Self::PeakMs => "Peak ms",
+            Self::WaitFrames => "Wait frames",
+            Self::Strikes => "Strikes",
+            Self::Name => "Mod ID",
+        }
+    }
+}
+
+/// Sorts profiler entries deterministically by `sort_by` and direction (`descending`).
+pub fn sort_profiler_entries(
+    entries: &mut [ModProfilerEntry],
+    sort_by: ProfilerSortBy,
+    descending: bool,
+) {
+    entries.sort_by(|a, b| {
+        let ord = match sort_by {
+            ProfilerSortBy::AvgMs => a
+                .avg_ms
+                .partial_cmp(&b.avg_ms)
+                .unwrap_or(std::cmp::Ordering::Equal),
+            ProfilerSortBy::PeakMs => a
+                .peak_ms
+                .partial_cmp(&b.peak_ms)
+                .unwrap_or(std::cmp::Ordering::Equal),
+            ProfilerSortBy::WaitFrames => a
+                .max_tick_wait_frames
+                .cmp(&b.max_tick_wait_frames)
+                .then_with(|| a.deferred.cmp(&b.deferred)),
+            ProfilerSortBy::Strikes => status_severity(a.status)
+                .cmp(&status_severity(b.status))
+                .then_with(|| a.active_strikes.cmp(&b.active_strikes))
+                .then_with(|| a.suspensions.cmp(&b.suspensions))
+                .then_with(|| a.overruns.cmp(&b.overruns)),
+            ProfilerSortBy::Name => a.mod_id.cmp(&b.mod_id),
+        };
+        let directed = if descending { ord.reverse() } else { ord };
+        directed.then_with(|| a.mod_id.cmp(&b.mod_id))
+    });
+}
+
+const fn status_severity(status: ModStatusKind) -> u8 {
+    match status {
+        ModStatusKind::Active => 0,
+        ModStatusKind::Disabled => 1,
+        ModStatusKind::Suspended => 2,
+        ModStatusKind::Quarantined => 3,
+    }
+}
 
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 const RED: [f32; 4] = [1.0, 0.45, 0.4, 1.0];
@@ -39,7 +115,7 @@ struct Status {
 
 type SettingId = (String, String);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct MenuState {
     selected: Option<String>,
     search: String,
@@ -52,6 +128,27 @@ struct MenuState {
     key_uses: Vec<KeyUse>,
     /// Shown after a successful rebind that collides with another binding.
     conflict_note: Option<String>,
+    /// Active sort column on the **Mod Profiler** page.
+    profiler_sort: ProfilerSortBy,
+    /// Whether the **Mod Profiler** page sorts highest-first (default `true`).
+    profiler_descending: bool,
+}
+
+impl Default for MenuState {
+    fn default() -> Self {
+        Self {
+            selected: None,
+            search: String::new(),
+            drafts: BTreeMap::new(),
+            capturing: None,
+            status: None,
+            restart_needed: BTreeSet::new(),
+            key_uses: Vec::new(),
+            conflict_note: None,
+            profiler_sort: ProfilerSortBy::AvgMs,
+            profiler_descending: true,
+        }
+    }
 }
 
 /// The in-game mod settings menu. Draw it with [`SettingsMenu::draw`] from an overlay
@@ -79,9 +176,16 @@ impl SettingsMenu {
     }
 
     /// Selects the mod shown on the right (for deep links such as "open my mod's page",
-    /// or [`MOD_STATUS_ITEM_ID`] for the pinned Mod Status view).
+    /// [`MOD_STATUS_ITEM_ID`] for Mod Status, or [`MOD_PROFILER_ITEM_ID`] for Mod Profiler).
     pub fn select_mod(&self, mod_id: &str) {
         self.lock().selected = Some(mod_id.to_owned());
+    }
+
+    /// Sets the sort column and direction for the live **Mod Profiler** view.
+    pub fn set_profiler_sort(&self, sort_by: ProfilerSortBy, descending: bool) {
+        let mut st = self.lock();
+        st.profiler_sort = sort_by;
+        st.profiler_descending = descending;
     }
 
     /// Forgets edits in progress and any pending key capture (call when the window closes).
@@ -100,6 +204,7 @@ impl SettingsMenu {
     pub fn draw(&self, ui: &mut dyn WidgetUi) {
         let mods = self.backend.mods();
         let has_status_page = self.backend.has_status_page();
+        let has_profiler_page = self.backend.has_profiler_page();
         let statuses = if has_status_page {
             self.backend.mod_statuses()
         } else {
@@ -110,7 +215,7 @@ impl SettingsMenu {
         let st = &mut *guard;
         st.key_uses = current_key_uses(&mods);
 
-        if !has_status_page && mods.is_empty() {
+        if !has_status_page && !has_profiler_page && mods.is_empty() {
             ui.text_wrapped(
                 "No installed mod has settings yet. A mod gets a page here by shipping a config.ui.toml file.",
             );
@@ -128,7 +233,13 @@ impl SettingsMenu {
                 .selected
                 .as_deref()
                 .is_some_and(|id| id == MOD_STATUS_ITEM_ID);
+        let profiler_selected = has_profiler_page
+            && st
+                .selected
+                .as_deref()
+                .is_some_and(|id| id == MOD_PROFILER_ITEM_ID);
         let selected_visible = status_selected
+            || profiler_selected
             || st
                 .selected
                 .as_ref()
@@ -136,8 +247,12 @@ impl SettingsMenu {
         if !selected_visible {
             st.selected = if has_status_page {
                 Some(MOD_STATUS_ITEM_ID.to_owned())
+            } else if let Some(first) = visible.first() {
+                Some(first.mod_id.clone())
+            } else if has_profiler_page {
+                Some(MOD_PROFILER_ITEM_ID.to_owned())
             } else {
-                visible.first().map(|m| m.mod_id.clone())
+                None
             };
         }
 
@@ -162,11 +277,22 @@ impl SettingsMenu {
                     st.capturing = None;
                     st.status = None;
                 }
-                if !mods.is_empty() {
-                    ui.separator();
+            }
+            if has_profiler_page {
+                let is_sel = st.selected.as_deref() == Some(MOD_PROFILER_ITEM_ID);
+                if ui.selectable(&format!("Mod Profiler##{MOD_PROFILER_ITEM_ID}"), is_sel)
+                    && !is_sel
+                {
+                    st.selected = Some(MOD_PROFILER_ITEM_ID.to_owned());
+                    st.drafts.clear();
+                    st.capturing = None;
+                    st.status = None;
                 }
             }
-            if visible.is_empty() && !has_status_page {
+            if (has_status_page || has_profiler_page) && !mods.is_empty() {
+                ui.separator();
+            }
+            if visible.is_empty() && !has_status_page && !has_profiler_page {
                 ui.text_disabled("Nothing matches.");
             }
             for m in &visible {
@@ -185,6 +311,11 @@ impl SettingsMenu {
                 draw_status_page(ui, &statuses, mods.is_empty(), &filter, st, backend);
                 return;
             }
+            if has_profiler_page && st.selected.as_deref() == Some(MOD_PROFILER_ITEM_ID) {
+                let snapshot = backend.mod_profiler();
+                draw_profiler_page(ui, snapshot.as_ref(), &filter, st);
+                return;
+            }
             let Some(m) = visible
                 .iter()
                 .find(|m| st.selected.as_deref() == Some(m.mod_id.as_str()))
@@ -198,6 +329,143 @@ impl SettingsMenu {
 
 fn contains(hay: &str, needle: &str) -> bool {
     hay.to_lowercase().contains(needle)
+}
+
+fn profiler_matches(entry: &ModProfilerEntry, filter: &str) -> bool {
+    contains(&entry.mod_id, filter) || contains(entry.status.label(), filter)
+}
+
+fn draw_profiler_page(
+    ui: &mut dyn WidgetUi,
+    snapshot: Option<&ModProfilerSnapshot>,
+    filter: &str,
+    st: &mut MenuState,
+) {
+    ui.text("Mod Profiler");
+    let Some(snap) = snapshot else {
+        ui.text_disabled("Live profiler data is not available.");
+        return;
+    };
+    ui.same_line();
+    ui.text_disabled(&format!(
+        "budget {:.2} ms | slow >= {:.2} ms | throttling {}",
+        snap.budget_ms,
+        snap.slow_mod_ms,
+        if snap.throttling_enabled { "on" } else { "off" }
+    ));
+
+    // Sort controls bar
+    ui.text_disabled("Sort:");
+    for col in [
+        ProfilerSortBy::AvgMs,
+        ProfilerSortBy::PeakMs,
+        ProfilerSortBy::WaitFrames,
+        ProfilerSortBy::Strikes,
+        ProfilerSortBy::Name,
+    ] {
+        ui.same_line();
+        let active = st.profiler_sort == col;
+        let label = if active {
+            format!("[{}]##prof_sort_{:?}", col.label(), col)
+        } else {
+            format!("{}##prof_sort_{:?}", col.label(), col)
+        };
+        if ui.small_button(&label) {
+            if active {
+                st.profiler_descending = !st.profiler_descending;
+            } else {
+                st.profiler_sort = col;
+                st.profiler_descending = col != ProfilerSortBy::Name;
+            }
+        }
+    }
+    ui.same_line();
+    let dir_label = if st.profiler_descending {
+        "Desc##prof_dir"
+    } else {
+        "Asc##prof_dir"
+    };
+    if ui.small_button(dir_label) {
+        st.profiler_descending = !st.profiler_descending;
+    }
+    ui.separator();
+
+    if snap.entries.is_empty() {
+        ui.text_wrapped("No Lua mod has executed per-frame work yet.");
+        return;
+    }
+
+    let mut rows: Vec<ModProfilerEntry> = snap
+        .entries
+        .iter()
+        .filter(|e| filter.is_empty() || profiler_matches(e, filter))
+        .cloned()
+        .collect();
+    if rows.is_empty() {
+        ui.text_disabled("No mods match the current search filter.");
+        return;
+    }
+
+    sort_profiler_entries(&mut rows, st.profiler_sort, st.profiler_descending);
+
+    let total_avg_ms: f64 = rows.iter().map(|r| r.avg_ms).sum();
+    let max_wait = rows
+        .iter()
+        .map(|r| r.max_tick_wait_frames)
+        .max()
+        .unwrap_or(0);
+    let summary_color = if total_avg_ms > snap.budget_ms || max_wait >= 10 {
+        YELLOW
+    } else {
+        GREEN
+    };
+    ui.text_colored(
+        summary_color,
+        &format!(
+            "Shown: {} mod(s) | sum avg {:.2} / {:.2} ms | worst wait {} frame(s)",
+            rows.len(),
+            total_avg_ms,
+            snap.budget_ms,
+            max_wait
+        ),
+    );
+    ui.separator();
+
+    for row in &rows {
+        let color = match row.status {
+            ModStatusKind::Quarantined => RED,
+            ModStatusKind::Suspended => YELLOW,
+            ModStatusKind::Disabled => YELLOW,
+            ModStatusKind::Active => {
+                if row.active_strikes > 0
+                    || row.throttle_interval > 1
+                    || row.avg_ms >= snap.slow_mod_ms
+                {
+                    YELLOW
+                } else {
+                    GREEN
+                }
+            }
+        };
+        let throttle_tag = if row.throttle_interval > 1 {
+            format!(" 1/{}f", row.throttle_interval)
+        } else {
+            String::new()
+        };
+        ui.text_colored(color, &format!("[{}]", row.status.label()));
+        ui.same_line();
+        ui.text(&format!(
+            "{}  avg {:5.2} ms | peak {:5.2} ms | def {} | wait {}f | strikes {}/{}s{}",
+            row.mod_id,
+            row.avg_ms,
+            row.peak_ms,
+            row.deferred,
+            row.max_tick_wait_frames,
+            row.active_strikes,
+            row.suspensions,
+            throttle_tag
+        ));
+    }
 }
 
 fn status_matches(entry: &ModStatusEntry, filter: &str) -> bool {

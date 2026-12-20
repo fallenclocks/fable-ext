@@ -130,7 +130,22 @@ SDK_REQUIRED = (
     "THIRD-PARTY-NOTICES.html",
 )
 MO2_REQUIRED = ("fablex/game_fable.py", "fablex/LICENSE-MPL-2.0")
-LINUX_REQUIRED = ("fablex", "SHA256SUMS.txt", "sdk-types/fablex_sdk.h", "LICENSE-MIT")
+LINUX_REQUIRED = (
+    "Cargo.toml",
+    "LICENSE-MPL-2.0",
+    *(f"crates/{crate}/{file}" for crate in SDK_CRATES for file in ("Cargo.toml", "src/lib.rs")),
+    *(f"examples/{sample}/{file}" for sample in SDK_EXAMPLES for file in ("Cargo.toml", "src/lib.rs")),
+    "fablex",
+    "fablex-mock",
+    "SHA256SUMS.txt",
+    "sdk-types/fablex_sdk.h",
+    "sdk-types/fablex.hpp",
+    "sdk-types/fablex_api.lua",
+    "schemas/manifest.schema.json",
+    "README.md",
+    "LICENSE-MIT",
+    "THIRD-PARTY-NOTICES.html",
+)
 
 ADDON_RE = re.compile(r"^fablex_mesh_tools-(?P<version>\d+\.\d+\.\d+)\.zip$")
 ADDON_REQUIRED = ("blender_manifest.toml", "__init__.py", "LICENSE")
@@ -261,7 +276,7 @@ def check_binaries(
             if kind == "symbols"
             else FORBIDDEN_SUFFIXES
         )
-        if kind == "sdk" and path == SDK_ECONOMY_FIXTURE and sha256(data) == SDK_ECONOMY_SHA256:
+        if kind in {"sdk", "linux"} and path == SDK_ECONOMY_FIXTURE and sha256(data) == SDK_ECONOMY_SHA256:
             continue
         if path.lower().endswith(forbidden):
             report.fail(f"{name}: {path} has a forbidden file type (CLEAN_ROOM.md)")
@@ -527,8 +542,19 @@ def verify(folder: Path, tag: str | None) -> Report:
             require(archive.name, files, MO2_REQUIRED, report)
         elif kind == "linux":
             require(archive.name, files, LINUX_REQUIRED, report)
-            if "fablex" in files and not files["fablex"].startswith(b"\x7fELF"):
-                report.fail(f"{archive.name}: fablex is not an ELF binary")
+            check_inner_sums(archive.name, files, "SHA256SUMS.txt", "", report)
+            for bin_name in ("fablex", "fablex-mock"):
+                if bin_name in files and not files[bin_name].startswith(b"\x7fELF"):
+                    report.fail(f"{archive.name}: {bin_name} is not an ELF binary")
+            members = {f"crates/{crate}" for crate in SDK_CRATES}
+            if "SDK-START.md" in files or "SDK-START-LINUX.md" in files or b"new demo --lang rust --sdk-path" not in files.get("README.md", b""):
+                report.fail(f"{archive.name}: expected the Linux SDK quickstart as README.md only")
+            try:
+                for path, blob in files.items():
+                    check_sdk_build_input(path, blob)
+                check_sdk_manifests(files, members)
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                report.fail(f"{archive.name}: invalid Linux SDK workspace or Rust example manifest: {exc}")
         report.ok(f"{archive.name}: {len(files)} files, {len(data)} bytes, sha256 {sha256(data)[:16]}...")
 
     if symbols_archive_name is not None:

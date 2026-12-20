@@ -2,6 +2,8 @@
 
 Extract the entire Windows SDK ZIP into a new folder. Open PowerShell 7 there, beside `fablex.exe` and `fablex-mock.exe`. Keep them together. This Lua exercise uses the mock game and needs no compiler, network connection or global CLI installation.
 
+> **Optional global CLI:** Run `.\Add-To-Path.ps1` once (and open a new terminal) if you want `fablex` on your User `PATH` from any folder. Run `.\Add-To-Path.ps1 -Remove` to undo it.
+
 ## Light a campfire with Lua
 
 **Create and run.** Paste this block once. It creates a fresh project beside the SDK and runs 120 simulated frames. Keep this window open.
