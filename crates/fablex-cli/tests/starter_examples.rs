@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -171,7 +171,19 @@ fn examples_pack_fomod_produces_valid_archives_for_all_three_tiers() {
         "lua-npc-inspector",
         "hero-morph-unlocker",
     ] {
-        let mod_dir = examples_dir.join(mod_id);
+        let mut mod_dir = examples_dir.join(mod_id);
+        if mod_id == "hero-morph-unlocker" {
+            // Keep the source tree pristine. CI runs real release libraries in check_examples.py.
+            let staged = tmp.path().join(mod_id);
+            fs::create_dir_all(staged.join("plugins")).unwrap();
+            fs::copy(mod_dir.join("manifest.json"), staged.join("manifest.json")).unwrap();
+            fs::write(
+                staged.join("plugins/hero_morph_unlocker.dll"),
+                fablex_scene::dll_deps::build_synthetic_pe64_with_imports(&["KERNEL32.dll"]),
+            )
+            .unwrap();
+            mod_dir = staged;
+        }
         let out_zip = tmp.path().join(format!("{mod_id}.zip"));
 
         let out = Command::new(fablex_exe())
@@ -203,6 +215,9 @@ fn examples_pack_fomod_produces_valid_archives_for_all_three_tiers() {
             })
             .collect();
 
+        if mod_id == "hero-morph-unlocker" {
+            assert!(entry_names.contains(&format!("{mod_id}/plugins/hero_morph_unlocker.dll")));
+        }
         assert!(
             entry_names.contains(&"fomod/info.xml".to_owned()),
             "{mod_id}.zip missing fomod/info.xml: {entry_names:?}"

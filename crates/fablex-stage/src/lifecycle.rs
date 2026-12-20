@@ -19,9 +19,9 @@
 //! thread and avoids re-entering the runtime from inside game code.
 //!
 //! Save and load need the save file's path. The ID table can say which register
-//! argument holds it (`path_arg` on the ID); otherwise `[lifecycle] save_dir` in
-//! `fablex.toml` names the save folder and the newest file there is used. Without
-//! either, the event is logged and the co-save is skipped (`FX-W060`).
+//! argument holds it (`path_arg` on the ID). Only a save can fall back to the newest
+//! file in `[lifecycle] save_dir`. An unidentified load detaches the previous store
+//! and pauses new co-save writes until a load identifies the file (`FX-W060`).
 //!
 //! The detours forward eight integer/pointer arguments (four registers and four stack
 //! slots) and an integer return. A lifecycle ID must therefore name a function that
@@ -137,6 +137,15 @@ pub fn push_event(event: LifecycleEvent) {
         q.pop_front();
     }
     q.push_back(event);
+}
+
+/// A before-save notification must not run Lua to catch up with a queued load.
+pub(crate) fn has_queued_load() -> bool {
+    QUEUE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|ev| ev.kind == LifecycleKind::Loaded)
 }
 
 /// Takes every queued event, oldest first.
@@ -546,6 +555,23 @@ fn read_memory(_addr: u64, _out: &mut [u8]) -> bool {
     false
 }
 
+/// Exclude sidecars (including quarantine and recovery copies) and temporary writes.
+pub(crate) fn is_game_save_name(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        ![
+            ".fablex",
+            ".fablex.pending",
+            ".fablex.unread",
+            ".fablex.pending.unread",
+            ".tmp",
+            ".corrupt",
+        ]
+        .iter()
+        .any(|&suffix| name.ends_with(suffix))
+    })
+}
+
 /// The newest regular file in `dir` that is not a FableExt co-save, for games whose
 /// save function does not take a path.
 #[must_use]
@@ -553,10 +579,7 @@ pub fn newest_save_in(dir: &Path) -> Option<PathBuf> {
     std::fs::read_dir(dir)
         .ok()?
         .filter_map(Result::ok)
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-            !name.contains(".fablex")
-        })
+        .filter(|e| is_game_save_name(Path::new(&e.file_name())))
         .filter_map(|e| {
             let meta = e.metadata().ok()?;
             meta.is_file()
@@ -636,7 +659,15 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(dir.path().join("new.sav"), b"b").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(dir.path().join("new.fablex"), b"c").unwrap();
+        for suffix in [
+            "fablex",
+            "fablex.pending.unread",
+            "recovery.FABLEX.unread",
+            "tmp",
+            "corrupt",
+        ] {
+            std::fs::write(dir.path().join(format!("new.{suffix}")), b"c").unwrap();
+        }
         assert_eq!(newest_save_in(dir.path()), Some(dir.path().join("new.sav")));
     }
 
