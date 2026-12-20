@@ -27,6 +27,18 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check main ancestry for tagged packages claiming game support
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          builds=$(jq '.builds | length' data/addrlib/fablex-ids.json)
+          if [[ "$builds" != 0 ]]; then
+            git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+          fi
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -156,6 +168,8 @@ jobs:
           & _stage_win64/bin/fablex.exe addrlib validate data/addrlib/fablex-ids.json
           if ($LASTEXITCODE -ne 0) { throw "data/addrlib/fablex-ids.json failed validation" }
           Copy-Item data/addrlib/fablex-ids.json "$runtimeStage/FableExtMods/_bin/fablex-ids.bundled.json" -Force
+          & _stage_win64/bin/fablex.exe addrlib verify-release --table "$runtimeStage/FableExtMods/_bin/fablex-ids.bundled.json" --canaries data/addrlib/canary --evidence data/addrlib/evidence
+          if ($LASTEXITCODE -ne 0) { throw "Bundled address release evidence failed" }
           $doctorCmd = "@echo off`r`nrem Doctor creates _config\fablex.toml if missing. Use fablex doctor --read-only to check without changes.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Run-FableExt-Doctor.cmd"), $doctorCmd, [System.Text.UTF8Encoding]::new($false))
           $safeModeCmd = "@echo off`r`nrem Enables FableExt boot safe mode (no mods) for your NEXT game launch only.`r`nif not exist `"%~dp0_config`" mkdir `"%~dp0_config`"`r`n> `"%~dp0_config\safe_mode_once`" echo no_mods`r`necho FableExt safe mode is armed for your NEXT game launch only.`r`necho FableExt will start and write logs, but load zero mods.`r`necho The launch after that will load your mods normally again.`r`necho.`r`npause`r`n"

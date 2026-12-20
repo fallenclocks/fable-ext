@@ -1232,6 +1232,170 @@ fn assert_reviewed_patch(
         "passed"
     );
     readiness(&revised, Some(exe1), None, 0);
+    assert_release_evidence(&revised, [exe1, exe2], &fresh);
+}
+
+// Synthetic attestations exercise the file contract only. They are never published.
+fn assert_release_evidence(table: &Path, executables: [&Path; 2], mock: &Path) {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let reports = root.join("canary");
+    let records = root.join("evidence");
+    fs::create_dir(&reports).unwrap();
+    fs::create_dir(&records).unwrap();
+    let trials = root.join("trials.json");
+    let counts =
+        json!({"total":6,"confirmed":3,"held":1,"ambiguous":1,"missed":1,"false_acceptances":0});
+    fs::write(&trials, counts.to_string()).unwrap();
+    let verify = |ok: bool| {
+        let out = Command::new(fablex_exe())
+            .args(["addrlib", "verify-release", "--table"])
+            .arg(table)
+            .arg("--canaries")
+            .arg(&reports)
+            .arg("--evidence")
+            .arg(&records)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), ok, "{out:?}");
+    };
+    let bytes = fs::read(table).unwrap();
+    let digest = format!("sha256:{}", sha256_hex(&bytes));
+    // Approve the newest first. The older build must also have its own pair.
+    for (index, exe) in executables.into_iter().rev().enumerate() {
+        let sha = sha256_hex(&fs::read(exe).unwrap());
+        let report = reports.join(format!("{sha}.json"));
+        let record = records.join(format!("{sha}.json"));
+        let create = |input: &Path, reviewed: bool, ok: bool| {
+            let mut cmd = Command::new(fablex_exe());
+            cmd.args(["addrlib", "record-evidence", "--table"])
+                .arg(table)
+                .arg("--exe")
+                .arg(exe)
+                .arg("--report")
+                .arg(input)
+                .arg("--trials")
+                .arg(&trials)
+                .arg("--out")
+                .arg(&record);
+            if reviewed {
+                cmd.arg("--reviewed-semantics");
+            }
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.success(), ok, "{out:?}");
+        };
+        if index == 0 {
+            create(mock, true, false);
+        }
+        let checks: Vec<_> = fablex_cli::commands::addrlib::REQUIRED_CANARY_CHECKS
+            .iter()
+            .map(|id| json!({"id":id,"passed":true}))
+            .collect();
+        let live = json!({"schema":"fablex.canary-report/1","origin":"live",
+            "table_digest":digest,"exe_sha256":sha,"passed":true,"checks":checks});
+        if index == 0 {
+            // Offline checks pass for a matching fixture, but release is game-specific.
+            let mut other = IdTable::load(table).unwrap();
+            other.game = "fixture".to_owned();
+            let other_bytes = other.to_json().unwrap();
+            let mut matching = live.clone();
+            matching["table_digest"] =
+                json!(format!("sha256:{}", sha256_hex(other_bytes.as_bytes())));
+            fs::write(table, other_bytes).unwrap();
+            fs::write(&report, matching.to_string()).unwrap();
+            assert_eq!(
+                readiness(table, Some(exe), Some(&report), 0)["canary"],
+                "passed"
+            );
+            create(&report, true, false);
+            fs::write(table, &bytes).unwrap();
+
+            // Even an otherwise matching live report cannot override a hold.
+            let mut held = IdTable::load(table).unwrap();
+            let build = held.builds.get_mut(&sha).unwrap();
+            build.offsets.remove("game.load_game");
+            build.held.insert("game.load_game".into());
+            let held_bytes = held.to_json().unwrap();
+            let mut matching = live.clone();
+            matching["table_digest"] =
+                json!(format!("sha256:{}", sha256_hex(held_bytes.as_bytes())));
+            fs::write(table, held_bytes).unwrap();
+            fs::write(&report, matching.to_string()).unwrap();
+            assert_eq!(
+                readiness(table, Some(exe), Some(&report), 2)["ids"][2]["status"],
+                "held"
+            );
+            create(&report, true, false);
+            fs::write(table, &bytes).unwrap();
+
+            let mut legacy = live.clone();
+            legacy.as_object_mut().unwrap().remove("origin");
+            fs::write(&report, legacy.to_string()).unwrap();
+            assert_eq!(
+                readiness(table, Some(exe), Some(&report), 0)["canary"],
+                "passed"
+            );
+            create(&report, true, false);
+            let mut bad = live.clone();
+            bad["origin"] = json!("synthetic");
+            fs::write(&report, bad.to_string()).unwrap();
+            create(&report, true, false);
+            let mut duplicate = live.clone();
+            duplicate["checks"]
+                .as_array_mut()
+                .unwrap()
+                .push(checks[0].clone());
+            fs::write(&report, duplicate.to_string()).unwrap();
+            create(&report, true, false);
+        }
+        fs::write(&report, live.to_string()).unwrap();
+        create(&report, false, false);
+        if index == 0 {
+            let mut bad_counts = counts.clone();
+            bad_counts["false_acceptances"] = json!(1);
+            bad_counts["total"] = json!(7);
+            fs::write(&trials, bad_counts.to_string()).unwrap();
+            create(&report, true, false);
+            fs::write(&trials, counts.to_string()).unwrap();
+        }
+        create(&report, true, true);
+        let saved = fs::read(&record).unwrap();
+        create(&report, true, false);
+        assert_eq!(fs::read(&record).unwrap(), saved);
+        verify(index == 1);
+        if index == 1 {
+            for (key, value) in [("total", 7), ("confirmed", 2), ("false_acceptances", 1)] {
+                let mut bad: Value = serde_json::from_slice(&saved).unwrap();
+                bad["trials"][key] = json!(value);
+                if key == "false_acceptances" {
+                    bad["trials"]["total"] = json!(7);
+                }
+                if key == "confirmed" {
+                    bad["trials"]["total"] = json!(5);
+                }
+                fs::write(&record, bad.to_string()).unwrap();
+                verify(false);
+            }
+            let mut bad: Value = serde_json::from_slice(&saved).unwrap();
+            bad["verified_lifecycle"][1] = json!("game.world_loaded");
+            fs::write(&record, bad.to_string()).unwrap();
+            verify(false);
+            fs::remove_file(&record).unwrap();
+            verify(false);
+            fs::write(&record, &saved).unwrap();
+            let extra = records.join("copy.json");
+            fs::write(&extra, &saved).unwrap();
+            verify(false);
+            fs::remove_file(extra).unwrap();
+            fs::write(&report, format!("{live}\n")).unwrap();
+            verify(false);
+            fs::write(&report, live.to_string()).unwrap();
+            fs::write(table, [bytes.as_slice(), b"\n"].concat()).unwrap();
+            verify(false);
+            fs::write(table, &bytes).unwrap();
+            verify(true);
+        }
+    }
 }
 
 fn push_varint(buf: &mut Vec<u8>, mut v: u64) {
@@ -1486,6 +1650,7 @@ fn run_mock_canary_for_table(
 
     let report = json!({
         "schema": CANARY_REPORT_SCHEMA,
+        "origin": "mock",
         "exe_sha256": exe_sha256,
         "table_digest": table_digest,
         "passed": ids_ok && health_ok && gold_ok && vfs_ok,

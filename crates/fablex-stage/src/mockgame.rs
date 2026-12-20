@@ -1335,6 +1335,7 @@ fn run_with_mods(
         let all_passed = ids_ok && hero_health_ok && gold_ok && vfs_ok;
         let canary_json = serde_json::json!({
             "schema": "fablex.canary-report/1",
+            "origin": "mock",
             "exe_sha256": exe_sha256,
             "table_digest": table_digest,
             "passed": all_passed,
@@ -2174,6 +2175,7 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&canary_out).unwrap()).unwrap();
         assert_eq!(parsed["schema"], "fablex.canary-report/1");
+        assert_eq!(parsed["origin"], "mock");
         assert_eq!(parsed["passed"], true);
         let checks = parsed["checks"].as_array().unwrap();
         assert_eq!(checks.len(), 4);

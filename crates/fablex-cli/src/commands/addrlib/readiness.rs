@@ -6,7 +6,7 @@ use fablex_addrlib::{Rva, SigError, Signature};
 use serde::Serialize;
 use std::{path::Path, process::ExitCode};
 
-const REQUIRED: [&str; 3] = ["game.world_loaded", "game.save_game", "game.load_game"];
+pub(super) const REQUIRED: [&str; 3] = ["game.world_loaded", "game.save_game", "game.load_game"];
 const OPTIONAL: &str = "game.update";
 
 #[derive(Serialize)]
@@ -74,22 +74,42 @@ fn check_signatures(
     status
 }
 
-pub(super) fn run(
-    path: &Path,
-    exe: Option<&Path>,
-    report: Option<&Path>,
-    json: bool,
-) -> Result<ExitCode, String> {
-    let bytes = read(path)?;
-    let table = parse_table(path, &bytes)?;
-    let binary = exe.map(read).transpose()?;
-    let digest = binary.as_deref().map(sha256_hex);
-    let image = binary
-        .as_deref()
-        .map(PeImage::from_file_bytes)
-        .transpose()
-        .map_err(|e| e.to_string())?;
-    let build = digest.as_ref().and_then(|key| table.builds.get(key));
+struct Audit {
+    rows: Vec<Row>,
+    warnings: Vec<String>,
+    blockers: Vec<&'static str>,
+    next: Vec<&'static str>,
+}
+
+pub(super) fn verified_ids(
+    table: &super::IdTable,
+    image: &PeImage<'_>,
+    sha: &str,
+) -> Result<Vec<String>, String> {
+    let audit = audit(table, Some(image), Some(sha));
+    if !audit.blockers.is_empty() {
+        let failures = audit
+            .rows
+            .iter()
+            .filter(|row| row.required && row.status != "verified")
+            .map(|row| format!("{} {}", row.id, row.status))
+            .collect::<Vec<_>>();
+        return Err(format!(
+            "Readiness failed. {} {} Run addrlib readiness for details.",
+            audit.blockers.join(" "),
+            failures.join(", ")
+        ));
+    }
+    Ok(audit
+        .rows
+        .into_iter()
+        .filter(|row| row.required)
+        .map(|row| row.id.to_owned())
+        .collect())
+}
+
+fn audit(table: &super::IdTable, image: Option<&PeImage<'_>>, digest: Option<&str>) -> Audit {
+    let build = digest.and_then(|key| table.builds.get(key));
     let mut rows = Vec::new();
     let mut warnings = Vec::new();
     let mut blockers = Vec::new();
@@ -109,7 +129,7 @@ pub(super) fn run(
     for id in REQUIRED.into_iter().chain([OPTIONAL]) {
         let required = id != OPTIONAL;
         let entry = table.ids.get(id);
-        let status = match (entry, image.as_ref(), build) {
+        let status = match (entry, image, build) {
             (None, _, _) => "missing",
             (_, _, Some(b)) if b.held.contains(id) => "held",
             (Some(e), _, _) if e.kind != IdKind::Function => "wrong_kind",
@@ -178,6 +198,36 @@ pub(super) fn run(
             "No .pdata evidence for a function start. Review the binding manually before using it.",
         );
     }
+    Audit {
+        rows,
+        warnings,
+        blockers,
+        next,
+    }
+}
+
+pub(super) fn run(
+    path: &Path,
+    exe: Option<&Path>,
+    report: Option<&Path>,
+    json: bool,
+) -> Result<ExitCode, String> {
+    let bytes = read(path)?;
+    let table = parse_table(path, &bytes)?;
+    let binary = exe.map(read).transpose()?;
+    let digest = binary.as_deref().map(sha256_hex);
+    let image = binary
+        .as_deref()
+        .map(PeImage::from_file_bytes)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let build = digest.as_ref().and_then(|key| table.builds.get(key));
+    let Audit {
+        rows,
+        warnings,
+        mut blockers,
+        mut next,
+    } = audit(&table, image.as_ref(), digest.as_deref());
     let canary = match report {
         None => "not_supplied",
         Some(file) if verify_snapshot(path, &table, &bytes, file, digest.as_deref()).is_ok() => {

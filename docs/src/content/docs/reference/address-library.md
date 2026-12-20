@@ -178,6 +178,35 @@ For example, after a patch, `sync-preview` updates recorded offsets for known ID
 
 Resolve any blockers before the in-game self-test. Review save success and path warnings even on success. Add `--report canary.json` to verify the mock canary against the exact executable hash and table. Without that option, a successful check covers the lifecycle addresses alone.
 
+### Review every supported build
+
+`readiness` and `verify-canary` are offline diagnostics. A v1 report without provenance can still pass those checks. `fablex run --canary-out` writes `"origin":"mock"` and is useful for rehearsal only.
+
+For release, use the final table bytes and repeat the following on **each** listed executable. A table change invalidates evidence even for builds whose offsets stayed the same.
+
+1. Independently verify the purpose and calling contract of each required lifecycle binding. Run the in-game self-test and follow the existing in-game report and maintainer review process. Keep executables, traces and local paths private.
+2. Supply a reviewed `fablex.canary-report/1` from actual live checks with top-level `"origin":"live"`, `exe_sha256`, `table_digest` (`sha256:<hex>`), `passed: true` and unique passing `checks` entries with `id` and `passed`. The required IDs are `ids.resolve_all`, `hero.health.read`, `gold.adjust_round_trip` and `vfs.override_served`. This CLI cannot perform or certify a live run. If a live check is unavailable, leave the build unapproved. Never relabel a mock.
+3. Record independent trial outcomes in a local JSON file. Count each trial once, including failures. A confirmed trial is a correct binding checked against independent evidence. A held trial was withheld, an ambiguous trial has competing matches, a miss has no result, and a false acceptance is a wrong binding treated as correct. Reviewers must confirm all three required bindings and reject any false acceptance. Other unsuccessful trials stay visible. This example illustrates the arithmetic only.
+
+```json
+{"total":6,"confirmed":3,"held":1,"ambiguous":1,"missed":1,"false_acceptances":0}
+```
+
+Create the two review directories first. Use the lowercase executable hash as the filename in each. From the repository root, with `$exe` set to the exact local executable, run these offline checks.
+
+```powershell
+$table = "data/addrlib/fablex-ids.json"
+$sha = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant()
+fablex addrlib record-evidence --table $table --exe $exe --report "data/addrlib/canary/$sha.json" --trials trials.json --reviewed-semantics --out "data/addrlib/evidence/$sha.json"
+fablex addrlib verify-release --table $table --canaries data/addrlib/canary --evidence data/addrlib/evidence
+```
+
+`record-evidence` reruns readiness against the local EXE and creates a new `fablex.address-evidence/1` record. It refuses to overwrite a file. Review and archive superseded files outside these directories. The record contains hashes, the verified lifecycle IDs, the review declaration and counts. It contains no executable bytes or paths.
+
+`verify-release` checks the exact table and report bytes against each record. It rejects missing, extra or duplicate records. Both standalone publication and runtime packaging check staged tables. A tagged release with supported builds must come from a commit on main so its verifier and records went through the normal merge process. An empty bootstrap table remains preview only.
+
+The checks establish consistency. They cannot authenticate a declared origin, establish trial independence or prove runtime semantics. The maintainer reviewing the pull request must compare the evidence with the actual in-game results before approving it.
+
 Signature kinds:
 
 | Kind | Finds | Survives |
@@ -247,7 +276,7 @@ fablex addrlib regen --table fablex-ids.json --exe "<game>/Fable.exe" \
 
 `regen` rescans every ID, diffs against the last known build and reports each ID as unchanged, moved, added or **broken** (exit code 2 when any ID is broken). The `Address library regeneration` workflow runs this only on a self-hosted runner that has the game installed. It reads the local Steam app manifest (no Steam credentials), reads the EXE in place, and opens a pull request that changes only the ID table (or updates the one already open for that build). Set the `ADDRLIB_PR_TOKEN` secret to a token with contents and pull-request write access so CI runs on those pull requests; with the default token GitHub does not start other workflows. A GitHub-hosted dry run exercises the same pipeline on a synthetic sample game.
 
-On the runner, the workflow now runs `scripts/patchday/patch-day.ps1`, which uses `fablex addrlib patch`: `regen` plus checks and repairs. It marks IDs whose signatures still match but now land somewhere suspicious, re-finds broken IDs by comparing the new build with the previous one, and applies the repairs it is sure about. Publishing a table also needs a canary report for that game build (`data/addrlib/canary/<exe sha256>.json`, from `fablex run --canary-out` and checked by `fablex addrlib verify-canary`), which `patch-day.ps1` does not write yet. The whole flow, from the Steam update to a released table, is in the [Patch-Day Runbook](/architecture/patch-day-runbook/).
+On the runner, the workflow now runs `scripts/patchday/patch-day.ps1`, which uses `fablex addrlib patch`: `regen` plus checks and repairs. It marks IDs whose signatures still match but now land somewhere suspicious, re-finds broken IDs by comparing the new build with the previous one, and applies the repairs it is sure about. Publishing also requires [review evidence for every supported build](#review-every-supported-build). The whole flow, from the Steam update to a released table, is in the [Patch-Day Runbook](/architecture/patch-day-runbook/).
 
 ## One build of your plugin, many game builds
 
