@@ -879,6 +879,8 @@ mod tests {
         });
     }
 
+    mod pending_save;
+
     #[test]
     fn level0_file_hook_writes_paired_cosave_without_save_function_hook() {
         run_isolated("stage_level0_save", || {

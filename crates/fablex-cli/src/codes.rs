@@ -506,7 +506,7 @@ pub const CATALOG: &[CodeHelp] = &[
         ["Fix `explorer_hotkey` under `[ui]` in FableExtMods/_config/fablex.toml, for example \"F8\"."],
         ""),
     help!("FX-W060", Status, "Mod save data was skipped for one save",
-        "FableExt could not hook a save or load function, or did not know which file the game saved. Your game save is fine; mods that store data in it may start fresh for that save.",
+        "FableExt could not hook a save or load function, identify the save file, or tell whether a file write came before or after a load. This warning concerns mod data only. Some mods may start fresh for that save.",
         [REPORT],
         ""),
     help!("FX-W070", Player, "The game was updated and FableExt's ID table has not caught up",
