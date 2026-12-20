@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -554,6 +554,103 @@ fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
             || n.ends_with("AGENTS.md")
             || n.ends_with("CLAUDE.md")),
         "editor files must not be packed: {names:?}"
+    );
+}
+
+#[test]
+fn rust_pack_and_dev_omit_only_root_cargo_metadata() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let sdk = root.join("local-sdk-marker");
+    let crate_dir = sdk.join("crates/fablex-sdk");
+    fs::create_dir_all(&crate_dir).unwrap();
+    fs::write(crate_dir.join("Cargo.toml"), "").unwrap();
+    let run = |cmd: &mut Command| {
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(Command::new(fablex_exe())
+        .args(["new", "demo", "--lang", "rust", "--sdk-path"])
+        .arg(&sdk)
+        .arg("--dir")
+        .arg(root));
+    let src = root.join("demo");
+    let manifest = fs::read_to_string(src.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("local-sdk-marker"));
+    let dll = fablex_scene::dll_deps::build_synthetic_pe64_with_imports(&["KERNEL32.dll"]);
+    fs::write(src.join("plugins/demo.dll"), dll).unwrap();
+    let excluded = [
+        "Cargo.toml",
+        ".cargo/config.toml",
+        "CaRgO.LoCk",
+        ".CARGO/sub/local.toml",
+    ];
+    let shipped = [
+        "plugins/demo.dll",
+        "src/lib.rs",
+        "LICENSE",
+        "data/Cargo.toml",
+        "data/Cargo.lock",
+        "data/.cargo/config.toml",
+    ];
+    for name in excluded[2..].iter().chain(&shipped[2..]) {
+        let path = src.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "# fixture").unwrap();
+    }
+    for fomod in [false, true] {
+        let path = root.join(if fomod { "installer.zip" } else { "plain.zip" });
+        let mut cmd = Command::new(fablex_exe());
+        cmd.arg("pack").arg(&src).arg("--out").arg(&path);
+        if fomod {
+            cmd.arg("--fomod");
+        }
+        run(&mut cmd);
+        let mut zip = ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let mut names = Vec::new();
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("local-sdk-marker"));
+            names.push(entry.name().unwrap().into_owned());
+        }
+        for name in shipped {
+            assert!(names.contains(&format!("demo/{name}")), "missing {name}");
+        }
+        for name in excluded {
+            assert!(
+                !names
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(&format!("demo/{name}"))),
+                "packed {name}"
+            );
+        }
+    }
+
+    let deployed = root.join("FableExtMods/demo");
+    fs::create_dir(root.join("FableExtMods")).unwrap();
+    run(Command::new(fablex_exe())
+        .args(["dev", "--once", "--game"])
+        .arg(root)
+        .arg(&src));
+    for name in shipped {
+        assert_eq!(
+            fs::read(deployed.join(name)).unwrap(),
+            fs::read(src.join(name)).unwrap()
+        );
+    }
+    for name in excluded {
+        assert!(src.join(name).is_file());
+        assert!(!deployed.join(name).exists());
+    }
+    assert_eq!(
+        fs::read_to_string(src.join("Cargo.toml")).unwrap(),
+        manifest
     );
 }
 

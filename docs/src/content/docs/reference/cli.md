@@ -173,6 +173,8 @@ Preflight-check a mod and package it into a Nexus-ready `.zip` archive:
 fablex pack <mod_dir> [--out <zip_path>] [--fomod]
 ```
 
+Both ZIP formats and `fablex dev` omit `Cargo.toml`, `Cargo.lock` and the entire `.cargo/` directory at the mod root, ignoring ASCII case. This keeps local `--sdk-path` dependencies out of the package. Files with those names under runtime data directories still ship, as do source files and licenses. Copy your release DLL into `plugins/` before packing.
+
 Passing `--fomod` generates standard `fomod/info.xml` and `fomod/ModuleConfig.xml` metadata compatible with Mod Organizer 2 and Vortex.
 
 ## `fablex codegen`

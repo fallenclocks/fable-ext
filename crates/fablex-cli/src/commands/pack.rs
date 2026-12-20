@@ -337,6 +337,14 @@ pub(crate) fn should_exclude_relative(rel: &Path) -> bool {
     // top of a mod.
     if let Some(first) = rel.components().next() {
         let first = first.as_os_str().to_string_lossy();
+        // A local SDK dependency embeds its absolute path in the root manifest.
+        // Keep identically named files inside runtime data directories.
+        if ["Cargo.toml", "Cargo.lock", ".cargo"]
+            .iter()
+            .any(|name| first.eq_ignore_ascii_case(name))
+        {
+            return true;
+        }
         if matches!(
             first.as_ref(),
             ".fablex" | ".vscode" | ".luarc.json" | "build" | "AGENTS.md" | "CLAUDE.md"
