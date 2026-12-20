@@ -708,7 +708,7 @@ impl ScriptHost {
         {
             let mut frame = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             for state in frame.mods.values_mut() {
-                state.pending_dt = 0.0;
+                state.reset_pending();
             }
         }
         let vms: Vec<_> = self

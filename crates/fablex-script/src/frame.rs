@@ -449,6 +449,14 @@ impl ModFrameState {
         }
     }
 
+    /// Retire elapsed time and the current wait together, keeping lifetime stats.
+    pub fn reset_pending(&mut self) {
+        self.pending_dt = 0.0;
+        self.last_tick_miss = 0;
+        self.tick_wait_frames = 0;
+        self.tick_wait_seconds = 0.0;
+    }
+
     /// Only consecutive eligible misses belong to the same wait. Idle and
     /// save-disabled frames interrupt the streak without changing pending_dt.
     pub fn miss_tick(&mut self, frame: u64, dt: f64, throttled: bool) {

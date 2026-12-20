@@ -395,6 +395,37 @@ fn shared_budget_defers_mods_and_keeps_game_time() {
 }
 
 #[test]
+fn world_load_splits_tick_waits_but_keeps_delivery_history() {
+    let host = host();
+    host.set_frame_settings(FrameSettings {
+        budget: Duration::from_nanos(1),
+        slow_mod: Duration::ZERO,
+        throttle_slow_mods: false,
+    });
+    for id in ["mod_a", "mod_b", "mod_c"] {
+        load(&host, id, "function on_tick(dt) elapsed = dt end");
+    }
+
+    // A runs before load. Its longer frame leaves a distinct historical maximum.
+    host.run_frame(3.0 * DT);
+    host.begin_world_load();
+    host.run_frame(DT); // B runs, C waits again in the new world.
+    host.begin_world_ready();
+    host.run_frame(DT); // C receives both new-world frames, including the wait before ready.
+
+    let stats = host.frame_stats();
+    let owner = stats.iter().find(|s| s.mod_id == "mod_c").unwrap();
+    assert_eq!((owner.tick_calls, owner.tick_deferred), (1, 2));
+    assert_eq!(owner.max_tick_wait_frames, 1);
+    assert!((owner.max_tick_wait_seconds - f64::from(3.0 * DT)).abs() < 1e-6);
+    assert!((owner.tick_seconds - f64::from(2.0 * DT)).abs() < 1e-6);
+    assert_eq!(
+        eval(&host, "mod_c", "elapsed").as_f64().unwrap(),
+        owner.tick_seconds
+    );
+}
+
+#[test]
 fn shared_ticks_are_counted_even_when_ordinary_ticks_wait() {
     for budget in [Duration::ZERO, Duration::from_nanos(1)] {
         let host = host();

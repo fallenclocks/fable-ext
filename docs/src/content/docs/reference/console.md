@@ -58,7 +58,7 @@ Blank input is ignored, and input longer than 4096 bytes is rejected.
 
 - **Delivered** sums the simulated seconds passed to `on_tick`, including catch-up time.
 - **Deferred** counts ordinary ticks postponed by the shared budget. **Throttled** counts those skipped by the slow-mod policy. A timer-only mod can have late work without missing any ordinary ticks.
-- **Max wait** shows the highest number of consecutive missed ordinary ticks and the highest simulated time spent waiting. These maxima can come from different waits. The delivery frame is excluded. A disabled or idle frame ends the streak.
+- **Max wait** shows the highest number of consecutive missed ordinary ticks and the highest simulated time spent waiting. These maxima can come from different waits. The delivery frame is excluded. A disabled or idle frame ends the streak. A world transition clears pending time and starts a new wait while preserving both maxima.
 - **Hooks** in the main table counts address-hook calls and their elapsed time. The **runs** column measures charged work and can include event or timer work.
 
 ### Reproduce callback delivery locally
