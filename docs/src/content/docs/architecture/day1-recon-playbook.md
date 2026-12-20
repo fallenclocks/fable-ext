@@ -68,8 +68,8 @@ Does Fable.exe import version.dll (directly or delay-loaded) and boot fablex_cor
 ```
 
 - **Did the proxy run at all?** `FableExtMods/_runtime/logs/proxy_boot.txt` says which DLL path `version.dll` tried, the Windows error if `fablex_core.dll` would not load, and whether `fablex_bootstrap` ran; `last_boot.json` says how far the core got. `fablex doctor` reads both and explains the error codes. If the proxy never wrote `proxy_boot.txt`, the game did not load it: go to the `winhttp.dll` branch.
-- **Third-party DLL coexistence:** Never replace `dxgi.dll` or `dinput8.dll`. If another mod or wrapper ships its own `version.dll` (or `winhttp.dll`), rename that third-party DLL to `version_chain.dll` (or `winhttp_chain.dll`) next to `Fable.exe` so `fablex-proxy` chains to it automatically.
-- **Steam restart guard:** If `steam_api_detected = true` and `Fable.exe` relaunches outside Mod Organizer 2's USVFS, verify `steam_appid.txt` / MO2 force-load configuration (see [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/)).
+- **Third-party DLL coexistence:** Never replace `dxgi.dll` or `dinput8.dll`. If another mod or wrapper ships its own `version.dll` (or `winhttp.dll`), leave it alone unless you verify its origin and its author supports chaining. Back it up and check the destination is empty before renaming it to `version_chain.dll` (or `winhttp_chain.dll`) next to `Fable.exe` so `fablex-proxy` chains to it automatically.
+- **Steam restart guard:** If `steam_api_detected = true` and `Fable.exe` relaunches outside Mod Organizer 2's USVFS, verify `steam_appid.txt` and the [one-time proxy installation](/getting-started/install-for-players/) (see [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/)).
 
 ### Decision Tree B: VFS Hook Strategy (`recommended_vfs_strategy`)
 
@@ -146,6 +146,10 @@ fablex inspect examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml \
 # 3. Package them as MO2 / Nexus FOMOD zips
 fablex pack examples/bxml-economy-rebalance --fomod --out bxml-economy-rebalance.zip
 fablex pack examples/lua-npc-inspector --fomod --out lua-npc-inspector.zip
+# On Windows, stage the native release DLL at its declared path first (Git Bash).
+cargo build --release --manifest-path examples/hero-morph-unlocker/Cargo.toml
+mkdir -p examples/hero-morph-unlocker/plugins
+cp examples/hero-morph-unlocker/target/release/hero_morph_unlocker.dll examples/hero-morph-unlocker/plugins/
 fablex pack examples/hero-morph-unlocker --fomod --out hero-morph-unlocker.zip
 
 # 4. Run Tier 3 native plugin unit tests against MockEngineBridge

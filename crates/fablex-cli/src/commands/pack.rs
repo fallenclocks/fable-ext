@@ -1,7 +1,7 @@
 //! `fablex pack` — runs strict preflight validation on a single mod directory and
 //! packages a clean Nexus/MO2-ready `.zip` archive (optionally with FOMOD XML metadata).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -60,25 +60,42 @@ pub fn execute(args: &PackArgs) -> Result<(), String> {
         }
     }
 
+    if fs::symlink_metadata(&out_zip).is_ok_and(|meta| !meta.is_file()) {
+        return Err(format!(
+            "Choose a regular archive destination instead of '{}'.",
+            out_zip.display()
+        ));
+    }
     let abs_out = fs::canonicalize(&out_zip).ok();
+    if let Some(existing) = &abs_out {
+        if existing.starts_with(fs::canonicalize(mod_dir).map_err(|e| e.to_string())?)
+            && !existing
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        {
+            return Err(format!("Refusing to replace a source file inside the mod: '{}'. Choose a separate .zip destination.", existing.display()));
+        }
+    }
     let files = collect_package_files(mod_dir, abs_out.as_deref())?;
+    validate_archive_paths(&manifest.mod_id, &files, args.fomod)?;
+    validate_package_files(mod_dir, &manifest, &files)?;
 
     // Write into an adjacent temporary file and rename atomically so a mid-write I/O error
     // never leaves a partial archive at `out_zip`.
-    let tmp_zip = out_zip.with_extension("zip.part");
-    let write_res = write_mod_zip(&tmp_zip, mod_dir, &manifest, &files, args.fomod);
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_zip);
-        return Err(err);
-    }
-
-    if out_zip.exists() {
-        let _ = fs::remove_file(&out_zip);
-    }
-    fs::rename(&tmp_zip, &out_zip).map_err(|e| {
-        let _ = fs::remove_file(&tmp_zip);
-        format!("failed to finalize archive '{}': {e}", out_zip.display())
+    let parent = out_zip
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| {
+        format!(
+            "failed to create temporary archive in '{}': {e}",
+            parent.display()
+        )
     })?;
+    write_mod_zip(tmp.as_file_mut(), &manifest, &files, args.fomod)?;
+    tmp.persist(&out_zip)
+        .map_err(|e| format!("failed to finalize archive '{}': {e}", out_zip.display()))?;
 
     println!(
         "Packed '{}' ({} file(s){}) -> {}",
@@ -106,6 +123,7 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
 
     let mut diagnostics = Vec::new();
     validate_manifest_json_schema(&schemas, &mf_path, &manifest.mod_id, &mut diagnostics);
+    super::check::validate_config_ui(&schemas, &manifest.mod_id, mod_dir, &mut diagnostics);
 
     if manifest.has_native_plugins() {
         let abi_issue = match manifest.parsed_abi_version() {
@@ -303,6 +321,82 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
     Ok((manifest, diagnostics))
 }
 
+/// Validate the names actually extracted, including generated installer files.
+/// A Unix build host can otherwise produce distinct entries that alias on Windows.
+fn validate_archive_paths(
+    mod_id: &str,
+    files: &[(PathBuf, String)],
+    fomod: bool,
+) -> Result<(), String> {
+    let mut entries = BTreeMap::new();
+    let metadata = ["fomod/info.xml", "fomod/ModuleConfig.xml"];
+    for name in files
+        .iter()
+        .map(|(_, path)| format!("{mod_id}/{path}"))
+        .chain(metadata.into_iter().filter(|_| fomod).map(str::to_owned))
+    {
+        VPath::new(name.as_str())
+            .map_err(|error| format!("Invalid archive path '{name}': {error}"))?;
+        if let Some(other) = entries.insert(name.to_uppercase(), name.clone()) {
+            return Err(format!("Archive paths collide on Windows: '{other}' and '{name}'. Rename one before packing."));
+        }
+    }
+    for (key, name) in &entries {
+        for (offset, _) in key.match_indices('/') {
+            if let Some(other) = entries.get(&key[..offset]) {
+                return Err(format!("Archive paths collide on Windows: '{other}' is a file and a directory for '{name}'."));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Development runs search build directories. Only exact archive paths work on a clean install.
+fn validate_package_files(
+    mod_dir: &Path,
+    manifest: &ModManifest,
+    files: &[(PathBuf, String)],
+) -> Result<(), String> {
+    let shipped: BTreeSet<_> = files.iter().map(|(_, name)| name.as_str()).collect();
+    let mut missing = Vec::new();
+    for name in [
+        "manifest.json",
+        "config.defaults.toml",
+        fablex_sdk::CONFIG_UI_FILE_NAME,
+    ] {
+        if !shipped.contains(name) && (name == "manifest.json" || mod_dir.join(name).exists()) {
+            missing.push(format!(
+                "Missing '{name}'. Ship a regular file and choose a separate archive destination."
+            ));
+        }
+    }
+    if let Some(tiers) = &manifest.tiers {
+        for (kind, entries) in [("script", &tiers.scripts), ("patch", &tiers.patches)] {
+            for entry in entries {
+                let name = entry.as_str();
+                if !shipped.contains(name) {
+                    missing.push(format!("Missing {kind} '{name}'. Stage it at its declared path outside excluded folders."));
+                }
+            }
+        }
+        for plugin in &tiers.plugins {
+            let name = plugin.as_str();
+            if !shipped.contains(name) {
+                missing.push(format!("Missing native plugin '{name}'. Build the release library and copy it to '{}' before packing. If its path is excluded, update tiers.plugins to use plugins/ instead. Build directories are never searched by pack.", mod_dir.join(name).display()));
+            }
+        }
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "preflight check failed for '{}'. Archive contents are incomplete:\n{}",
+            manifest.mod_id,
+            missing.join("\n")
+        ))
+    }
+}
+
 fn collect_package_files(
     mod_dir: &Path,
     exclude_abs_out: Option<&Path>,
@@ -322,8 +416,9 @@ fn collect_package_files(
         }
         let posix_rel = rel
             .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
+            .map(|c| c.as_os_str().to_str())
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| format!("Archive path is not UTF-8: '{}'", rel.display()))?
             .join("/");
         entries.push((abs_path, posix_rel));
     }
@@ -385,14 +480,11 @@ fn is_precompressed_container(path: &Path) -> bool {
 }
 
 fn write_mod_zip(
-    zip_path: &Path,
-    _mod_dir: &Path,
+    file: &mut File,
     manifest: &ModManifest,
     files: &[(PathBuf, String)],
     include_fomod: bool,
 ) -> Result<(), String> {
-    let file = File::create(zip_path)
-        .map_err(|e| format!("failed to create '{}': {e}", zip_path.display()))?;
     let writer = BufWriter::with_capacity(64 * 1024, file);
     let mut zip = ZipWriter::new(writer);
 
@@ -432,8 +524,9 @@ fn write_mod_zip(
     }
 
     zip.finish()
-        .map_err(|e| format!("failed finalizing zip '{}': {e}", zip_path.display()))?;
-    Ok(())
+        .map_err(|e| format!("failed finalizing zip: {e}"))?
+        .flush()
+        .map_err(|e| format!("failed flushing zip: {e}"))
 }
 
 fn build_fomod_info_xml(manifest: &ModManifest) -> String {
@@ -489,4 +582,25 @@ fn escape_xml(input: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_case_aliases_file_directory_conflicts_and_fomod_metadata_collisions() {
+        let entry = |path: &str| (PathBuf::new(), path.to_owned());
+        for files in [
+            vec![entry("plugins/demo.dll"), entry("Plugins/DEMO.dll")],
+            vec![entry("plugins"), entry("Plugins/demo.dll")],
+            vec![entry(r"plugins\demo.dll")],
+        ] {
+            assert!(validate_archive_paths("demo", &files, false).is_err());
+        }
+        let files = [entry("INFO.xml")];
+        assert!(validate_archive_paths("fomod", &files, false).is_ok());
+        assert!(validate_archive_paths("fomod", &files, true).is_err());
+        assert!(validate_archive_paths("demo", &files, true).is_ok());
+    }
 }

@@ -172,8 +172,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Bundled address release evidence failed" }
           $doctorCmd = "@echo off`r`nrem Doctor creates _config\fablex.toml if missing. Use fablex doctor --read-only to check without changes.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Run-FableExt-Doctor.cmd"), $doctorCmd, [System.Text.UTF8Encoding]::new($false))
-          $safeModeCmd = "@echo off`r`nrem Enables FableExt boot safe mode (no mods) for your NEXT game launch only.`r`nif not exist `"%~dp0_config`" mkdir `"%~dp0_config`"`r`n> `"%~dp0_config\safe_mode_once`" echo no_mods`r`necho FableExt safe mode is armed for your NEXT game launch only.`r`necho FableExt will start and write logs, but load zero mods.`r`necho The launch after that will load your mods normally again.`r`necho.`r`npause`r`n"
-          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Start-FableExt-SafeMode.cmd"), $safeModeCmd, [System.Text.UTF8Encoding]::new($false))
+          Copy-Item scripts/release/Start-FableExt-SafeMode.cmd "$runtimeStage/FableExtMods/"
 
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           $fablexExampleToml = @"
@@ -205,7 +204,12 @@ jobs:
           $buildNote
 
           1. Windows (Steam):
-             Extract the contents of this archive directly into your Fable game root
+             Verify the ZIP against the release checksum and close the game. Check
+             beside Fable.exe for version.dll and winhttp.dll. If either is present,
+             stop unless it matches the hash in FableExtMods\SHA256SUMS.txt inside
+             your verified previous runtime ZIP. Move only a confirmed FableExt
+             proxy to a backup folder outside the game. Never overwrite a proxy.
+             Extract the contents of this archive into your Fable game root
              (the folder containing Fable.exe), so you have:
                <GameRoot>\version.dll
                <GameRoot>\FableExtMods\_bin\fablex_core.dll
@@ -220,8 +224,9 @@ jobs:
              After a game update, check for a matching ID table. Extract the new table
              (fablex-ids-<game build>.zip) the same way. FableExt uses the newer table.
 
-             Fallback proxy: ONLY if version.dll conflicts with another wrapper, remove
-             version.dll and copy fallback-winhttp\winhttp.dll next to Fable.exe instead.
+             Fallback proxy: If needed, back up the verified FableExt version.dll
+             as above. Only when both proxy paths are empty, copy the archive's
+             fallback-winhttp\winhttp.dll next to Fable.exe.
              Never place both version.dll and winhttp.dll in the game root together.
 
           2. Steam Deck / Linux Proton:
@@ -229,7 +234,7 @@ jobs:
                WINEDLLOVERRIDES="version=n,b" %command%
              (Or if using the fallback winhttp.dll proxy: WINEDLLOVERRIDES="winhttp=n,b" %command%)
 
-          3. Verifying the files (optional):
+          3. Verifying the files:
              FableExt binaries are not code-signed. FableExtMods\SHA256SUMS.txt lists the
              SHA-256 hash of every DLL and EXE in this archive; the release page lists the
              hash of the archive itself. Windows Defender may hold a new DLL for a few
@@ -244,6 +249,14 @@ jobs:
              FX-E304" (any code) explains a code from a log or a mod manager.
 
           5. Safe-Mode & Recon Mode:
+             Run FableExtMods\Start-FableExt-SafeMode.cmd to request the next FableExt
+             start without mods. Before loading a save, look for this launch's FX-W081 entry
+             for no_mods in FableExtMods\_runtime\logs\fablex.jsonl.
+             If the request fails, check write permissions and look for an existing
+             FableExtMods\_config\safe_mode_once request. Keep that request intact.
+             Back up saves and co-saves together. Use a separate save slot during
+             recovery because existing co-saves retain their old mod data.
+
              Edit FableExtMods\_config\fablex.toml:
                - The DX12 overlay is off by default. Set [ui] overlay_enabled = true to try it.
                - Set [fablex] recon = true to enable Launch-Day Recon Mode logging to

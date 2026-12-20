@@ -48,6 +48,14 @@ No doctor handy, or helping someone else? Drop their `fablex.jsonl` or crash rep
 
 Run `fablex doctor --json > doctor.json` (or copy the text from the window) and attach it, plus the newest `crash_report_*.zip` if there is one ([what is in it](/getting-started/faq/#what-is-in-a-crash-report)), to your bug report on the mod's Nexus page. Delete `crash.dmp` from the zip before you post it anywhere public. The report contains folder paths from your PC (which can include your Windows user name) and file hashes, but no game files.
 
+## Protect saves during recovery
+
+**Use a separate slot in `no_mods` recovery.** FableExt leaves mod data alone, but the game can still save. Overwriting a slot can leave its mod data stale (`FX-W036`). After a normal restart, the default `warn` policy loads that data. The `start_empty` policy starts fresh. For `hero.sav`, if this world did not load the pre-recovery `hero.fablex`, either policy backs it up as `hero.recovery-<checksums>.fablex.unread` before a new write. If that backup fails, use another slot.
+
+If `FX-W060` reports a pending co-save from before recovery, exit the game. Back up the game save, its `.fablex` and `.fablex.pending` files and any recovery copies together. Move the pending file out of the save folder for inspection before saving to the slot again. Do not rename it over the active co-save. Keep `_runtime/recovery_boundary.json` in place.
+
+If `FX-W060` reports that the recovery marker cannot be verified, use a separate slot. Exit every running instance. Back up all saves and co-saves, then move all pending snapshots out of the save folder. Check `_runtime` permissions. After making those backups, move damaged `recovery_boundary.json` and any `recovery_boundary.lock`, `recovery_boundary.unsafe` and `recovery_boundary.next` files aside. Launch once in `no_mods` to record a new boundary without saving. Check that the warning is gone before restarting normally.
+
 ## What the codes mean
 
 Every FableExt message carries a code such as `FX-E304`. Run `fablex explain FX-E304` for the same text as below. Mod authors: the technical details are in the [error code catalog](/reference/error-codes/).
@@ -590,7 +598,7 @@ A script mod was using too much memory or slowing your game down too much, so Fa
 Mods keep their own data in a `.fablex` file next to each game save. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.
 
 1. Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.
-2. Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.
+2. Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.
 3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
 ### `FX-E404`: A Lua mod uses an old FableExt function
@@ -876,11 +884,12 @@ The key in `ui.explorer_hotkey` is not valid or is already used, so the default 
 
 1. Fix `explorer_hotkey` under `[ui]` in FableExtMods/_config/fablex.toml, for example "F8".
 
-### `FX-W060`: Mod save data was skipped for one save
+### `FX-W060`: FableExt could not safely handle mod save data
 
-FableExt could not hook a save or load function, identify the save file, or capture mod data before another world loaded. This warning concerns mod data only. If the load path was unknown, new mod saves pause until you load a save that FableExt can identify.
+FableExt could not verify a recovery marker or pending co-save, hook a save or load function, identify the save file, or capture mod data before another world loaded. An unknown load path pauses new mod saves until a load identifies the file. A failed inventory operation pauses new saves until a successful reload. An incomplete mod scan only defers cleanup of inactive owners. Repair the mod folder layout, permissions or links and restart to resume cleanup.
 
-1. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+1. For recovery or pending file warnings, use another slot and follow https://fablex.dev/getting-started/troubleshooting/#protect-saves-during-recovery
+2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 
 ### `FX-W070`: The game was updated and FableExt's ID table has not caught up
 
@@ -901,8 +910,8 @@ The last two game starts crashed or closed before the first frame finished with 
 
 FableExt started with `[boot] safe_mode` or `Start-FableExt-SafeMode.cmd` active, so all mods (`no_mods`) or native plugins (`no_native`) were skipped for this session.
 
-1. If you used Start-FableExt-SafeMode.cmd, nothing to do: the next launch loads mods normally again.
-2. Otherwise set `safe_mode = "off"` under `[boot]` in FableExtMods/_config/fablex.toml.
+1. In `no_mods`, use a separate save slot. Before restarting, check for FX-W060 and follow https://fablex.dev/getting-started/troubleshooting/#protect-saves-during-recovery
+2. The safe mode launcher applies once. For persistent safe mode, set `safe_mode = "off"` under `[boot]` in FableExtMods/_config/fablex.toml.
 
 ### `FX-W090`: Some log lines were dropped during a logging burst
 

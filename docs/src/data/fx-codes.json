@@ -674,7 +674,7 @@
     "meaning": "Mods keep their own data in a `.fablex` file next to each game save. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.",
     "player_steps": [
       "Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.",
-      "Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.",
+      "Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.",
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
     "author_fix": "",
@@ -1123,9 +1123,10 @@
   },
   {
     "code": "FX-W060",
-    "title": "Mod save data was skipped for one save",
-    "meaning": "FableExt could not hook a save or load function, identify the save file, or capture mod data before another world loaded. This warning concerns mod data only. If the load path was unknown, new mod saves pause until you load a save that FableExt can identify.",
+    "title": "FableExt could not safely handle mod save data",
+    "meaning": "FableExt could not verify a recovery marker or pending co-save, hook a save or load function, identify the save file, or capture mod data before another world loaded. An unknown load path pauses new mod saves until a load identifies the file. A failed inventory operation pauses new saves until a successful reload. An incomplete mod scan only defers cleanup of inactive owners. Repair the mod folder layout, permissions or links and restart to resume cleanup.",
     "player_steps": [
+      "For recovery or pending file warnings, use another slot and follow https://fablex.dev/getting-started/troubleshooting/#protect-saves-during-recovery",
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
     "author_fix": "",
@@ -1159,8 +1160,8 @@
     "title": "Boot safe mode is active (mods or native plugins skipped)",
     "meaning": "FableExt started with `[boot] safe_mode` or `Start-FableExt-SafeMode.cmd` active, so all mods (`no_mods`) or native plugins (`no_native`) were skipped for this session.",
     "player_steps": [
-      "If you used Start-FableExt-SafeMode.cmd, nothing to do: the next launch loads mods normally again.",
-      "Otherwise set `safe_mode = \"off\"` under `[boot]` in FableExtMods/_config/fablex.toml."
+      "In `no_mods`, use a separate save slot. Before restarting, check for FX-W060 and follow https://fablex.dev/getting-started/troubleshooting/#protect-saves-during-recovery",
+      "The safe mode launcher applies once. For persistent safe mode, set `safe_mode = \"off\"` under `[boot]` in FableExtMods/_config/fablex.toml."
     ],
     "author_fix": "",
     "audience": "player"

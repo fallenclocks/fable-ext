@@ -42,7 +42,7 @@ fn unread(f: Fixture, captured: bool) {
     mark("replacement");
     let before = callbacks();
     if captured {
-        assert!(notify_game_saving(&f.b).is_err());
+        assert!(notify_game_saving(&f.b).unwrap_err().contains("backup"));
         assert!(!pending_cosave_path_for_save(&f.b).exists());
     }
     fs::write(&f.b, b"changed world").unwrap();
@@ -56,7 +56,9 @@ fn unread(f: Fixture, captured: bool) {
     assert_eq!(callbacks(), before);
     let error = result.unwrap_err();
     assert!(
-        error.contains("unread") || error.contains("backup"),
+        error.contains("unread")
+            || error.contains("backup")
+            || (captured && error.contains("capture failed")),
         "{error}"
     );
 
@@ -80,6 +82,126 @@ fn unread(f: Fixture, captured: bool) {
     notify_game_saved(&f.b).unwrap();
     assert_eq!(fs::read(&backup).unwrap(), original);
     CoSaveStore::load_from_file(&sidecar).unwrap();
+}
+
+enum Rejection {
+    Backup,
+    Inventory,
+    Observer,
+}
+
+fn delayed_unread(f: Fixture, reason: Rejection) {
+    let sidecar = seed(&f);
+    let original = fs::read(&sidecar).unwrap();
+    let backup = sidecar.with_extension("fablex.unread");
+    fs::write(&backup, b"older recovery").unwrap();
+    runtime::FAILED_BODY_READS.set(4);
+    notify_game_loaded(&f.b).unwrap();
+    let other = f.saves.join("other.sav");
+    fs::write(&other, b"other world").unwrap();
+    let before = callbacks();
+    if matches!(reason, Rejection::Backup) {
+        assert!(notify_game_saving(&f.b).unwrap_err().contains("backup"));
+        fs::write(&f.b, b"late game write").unwrap();
+        notify_game_loaded(&other).unwrap();
+        fs::rename(&backup, f.saves.join("archive")).unwrap();
+    } else {
+        let mut incoming = CoSaveStore::new();
+        incoming.set_save_hash(Some(fablex_sdk::hash_file_sha256(&other).unwrap()));
+        incoming.set_isolated_mod_items(&[(f.item.id.clone(), f.item.count)].into());
+        incoming
+            .save_to_file(&cosave_path_for_save(&other))
+            .unwrap();
+        let bridge = Arc::new(FallibleInventory {
+            live: f.inventory.clone(),
+            mode: Mutex::new(InventoryMode::RestoreError),
+            store: active_script_host().unwrap().cosave().clone(),
+        });
+        runtime::lock_runtime().as_mut().unwrap().test_persistence = Some(bridge.clone());
+        assert!(notify_game_loaded(&other).is_err());
+        fs::rename(&backup, f.saves.join("archive")).unwrap();
+        *f.inventory.0.lock().unwrap() = vec![f.item.clone()];
+        if matches!(reason, Rejection::Observer) {
+            let observer = fablex_bridge_api::level0_save_observer();
+            observer.set_save_dir(Some(&f.saves));
+            assert!(observer.observe_path(&f.b, true).is_some());
+            fs::write(&f.b, b"untrusted game write").unwrap();
+            tick();
+            observer.set_save_dir(None);
+        } else {
+            assert!(notify_game_saving(&f.b).unwrap_err().contains("inventory"));
+            fs::write(&f.b, b"untrusted game write").unwrap();
+        }
+        assert_eq!(
+            f.inventory.list_mod_content().unwrap(),
+            std::slice::from_ref(&f.item)
+        );
+        *bridge.mode.lock().unwrap() = InventoryMode::Complete;
+        notify_game_loaded(&other).unwrap();
+    }
+    mark("incoming");
+    fs::create_dir(f.saves.join("alias")).unwrap();
+    notify_game_saved(&f.saves.join("alias/../b.sav")).unwrap();
+    assert_eq!(callbacks(), before);
+    assert_eq!(fs::read(&sidecar).unwrap(), original);
+    assert!(!backup.exists());
+    assert!(!pending_cosave_path_for_save(&f.b).exists());
+    notify_game_saving(&f.b).unwrap();
+    fs::write(&f.b, b"intentional new capture").unwrap();
+    notify_game_saved(&f.b).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), original);
+    assert_eq!(callbacks().as_u64().unwrap(), before.as_u64().unwrap() + 1);
+}
+
+fn ambiguous_recovery(f: Fixture) {
+    let sidecar = seed(&f);
+    let original = fs::read(&sidecar).unwrap();
+    let pending = notify_game_saving(&f.b).unwrap();
+    let snapshot = fs::read(&pending).unwrap();
+    shutdown_runtime();
+    fs::write(
+        f.mods.join("_runtime/recovery_boundary.json"),
+        serde_json::json!({"cutoff_ms": fablex_sdk::unix_now_ms(), "recovery_open": false})
+            .to_string(),
+    )
+    .unwrap();
+    restart_with_scan(&f.mods, f.core, &f.saves);
+    let other = f.saves.join("other.sav");
+    fs::write(&other, b"other world").unwrap();
+    let trusted = f.saves.join("trusted.sav");
+    mark("outgoing");
+    notify_game_saving(&trusted).unwrap();
+    let observer = fablex_bridge_api::level0_save_observer();
+    observer.set_save_dir(Some(&f.saves));
+    for path in [&f.b, &trusted] {
+        assert!(observer.observe_path(path, true).is_some());
+    }
+    fs::write(&f.b, b"ambiguous game write").unwrap();
+    fs::write(&trusted, b"trusted game write").unwrap();
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Loaded,
+        path: Some(other),
+    });
+    tick();
+    observer.set_save_dir(None);
+    assert_eq!(fs::read(&pending).unwrap(), snapshot);
+    fs::rename(&pending, f.saves.join("archive")).unwrap();
+    mark("incoming");
+    let before = callbacks();
+    notify_game_saved(&f.b).unwrap();
+    assert_eq!(fs::read(&sidecar).unwrap(), original);
+    let bound = notify_game_saved(&trusted).unwrap();
+    assert_eq!(
+        CoSaveStore::load_from_file(&bound)
+            .unwrap()
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("outgoing")
+    );
+    assert_eq!(callbacks(), before);
 }
 
 fn corrupt(f: Fixture, body: bool) {
@@ -162,6 +284,7 @@ fn interrupted_destination(f: Fixture, scan: bool) {
     }
     fs::write(f.mods.join("_config/fablex.toml"), config).unwrap();
     bootstrap_runtime_with_dir(Some(&f.mods)).unwrap();
+    assert_running_core(f.core);
     fablex_bridge_api::level0_save_observer().set_save_dir(None);
     notify_game_loaded(&f.b).unwrap();
     assert!(load_error(&f)["message"]
@@ -276,7 +399,6 @@ fn blocked_retirement(f: Fixture) {
         .as_str()
         .unwrap()
         .contains("archive both files together"));
-    assert!(notify_game_saving(&f.b).is_err());
     let observer = fablex_bridge_api::level0_save_observer();
     observer.set_save_dir(Some(&f.saves));
     assert!(observer.observe_path(&f.b, true).is_some());
@@ -286,6 +408,8 @@ fn blocked_retirement(f: Fixture) {
     let line = load_error(&f);
     assert_eq!(line["path"], f.b.to_string_lossy().as_ref());
     assert!(line["message"].as_str().unwrap().contains("archive"));
+    // A direct veto suppresses later observer replays, so exercise it second.
+    assert!(notify_game_saving(&f.b).is_err());
 
     // The new digest is still within the adoption window. Neither a boot
     // scan nor a later load may bind the cancelled snapshot to this write.
@@ -301,6 +425,119 @@ fn blocked_retirement(f: Fixture) {
     assert_eq!(fs::read(&sidecar).unwrap(), original);
     assert_eq!(fs::read(&pending).unwrap(), snapshot);
     assert_eq!(fs::read(&older).unwrap(), b"older recovery");
+}
+
+enum Refusal {
+    Saved,
+    Loaded,
+    Missing,
+    MissingGame,
+    PreRecovery,
+}
+
+fn archived_collision(f: Fixture, refusal: Refusal) {
+    let observer = fablex_bridge_api::level0_save_observer();
+    observer.set_save_dir(None);
+    let a = f.saves.join("a.sav");
+    fs::write(&a, b"world A original").unwrap();
+    notify_game_loaded(&a).unwrap();
+    mark("A");
+    let sidecar = notify_game_saved(&a).unwrap();
+    let original = fs::read(&sidecar).unwrap();
+    let pending = notify_game_saving(&a).unwrap();
+    let snapshot = fs::read(&pending).unwrap();
+    fs::write(&a, b"world A interrupted").unwrap();
+    let held = f.mods.join("held-game");
+    match refusal {
+        Refusal::Missing | Refusal::MissingGame => {
+            fs::rename(&pending, f.mods.join("archived-pending")).unwrap();
+            if matches!(refusal, Refusal::MissingGame) {
+                fs::rename(&a, &held).unwrap();
+            }
+            tick();
+        }
+        Refusal::PreRecovery => {
+            shutdown_runtime();
+            fs::write(
+                f.mods.join("_runtime/recovery_boundary.json"),
+                serde_json::json!({"cutoff_ms": fablex_sdk::unix_now_ms(), "recovery_open": false})
+                    .to_string(),
+            )
+            .unwrap();
+            restart_with_scan(&f.mods, f.core, &f.saves);
+            assert_eq!(fs::read(&pending).unwrap(), snapshot);
+            fs::rename(&pending, f.mods.join("archived-pending")).unwrap();
+        }
+        Refusal::Saved | Refusal::Loaded => {
+            let older = pending.with_extension("pending.unread");
+            fs::write(&older, b"older recovery").unwrap();
+            // No save_dir or boot scan. This operation is the first receipt for A.
+            shutdown_runtime();
+            bootstrap_runtime_with_dir(Some(&f.mods)).unwrap();
+            assert_running_core(f.core);
+            observer.set_save_dir(None);
+            if matches!(refusal, Refusal::Loaded) {
+                notify_game_loaded(&a).unwrap();
+                assert!(load_error(&f)["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("archive both"));
+            } else {
+                assert!(notify_game_saved(&a).unwrap_err().contains("archive both"));
+            }
+            assert_eq!(fs::read(&pending).unwrap(), snapshot);
+            assert_eq!(fs::read(&older).unwrap(), b"older recovery");
+            fs::rename(&pending, f.mods.join("archived-pending")).unwrap();
+            fs::rename(&older, f.mods.join("archived-older")).unwrap();
+        }
+    }
+    notify_game_loaded(&f.b).unwrap();
+    mark("B");
+    if matches!(refusal, Refusal::MissingGame) {
+        fs::rename(&held, &a).unwrap();
+    }
+    let before = callbacks().as_u64().unwrap();
+    let observe_write = || {
+        observer.set_save_dir(Some(&f.saves));
+        assert!(observer.observe_path(&a, true).is_some());
+        tick();
+        observer.set_save_dir(None);
+        tick();
+        tick();
+    };
+    observe_write();
+    let preserved = CoSaveStore::load_from_file(&sidecar).unwrap();
+    assert_eq!(
+        preserved
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("A")
+    );
+    assert_eq!(fs::read(&sidecar).unwrap(), original);
+    assert_eq!(callbacks(), serde_json::json!(before));
+    assert!(!pending.exists());
+
+    fs::write(&a, b"intentional new world").unwrap();
+    observe_write();
+    assert_eq!(callbacks(), serde_json::json!(before + 1));
+    assert!(!pending.exists());
+    let written = CoSaveStore::load_from_file(&sidecar).unwrap();
+    assert_eq!(
+        written.save_hash(),
+        Some(fablex_sdk::hash_file_sha256(&a).unwrap())
+    );
+    assert_eq!(
+        written
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("B")
+    );
 }
 
 fn blocked_observer(f: Fixture) {
@@ -331,6 +568,55 @@ macro_rules! recovery_cases {
     ($name:ident, $core:literal) => {
         mod $name {
             use super::*;
+
+            #[test]
+            fn archived_collision_after_saved() {
+                run_isolated("collision_saved", || {
+                    run_cases($core, &[|f| archived_collision(f, Refusal::Saved)])
+                });
+            }
+
+            #[test]
+            fn archived_collision_after_load() {
+                run_isolated("collision_load", || {
+                    run_cases($core, &[|f| archived_collision(f, Refusal::Loaded)])
+                });
+            }
+
+            #[test]
+            fn archived_collision_missing_game() {
+                run_isolated("collision_missing_game", || {
+                    run_cases($core, &[|f| archived_collision(f, Refusal::MissingGame)])
+                });
+            }
+
+            #[test]
+            fn archived_collision_after_reconciliation() {
+                run_isolated("collision_reconcile", || {
+                    run_cases(
+                        $core,
+                        &[
+                            |f| archived_collision(f, Refusal::Missing),
+                            |f| archived_collision(f, Refusal::PreRecovery),
+                        ],
+                    )
+                });
+            }
+
+            #[test]
+            fn recovery_and_inventory_guards() {
+                run_isolated("guard_intersections", || {
+                    run_cases(
+                        $core,
+                        &[
+                            |f| delayed_unread(f, Rejection::Backup),
+                            |f| delayed_unread(f, Rejection::Inventory),
+                            |f| delayed_unread(f, Rejection::Observer),
+                            ambiguous_recovery,
+                        ],
+                    )
+                });
+            }
 
             #[test]
             fn unresolved_snapshots() {
