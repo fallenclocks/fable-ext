@@ -1,9 +1,9 @@
 //! Bridge converting [`fablex_scene::PatchPlan`] into [`forzatech_formats::SltPatchPlan`]
 //! (work order `F-14`).
 
-use fablex_scene::{PatchPlan, PlannedOp, WhenGuard};
+use fablex_scene::{OnMissing, PatchPlan, PlannedOp, WhenGuard};
 use forzatech_formats::{
-    SltContribution, SltInputValue, SltOp, SltPatchPlan, SltPlanError, SltPlannedCell,
+    SltContribution, SltInputValue, SltOnMissing, SltOp, SltPatchPlan, SltPlanError, SltPlannedCell,
 };
 
 fn unsupported_guard(guard: &WhenGuard) -> Option<&'static str> {
@@ -29,8 +29,9 @@ fn unsupported_guard(guard: &WhenGuard) -> Option<&'static str> {
 /// pruned false mod-only guards. Structural edits and retained target or build guards
 /// reject the entire conversion because the SLT plan cannot express them.
 ///
-/// The SLT selector rules apply. Generic match counts and `on_missing` policies are
-/// not carried over. Arithmetic operands use `f64` and may lose integer precision.
+/// The compiler enforces each row count and missing-row policy before any update.
+/// Explicit scene types are unsupported. Integer overrides retain their signed 64-bit
+/// values. Arithmetic operands must fit the safe integer range of binary64.
 pub fn patch_plan_to_slt_plan(plan: &PatchPlan) -> Result<SltPatchPlan, SltPlanError> {
     let unsupported = |mod_id: &str, selector: &str, reason: String| SltPlanError::TypeMismatch {
         mod_id: mod_id.to_owned(),
@@ -60,6 +61,18 @@ pub fn patch_plan_to_slt_plan(plan: &PatchPlan) -> Result<SltPatchPlan, SltPlanE
                     format!("unsupported .slt guard: {reason}"),
                 ));
             }
+            let reject =
+                |reason: &str| unsupported(&c.mod_id, cell.selector.as_str(), reason.into());
+            if c.value_type.is_some() {
+                return Err(reject(
+                    "explicit value_type is unsupported for .slt columns",
+                ));
+            }
+            let scalar = |v: &serde_json::Value| {
+                v.as_f64()
+                    .filter(|n| n.abs() <= 9_007_199_254_740_991.0)
+                    .ok_or_else(|| reject("expected a scalar in the safe numeric range"))
+            };
             let op = match &c.op {
                 PlannedOp::Override {
                     value,
@@ -71,8 +84,8 @@ pub fn patch_plan_to_slt_plan(plan: &PatchPlan) -> Result<SltPatchPlan, SltPlanE
                         serde_json::Value::Number(n) => {
                             if let Some(i) = n.as_i64() {
                                 SltInputValue::Int(i)
-                            } else if let Some(f) = n.as_f64() {
-                                SltInputValue::Float(f)
+                            } else if n.is_f64() {
+                                SltInputValue::Float(scalar(value)?)
                             } else {
                                 return Err(SltPlanError::TypeMismatch {
                                     mod_id: c.mod_id.clone(),
@@ -102,29 +115,26 @@ pub fn patch_plan_to_slt_plan(plan: &PatchPlan) -> Result<SltPatchPlan, SltPlanE
                         weak: *weak,
                     }
                 }
-                PlannedOp::Add(v) => {
-                    SltOp::Add(v.as_f64().ok_or_else(|| SltPlanError::TypeMismatch {
-                        mod_id: c.mod_id.clone(),
-                        table: plan.target.as_str().to_owned(),
-                        rowid: 0,
-                        column: cell.selector.as_str().to_owned(),
-                        reason: "add operand for .slt must be a scalar number".to_owned(),
-                    })?)
-                }
-                PlannedOp::Multiply(v) => {
-                    SltOp::Multiply(v.as_f64().ok_or_else(|| SltPlanError::TypeMismatch {
-                        mod_id: c.mod_id.clone(),
-                        table: plan.target.as_str().to_owned(),
-                        rowid: 0,
-                        column: cell.selector.as_str().to_owned(),
-                        reason: "multiply operand for .slt must be a scalar number".to_owned(),
-                    })?)
-                }
+                PlannedOp::Add(v) => SltOp::Add(scalar(v)?),
+                PlannedOp::Multiply(v) => SltOp::Multiply(scalar(v)?),
                 PlannedOp::Clamp { min, max } => SltOp::Clamp {
                     min: *min,
                     max: *max,
                 },
                 PlannedOp::Remove => SltOp::Remove,
+            };
+            let op = if c.expect_matches == 1 && c.on_missing == OnMissing::Error {
+                op
+            } else {
+                SltOp::Matched {
+                    expect_matches: c.expect_matches,
+                    on_missing: match c.on_missing {
+                        OnMissing::Error => SltOnMissing::Error,
+                        OnMissing::Warn => SltOnMissing::Warn,
+                        OnMissing::Skip => SltOnMissing::Skip,
+                    },
+                    op: Box::new(op),
+                }
             };
             contributions.push(SltContribution {
                 mod_id: c.mod_id.clone(),
@@ -195,6 +205,52 @@ mod tests {
         assert_eq!(mod_id, "second");
         assert_eq!(column, selector);
         assert!(reason.contains(expected_reason), "{reason}");
+    }
+
+    #[test]
+    fn slt_retains_explicit_match_policies_per_contribution() {
+        let input = plan(json!([
+            {"op":"add","path":CELL,"value":2,"expect_matches":2,"on_missing":"warn"},
+            {"op":"add","path":CELL,"value":3,"expect_matches":0,"on_missing":"skip"}
+        ]));
+        let output = patch_plan_to_slt_plan(&input).unwrap();
+        let ops = &output.cells[0].contributions;
+        assert_eq!(ops[0].op, SltOp::Add(5.0));
+        for (index, expected, missing) in [(1, 2, SltOnMissing::Warn), (2, 0, SltOnMissing::Skip)] {
+            assert!(
+                matches!(&ops[index].op, SltOp::Matched {expect_matches, on_missing, ..}
+                if *expect_matches == expected && *on_missing == missing)
+            );
+        }
+    }
+
+    #[test]
+    fn slt_rejects_unsupported_types_and_lossy_operands() {
+        for (op, reason) in [
+            (
+                json!({"op":"add","path":CELL,"value":1,"value_type":"i32"}),
+                "value_type",
+            ),
+            (
+                json!({"op":"add","path":CELL,"value":9007199254740993_i64}),
+                "safe numeric range",
+            ),
+            (
+                json!({"op":"set","path":CELL,"value":u64::MAX}),
+                "out of i64",
+            ),
+        ] {
+            assert_rejected(&plan(json!([op])), CELL, reason);
+        }
+        let input = plan_with_first(None, json!([{"op":"set","path":CELL,"value":i64::MAX}]));
+        let output = patch_plan_to_slt_plan(&input).unwrap();
+        assert!(matches!(
+            output.cells[0].contributions[0].op,
+            SltOp::Override {
+                value: SltInputValue::Int(i64::MAX),
+                ..
+            }
+        ));
     }
 
     #[test]
