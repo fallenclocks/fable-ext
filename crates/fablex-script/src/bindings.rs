@@ -523,10 +523,10 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
             let Some(vm_ref) = weak_vm.upgrade() else {
                 return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
             };
-            let token = vm_ref.register_lua_callback(func)?;
+            let callback = vm_ref.dispatch_callback(func)?;
             let weak_inner = Arc::downgrade(&vm_ref);
             let own_id = vm_ref.mod_id.clone();
-            let host_dispatch = Arc::clone(&host_on);
+            let host_dispatch = Arc::downgrade(&host_on);
             let handler = Arc::new(move |_topic: &str, payload: &JsonValue| {
                 if payload.get("mod_id").and_then(JsonValue::as_str) != Some(own_id.as_str()) {
                     return;
@@ -537,10 +537,11 @@ fn build_config_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                         return;
                     }
                 }
+                let Some(host_dispatch) = host_dispatch.upgrade() else {
+                    return;
+                };
                 host_dispatch.invoke_mod_callback(&weak_inner, |v| {
-                    let Some(cb) = v.lookup_lua_callback(token) else {
-                        return Ok(());
-                    };
+                    let cb = callback.function(&v.lua)?;
                     let field = |name: &str| {
                         json_to_lua(&v.lua, payload.get(name).unwrap_or(&JsonValue::Null))
                     };
@@ -906,6 +907,11 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
             let Some(vm_ref) = weak_vm.upgrade() else {
                 return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
             };
+            if topic.trim().is_empty() {
+                return Err(LuaError::RuntimeError(
+                    crate::events::EventEmitError::EmptyTopic.to_string(),
+                ));
+            }
             // fablex.events.on(topic, fn) or fablex.events.on(topic, filter, fn)
             let (filter, func) = match (a, b) {
                 (Value::Function(f), None) => (None, f),
@@ -935,14 +941,15 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                     ),
                 );
             }
-            let token = vm_ref.register_lua_callback(func)?;
+            let callback = vm_ref.dispatch_callback(func)?;
             let weak_inner = Arc::downgrade(&vm_ref);
-            let host_dispatch = Arc::clone(&host_on);
+            let host_dispatch = Arc::downgrade(&host_on);
             let handler = Arc::new(move |ev_topic: &str, payload: &JsonValue| {
+                let Some(host_dispatch) = host_dispatch.upgrade() else {
+                    return;
+                };
                 host_dispatch.invoke_mod_callback(&weak_inner, |v| {
-                    let Some(cb) = v.lookup_lua_callback(token) else {
-                        return Ok(());
-                    };
+                    let cb = callback.function(&v.lua)?;
                     let lua_payload = json_to_lua(&v.lua, payload)?;
                     cb.call::<()>((lua_payload, ev_topic))
                 });
@@ -967,16 +974,18 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
             let Some(vm_ref) = weak_vm.upgrade() else {
                 return Ok(false);
             };
+            if !vm_ref.take_handle(DomainCallbackHandle::EventSub(sub_id)) {
+                return Ok(false);
+            }
             let removed = host_off
                 .event_bus
                 .unsubscribe_for_mod(&vm_ref.mod_id, sub_id);
-            if removed {
-                vm_ref.remove_event_handle(sub_id);
-            }
+            vm_ref.expire_callbacks();
             Ok(removed)
         })?,
     )?;
 
+    let weak_emitter = Arc::downgrade(vm);
     let host_emit = Arc::clone(host);
     tbl.raw_set(
         "emit",
@@ -999,6 +1008,9 @@ fn build_events_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                         "{e} (MAX_EVENT_DISPATCH_DEPTH={MAX_EVENT_DISPATCH_DEPTH})"
                     ))
                 })?;
+            if let Some(vm) = weak_emitter.upgrade() {
+                vm.expire_callbacks();
+            }
             Ok(count)
         })?,
     )?;
@@ -1021,15 +1033,16 @@ fn build_hooks_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult
                 };
                 let hook_point = parse_hook_point(&hook_name)?;
                 let shared_tick = hook_point == HookPoint::Tick;
-                let token = vm_ref.register_lua_callback(func)?;
+                let callback = vm_ref.dispatch_callback(func)?;
                 let weak_inner = Arc::downgrade(&vm_ref);
-                let host_dispatch = Arc::clone(&host_on);
+                let host_dispatch = Arc::downgrade(&host_on);
                 let cb = Arc::new(move |ctx: &mut HookContext| {
+                    let Some(host_dispatch) = host_dispatch.upgrade() else {
+                        return HookControl::Continue;
+                    };
                     host_dispatch
                         .invoke_mod_callback(&weak_inner, |v| {
-                            let Some(func_ref) = v.lookup_lua_callback(token) else {
-                                return Ok(HookControl::Continue);
-                            };
+                            let func_ref = callback.function(&v.lua)?;
                             let ctx_tbl = hook_context_to_lua(&v.lua, ctx)?;
                             let result = func_ref.call::<Option<String>>(ctx_tbl.clone());
                             if shared_tick {
@@ -1066,12 +1079,14 @@ fn build_hooks_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult
         "off",
         lua.create_function(move |_, raw_handle: u64| {
             let handle = CallbackHandle(raw_handle);
-            let removed = host_off.multiplexer.detach_handle(handle);
-            if removed {
-                if let Some(vm_ref) = weak_vm.upgrade() {
-                    vm_ref.remove_multiplexer_handle(handle);
-                }
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Ok(false);
+            };
+            if !vm_ref.take_handle(DomainCallbackHandle::Multiplexer(handle)) {
+                return Ok(false);
             }
+            let removed = host_off.multiplexer.detach_handle(handle);
+            vm_ref.expire_callbacks();
             Ok(removed)
         })?,
     )?;

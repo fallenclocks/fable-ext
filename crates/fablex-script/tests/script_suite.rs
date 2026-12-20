@@ -1056,3 +1056,179 @@ fn drop_in_lua_mod_auto_discovers_scripts_init_lua_without_tiers_declaration() {
         json!(42)
     );
 }
+
+#[test]
+fn detached_callbacks_are_collectible_and_dispatchers_do_not_retain_the_host() {
+    let host = ScriptHost::with_mock_bridge();
+    let mux = Arc::downgrade(host.multiplexer());
+    let bus = Arc::downgrade(host.event_bus());
+    host.load_inline_mod(
+        "owner",
+        "owner.lua",
+        r#"
+        local refs = setmetatable({}, {__mode="v"})
+        local function exercise(i)
+            local fn = function() return i end
+            refs[i] = fn
+            local id = fablex.events.on("probe", fn)
+            assert(fablex.events.off(id) and not fablex.events.off(id))
+            id = fablex.config.on_change(fn)
+            assert(fablex.events.off(id))
+            id = fablex.hooks.on("tick", fn)
+            assert(fablex.hooks.off(id) and not fablex.hooks.off(id))
+            assert(not pcall(fablex.events.on, "", fn))
+        end
+        for i=1,32 do exercise(i) end
+        collectgarbage("collect")
+        collectgarbage("collect")
+        assert(next(refs) == nil)
+        fablex.events.on("probe", function() end)
+        fablex.config.on_change(function() end)
+        fablex.hooks.on("tick", function() end)
+    "#,
+        None,
+        None,
+    )
+    .unwrap();
+    for _ in 0..8 {
+        host.reload_mod("owner").unwrap();
+        assert_eq!(host.event_bus().subscriber_count("probe"), 1);
+        assert_eq!(host.multiplexer().count_for(&HookPoint::Tick), 1);
+    }
+    drop(host);
+    assert!(mux.upgrade().is_none());
+    assert!(bus.upgrade().is_none());
+}
+
+#[test]
+fn subscription_snapshots_keep_detached_callbacks_alive_only_through_dispatch() {
+    for (api, topic) in [("events", "probe"), ("hooks", "tick")] {
+        let host = ScriptHost::with_mock_bridge();
+        host.load_inline_mod(
+            "owner",
+            "owner.lua",
+            &format!(
+                r#"
+            local api = fablex.{api}
+            refs = setmetatable({{}}, {{__mode="v"}})
+            calls = ""
+            local first, second
+            local function one()
+                assert(api.off(first) and api.off(second))
+                collectgarbage("collect")
+                assert(refs[1] and refs[2])
+                calls = calls .. "1"
+            end
+            local function two() calls = calls .. "2" end
+            refs[1], refs[2] = one, two
+            first = api.on("{topic}", one)
+            second = api.on("{topic}", two)
+        "#
+            ),
+            None,
+            None,
+        )
+        .unwrap();
+        for _ in 0..2 {
+            if api == "events" {
+                host.event_bus().emit(topic, &json!({})).unwrap();
+            } else {
+                host.dispatch_hook(&HookPoint::Tick, &mut HookContext::tick(0.016));
+            }
+        }
+        let calls = host
+            .eval_json_in_mod(
+                "owner",
+                "check",
+                r#"
+            collectgarbage("collect")
+            collectgarbage("collect")
+            assert(next(refs) == nil)
+            return calls
+        "#,
+            )
+            .unwrap();
+        assert_eq!(calls, json!("12"));
+    }
+}
+
+#[test]
+fn handles_are_owner_scoped_and_host_drop_preserves_external_registrations() {
+    let host = ScriptHost::with_mock_bridge();
+    let mux = host.multiplexer().clone();
+    let bus = host.event_bus().clone();
+    host.load_inline_mod(
+        "owner",
+        "owner.lua",
+        r#"
+        hook = fablex.hooks.on("tick", function() end)
+        sub = fablex.events.on("probe", function() end)
+    "#,
+        None,
+        None,
+    )
+    .unwrap();
+    let ids = host
+        .eval_json_in_mod("owner", "ids", "return {hook, sub}")
+        .unwrap();
+    host.load_inline_mod(
+        "other",
+        "other.lua",
+        &format!(
+            "assert(not fablex.hooks.off({})); assert(not fablex.events.off({}))",
+            ids[0], ids[1]
+        ),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(mux.count_for(&HookPoint::Tick), 1);
+    assert_eq!(bus.subscriber_count("probe"), 1);
+    host.unload_mod("owner");
+    assert_eq!(mux.count_for(&HookPoint::Tick), 0);
+    assert_eq!(bus.subscriber_count("probe"), 0);
+    host.load_inline_mod(
+        "owner",
+        "again.lua",
+        r#"
+        fablex.hooks.on("tick", function() end)
+        fablex.events.on("probe", function() end)
+    "#,
+        None,
+        None,
+    )
+    .unwrap();
+    let native = mux.register(
+        "owner",
+        HookPoint::Tick,
+        0,
+        Arc::new(|_| fablex_bridge_api::HookControl::Continue),
+    );
+    let deliveries = Arc::new(Mutex::new(0));
+    let seen = deliveries.clone();
+    let external = bus
+        .subscribe(
+            "owner",
+            "probe",
+            Arc::new(move |_, _| *seen.lock().unwrap() += 1),
+        )
+        .unwrap();
+    host.eval_json_in_mod(
+        "owner",
+        "external",
+        &format!(
+            "assert(not fablex.events.off({external})); assert(not fablex.hooks.off({}))",
+            native.raw()
+        ),
+    )
+    .unwrap();
+    assert_eq!(bus.emit("probe", &json!({})).unwrap(), 2);
+    assert_eq!(*deliveries.lock().unwrap(), 1);
+    drop(host);
+    assert_eq!(bus.emit("probe", &json!({})).unwrap(), 1);
+    assert_eq!(*deliveries.lock().unwrap(), 2);
+    assert_eq!(mux.count_for(&HookPoint::Tick), 1);
+    assert_eq!(bus.subscriber_count("probe"), 1);
+    assert!(mux.detach_handle(native));
+    assert!(bus.unsubscribe(external));
+}

@@ -101,6 +101,27 @@ pub(crate) struct ModOwnedHandles {
     pub items: Vec<DomainCallbackHandle>,
 }
 
+/// Owned by a dispatcher snapshot, never by the VM's permanent callback table.
+/// Dropping the last handler under a dispatcher lock must not enter Lua.
+pub(crate) struct DispatchCallback {
+    key: Option<mlua::RegistryKey>,
+    pending: Arc<AtomicBool>,
+}
+
+impl DispatchCallback {
+    pub fn function(&self, lua: &Lua) -> LuaResult<Function> {
+        lua.registry_value(self.key.as_ref().expect("live callback owns its key"))
+    }
+}
+
+impl Drop for DispatchCallback {
+    fn drop(&mut self) {
+        // mlua queues the unref. Publish only after it has been enqueued.
+        drop(self.key.take());
+        self.pending.store(true, Ordering::Release);
+    }
+}
+
 /// Isolated runtime state for a single mod's Lua 5.4 VM.
 pub(crate) struct ModVmHandle {
     pub mod_id: String,
@@ -112,6 +133,7 @@ pub(crate) struct ModVmHandle {
     pub alive: AtomicBool,
     pub next_cb_token: AtomicU64,
     pub handles: Mutex<ModOwnedHandles>,
+    pub pending_unref: Arc<AtomicBool>,
     pub config: RwLock<JsonMap<String, JsonValue>>,
     /// Defaults and `config.ui.toml`, read once at boot (see `mod_config`).
     pub config_source: crate::mod_config::ModConfigSource,
@@ -124,6 +146,21 @@ pub(crate) struct ModVmHandle {
 }
 
 impl ModVmHandle {
+    pub fn dispatch_callback(&self, func: Function) -> LuaResult<DispatchCallback> {
+        Ok(DispatchCallback {
+            key: Some(self.lua.create_registry_value(func)?),
+            pending: self.pending_unref.clone(),
+        })
+    }
+
+    pub fn expire_callbacks(&self) {
+        if self.pending_unref.load(Ordering::Acquire)
+            && self.pending_unref.swap(false, Ordering::AcqRel)
+        {
+            self.lua.expire_registry_values();
+        }
+    }
+
     pub fn record_handle(&self, handle: DomainCallbackHandle) {
         self.handles
             .lock()
@@ -132,17 +169,13 @@ impl ModVmHandle {
             .push(handle);
     }
 
-    pub fn remove_event_handle(&self, sub_id: u64) {
+    pub fn take_handle(&self, handle: DomainCallbackHandle) -> bool {
         let mut g = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-        g.items
-            .retain(|h| !matches!(h, DomainCallbackHandle::EventSub(id) if *id == sub_id));
-    }
-
-    pub fn remove_multiplexer_handle(&self, handle: CallbackHandle) {
-        let mut g = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-        g.items.retain(
-            |h| !matches!(h, DomainCallbackHandle::Multiplexer(existing) if *existing == handle),
-        );
+        let Some(index) = g.items.iter().position(|h| *h == handle) else {
+            return false;
+        };
+        g.items.swap_remove(index);
+        true
     }
 
     pub fn remove_pipeline_handle(&self, handle: PipelineHandle) {
@@ -625,6 +658,14 @@ impl HostShared {
             addressing.unhook_all(&vm.mod_id);
         }
 
+        self.detach_recorded_handles(items);
+        vm.expire_callbacks();
+    }
+
+    pub(crate) fn detach_recorded_handles(&self, items: Vec<DomainCallbackHandle>) {
+        if items.is_empty() {
+            return;
+        }
         let rpg = self.engine_bridge.query_rpg_domain();
         for item in items {
             match item {
@@ -748,6 +789,7 @@ impl HostShared {
                     arg: 0,
                 },
             );
+            vm.expire_callbacks();
             let _guard = vm.quota.enter_call();
             call(&vm)
         };
@@ -849,6 +891,7 @@ impl HostShared {
                     arg: 0,
                 },
             );
+            vm.expire_callbacks();
             let _guard = vm.quota.enter_call();
             call(&vm)
         };
@@ -986,6 +1029,7 @@ mod quarantine_exhaustiveness_tests {
             alive: _,
             next_cb_token: _,
             handles: _,
+            pending_unref: _,
             config: _,
             config_source: _,
             scheduler: _,

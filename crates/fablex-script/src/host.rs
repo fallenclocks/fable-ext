@@ -92,6 +92,23 @@ pub struct ScriptHost {
     lifecycle_seen: Mutex<Vec<&'static str>>,
 }
 
+impl Drop for ScriptHost {
+    fn drop(&mut self) {
+        // External dispatchers can outlive this host. Invalidate every snapshot
+        // first, then detach exact handles without sweeping native registrations
+        // that happen to share an owner name.
+        let vms = self.vms.get_mut().unwrap_or_else(|e| e.into_inner());
+        for vm in vms.values() {
+            vm.alive.store(false, Ordering::Release);
+        }
+        for vm in vms.values() {
+            let items =
+                std::mem::take(&mut vm.handles.lock().unwrap_or_else(|e| e.into_inner()).items);
+            self.shared.detach_recorded_handles(items);
+        }
+    }
+}
+
 /// Boot lifecycle callbacks that a hot reload replays, in dispatch order.
 const REPLAYED_LIFECYCLE: [&str; 3] = ["on_init", "on_world_pre_init", "on_world_ready"];
 
@@ -865,6 +882,7 @@ impl ScriptHost {
             alive: AtomicBool::new(true),
             next_cb_token: AtomicU64::new(1),
             handles: Mutex::new(ModOwnedHandles::default()),
+            pending_unref: Arc::new(AtomicBool::new(false)),
             config: RwLock::new(config_map),
             config_source: crate::mod_config::ModConfigSource::load(spec.mod_dir.as_deref()),
             scheduler: Mutex::new(crate::scheduler::ModScheduler::default()),
@@ -940,6 +958,7 @@ impl ScriptHost {
             .with_location(chunk_label));
         }
 
+        vm.expire_callbacks();
         let _guard = vm.quota.enter_call();
         let full_chunk = format!("@{chunk_label}");
         let eval_res: mlua::Result<Value> = vm
@@ -1556,6 +1575,7 @@ impl ScriptHost {
                 "Reload or fix the quarantined mod.",
             ));
         }
+        vm.expire_callbacks();
         let _guard = vm.quota.enter_call();
         let res = (|| -> mlua::Result<Value> {
             let func: Function = vm.lua.globals().get(func_name)?;
