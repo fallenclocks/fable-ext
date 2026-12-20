@@ -7,22 +7,26 @@ After a game update, a new [b]ID table[/b] ([font=Courier New]fablex-ids-<game b
 
 [size=4][b]Before you start[/b][/size]
 [list]
-[*]You need the [b]Steam[/b] version of Fable. The Microsoft Store and Game Pass versions are not supported.
+[*]You need the [b]Steam[/b] version of Fable on Windows. The Microsoft Store and Game Pass versions are not supported; FableExt detects them and stays off ([font=Courier New]FX-E502[/font]).
 [*]FableExt is for single player only. It can't detect online sessions yet, so don't use it online.
-[*]Find your game folder: in Steam, right-click Fable, then [b]Manage > Browse local files[/b].
+[*]Find your game folder: in Steam, right-click Fable, then [b]Manage > Browse local files[/b]. It's the folder with the game's EXE in it.
+[*]Check for [font=Courier New]version.dll[/font] and [font=Courier New]winhttp.dll[/font] next to the EXE first. For updates, compare the installed proxy's SHA-256 against [font=Courier New]FableExtMods/SHA256SUMS.txt[/font] inside your verified [b]previous[/b] runtime ZIP. Leave unfamiliar or modified DLLs in place and resolve conflicts before continuing.
 [/list]
 
 [size=4][b]Option A: Mod Organizer 2 (recommended)[/b][/size]
 [list=1]
 [*]Optional: extract the [b]MO2 plugin[/b] zip into MO2's [font=Courier New]plugins[/font] folder and restart MO2.
 [*]Create a Fable instance in MO2.
-[*]Copy [font=Courier New]version.dll[/font] from the runtime zip into the [b]game folder[/b] itself. MO2 can't place this one file for you.
-[*]Install the runtime zip in MO2 like any other mod and enable it.
-[*]Launch Fable from MO2.
+[*]Verify the runtime ZIP, then install it in MO2 with [b]Install a new mod from an archive[/b] and enable it.
+[*]If [font=Courier New]version.dll[/font] or [font=Courier New]winhttp.dll[/font] is already next to the game's EXE, stop. Setup never replaces either file.
+[*]Put [font=Courier New]version.dll[/font] next to the game's EXE once. With the MO2 plugin, open [b]Settings > Plugins > Fable (2027) Support Plugin[/b], turn on [font=Courier New]install_proxy_once[/font], then launch Fable through MO2 and confirm the destination (or copy [font=Courier New]version.dll[/font] from the top of the ZIP yourself).
 [/list]
 After a game update, install the new ID table zip the same way and enable it. It doesn't conflict with the runtime.
 
+[b]Updating FableExt (MO2):[/b] close the game, move the old proxy to a backup folder only after verifying it belongs to FableExt, replace the runtime mod in MO2, and repeat steps 4 and 5 with the new ZIP. Your settings and mods are kept.
+
 [size=4][b]Option B: Vortex[/b][/size]
+Vortex needs a Fable game extension first; FableExt doesn't ship it. If Vortex doesn't list Fable yet, use Mod Organizer 2 or install by hand.
 [list=1]
 [*]Download the runtime with [b]Mod Manager Download[/b], and enable it. (After a game update, do the same with the new ID table.)
 [*]Deploy. If Vortex doesn't put [font=Courier New]version.dll[/font] in the game folder, copy it there by hand.
@@ -31,27 +35,29 @@ After a game update, install the new ID table zip the same way and enable it. It
 
 [size=4][b]Option C: by hand[/b][/size]
 [list=1]
-[*]Extract the runtime zip into the game folder. [font=Courier New]version.dll[/font] must sit next to the game's EXE.
+[*]Extract the runtime zip into the game folder. [font=Courier New]version.dll[/font] must sit next to the game's EXE, and a [font=Courier New]FableExtMods[/font] folder appears beside it.
 [*]Launch Fable.
 [/list]
+[b]Updating FableExt (by hand):[/b] close the game and move your verified old FableExt proxy to a backup folder. Extract the new runtime ZIP, replacing only known FableExt files. Stop if asked to overwrite a proxy. Your [font=Courier New]FableExtMods\_config\fablex.toml[/font] settings and mods are kept.
+
 After a game update, extract the new ID table zip into the same folder and let it merge with [font=Courier New]FableExtMods[/font].
-Don't copy [font=Courier New]fallback-winhttp\winhttp.dll[/font] unless the troubleshooting page tells you to.
+Don't copy [font=Courier New]fallback-winhttp\winhttp.dll[/font] unless the troubleshooting page tells you to. Never have both [font=Courier New]version.dll[/font] and [font=Courier New]winhttp.dll[/font] from FableExt in the game folder.
 
 [size=4][b]Steam Deck and Linux (untested)[/b][/size]
 Not tested and not supported: it may work, but please don't report problems there as FableExt bugs. To try it, install by hand, then add this to [b]Steam > Fable > Properties > Launch Options[/b]:
 [code]WINEDLLOVERRIDES="version=n,b" %command%[/code]
 
 [size=4][b]Check that it works[/b][/size]
-Double-click [font=Courier New]FableExtMods\Run-FableExt-Doctor.cmd[/font]. It checks the install and says what to fix. Then start a mod that needs FableExt.
+Double-click [font=Courier New]FableExtMods\Run-FableExt-Doctor.cmd[/font]. It checks the install and says what to fix. By default it creates [font=Courier New]FableExtMods/_config/fablex.toml[/font] if missing and preserves your edits; run [font=Courier New]fablex doctor --read-only[/font] to check without writing files. Then start a mod that needs FableExt.
 
 [size=4][b]If something goes wrong[/b][/size]
 [list]
-[*][b]Windows Defender removes version.dll:[/b] check its SHA-256 against [font=Courier New]SHA256SUMS.txt[/font] on the release page, then allow it. See [url=https://fablex.dev/getting-started/verifying-downloads/]Verifying downloads[/url].
+[*][b]Windows Defender removes version.dll:[/b] verify the runtime ZIP against [font=Courier New]SHA256SUMS.txt[/font] on the release page, then verify [font=Courier New]version.dll[/font] against [font=Courier New]FableExtMods/SHA256SUMS.txt[/font] inside that ZIP. Keep the file quarantined if you cannot verify it. See [url=https://fablex.dev/getting-started/verifying-downloads/]Verifying downloads[/url].
 [*][b]Mods say an ID is missing after a game update:[/b] install the new ID table for your game build, or the newest FableExt.
-[*][b]The game crashes on start:[/b] after two crashed starts, FableExt skips native plugins on the third start by itself. To start once with no mods, double-click [font=Courier New]FableExtMods\Start-FableExt-SafeMode.cmd[/font]. If it still crashes, delete [font=Courier New]version.dll[/font] to play without FableExt, then [url=https://github.com/fallenclocks/fable-ext/issues/new/choose]report it[/url] with the doctor report and the newest [font=Courier New]crash_report_*.zip[/font] (delete [font=Courier New]crash.dmp[/font] from the zip first: it holds parts of the game's memory).
+[*][b]The game crashes on start:[/b] after two crashed starts, FableExt skips native plugins on the third start by itself. To start once with no mods, double-click [font=Courier New]FableExtMods\Start-FableExt-SafeMode.cmd[/font]. Back up saves and co-saves together and use a separate save slot during recovery. If it still crashes, move the verified FableExt proxy out of the game folder to play without FableExt, then [url=https://github.com/fallenclocks/fable-ext/issues/new/choose]report it[/url] with the doctor report and the newest [font=Courier New]crash_report_*.zip[/font] (delete [font=Courier New]crash.dmp[/font] from the zip first: it holds parts of the game's memory).
 [*][b]FX-E502 in the log:[/b] you have the Store or Game Pass version, which isn't supported.
 [*][b]Turn FableExt off for a while:[/b] create an empty file named [font=Courier New]DISABLE_FABLEX[/font] in [font=Courier New]FableExtMods\_config\[/font].
 [/list]
 
 [size=4][b]Uninstall[/b][/size]
-Delete [font=Courier New]version.dll[/font] and the [font=Courier New]FableExtMods[/font] folder (in MO2 or Vortex, also remove the FableExt mod, and the ID table mod if you installed one). Your saves are untouched; FableExt's own [font=Courier New].fablex[/font] files next to them can be deleted too.
+Close the game. Remove only the proxy you installed for FableExt after checking that it still matches your runtime ZIP. Leave modified or unfamiliar files in place. Remove the runtime and any ID table mod through the manager that installed them (for a manual install, back up [font=Courier New]FableExtMods[/font] before removing it). Keep your saves and their adjacent [font=Courier New].fablex[/font] files together.
