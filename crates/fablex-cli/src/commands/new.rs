@@ -236,10 +236,23 @@ fn rust_sdk_deps_for_tag(
         ));
     }
     let abs = fs::canonicalize(&crate_dir).map_err(|e| e.to_string())?;
-    // A TOML literal string, with forward slashes so Windows paths need no escaping.
-    let shown = abs.to_string_lossy().replace('\\', "/");
-    let shown = shown.strip_prefix("//?/").unwrap_or(&shown).to_owned();
-    Ok(format!("fablex-sdk = {{ path = '{shown}' }}"))
+    let path = abs
+        .to_str()
+        .ok_or("--sdk-path must resolve to a UTF-8 path for Cargo.toml")?
+        .to_owned();
+    // Keep ordinary Windows drive paths readable. Other prefixes (including
+    // verbatim UNC shares) and literal Unix backslashes must round-trip intact.
+    #[cfg(windows)]
+    let path = match abs.components().next() {
+        Some(std::path::Component::Prefix(p))
+            if matches!(p.kind(), std::path::Prefix::VerbatimDisk(_)) =>
+        {
+            path.trim_start_matches(r"\\?\").replace('\\', "/")
+        }
+        _ => path,
+    };
+    let quoted = toml::Value::String(path);
+    Ok(format!("fablex-sdk = {{ path = {quoted} }}"))
 }
 
 fn build_manifest_json(names: &Names<'_>, kind: Kind) -> serde_json::Value {
@@ -491,6 +504,46 @@ fn pascal_case_ident(mod_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_sdk_path_round_trips_through_cargo_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in [
+            "local-sdk",
+            "Modder's SDK café",
+            #[cfg(unix)]
+            "literal\\directory \"quote\"\ncontrol\u{7f}",
+        ] {
+            let sdk = tmp.path().join(name);
+            let crate_dir = sdk.join("crates/fablex-sdk");
+            fs::create_dir_all(&crate_dir).unwrap();
+            fs::write(crate_dir.join("Cargo.toml"), "").unwrap();
+            let deps = rust_sdk_deps_for_tag(Some(&sdk), Some("v0.1.0")).unwrap();
+            let manifest = RUST_CARGO.replace("__SDK_DEPS__", &deps);
+            let parsed: toml::Table = toml::from_str(&manifest).unwrap();
+            let resolved = parsed["dependencies"]["fablex-sdk"]["path"]
+                .as_str()
+                .unwrap();
+            assert_eq!(
+                fs::canonicalize(resolved).unwrap(),
+                fs::canonicalize(crate_dir).unwrap()
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_sdk_rejects_non_utf8_dependency_paths() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let sdk = tmp.path().join(std::ffi::OsStr::from_bytes(b"sdk-\xff"));
+        let crate_dir = sdk.join("crates/fablex-sdk");
+        fs::create_dir_all(&crate_dir).unwrap();
+        fs::write(crate_dir.join("Cargo.toml"), "").unwrap();
+        assert!(rust_sdk_deps_for_tag(Some(&sdk), None)
+            .unwrap_err()
+            .contains("UTF-8"));
+    }
 
     #[test]
     fn rust_sdk_deps_pins_release_tag_and_marks_dev_main_branch() {
