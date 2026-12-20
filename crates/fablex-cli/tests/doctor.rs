@@ -7,7 +7,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fablex_cli::commands::doctor::{run_doctor, DoctorOptions, DoctorReport, Status};
+use fablex_cli::commands::doctor::{
+    inspect_install, run_doctor, DoctorOptions, DoctorReport, Status,
+};
 use fablex_cli::{codes, ModManager};
 use sha2::{Digest, Sha256};
 
@@ -654,6 +656,37 @@ fn doctor_lists_all_three_trust_levels_with_right_mods() {
 }
 
 #[test]
+fn read_only_cli_reports_missing_settings_without_creating_them_and_rejects_reset() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let cfg = game.join("FableExtMods/_config/fablex.toml");
+    fs::remove_file(&cfg).unwrap();
+    let invoke = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_fablex"))
+            .args(["doctor", "--json", "--game-dir"])
+            .arg(&game)
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+
+    let out = invoke(&["--read-only"]);
+    let report: DoctorReport = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(check(&report, "config").status, Status::Info);
+    assert!(!cfg.exists());
+
+    let conflict = invoke(&["--read-only", "--reset-asset-strikes"]);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("--reset-asset-strikes"));
+    assert!(!cfg.exists());
+
+    let out = invoke(&[]);
+    let report: DoctorReport = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(check(&report, "config").status, Status::Ok);
+    assert!(cfg.is_file());
+}
+
+#[test]
 fn doctor_creates_missing_fablex_toml_once_and_keeps_edits() {
     let tmp = tempfile::tempdir().unwrap();
     let game = healthy_install(tmp.path());
@@ -786,10 +819,7 @@ fn proxy_still_carries_the_marker_strings() {
     assert!(src.contains(".join(\"fablex_core.dll\")"));
 }
 
-#[test]
-fn asset_strikes_report_and_reset_flag() {
-    let tmp = tempfile::tempdir().unwrap();
-    let game = healthy_install(tmp.path());
+fn write_asset_strikes(game: &Path) -> PathBuf {
     let strikes_path = game.join("FableExtMods/_runtime/asset_strikes.json");
     write(
         &strikes_path,
@@ -807,6 +837,36 @@ fn asset_strikes_report_and_reset_flag() {
         }"#,
     );
 
+    strikes_path
+}
+
+#[test]
+fn inspect_install_ignores_reset_and_leaves_missing_config_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let config = game.join("FableExtMods/_config/fablex.toml");
+    fs::remove_file(&config).unwrap();
+    let strikes = write_asset_strikes(&game);
+    let before = fs::read(&strikes).unwrap();
+
+    let report = inspect_install(&DoctorOptions {
+        game_dir: Some(game),
+        reset_asset_strikes: true,
+        ..Default::default()
+    });
+    assert_eq!(check(&report, "config").status, Status::Info);
+    let warning = check(&report, "asset_strikes");
+    assert_eq!(warning.status, Status::Warn);
+    assert!(warning.codes.iter().any(|code| code == "FX-W431"));
+    assert!(!config.exists());
+    assert_eq!(fs::read(strikes).unwrap(), before);
+}
+
+#[test]
+fn asset_strikes_report_and_reset_flag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let strikes_path = write_asset_strikes(&game);
     let r = doctor(&game);
     let c = check(&r, "asset_strikes");
     assert_eq!(c.status, Status::Warn);

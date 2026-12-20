@@ -55,6 +55,7 @@ impl Kind {
 }
 
 const LUA_INIT: &str = include_str!("../../templates/lua/init.lua");
+const LUA_TASKS: &str = include_str!("../../templates/lua/tasks.json");
 const LUA_CONFIG: &str = include_str!("../../templates/lua/config.defaults.toml");
 const LUA_README: &str = include_str!("../../templates/lua/README.md");
 const LUA_AGENTS: &str = include_str!("../../templates/lua/AGENTS.md");
@@ -230,7 +231,7 @@ fn rust_sdk_deps_for_tag(
     let crate_dir = path.join("crates").join("fablex-sdk");
     if !crate_dir.join("Cargo.toml").is_file() {
         return Err(format!(
-            "--sdk-path '{}' is not a FableExt checkout (no crates/fablex-sdk/Cargo.toml)",
+            "--sdk-path '{}' is missing crates/fablex-sdk/Cargo.toml. Choose the root of the extracted SDK or checkout.",
             path.display()
         ));
     }
@@ -383,7 +384,8 @@ fn scaffold_lua(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
     let luarc_str = serde_json::to_string_pretty(&luarc)
         .map_err(|e| format!("failed to serialize .luarc.json: {e}"))?;
     write_lf(&mod_dir.join(".luarc.json"), &format!("{luarc_str}\n"))?;
-    write_vscode_extension(mod_dir, "sumneko.lua")
+    write_vscode_extension(mod_dir, "sumneko.lua")?;
+    write_lf(&mod_dir.join(".vscode").join("tasks.json"), LUA_TASKS)
 }
 
 fn scaffold_rust(mod_dir: &Path, names: &Names<'_>, sdk_deps: &str) -> Result<(), String> {

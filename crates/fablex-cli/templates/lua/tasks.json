@@ -1,0 +1,46 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "FableExt: Run in mock game",
+      "type": "process",
+      "command": "fablex",
+      "args": [
+        "run",
+        "."
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "FableExt: Watch in mock game",
+      "type": "process",
+      "command": "fablex",
+      "args": [
+        "run",
+        ".",
+        "--watch"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "FableExt: Package for FOMOD",
+      "type": "process",
+      "command": "fablex",
+      "args": [
+        "pack",
+        ".",
+        "--fomod"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    }
+  ]
+}

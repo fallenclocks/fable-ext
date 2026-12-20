@@ -226,3 +226,14 @@ pub fn run(cli: Cli) -> ExitCode {
         },
     }
 }
+
+/// Compile whole cookbook plugins against the SDK in the workspace. Their
+/// Markdown sources live outside the distributable SDK crate. The
+/// `docs_code_blocks` test checks every whole plugin page is included here.
+#[cfg(doctest)]
+mod docs_pages {
+    #[doc = include_str!("../../../docs/src/content/docs/cookbook/tier3-native-plugins.md")]
+    struct Tier3NativePlugins;
+    #[doc = include_str!("../../../docs/src/content/docs/cookbook/expose-a-framework-api.md")]
+    struct ExposeAFrameworkApi;
+}

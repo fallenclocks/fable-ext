@@ -473,6 +473,29 @@ fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
         serde_json::from_str(&fs::read_to_string(lua.join(".luarc.json")).unwrap()).unwrap();
     assert_eq!(luarc["workspace.library"][0], ".fablex/types");
 
+    let tasks_path = ".vscode/tasks.json";
+    let config: serde_json::Value =
+        serde_json::from_slice(&fs::read(lua.join(tasks_path)).unwrap()).unwrap();
+    assert_eq!(config["version"], "2.0.0");
+    let tasks = config["tasks"].as_array().unwrap();
+    let expected = [
+        ("Run in mock game", vec!["run", "."]),
+        ("Watch in mock game", vec!["run", ".", "--watch"]),
+        ("Package for FOMOD", vec!["pack", ".", "--fomod"]),
+    ];
+    assert_eq!(tasks.len(), expected.len());
+    for (task, (label, args)) in tasks.iter().zip(expected) {
+        assert_eq!(task["label"], format!("FableExt: {label}"));
+        assert_eq!(task["type"], "process");
+        assert_eq!(task["command"], "fablex");
+        assert_eq!(task["args"], serde_json::json!(args));
+        assert_eq!(task["options"]["cwd"], "${workspaceFolder}");
+        assert!(task.get("runOptions").is_none());
+    }
+    for dir in ["rust-demo", "cpp_demo"] {
+        assert!(!mods_dir.join(dir).join(tasks_path).exists());
+    }
+
     // Every scaffold carries notes for coding assistants, filled in for this mod.
     for (dir, mod_id) in [
         ("lua_demo", "lua_demo"),
@@ -529,32 +552,38 @@ fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
     );
 
     // Pack leaves the editor-only files out.
-    let zip_path = tmp.path().join("lua_demo.zip");
-    let pack = Command::new(fablex_exe())
-        .arg("pack")
-        .arg(&lua)
-        .arg("--out")
-        .arg(&zip_path)
-        .output()
-        .expect("run fablex pack");
-    assert!(
-        pack.status.success(),
-        "{}",
-        String::from_utf8_lossy(&pack.stderr)
-    );
-    let mut zf = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
-    let names: Vec<String> = (0..zf.len())
-        .map(|i| zf.by_index(i).unwrap().name().unwrap().into_owned())
-        .collect();
-    assert!(names.iter().any(|n| n.ends_with("scripts/init.lua")));
-    assert!(
-        !names.iter().any(|n| n.contains(".fablex/")
-            || n.contains(".vscode/")
-            || n.ends_with(".luarc.json")
-            || n.ends_with("AGENTS.md")
-            || n.ends_with("CLAUDE.md")),
-        "editor files must not be packed: {names:?}"
-    );
+    for fomod in [false, true] {
+        let zip_path = tmp.path().join(format!("lua_demo-{fomod}.zip"));
+        let mut cmd = Command::new(fablex_exe());
+        cmd.current_dir(&lua).args(["pack", "."]);
+        if fomod {
+            cmd.arg("--fomod");
+        }
+        let pack = cmd
+            .arg("--out")
+            .arg(&zip_path)
+            .output()
+            .expect("run fablex pack");
+        assert!(
+            pack.status.success(),
+            "{}",
+            String::from_utf8_lossy(&pack.stderr)
+        );
+        let mut zf = ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
+        let names: Vec<String> = (0..zf.len())
+            .map(|i| zf.by_index(i).unwrap().name().unwrap().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n.ends_with("scripts/init.lua")));
+        assert_eq!(names.iter().any(|n| n == "fomod/info.xml"), fomod);
+        assert!(
+            !names.iter().any(|n| n.contains(".fablex/")
+                || n.contains(".vscode/")
+                || n.ends_with(".luarc.json")
+                || n.ends_with("AGENTS.md")
+                || n.ends_with("CLAUDE.md")),
+            "editor files must not be packed: {names:?}"
+        );
+    }
 }
 
 #[test]
