@@ -265,7 +265,7 @@
     {
       "path": "fablex.cosave.set",
       "signature": "fablex.cosave.set(key, value)",
-      "description": "Stores a JSON-like value in the co-save. It is written next to the game save when the game saves, and only this mod can read it.",
+      "description": "Stores a JSON-like value in the co-save. It is written next to the game save when the game saves, and only this mod can read it. Raises an error if this mod is disabled for the current save.",
       "stability": "stable",
       "params": [
         {
@@ -286,7 +286,7 @@
     {
       "path": "fablex.cosave.delete",
       "signature": "fablex.cosave.delete(key)",
-      "description": "Removes a co-save key. Returns true if it existed.",
+      "description": "Removes a co-save key. Returns true if it existed. Raises an error if this mod is disabled for the current save.",
       "stability": "stable",
       "params": [
         {
@@ -605,7 +605,7 @@
     {
       "path": "fablex.bodies.assign",
       "signature": "fablex.bodies.assign(actor, package, opts)",
-      "description": "Assigns a body package to one actor, stored in this mod's per-actor co-save. Returns \"applied\", \"pending\" (applied when the actor's model is ready) or \"not_applied_yet\" (this game build has no `bodies.assign` capability yet), or nil and an `FX-E602`, `FX-I613` or `FX-E611` message.",
+      "description": "Assigns a body package to one actor, stored in this mod's per-actor co-save. Returns \"applied\", \"pending\" (applied when the actor's model is ready) or \"not_applied_yet\" (this game build has no `bodies.assign` capability yet), or nil and an `FX-E602`, `FX-I613` or `FX-E611` message. Also returns nil and a reason if this mod is disabled for the current save.",
       "stability": "preview",
       "params": [
         {
@@ -643,7 +643,7 @@
     {
       "path": "fablex.bodies.clear",
       "signature": "fablex.bodies.clear(actor)",
-      "description": "Removes this mod's assignment. Returns true if there was one.",
+      "description": "Removes this mod's assignment. Returns true if there was one. Returns false without removing the assignment if this mod is disabled for the current save.",
       "stability": "preview",
       "params": [
         {
@@ -664,7 +664,7 @@
     {
       "path": "fablex.morphs.set",
       "signature": "fablex.morphs.set(actor, channel, value, opts)",
-      "description": "Sets this mod's value on a morph channel of an actor. Every mod's value is added to the channel default and the body's shape defaults, then clamped to the channel range. Returns \"applied\", \"pending\" (the actor is not loaded; applied when its model is ready) or \"not_applied_yet\" (no `morphs.apply` capability yet; kept and saved), or nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).",
+      "description": "Sets this mod's value on a morph channel of an actor. Every mod's value is added to the channel default and the body's shape defaults, then clamped to the channel range. Returns \"applied\", \"pending\" (the actor is not loaded; applied when its model is ready) or \"not_applied_yet\" (no `morphs.apply` capability yet; kept and saved), or nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor). If this mod is disabled for the current save, saved writes return nil and a reason.",
       "stability": "preview",
       "params": [
         {
@@ -772,7 +772,7 @@
     {
       "path": "fablex.morphs.clear",
       "signature": "fablex.morphs.clear(actor, channel)",
-      "description": "Removes this mod's value on one channel, or on every channel when `channel` is nil, saved values included. Returns true if there was any.",
+      "description": "Removes this mod's value on one channel, or on every channel when `channel` is nil, saved values included. Returns true if there was any. Returns nil and a reason if this mod is disabled for the current save.",
       "stability": "preview",
       "params": [
         {
@@ -3118,7 +3118,7 @@
         {
           "path": "FablexActorCoSave:set",
           "signature": "FablexActorCoSave:set(key, value)",
-          "description": "Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.",
+          "description": "Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit. Raises an error if this mod is disabled for the current save.",
           "stability": "preview",
           "params": [
             {
@@ -3139,7 +3139,7 @@
         {
           "path": "FablexActorCoSave:delete",
           "signature": "FablexActorCoSave:delete(key)",
-          "description": "",
+          "description": "Raises an error if this mod is disabled for the current save.",
           "stability": "preview",
           "params": [
             {

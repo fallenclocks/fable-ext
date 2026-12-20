@@ -76,6 +76,16 @@ pub(crate) fn lock_runtime() -> MutexGuard<'static, Option<StageRuntime>> {
     runtime_lock().lock().unwrap_or_else(|e| e.into_inner())
 }
 
+#[cfg(test)]
+#[allow(unsafe_code)]
+pub(crate) fn with_native_api_for_test(visit: impl FnOnce(fablex_sdk::HostApi<'_>)) {
+    let slot = lock_runtime();
+    let native = &slot.as_ref().unwrap().live.as_ref().unwrap().native_plugins;
+    // SAFETY: the lock keeps the live host table and context alive throughout the visit.
+    let api = unsafe { fablex_sdk::HostApi::from_raw(native.host_api_for_tests()) }.unwrap();
+    visit(api);
+}
+
 /// Only call while holding the runtime lock.
 pub(crate) fn set_stage(stage: BootStage) {
     BOOT_STAGE.store(stage as u8, Ordering::Release);
@@ -1320,7 +1330,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         leases: Arc::clone(script_host.leases()),
         morphs: Arc::clone(script_host.morphs()),
         pipelines: Arc::clone(script_host.pipelines()),
-        interop_state: crate::native_interop::NativeInteropState::default(),
+        interop_state: crate::native_interop::NativeInteropState::with_save_policy(&script_host),
         pipeline_state: crate::native_pipelines::NativePipelineState::default(),
         actuator: Some(Arc::new(move |mod_id, name, args| {
             sh_for_act.actuate(mod_id, name, args)
@@ -1843,6 +1853,8 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         for (mod_id, ok) in events {
             let msg = if ok {
                 format!("Hot-reloaded Lua scripts for '{mod_id}'")
+            } else if live.script_host.is_save_disabled(&mod_id) {
+                format!("Skipped reload of '{mod_id}' because it is disabled for this save. Retry after loading a compatible save.")
             } else {
                 format!("Hot-reload failed for '{mod_id}'; previous version kept running")
             };

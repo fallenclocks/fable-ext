@@ -291,6 +291,17 @@ impl MorphHost {
         channel: &str,
         w: MorphWrite,
     ) -> Result<MorphStatus, MorphError> {
+        self.set_with_save_policy(mod_id, id, channel, w, false)
+    }
+
+    pub(crate) fn set_with_save_policy(
+        &self,
+        mod_id: &str,
+        id: PersistentActorId,
+        channel: &str,
+        w: MorphWrite,
+        save_disabled: bool,
+    ) -> Result<MorphStatus, MorphError> {
         if !id.is_valid() {
             return Err(MorphError::Invalid("actor ID must not be 0".to_owned()));
         }
@@ -305,6 +316,11 @@ impl MorphHost {
                 id,
                 why: why.clone(),
             });
+        }
+        if w.save && save_disabled {
+            return Err(MorphError::Save(format!(
+                "mod '{mod_id}' is disabled for this save"
+            )));
         }
         self.hydrate(&mut st, id);
         if w.save {
@@ -365,10 +381,25 @@ impl MorphHost {
         id: PersistentActorId,
         channel: Option<&str>,
     ) -> Result<bool, MorphError> {
+        self.clear_with_save_policy(mod_id, id, channel, false)
+    }
+
+    pub(crate) fn clear_with_save_policy(
+        &self,
+        mod_id: &str,
+        id: PersistentActorId,
+        channel: Option<&str>,
+        save_disabled: bool,
+    ) -> Result<bool, MorphError> {
         if let Some(c) = channel {
             if self.registry().get(c).is_none() {
                 return Err(MorphError::UnknownChannel(c.to_owned()));
             }
+        }
+        if save_disabled {
+            return Err(MorphError::Save(format!(
+                "mod '{mod_id}' is disabled for this save"
+            )));
         }
         let mut st = self.state();
         self.hydrate(&mut st, id);

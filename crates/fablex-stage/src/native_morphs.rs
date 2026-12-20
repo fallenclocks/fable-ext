@@ -80,6 +80,15 @@ pub(crate) unsafe extern "C" fn host_morph_set(
             },
             save: flags & FABLEX_MORPH_NO_SAVE == 0,
         };
+        if w.save && ctx.interop_state.save_disabled(&m) {
+            if w.validate().is_err() {
+                return FablexStatus::ErrInvalidArg;
+            }
+            if ctx.morphs.registry().get(&c).is_none() {
+                return FablexStatus::ErrNotFound;
+            }
+            return FablexStatus::ErrPermissionDenied;
+        }
         match ctx.morphs.set(&m, id, &c, w) {
             Ok(status) => {
                 if !out_status.is_null() {
@@ -163,6 +172,12 @@ pub(crate) unsafe extern "C" fn host_morph_clear(
             Err(s) => return s,
         };
         let channel = (!c.is_empty()).then_some(c.as_str());
+        if ctx.interop_state.save_disabled(&m) {
+            if channel.is_some_and(|c| ctx.morphs.registry().get(c).is_none()) {
+                return FablexStatus::ErrNotFound;
+            }
+            return FablexStatus::ErrPermissionDenied;
+        }
         match ctx.morphs.clear(&m, id, channel) {
             Ok(true) => FablexStatus::Ok,
             Ok(false) => FablexStatus::ErrNotFound,
