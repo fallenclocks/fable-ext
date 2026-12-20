@@ -858,21 +858,20 @@ impl Console {
         if rows.is_empty() {
             return;
         }
-        let limit = host
-            .cosave()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .actor_limits()
-            .bytes_per_mod;
-        self.out("co-save                   global KiB  actor KiB  actors  of limit");
+        let (limit, total_limit) = {
+            let store = host.cosave().lock().unwrap_or_else(|e| e.into_inner());
+            (store.actor_limits().bytes_per_mod, store.mod_total_limit())
+        };
+        self.out("co-save                   global KiB  actor KiB  actors  actor cap  total cap");
         for (m, global, actor, actors) in rows {
             self.out(&format!(
-                "{:<24} {:>11.1} {:>10.1} {:>7} {:>8.0}%",
+                "{:<24} {:>11.1} {:>10.1} {:>7} {:>8.0}% {:>9.0}%",
                 m,
                 global as f64 / 1024.0,
                 actor as f64 / 1024.0,
                 actors,
-                actor as f64 * 100.0 / limit.max(1) as f64
+                actor as f64 * 100.0 / limit.max(1) as f64,
+                (global + actor) as f64 * 100.0 / total_limit.max(1) as f64
             ));
         }
     }

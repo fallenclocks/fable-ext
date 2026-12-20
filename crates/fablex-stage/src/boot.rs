@@ -206,6 +206,8 @@ pub struct BootConfig {
     pub cosave_on_unpaired: UnpairedPolicy,
     /// `cosave.actor_limit_kib` and `cosave.mod_actor_limit_mib`: per-actor data limits.
     pub cosave_actor_limits: fablex_sdk::ActorLimits,
+    /// Combined global and actor record bytes per mod.
+    pub cosave_mod_total_limit: usize,
     /// `[pipelines.winners]`: player-pinned winning `mod_id` per seam (e.g. `"economy.price" => "better_shops"`).
     pub pipeline_winners: BTreeMap<String, String>,
     /// `[supervisor]`: mod fault supervision policy.
@@ -251,6 +253,7 @@ impl Default for BootConfig {
             cosave_parked_bytes_max: DEFAULT_COSAVE_PARKED_BYTES_MAX,
             cosave_on_unpaired: UnpairedPolicy::Warn,
             cosave_actor_limits: fablex_sdk::ActorLimits::default(),
+            cosave_mod_total_limit: fablex_sdk::MAX_COSAVE_FILE_BYTES,
             pipeline_winners: BTreeMap::new(),
             supervisor: SupervisorConfig::default(),
             vfs_strict_format_check: false,
@@ -265,6 +268,11 @@ impl BootConfig {
         fs::read_to_string(mods_dir.join("_config").join("fablex.toml"))
             .map(|raw| Self::parse(&raw))
             .unwrap_or_default()
+    }
+
+    pub(crate) fn apply_cosave_limits(&self, store: &mut fablex_sdk::CoSaveStore) {
+        store.set_actor_limits(self.cosave_actor_limits);
+        store.set_mod_total_limit(self.cosave_mod_total_limit);
     }
 
     /// Parses the TOML text of `fablex.toml`.
@@ -357,6 +365,9 @@ impl BootConfig {
                     "start_empty" => cfg.cosave_on_unpaired = UnpairedPolicy::StartEmpty,
                     _ => {}
                 }
+            }
+            if let Some(mib) = positive("mod_total_limit_mib").filter(|n| *n > 0) {
+                cfg.cosave_mod_total_limit = (mib.min(64) * 1024 * 1024) as usize;
             }
             if let Some(kib) = positive("actor_limit_kib").filter(|n| *n > 0) {
                 cfg.cosave_actor_limits.bytes_per_actor = (kib.min(16 * 1024) * 1024) as usize;
@@ -520,6 +531,16 @@ pub fn set_user_mod_disabled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_cosave_budget_is_opt_in_and_bounded() {
+        for (mib, expected) in [(0, 64), (-1, 64), (8, 8), (100, 64)] {
+            let cfg = BootConfig::parse(&format!("[cosave]\nmod_total_limit_mib = {mib}"));
+            let mut store = fablex_sdk::CoSaveStore::new();
+            cfg.apply_cosave_limits(&mut store);
+            assert_eq!(store.mod_total_limit(), expected * 1024 * 1024);
+        }
+    }
 
     #[test]
     fn defaults_allow_games_and_deny_helpers() {

@@ -1246,7 +1246,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     // saves (`notify_game_saved`), and replaced when it loads one (`notify_game_loaded`).
     let cfg_override_dir = mods_dir.join("_config");
     let mut empty_store = CoSaveStore::new();
-    empty_store.set_actor_limits(rt.boot_cfg.cosave_actor_limits);
+    rt.boot_cfg.apply_cosave_limits(&mut empty_store);
     empty_store.set_journal_enabled(true);
     let cosave = Arc::new(Mutex::new(empty_store));
     let script_host = Arc::new(ScriptHost::new(ScriptHostOptions {
@@ -3265,7 +3265,7 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     if let Some(persistence) = rt.bridge.query_persistence() {
         let _ = fablex_bridge_api::restore_isolated_on_load(persistence, &store);
     }
-    store.set_actor_limits(rt.boot_cfg.cosave_actor_limits);
+    rt.boot_cfg.apply_cosave_limits(&mut store);
     store.set_journal_enabled(true);
     store.clear_journal();
     *live.cosave.lock().unwrap_or_else(|e| e.into_inner()) = store;

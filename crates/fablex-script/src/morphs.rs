@@ -403,11 +403,8 @@ impl MorphHost {
         }
         let mut st = self.state();
         self.hydrate(&mut st, id);
-        let removed = st
-            .actors
-            .get_mut(&id)
-            .map(|e| e.morphs.clear(mod_id, channel))
-            .unwrap_or_default();
+        // Even removing a key can grow compact JSON when remaining values are
+        // re-encoded. Commit the save before changing the live contribution.
         let mut had_saved = false;
         self.save_value(mod_id, id, |m| match channel {
             Some(c) => had_saved = m.remove(c).is_some(),
@@ -416,6 +413,11 @@ impl MorphHost {
                 m.clear();
             }
         })?;
+        let removed = st
+            .actors
+            .get_mut(&id)
+            .map(|e| e.morphs.clear(mod_id, channel))
+            .unwrap_or_default();
         if !removed.is_empty() {
             st.enqueue(id, false);
         }
@@ -590,5 +592,49 @@ impl MorphHost {
             queued: st.queue.len(),
             ..st.stats
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_morph_clear_preserves_live_target_and_journal() {
+        let mut store = CoSaveStore::new();
+        store.set_journal_enabled(true);
+        // Each compact integer becomes a longer floating-point token on rewrite.
+        let mut saved = serde_json::json!({"shapes:size": 0.5});
+        for i in 0..16 {
+            saved[format!("extra:{i}")] = 1.into();
+        }
+        let mut scoped = store.scoped_mut("shapes").unwrap();
+        scoped.set("global", b"kept".to_vec()).unwrap();
+        scoped
+            .actor(42)
+            .unwrap()
+            .set_json(MORPH_SLUG, &saved)
+            .unwrap();
+        store.set_mod_total_limit(store.mod_total_bytes("shapes"));
+        let before = store.clone();
+        let cosave = Arc::new(Mutex::new(store));
+        let host = MorphHost::new(
+            Arc::new(fablex_bridge_api::MockEngineBridge::new()),
+            Arc::clone(&cosave),
+        );
+        host.load_channels_for_tests(&[("shapes:size", 0.0, 1.0)], &["shapes"]);
+        let id = PersistentActorId(42);
+        assert_eq!(host.get("shapes", id, "shapes:size").unwrap(), Some(0.5));
+        assert!(matches!(
+            host.set("shapes", id, "shapes:size", MorphWrite::instant(0.75)),
+            Err(MorphError::Save(_))
+        ));
+        assert_eq!(host.get("shapes", id, "shapes:size").unwrap(), Some(0.5));
+        assert!(matches!(
+            host.clear("shapes", id, Some("shapes:size")),
+            Err(MorphError::Save(_))
+        ));
+        assert_eq!(host.get("shapes", id, "shapes:size").unwrap(), Some(0.5));
+        assert_eq!(*cosave.lock().unwrap(), before);
     }
 }

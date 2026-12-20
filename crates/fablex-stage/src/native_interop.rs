@@ -347,9 +347,36 @@ pub(crate) unsafe extern "C" fn host_has_capability(
 fn cosave_status(err: &CoSaveError) -> FablexStatus {
     match err {
         CoSaveError::ActorQuotaExceeded { .. }
+        | CoSaveError::ModQuotaExceeded { .. }
         | CoSaveError::EntryLimitExceeded { .. }
         | CoSaveError::ValueTooLarge { .. } => FablexStatus::ErrQuotaExceeded,
         _ => FablexStatus::ErrInvalidArg,
+    }
+}
+
+// Check the shared single-value cap before allocating a native caller's buffer.
+pub(crate) fn cosave_value(bytes: &[u8]) -> Result<Vec<u8>, CoSaveError> {
+    if bytes.len() > fablex_sdk::MAX_COSAVE_VALUE_BYTES {
+        return Err(CoSaveError::ValueTooLarge {
+            actual: bytes.len(),
+            max: fablex_sdk::MAX_COSAVE_VALUE_BYTES,
+        });
+    }
+    Ok(bytes.to_vec())
+}
+
+pub(crate) fn cosave_write_status(mod_id: &str, result: Result<(), CoSaveError>) -> FablexStatus {
+    match result {
+        Ok(()) => FablexStatus::Ok,
+        Err(e) => {
+            if matches!(
+                e,
+                CoSaveError::ActorQuotaExceeded { .. } | CoSaveError::ModQuotaExceeded { .. }
+            ) {
+                warn!(mod_id, code = "FX-W420", "{e}");
+            }
+            cosave_status(&e)
+        }
     }
 }
 
@@ -416,16 +443,9 @@ pub(crate) unsafe extern "C" fn host_cosave_actor_set(
         let mut store = ctx.cosave.lock().unwrap_or_else(|e| e.into_inner());
         let result = store
             .scoped_mut(mod_str)
-            .and_then(|mut s| s.actor(actor_id)?.set(key_str, bytes.to_vec()));
-        match result {
-            Ok(()) => FablexStatus::Ok,
-            Err(e) => {
-                if matches!(e, CoSaveError::ActorQuotaExceeded { .. }) {
-                    warn!(mod_id = mod_str, code = "FX-W420", "{e}");
-                }
-                cosave_status(&e)
-            }
-        }
+            .and_then(|mut s| s.actor(actor_id)?.set(key_str, cosave_value(bytes)?));
+        drop(store);
+        cosave_write_status(mod_str, result)
     })
 }
 
