@@ -187,16 +187,68 @@ pub fn execute(args: &NewArgs) -> Result<(), String> {
         args.mod_id,
         mod_dir.display()
     );
-    let shown = mod_dir.display();
-    match kind {
-        Kind::Asset => println!("Next: fablex check {}", parent_dir.display()),
-        Kind::Lua => println!("Next: fablex run {shown} --watch   (then edit scripts/init.lua)"),
-        Kind::Rust => println!("Next: cd {shown} && cargo build && fablex run ."),
-        Kind::Cpp => println!(
-            "Next: cd {shown} && cmake -S . -B build && cmake --build build && fablex run ."
-        ),
+    if let Some(next) = next_commands(&mod_dir, kind) {
+        println!("{next}");
+    } else {
+        println!("Open the new project's README for the next steps.");
     }
     Ok(())
+}
+
+// A command is optional guidance. Never print a lossy path, a second line of
+// shell input, or a guessed executable from PATH.
+fn shell_path(path: &Path) -> Option<String> {
+    let value = path.to_str()?;
+    if value.chars().any(char::is_control) {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        // PowerShell also treats typographic apostrophes as delimiters.
+        let mut quoted = String::from("'");
+        for c in value.chars() {
+            match c {
+                '\'' => quoted.push_str("''"),
+                '\u{2018}'..='\u{201b}' => quoted.push_str(&format!("'+[char]{}+'", u32::from(c))),
+                _ => quoted.push(c),
+            }
+        }
+        quoted.push('\'');
+        Some(format!("({quoted})"))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(format!("'{}'", value.replace('\'', "'\\''")))
+    }
+}
+
+fn next_commands(mod_dir: &Path, kind: Kind) -> Option<String> {
+    let exe = shell_path(&std::env::current_exe().ok()?)?;
+    let project = shell_path(&std::path::absolute(mod_dir).ok()?)?;
+    let (shell, cli) = if cfg!(windows) {
+        ("PowerShell 7", format!("& {exe}"))
+    } else {
+        ("sh", exe)
+    };
+    let first = match kind {
+        Kind::Asset => format!("{cli} check {project}"),
+        Kind::Lua => format!(
+            "{cli} run {project} --frames 120 --expect 'The world is ready.'\nAfter it passes, edit scripts/init.lua and watch changes:\n{cli} run {project} --watch"
+        ),
+        Kind::Rust | Kind::Cpp => {
+            let build = if kind == Kind::Rust {
+                "cargo build"
+            } else {
+                "cmake -S . -B build && cmake --build build"
+            };
+            if cfg!(windows) {
+                format!("Set-Location -LiteralPath {project} && {build} && {cli} run . --frames 120")
+            } else {
+                format!("(cd {project} && {build} && {cli} run . --frames 120)")
+            }
+        }
+    };
+    Some(format!("Next ({shell}):\n{first}"))
 }
 
 /// Static VC runtime Cargo config written into every scaffolded Rust plugin (`#275`).
@@ -504,6 +556,12 @@ fn pascal_case_ident(mod_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_command_rejects_multiline_paths() {
+        assert!(shell_path(Path::new("a\nb")).is_none());
+        assert!(shell_path(Path::new("a\rb")).is_none());
+    }
 
     #[test]
     fn local_sdk_path_round_trips_through_cargo_toml() {

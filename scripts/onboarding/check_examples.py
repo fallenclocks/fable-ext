@@ -126,6 +126,43 @@ def check_cpp_wrapper() -> None:
         run(["ctest", "--test-dir", build_dir, "-C", "Debug", "--output-on-failure"])
 
 
+def check_first_run(fablex: Path, mock: Path) -> None:
+    """Paste the printed first command with only an unpacked SDK available."""
+    windows = os.name == "nt"
+    shell = shutil.which("pwsh" if windows else "sh")
+    if not shell:
+        fail("PowerShell 7 on Windows or sh on Unix is required for the first-run test")
+    with tempfile.TemporaryDirectory(prefix="fablex-first-") as tmp:
+        root = Path(tmp)
+        sdk = root / "SDK [1] ' & $test 雪"
+        mods = root / "mod’s [2] ' ; $(echo test) & café"
+        sdk.mkdir()
+        cli = Path(shutil.copy2(fablex, sdk))
+        shutil.copy2(mock, sdk)
+        env = os.environ.copy()
+        env.pop("FABLEX_MOCK", None)
+        env["PATH"] = str(root / "no-global-tools")
+        created = subprocess.run(
+            [cli, "new", "campfire", "--lang", "lua", "--dir", mods.name],
+            cwd=root, env=env, check=True, capture_output=True, encoding="utf-8", timeout=60,
+        )
+        lines = created.stdout.splitlines()
+        label = "Next (PowerShell 7):" if windows else "Next (sh):"
+        first = lines[lines.index(label) + 1]
+        if "--frames 120" not in first or "--watch" in first:
+            fail("the printed first command must finish without user input")
+        args = ["-NoProfile", "-NonInteractive", "-Command"] if windows else ["-c"]
+        # Run from a different directory so a relative path cannot pass by chance.
+        result = subprocess.run(
+            [shell, *args, first], cwd=mods, env=env, capture_output=True,
+            encoding="utf-8", errors="replace", timeout=60,
+        )
+        log = result.stdout + result.stderr
+        if result.returncode or not all(s in log for s in ("Hello from campfire!", "The world is ready.", "PASS")):
+            fail(f"printed command failed: {first}\n{log}")
+        print("PASS  printed first run from an unpacked SDK", flush=True)
+
+
 def stage_starter(mod_dir: Path, kind: str) -> None:
     """Stage a release build explicitly. Unix tests declare the actual host library."""
     manifest = mod_dir / "manifest.json"
@@ -331,6 +368,7 @@ def main() -> None:
     if (args.examples or both) and not args.only:
         check_cpp_wrapper()
     if (args.scaffolds or both) and not args.only:
+        check_first_run(fablex, mock)
         check_scaffolds(fablex)
     print("\nPASS  every example and scaffold built and ran in the mock game")
 
