@@ -457,6 +457,377 @@ mod tests {
     }
 
     #[test]
+    fn stage0_serves_later_patch_over_earlier_bxml_asset() {
+        check_stage0_bxml("fablex");
+    }
+
+    #[test]
+    fn sledgehammer_stage0_serves_later_patch_over_earlier_bxml_asset() {
+        check_stage0_bxml("sledgehammer");
+    }
+
+    fn check_stage0_bxml(runtime_name: &'static str) {
+        use fablex_bridge_api::VPath;
+        use fablex_scene::{check_mods_dir, DataDocument, DataNode, SceneCheckOptions, TypedValue};
+
+        run_isolated(&format!("stage_bxml_{runtime_name}"), move || {
+            const TARGET: &str = "Media/Data/Prices.bxml";
+            let tmp = tempdir().unwrap();
+            let mods = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods.join("_config")).unwrap();
+            fs::write(
+                mods.join("_config/fablex.toml"),
+                format!(
+                    "[core]\nruntime = \"{runtime_name}\"\n[boot]\nstage1_fallback_seconds = 0\n"
+                ),
+            )
+            .unwrap();
+            let base = mods.join("base_prices");
+            write_manifest(
+                &base,
+                "base_prices",
+                serde_json::json!({"tiers": {"assets": true}}),
+            );
+            let mut root = DataNode::new("Prices");
+            root.attributes.insert("cost".into(), TypedValue::I32(10));
+            let mut authored =
+                fablex_bxml::data_to_bxml_document(&DataDocument::new(root)).unwrap();
+            authored.root_flag = 7;
+            authored.string_order = vec!["cost".into(), "Prices".into(), "10".into()];
+            let raw = authored.to_bytes().unwrap();
+            fs::create_dir_all(base.join("assets/Media/Data")).unwrap();
+            let original = base.join("assets").join(TARGET);
+            fs::write(&original, &raw).unwrap();
+
+            let patch = mods.join("adjust_prices");
+            write_manifest(
+                &patch,
+                "adjust_prices",
+                serde_json::json!({
+                    "dependencies": {"base_prices": ">=1.0.0"},
+                    "tiers": {
+                        "patches": ["patches/prices.patch.json"],
+                        "plugins": ["plugins/invalid.dll"]
+                    }
+                }),
+            );
+            // Stage 0 can compose the patch. Only Stage 1 tries to load this plugin.
+            fs::create_dir_all(patch.join("plugins")).unwrap();
+            fs::write(patch.join("plugins/invalid.dll"), b"not a library").unwrap();
+            fs::create_dir_all(patch.join("patches")).unwrap();
+            fs::write(
+                patch.join("patches/prices.patch.json"),
+                serde_json::json!({
+                    "schema_version": 1,
+                    "target": TARGET,
+                    "operations": [{
+                        "op": "add", "path": "Prices/@cost", "value": 5, "value_type": "i32"
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            // Control: the same two mods compose when check receives the authored base.
+            let target = VPath::new(TARGET).unwrap();
+            let mut opts = SceneCheckOptions::default();
+            opts.base_documents.insert(
+                target.clone(),
+                fablex_bxml::bxml_to_data_document(&authored).unwrap(),
+            );
+            let checked = check_mods_dir(&mods, &opts);
+            assert_eq!(checked.report.load_order, ["base_prices", "adjust_prices"]);
+            let patched = &checked.patched_documents[&target];
+            assert_eq!(patched.root.attributes["cost"], TypedValue::I32(15));
+            let expected = fablex_bxml::data_to_bxml_document_with_base(patched, Some(&authored))
+                .unwrap()
+                .to_bytes()
+                .unwrap();
+            assert_ne!(expected, raw);
+            // A standalone codec lacks the source container's metadata.
+            assert_ne!(
+                runtime::DataCodecRegistry::default()
+                    .encode(&target, patched)
+                    .unwrap(),
+                expected
+            );
+
+            let snapshot = || {
+                let guard = runtime::lock_runtime();
+                let rt = guard.as_ref().unwrap();
+                let served = rt.bridge.vfs().resolve_open_path(TARGET).map(fs::read);
+                (served, rt.disabled_mods.clone())
+            };
+            // Two independent oversized values cannot be attributed to one writer.
+            // The healthy Prices patch must still work alongside this failed target.
+            const LABELS: &str = "Media/Data/Labels.bxml";
+            let mut labels = DataNode::new("Labels");
+            for attr in ["title", "detail"] {
+                labels
+                    .attributes
+                    .insert(attr.into(), TypedValue::String("base".into()));
+                let dir = mods.join(attr);
+                write_manifest(
+                    &dir,
+                    attr,
+                    serde_json::json!({
+                        "dependencies": {"base_prices": ">=1.0.0"}
+                    }),
+                );
+                fs::create_dir_all(dir.join("patches")).unwrap();
+                fs::write(
+                    dir.join("patches/labels.patch.json"),
+                    serde_json::json!({
+                        "schema_version": 1, "target": LABELS,
+                        "operations": [{
+                            "op": "set", "path": format!("Labels/@{attr}"),
+                            "value": attr.repeat(8192), "value_type": "string"
+                        }]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            let labels = fablex_bxml::data_to_bxml_document(&DataDocument::new(labels))
+                .unwrap()
+                .to_bytes()
+                .unwrap();
+            // Keep the load order stable for the Prices cache key. The first pass
+            // sees symbolic label patches, then the new authored base makes them concrete.
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods)).unwrap();
+            let cold = snapshot();
+            shutdown_runtime();
+
+            fs::write(base.join("assets").join(LABELS), &labels).unwrap();
+            let read_labels = || {
+                runtime::lock_runtime()
+                    .as_ref()
+                    .unwrap()
+                    .bridge
+                    .vfs()
+                    .resolve_open_path(LABELS)
+                    .map(fs::read)
+            };
+
+            // Reuse the same cache, then force a real remount through plugin isolation.
+            boot_stage0(Some(&mods)).unwrap();
+            let warm = snapshot();
+            let before = read_labels();
+            let stage1 = boot_stage1();
+            let (restored, disabled) = snapshot();
+            let after = read_labels();
+            shutdown_runtime();
+
+            for served in [before, after] {
+                assert_eq!(served.expect("missing fallback asset").unwrap(), labels);
+            }
+            let log = fs::read_to_string(mods.join("_runtime/logs/fablex.jsonl")).unwrap();
+            let failures: Vec<_> = log
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|row| row["code"] == "FX-E203")
+                .collect();
+            assert_eq!(failures.len(), 2, "{failures:?}");
+            for (row, phase) in failures.iter().zip(["startup", "remount"]) {
+                assert_eq!(row["phase"], phase);
+                assert_eq!(row["mods"], serde_json::json!([]));
+                assert!(row["message"].as_str().unwrap().contains(LABELS));
+                assert!(row["why"].as_str().unwrap().contains("32767"));
+            }
+            for (served, disabled) in [cold, warm] {
+                assert!(disabled.is_empty(), "{disabled:?}");
+                assert_eq!(
+                    served.expect("missing patched Prices override").unwrap(),
+                    expected
+                );
+            }
+            stage1.unwrap();
+            assert_eq!(disabled.len(), 1, "{disabled:?}");
+            assert!(disabled.contains("adjust_prices"));
+            assert_eq!(restored.expect("missing base after remount").unwrap(), raw);
+            assert_eq!(fs::read(original).unwrap(), raw);
+        });
+    }
+
+    #[test]
+    fn authored_bxml_replacement_masks_prior_edits_and_isolation_reselects_base() {
+        use fablex_bridge_api::VPath;
+        use fablex_scene::{DataDocument, DataNode, ErrorCode, SceneCheckOptions, TypedValue};
+
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path();
+        let target = VPath::new("data/prices.bxml").unwrap();
+        for (id, cost, delta) in [("first", 10, 5), ("second", 20, 2)] {
+            let dir = mods.join(id);
+            let mut extra = serde_json::json!({"tiers": {"assets": true}});
+            if id == "second" {
+                extra["dependencies"] = serde_json::json!({"first": ">=1.0.0"});
+            }
+            write_manifest(&dir, id, extra);
+            let mut root = DataNode::new("Prices");
+            root.attributes.insert("cost".into(), TypedValue::I32(cost));
+            let asset = fablex_bxml::data_to_bxml_document(&DataDocument::new(root)).unwrap();
+            fs::create_dir_all(dir.join("assets/data")).unwrap();
+            fs::write(
+                dir.join("assets/data/prices.bxml"),
+                asset.to_bytes().unwrap(),
+            )
+            .unwrap();
+            fs::create_dir_all(dir.join("patches")).unwrap();
+            fs::write(
+                dir.join("patches/prices.patch.json"),
+                serde_json::json!({
+                    "schema_version": 1, "target": target.as_str(),
+                    "operations": [{"op": "add", "path": "Prices/@cost", "value": delta, "value_type": "i32"}]
+                }).to_string(),
+            ).unwrap();
+        }
+        let opts = SceneCheckOptions {
+            strict: true,
+            ..Default::default()
+        };
+        let checked = fablex_bxml::check_mods_dir(mods, &opts);
+        assert!(!checked.report.ok);
+        assert!(checked
+            .report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == ErrorCode::FxE210));
+        assert_eq!(
+            checked.patched_documents[&target].root.attributes["cost"],
+            TypedValue::I32(22)
+        );
+
+        // A masked exclusive claim still rejects a later edit across the replacement.
+        let first = mods.join("first/patches/prices.patch.json");
+        let original_patch = fs::read(&first).unwrap();
+        let mut exclusive: serde_json::Value = serde_json::from_slice(&original_patch).unwrap();
+        exclusive["exclusive"] = true.into();
+        fs::write(&first, exclusive.to_string()).unwrap();
+        let original = mods.join("second/assets/data/prices.bxml");
+        let valid_bytes = fs::read(&original).unwrap();
+        for malformed in [false, true] {
+            if malformed {
+                fs::write(&original, b"invalid").unwrap();
+            }
+            let rejected = fablex_bxml::check_mods_dir(mods, &SceneCheckOptions::default());
+            let count = |code| {
+                rejected
+                    .report
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.code == code)
+                    .count()
+            };
+            assert_eq!(count(ErrorCode::FxE209), 1);
+            assert_eq!(count(ErrorCode::FxE203), usize::from(malformed));
+            assert!(!rejected.patched_documents.contains_key(&target));
+            assert_eq!(
+                rejected.vfs.resolve(&target).unwrap().source,
+                fablex_bridge_api::OverrideSource::FilePath(original.clone())
+            );
+        }
+        fs::write(&original, valid_bytes).unwrap();
+        fs::write(first, original_patch).unwrap();
+
+        // No effective edit: retain the exact authored file, without a cache replacement.
+        let patch = mods.join("second/patches/prices.patch.json");
+        let mut skipped: serde_json::Value =
+            serde_json::from_slice(&fs::read(&patch).unwrap()).unwrap();
+        skipped["operations"][0]["when"] = serde_json::json!({"mod_loaded": "absent"});
+        fs::write(&patch, skipped.to_string()).unwrap();
+        let checked = fablex_bxml::check_mods_dir(mods, &SceneCheckOptions::default());
+        assert!(checked.report.ok, "{:?}", checked.report.diagnostics);
+        assert_eq!(
+            checked.vfs.resolve(&target).unwrap().source,
+            fablex_bridge_api::OverrideSource::FilePath(original.clone())
+        );
+        assert!(!checked.patched_documents.contains_key(&target));
+
+        fs::write(original, b"invalid").unwrap();
+        let isolated = isolation::check_with_isolation(mods, &SceneCheckOptions::default());
+        assert_eq!(isolated.outcome.report.load_order, ["first"]);
+        assert_eq!(isolated.disabled[0].mod_id, "second");
+        assert_eq!(isolated.disabled[0].codes, ["FX-E203"]);
+        assert_eq!(
+            isolated.outcome.patched_documents[&target].root.attributes["cost"],
+            TypedValue::I32(15)
+        );
+    }
+
+    #[test]
+    fn bxml_encode_failure_isolates_only_the_effective_writer() {
+        use fablex_bridge_api::VPath;
+        use fablex_scene::{DataDocument, DataNode, SceneCheckOptions, TypedValue};
+        use serde_json::json;
+
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path();
+        let base = mods.join("catalog");
+        write_manifest(&base, "catalog", json!({"tiers": {"assets": true}}));
+        let target = VPath::new("data/prices.bxml").unwrap();
+        let mut root = DataNode::new("Prices");
+        root.attributes.insert("cost".into(), TypedValue::I32(10));
+        root.attributes
+            .insert("label".into(), TypedValue::String("item".into()));
+        let asset = fablex_bxml::data_to_bxml_document(&DataDocument::new(root)).unwrap();
+        fs::create_dir_all(base.join("assets/data")).unwrap();
+        fs::write(
+            base.join("assets/data/prices.bxml"),
+            asset.to_bytes().unwrap(),
+        )
+        .unwrap();
+
+        let mut previous = "catalog";
+        for (id, op) in [
+            (
+                "skipped",
+                json!({"op":"add", "path":"Prices/@cost", "value":1,
+                "when":{"mod_loaded":"absent"}}),
+            ),
+            (
+                "same",
+                json!({"op":"set", "path":"Prices/@label", "value":"item"}),
+            ),
+            (
+                "too_long",
+                json!({"op":"set", "path":"Prices/@label", "value":"x".repeat(32768)}),
+            ),
+            (
+                "valid",
+                json!({"op":"add", "path":"Prices/@cost", "value":5, "value_type":"i32"}),
+            ),
+        ] {
+            let dir = mods.join(id);
+            write_manifest(
+                &dir,
+                id,
+                json!({"dependencies":{"catalog":">=1.0.0"}, "load_after":[previous]}),
+            );
+            fs::create_dir_all(dir.join("patches")).unwrap();
+            fs::write(
+                dir.join("patches/prices.patch.json"),
+                json!({"schema_version":1, "target":target.as_str(), "operations":[op]})
+                    .to_string(),
+            )
+            .unwrap();
+            previous = id;
+        }
+        let opts = SceneCheckOptions::default();
+        let checked = fablex_bxml::check_mods_dir(mods, &opts);
+        assert!(!checked.patched_documents.contains_key(&target));
+        let isolated = isolation::check_with_isolation(mods, &opts);
+        assert_eq!(isolated.disabled.len(), 1, "{:?}", isolated.disabled);
+        assert_eq!(isolated.disabled[0].mod_id, "too_long");
+        assert_eq!(isolated.disabled[0].codes, ["FX-E203"]);
+        assert_eq!(
+            isolated.outcome.patched_documents[&target].root.attributes["cost"],
+            TypedValue::I32(15)
+        );
+    }
+
+    #[test]
     fn mod_disabled_for_missing_ids_mounts_no_files() {
         run_isolated("stage_required_ids", || {
             let tmp = tempdir().unwrap();
@@ -699,6 +1070,112 @@ mod tests {
             let _ = shutdown_runtime();
             assert_eq!(boot_stage(), BootStage::NotBooted);
         });
+    }
+
+    #[test]
+    fn world_scheduler_on_fablex() {
+        run_isolated("world_scheduler", || check_world_scheduler("fablex"));
+    }
+
+    #[test]
+    fn world_scheduler_on_sledgehammer() {
+        run_isolated("world_scheduler_sh", || {
+            check_world_scheduler("sledgehammer")
+        });
+    }
+
+    fn check_world_scheduler(core: &str) {
+        use crate::lifecycle::{push_event, LifecycleEvent, LifecycleKind};
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path().join("FableExtMods");
+        fs::create_dir_all(mods.join("_config")).unwrap();
+        fs::write(
+            mods.join("_config/fablex.toml"),
+            format!("[core]\nruntime = \"{core}\"\n"),
+        )
+        .unwrap();
+        lua_mod(
+            &mods,
+            "slots",
+            r#"
+            loads, events = 0, ""
+            local function later(label)
+                fablex.after(0, function() events = events .. label end, "world")
+            end
+            fablex.hooks.on("save_load", function() later("H") end)
+            function on_load()
+                loads = loads + 1
+                later(tostring(loads))
+            end
+            function on_world_ready() later("R") end
+            fablex.after(0, function() events = events .. "S" end, "session")
+        "#,
+        );
+        let _ = shutdown_runtime();
+        let _ = crate::lifecycle::drain_events();
+        bootstrap_runtime_with_dir(Some(&mods)).unwrap();
+        let host = active_script_host().unwrap();
+        let history = || {
+            host.eval_json_in_mod("slots", "probe", "return events")
+                .unwrap()
+        };
+        let a = tmp.path().join("a.sav");
+        let b = tmp.path().join("b.sav");
+        fs::write(&a, b"slot a").unwrap();
+        fs::write(&b, b"slot b").unwrap();
+        for slot in [&a, &b, &a, &a] {
+            notify_game_loaded(slot).unwrap();
+            assert_eq!(notify_world_ready(), fablex_abi::FablexStatus::Ok);
+        }
+        assert_eq!(tick_runtime(0.25), fablex_abi::FablexStatus::Ok);
+        assert_eq!(history(), serde_json::json!("SH4R"));
+
+        // The outgoing lease callback runs against A, but its timer must not reach B.
+        host.exec_in_mod(
+            "slots",
+            "lease",
+            r#"
+            released = ""
+            function hold(owner)
+                fablex.cosave.set("owner", owner)
+                lease = assert(fablex.leases.acquire{ kind = "input", on_release = function(ev)
+                    released = released .. ev.reason .. ":" .. fablex.cosave.get("owner")
+                    fablex.after(0, function() events = events .. "STALE" end, "world")
+                end })
+            end
+            hold("A")
+        "#,
+        )
+        .unwrap();
+        notify_game_loaded(&b).unwrap();
+        assert_eq!(
+            host.eval_json_in_mod("slots", "release", "return released")
+                .unwrap(),
+            serde_json::json!("save_load:A")
+        );
+        assert_eq!(notify_world_ready(), fablex_abi::FablexStatus::Ok);
+        assert_eq!(tick_runtime(0.25), fablex_abi::FablexStatus::Ok);
+        assert_eq!(history(), serde_json::json!("SH4RH5R"));
+
+        // A pathless load cannot pair a co-save, but it still ends this world.
+        notify_game_loaded(&b).unwrap();
+        host.exec_in_mod("slots", "lease", r#"hold("B")"#).unwrap();
+        push_event(LifecycleEvent {
+            kind: LifecycleKind::Loaded,
+            path: None,
+        });
+        assert_eq!(tick_runtime(0.25), fablex_abi::FablexStatus::Ok);
+        assert_eq!(history(), serde_json::json!("SH4RH5R"));
+        assert_eq!(notify_world_ready(), fablex_abi::FablexStatus::Ok);
+        assert_eq!(notify_world_ready(), fablex_abi::FablexStatus::Ok);
+        assert_eq!(tick_runtime(0.25), fablex_abi::FablexStatus::Ok);
+        assert_eq!(history(), serde_json::json!("SH4RH5RR"));
+        assert_eq!(
+            host.eval_json_in_mod("slots", "release", "return released")
+                .unwrap(),
+            serde_json::json!("save_load:Asave_load:B")
+        );
+        shutdown_runtime();
     }
 
     #[test]
@@ -1214,18 +1691,120 @@ mod tests {
         });
     }
 
+    fn assert_quest_save_writable(host: &fablex_script::ScriptHost) {
+        assert!(!host.is_save_disabled("quest_mod"));
+        runtime::with_native_api_for_test(|api| {
+            let scoped = api.cosave_for("quest_mod").unwrap();
+            scoped.set("control", b"ok").unwrap();
+            assert!(scoped.delete("control").unwrap());
+            let actor = scoped.actor(77).unwrap();
+            actor.set("mood", b"calm").unwrap();
+            assert!(actor.delete("mood").unwrap());
+        });
+        host.exec_in_mod(
+            "quest_mod",
+            "writes",
+            r#"
+            local actor = fablex.cosave.actor(77)
+            actor.set('mood', 'calm')
+            assert(actor.delete('mood'))
+            fablex.cosave.set('control', 'ok')
+            assert(fablex.cosave.delete('control'))
+        "#,
+        )
+        .unwrap();
+    }
+
+    fn assert_quest_save_protected(host: &fablex_script::ScriptHost) {
+        assert!(host.is_save_disabled("quest_mod"));
+        host.morphs()
+            .load_channels_for_tests(&[("height", 0.0, 1.0)], &["quest_mod"]);
+        let before = host.cosave().lock().unwrap().clone();
+        runtime::with_native_api_for_test(|api| {
+            let api = api.with_mod_id("quest_mod").unwrap();
+            let scoped = api.cosave().unwrap();
+            let actor = scoped.actor(77).unwrap();
+            assert_eq!(scoped.get("stage").unwrap().unwrap(), br#""v3_endgame""#);
+            assert_eq!(actor.get("mood").unwrap().unwrap(), br#""alert""#);
+            for err in [
+                scoped.set("stage", b"overwrite").unwrap_err(),
+                scoped.delete("stage").unwrap_err(),
+                actor.set("mood", b"overwrite").unwrap_err(),
+                actor.delete("mood").unwrap_err(),
+                api.morph_set(77, "height", 0.5, Default::default())
+                    .unwrap_err(),
+                api.morph_clear(77, Some("height")).unwrap_err(),
+            ] {
+                assert_eq!(
+                    err.to_status(),
+                    fablex_abi::FablexStatus::ErrPermissionDenied
+                );
+            }
+            let reply = api
+                .actuate("SetWorldFlag", r#"{"flag":"quest_mod:done","value":true}"#)
+                .unwrap();
+            let result: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(result["reason"], "suspended");
+        });
+        host.exec_in_mod(
+            "quest_mod",
+            "top_level",
+            r#"
+            local function denied(fn, ...)
+                local ok, err = pcall(fn, ...)
+                assert(not ok and string.find(tostring(err), 'disabled for this save', 1, true))
+            end
+            local actor = fablex.cosave.actor(77)
+            denied(fablex.cosave.set, 'stage', 'overwrite')
+            denied(fablex.cosave.delete, 'stage')
+            denied(actor.set, 'mood', 'overwrite')
+            denied(actor.delete, 'mood')
+            assert(actor.get('mood') == 'alert')
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            *host.cosave().lock().unwrap(),
+            before,
+            "including pending journal entries"
+        );
+        runtime::with_native_api_for_test(|api| {
+            let other = api.cosave_for("other_mod").unwrap();
+            other.set("control", b"ok").unwrap();
+            assert!(other.delete("control").unwrap());
+        });
+    }
+
     #[test]
     fn cosave_schema_downgrade_disables_mod_for_save_and_preserves_parked_data() {
-        run_isolated("stage_cosave_schema_downgrade", || {
-            let tmp = tempdir().unwrap();
-            let mods_dir = tmp.path().join("FableExtMods");
-            let saves = tmp.path().join("saves");
-            fs::create_dir_all(&saves).unwrap();
+        run_isolated("cosave_downgrade_fablex", || {
+            check_cosave_schema_downgrade("fablex");
+        });
+    }
 
-            let write_mod_with_schema = |schema: u32| {
-                let dir = mods_dir.join("quest_mod");
-                fs::create_dir_all(dir.join("scripts")).unwrap();
-                fs::write(
+    #[test]
+    fn sledgehammer_cosave_schema_downgrade_preserves_parked_data() {
+        run_isolated("cosave_downgrade_sledgehammer", || {
+            check_cosave_schema_downgrade("sledgehammer");
+        });
+    }
+
+    fn check_cosave_schema_downgrade(runtime_name: &str) {
+        let tmp = tempdir().unwrap();
+        let mods_dir = tmp.path().join("FableExtMods");
+        fs::create_dir_all(mods_dir.join("_config")).unwrap();
+        fs::write(
+            mods_dir.join("_config/fablex.toml"),
+            format!("[core]\nruntime = \"{runtime_name}\"\n[cosave]\norphan_keep_saves = 0\nparked_bytes_max = 1\n"),
+        )
+        .unwrap();
+        let saves = tmp.path().join("saves");
+        fs::create_dir_all(&saves).unwrap();
+
+        let write_mod_with_schema = |schema: u32| {
+            let dir = mods_dir.join("quest_mod");
+            fs::create_dir_all(dir.join("scripts")).unwrap();
+            fs::write(
                     dir.join("manifest.json"),
                     serde_json::json!({
                         "schema_version": 1,
@@ -1234,90 +1813,149 @@ mod tests {
                         "version": format!("{schema}.0.0"),
                         "author": "Test",
                         "abi_version": format!("{}.{}", fablex_abi::FABLEX_ABI_MAJOR, fablex_abi::FABLEX_ABI_MINOR),
-                        "cosave": { "schema": schema },
+                        "cosave": { "schema": schema, "migrations": if schema == 4 {
+                            serde_json::json!([{"from":3,"to":4,"ops":[{"op":"transform_number","key":"stage","scale":2}]}])
+                        } else { serde_json::json!([]) } },
                         "tiers": { "scripts": ["scripts/main.lua"] }
                     })
                     .to_string(),
                 )
                 .unwrap();
-                fs::write(
+            fs::write(
                     dir.join("scripts/main.lua"),
                     "LOADS = 0\nSAVES = 0\nSTAGE = ''\n\
                      function on_save() SAVES = SAVES + 1; fablex.cosave.set('stage', STAGE) end\n\
                      function on_load() LOADS = LOADS + 1; STAGE = fablex.cosave.get('stage') or '' end\n",
                 )
                 .unwrap();
-            };
+        };
 
-            let save = saves.join("hero.sav");
-            fs::write(&save, b"save written with schema v3").unwrap();
+        let save = saves.join("hero.sav");
+        fs::write(&save, b"save written with schema v3").unwrap();
 
-            // 1. Save written by schema version 3.
-            write_mod_with_schema(3);
-            let _ = shutdown_runtime();
-            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
-            let host = active_script_host().unwrap();
-            host.exec_in_mod("quest_mod", "set_v3", "STAGE = 'v3_endgame'")
-                .unwrap();
-            let sidecar = notify_game_saved(&save).unwrap();
-            let saved_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
-            assert_eq!(saved_store.mod_schema_version("quest_mod"), Some(3));
-            shutdown_runtime();
+        // 1. Save written by schema version 3.
+        write_mod_with_schema(3);
+        let _ = shutdown_runtime();
+        bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        let host = active_script_host().unwrap();
+        host.exec_in_mod(
+            "quest_mod",
+            "set_v3",
+            "STAGE = 'v3_endgame'; fablex.cosave.actor(77).set('mood', 'alert')",
+        )
+        .unwrap();
+        let sidecar = notify_game_saved(&save).unwrap();
+        let saved_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
+        assert_eq!(saved_store.mod_schema_version("quest_mod"), Some(3));
+        shutdown_runtime();
 
-            // 2. Downgrade mod to schema version 2 and load the v3 save.
-            write_mod_with_schema(2);
-            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
-            let host = active_script_host().unwrap();
-            notify_game_loaded(&save).unwrap();
-            assert!(
-                host.save_disabled_mods().contains("quest_mod"),
-                "downgraded mod must be disabled for this save"
-            );
-            assert_eq!(
-                host.eval_json_in_mod("quest_mod", "check", "return {LOADS, STAGE}")
-                    .unwrap(),
-                serde_json::json!([0, ""]),
-                "downgraded mod's on_load must not run"
-            );
-            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
-            assert!(log.contains("FX-E409"), "expected FX-E409 in log");
+        // 2. Downgrade mod to schema version 2 and load the v3 save.
+        write_mod_with_schema(2);
+        bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        let host = active_script_host().unwrap();
+        notify_game_loaded(&save).unwrap();
+        assert!(
+            host.save_disabled_mods().contains("quest_mod"),
+            "downgraded mod must be disabled for this save"
+        );
+        assert_eq!(
+            host.eval_json_in_mod("quest_mod", "check", "return {LOADS, STAGE}")
+                .unwrap(),
+            serde_json::json!([0, ""]),
+            "downgraded mod's on_load must not run"
+        );
+        let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+        assert!(log.contains("FX-E409"), "expected FX-E409 in log");
 
-            // Saving again while downgraded must keep the v3 data parked and schema_version == 3.
-            fs::write(&save, b"save written while v2 disabled").unwrap();
-            let sidecar2 = notify_game_saved(&save).unwrap();
-            assert_eq!(
-                host.eval_json_in_mod("quest_mod", "saves", "return SAVES")
-                    .unwrap(),
-                serde_json::json!(0),
-                "downgraded mod's on_save must not run"
-            );
-            let parked_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar2).unwrap();
-            assert!(parked_store.is_mod_parked("quest_mod"));
-            assert_eq!(parked_store.mod_schema_version("quest_mod"), Some(3));
-            assert_eq!(
-                parked_store
-                    .scoped("quest_mod")
-                    .unwrap()
-                    .get_json::<String>("stage")
-                    .unwrap()
-                    .as_deref(),
-                Some("v3_endgame")
-            );
-            shutdown_runtime();
+        assert_quest_save_protected(&host);
 
-            // 3. Upgrade back to schema version 3: mod re-enables and reads its preserved data!
-            write_mod_with_schema(3);
-            bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
-            let host = active_script_host().unwrap();
-            notify_game_loaded(&save).unwrap();
-            assert!(!host.save_disabled_mods().contains("quest_mod"));
-            assert_eq!(
-                host.eval_json_in_mod("quest_mod", "restored", "return {LOADS, STAGE}")
-                    .unwrap(),
-                serde_json::json!([1, "v3_endgame"])
-            );
-            shutdown_runtime();
-        });
+        // Keep the same VM and native host while switching A -> fresh B -> A.
+        let fresh = saves.join("fresh.sav");
+        fs::write(&fresh, b"fresh save without a sidecar").unwrap();
+        notify_game_loaded(&fresh).unwrap();
+        assert_quest_save_writable(&host);
+        notify_game_loaded(&save).unwrap();
+        assert_quest_save_protected(&host);
+        assert_eq!(
+            host.eval_json_in_mod("quest_mod", "loads", "return LOADS")
+                .unwrap(),
+            serde_json::json!(1),
+            "only the fresh save should have run on_load"
+        );
+
+        // Saving again while downgraded must keep the v3 data parked and schema_version == 3.
+        fs::write(&save, b"save written while v2 disabled").unwrap();
+        let sidecar2 = notify_game_saved(&save).unwrap();
+        assert_eq!(
+            host.eval_json_in_mod("quest_mod", "saves", "return SAVES")
+                .unwrap(),
+            serde_json::json!(0),
+            "downgraded mod's on_save must not run"
+        );
+        let parked_store = fablex_sdk::CoSaveStore::load_from_file(&sidecar2).unwrap();
+        assert!(parked_store.is_mod_parked("quest_mod"));
+        assert_eq!(parked_store.mod_schema_version("quest_mod"), Some(3));
+        assert_eq!(
+            parked_store
+                .scoped("quest_mod")
+                .unwrap()
+                .actor(77)
+                .unwrap()
+                .get_json::<String>("mood")
+                .unwrap()
+                .as_deref(),
+            Some("alert")
+        );
+        assert_eq!(
+            parked_store
+                .scoped("quest_mod")
+                .unwrap()
+                .get_json::<String>("stage")
+                .unwrap()
+                .as_deref(),
+            Some("v3_endgame")
+        );
+        shutdown_runtime();
+
+        // 3. Upgrade back to schema version 3: mod re-enables and reads its preserved data!
+        write_mod_with_schema(3);
+        bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        let host = active_script_host().unwrap();
+        notify_game_loaded(&save).unwrap();
+        assert!(!host.save_disabled_mods().contains("quest_mod"));
+        assert_eq!(
+            host.eval_json_in_mod("quest_mod", "restored", "return {LOADS, STAGE}")
+                .unwrap(),
+            serde_json::json!([1, "v3_endgame"])
+        );
+        // The saved ledger still carries the parked bit until the next sweep.
+        assert_quest_save_writable(&host);
+        shutdown_runtime();
+
+        // 4. The v4 migration expects a number but the saved stage is a string.
+        write_mod_with_schema(4);
+        bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        notify_game_loaded(&save).unwrap();
+        assert_quest_save_protected(&active_script_host().unwrap());
+        fs::write(&save, b"save after failed migration").unwrap();
+        let sidecar = notify_game_saved(&save).unwrap();
+        let after = fablex_sdk::CoSaveStore::load_from_file(&sidecar).unwrap();
+        assert!(after.is_mod_parked("quest_mod"));
+        assert_eq!(after.mod_schema_version("quest_mod"), Some(3));
+        let data = after.scoped("quest_mod").unwrap();
+        assert_eq!(
+            data.get_json::<String>("stage").unwrap().as_deref(),
+            Some("v3_endgame")
+        );
+        assert_eq!(
+            data.actor(77)
+                .unwrap()
+                .get_json::<String>("mood")
+                .unwrap()
+                .as_deref(),
+            Some("alert")
+        );
+        shutdown_runtime();
     }
 
     #[test]

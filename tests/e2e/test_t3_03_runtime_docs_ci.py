@@ -45,18 +45,20 @@ def _tree_names(stdout: str) -> set[str]:
 def test_t3_workspace_dag_isolates_core_from_win32_and_forzatech_formats(
     repo_root: Path,
 ) -> None:
-    core_seven = (
+    core_crates = (
         "fablex-abi",
         "forzatech-formats",
         "fablex-sdk",
         "fablex-bridge-api",
+        "fablex-addrlib",
         "fablex-scene",
+        "fablex-character",
         "fablex-script",
         "fablex-cli",
     )
-    win32_forbidden = {"windows", "windows-sys", "windows-core", "winapi", "d3d12", "dxgi"}
-    for crate in core_seven:
-        res = run_cargo_tree(repo_root, crate, edges="normal,build")
+    win32_forbidden = {"windows", "windows-sys", "windows-core", "winapi", "d3d12", "dxgi", "minhook", "imgui"}
+    for crate in core_crates:
+        res = run_cargo_tree(repo_root, crate, target="x86_64-unknown-linux-gnu")
         assert res.returncode == 0, res.stderr
         pkgs = _tree_names(res.stdout)
         assert not (pkgs & win32_forbidden), f"{crate} leaked Win32/DX12 deps: {pkgs & win32_forbidden}"

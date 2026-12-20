@@ -33,7 +33,7 @@ local visits = fablex.cosave.get("visits") or 0
 fablex.cosave.set(key, value)
 ```
 
-Stores a JSON-like value in the co-save. It is written next to the game save when the game saves, and only this mod can read it.
+Stores a JSON-like value in the co-save. It is written next to the game save when the game saves, and only this mod can read it. Raises an error if this mod is disabled for the current save.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -53,7 +53,7 @@ fablex.cosave.set("visits", visits)
 fablex.cosave.delete(key) -> boolean
 ```
 
-Removes a co-save key. Returns true if it existed.
+Removes a co-save key. Returns true if it existed. Raises an error if this mod is disabled for the current save.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -141,7 +141,7 @@ local mood = fablex.cosave.actor(42):get("mood")
 FablexActorCoSave:set(key, value)
 ```
 
-Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.
+Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit. Raises an error if this mod is disabled for the current save.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -159,6 +159,8 @@ fablex.cosave.actor(42):set("met_player", true)
 ```text
 FablexActorCoSave:delete(key) -> removed: boolean
 ```
+
+Raises an error if this mod is disabled for the current save.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

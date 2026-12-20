@@ -4,6 +4,7 @@
 //! names, RVAs and signature indices, never bytes from the EXE.
 
 mod preview;
+mod readiness;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -68,8 +69,29 @@ pub fn verify_canary_report(
     expected_exe_sha256: Option<&str>,
 ) -> Result<CanaryReport, String> {
     let table_bytes = read(table_path)?;
-    let table = load_table(table_path)?;
-    let actual_table_digest = format!("sha256:{}", sha256_hex(&table_bytes));
+    let table = parse_table(table_path, &table_bytes)?;
+    verify_snapshot(
+        table_path,
+        &table,
+        &table_bytes,
+        report_path,
+        expected_exe_sha256,
+    )
+}
+
+fn parse_table(path: &Path, bytes: &[u8]) -> Result<IdTable, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    IdTable::from_json(text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn verify_snapshot(
+    table_path: &Path,
+    table: &IdTable,
+    table_bytes: &[u8],
+    report_path: &Path,
+    expected_exe_sha256: Option<&str>,
+) -> Result<CanaryReport, String> {
+    let actual_table_digest = format!("sha256:{}", sha256_hex(table_bytes));
 
     let report_bytes = read(report_path)?;
     let report: CanaryReport = serde_json::from_slice(&report_bytes)
@@ -182,29 +204,37 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             print_json(&candidate)?;
             Ok(ExitCode::SUCCESS)
         }
+        AddrlibCommand::Readiness {
+            table,
+            exe,
+            report,
+            json,
+        } => readiness::run(table, exe.as_deref(), report.as_deref(), *json),
         AddrlibCommand::Validate { table, exe } => {
             let t = load_table(table)?;
             if let Some(exe_path) = exe {
                 let bytes = read(exe_path)?;
                 let image = PeImage::from_file_bytes(&bytes).map_err(|e| e.to_string())?;
                 let sha = sha256_hex(&bytes);
-                if let Some(build) = t.builds.get(&sha) {
-                    let mut bad_rows = Vec::new();
-                    for (id, rva) in &build.offsets {
-                        if let Some(entry) = t.ids.get(id) {
-                            if let Err(why) = entry.kind.check(&image, *rva) {
-                                bad_rows.push(format!("{id} ({rva}): {why}"));
-                            }
+                let build = t.builds.get(&sha).ok_or("No exact build for this EXE. Run addrlib scan and review addrlib regen before validating offsets.")?;
+                if build.offsets.is_empty() {
+                    return Err("No recorded offsets for this EXE. Review sync-preview or addrlib regen first.".into());
+                }
+                let mut bad_rows = Vec::new();
+                for (id, rva) in &build.offsets {
+                    if let Some(entry) = t.ids.get(id) {
+                        if let Err(why) = entry.kind.check(&image, *rva) {
+                            bad_rows.push(format!("{id} ({rva}): {why}"));
                         }
                     }
-                    if !bad_rows.is_empty() {
-                        return Err(format!(
-                            "{} listed offset(s) failed PE validation on {}:\n  {}",
-                            bad_rows.len(),
-                            exe_path.display(),
-                            bad_rows.join("\n  ")
-                        ));
-                    }
+                }
+                if !bad_rows.is_empty() {
+                    return Err(format!(
+                        "{} listed offset(s) failed PE validation on {}:\n  {}",
+                        bad_rows.len(),
+                        exe_path.display(),
+                        bad_rows.join("\n  ")
+                    ));
                 }
             }
             println!(

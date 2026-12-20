@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check a FableExt release's assets before they go to players (issue #67).
 
-Usage:
+Usage (Python 3.11 or later):
     python scripts/release/verify_release.py <dir with the release assets> [--tag v0.1.0-rc.1]
 
 Run it on the folder `gh release download <tag>` (or the release workflow's artifacts)
@@ -18,7 +18,9 @@ produced. It checks, without running anything it reads:
 - The SHA256SUMS.txt inside each archive matches the DLLs and EXEs next to it, and lists
   all of them.
 - Every DLL and EXE is a 64-bit (x64) PE file.
-- No archive holds a game file type (see CLEAN_ROOM.md) or a debug symbol file.
+- Game file types are forbidden (see CLEAN_ROOM.md). The Windows SDK alone may
+  include the handwritten economy example at its exact path and pinned SHA-256.
+  Debug symbols belong only in the symbols archive.
 - The Blender add-on (GPL) is its own download, `fablex_mesh_tools-<version>.zip`, with
   its manifest at the zip root and the GPL text, and no other archive bundles it.
 
@@ -35,12 +37,13 @@ import re
 import struct
 import sys
 import tarfile
+import tomllib
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_pe_imports import (  # noqa: E402
+from check_pe_imports import (
     PdbSignature,
     forbidden_vc_imports,
     pdb_file_signature,
@@ -59,6 +62,10 @@ KINDS = {
 }
 
 # Game formats and dumps that must never ship (CLEAN_ROOM.md), plus debug symbols.
+# Handwritten synthetic example data, pinned by the repository guard in ci.yml.
+SDK_ECONOMY_FIXTURE = "examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml"
+SDK_ECONOMY_SHA256 = "7560e3f76a65f8d3a1eb9440b5c4540cc1d4f10bde154d4c65dc18936cae7187"
+
 FORBIDDEN_SUFFIXES = (
     ".pak",
     ".modelbin",
@@ -104,7 +111,13 @@ RUNTIME_FORBIDDEN = (
 )
 BUNDLED_TABLE = "FableExtMods/_bin/fablex-ids.bundled.json"
 
+SDK_CRATES = ("fablex-abi", "fablex-sdk", "fablex-bridge-api")
+SDK_EXAMPLES = ("first-rust-mod", "hero-morph-unlocker")
 SDK_REQUIRED = (
+    "Cargo.toml",
+    "LICENSE-MPL-2.0",
+    *(f"crates/{crate}/{file}" for crate in SDK_CRATES for file in ("Cargo.toml", "src/lib.rs")),
+    *(f"examples/{sample}/{file}" for sample in SDK_EXAMPLES for file in ("Cargo.toml", "src/lib.rs")),
     "fablex.exe",
     "fablex-mock.exe",
     "SHA256SUMS.txt",
@@ -170,9 +183,33 @@ def read_archive(path: Path) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
     if path.name.endswith(".zip"):
         with zipfile.ZipFile(path) as zf:
+            seen: set[str] = set()
+            directories: set[str] = set()
             for info in zf.infolist():
-                if not info.is_dir():
-                    files[info.filename.replace("\\", "/")] = zf.read(info)
+                # Use the raw spelling before zipfile normalizes Windows separators
+                # or truncates a name at NUL. Allow one directory marker slash.
+                member = info.orig_filename.removesuffix("/")
+                key = member.casefold()
+                if (
+                    key in seen or "\\" in member or ":" in member or "\0" in member
+                    or any(not part or part.endswith((" ", ".")) for part in member.split("/"))
+                ):
+                    raise zipfile.BadZipFile(f"duplicate or noncanonical ZIP path: {member!r}")
+                # A child reserves every parent as a directory, even without an
+                # explicit marker. A later directory marker is still legitimate.
+                parent = key.rpartition("/")[0]
+                while parent and parent not in directories:
+                    if parent in seen:
+                        raise zipfile.BadZipFile(f"ZIP file used as directory: {parent!r}")
+                    directories.add(parent)
+                    parent = parent.rpartition("/")[0]
+                seen.add(key)
+                if info.is_dir():
+                    directories.add(key)
+                elif key in directories:
+                    raise zipfile.BadZipFile(f"ZIP file used as directory: {member!r}")
+                else:
+                    files[member] = zf.read(info)
     else:
         with tarfile.open(path, "r:gz") as tf:
             for member in tf.getmembers():
@@ -203,7 +240,7 @@ def check_inner_sums(name: str, files: dict[str, bytes], sums_path: str, base: s
 
 
 def check_binaries(
-    name: str, files: dict[str, bytes], report: Report, *, allow_pdb: bool = False
+    name: str, files: dict[str, bytes], report: Report, *, kind: str
 ) -> None:
     for path, data in files.items():
         if path.lower().endswith((".dll", ".exe")):
@@ -221,9 +258,11 @@ def check_binaries(
                     )
         forbidden = (
             tuple(s for s in FORBIDDEN_SUFFIXES if s != ".pdb")
-            if allow_pdb
+            if kind == "symbols"
             else FORBIDDEN_SUFFIXES
         )
+        if kind == "sdk" and path == SDK_ECONOMY_FIXTURE and sha256(data) == SDK_ECONOMY_SHA256:
+            continue
         if path.lower().endswith(forbidden):
             report.fail(f"{name}: {path} has a forbidden file type (CLEAN_ROOM.md)")
         if path.rsplit("/", 1)[-1] == "blender_manifest.toml" and not ADDON_RE.match(name):
@@ -242,6 +281,7 @@ def check_addon(path: Path, sums: dict[str, str], report: Report) -> None:
     except (zipfile.BadZipFile, OSError) as e:
         report.fail(f"{path.name}: cannot read archive: {e}")
         return
+    check_binaries(path.name, files, report, kind="addon")
     require(path.name, files, ADDON_REQUIRED, report)
     manifest = files.get("blender_manifest.toml", b"").decode("utf-8", "replace")
     version = ADDON_RE.match(path.name).group("version")  # type: ignore[union-attr]
@@ -259,6 +299,117 @@ def require(name: str, files: dict[str, bytes], required: tuple[str, ...], repor
     for req in required:
         if req not in files:
             report.fail(f"{name}: missing {req}")
+
+
+def check_sdk_build_input(path: str, data: bytes) -> None:
+    """Cargo discovers build scripts and configuration even without manifest entries."""
+    parts = path.casefold().split("/")
+    if parts[-1] == "build.rs" and (len(parts) == 1 or (len(parts) == 3 and parts[0] in {"crates", "examples"})):
+        raise ValueError(f"unexpected SDK build script: {path}")
+    if parts[-2:] not in ([".cargo", "config"], [".cargo", "config.toml"]):
+        return
+    # The two shipped Rust examples explicitly select the static MSVC runtime (#275).
+    allowed = {f"examples/{sample}/.cargo/config.toml" for sample in SDK_EXAMPLES}
+    expected = {"target": {"x86_64-pc-windows-msvc": {"rustflags": ["-C", "target-feature=+crt-static"]}}}
+    if path not in allowed or tomllib.loads(data.decode()) != expected:
+        raise ValueError(f"unexpected SDK Cargo configuration: {path}")
+
+
+def check_sdk_manifests(files: dict[str, bytes], members: set[str]) -> None:
+    """Check the small set of Cargo manifest forms emitted by stage_rust_sdk.py."""
+    root = tomllib.loads(files["Cargo.toml"].decode())
+    workspace = root["workspace"]
+    if set(root) != {"workspace"} or sorted(workspace["members"]) != sorted(members):
+        raise ValueError("incorrect SDK workspace members")
+    deps = workspace["dependencies"]
+    if not {"fablex-abi", "fablex-sdk"}.issubset(deps):
+        raise ValueError("missing local SDK workspace dependencies")
+    for dep, spec in deps.items():
+        if dep in SDK_CRATES:
+            if spec.get("path") != f"crates/{dep}" or "git" in spec or "package" in spec:
+                raise ValueError(f"incorrect workspace path for {dep}")
+        else:
+            if isinstance(spec, dict):
+                if {"path", "git", "workspace"} & spec.keys():
+                    raise ValueError(f"unexpected dependency source for {dep}")
+                spec = spec.get("version")
+            if not isinstance(spec, str) or not spec.strip():
+                raise ValueError(f"missing registry version for {dep}")
+
+    projects = members | {f"examples/{sample}" for sample in SDK_EXAMPLES}
+    expected_manifests = {"Cargo.toml", *(f"{directory}/Cargo.toml" for directory in projects)}
+    if any(path.endswith("/Cargo.toml") and path not in expected_manifests for path in files):
+        raise ValueError("unexpected Cargo manifest in SDK")
+    for directory in sorted(projects):
+        name = directory.split("/")[1]
+        manifest = tomllib.loads(files[f"{directory}/Cargo.toml"].decode())
+        package = manifest["package"]
+        if package["name"] != name:
+            raise ValueError(f"incorrect package name for {directory}")
+        if {"target", "build-dependencies", "patch", "replace", "bin", "test", "bench", "example"} & manifest.keys():
+            raise ValueError(f"unexpected build inputs in {name}")
+        if {"workspace", "build", "readme", "license-file"} & package.keys() or "path" in manifest.get("lib", {}):
+            raise ValueError(f"unexpected local path in {name}")
+        if directory in members:
+            if "workspace" in manifest:
+                raise ValueError(f"unexpected nested workspace in {name}")
+            for key in ("version", "edition", "license", "repository"):
+                value = package[key]
+                if value == {"workspace": True}:
+                    value = workspace["package"][key]
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f"invalid package {key} in {name}")
+            if manifest.get("lints", {}).get("workspace") and not workspace.get("lints"):
+                raise ValueError(f"missing inherited lints for {name}")
+        elif manifest["workspace"] != {}:
+            raise ValueError(f"expected standalone example workspace in {name}")
+
+        local = set()
+        for section in ("dependencies", "dev-dependencies"):
+            for dep, spec in manifest.get(section, {}).items():
+                if directory in members:
+                    if (dep == name and section == "dev-dependencies" and spec.get("path") == "."
+                            and not ({"git", "package", "workspace"} & spec.keys())):
+                        continue
+                    if spec != {"workspace": True} or dep not in deps:
+                        raise ValueError(f"invalid or missing inherited dependency {dep} in {name}")
+                elif dep in SDK_CRATES:
+                    if spec.get("path") != f"../../crates/{dep}" or "package" in spec or "git" in spec:
+                        raise ValueError(f"incorrect {dep} path in {name}")
+                    local.add((section, dep))
+                elif isinstance(spec, dict) and {"git", "path", "workspace"} & spec.keys():
+                    raise ValueError(f"unexpected dependency source for {dep} in {name}")
+        if name in SDK_EXAMPLES:
+            required = {("dependencies", "fablex-sdk")}
+            if name == "hero-morph-unlocker":
+                required.update({("dependencies", "fablex-abi"), ("dev-dependencies", "fablex-bridge-api")})
+            if not required.issubset(local):
+                raise ValueError(f"missing local SDK dependency in {name}")
+
+
+def check_sdk(name: str, files: dict[str, bytes], report: Report) -> None:
+    require(name, files, SDK_REQUIRED, report)
+    check_inner_sums(name, files, "SHA256SUMS.txt", "", report)
+    members = {f"crates/{crate}" for crate in SDK_CRATES}
+    for path in files:
+        parts = path.split("/")
+        if parts[0] == "crates" and "/".join(parts[:2]) not in members:
+            report.fail(f"{name}: unexpected framework crate in SDK: {path}")
+        if parts[0] in {"crates", "examples", "sdk-types", "schemas"} and (
+            {"build", "target"} & set(parts) or path.lower().endswith((".dll", ".exe", ".zip"))
+            or ("plugins" in parts and parts[-1] != ".gitkeep")
+        ):
+            report.fail(f"{name}: unexpected build artifact in SDK: {path}")
+
+    if "SDK-START.md" in files or b"new demo --lang rust --sdk-path" not in files.get("README.md", b""):
+        report.fail(f"{name}: expected the SDK quickstart as README.md only")
+    # Inspect archive contents only. Never execute Cargo or the downloaded SDK.
+    try:
+        for path, data in files.items():
+            check_sdk_build_input(path, data)
+        check_sdk_manifests(files, members)
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        report.fail(f"{name}: invalid SDK workspace or Rust example manifest: {exc}")
 
 
 def check_runtime(name: str, files: dict[str, bytes], report: Report) -> None:
@@ -348,15 +499,14 @@ def verify(folder: Path, tag: str | None) -> Report:
             report.fail(f"{archive.name}: cannot read archive: {e}")
             continue
         kind = KINDS[ARCHIVE_RE.match(archive.name).group("kind")]  # type: ignore[union-attr]
-        check_binaries(archive.name, files, report, allow_pdb=(kind == "symbols"))
+        check_binaries(archive.name, files, report, kind=kind)
         if kind == "runtime":
             check_runtime(archive.name, files, report)
             for rel, blob in files.items():
                 if rel.lower().endswith((".dll", ".exe")):
                     shipped_pe_bins.append((archive.name, rel, blob))
         elif kind == "sdk":
-            require(archive.name, files, SDK_REQUIRED, report)
-            check_inner_sums(archive.name, files, "SHA256SUMS.txt", "", report)
+            check_sdk(archive.name, files, report)
             for rel, blob in files.items():
                 if rel.lower().endswith((".dll", ".exe")):
                     shipped_pe_bins.append((archive.name, rel, blob))

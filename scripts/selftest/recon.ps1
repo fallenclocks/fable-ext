@@ -15,7 +15,7 @@
               encryption, .modelbin meshes (a parsed sample), middleware DLLs,
               anti-cheat files.
     4. tools  Proves the ID discovery tools on this EXE (fablex addrlib find
-              --self-check) and writes one sample ID into a local candidate table,
+              --self-check) and writes one sample ID into a scratch table,
               then regenerates that table, so the whole ID pipeline has run once.
     5. ids    Searches the EXE for the lifecycle functions FableExt hooks
               (game.world_loaded, game.save_game, game.load_game) with the search
@@ -29,9 +29,9 @@
                        from the game, no absolute paths.
     candidates.md      LOCAL ONLY: the game's own strings and RVAs for the lifecycle
                        candidates. Use it to pick IDs; do not post it.
-    fablex-ids.candidates.json, pe.json, assets.json, assets.md, selfcheck.json
-                       Working files. The candidate table holds signatures, which are
-                       fine for the ID table pull request once a person has checked them.
+    fablex-ids.sample.json, fablex-ids.candidates.json, pe.json, assets.json, assets.md, selfcheck.json
+                       Working files. The sample is for the drill only. The candidate
+                       table starts empty and is reserved for reviewed IDs.
 
 .PARAMETER Game
   Game profile in the games folder: fable (default), cyberpunk (the drill), rdr2 or fh6.
@@ -49,6 +49,9 @@
 .PARAMETER SkipSelfTest
   Stop after step 5 (no game launch).
 
+.PARAMETER NoClipboard
+  Skip copying the final recon summary to the clipboard.
+
 .PARAMETER Fablex
   Path to fablex.exe. Default: bin\fablex.exe next to this script (the self-test bundle).
 #>
@@ -62,7 +65,8 @@ param(
     [switch]$SkipSelfTest,
     [switch]$NoOpen,
     [string]$Fablex = '',
-    [int]$Samples = 20
+    [int]$Samples = 20,
+    [switch]$NoClipboard
 )
 
 Set-StrictMode -Version 2.0
@@ -138,7 +142,7 @@ $prof = Import-GameProfile $Game
 $recon = if ($prof.ContainsKey('Recon')) { $prof.Recon } else { @{} }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $runDir = Join-Path $BundleDir "local\recon\$stamp"
-New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+New-Item -ItemType Directory -Path $runDir | Out-Null
 $exePath = ''
 $facts = [ordered]@{ Game = $prof.Name; SteamBuild = ''; ExeVersion = ''; ExeHashShort = ''; ExeRel = '' }
 
@@ -199,7 +203,10 @@ Invoke-Step 'assets' 'Survey archives, meshes and middleware' {
 }
 
 # 4. Discovery tools on this EXE -----------------------------------------------------
+$sampleTable = Join-Path $runDir 'fablex-ids.sample.json'
+# Keep the pipeline probe out of the first-build table, even if the probe fails.
 $candidateTable = Join-Path $runDir 'fablex-ids.candidates.json'
+Set-Content -LiteralPath $candidateTable -Encoding ascii -Value '{"format":1,"game":"fable","table_version":1,"ids":{},"builds":{}}'
 Invoke-Step 'tools' 'Prove the ID tools on this EXE' {
     $r = Invoke-Fablex @('addrlib', 'find', '--exe', $exePath, '--self-check', "$Samples", '--json') -AllowNonZero
     Set-Content -LiteralPath (Join-Path $runDir 'selfcheck.json') -Value $r.Text -Encoding utf8
@@ -215,12 +222,12 @@ Invoke-Step 'tools' 'Prove the ID tools on this EXE' {
     $g = Invoke-Fablex @('addrlib', 'find', '--exe', $exePath, '--grep', 'e', '--limit', '3000', '--json')
     $pick = (ConvertFrom-JsonArray $g.Text) | Where-Object { $_.unique -and @($_.refs).Count -eq 1 -and (Get-Prop $_.refs[0] 'function') -and $_.text.Length -ge 12 -and $_.text -notmatch '["\\]' } | Select-Object -First 1
     if (-not $pick) { return @{ Status = 'failed'; Note = "$note; no sample string for the pipeline run" } }
-    $e = Invoke-Fablex @('addrlib', 'find', '--exe', $exePath, '--string', $pick.text, '--emit-id', 'recon.sample_function', '--description', 'Recon pipeline check (not a real ID)', '--into', $candidateTable) -AllowNonZero
+    $e = Invoke-Fablex @('addrlib', 'find', '--exe', $exePath, '--string', $pick.text, '--emit-id', 'recon.sample_function', '--description', 'Recon pipeline check (not a real ID)', '--into', $sampleTable) -AllowNonZero
     if ($e.Code -ne 0) { return @{ Status = 'failed'; Note = "$note; emitting the sample ID failed" } }
     $buildArg = if ($facts.SteamBuild) { $facts.SteamBuild } else { '0' }
     # Windows PowerShell 5.1 drops an empty argument, so never pass ''.
     $verArg = if ($facts.ExeVersion) { $facts.ExeVersion } else { 'unknown' }
-    $g2 = Invoke-Fablex @('addrlib', 'regen', '--table', $candidateTable, '--exe', $exePath, '--steam-build-id', $buildArg, '--exe-version', $verArg, '--write', '--report-md', (Join-Path $runDir 'regen.md')) -AllowNonZero
+    $g2 = Invoke-Fablex @('addrlib', 'regen', '--table', $sampleTable, '--exe', $exePath, '--steam-build-id', $buildArg, '--exe-version', $verArg, '--write', '--report-md', (Join-Path $runDir 'regen.md')) -AllowNonZero
     # Pass rule lives in fablex (SelfCheckReport::passed): every sample covered, 80%+ patterns.
     $ok = [bool](Get-Prop $j 'passed' $false) -and ($g2.Code -eq 0)
     @{ Status = $(if ($ok) { 'ok' } else { 'failed' }); Note = "$note; sample ID emitted and regenerated (exit $($g2.Code))" }
@@ -234,7 +241,17 @@ Invoke-Step 'ids' 'Search for the lifecycle functions' {
     [void]$lines.Add('')
     [void]$lines.Add('LOCAL ONLY: game strings and RVAs. Pick one function per ID, then run:')
     [void]$lines.Add('')
-    [void]$lines.Add('    bin\fablex.exe addrlib find --exe "<exe>" --rva <function> --anchor "<string>" --emit-id <id> --into <candidate table>')
+    [void]$lines.Add('From the bundle folder, replace the placeholders. Repeat find for all three IDs. Review save success and path settings before scanning. Stop on any nonzero exit.')
+    [void]$lines.Add('')
+    [void]$lines.Add('    $exe = "<exe>"')
+    [void]$lines.Add('    $table = ".\local\recon\' + $stamp + '\fablex-ids.candidates.json"')
+    [void]$lines.Add('    .\bin\fablex.exe addrlib find --exe $exe --rva <function> --anchor "<string>" --emit-id <id> --into $table')
+    [void]$lines.Add('    .\bin\fablex.exe addrlib scan --table $table --exe $exe')
+    [void]$lines.Add('    .\bin\fablex.exe addrlib regen --table $table --exe $exe --steam-build-id <build> --write')
+    [void]$lines.Add('    .\bin\fablex.exe addrlib validate $table --exe $exe')
+    [void]$lines.Add('    .\bin\fablex.exe addrlib readiness --table $table --exe $exe')
+    [void]$lines.Add('')
+    [void]$lines.Add('Use only the checked candidate for the in-game self-test. Never install the sample table.')
     [void]$lines.Add('')
     $counts = @()
     foreach ($id in @('game.world_loaded', 'game.save_game', 'game.load_game')) {
@@ -338,7 +355,9 @@ foreach ($s in $Steps) { Write-Host ("    {0,-7} {1,-8} {2,8:N1} s  {3}" -f $s.I
 Write-Host ''
 Write-Host "    Safe to paste: $summary"
 Write-Host "    Local only:    $(Join-Path $runDir 'candidates.md')"
-try { Set-Clipboard -Value $summaryText -ErrorAction Stop; Write-Host '    The summary is on the clipboard.' } catch { }
+if (-not $NoClipboard) {
+    try { Set-Clipboard -Value $summaryText -ErrorAction Stop; Write-Host '    The summary is on the clipboard.' } catch { }
+}
 if (-not $NoOpen) { try { Invoke-Item -LiteralPath $runDir } catch { } }
 if (@($Steps | Where-Object { $_.Status -eq 'failed' }).Count -gt 0) { exit 2 }
 exit 0

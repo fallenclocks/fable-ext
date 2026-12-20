@@ -1,9 +1,9 @@
 //! `fablex doctor`: explains, in plain words, why a player's FableExt install is not working.
 //!
-//! Everything here only reads files. It never changes the install, never runs the game and
-//! never sends anything anywhere, so it is safe to run from the Vortex extension or the MO2
-//! plugin as well as by hand. Each check produces one [`DoctorCheck`] with what was found and
-//! what to do; `--json` prints the whole [`DoctorReport`] for the mod-manager integrations.
+//! [`run_doctor`] initializes missing settings and optionally resets asset strikes.
+//! Pass `--read-only` or call [`inspect_install`] to leave the installation untouched.
+//! Neither path starts the game or sends data. Each check produces a [`DoctorCheck`],
+//! and `--json` prints the whole [`DoctorReport`] for automated checks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -203,7 +203,11 @@ pub fn execute(args: &DoctorArgs) -> Result<bool, String> {
         no_hash: args.no_hash,
         reset_asset_strikes: args.reset_asset_strikes,
     };
-    let report = run_doctor(&opts);
+    let report = if args.read_only {
+        inspect_install(&opts)
+    } else {
+        run_doctor(&opts)
+    };
     if args.json {
         let json = serde_json::to_string_pretty(&report)
             .map_err(|e| format!("failed to serialize doctor report: {e}"))?;
@@ -214,9 +218,19 @@ pub fn execute(args: &DoctorArgs) -> Result<bool, String> {
     Ok(report.ok)
 }
 
-/// Runs every check. Never fails: anything that cannot be read becomes a check result.
+/// Run the CLI checks, initializing missing settings and honoring an explicit strike reset.
 #[must_use]
 pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
+    run_checks(opts, true)
+}
+
+/// Run the same checks without writing files. Ignores [`DoctorOptions::reset_asset_strikes`].
+#[must_use]
+pub fn inspect_install(opts: &DoctorOptions) -> DoctorReport {
+    run_checks(opts, false)
+}
+
+fn run_checks(opts: &DoctorOptions, allow_writes: bool) -> DoctorReport {
     let mut checks = Vec::new();
     let manager = opts.mod_manager.unwrap_or(ModManager::Auto);
 
@@ -236,7 +250,7 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
 
     // Create `_config/fablex.toml` once from built-in defaults if missing so the docs'
     // "edit fablex.toml" steps work even before the first game launch (#288).
-    let created_config = if mods_dir.is_dir() {
+    let created_config = if allow_writes && mods_dir.is_dir() {
         fablex_scene::ensure_default_fablex_toml(&mods_dir).unwrap_or(false)
     } else {
         false
@@ -287,7 +301,7 @@ pub fn run_doctor(opts: &DoctorOptions) -> DoctorReport {
     }
     checks.push(check_logs(&mods_dir, proxy_ok));
     checks.push(check_crash_reports(&mods_dir));
-    if let Some(c) = check_asset_strikes(&mods_dir, opts.reset_asset_strikes) {
+    if let Some(c) = check_asset_strikes(&mods_dir, allow_writes && opts.reset_asset_strikes) {
         checks.push(c);
     }
     if cfg!(target_os = "linux") {

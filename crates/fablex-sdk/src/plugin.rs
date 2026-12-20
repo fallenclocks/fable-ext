@@ -382,12 +382,22 @@ where
 /// until `on_unload` completes; hosts MUST copy `mod_id` prior to unloading and MUST
 /// NOT dereference it post-unload.
 ///
-/// Supports either a single type argument implementing [`Default`]:
-/// ```ignore
+/// Use a single type argument for a plugin that implements [`Default`].
+/// ```
+/// #[derive(Default)]
+/// struct MyPlugin;
+/// impl fablex_sdk::FablexPlugin for MyPlugin {
+///     fn mod_id(&self) -> &str { "my_plugin" }
+/// }
 /// fablex_sdk::export_fablex_plugin!(MyPlugin);
 /// ```
-/// or a type plus a custom constructor expression:
-/// ```ignore
+/// Supply a constructor when the plugin needs custom initial state.
+/// ```
+/// struct MyPlugin { level: u32 }
+/// impl MyPlugin { fn new() -> Self { Self { level: 1 } } }
+/// impl fablex_sdk::FablexPlugin for MyPlugin {
+///     fn mod_id(&self) -> &str { "my_plugin" }
+/// }
 /// fablex_sdk::export_fablex_plugin!(MyPlugin, MyPlugin::new);
 /// ```
 #[macro_export]

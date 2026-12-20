@@ -405,6 +405,16 @@ impl HostShared {
             .contains(mod_id)
     }
 
+    // Top-level Lua can run during a reload even when lifecycle callbacks are suspended.
+    pub(crate) fn ensure_save_writable(&self, mod_id: &str) -> mlua::Result<()> {
+        if self.is_save_disabled(mod_id) {
+            return Err(mlua::Error::RuntimeError(format!(
+                "mod '{mod_id}' is disabled for this save"
+            )));
+        }
+        Ok(())
+    }
+
     /// Returns `true` when `mod_id`'s supervisor allows its callbacks to run.
     pub fn is_supervisor_running(&self, mod_id: &str) -> bool {
         self.frame
@@ -594,7 +604,11 @@ impl HostShared {
         };
         // Clear pending timers and tasks immediately so quarantined/unloaded mods leave zero
         // scheduler residue (F-41).
-        let _ = std::mem::take(&mut *vm.scheduler.lock().unwrap_or_else(|e| e.into_inner()));
+        let scheduler =
+            std::mem::take(&mut *vm.scheduler.lock().unwrap_or_else(|e| e.into_inner()));
+        for token in scheduler.into_tokens() {
+            vm.release_lua_value(token);
+        }
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
         let _ = self.pipelines.detach_mod(&vm.mod_id);
