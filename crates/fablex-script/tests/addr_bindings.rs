@@ -457,6 +457,55 @@ fn hot_lua_hook_outside_frame_mode_counts_toward_frame_cost_and_warns() {
 }
 
 #[test]
+fn address_hook_cost_is_charged_once_and_does_not_follow_a_reload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAddressing::default());
+    let host = ScriptHost::with_mock_bridge();
+    host.set_addressing(Some(fake.clone() as Arc<dyn Addressing>));
+    let m = script_mod(
+        tmp.path(),
+        "probe",
+        &["player.get_health"],
+        r#"fablex.addr.hook("player.get_health", function() return 7 end)"#,
+    );
+    host.load_resolved_mods(&[m], None);
+    let fire = || fake.call_i64(0x1_4000_1000, [0; 4], &|_| 5);
+    assert_eq!(fire(), 7);
+    host.run_frame(0.016);
+    let stats = host.frame_stats();
+    let st = stats.iter().find(|s| s.mod_id == "probe").unwrap();
+    assert_eq!(st.hook_calls, 1);
+    assert_eq!(st.last, st.hook_time);
+    assert_eq!((st.tick_calls, st.shared_tick_calls), (0, 0));
+    host.run_frame(0.016);
+    let next = host
+        .frame_stats()
+        .into_iter()
+        .find(|s| s.mod_id == "probe")
+        .unwrap();
+    assert_eq!((next.hook_calls, next.runs), (1, st.runs));
+
+    assert_eq!(fire(), 7);
+    host.reload_mod("probe").unwrap();
+    host.set_save_disabled_mods(["probe".to_owned()].into());
+    assert_eq!(fire(), 5);
+    host.run_frame(0.016);
+    assert!(host
+        .frame_stats()
+        .iter()
+        .all(|s| s.hook_calls == 0 && s.hook_time.is_zero()));
+    host.set_save_disabled_mods(Default::default());
+    assert_eq!(fire(), 7);
+    host.run_frame(0.016);
+    let fresh = host
+        .frame_stats()
+        .into_iter()
+        .find(|s| s.mod_id == "probe")
+        .unwrap();
+    assert_eq!(fresh.hook_calls, 1);
+}
+
+#[test]
 fn off_frame_thread_lua_hook_passes_straight_through_without_deadlock() {
     let tmp = tempfile::tempdir().unwrap();
     let fake = Arc::new(FakeAddressing::default());

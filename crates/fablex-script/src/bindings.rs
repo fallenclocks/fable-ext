@@ -1009,6 +1009,7 @@ fn build_hooks_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult
                     return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
                 };
                 let hook_point = parse_hook_point(&hook_name)?;
+                let shared_tick = hook_point == HookPoint::Tick;
                 let token = vm_ref.register_lua_callback(func)?;
                 let weak_inner = Arc::downgrade(&vm_ref);
                 let host_dispatch = Arc::clone(&host_on);
@@ -1019,7 +1020,18 @@ fn build_hooks_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult
                                 return Ok(HookControl::Continue);
                             };
                             let ctx_tbl = hook_context_to_lua(&v.lua, ctx)?;
-                            let ctrl_val: Option<String> = func_ref.call(ctx_tbl.clone())?;
+                            let result = func_ref.call::<Option<String>>(ctx_tbl.clone());
+                            if shared_tick {
+                                // No profiling lock spans the callback or context sync.
+                                let mut frame = host_dispatch
+                                    .frame
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                let stats = &mut frame.mod_state(&v.mod_id).stats;
+                                stats.shared_tick_calls += 1;
+                                stats.shared_tick_errors += u64::from(result.is_err());
+                            }
+                            let ctrl_val = result?;
                             sync_lua_table_back_to_hook_context(&ctx_tbl, ctx)?;
                             Ok(parse_hook_control(ctrl_val.as_deref()))
                         })
@@ -1971,7 +1983,7 @@ fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<
                     last.set(Some(value));
                     value
                 };
-                let returned = host_dispatch.invoke_hook_callback(&weak_inner, &id_cb, |v| {
+                let returned = host_dispatch.invoke_hook_callback(&weak_inner, &id_cb, |v, entered| {
                     let Some(f) = v.lookup_lua_callback(token) else {
                         return Ok(None);
                     };
@@ -1994,6 +2006,7 @@ fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<
                                 Ok(hook_arg_to_lua(call_original(&call_args)))
                             },
                         )?;
+                        *entered = true;
                         f.call::<Value>((args_tbl, orig))
                     })?;
                     Ok(lua_to_hook_return(&raw_ret, proto_cb.ret))

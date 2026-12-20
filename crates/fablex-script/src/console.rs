@@ -836,6 +836,23 @@ impl Console {
                 st.tasks,
                 hook_col
             ));
+            if st.tick_calls + st.shared_tick_calls + st.tick_deferred + st.tick_throttled > 0 {
+                self.out(&format!(
+                    "  on_tick {} ({} errors, {:.3}s delivered)  shared tick {} ({} errors)",
+                    st.tick_calls,
+                    st.tick_errors,
+                    st.tick_seconds,
+                    st.shared_tick_calls,
+                    st.shared_tick_errors
+                ));
+                self.out(&format!(
+                    "  on_tick deferred {}  throttled {}  max wait {} frames / {:.3}s simulated",
+                    st.tick_deferred,
+                    st.tick_throttled,
+                    st.max_tick_wait_frames,
+                    st.max_tick_wait_seconds
+                ));
+            }
         }
         self.out("late = runs postponed by the shared budget; over = per-frame instruction overruns; every = runs every N frames");
     }

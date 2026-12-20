@@ -85,6 +85,10 @@ jobs:
       - name: Run workspace unit & integration tests
         run: cargo test --workspace
 
+      - name: Exercise synthetic Lua delivery and actor bursts
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release -p fablex-script --test delivery_workload -- --ignored --nocapture
+
       - name: Run Clippy with warnings denied
         run: cargo clippy --workspace --all-targets -- -D warnings
 

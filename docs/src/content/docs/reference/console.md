@@ -52,6 +52,29 @@ Lines you type run on the next frame, inside the same per-frame Lua budget as mo
 
 Blank input is ignored, and input longer than 4096 bytes is rejected.
 
+## Reading tick delivery in perf
+
+`perf` reports each mod's ordinary `on_tick` calls separately from shared `fablex.hooks.on("tick", ...)` calls. The shared handlers run first. A mod can receive a shared tick even when the default 2 ms budget postpones its ordinary tick. Both counts include calls that return Lua errors, with errors shown separately. Disabled, suspended, detached or missing callbacks do not count. Reloading a mod starts fresh counters.
+
+- **Delivered** sums the simulated seconds passed to `on_tick`, including catch-up time.
+- **Deferred** counts ordinary ticks postponed by the shared budget. **Throttled** counts those skipped by the slow-mod policy. A timer-only mod can have late work without missing any ordinary ticks.
+- **Max wait** shows the highest number of consecutive missed ordinary ticks and the highest simulated time spent waiting. These maxima can come from different waits. The delivery frame is excluded. A disabled or idle frame ends the streak.
+- **Hooks** in the main table counts address-hook calls and their elapsed time. The **runs** column measures charged work and can include event or timer work.
+
+### Reproduce callback delivery locally
+
+Run the same opt-in test as Linux CI from the repository root. It uses a mock host, the default 2 ms shared budget and fixed 60 Hz simulation steps.
+
+```sh
+cargo test --locked --release -p fablex-script --test delivery_workload -- --ignored --nocapture
+```
+
+Each JSON line describes one fresh host. The first three warm 220 pulse listeners, 60 staggered one-second timers and 20 ordinary ticks for 120 frames. The control and the additional 5,000-iteration shared tick run for 1,200 measured frames. The extra 150,000-iteration hook instead exercises suspension, resumption and quarantine over 1,980 frames. Counters include warmup. Timer counts are compared with an ideal schedule because delayed timers may skip beats. Ordinary misses count deferred or throttled callbacks. Pending frames measure simulated time still owed at the end.
+
+The final three rows cover bursts of 0, 50 and 500 synthetic actors after 60 warmup frames. Timing starts after spawning and covers the first frame, queue drain and one recovery frame. Event totals include more than model-ready callbacks. The test checks model-ready IDs in order.
+
+The timings are host wall time in milliseconds, including synchronous pulse emission where applicable. Percentiles use nearest rank. No rendering or real-time pacing is involved. Compare measurements on the same machine and build profile. CI checks delivery and accounting, with no wall-clock pass threshold.
+
 ## Lua in the console
 
 Plain input runs in a sandboxed VM named `fablex-console`. It is an ordinary mod VM, so the same sandbox, memory limit and instruction quota apply as for any Tier 2 mod. Results are pretty-printed with caps (depth 4, 32 items per table, 200 characters per string, 200 lines per result).

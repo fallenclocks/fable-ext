@@ -351,8 +351,8 @@ impl HostShared {
     /// - If called off the frame thread (after the frame thread is established), returns `None`
     ///   immediately without touching the Lua VM so worker threads can never race or deadlock
     ///   against a frame tick (logging one warning per `(mod_id, id)`).
-    /// - Always measures elapsed time and charges it to `frame_costs` and `hook_costs` even
-    ///   when invoked outside `run_frame`.
+    /// - The binding marks entry immediately before the Lua call. Rejected calls
+    ///   and detached callbacks do not contribute address-hook samples.
     pub fn invoke_hook_callback<R, F>(
         &self,
         weak_vm: &Weak<ModVmHandle>,
@@ -360,7 +360,7 @@ impl HostShared {
         call: F,
     ) -> Option<R>
     where
-        F: FnOnce(&ModVmHandle) -> LuaResult<R>,
+        F: FnOnce(&ModVmHandle, &mut bool) -> LuaResult<R>,
     {
         let vm = weak_vm.upgrade()?;
         if !self.is_on_frame_thread() {
@@ -381,7 +381,11 @@ impl HostShared {
         }
         let in_frame = in_frame_mode();
         let start = Instant::now();
-        let result = self.invoke_mod_callback_inner(weak_vm, false, call);
+        let mut entered = false;
+        let result = self.invoke_mod_callback_inner(weak_vm, false, |vm| call(vm, &mut entered));
+        if !entered {
+            return result;
+        }
         let took = start.elapsed();
         {
             let mut hc = self.hook_costs.lock().unwrap_or_else(|e| e.into_inner());
