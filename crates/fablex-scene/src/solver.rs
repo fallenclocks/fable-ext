@@ -70,6 +70,43 @@ pub fn discover_mods_dir_with_options(
     mods_dir: &Path,
     parse_options: &crate::manifest::ManifestParseOptions,
 ) -> Result<DiscoveredMods, Diagnostic> {
+    discover_with_owners(mods_dir, parse_options, &mut DiscoveredOwners::default())
+}
+
+/// Manifest identities before filtering. A failed scan cannot prove an owner is absent.
+#[derive(Debug, Default)]
+pub struct DiscoveredOwners {
+    /// Valid declared IDs, including owners whose other manifest fields are invalid.
+    pub ids: BTreeSet<String>,
+    /// True only when every relevant entry and manifest identity could be inspected.
+    pub complete: bool,
+}
+
+impl DiscoveredOwners {
+    fn has_manifest(&mut self, path: &Path) -> bool {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.is_symlink() => {
+                // A dangling manifest link is different from an empty folder.
+                let readable = fs::metadata(path).is_ok_and(|target| target.is_file());
+                self.complete &= readable;
+                readable
+            }
+            Ok(metadata) if metadata.is_file() => true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            _ => {
+                self.complete = false;
+                false
+            }
+        }
+    }
+}
+
+#[allow(clippy::result_large_err)]
+pub(crate) fn discover_with_owners(
+    mods_dir: &Path,
+    parse_options: &crate::manifest::ManifestParseOptions,
+    owners: &mut DiscoveredOwners,
+) -> Result<DiscoveredMods, Diagnostic> {
     if !mods_dir.exists() {
         return Err(Diagnostic::new(
             ErrorCode::FxE101,
@@ -93,25 +130,35 @@ pub fn discover_mods_dir_with_options(
         .with_location(mods_dir.display().to_string()));
     }
 
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(mods_dir)
-        .map_err(|err| {
-            Diagnostic::new(
-                ErrorCode::FxE101,
-                Severity::Error,
-                format!("Failed to read mods directory '{}'", mods_dir.display()),
-                Vec::<String>::new(),
-                format!("I/O error listing mods directory: {err}"),
-                "Check filesystem permissions on the mods directory.",
-            )
-            .with_location(mods_dir.display().to_string())
-        })?
-        .filter_map(|res| res.ok().map(|e| e.path()))
-        .collect();
+    let directory = std::fs::read_dir(mods_dir).map_err(|err| {
+        Diagnostic::new(
+            ErrorCode::FxE101,
+            Severity::Error,
+            format!("Failed to read mods directory '{}'", mods_dir.display()),
+            Vec::<String>::new(),
+            format!("I/O error listing mods directory: {err}"),
+            "Check filesystem permissions on the mods directory.",
+        )
+        .with_location(mods_dir.display().to_string())
+    })?;
+    owners.complete = true;
+    let mut entries = Vec::new();
+    for entry in directory {
+        match entry {
+            Ok(entry) => entries.push(entry.path()),
+            Err(_) => owners.complete = false,
+        }
+    }
     entries.sort();
 
     // A single mod folder (what `fablex new` suggests: `fablex check .` inside the mod) is
     // checked on its own, as if it were the only mod installed.
-    if mods_dir.join("manifest.json").is_file() {
+    if owners.has_manifest(&mods_dir.join("manifest.json")) {
+        // A loose manifest at the runtime root bypasses the normal scan of installed
+        // subfolders. Keep single-mod resolution, but never infer an uninstall from it.
+        if parse_options.runtime_mode {
+            owners.complete = false;
+        }
         let own = std::fs::canonicalize(mods_dir).unwrap_or_else(|_| mods_dir.to_path_buf());
         entries = vec![own];
     }
@@ -123,24 +170,31 @@ pub fn discover_mods_dir_with_options(
     }
 
     for entry_path in entries {
-        if !entry_path.is_dir() {
-            continue;
-        }
         let Some(dir_name) = entry_path.file_name().and_then(|n| n.to_str()) else {
+            owners.complete = false;
             continue;
         };
         // `_bin`, `_config`, `_runtime`, `_selftest`, ... belong to FableExt, and a mod id can
         // never start with `_`. Release archives also ship a `licenses/` folder here.
         let mf_path = entry_path.join("manifest.json");
-        if dir_name.starts_with('.')
-            || dir_name.starts_with('_')
-            || (dir_name.eq_ignore_ascii_case("licenses") && !mf_path.is_file())
-        {
+        if dir_name.starts_with('.') || dir_name.starts_with('_') {
             continue;
         }
+        match fs::metadata(&entry_path) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => continue,
+            Err(_) => {
+                owners.complete = false;
+                continue;
+            }
+        }
 
-        if !mf_path.is_file() {
-            let nested = nested_manifest_dir(&entry_path);
+        if !owners.has_manifest(&mf_path) {
+            if dir_name.eq_ignore_ascii_case("licenses") {
+                continue;
+            }
+            let nested = nested_manifest_dir(&entry_path, owners);
+            owners.complete &= nested.is_none();
             let how_to_fix = match &nested {
                 Some(inner) => format!(
                     "The mod is one folder too deep: move '{}' up so its manifest.json sits at FableExtMods/<mod_id>/manifest.json, then delete the empty '{dir_name}/' folder.",
@@ -174,7 +228,14 @@ pub fn discover_mods_dir_with_options(
             continue;
         }
 
-        match ModManifest::from_file_with_options(&mf_path, Some(dir_name), parse_options) {
+        let mut identified = false;
+        let parsed =
+            ModManifest::from_file_observing_id(&mf_path, Some(dir_name), parse_options, |id| {
+                owners.ids.insert(id.to_owned());
+                identified = true;
+            });
+        owners.complete &= identified;
+        match parsed {
             Ok(manifest) => {
                 out.candidates.push(ModCandidate {
                     manifest,
@@ -987,26 +1048,37 @@ fn find_cycle_sccs(adj: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>>
 }
 
 /// Returns the first subfolder (up to two levels down) of `dir` that has a `manifest.json`.
-fn nested_manifest_dir(dir: &Path) -> Option<PathBuf> {
-    let mut subdirs: Vec<PathBuf> = fs::read_dir(dir)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    subdirs.sort();
-    for sub in &subdirs {
-        if sub.join("manifest.json").is_file() {
+fn nested_manifest_dir(dir: &Path, owners: &mut DiscoveredOwners) -> Option<PathBuf> {
+    fn subdirs(dir: &Path, owners: &mut DiscoveredOwners) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        let Ok(entries) = fs::read_dir(dir) else {
+            owners.complete = false;
+            return dirs;
+        };
+        for entry in entries {
+            match entry
+                .map(|e| e.path())
+                .and_then(|path| fs::metadata(&path).map(|meta| (path, meta)))
+            {
+                Ok((path, meta)) if meta.is_dir() => dirs.push(path),
+                Ok(_) => {}
+                Err(_) => owners.complete = false,
+            }
+        }
+        dirs.sort();
+        dirs
+    }
+
+    let children = subdirs(dir, owners);
+    for sub in &children {
+        if owners.has_manifest(&sub.join("manifest.json")) {
             return Some(sub.clone());
         }
     }
-    for sub in &subdirs {
-        let Ok(rd) = fs::read_dir(sub) else { continue };
-        let mut inner: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
-        inner.sort();
-        if let Some(found) = inner
+    for sub in &children {
+        if let Some(found) = subdirs(sub, owners)
             .into_iter()
-            .find(|p| p.join("manifest.json").is_file())
+            .find(|p| owners.has_manifest(&p.join("manifest.json")))
         {
             return Some(found);
         }
@@ -1138,4 +1210,30 @@ pub fn generate_valid_load_orders(
         out.push(order);
     }
     out
+}
+
+#[cfg(all(test, unix))]
+mod manifest_link_tests {
+    use super::*;
+
+    #[test]
+    fn dangling_manifest_link_defers_cleanup_until_its_target_is_readable() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("linked");
+        fs::create_dir(&folder).unwrap();
+        let target = root.path().join("target.json");
+        std::os::unix::fs::symlink(&target, folder.join("manifest.json")).unwrap();
+        let options = crate::manifest::ManifestParseOptions::strict();
+        let mut missing = DiscoveredOwners::default();
+        discover_with_owners(root.path(), &options, &mut missing).unwrap();
+        assert!(!missing.complete);
+        assert!(missing.ids.is_empty());
+
+        fs::write(&target, r#"{"schema_version":1,"mod_id":"linked","name":"linked","version":"1.0.0","author":"Test"}"#).unwrap();
+        let mut restored = DiscoveredOwners::default();
+        let result = discover_with_owners(root.path(), &options, &mut restored).unwrap();
+        assert!(restored.complete);
+        assert!(restored.ids.contains("linked"));
+        assert_eq!(result.candidates.len(), 1);
+    }
 }

@@ -33,12 +33,27 @@ pub fn check_mods_dir(
     mods_dir: &std::path::Path,
     opts: &fablex_scene::SceneCheckOptions,
 ) -> fablex_scene::SceneCheckOutcome {
-    fablex_scene::check::check_with_authored_assets(mods_dir, opts, |target, path| {
-        target
-            .to_ascii_lowercase()
-            .ends_with(".bxml")
-            .then(|| decode_asset(mods_dir, path))
-    })
+    check_mods_dir_with_discovery(mods_dir, opts, |_| {})
+}
+
+/// Checks authored BXML layers and reports installed candidates before load-order filtering.
+#[must_use]
+pub fn check_mods_dir_with_discovery(
+    mods_dir: &std::path::Path,
+    opts: &fablex_scene::SceneCheckOptions,
+    observe: impl FnOnce(fablex_scene::solver::DiscoveredOwners),
+) -> fablex_scene::SceneCheckOutcome {
+    fablex_scene::check::check_with_discovery(
+        mods_dir,
+        opts,
+        |target, path| {
+            target
+                .to_ascii_lowercase()
+                .ends_with(".bxml")
+                .then(|| decode_asset(mods_dir, path))
+        },
+        observe,
+    )
 }
 
 fn decode_asset(

@@ -654,6 +654,17 @@ impl ModManifest {
         fallback_mod_id: Option<&str>,
         options: &ManifestParseOptions,
     ) -> Result<Self, Diagnostic> {
+        Self::from_file_observing_id(path, fallback_mod_id, options, |_| {})
+    }
+
+    /// Report a declared owner before validation, never a diagnostic's folder fallback.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn from_file_observing_id(
+        path: &Path,
+        fallback_mod_id: Option<&str>,
+        options: &ManifestParseOptions,
+        observe: impl FnOnce(&str),
+    ) -> Result<Self, Diagnostic> {
         let loc = path.display().to_string();
         let fallback_mods: Vec<String> = fallback_mod_id
             .filter(|id| !id.trim().is_empty())
@@ -672,7 +683,15 @@ impl ModManifest {
             .with_location(loc.clone())
         })?;
 
-        Self::from_json_str_with_options(&raw, fallback_mod_id, Some(&loc), options)
+        let value = Self::parse_manifest_json(&raw, fallback_mod_id, Some(&loc))?;
+        if let Some(id) = value
+            .get("mod_id")
+            .and_then(|v| v.as_str())
+            .filter(|id| validate_mod_id(id).is_ok())
+        {
+            observe(id);
+        }
+        Self::from_json_value_with_options(value, fallback_mod_id, Some(&loc), options)
     }
 
     /// Parses and validates a JSON string against the `manifest.schema.json` contract in strict mode.
@@ -698,12 +717,22 @@ impl ModManifest {
         location: Option<&str>,
         options: &ManifestParseOptions,
     ) -> Result<Self, Diagnostic> {
+        let value = Self::parse_manifest_json(raw, fallback_mod_id, location)?;
+        Self::from_json_value_with_options(value, fallback_mod_id, location, options)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn parse_manifest_json(
+        raw: &str,
+        fallback_mod_id: Option<&str>,
+        location: Option<&str>,
+    ) -> Result<serde_json::Value, Diagnostic> {
         let fallback_mods: Vec<String> = fallback_mod_id
             .filter(|id| !id.trim().is_empty())
             .map(|id| vec![id.to_owned()])
             .unwrap_or_default();
 
-        let value: serde_json::Value = serde_json::from_str(raw).map_err(|err| {
+        serde_json::from_str(raw).map_err(|err| {
             let mut diag = Diagnostic::new(
                 ErrorCode::FxE101,
                 Severity::Error,
@@ -716,9 +745,7 @@ impl ModManifest {
                 diag = diag.with_location(loc);
             }
             diag
-        })?;
-
-        Self::from_json_value_with_options(value, fallback_mod_id, location, options)
+        })
     }
 
     /// Parses and validates a [`serde_json::Value`] against `manifest.schema.json` in strict mode.
