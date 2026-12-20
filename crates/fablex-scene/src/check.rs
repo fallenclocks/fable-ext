@@ -13,7 +13,8 @@ use crate::manifest::ManifestParseOptions;
 use crate::patch::{ModPatch, PatchDocument, PatchEngine, ProvenanceTrace};
 use crate::quest::{collect_quest_graphs, QuestGraphRegistry};
 use crate::solver::{
-    discover_mods_dir_with_options, LoadOrderInput, LoadOrderSolver, ResolvedMod, SolveOptions,
+    discover_with_owners, DiscoveredOwners, LoadOrderInput, LoadOrderSolver, ResolvedMod,
+    SolveOptions,
 };
 use crate::spatial::{collect_spatial_deltas, SpatialDeltaRegistry};
 use crate::vfs::VfsRegistry;
@@ -104,11 +105,24 @@ pub fn check_with_authored_assets(
     options: &SceneCheckOptions,
     decode: impl Fn(&str, &Path) -> Option<Result<AuthoredBase, String>>,
 ) -> SceneCheckOutcome {
+    check_with_discovery(mods_dir, options, decode, |_| {})
+}
+
+/// As [`check_with_authored_assets`], exposing discovery before load-order filtering.
+/// The observer runs once when discovery succeeds, including for an empty directory.
+#[must_use]
+pub fn check_with_discovery(
+    mods_dir: &Path,
+    options: &SceneCheckOptions,
+    decode: impl Fn(&str, &Path) -> Option<Result<AuthoredBase, String>>,
+    observe: impl FnOnce(DiscoveredOwners),
+) -> SceneCheckOutcome {
     let parse_opts = ManifestParseOptions {
         runtime_mode: options.runtime_manifest_mode,
         fablex_version: options.fablex_version.clone(),
     };
-    let discovered = match discover_mods_dir_with_options(mods_dir, &parse_opts) {
+    let mut owners = DiscoveredOwners::default();
+    let discovered = match discover_with_owners(mods_dir, &parse_opts, &mut owners) {
         Ok(d) => d,
         Err(diag) => {
             return SceneCheckOutcome {
@@ -124,6 +138,7 @@ pub fn check_with_authored_assets(
         }
     };
 
+    observe(owners);
     let lo_input = options
         .load_order_path
         .clone()

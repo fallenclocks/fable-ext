@@ -1270,7 +1270,24 @@ pub fn validate_config_ui(
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     let path = mod_dir.join(fablex_sdk::CONFIG_UI_FILE_NAME);
-    if !path.is_file() {
+    if matches!(path.try_exists(), Ok(false)) {
+        // Lua and native mods can ship defaults without exposing a settings menu.
+        let defaults = mod_dir.join("config.defaults.toml");
+        if !matches!(defaults.try_exists(), Ok(false)) {
+            if let Err(error) = fablex_sdk::ConfigUiDocument::load_defaults(mod_dir) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        ErrorCode::FxE114,
+                        Severity::Error,
+                        format!("Invalid config.defaults.toml for '{mod_id}'"),
+                        vec![mod_id.to_owned()],
+                        error.to_string(),
+                        "Fix config.defaults.toml or remove it if the mod has no defaults.",
+                    )
+                    .with_location(defaults.display().to_string()),
+                );
+            }
+        }
         return;
     }
     let loc = path.display().to_string();
@@ -1287,9 +1304,13 @@ pub fn validate_config_ui(
     };
     let fix = "Fix config.ui.toml to match schemas/config_ui.schema.json.";
 
-    let Ok(raw) = fs::read_to_string(&path) else {
-        diagnostics.push(e113("file is not readable UTF-8 text".to_owned(), fix));
-        return;
+    let raw = match fablex_sdk::ConfigUiDocument::load_source(mod_dir) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return,
+        Err(error) => {
+            diagnostics.push(e113(error.to_string(), fix));
+            return;
+        }
     };
     let json = match toml::from_str::<toml::Value>(&raw)
         .map_err(|e| e.to_string())

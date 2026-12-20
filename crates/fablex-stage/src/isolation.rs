@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use fablex_bxml::check_mods_dir;
+use fablex_bxml::check_mods_dir_with_discovery;
 use fablex_scene::{
     Diagnostic, ErrorCode, ResolvedMod, SceneCheckOptions, SceneCheckOutcome, Severity,
 };
@@ -36,13 +36,23 @@ pub struct IsolatedScene {
     pub unattributed_errors: Vec<Diagnostic>,
 }
 
-/// Runs [`check_mods_dir`] repeatedly, excluding the mods each error names, until no new mod
+/// Runs [`fablex_bxml::check_mods_dir`] repeatedly, excluding the mods each error names, until no new mod
 /// needs disabling. Mods already in `base.excluded_mods` stay excluded.
 ///
 /// For conflicts between two mods (`FX-E209`), only the later mod in load order is disabled,
 /// since the earlier one made the claim first.
 #[must_use]
 pub fn check_with_isolation(mods_dir: &Path, base: &SceneCheckOptions) -> IsolatedScene {
+    check_with_discovery(mods_dir, base, |_| {})
+}
+
+/// Observe the first preflight scan, before isolation or explicit load-order filtering.
+pub(crate) fn check_with_discovery(
+    mods_dir: &Path,
+    base: &SceneCheckOptions,
+    observe: impl FnOnce(fablex_scene::solver::DiscoveredOwners),
+) -> IsolatedScene {
+    let mut observer = Some(observe);
     let mut options = base.clone();
     options.runtime_manifest_mode = true;
     let mut disabled: Vec<DisabledMod> = Vec::new();
@@ -50,7 +60,11 @@ pub fn check_with_isolation(mods_dir: &Path, base: &SceneCheckOptions) -> Isolat
     let mut passes = 0usize;
     loop {
         passes += 1;
-        let outcome = check_mods_dir(mods_dir, &options);
+        let outcome = check_mods_dir_with_discovery(mods_dir, &options, |discovered| {
+            if let Some(observe) = observer.take() {
+                observe(discovered);
+            }
+        });
         let mut newly: BTreeMap<String, DisabledMod> = BTreeMap::new();
         let mut unattributed = Vec::new();
 

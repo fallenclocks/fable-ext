@@ -13,7 +13,7 @@ Download the archives for your platform from the [GitHub Releases](https://githu
 
 | Archive | Contents & Target Location |
 | :--- | :--- |
-| `fable-ext-<tag>-win64-runtime.zip` | Runtime shim (`version.dll`), `FableExtMods/_bin/` (`fablex_core.dll`, `fablex-crashwatch.exe`, `fablex.exe` for the doctor), the bundled ID table (`fablex-ids.bundled.json`), `FableExtMods/Run-FableExt-Doctor.cmd`, `FableExtMods/Start-FableExt-SafeMode.cmd`, `FableExtMods/_config/fablex.example.toml` (never `fablex.toml`, so updating keeps your settings; FableExt creates `fablex.toml` on first launch), `FableExtMods/SHA256SUMS.txt`, `fallback-winhttp/winhttp.dll`, and `INSTALL.txt`. Extract into `<SteamGameRoot>/`. |
+| `fable-ext-<tag>-win64-runtime.zip` | Runtime shim (`version.dll`), `FableExtMods/_bin/` (`fablex_core.dll`, `fablex-crashwatch.exe`, `fablex.exe` for the doctor), the bundled ID table (`fablex-ids.bundled.json`), `FableExtMods/Run-FableExt-Doctor.cmd`, `FableExtMods/Start-FableExt-SafeMode.cmd`, `FableExtMods/_config/fablex.example.toml` (never `fablex.toml`, so updating keeps your settings; FableExt creates `fablex.toml` on first launch), `FableExtMods/SHA256SUMS.txt`, `fallback-winhttp/winhttp.dll`, and `INSTALL.txt`. Check [proxy selection](#proxy-dll-selection-versiondll-vs-winhttpdll) before extracting into `<SteamGameRoot>/`. |
 | `fable-ext-<tag>-win64-sdk-cli.zip` | Windows `fablex.exe` CLI, `fablex-mock.exe` (the mock game `fablex run` starts), `sdk-types/` (`fablex_sdk.h`, the C++ wrapper `fablex.hpp`, `fablex_api.lua`, `fablex_api.json`, and the ID catalogues `fablex_ids.lua`, `.h`, `.rs`), `schemas/`, examples and a local Rust workspace with `fablex-sdk`, `fablex-abi` and `fablex-bridge-api`. Extract the whole archive and follow the `README.md` in its root. Point `fablex new demo --lang rust --sdk-path <folder>` at the extracted folder. Cargo may download dependencies on first use. |
 | `fable-ext-<tag>-mo2-plugin.zip` | `fablex/` Mod Organizer 2 plugin suite (`game_fable.py`, `fablex_mo2_sync.py`, `fablex_diagnose.py`). Extract into your MO2 `plugins/` directory. |
 | `fable-ext-<tag>-win64-symbols.zip` | Debug symbols (`.pdb`) for every shipped DLL and EXE. Players never need it. Maintainers use it to read the function names in a `crash.dmp`. |
@@ -54,11 +54,13 @@ Once installed, your Steam game folder looks like this (co-save `.fablex` files 
 
 ## Proxy DLL Selection (`version.dll` vs `winhttp.dll`)
 
+Before extracting the runtime, check the game folder for `version.dll` and `winhttp.dll`. Never overwrite an existing proxy. Leave unfamiliar or modified files in place. For MO2 setup and updates, follow the [player guide](/getting-started/install-for-players/).
+
 FableExt ships a minimal Win32 proxy DLL (`fablex-proxy`) with **deferred post-loader-lock bootstrap**:
 
 1. **Primary (`version.dll`):** Drop `version.dll` into `<SteamGameRoot>/`. It forwards all 17 System32 Version API exports dynamically from `%SystemRoot%\System32\version.dll` and is chosen to avoid collisions with Steam Overlay, ReShade, Special K, and DLSS/FSR Frame Generation (`sl.interposer.dll`).
-2. **Fallback (`winhttp.dll`):** If a future update or third-party wrapper conflicts with `version.dll`, delete `version.dll` and move `fallback-winhttp/winhttp.dll` from the runtime zip into the game folder. It forwards every WinHTTP export to the system DLL. Never replace `dxgi.dll` or `dinput8.dll`.
-3. **Optional Chaining:** Place a third-party proxy next to the game as `version_chain.dll` (or `winhttp_chain.dll`) and `fablex-proxy` will chain to it automatically.
+2. **Fallback (`winhttp.dll`):** If you need to switch proxies, close the game and verify that `version.dll` matches your installed FableExt release. Move it to a backup folder, check that `winhttp.dll` is absent, then copy `fallback-winhttp/winhttp.dll` from the runtime zip into the game folder. It forwards every WinHTTP export to the system DLL. Never replace `dxgi.dll` or `dinput8.dll`.
+3. **Optional Chaining:** Only if its author supports chaining, place a trusted third-party proxy next to the game as `version_chain.dll` (or `winhttp_chain.dll`) and `fablex-proxy` will chain to it automatically.
 
 ## Steam Deck & Proton (untested)
 

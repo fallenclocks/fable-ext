@@ -255,7 +255,7 @@ Save and load need the save file's path. `path_arg` on the ID says which argumen
 }
 ```
 
-`index` counts integer arguments from 0 (`rcx`, `rdx`, `r8`, `r9`, then stack arguments up to 7); `encoding` is `utf8` or `utf16`. Without `path_arg`, `[lifecycle] save_dir` in `fablex.toml` names the save folder and the newest file there is used; with neither, the co-save is skipped with `FX-W060`.
+`index` counts integer arguments from 0 (`rcx`, `rdx`, `r8`, `r9`, then stack arguments up to 7); `encoding` is `utf8` or `utf16`. A save hook without a path can use the newest file in `[lifecycle] save_dir` in `fablex.toml`. A load needs the actual path. If the load hook cannot supply it, FableExt pauses new co-save writes until a load identifies the file (`FX-W060`).
 
 Optional `success_return` on `game.save_game` (`"non_zero"`, `"zero"`, or `"bool_true"`) tells FableExt how to tell whether the game's save succeeded from its return value. When absent, every return counts as success. When present and the save returns failure, FableExt closes the save boundary (`sledgehammer_io::save` on the Sledgehammer runtime) with `succeeded = false`, logs a warning, skips `on_save`, and leaves any previous co-save untouched.
 
