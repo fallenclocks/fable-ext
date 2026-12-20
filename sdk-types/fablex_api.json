@@ -2043,7 +2043,7 @@
     },
     {
       "path": "fablex.after",
-      "signature": "fablex.after(seconds, callback)",
+      "signature": "fablex.after(seconds, callback, scope)",
       "description": "Runs `callback` once, `seconds` of game time from now (at the earliest next frame). Counts toward this mod's per-frame budget when it runs.",
       "stability": "stable",
       "params": [
@@ -2058,6 +2058,12 @@
           "type": "fun()",
           "optional": false,
           "description": ""
+        },
+        {
+          "name": "scope",
+          "type": "\"session\"|\"world\"",
+          "optional": true,
+          "description": "Session (default) lasts until VM replacement or unload. World work also ends on load or a new world."
         }
       ],
       "returns": [
@@ -2070,7 +2076,7 @@
     },
     {
       "path": "fablex.every",
-      "signature": "fablex.every(seconds, callback)",
+      "signature": "fablex.every(seconds, callback, scope)",
       "description": "Runs `callback` every `seconds` of game time (0 = every frame), at most once per frame.",
       "stability": "stable",
       "params": [
@@ -2085,6 +2091,12 @@
           "type": "fun()",
           "optional": false,
           "description": ""
+        },
+        {
+          "name": "scope",
+          "type": "\"session\"|\"world\"",
+          "optional": true,
+          "description": "Session (default) lasts until VM replacement or unload. World work also ends on load or a new world."
         }
       ],
       "returns": [
@@ -2097,7 +2109,7 @@
     },
     {
       "path": "fablex.task",
-      "signature": "fablex.task(fn)",
+      "signature": "fablex.task(fn, scope)",
       "description": "Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one.",
       "stability": "stable",
       "params": [
@@ -2106,6 +2118,12 @@
           "type": "fun()",
           "optional": false,
           "description": ""
+        },
+        {
+          "name": "scope",
+          "type": "\"session\"|\"world\"",
+          "optional": true,
+          "description": "Session (default) lasts until VM replacement or unload. World work also ends on load or a new world."
         }
       ],
       "returns": [

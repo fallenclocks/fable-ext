@@ -702,6 +702,112 @@ mod tests {
     }
 
     #[test]
+    fn world_scheduler_on_fablex() {
+        run_isolated("world_scheduler", || check_world_scheduler("fablex"));
+    }
+
+    #[test]
+    fn world_scheduler_on_sledgehammer() {
+        run_isolated("world_scheduler_sh", || {
+            check_world_scheduler("sledgehammer")
+        });
+    }
+
+    fn check_world_scheduler(core: &str) {
+        use crate::lifecycle::{push_event, LifecycleEvent, LifecycleKind};
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path().join("FableExtMods");
+        fs::create_dir_all(mods.join("_config")).unwrap();
+        fs::write(
+            mods.join("_config/fablex.toml"),
+            format!("[core]\nruntime = \"{core}\"\n"),
+        )
+        .unwrap();
+        lua_mod(
+            &mods,
+            "slots",
+            r#"
+            loads, events = 0, ""
+            local function later(label)
+                fablex.after(0, function() events = events .. label end, "world")
+            end
+            fablex.hooks.on("save_load", function() later("H") end)
+            function on_load()
+                loads = loads + 1
+                later(tostring(loads))
+            end
+            function on_world_ready() later("R") end
+            fablex.after(0, function() events = events .. "S" end, "session")
+        "#,
+        );
+        let _ = shutdown_runtime();
+        let _ = crate::lifecycle::drain_events();
+        bootstrap_runtime_with_dir(Some(&mods)).unwrap();
+        let host = active_script_host().unwrap();
+        let history = || {
+            host.eval_json_in_mod("slots", "probe", "return events")
+                .unwrap()
+        };
+        let a = tmp.path().join("a.sav");
+        let b = tmp.path().join("b.sav");
+        fs::write(&a, b"slot a").unwrap();
+        fs::write(&b, b"slot b").unwrap();
+        for slot in [&a, &b, &a, &a] {
+            notify_game_loaded(slot).unwrap();
+            assert_eq!(notify_world_ready(), fablex_abi::FablexStatus::Ok);
+        }
+        assert_eq!(tick_runtime(0.25), fablex_abi::FablexStatus::Ok);
+        assert_eq!(history(), serde_json::json!("SH4R"));
+
+        // The outgoing lease callback runs against A, but its timer must not reach B.
+        host.exec_in_mod(
+            "slots",
+            "lease",
+            r#"
+            released = ""
+            function hold(owner)
+                fablex.cosave.set("owner", owner)
+                lease = assert(fablex.leases.acquire{ kind = "input", on_release = function(ev)
+                    released = released .. ev.reason .. ":" .. fablex.cosave.get("owner")
+                    fablex.after(0, function() events = events .. "STALE" end, "world")
+                end })
+            end
+            hold("A")
+        "#,
+        )
+        .unwrap();
+        notify_game_loaded(&b).unwrap();
+        assert_eq!(
+            host.eval_json_in_mod("slots", "release", "return released")
+                .unwrap(),
+            serde_json::json!("save_load:A")
+        );
+        assert_eq!(notify_world_ready(), fablex_abi::FablexStatus::Ok);
+        assert_eq!(tick_runtime(0.25), fablex_abi::FablexStatus::Ok);
+        assert_eq!(history(), serde_json::json!("SH4RH5R"));
+
+        // A pathless load cannot pair a co-save, but it still ends this world.
+        notify_game_loaded(&b).unwrap();
+        host.exec_in_mod("slots", "lease", r#"hold("B")"#).unwrap();
+        push_event(LifecycleEvent {
+            kind: LifecycleKind::Loaded,
+            path: None,
+        });
+        assert_eq!(tick_runtime(0.25), fablex_abi::FablexStatus::Ok);
+        assert_eq!(history(), serde_json::json!("SH4RH5R"));
+        assert_eq!(notify_world_ready(), fablex_abi::FablexStatus::Ok);
+        assert_eq!(notify_world_ready(), fablex_abi::FablexStatus::Ok);
+        assert_eq!(tick_runtime(0.25), fablex_abi::FablexStatus::Ok);
+        assert_eq!(history(), serde_json::json!("SH4RH5RR"));
+        assert_eq!(
+            host.eval_json_in_mod("slots", "release", "return released")
+                .unwrap(),
+            serde_json::json!("save_load:Asave_load:B")
+        );
+        shutdown_runtime();
+    }
+
+    #[test]
     fn lifecycle_hook_events_drive_world_ready_and_cosaves() {
         use crate::lifecycle::{push_event, LifecycleEvent, LifecycleKind};
         run_isolated("stage_lifecycle", || {

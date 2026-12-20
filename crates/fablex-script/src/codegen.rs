@@ -853,19 +853,22 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Counts toward this mod's per-frame budget when it runs.\n\
          ---@param seconds number 0 to 31536000\n\
          ---@param callback fun()\n\
+         ---@param scope? \"session\"|\"world\" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.\n\
          ---@return integer id pass to `fablex.cancel`\n\
-         function fablex.after(seconds, callback) end\n\n\
+         function fablex.after(seconds, callback, scope) end\n\n\
          ---Runs `callback` every `seconds` of game time (0 = every frame), at most once per frame.\n\
          ---@param seconds number 0 to 31536000\n\
          ---@param callback fun()\n\
+         ---@param scope? \"session\"|\"world\" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.\n\
          ---@return integer id pass to `fablex.cancel`\n\
-         function fablex.every(seconds, callback) end\n\n\
+         function fablex.every(seconds, callback, scope) end\n\n\
          ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.\n\
          ---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,\n\
          ---so heavy work can be spread across frames instead of stalling one.\n\
          ---@param fn fun()\n\
+         ---@param scope? \"session\"|\"world\" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.\n\
          ---@return integer id pass to `fablex.cancel`\n\
-         function fablex.task(fn) end\n\n\
+         function fablex.task(fn, scope) end\n\n\
          ---Cancels a timer or task.\n\
          ---@param id integer\n\
          ---@return boolean cancelled false if it already finished or never existed\n\

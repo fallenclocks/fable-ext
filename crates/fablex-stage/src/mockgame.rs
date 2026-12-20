@@ -953,6 +953,7 @@ fn run_with_mods(
     printer.drain(&host, 0, &mut report);
 
     let world_ready = |host: &ScriptHost, natives: &NativePluginManager| {
+        host.begin_world_ready();
         let mut ctx = HookContext::new(HookPoint::WorldReady);
         host.dispatch_hook(&HookPoint::WorldReady, &mut ctx);
         let _ = host.dispatch_lifecycle_global("on_world_ready", None);

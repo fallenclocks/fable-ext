@@ -2276,6 +2276,7 @@ fn fire_world_ready_locked(rt: &mut StageRuntime, source: &str) {
     let Some(live) = rt.live.as_ref() else {
         return;
     };
+    live.script_host.begin_world_ready();
     rt.world_ready_count += 1;
     if rt.world_ready_source.is_none() {
         rt.world_ready_source = Some(source.to_owned());
@@ -2949,7 +2950,18 @@ pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
     game_loaded_locked(rt, save_path)
 }
 
+fn begin_world_load(rt: &StageRuntime) {
+    if let Some(live) = &rt.live {
+        // Lease release callbacks still see the outgoing co-save. Retire any
+        // world work they schedule before the incoming world's hooks run.
+        live.native_plugins.bind_current_thread();
+        live.script_host.reset_actor_state();
+        live.script_host.begin_world_load();
+    }
+}
+
 fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), String> {
+    begin_world_load(rt);
     let sidecar = cosave_path_for_save(save_path);
     let pending_path = pending_cosave_path_for_save(save_path);
     rt.pending_saves.remove(save_path);
@@ -3228,9 +3240,6 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     }
     rt.current_save = Some(save_path.to_path_buf());
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
-    live.native_plugins.bind_current_thread();
-    // Leases are never saved: a loaded save starts with none (holders are told).
-    live.script_host.reset_actor_state();
     // Rule 9: restore isolated mod content for installed mods; absent mods' items stay parked.
     if let Some(persistence) = rt.bridge.query_persistence() {
         let _ = fablex_bridge_api::restore_isolated_on_load(persistence, &store);
@@ -3323,6 +3332,9 @@ fn apply_lifecycle_events_locked(rt: &mut StageRuntime) {
                     })
                 });
                 let Some(path) = path else {
+                    if ev.kind == LifecycleKind::Loaded {
+                        begin_world_load(rt);
+                    }
                     rt.log(
                         &serde_json::json!({
                             "code": "FX-W060",

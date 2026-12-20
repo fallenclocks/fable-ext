@@ -911,21 +911,24 @@ function fablex.pipeline(seam) end
 ---Counts toward this mod's per-frame budget when it runs.
 ---@param seconds number 0 to 31536000
 ---@param callback fun()
+---@param scope? "session"|"world" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.
 ---@return integer id pass to `fablex.cancel`
-function fablex.after(seconds, callback) end
+function fablex.after(seconds, callback, scope) end
 
 ---Runs `callback` every `seconds` of game time (0 = every frame), at most once per frame.
 ---@param seconds number 0 to 31536000
 ---@param callback fun()
+---@param scope? "session"|"world" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.
 ---@return integer id pass to `fablex.cancel`
-function fablex.every(seconds, callback) end
+function fablex.every(seconds, callback, scope) end
 
 ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.
 ---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,
 ---so heavy work can be spread across frames instead of stalling one.
 ---@param fn fun()
+---@param scope? "session"|"world" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.
 ---@return integer id pass to `fablex.cancel`
-function fablex.task(fn) end
+function fablex.task(fn, scope) end
 
 ---Cancels a timer or task.
 ---@param id integer

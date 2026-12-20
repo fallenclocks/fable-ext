@@ -594,7 +594,11 @@ impl HostShared {
         };
         // Clear pending timers and tasks immediately so quarantined/unloaded mods leave zero
         // scheduler residue (F-41).
-        let _ = std::mem::take(&mut *vm.scheduler.lock().unwrap_or_else(|e| e.into_inner()));
+        let scheduler =
+            std::mem::take(&mut *vm.scheduler.lock().unwrap_or_else(|e| e.into_inner()));
+        for token in scheduler.into_tokens() {
+            vm.release_lua_value(token);
+        }
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
         let _ = self.pipelines.detach_mod(&vm.mod_id);
