@@ -6,6 +6,8 @@ use fablex_sdk::{cosave_path_for_save, pending_cosave_path_for_save, CoSaveStore
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+mod recovery;
+
 #[derive(Default)]
 struct Inventory(Mutex<Vec<PersistedModItem>>);
 impl PersistenceBridge for Inventory {
@@ -48,6 +50,8 @@ fn check_pending_save_isolation(core: &'static str) {
         #[cfg(windows)]
         unreadable_game_file_pauses_writes,
         queued_load_suppresses_inventory_restore,
+        failed_notice_preserves_retired_snapshot,
+        shutdown_drops_session_notices,
         queued_saves_use_only_the_current_world,
         unchanged_load_retires_cancelled_save,
         overlapping_inventory,
@@ -991,6 +995,72 @@ fn unchanged_load_retires_cancelled_save(f: Fixture) {
     restart_with_scan(&f.mods, f.core, &f.saves);
     assert_eq!(fs::read(&destination).unwrap(), later);
     assert!(!pending.exists());
+}
+
+fn failed_notice_preserves_retired_snapshot(f: Fixture) {
+    for direct in [false, true] {
+        let a = f.saves.join(format!("retired_{direct}.sav"));
+        mark("outgoing");
+        notify_game_saving(&a).unwrap();
+        fs::write(&a, b"finished in old world").unwrap();
+        notify_game_loaded(&f.b).unwrap();
+        mark("incoming");
+        crate::lifecycle::queue_failed_save_for_test(a.clone());
+        if direct {
+            let c = f.saves.join("third.sav");
+            fs::write(&c, b"third world").unwrap();
+            notify_game_loaded(&c).unwrap();
+        } else {
+            tick();
+        }
+        let sidecar = notify_game_saved(&a).unwrap();
+        let store = CoSaveStore::load_from_file(&sidecar).unwrap();
+        assert_eq!(
+            store
+                .scoped("keeper")
+                .unwrap()
+                .get_json::<String>("slot")
+                .unwrap()
+                .as_deref(),
+            Some("outgoing")
+        );
+        assert_eq!(
+            store.save_hash(),
+            Some(fablex_sdk::hash_file_sha256(&a).unwrap())
+        );
+        assert_eq!(callbacks(), serde_json::json!(0));
+    }
+}
+
+fn shutdown_drops_session_notices(f: Fixture) {
+    let a = f.saves.join("previous.sav");
+    fs::write(&a, b"previous session").unwrap();
+    tick();
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Loaded,
+        path: Some(a),
+    });
+    crate::lifecycle::queue_failed_save_for_test(f.b.clone());
+    shutdown_runtime();
+    bootstrap_runtime_with_dir(Some(&f.mods)).unwrap();
+    assert!(!crate::lifecycle::has_queued_load());
+    mark("current");
+    let pending = notify_game_saving(&f.b).unwrap();
+    tick();
+    assert!(pending.is_file());
+    fs::write(&f.b, b"current session").unwrap();
+    let sidecar = notify_game_saved(&f.b).unwrap();
+    let store = CoSaveStore::load_from_file(&sidecar).unwrap();
+    assert_eq!(
+        store
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("current")
+    );
+    assert_eq!(callbacks(), serde_json::json!(1));
 }
 
 fn queued_load_suppresses_inventory_restore(f: Fixture) {
