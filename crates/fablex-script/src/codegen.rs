@@ -167,10 +167,12 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          function FablexCoSave.get(key) end\n\n\
          ---Stores a JSON-like value in the co-save. It is written next to the game save when\n\
          ---the game saves, and only this mod can read it.\n\
+         ---Raises an error if this mod is disabled for the current save.\n\
          ---@param key string\n\
          ---@param value FablexJsonValue\n\
          function FablexCoSave.set(key, value) end\n\n\
          ---Removes a co-save key. Returns true if it existed.\n\
+         ---Raises an error if this mod is disabled for the current save.\n\
          ---@param key string\n\
          ---@return boolean\n\
          function FablexCoSave.delete(key) end\n\n\
@@ -189,9 +191,11 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@return FablexJsonValue\n\
          function FablexActorCoSave:get(key) end\n\n\
          ---Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.\n\
+         ---Raises an error if this mod is disabled for the current save.\n\
          ---@param key string\n\
          ---@param value FablexJsonValue\n\
          function FablexActorCoSave:set(key, value) end\n\n\
+         ---Raises an error if this mod is disabled for the current save.\n\
          ---@param key string\n\
          ---@return boolean removed\n\
          function FablexActorCoSave:delete(key) end\n\n\
@@ -321,6 +325,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Returns \"applied\", \"pending\" (applied when the actor's model is ready) or\n\
          ---\"not_applied_yet\" (this game build has no `bodies.assign` capability yet), or\n\
          ---nil and an `FX-E602`, `FX-I613` or `FX-E611` message.\n\
+         ---Also returns nil and a reason if this mod is disabled for the current save.\n\
          ---@param actor FablexActorRef\n\
          ---@param package string\n\
          ---@param opts? {{exclusive?: boolean}}\n\
@@ -328,6 +333,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@return string? error\n\
          function FablexBodies.assign(actor, package, opts) end\n\n\
          ---Removes this mod's assignment. Returns true if there was one.\n\
+         ---Returns false without removing the assignment if this mod is disabled for the current save.\n\
          ---@param actor FablexActorRef\n\
          ---@return boolean\n\
          function FablexBodies.clear(actor) end\n\n\
@@ -349,6 +355,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Returns \"applied\", \"pending\" (the actor is not loaded; applied when its model is\n\
          ---ready) or \"not_applied_yet\" (no `morphs.apply` capability yet; kept and saved), or\n\
          ---nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).\n\
+         ---If this mod is disabled for the current save, saved writes return nil and a reason.\n\
          ---@param actor FablexActorRef\n\
          ---@param channel string `<mod_id>:<name>` declared in some mod's character/morphs.json\n\
          ---@param value number\n\
@@ -370,6 +377,7 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          function FablexMorphs.value(actor, channel) end\n\n\
          ---Removes this mod's value on one channel, or on every channel when `channel` is nil,\n\
          ---saved values included. Returns true if there was any.\n\
+         ---Returns nil and a reason if this mod is disabled for the current save.\n\
          ---@param actor FablexActorRef\n\
          ---@param channel? string\n\
          ---@return boolean?\n\
@@ -853,19 +861,22 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---Counts toward this mod's per-frame budget when it runs.\n\
          ---@param seconds number 0 to 31536000\n\
          ---@param callback fun()\n\
+         ---@param scope? \"session\"|\"world\" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.\n\
          ---@return integer id pass to `fablex.cancel`\n\
-         function fablex.after(seconds, callback) end\n\n\
+         function fablex.after(seconds, callback, scope) end\n\n\
          ---Runs `callback` every `seconds` of game time (0 = every frame), at most once per frame.\n\
          ---@param seconds number 0 to 31536000\n\
          ---@param callback fun()\n\
+         ---@param scope? \"session\"|\"world\" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.\n\
          ---@return integer id pass to `fablex.cancel`\n\
-         function fablex.every(seconds, callback) end\n\n\
+         function fablex.every(seconds, callback, scope) end\n\n\
          ---Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on.\n\
          ---Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds,\n\
          ---so heavy work can be spread across frames instead of stalling one.\n\
          ---@param fn fun()\n\
+         ---@param scope? \"session\"|\"world\" Session (default) lasts until VM replacement or unload. World work also ends on load or a new world.\n\
          ---@return integer id pass to `fablex.cancel`\n\
-         function fablex.task(fn) end\n\n\
+         function fablex.task(fn, scope) end\n\n\
          ---Cancels a timer or task.\n\
          ---@param id integer\n\
          ---@return boolean cancelled false if it already finished or never existed\n\

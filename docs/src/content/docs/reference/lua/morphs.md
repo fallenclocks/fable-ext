@@ -15,7 +15,7 @@ Smooth body shape channels that mods declare in `character/morphs.json`. Every m
 fablex.morphs.set(actor, channel, value, opts?) -> status: "applied"|"pending"|"not_applied_yet"|nil, error: string?
 ```
 
-Sets this mod's value on a morph channel of an actor. Every mod's value is added to the channel default and the body's shape defaults, then clamped to the channel range. Returns "applied", "pending" (the actor is not loaded; applied when its model is ready) or "not_applied_yet" (no `morphs.apply` capability yet; kept and saved), or nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).
+Sets this mod's value on a morph channel of an actor. Every mod's value is added to the channel default and the body's shape defaults, then clamped to the channel range. Returns "applied", "pending" (the actor is not loaded; applied when its model is ready) or "not_applied_yet" (no `morphs.apply` capability yet; kept and saved), or nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor). If this mod is disabled for the current save, saved writes return nil and a reason.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -87,7 +87,7 @@ end
 fablex.morphs.clear(actor, channel?) -> boolean?, error: string?
 ```
 
-Removes this mod's value on one channel, or on every channel when `channel` is nil, saved values included. Returns true if there was any.
+Removes this mod's value on one channel, or on every channel when `channel` is nil, saved values included. Returns true if there was any. Returns nil and a reason if this mod is disabled for the current save.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |

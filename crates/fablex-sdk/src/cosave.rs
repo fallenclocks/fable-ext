@@ -490,7 +490,7 @@ pub struct ModLedgerEntry {
     pub last_seen: u64,
     /// Mod's declared `cosave.schema` version when last saved (default `1`).
     pub schema_version: u32,
-    /// True when this mod's data is parked (uninstalled or disabled by a schema downgrade).
+    /// True when this mod's data is parked (uninstalled or disabled for this save).
     pub parked: bool,
 }
 
@@ -687,9 +687,9 @@ pub struct SaveSweepReport {
     /// Uninstalled mods whose data is still kept under an explicit `orphan_keep_saves` window,
     /// with saves left before it is dropped.
     pub kept_orphan_mods: BTreeMap<String, u64>,
-    /// Uninstalled or downgraded mods whose data remains parked in this co-save.
+    /// Uninstalled or save-disabled mods whose data remains parked in this co-save.
     pub parked_mods: BTreeSet<String>,
-    /// Parked mods evicted (oldest unseen first) because total parked bytes exceeded
+    /// Absent mods evicted (oldest unseen first) because their total parked bytes exceeded
     /// `parked_bytes_max` (`FX-W037`).
     pub evicted_parked_mods: BTreeMap<String, EvictedParkedMod>,
 }
@@ -1769,6 +1769,23 @@ impl CoSaveStore {
         live_actors: Option<&BTreeSet<u64>>,
         policy: SaveSweepPolicy,
     ) -> SaveSweepReport {
+        self.prepare_for_save_with_protected_mods(installed, &BTreeSet::new(), live_actors, policy)
+    }
+
+    /// Like [`Self::prepare_for_save_with_policy`], with explicit protection for mods
+    /// disabled for this save by a schema downgrade or failed migration.
+    ///
+    /// Protected owners stay parked, including their actor data and schema-only
+    /// ledger rows. They are excluded from both age and byte limits for absent
+    /// mods. Supply the current save's disabled set on every sweep. Protection
+    /// takes precedence over membership in `installed`.
+    pub fn prepare_for_save_with_protected_mods(
+        &mut self,
+        installed: &BTreeSet<String>,
+        protected: &BTreeSet<String>,
+        live_actors: Option<&BTreeSet<u64>>,
+        policy: SaveSweepPolicy,
+    ) -> SaveSweepReport {
         let mut report = SaveSweepReport::default();
         self.save_counter = self.save_counter.saturating_add(1);
         self.checkpoint = self.checkpoint.saturating_add(1).max(self.save_counter);
@@ -1776,8 +1793,8 @@ impl CoSaveStore {
 
         if let Some(live) = live_actors {
             let mut dropped_actors = BTreeSet::new();
-            self.actor_entries.retain(|(actor, _, _), _| {
-                let keep = live.contains(actor);
+            self.actor_entries.retain(|(actor, owner, _), _| {
+                let keep = protected.contains(owner) || live.contains(actor);
                 if !keep {
                     dropped_actors.insert(*actor);
                     report.dropped_actor_entries += 1;
@@ -1788,7 +1805,14 @@ impl CoSaveStore {
         }
 
         let with_data_before = self.mods_with_data();
-        for m in installed {
+        // A disabled owner may have only a schema ledger row. Preserve its last
+        // compatible save and schema even if the caller also lists it as installed.
+        for m in protected {
+            if self.mod_ledger.contains_key(m) || with_data_before.contains(m) {
+                self.mod_ledger.entry(m.clone()).or_default().parked = true;
+            }
+        }
+        for m in installed.difference(protected) {
             if self.mod_ledger.contains_key(m) || with_data_before.contains(m) {
                 let entry = self.mod_ledger.entry(m.clone()).or_default();
                 entry.last_seen = now;
@@ -1796,7 +1820,7 @@ impl CoSaveStore {
             }
         }
         for m in with_data_before {
-            if installed.contains(&m) {
+            if installed.contains(&m) || protected.contains(&m) {
                 continue;
             }
             // First time seen missing (or a version 1 file): mark parked starting at `now - 1`.
@@ -1825,7 +1849,7 @@ impl CoSaveStore {
         let mut parked_candidates: Vec<(u64, String, usize)> = self
             .mod_ledger
             .iter()
-            .filter(|(m, e)| e.parked && !installed.contains(*m))
+            .filter(|(m, e)| e.parked && !installed.contains(*m) && !protected.contains(*m))
             .filter_map(|(m, e)| {
                 let bytes = self.mod_total_bytes(m);
                 (bytes > 0).then(|| (e.last_seen, m.clone(), bytes))
@@ -1847,10 +1871,10 @@ impl CoSaveStore {
             }
         }
 
-        // Ledger rows for mods that are neither installed nor holding data are dead weight.
+        // Discard empty ledger rows only for absent, unprotected mods.
         let with_data = self.mods_with_data();
         self.mod_ledger
-            .retain(|m, _| installed.contains(m) || with_data.contains(m));
+            .retain(|m, _| installed.contains(m) || protected.contains(m) || with_data.contains(m));
         for (m, e) in &self.mod_ledger {
             if e.parked {
                 report.parked_mods.insert(m.clone());

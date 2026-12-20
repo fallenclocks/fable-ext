@@ -9,9 +9,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use fablex_bxml::check_mods_dir;
 use fablex_scene::{
-    check_mods_dir, Diagnostic, ErrorCode, ResolvedMod, SceneCheckOptions, SceneCheckOutcome,
-    Severity,
+    Diagnostic, ErrorCode, ResolvedMod, SceneCheckOptions, SceneCheckOutcome, Severity,
 };
 
 /// Why a mod was disabled for this session.

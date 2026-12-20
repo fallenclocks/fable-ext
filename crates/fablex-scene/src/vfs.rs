@@ -223,6 +223,10 @@ impl VfsRegistry {
         self.layers.get(vpath).and_then(|stack| stack.last())
     }
 
+    pub(crate) fn resolve_mut(&mut self, vpath: &VPath) -> Option<&mut VfsLayer> {
+        self.layers.get_mut(vpath)?.last_mut()
+    }
+
     /// Returns all active winning [`VfsLayer`] entries across every mounted virtual path.
     #[must_use]
     pub fn active_overrides(&self) -> Vec<&VfsLayer> {

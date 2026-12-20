@@ -396,6 +396,49 @@ fn body_package_shape_defaults_add_to_mod_values() {
 }
 
 #[test]
+fn disabled_save_returns_lua_refusals_without_changing_actor_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let w = World::new();
+    w.host.load_resolved_mods(&mods(tmp.path()), None);
+    w.actors()
+        .spawn(MockActorSpec::template("miller").with_id(500));
+    w.frame(0.016);
+    w.eval(
+        "gym",
+        "return assert(fablex.morphs.set('500', 'shapes:muscle', 0.5))",
+    );
+    assert_eq!(
+        w.eval("gym", "return fablex.bodies.assign('500', 'shapes:stocky')"),
+        json!("applied")
+    );
+    w.host.set_save_disabled_mods(["gym".to_owned()].into());
+    let before = w.cosave.lock().unwrap().to_bytes().unwrap();
+    let result = w.eval(
+        "gym",
+        r#"
+        local actor, m = "500", fablex.morphs
+        local function refused(expected, status, reason)
+            assert(status == nil and string.find(reason, expected, 1, true), reason)
+        end
+        refused("over", m.set(actor, "missing:channel", 1, { over = -1 }))
+        refused("FX-E602", m.set(actor, "missing:channel", 1))
+        refused("FX-E602", m.clear(actor, "missing:channel"))
+        local denied = "disabled for this save"
+        refused(denied, m.set(actor, "shapes:muscle", 1))
+        refused(denied, m.clear(actor, "shapes:muscle"))
+        refused(denied, m.clear(actor))
+        refused(denied, fablex.bodies.assign(actor, "shapes:stocky"))
+        assert(fablex.bodies.clear(actor) == false)
+        assert(fablex.bodies.get(actor).package == "shapes:stocky")
+        assert(m.set(actor, "shapes:weight", 0.25, { save = false }))
+        return m.get(actor, "shapes:muscle")
+    "#,
+    );
+    assert_eq!(result, json!(0.5));
+    assert_eq!(w.cosave.lock().unwrap().to_bytes().unwrap(), before);
+}
+
+#[test]
 fn refusals_and_bad_options() {
     let tmp = tempfile::tempdir().unwrap();
     let w = World::new();

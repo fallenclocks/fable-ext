@@ -34,8 +34,16 @@ pub(crate) enum DueWork {
     },
 }
 
+/// Session work belongs to the VM. World work also ends on a world transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lifetime {
+    Session,
+    World,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Timer {
+    lifetime: Lifetime,
     token: u64,
     /// `Some` for `fablex.every`; `0` means every frame.
     interval_us: Option<u64>,
@@ -43,6 +51,7 @@ struct Timer {
 
 #[derive(Debug, Clone, Copy)]
 struct Task {
+    lifetime: Lifetime,
     token: u64,
     wake_us: u64,
 }
@@ -91,19 +100,68 @@ impl ModScheduler {
     }
 
     /// Adds a timer due at `due_us` and returns its id.
-    pub fn add_timer(&mut self, token: u64, due_us: u64, interval_us: Option<u64>) -> u64 {
+    pub fn add_timer(
+        &mut self,
+        token: u64,
+        due_us: u64,
+        interval_us: Option<u64>,
+        lifetime: Lifetime,
+    ) -> u64 {
         let id = self.next_id();
-        self.timers
-            .insert((due_us, id), Timer { token, interval_us });
+        self.timers.insert(
+            (due_us, id),
+            Timer {
+                token,
+                interval_us,
+                lifetime,
+            },
+        );
         self.timer_due.insert(id, due_us);
         id
     }
 
     /// Adds a task that first runs on the next frame at or after `wake_us`.
-    pub fn add_task(&mut self, token: u64, wake_us: u64) -> u64 {
+    pub fn add_task(&mut self, token: u64, wake_us: u64, lifetime: Lifetime) -> u64 {
         let id = self.next_id();
-        self.tasks.insert(id, Task { token, wake_us });
+        self.tasks.insert(
+            id,
+            Task {
+                token,
+                wake_us,
+                lifetime,
+            },
+        );
         id
+    }
+
+    /// Return tokens for release after dropping the scheduler lock. Do not recycle IDs:
+    /// the same Lua VM may retain cancel handles from earlier worlds.
+    pub fn retire_world(&mut self) -> Vec<u64> {
+        let mut retired = Vec::new();
+        self.timers.retain(|&(_, id), timer| {
+            if timer.lifetime == Lifetime::Session {
+                return true;
+            }
+            self.timer_due.remove(&id);
+            retired.push(timer.token);
+            false
+        });
+        self.tasks.retain(|_, task| {
+            if task.lifetime == Lifetime::Session {
+                return true;
+            }
+            retired.push(task.token);
+            false
+        });
+        retired
+    }
+
+    /// Drain both lifetimes when a VM is detached, including on quarantine.
+    pub fn into_tokens(self) -> impl Iterator<Item = u64> {
+        self.timers
+            .into_values()
+            .map(|t| t.token)
+            .chain(self.tasks.into_values().map(|t| t.token))
     }
 
     /// Removes a timer or task, returning its registry token.
@@ -136,7 +194,7 @@ impl ModScheduler {
         }
         let timer = entry.remove();
         self.timer_due.remove(&id);
-        if let Some(interval) = timer.interval_us {
+        if let Some(interval) = timer.interval_us.filter(|_| now_us < u64::MAX) {
             // Never fire more than once per frame: a timer that fell behind (long frame,
             // throttling) skips the missed beats instead of bursting.
             let next = due
@@ -193,9 +251,9 @@ mod tests {
     #[test]
     fn timers_fire_in_due_order_and_repeat_once_per_frame() {
         let mut s = ModScheduler::default();
-        let late = s.add_timer(1, 300, None);
-        let early = s.add_timer(2, 100, None);
-        let every = s.add_timer(3, 0, Some(10));
+        let late = s.add_timer(1, 300, None, Lifetime::Session);
+        let early = s.add_timer(2, 100, None, Lifetime::Session);
+        let every = s.add_timer(3, 0, Some(10), Lifetime::Session);
         assert_eq!(drain(&mut s, 150), vec![(every, 3), (early, 2)]);
         // The repeating timer fell behind by 14 beats but fires once, then resumes.
         assert!(s.timer_pending(every));
@@ -207,8 +265,8 @@ mod tests {
     #[test]
     fn cancel_and_tasks() {
         let mut s = ModScheduler::default();
-        let t = s.add_timer(1, 5, None);
-        let task = s.add_task(2, 0);
+        let t = s.add_timer(1, 5, None, Lifetime::Session);
+        let task = s.add_task(2, 0, Lifetime::Session);
         assert!(s.has_due(0));
         assert_eq!(s.cancel(t), Some(1));
         assert_eq!(s.cancel(t), None);
@@ -225,8 +283,22 @@ mod tests {
     fn pending_cap() {
         let mut s = ModScheduler::default();
         for i in 0..MAX_PENDING_PER_MOD as u64 {
-            s.add_task(i, 0);
+            s.add_task(i, 0, Lifetime::World);
         }
         assert!(s.check_room().is_err());
+        assert_eq!(s.retire_world().len(), MAX_PENDING_PER_MOD);
+        assert!(s.check_room().is_ok());
+    }
+
+    #[test]
+    fn retired_ids_are_not_reused_and_terminal_deadlines_do_not_spin() {
+        let mut s = ModScheduler::default();
+        let old = s.add_timer(1, 0, Some(0), Lifetime::World);
+        assert_eq!(s.retire_world(), [1]);
+        assert!(s.timer_due.is_empty());
+        let current = s.add_timer(2, u64::MAX, Some(0), Lifetime::Session);
+        assert_eq!(s.cancel(old), None);
+        assert_eq!(drain(&mut s, u64::MAX), [(current, 2)]);
+        assert_eq!(s.pending(), 0);
     }
 }

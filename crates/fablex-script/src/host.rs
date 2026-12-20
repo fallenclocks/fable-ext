@@ -85,6 +85,8 @@ pub struct ScriptHost {
     specs: RwLock<BTreeMap<String, RegisteredModSpec>>,
     /// Declared `(target_schema, migrations)` per resolved mod for automatic co-save migration.
     cosave_schemas: RwLock<BTreeMap<String, (u32, Vec<fablex_sdk::CoSaveMigrationStep>)>>,
+    // First ready completes boot. After a load it completes that same transition.
+    awaiting_ready: AtomicBool,
     /// Boot lifecycle callbacks already dispatched to every mod, in order. A hot-reloaded
     /// mod gets these again, then `on_reload`, so it ends up in the same state as at boot.
     lifecycle_seen: Mutex<Vec<&'static str>>,
@@ -124,6 +126,7 @@ impl ScriptHost {
             vms: RwLock::new(BTreeMap::new()),
             specs: RwLock::new(BTreeMap::new()),
             cosave_schemas: RwLock::new(BTreeMap::new()),
+            awaiting_ready: AtomicBool::new(true),
             lifecycle_seen: Mutex::new(Vec::new()),
         }
     }
@@ -412,6 +415,12 @@ impl ScriptHost {
         reports
     }
 
+    /// Whether this mod is disabled for the currently loaded save.
+    #[must_use]
+    pub fn is_save_disabled(&self, mod_id: &str) -> bool {
+        self.shared.is_save_disabled(mod_id)
+    }
+
     /// Returns the set of mods currently disabled for the active save (e.g. `FX-E409`).
     #[must_use]
     pub fn save_disabled_mods(&self) -> BTreeSet<String> {
@@ -678,6 +687,53 @@ impl ScriptHost {
             .release_all(fablex_bridge_api::LeaseReleaseReason::SaveLoad);
         self.shared.character.reset_actors();
         self.shared.morphs.reset();
+    }
+
+    /// Start a load after old-world cleanup and before new callbacks, even for a pathless
+    /// load or the same slot. The next ready notification belongs to this world.
+    pub fn begin_world_load(&self) {
+        self.awaiting_ready.store(true, Ordering::Release);
+        // A reload between load and ready must not replay the previous world's ready.
+        self.lifecycle_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|name| *name != "on_world_ready");
+        self.retire_world_work();
+    }
+
+    /// Call before the WorldReady hook for each accepted world-ready transition.
+    /// Boot and load callbacks can already have scheduled work for this world.
+    /// Replaying a callback for a replacement VM is not a world transition.
+    pub fn begin_world_ready(&self) {
+        if !self.awaiting_ready.swap(false, Ordering::AcqRel) {
+            self.retire_world_work();
+        }
+    }
+
+    fn retire_world_work(&self) {
+        {
+            let mut frame = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
+            for state in frame.mods.values_mut() {
+                state.pending_dt = 0.0;
+            }
+        }
+        let vms: Vec<_> = self
+            .vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for vm in vms {
+            let tokens = vm
+                .scheduler
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retire_world();
+            for token in tokens {
+                vm.release_lua_value(token);
+            }
+        }
     }
 
     /// Registers and boots a single in-memory mod VM from inline Lua source code.
@@ -1085,14 +1141,24 @@ impl ScriptHost {
     pub fn run_frame(&self, dt_seconds: f32) -> FrameReport {
         self.shared.set_frame_thread(std::thread::current().id());
         let start = Instant::now();
-        let dt = f64::from(dt_seconds.max(0.0));
-        let now = self
-            .shared
-            .clock_us
-            .fetch_add((dt * 1_000_000.0).round() as u64, Ordering::AcqRel)
-            .saturating_add((dt * 1_000_000.0).round() as u64);
-        let (settings, frame_no, cursor, resumed_mods) = {
+        // Reject invalid frame deltas and gaps beyond the longest supported Lua delay.
+        // Reserve the last timestamp so callbacks can always schedule beyond this frame.
+        let dt_seconds = if (0.0..=31_536_000.0).contains(&dt_seconds) {
+            dt_seconds
+        } else {
+            0.0
+        };
+        let dt = f64::from(dt_seconds);
+        let elapsed = (dt * 1_000_000.0).round() as u64;
+        let (now, settings, frame_no, cursor, resumed_mods) = {
             let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
+            let now = self
+                .shared
+                .clock_us
+                .load(Ordering::Acquire)
+                .saturating_add(elapsed)
+                .min(u64::MAX - 1);
+            self.shared.clock_us.store(now, Ordering::Release);
             fs.frame += 1;
             let frame_no = fs.frame;
             let mut resumed = Vec::new();
@@ -1101,7 +1167,7 @@ impl ScriptHost {
                     resumed.push(id.clone());
                 }
             }
-            (fs.settings, frame_no, fs.cursor, resumed)
+            (now, fs.settings, frame_no, fs.cursor, resumed)
         };
         fablex_bridge_api::breadcrumbs::set_current_frame(frame_no as u32);
         self.shared
@@ -1543,6 +1609,18 @@ impl ScriptHost {
                     "Load the mod before calling reload_mod.",
                 )
             })?;
+
+        // A replacement VM could run top-level writes against protected data.
+        if self.is_save_disabled(mod_id) {
+            return Err(Diagnostic::new(
+                ErrorCode::FxE401,
+                Severity::Error,
+                format!("Skipped reload of '{mod_id}' because it is disabled for this save"),
+                vec![mod_id.to_owned()],
+                "The current save protects this mod's co-save data. Its Lua VM was left untouched.",
+                "Load a compatible save and retry the reload.",
+            ));
+        }
 
         let old_alive = self
             .vms
@@ -2037,4 +2115,48 @@ fn run_mod_frame(v: &ModVmHandle, dt: f64, now: u64) -> mlua::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod scheduler_tests {
+    use super::*;
+
+    #[test]
+    fn transition_releases_registry_tokens_including_a_sleeping_thread() {
+        let host = ScriptHost::with_mock_bridge();
+        host.load_inline_mod(
+            "timed",
+            "test",
+            r#"
+            fablex.task(function() fablex.wait(45) end, "world")
+            fablex.every(60, function() end, "world")
+            fablex.after(60, function() end, "session")
+        "#,
+            None,
+            None,
+        )
+        .unwrap();
+        host.run_frame(0.25);
+        let vm = host.vms.read().unwrap()["timed"].clone();
+        let registry = vm
+            .lua
+            .named_registry_value::<mlua::Table>("__fablex_callbacks")
+            .unwrap();
+        let count = || registry.pairs::<u64, Value>().count();
+        let before = count();
+        assert!(before >= 3);
+        host.begin_world_load();
+        assert_eq!(count(), before - 2);
+        host.run_frame(60.0);
+        assert_eq!(count(), before - 3);
+        host.exec_in_mod(
+            "timed",
+            "queue",
+            "fablex.task(function() end); fablex.after(0, function() end, 'world')",
+        )
+        .unwrap();
+        assert_eq!(count(), before - 1);
+        host.unload_mod("timed");
+        assert_eq!(count(), before - 3);
+    }
 }
