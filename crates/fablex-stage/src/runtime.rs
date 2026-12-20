@@ -837,6 +837,10 @@ pub(crate) fn stage0_armed(
             }
         }
         for diag in &outcome.report.diagnostics {
+            // Report unresolved asset failures only for the final plan after ID gating.
+            if unattributed_asset_error(diag) {
+                continue;
+            }
             emit_log(
                 &mods_dir,
                 cw,
@@ -925,6 +929,10 @@ pub(crate) fn stage0_armed(
             }
             (rerun.outcome, disabled_mods)
         };
+
+        log_asset_failures(&outcome.report.diagnostics, "startup", |line| {
+            emit_log(&mods_dir, cw, line);
+        });
 
         // FX-W070: one plain line for players when the game build is newer than the ID table.
         if let Some(res) = addressing.resolution() {
@@ -2288,6 +2296,7 @@ fn fire_world_ready_locked(rt: &mut StageRuntime, source: &str) {
     let Some(live) = rt.live.as_ref() else {
         return;
     };
+    live.script_host.begin_world_ready();
     rt.world_ready_count += 1;
     if rt.world_ready_source.is_none() {
         rt.world_ready_source = Some(source.to_owned());
@@ -2962,7 +2971,18 @@ pub fn notify_game_loaded(save_path: &Path) -> Result<(), String> {
     game_loaded_locked(rt, save_path)
 }
 
+fn begin_world_load(rt: &StageRuntime) {
+    if let Some(live) = &rt.live {
+        // Lease release callbacks still see the outgoing co-save. Retire any
+        // world work they schedule before the incoming world's hooks run.
+        live.native_plugins.bind_current_thread();
+        live.script_host.reset_actor_state();
+        live.script_host.begin_world_load();
+    }
+}
+
 fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), String> {
+    begin_world_load(rt);
     let sidecar = cosave_path_for_save(save_path);
     let pending_path = pending_cosave_path_for_save(save_path);
     rt.pending_saves.remove(save_path);
@@ -3241,9 +3261,6 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     }
     rt.current_save = Some(save_path.to_path_buf());
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
-    live.native_plugins.bind_current_thread();
-    // Leases are never saved: a loaded save starts with none (holders are told).
-    live.script_host.reset_actor_state();
     // Rule 9: restore isolated mod content for installed mods; absent mods' items stay parked.
     if let Some(persistence) = rt.bridge.query_persistence() {
         let _ = fablex_bridge_api::restore_isolated_on_load(persistence, &store);
@@ -3336,6 +3353,9 @@ fn apply_lifecycle_events_locked(rt: &mut StageRuntime) {
                     })
                 });
                 let Some(path) = path else {
+                    if ev.kind == LifecycleKind::Loaded {
+                        begin_world_load(rt);
+                    }
                     rt.log(
                         &serde_json::json!({
                             "code": "FX-W060",
@@ -4027,37 +4047,39 @@ fn materialize_cache_and_vfs(
     fs::create_dir_all(&cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
 
     let mut content_cache = crate::content_cache::ContentCache::open_for_boot(&cache_dir);
-    let codecs = DataCodecRegistry::default();
-    let fablex_version = env!("CARGO_PKG_VERSION");
-
-    // Every override goes into one batch: the bridge rebuilds its redirect index once, so
-    // boot time grows linearly with the number of replaced files. Patched documents come
-    // first and asset layers after them, so an asset layer for the same path wins.
-    let mut mounts: Vec<(VPath, OverrideSource)> = Vec::with_capacity(patched_docs.len());
-    for (vpath, doc) in patched_docs {
-        let doc_json =
-            serde_json::to_vec(doc).map_err(|e| format!("hash patched doc '{vpath}': {e}"))?;
-        let doc_digest = crate::content_cache::blake3_hex(&doc_json);
+    // The scene has replaced only the winning authored source. Cache the exact encoded
+    // bytes (including container metadata) before the normal breaker and validation pass.
+    let mut active_layers: Vec<_> = vfs.active_overrides().into_iter().cloned().collect();
+    let mut mounts = Vec::with_capacity(active_layers.len());
+    for layer in &mut active_layers {
+        let OverrideSource::InMemory {
+            bytes,
+            spill: fablex_bridge_api::SpillPolicy::Allowed,
+        } = &layer.source
+        else {
+            continue;
+        };
+        if !patched_docs.contains_key(&layer.vpath) {
+            continue;
+        }
+        let vpath = layer.vpath.as_str();
         let key = crate::content_cache::compute_cache_key(
             crate::content_cache::CachedKind::AuthoredDoc,
-            vpath.as_str(),
-            &[(vpath.as_str().to_owned(), doc_digest)],
+            vpath,
+            &[(vpath.to_owned(), crate::content_cache::blake3_hex(bytes))],
             load_order,
-            fablex_version,
+            env!("CARGO_PKG_VERSION"),
             build_identity,
         );
-        // Content-addressed object under `_runtime/cache/objects/` (F-70): verified on read,
-        // rebuilt automatically if corrupted, never stores game-derived decrypted bytes (D11).
-        let (_bytes, obj_path, _hit) = content_cache.get_or_build(
+        let (_, path, _) = content_cache.get_or_build(
             &key,
-            vpath.as_str(),
+            vpath,
             crate::content_cache::CachedKind::AuthoredDoc,
-            || codecs.encode(vpath, doc),
+            || Ok(bytes.to_vec()),
         )?;
-        mounts.push((vpath.clone(), OverrideSource::FilePath(obj_path)));
+        layer.source = OverrideSource::FilePath(path);
     }
 
-    let active_layers = vfs.active_overrides();
     // Digest all VFS override sources through the metadata-backed memo (warm boot reads
     // file metadata only) and evaluate the F-72 asset breaker before mounting.
     let mut candidates = Vec::with_capacity(active_layers.len());
@@ -4166,6 +4188,32 @@ fn materialize_cache_and_vfs(
     Ok(())
 }
 
+fn unattributed_asset_error(diag: &fablex_scene::Diagnostic) -> bool {
+    diag.code == ErrorCode::FxE203 && diag.mods.is_empty()
+}
+
+// Ambiguous codec failures leave the authored file in place. No mod is disabled,
+// so the usual per-mod isolation messages cannot explain the missing edits.
+fn log_asset_failures(
+    diagnostics: &[fablex_scene::Diagnostic],
+    phase: &str,
+    mut log: impl FnMut(&str),
+) {
+    for diag in diagnostics.iter().filter(|d| unattributed_asset_error(d)) {
+        log(&serde_json::json!({
+            "code": diag.code.as_str(),
+            "level": diag.severity.to_string(),
+            "component": "fablex-scene",
+            "phase": phase,
+            "mods": diag.mods,
+            "message": diag.what,
+            "why": diag.why,
+            "how_to_fix": diag.how_to_fix,
+        })
+        .to_string());
+    }
+}
+
 /// Recomputes patches and VFS layers with `rt.disabled_mods` excluded and swaps the mounts:
 /// the new plan is computed first, then the Stage 0 mounts are rolled back and the new ones
 /// mounted, keeping the window without overrides as short as possible.
@@ -4175,6 +4223,9 @@ fn remount_without_disabled(rt: &mut StageRuntime, old_tx: TransactionLog) -> Tr
         ..rt.check_opts.clone()
     };
     let isolated = check_with_isolation(&rt.mods_dir, &opts);
+    log_asset_failures(&isolated.unattributed_errors, "remount", |line| {
+        rt.log(line)
+    });
     for extra in &isolated.disabled {
         if rt.disabled_mods.insert(extra.mod_id.clone()) {
             rt.disabled_codes

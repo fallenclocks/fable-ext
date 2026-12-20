@@ -57,10 +57,16 @@ A `.fablex-repro` archive (`fablex.repro/1`) holds one mock-game session: its br
 fablex run ./my-mods --frames 600 --seed 42 --record-repro bug.fablex-repro
 ```
 
-Repro archives hold only `manifest.json`, `bridge.jsonl`, `cosave.fablex`, `log.jsonl`, `settings.toml`, and optional `causal.json`, never game files or mod files, so they are safe to attach to public issue trackers. The game itself does not write repro archives yet: a player's crash report zip is what to ask for from the game.
-
-Replay one against your mod folder with the exact recorded seed and bridge responses:
+Use the same mod versions, configuration and ID table for replay. The runner restores the recorded load order, seed and starting co-save. It follows the recorded frame timing and lifecycle and returns the captured gameplay and actuator responses.
 
 ```bash
 fablex run ./my-mods --repro bug.fablex-repro
 ```
+
+The mock runner rebuilds the six RPG domains, player actor and item registry from its standard fixture and your local mods. It does not record individual domain reads, actor state changes or content registrations. Replay cannot produce a canary report or establish that a real game build is ready.
+
+A replay fails if log rows differ or if a gameplay or actuator request changes, goes missing or runs an extra time. Numeric arguments must match exactly. Check the first reported frame or row and any mod digest warning. A changed mod digest alone is a warning, so you can replay against a proposed fix.
+
+New recordings store a `fablex.mock/1` profile in `settings.toml`. It checks the bridge stream and initial co-save, then compares the final co-save, emitted events and supervisor decisions. Older mock recordings with empty settings and a matching synthetic header still support log and request checks. Internal changes that leave all checked results unchanged can go undetected. Use a fixed frame count and avoid live edits while recording.
+
+The `fablex.repro/1` members are `manifest.json`, `bridge.jsonl`, `cosave.fablex`, `log.jsonl`, `settings.toml` and optionally `causal.json`. The archive contains no mod or game files. Review logs and saved mod data before sharing it. The game itself does not write these archives.

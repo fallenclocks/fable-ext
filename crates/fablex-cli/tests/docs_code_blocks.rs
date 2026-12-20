@@ -11,7 +11,7 @@
 //!   A block with `"items"` or `"extend"` is a content file and must pass `content.schema.json`.
 //! - **TOML** must parse. A block with `[[settings]]` or `[[pages]]` must pass `config_ui.schema.json`.
 //! - **Rust**: a block with `impl FablexPlugin` is a whole plugin, and its page must be one of the
-//!   pages `fablex-sdk` compiles as doctests (`docs_pages` in `crates/fablex-sdk/src/lib.rs`).
+//!   pages `fablex-cli` compiles as doctests (`docs_pages` in `crates/fablex-cli/src/lib.rs`).
 //!   In every Rust block, `host.name(...)` and `api.name(...)` must be `fablex-sdk` methods.
 //! - **C / C++** must compile against `sdk-types` (syntax only) when a C compiler is on `PATH`:
 //!   a `c` block as both `-std=c11` and `-std=c++17`, a `cpp` block (which may use the C++
@@ -457,9 +457,9 @@ fn check_toml(block: &Block, schemas: &SchemaSuite, problems: &mut Vec<String>) 
     }
 }
 
-/// Docs pages that `fablex-sdk` compiles as doctests.
+/// Docs pages that `fablex-cli` compiles as doctests.
 fn doctested_pages() -> Vec<String> {
-    let lib = fs::read_to_string(repo_root().join("crates/fablex-sdk/src/lib.rs")).unwrap();
+    let lib = fs::read_to_string(repo_root().join("crates/fablex-cli/src/lib.rs")).unwrap();
     lib.lines()
         .filter_map(|l| l.split("docs/src/content/docs/").nth(1))
         .map(|rest| rest.split('"').next().unwrap().to_owned())
@@ -535,7 +535,7 @@ fn check_rust(
     if block.code.contains("impl FablexPlugin") && !doctested.contains(&block.file) {
         problems.push(format!(
             "{}: a whole plugin example must compile: add the page to `docs_pages` in \
-             crates/fablex-sdk/src/lib.rs",
+             crates/fablex-cli/src/lib.rs",
             block.at()
         ));
     }
@@ -605,7 +605,7 @@ fn docs_code_blocks_match_the_tools() {
     let doctested = doctested_pages();
     assert!(
         !doctested.is_empty(),
-        "found no doctested pages in fablex-sdk"
+        "found no doctested pages in fablex-cli"
     );
     let methods = sdk_methods();
     let compilers = c_compilers();

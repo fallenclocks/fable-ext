@@ -27,6 +27,73 @@ pub use patch_gen::{
 pub use slt_target::patch_plan_to_slt_plan;
 pub use str_target::StrTableTarget;
 
+/// Checks mod-authored BXML layers with the same codec for the CLI and runtime.
+#[must_use]
+pub fn check_mods_dir(
+    mods_dir: &std::path::Path,
+    opts: &fablex_scene::SceneCheckOptions,
+) -> fablex_scene::SceneCheckOutcome {
+    fablex_scene::check::check_with_authored_assets(mods_dir, opts, |target, path| {
+        target
+            .to_ascii_lowercase()
+            .ends_with(".bxml")
+            .then(|| decode_asset(mods_dir, path))
+    })
+}
+
+fn decode_asset(
+    mods_dir: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<fablex_scene::check::AuthoredBase, String> {
+    // A linked assets/ root could otherwise turn an external file into a cache input.
+    // Discovery canonicalizes the root for single-mod checks such as `fablex check .`.
+    let mut current = if path.starts_with(mods_dir) {
+        mods_dir.to_owned()
+    } else {
+        mods_dir.canonicalize().map_err(|e| e.to_string())?
+    };
+    let relative = path.strip_prefix(&current).map_err(|e| e.to_string())?;
+    for component in relative.components() {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return Err("Asset is outside the mod directory".into());
+        }
+        current.push(component);
+        let meta = current.symlink_metadata().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0;
+        #[cfg(not(windows))]
+        let linked = meta.is_symlink();
+        if linked {
+            return Err("Cannot patch an asset through a link or junction".into());
+        }
+    }
+    // Use the same per-file budget as archive extraction, including if the file grows.
+    use std::io::Read;
+    const LIMIT: u64 = forzatech_formats::DEFAULT_MAX_ZIP_ENTRY_BYTES as u64;
+    let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > LIMIT {
+        return Err(format!(
+            "Expected a regular BXML file of at most {LIMIT} bytes"
+        ));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(format!("BXML input exceeds {LIMIT} bytes"));
+    }
+    let base = BxmlDocument::from_bytes(&bytes).map_err(|e| e.to_string())?;
+    Ok(fablex_scene::check::AuthoredBase {
+        document: bxml_to_data_document(&base).map_err(|e| e.to_string())?,
+        encode: Box::new(move |doc| {
+            data_to_bxml_document_with_base(doc, Some(&base))
+                .and_then(|out| out.to_bytes())
+                .map_err(|e| e.to_string())
+        }),
+    })
+}
+
 /// Converts a [`BxmlDocument`] into an engine-agnostic [`DataDocument`] iteratively.
 pub fn bxml_to_data_document(doc: &BxmlDocument) -> Result<DataDocument, FormatError> {
     Ok(DataDocument {

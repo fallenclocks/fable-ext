@@ -105,11 +105,11 @@ fee:remove()
 '''
 
 ["fablex.after"]
-errors = "Raises an error if `seconds` is negative, not a number or above 31536000, or if the mod already has too many pending timers and tasks."
+errors = "Raises an error if `seconds` is negative, not a number or above 31536000, if scope is neither `\"world\"` nor `\"session\"`, or if the mod already has too many pending timers and tasks."
 example = '''
 fablex.after(5, function()
-  fablex.log.info("five seconds of game time have passed")
-end)
+  fablex.log.info("five seconds in the same world")
+end, "world")
 '''
 
 ["fablex.every"]
@@ -117,18 +117,18 @@ errors = "Same as `fablex.after`."
 example = '''
 local id = fablex.every(1, function()
   fablex.log.debug("one second tick")
-end)
+end, "session")
 '''
 
 ["fablex.task"]
-errors = "Raises an error if the mod already has too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`)."
+errors = "Raises an error for an invalid scope or too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`)."
 example = '''
 fablex.task(function()
   for i = 1, 3 do
     fablex.log.info("step " .. i)
     fablex.yield() -- continue next frame
   end
-end)
+end, "world")
 '''
 
 ["fablex.cancel"]

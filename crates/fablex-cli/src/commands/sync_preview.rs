@@ -800,6 +800,30 @@ pub fn execute(args: &SyncPreviewArgs) -> Result<(), String> {
         .cloned()
         .unwrap_or_default();
 
+    // Metadata comes only from the exact manifest build or explicit local observations.
+    // prev_build is a diff reference and may describe an entirely different executable.
+    if let Some(id) = args.steam_build_id {
+        if id == 0 {
+            return Err("--steam-build-id must be positive".into());
+        }
+        if current_build
+            .steam_build_id
+            .is_some_and(|previous| previous != id)
+        {
+            return Err("--steam-build-id conflicts with the exact build in the baseline".into());
+        }
+        current_build.steam_build_id = Some(id);
+    }
+    if let Some(version) = args.exe_version.as_deref() {
+        if version.trim().is_empty() {
+            return Err("--exe-version cannot be blank".into());
+        }
+        if !current_build.exe_version.is_empty() && current_build.exe_version != version {
+            return Err("--exe-version conflicts with the exact build in the baseline".into());
+        }
+        current_build.exe_version = version.to_owned();
+    }
+
     let mut diff = SyncDiff::default();
     let mut newly_declared_ids: Vec<String> = Vec::new();
 

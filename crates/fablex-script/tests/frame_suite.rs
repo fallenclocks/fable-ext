@@ -451,3 +451,182 @@ fn pending_timer_cap_is_enforced() {
     let msg = res.unwrap().as_str().unwrap_or_default().to_owned();
     assert!(msg.contains("too many pending"), "{msg}");
 }
+
+#[test]
+fn world_work_expires_but_session_deadlines_survive_loads() {
+    for loads in [0, 1, 3] {
+        let host = host();
+        load(
+            &host,
+            "slots",
+            r#"
+            history = ""
+            local function mark(s) history = history .. s end
+            fablex.after(0.5, function() mark("A") end, "world")
+            fablex.after(0.5, function() mark("B") end, "session")
+            fablex.after(0.5, function() mark("C") end)
+            old = fablex.every(0, function() mark("D") end, "world")
+            fablex.task(function() mark("E"); fablex.yield(); mark("F") end, "world")
+            fablex.task(function() fablex.wait(0.25); mark("G") end, "session")
+            function on_load()
+                local id = fablex.after(0, function() mark("H") end, "world")
+                assert(id ~= old and not fablex.cancel(old))
+            end
+        "#,
+        );
+        host.begin_world_ready();
+        host.run_frame(0.25);
+        assert_eq!(eval(&host, "slots", "history"), json!("DE"));
+        for _ in 0..loads {
+            host.begin_world_load();
+            assert!(host.dispatch_lifecycle_global("on_load", None).is_empty());
+            host.begin_world_ready();
+        }
+        host.run_frame(0.25);
+        // The late repeat is due before the half-second timers.
+        let expected = if loads == 0 { "DEDABCFG" } else { "DEHBCG" };
+        assert_eq!(eval(&host, "slots", "history"), json!(expected));
+        assert_eq!(eval(&host, "slots", "fablex.now()"), json!(0.5));
+    }
+}
+
+#[test]
+fn reload_between_load_and_ready_waits_for_the_new_world() {
+    let host = host();
+    load(
+        &host,
+        "waiting",
+        r#"
+        ready, fired = 0, 0
+        function on_world_ready()
+            ready = ready + 1
+            fablex.after(0, function() fired = fired + 1 end, "world")
+        end
+    "#,
+    );
+    host.begin_world_ready();
+    assert!(host
+        .dispatch_lifecycle_global("on_world_ready", None)
+        .is_empty());
+    host.begin_world_load();
+    assert!(host.dispatch_lifecycle_global("on_load", None).is_empty());
+    host.reload_mod("waiting").unwrap();
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "waiting", "{ready, fired}"), json!([0, 0]));
+    host.begin_world_ready();
+    assert!(host
+        .dispatch_lifecycle_global("on_world_ready", None)
+        .is_empty());
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "waiting", "{ready, fired}"), json!([1, 1]));
+}
+
+#[test]
+fn standalone_ready_and_reload_have_distinct_lifetimes() {
+    let host = host();
+    for id in ["first", "second"] {
+        load(
+            &host,
+            id,
+            r#"
+            seen = ""
+            local function schedule(name)
+                fablex.after(0, function() seen = seen .. name end, "world")
+            end
+            function on_init() schedule("I") end
+            function on_world_ready() schedule("R") end
+            function on_reload() schedule("N") end
+        "#,
+        );
+    }
+    assert!(host.dispatch_lifecycle_global("on_init", None).is_empty());
+    host.begin_world_ready();
+    assert!(host
+        .dispatch_lifecycle_global("on_world_ready", None)
+        .is_empty());
+    host.reload_mod("first").unwrap();
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "first", "seen"), json!("IRN"));
+    assert_eq!(eval(&host, "second", "seen"), json!("IR"));
+    host.begin_world_ready();
+    assert!(host
+        .dispatch_lifecycle_global("on_world_ready", None)
+        .is_empty());
+    host.begin_world_ready();
+    assert!(host
+        .dispatch_lifecycle_global("on_world_ready", None)
+        .is_empty());
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "second", "seen"), json!("IRR"));
+}
+
+#[test]
+fn a_failed_world_task_releases_its_token_and_leaves_later_work_due() {
+    let host = host();
+    load(
+        &host,
+        "failed_task",
+        r#"
+        done = false
+        fablex.task(function() error("task failed") end, "world")
+        fablex.task(function() done = true end, "session")
+    "#,
+    );
+    host.run_frame(DT);
+    assert_eq!(host.frame_stats()[0].tasks, 1);
+    host.begin_world_load();
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "failed_task", "done"), json!(true));
+    assert_eq!(host.frame_stats()[0].tasks, 0);
+}
+
+#[test]
+fn scopes_reject_invalid_values_and_callbacks_can_cancel_and_reschedule() {
+    let host = host();
+    load(
+        &host,
+        "recursive",
+        r#"
+        local function noop() end
+        assert(not pcall(fablex.after, 0, noop, "save"))
+        assert(not pcall(fablex.every, 0, noop, false))
+        assert(not pcall(fablex.task, noop, {}))
+        n = 0
+        local id
+        id = fablex.every(0, function()
+            assert(fablex.cancel(id))
+            n = n + 1
+            fablex.after(0, function() n = n + 2 end, "world")
+        end, "session")
+    "#,
+    );
+    for dt in [f32::NAN, f32::INFINITY, -1.0, f32::MAX] {
+        host.run_frame(dt);
+    }
+    assert_eq!(
+        eval(&host, "recursive", "fablex.now() == 0 and n == 0"),
+        json!(true)
+    );
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "recursive", "n"), json!(1));
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "recursive", "n"), json!(3));
+}
+
+#[test]
+fn transition_resets_deferred_time_without_restarting_rotation() {
+    let host = host();
+    host.set_frame_settings(FrameSettings {
+        budget: Duration::from_nanos(1),
+        slow_mod: Duration::ZERO,
+        throttle_slow_mods: false,
+    });
+    for id in ["mod_a", "mod_b"] {
+        load(&host, id, "function on_tick(dt) last = dt end");
+    }
+    assert_eq!(host.run_frame(0.5).mods_deferred, 1);
+    host.begin_world_load();
+    host.run_frame(0.25);
+    assert_eq!(eval(&host, "mod_b", "last"), json!(0.25));
+    assert_eq!(eval(&host, "mod_a", "last"), json!(0.5));
+}

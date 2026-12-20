@@ -58,7 +58,7 @@ WINEDLLOVERRIDES="version=n,b" %command%
 
 ## Check that it works
 
-- Double-click `FableExtMods\Run-FableExt-Doctor.cmd`. It checks the install and says what to fix. It only reads files.
+- Double-click `FableExtMods\Run-FableExt-Doctor.cmd`. It checks the install and says what to fix. By default it creates `FableExtMods/_config/fablex.toml` if missing and preserves your edits. Run `fablex doctor --read-only` to check without writing files.
 - Or start the game once and look in `FableExtMods\_runtime\logs\`: a new log file appears after the game starts.
 - **Mod Organizer 2:** the `FableExtMods` folder is inside MO2's mods folder, not the game folder. With the MO2 plugin installed, problems show in MO2's **Problems** list. Otherwise open the FableExt runtime mod's folder in MO2 (right-click it, **Open in Explorer**) and run the `.cmd` from its `FableExtMods` folder. Logs and crash reports land in MO2's **Overwrite** after you start the game from MO2.
 - Then start a mod that needs FableExt. If it loads, you're done.

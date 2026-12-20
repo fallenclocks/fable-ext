@@ -28,6 +28,8 @@ use fablex_sdk::CoSaveStore;
 
 use crate::hot_reload::{HotReloader, WatchedModRoot};
 
+mod repro;
+
 /// Set while a session runs with [`MockOptions::json`]: progress lines go to stderr so stdout
 /// holds only the JSON report.
 static PROGRESS_TO_STDERR: std::sync::atomic::AtomicBool =
@@ -125,7 +127,7 @@ impl Default for MockOptions {
 }
 
 /// One line of mod output captured during the session.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MockLogLine {
     /// Frame the line was written in (0 = during load).
     pub frame: u64,
@@ -612,6 +614,31 @@ fn format_frame_event(frame: u64, ev: &fablex_script::FrameEvent) -> Option<Stri
     }
 }
 
+fn mock_fixture() -> Arc<MockEngineBridge> {
+    let mb = Arc::new(
+        MockEngineBridge::new()
+            .with_all_mock_domains()
+            .with_mock_gameplay()
+            .with_capabilities([
+                fablex_bridge_api::CAPABILITY_LEASE_AI_PAUSE,
+                fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,
+            ])
+            .with_mock_actuators()
+            .with_mock_content()
+            .with_cosave_isolation()
+            .with_mock_actors(),
+    );
+    // One player actor, so `fablex.actors.player()`, bodies and morphs have someone to act on.
+    if let Some(world) = mb.mock_actors() {
+        world.spawn_player(
+            fablex_bridge_api::MockActorSpec::template("hero")
+                .species("human")
+                .body_type("standard"),
+        );
+    }
+    mb
+}
+
 fn run_with_mods(
     options: &MockOptions,
     mut mods: Vec<ResolvedMod>,
@@ -644,8 +671,8 @@ fn run_with_mods(
                 for (prio, entry) in loaded.manifest.load_order.iter().enumerate() {
                     let Some(mut rm) = by_id.remove(&entry.mod_id) else {
                         let msg = format!(
-                            "repro requires mod '{}' ({}), which was not found in inputs",
-                            entry.mod_id, entry.version
+                            "repro requires a missing mod at load-order position {}",
+                            prio + 1
                         );
                         eprintln!("  error  {msg}");
                         report.errors.push(msg);
@@ -654,12 +681,7 @@ fn run_with_mods(
                     if let Some(ref dir) = rm.mod_dir {
                         if let Ok(actual_digest) = crate::flight_recorder::digest_mod_dir(dir) {
                             if actual_digest != entry.digest {
-                                say!(
-                                    "  warn   mod '{}' digest differs from repro ({} != {})",
-                                    entry.mod_id,
-                                    actual_digest,
-                                    entry.digest
-                                );
+                                say!("  warn   mod '{}' digest differs from repro", rm.mod_id);
                             }
                         }
                     }
@@ -684,6 +706,14 @@ fn run_with_mods(
         .clone()
         .or_else(|| default_config_dir(&options.inputs));
 
+    if loaded_repro.is_some() && options.canary_out.is_some() {
+        let msg = "Replay cannot produce canary evidence. Run the mock checks separately.";
+        eprintln!("  error  {msg}");
+        report.errors.push(msg.into());
+        return report;
+    }
+    let mut mock_replay = None;
+    let mut replay_content = None;
     let mock_bridge: Option<Arc<MockEngineBridge>>;
     let recording_sink: Option<Arc<fablex_bridge_api::MemoryRecordSink>>;
     let recording_bridge: Option<Arc<fablex_bridge_api::RecordingBridge<MockEngineBridge>>>;
@@ -691,41 +721,44 @@ fn run_with_mods(
     let bridge: Arc<dyn EngineBridge>;
 
     if let Some(ref repro) = loaded_repro {
-        let rb = match fablex_bridge_api::ReplayBridge::from_jsonl(&repro.bridge_jsonl) {
-            Ok(b) => Arc::new(b),
-            Err(err) => {
-                eprintln!("  error  {err}");
-                report.errors.push(err);
-                return report;
-            }
+        let Ok(settings) = toml::from_str::<toml::Table>(&repro.settings_toml) else {
+            let msg = "invalid repro settings";
+            eprintln!("  error  {msg}");
+            report.errors.push(msg.into());
+            return report;
         };
-        bridge = Arc::clone(&rb) as Arc<dyn EngineBridge>;
-        replay_bridge = Some(rb);
+        if repro.manifest.exe_sha256 == "0".repeat(64) || settings.contains_key("mock_profile") {
+            let (session, content) = match repro::MockReplay::open(repro, &mods, &mut report) {
+                Ok(session) => session,
+                Err(err) => {
+                    eprintln!("  error  {err}");
+                    report.errors.push(err);
+                    return report;
+                }
+            };
+            let session = Arc::new(session);
+            replay_bridge = Some(Arc::clone(session.calls.inner()));
+            bridge = session.clone();
+            mock_replay = Some(session);
+            replay_content = Some(content);
+        } else {
+            // Other recordings only have the surfaces provided by ReplayBridge.
+            let rb = match fablex_bridge_api::ReplayBridge::from_jsonl(&repro.bridge_jsonl) {
+                Ok(b) => Arc::new(b),
+                Err(err) => {
+                    eprintln!("  error  {err}");
+                    report.errors.push(err);
+                    return report;
+                }
+            };
+            bridge = rb.clone();
+            replay_bridge = Some(rb);
+        }
         mock_bridge = None;
         recording_sink = None;
         recording_bridge = None;
     } else {
-        let mb = Arc::new(
-            MockEngineBridge::new()
-                .with_all_mock_domains()
-                .with_mock_gameplay()
-                .with_capabilities([
-                    fablex_bridge_api::CAPABILITY_LEASE_AI_PAUSE,
-                    fablex_bridge_api::CAPABILITY_LEASE_EQUIPMENT_HIDE,
-                ])
-                .with_mock_actuators()
-                .with_mock_content()
-                .with_cosave_isolation()
-                .with_mock_actors(),
-        );
-        // One player actor, so `fablex.actors.player()`, bodies and morphs have someone to act on.
-        if let Some(world) = mb.mock_actors() {
-            world.spawn_player(
-                fablex_bridge_api::MockActorSpec::template("hero")
-                    .species("human")
-                    .body_type("standard"),
-            );
-        }
+        let mb = mock_fixture();
         if options.record_repro.is_some() {
             let sink = Arc::new(fablex_bridge_api::MemoryRecordSink::new());
             let rec = Arc::new(fablex_bridge_api::RecordingBridge::new(
@@ -778,6 +811,9 @@ fn run_with_mods(
     }
     let initial_cosave_bytes = initial_store.to_bytes().unwrap_or_default();
     let cosave = Arc::new(Mutex::new(initial_store));
+    let domains = bridge.query_rpg_domain();
+    let domain_available = fablex_bridge_api::DomainId::ALL
+        .map(|id| domains.is_some_and(|rpg| rpg.is_domain_available(id)));
     let host = Arc::new(ScriptHost::new(ScriptHostOptions {
         engine_bridge: bridge,
         multiplexer: Arc::new(CallbackMultiplexer::new()),
@@ -872,14 +908,23 @@ fn run_with_mods(
     };
 
     say!(
-        "fablex mock game: {} mod(s), mock bridge with every domain and gameplay enabled",
-        mods.len()
+        "fablex mock game: {} mod(s), {}",
+        mods.len(),
+        if mock_replay.is_some() {
+            "mock fixture replay"
+        } else if replay_bridge.is_some() {
+            "recorded bridge replay"
+        } else {
+            "mock bridge with every domain and gameplay enabled"
+        }
     );
     for m in &mods {
         say!("  load   {} {}", m.mod_id, m.manifest.version);
         report.loaded.push(m.mod_id.clone());
     }
-    if let Some(ref mb) = mock_bridge {
+    if let Some(content) = replay_content {
+        host.set_content(Some(Arc::new(content)));
+    } else if let Some(ref mb) = mock_bridge {
         host.set_content(Some(Arc::new(load_mock_content(
             &mods,
             mb.as_ref(),
@@ -904,7 +949,7 @@ fn run_with_mods(
         event_bus: Arc::clone(host.event_bus()),
         cosave: Arc::clone(&cosave),
         merged_configs: Mutex::new(merged_configs),
-        domain_available: [true; 6],
+        domain_available,
         interop: Arc::clone(host.interop()),
         leases: Arc::clone(host.leases()),
         morphs: Arc::clone(host.morphs()),
@@ -959,6 +1004,7 @@ fn run_with_mods(
     printer.drain(&host, 0, &mut report);
 
     let world_ready = |host: &ScriptHost, natives: &NativePluginManager| {
+        host.begin_world_ready();
         let mut ctx = HookContext::new(HookPoint::WorldReady);
         host.dispatch_hook(&HookPoint::WorldReady, &mut ctx);
         let _ = host.dispatch_lifecycle_global("on_world_ready", None);
@@ -967,13 +1013,18 @@ fn run_with_mods(
 
     let mut frame: u64 = 0;
     if let Some(ref rb) = replay_bridge {
-        for step in rb.replay_steps() {
+        let mut steps = rb.replay_steps().iter().peekable();
+        while let Some(step) = steps.next() {
             match step {
                 fablex_bridge_api::ReplayStep::Lifecycle { frame: f, stage } => {
                     current_frame_num.store(*f, std::sync::atomic::Ordering::Release);
                     match stage.as_str() {
                         "on_init" => {
                             let _ = host.dispatch_lifecycle_global("on_init", None);
+                            // Recording drains Lua and native lines together after pre-init.
+                            if mock_replay.is_some() {
+                                continue;
+                            }
                         }
                         "on_world_pre_init" => {
                             let _ = host.dispatch_lifecycle_global("on_world_pre_init", None);
@@ -985,6 +1036,9 @@ fn run_with_mods(
                         }
                         "on_shutdown" => {
                             let _ = host.dispatch_lifecycle_global("on_shutdown", None);
+                            if mock_replay.is_some() {
+                                printer.drain(&host, *f, &mut report);
+                            }
                             natives.unload_all();
                         }
                         _ => {}
@@ -996,6 +1050,9 @@ fn run_with_mods(
                     dt_seconds,
                 } => {
                     frame = *f;
+                    if let Some(session) = &mock_replay {
+                        session.calls.set_frame(frame);
+                    }
                     current_frame_num.store(frame, std::sync::atomic::Ordering::Release);
                     let fr = host.run_frame(*dt_seconds);
                     for ev in &fr.events {
@@ -1004,6 +1061,13 @@ fn run_with_mods(
                         }
                     }
                     natives.tick_all(*dt_seconds);
+                    // A ready hook on this frame runs before the recording flushes logs.
+                    if mock_replay.is_some()
+                        && matches!(steps.peek(),
+                        Some(fablex_bridge_api::ReplayStep::Lifecycle {stage, ..}) if stage == "on_world_ready")
+                    {
+                        continue;
+                    }
                     printer.drain(&host, frame, &mut report);
                 }
                 fablex_bridge_api::ReplayStep::ExternalEvent {
@@ -1145,6 +1209,14 @@ fn run_with_mods(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
 
+    if let (Some(session), Some(archive)) = (&mock_replay, &loaded_repro) {
+        if let Err(reason) = session.verify(archive, &report) {
+            let msg = format!("mock replay diverged: {reason}");
+            eprintln!("  error  {msg}");
+            report.errors.push(msg);
+        }
+    }
+
     if let (Some(ref out_repro), Some(ref sink)) = (&options.record_repro, &recording_sink) {
         let mut load_order = Vec::with_capacity(mods.len());
         for m in &mods {
@@ -1178,13 +1250,15 @@ fn run_with_mods(
             load_order,
             files: Vec::new(),
         };
+        let bridge_jsonl = sink.to_jsonl();
+        let settings = repro::settings(&bridge_jsonl, &initial_cosave_bytes, &report);
         if let Err(err) = crate::flight_recorder::pack_repro_zip(
             out_repro,
             manifest,
-            &sink.to_jsonl(),
+            &bridge_jsonl,
             &initial_cosave_bytes,
             &log_jsonl,
-            "",
+            &settings,
             None,
         ) {
             let msg = format!("failed writing repro '{}': {err}", out_repro.display());
@@ -1671,6 +1745,285 @@ mod tests {
         );
     }
 
+    fn record_mock(inputs: &[PathBuf], archive: &Path, frames: u32) -> MockReport {
+        let report = run(&MockOptions {
+            inputs: inputs.to_vec(),
+            frames,
+            seed: Some(315),
+            record_repro: Some(archive.to_path_buf()),
+            ..MockOptions::default()
+        });
+        assert!(report.passed(), "{:?}", report.errors);
+        report
+    }
+
+    fn replay_mock(inputs: &[PathBuf], archive: &Path) -> MockReport {
+        run(&MockOptions {
+            inputs: inputs.to_vec(),
+            repro: Some(archive.to_path_buf()),
+            ..MockOptions::default()
+        })
+    }
+
+    fn assert_same_mock_session(recorded: &MockReport, replay: &MockReport) {
+        assert!(replay.passed(), "{:?}", replay.errors);
+        assert_eq!(replay.frames, recorded.frames);
+        assert_eq!(replay.logs, recorded.logs);
+        assert_eq!(replay.final_cosave_bytes, recorded.final_cosave_bytes);
+        assert_eq!(replay.event_log, recorded.event_log);
+        assert_eq!(replay.supervisor_events, recorded.supervisor_events);
+    }
+
+    fn write_mock_archive(path: &Path, archive: &crate::flight_recorder::LoadedRepro) {
+        crate::flight_recorder::pack_repro_zip(
+            path,
+            archive.manifest.clone(),
+            &archive.bridge_jsonl,
+            &archive.cosave_bytes,
+            &archive.log_jsonl,
+            &archive.settings_toml,
+            None,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn mock_replay_restores_domains_for_the_example_session_and_legacy_archives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("examples.fablex-repro");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let inputs =
+            ["first-lua-mod", "lua-timers-and-saves", "lua-npc-inspector"].map(|id| root.join(id));
+        let recorded = record_mock(&inputs, &archive, 600);
+        assert_eq!(recorded.frames, 600);
+        assert!(recorded.logs.iter().any(|l| l.message.contains(" rep=")));
+        assert!(recorded
+            .logs
+            .iter()
+            .all(|l| !l.message.contains("domain unavailable")));
+        assert_same_mock_session(&recorded, &replay_mock(&inputs, &archive));
+        let mut legacy = crate::flight_recorder::load_repro_zip(&archive).unwrap();
+        assert!(legacy.settings_toml.contains("fablex.mock/1"));
+        legacy.settings_toml.clear();
+        write_mock_archive(&archive, &legacy);
+        assert_same_mock_session(&recorded, &replay_mock(&inputs, &archive));
+    }
+
+    #[test]
+    fn mock_replay_registers_content_and_spawns_the_player() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("fixture.fablex-repro");
+        let probe = lua_mod(
+            tmp.path(),
+            "fixture_probe",
+            r#"
+            for _, name in ipairs({"character","ui","economy","npc_social","combat","world"}) do
+                assert(fablex.mod.has_domain(name), name)
+            end
+            assert(fablex.actors.player())
+            assert(fablex.content.is_available())
+            local id = "flame-sword:flame_sword"
+            assert(fablex.content.get(id))
+            local found = false
+            for _, item in ipairs(fablex.inventory.known_items()) do
+                if item == id then found = true end
+            end
+            assert(found)
+            fablex.log.info("fixture ready")
+        "#,
+        );
+        let inputs = [
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/new-item"),
+            probe,
+        ];
+        let recorded = record_mock(&inputs, &archive, 3);
+        assert!(recorded
+            .logs
+            .iter()
+            .any(|l| l.message.contains("fixture ready")));
+        assert_same_mock_session(&recorded, &replay_mock(&inputs, &archive));
+    }
+
+    #[test]
+    fn mock_replay_preserves_unknown_id_diagnostics_and_refused_actuators() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("negative.fablex-repro");
+        let script = r#"
+            function on_world_ready()
+                local id = "fable:missing_fixture"
+                local ok, message = pcall(fablex.inventory.get_count, id)
+                assert(not ok)
+                fablex.log.info(tostring(message))
+                ok, message = pcall(fablex.stats.get, id)
+                assert(not ok)
+                fablex.log.info(tostring(message))
+                fablex.log.info(fablex.act.spawn_item(id, 1).status)
+                fablex.log.info(fablex.act.modify_stat(id, 2).status)
+            end
+        "#;
+        let inputs = [lua_mod(tmp.path(), "negative", script)];
+        let recorded = record_mock(&inputs, &archive, 2);
+        for kind in ["item", "stat"] {
+            let expected = format!(
+                "unknown {kind} ID 'fable:missing_fixture' (not in the ID table for this build)"
+            );
+            assert!(recorded.logs.iter().any(|l| l.message.contains(&expected)));
+        }
+        assert_eq!(
+            recorded
+                .logs
+                .iter()
+                .filter(|l| l.message == "refused")
+                .count(),
+            2
+        );
+        assert_same_mock_session(&recorded, &replay_mock(&inputs, &archive));
+        let mut legacy = crate::flight_recorder::load_repro_zip(&archive).unwrap();
+        legacy.settings_toml.clear();
+        write_mock_archive(&archive, &legacy);
+        assert_same_mock_session(&recorded, &replay_mock(&inputs, &archive));
+        std::fs::write(
+            inputs[0].join("scripts/init.lua"),
+            script.replace("missing_fixture", "other_fixture"),
+        )
+        .unwrap();
+        let changed = replay_mock(&inputs, &archive);
+        assert!(
+            changed.errors.iter().any(|e| e.contains("calls diverged")),
+            "{:?}",
+            changed.errors
+        );
+    }
+
+    #[test]
+    fn mock_replay_round_trips_fractional_health_and_checks_one_ulp_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("fractional.fablex-repro");
+        let script = r#"
+            function on_world_ready()
+                for i = 1, 150 do
+                    local v = 10 + i / 997
+                    fablex.player.set_health(v)
+                    assert(fablex.player.get_health() == v, "roundtrip health changed")
+                end
+                fablex.log.info("decimal values passed")
+            end
+        "#;
+        let inputs = [lua_mod(tmp.path(), "fractional", script)];
+        let recorded = record_mock(&inputs, &archive, 2);
+        assert!(recorded
+            .logs
+            .iter()
+            .any(|l| l.message == "decimal values passed"));
+        assert_same_mock_session(&recorded, &replay_mock(&inputs, &archive));
+
+        // All values are in [8, 16). Advancing the request by one binary64
+        // step must fail even though the archived response still satisfies Lua.
+        std::fs::write(
+            inputs[0].join("scripts/init.lua"),
+            script.replace("set_health(v)", "set_health(v + 2^-49)"),
+        )
+        .unwrap();
+        let changed = replay_mock(&inputs, &archive);
+        assert!(
+            changed.errors.iter().any(|e| e.contains("calls diverged")),
+            "{:?}",
+            changed.errors
+        );
+    }
+
+    #[test]
+    fn mock_replay_rejects_divergent_requests_and_results_even_when_lua_ignores_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("calls.fablex-repro");
+        let original = r#"
+            fablex.player.set_health(70)
+            fablex.act.adjust_gold(2, "probe:change")
+            fablex.cosave.set("marker", 1)
+            fablex.events.emit("probe:sample", { value = 4 })
+        "#;
+        let inputs = [lua_mod(tmp.path(), "probe", original)];
+        let recorded = record_mock(&inputs, &archive, 2);
+        assert_same_mock_session(&recorded, &replay_mock(&inputs, &archive));
+        for (old, new, expected) in [
+            ("set_health(70)", "set_health(60)", "calls diverged"),
+            ("adjust_gold(2", "adjust_gold(3", "calls diverged"),
+            ("fablex.player.set_health(70)", "", "unconsumed"),
+            (
+                "set_health(70)",
+                "set_health(70); pcall(fablex.player.get_health)",
+                "calls diverged",
+            ),
+            ("marker\", 1", "marker\", 2", "final co-save"),
+            ("value = 4", "value = 5", "event log"),
+        ] {
+            std::fs::write(
+                inputs[0].join("scripts/init.lua"),
+                original.replace(old, new),
+            )
+            .unwrap();
+            let report = replay_mock(&inputs, &archive);
+            assert!(
+                report.errors.iter().any(|e| e.contains(expected)),
+                "{expected}: {:?}",
+                report.errors
+            );
+        }
+    }
+
+    #[test]
+    fn mock_replay_rejects_corrupt_evidence_unknown_profiles_and_canary_output() {
+        let tmp = tempfile::tempdir().unwrap();
+        let archive = tmp.path().join("evidence.fablex-repro");
+        let inputs = [lua_mod(
+            tmp.path(),
+            "evidence",
+            r#"fablex.log.info("expected")"#,
+        )];
+        record_mock(&inputs, &archive, 1);
+        let canary = tmp.path().join("canary.json");
+        let rejected = run(&MockOptions {
+            inputs: inputs.to_vec(),
+            repro: Some(archive.clone()),
+            canary_out: Some(canary.clone()),
+            ..MockOptions::default()
+        });
+        assert!(!rejected.passed());
+        assert!(!canary.exists());
+        let mut evidence = crate::flight_recorder::load_repro_zip(&archive).unwrap();
+        let settings = evidence.settings_toml.clone();
+        evidence.settings_toml = settings.replace("fablex.mock/1", "fablex.mock/99");
+        write_mock_archive(&archive, &evidence);
+        assert!(!replay_mock(&inputs, &archive).passed());
+        evidence.settings_toml = settings;
+        evidence.log_jsonl.clear();
+        write_mock_archive(&archive, &evidence);
+        assert!(!replay_mock(&inputs, &archive).passed());
+        evidence.settings_toml.clear();
+        let mut records = fablex_bridge_api::parse_flight_records(&evidence.bridge_jsonl).unwrap();
+        let frame = records
+            .iter_mut()
+            .find(|r| matches!(r.event, fablex_bridge_api::BridgeEvent::Frame { .. }))
+            .unwrap();
+        frame.event = fablex_bridge_api::BridgeEvent::Frame { dt_seconds: -1.0 };
+        evidence.bridge_jsonl = fablex_bridge_api::encode_flight_records(&records);
+        write_mock_archive(&archive, &evidence);
+        let invalid = replay_mock(&inputs, &archive);
+        assert!(invalid
+            .errors
+            .iter()
+            .any(|e| e.contains("invalid mock frame")));
+        records[1].seq += 1;
+        evidence.bridge_jsonl = fablex_bridge_api::encode_flight_records(&records);
+        write_mock_archive(&archive, &evidence);
+        let invalid = replay_mock(&inputs, &archive);
+        assert!(invalid.errors.iter().any(|e| e.contains("sequence")));
+        evidence.bridge_jsonl.clear();
+        write_mock_archive(&archive, &evidence);
+        let invalid = replay_mock(&inputs, &archive);
+        assert!(invalid.errors.iter().any(|e| e.contains("header")));
+    }
+
     #[test]
     fn f77_600_frame_recorded_session_replays_to_identical_events_cosave_and_supervisor() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1748,7 +2101,7 @@ mod tests {
             rec_report.supervisor_events
         );
 
-        // Replay the `.fablex-repro` file without touching MockEngineBridge.
+        // Replay gameplay responses from the archive against a fresh mock fixture.
         let replay_report = run(&MockOptions {
             inputs: vec![mods_root],
             repro: Some(repro_path),

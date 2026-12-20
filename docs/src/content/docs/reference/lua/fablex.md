@@ -65,7 +65,7 @@ end
 ## `fablex.after`
 
 ```text
-fablex.after(seconds, callback) -> id: integer
+fablex.after(seconds, callback, scope?) -> id: integer
 ```
 
 Runs `callback` once, `seconds` of game time from now (at the earliest next frame). Counts toward this mod's per-frame budget when it runs.
@@ -74,21 +74,22 @@ Runs `callback` once, `seconds` of game time from now (at the earliest next fram
 | :--- | :--- | :--- |
 | `seconds` | `number` | 0 to 31536000 |
 | `callback` | `fun()` |  |
+| `scope` | `"session"\|"world"` | optional; Session (default) lasts until VM replacement or unload. World work also ends on load or a new world. |
 
 **Returns:** `integer` id (pass to `fablex.cancel`)
 
-**Errors:** Raises an error if `seconds` is negative, not a number or above 31536000, or if the mod already has too many pending timers and tasks.
+**Errors:** Raises an error if `seconds` is negative, not a number or above 31536000, if scope is neither `"world"` nor `"session"`, or if the mod already has too many pending timers and tasks.
 
 ```lua
 fablex.after(5, function()
-  fablex.log.info("five seconds of game time have passed")
-end)
+  fablex.log.info("five seconds in the same world")
+end, "world")
 ```
 
 ## `fablex.every`
 
 ```text
-fablex.every(seconds, callback) -> id: integer
+fablex.every(seconds, callback, scope?) -> id: integer
 ```
 
 Runs `callback` every `seconds` of game time (0 = every frame), at most once per frame.
@@ -97,6 +98,7 @@ Runs `callback` every `seconds` of game time (0 = every frame), at most once per
 | :--- | :--- | :--- |
 | `seconds` | `number` | 0 to 31536000 |
 | `callback` | `fun()` |  |
+| `scope` | `"session"\|"world"` | optional; Session (default) lasts until VM replacement or unload. World work also ends on load or a new world. |
 
 **Returns:** `integer` id (pass to `fablex.cancel`)
 
@@ -105,13 +107,13 @@ Runs `callback` every `seconds` of game time (0 = every frame), at most once per
 ```lua
 local id = fablex.every(1, function()
   fablex.log.debug("one second tick")
-end)
+end, "session")
 ```
 
 ## `fablex.task`
 
 ```text
-fablex.task(fn) -> id: integer
+fablex.task(fn, scope?) -> id: integer
 ```
 
 Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one.
@@ -119,10 +121,11 @@ Starts `fn` as a frame task: a coroutine resumed once per frame, from the next f
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
 | `fn` | `fun()` |  |
+| `scope` | `"session"\|"world"` | optional; Session (default) lasts until VM replacement or unload. World work also ends on load or a new world. |
 
 **Returns:** `integer` id (pass to `fablex.cancel`)
 
-**Errors:** Raises an error if the mod already has too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`).
+**Errors:** Raises an error for an invalid scope or too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`).
 
 ```lua
 fablex.task(function()
@@ -130,7 +133,7 @@ fablex.task(function()
     fablex.log.info("step " .. i)
     fablex.yield() -- continue next frame
   end
-end)
+end, "world")
 ```
 
 ## `fablex.cancel`

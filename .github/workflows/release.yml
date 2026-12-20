@@ -156,7 +156,7 @@ jobs:
           & _stage_win64/bin/fablex.exe addrlib validate data/addrlib/fablex-ids.json
           if ($LASTEXITCODE -ne 0) { throw "data/addrlib/fablex-ids.json failed validation" }
           Copy-Item data/addrlib/fablex-ids.json "$runtimeStage/FableExtMods/_bin/fablex-ids.bundled.json" -Force
-          $doctorCmd = "@echo off`r`nrem FableExt doctor: checks this install and explains what is wrong. It only reads files.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
+          $doctorCmd = "@echo off`r`nrem Doctor creates _config\fablex.toml if missing. Use fablex doctor --read-only to check without changes.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Run-FableExt-Doctor.cmd"), $doctorCmd, [System.Text.UTF8Encoding]::new($false))
           $safeModeCmd = "@echo off`r`nrem Enables FableExt boot safe mode (no mods) for your NEXT game launch only.`r`nif not exist `"%~dp0_config`" mkdir `"%~dp0_config`"`r`n> `"%~dp0_config\safe_mode_once`" echo no_mods`r`necho FableExt safe mode is armed for your NEXT game launch only.`r`necho FableExt will start and write logs, but load zero mods.`r`necho The launch after that will load your mods normally again.`r`necho.`r`npause`r`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Start-FableExt-SafeMode.cmd"), $safeModeCmd, [System.Text.UTF8Encoding]::new($false))
@@ -178,9 +178,17 @@ jobs:
           "@
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods/_config").Path "fablex.example.toml"), $fablexExampleToml + "`n", $utf8NoBom)
 
+          $table = Get-Content -Raw data/addrlib/fablex-ids.json | ConvertFrom-Json -AsHashtable
+          $buildNote = if (!$table.ids.Count -or !$table.builds.Count) {
+            "PREVIEW ONLY. The ID table is empty. No game build is supported by this package."
+          } else {
+            "Run FableExt Doctor to check whether this ID table covers your game build."
+          }
           $installTxt = @"
           FableExt ($tag) - Windows x64 Runtime Installation
           ==================================================
+
+          $buildNote
 
           1. Windows (Steam):
              Extract the contents of this archive directly into your Fable game root
@@ -195,9 +203,8 @@ jobs:
              FableExtMods\_config\fablex.toml from the defaults if it does not exist yet.
              Updating FableExt never overwrites your fablex.toml or mods.
 
-             The ID table for the current game build is included, so this is the only
-             download you need. After a game update, install the newest separate ID table
-             (fablex-ids-<game build>.zip) the same way; it overrides the included one.
+             After a game update, check for a matching ID table. Extract the new table
+             (fablex-ids-<game build>.zip) the same way. FableExt uses the newer table.
 
              Fallback proxy: ONLY if version.dll conflicts with another wrapper, remove
              version.dll and copy fallback-winhttp\winhttp.dll next to Fable.exe instead.
@@ -218,7 +225,8 @@ jobs:
           4. Something not working?
              Double-click FableExtMods\Run-FableExt-Doctor.cmd. It checks the install
              (proxy DLL, missing files, game version, mod folders, last start's log and
-             crash reports) and says what to fix. It only reads files. "fablex explain
+             crash reports) and creates _config\fablex.toml if missing. Run
+             "fablex doctor --read-only" to leave files untouched. "fablex explain
              FX-E304" (any code) explains a code from a log or a mod manager.
 
           5. Safe-Mode & Recon Mode:
@@ -247,12 +255,8 @@ jobs:
           # 2. SDK & CLI bundle
           Copy-Item _stage_win64/bin/fablex.exe "$sdkStage/fablex.exe" -Force
           Copy-Item _stage_win64/bin/fablex-mock.exe "$sdkStage/fablex-mock.exe" -Force
-          Copy-Item -Recurse sdk-types "$sdkStage/sdk-types" -Force
-          Copy-Item -Recurse schemas "$sdkStage/schemas" -Force
-          if (Test-Path "examples") {
-            Copy-Item -Recurse examples "$sdkStage/examples" -Force
-          }
-          Copy-Item README.md "$sdkStage/README.md" -Force
+          python scripts/release/stage_rust_sdk.py "$sdkStage"
+          if ($LASTEXITCODE -ne 0) { throw "SDK source staging failed" }
           Copy-Item $licenseFiles "$sdkStage/" -Force
 
           Write-BinarySums $sdkStage "SHA256SUMS.txt"
@@ -304,6 +308,10 @@ jobs:
             "INSTALL.txt"
           )
           Assert-ZipEntries $sdkZip @(
+            "Cargo.toml",
+            "crates/fablex-abi/Cargo.toml",
+            "crates/fablex-sdk/Cargo.toml",
+            "crates/fablex-bridge-api/Cargo.toml",
             "fablex.exe",
             "fablex-mock.exe",
             "sdk-types/fablex_sdk.h",
@@ -317,6 +325,25 @@ jobs:
             "THIRD-PARTY-NOTICES.html",
             "README.md"
           )
+          # Check the extracted distribution outside the checkout so Cargo cannot
+          # accidentally resolve a missing SDK crate from the parent workspace.
+          $smoke = Join-Path $env:RUNNER_TEMP "SDK smoke $([guid]::NewGuid())"
+          $sdk = Join-Path $smoke "extracted"
+          Expand-Archive -LiteralPath $sdkZip -DestinationPath $sdk
+          # Cargo discovers .cargo/config.toml from the caller's working directory.
+          Push-Location -LiteralPath $sdk
+          try {
+            & "$sdk/fablex.exe" new demo --lang rust --sdk-path $sdk --dir $smoke
+            if ($LASTEXITCODE -ne 0) { throw "Extracted SDK could not scaffold a Rust mod" }
+            cargo metadata --offline --no-deps --format-version 1 --manifest-path "$sdk/Cargo.toml" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Invalid SDK workspace" }
+            foreach ($project in @("$sdk/examples/first-rust-mod", "$sdk/examples/hero-morph-unlocker", "$smoke/demo")) {
+              cargo check --offline --all-targets --target-dir "$smoke/build" --manifest-path "$project/Cargo.toml"
+              if ($LASTEXITCODE -ne 0) { throw "Extracted SDK check failed in $project" }
+            }
+          } finally {
+            Pop-Location
+          }
           Assert-ZipEntries $mo2Zip @(
             "fablex/game_fable.py",
             "fablex/fablex_mo2_sync.py",
