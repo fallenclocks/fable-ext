@@ -4014,37 +4014,39 @@ fn materialize_cache_and_vfs(
     fs::create_dir_all(&cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
 
     let mut content_cache = crate::content_cache::ContentCache::open_for_boot(&cache_dir);
-    let codecs = DataCodecRegistry::default();
-    let fablex_version = env!("CARGO_PKG_VERSION");
-
-    // Every override goes into one batch: the bridge rebuilds its redirect index once, so
-    // boot time grows linearly with the number of replaced files. Patched documents come
-    // first and asset layers after them, so an asset layer for the same path wins.
-    let mut mounts: Vec<(VPath, OverrideSource)> = Vec::with_capacity(patched_docs.len());
-    for (vpath, doc) in patched_docs {
-        let doc_json =
-            serde_json::to_vec(doc).map_err(|e| format!("hash patched doc '{vpath}': {e}"))?;
-        let doc_digest = crate::content_cache::blake3_hex(&doc_json);
+    // The scene has replaced only the winning authored source. Cache the exact encoded
+    // bytes (including container metadata) before the normal breaker and validation pass.
+    let mut active_layers: Vec<_> = vfs.active_overrides().into_iter().cloned().collect();
+    let mut mounts = Vec::with_capacity(active_layers.len());
+    for layer in &mut active_layers {
+        let OverrideSource::InMemory {
+            bytes,
+            spill: fablex_bridge_api::SpillPolicy::Allowed,
+        } = &layer.source
+        else {
+            continue;
+        };
+        if !patched_docs.contains_key(&layer.vpath) {
+            continue;
+        }
+        let vpath = layer.vpath.as_str();
         let key = crate::content_cache::compute_cache_key(
             crate::content_cache::CachedKind::AuthoredDoc,
-            vpath.as_str(),
-            &[(vpath.as_str().to_owned(), doc_digest)],
+            vpath,
+            &[(vpath.to_owned(), crate::content_cache::blake3_hex(bytes))],
             load_order,
-            fablex_version,
+            env!("CARGO_PKG_VERSION"),
             build_identity,
         );
-        // Content-addressed object under `_runtime/cache/objects/` (F-70): verified on read,
-        // rebuilt automatically if corrupted, never stores game-derived decrypted bytes (D11).
-        let (_bytes, obj_path, _hit) = content_cache.get_or_build(
+        let (_, path, _) = content_cache.get_or_build(
             &key,
-            vpath.as_str(),
+            vpath,
             crate::content_cache::CachedKind::AuthoredDoc,
-            || codecs.encode(vpath, doc),
+            || Ok(bytes.to_vec()),
         )?;
-        mounts.push((vpath.clone(), OverrideSource::FilePath(obj_path)));
+        layer.source = OverrideSource::FilePath(path);
     }
 
-    let active_layers = vfs.active_overrides();
     // Digest all VFS override sources through the metadata-backed memo (warm boot reads
     // file metadata only) and evaluate the F-72 asset breaker before mounting.
     let mut candidates = Vec::with_capacity(active_layers.len());

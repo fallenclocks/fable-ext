@@ -73,6 +73,37 @@ pub struct SceneCheckOutcome {
 /// `PatchEngine`) over `mods_dir`, returning a complete [`SceneCheckOutcome`].
 #[must_use]
 pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneCheckOutcome {
+    check_with_authored_assets(mods_dir, options, |_, _| None)
+}
+
+/// A decoded mod asset and an encoder retaining its original container layout.
+pub struct AuthoredBase {
+    /// Typed base for concrete selector and arithmetic checks.
+    pub document: DataDocument,
+    /// Encodes a complete successful patch result using the same container.
+    pub encode: Box<AuthoredEncoder>,
+}
+
+impl std::fmt::Debug for AuthoredBase {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthoredBase")
+            .field("document", &self.document)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Deterministic writer retaining the decoded asset's metadata for failure diagnosis.
+pub type AuthoredEncoder = dyn Fn(&DataDocument) -> Result<Vec<u8>, String>;
+
+/// Checks a scene with an optional codec for mod-authored whole-file winners.
+/// Return `None` for unsupported formats. Explicit analysis bases take precedence.
+/// Only the winning file is replaced, in place, after successful patching and encoding.
+#[must_use]
+pub fn check_with_authored_assets(
+    mods_dir: &Path,
+    options: &SceneCheckOptions,
+    decode: impl Fn(&str, &Path) -> Option<Result<AuthoredBase, String>>,
+) -> SceneCheckOutcome {
     let parse_opts = ManifestParseOptions {
         runtime_mode: options.runtime_manifest_mode,
         fablex_version: options.fablex_version.clone(),
@@ -315,11 +346,60 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
     let mut patched_documents = BTreeMap::new();
 
     for (target_vpath, mod_patches) in &patches_by_target {
-        let result = if let Some(base_doc) = options.base_documents.get(target_vpath) {
+        let target_start = diagnostics.len();
+        let explicit = options.base_documents.get(target_vpath);
+        let mut patches = mod_patches.as_slice();
+        let mut authored = None;
+        if let (None, Some(layer)) = (explicit, vfs.resolve(target_vpath)) {
+            let rank = load_rank[layer.mod_id.as_str()];
+            let first = patches.partition_point(|p| load_rank[p.mod_id.as_str()] < rank);
+            if let (Some(_), OverrideSource::FilePath(path)) = (patches.get(first), &layer.source) {
+                if let Some(decoded) = decode(target_vpath.as_str(), path) {
+                    // A rejected base gets no concrete pass, so retain every exclusive
+                    // conflict. Otherwise the concrete suffix reports its own claims.
+                    let rejected = decoded.is_err();
+                    if first > 0 || rejected {
+                        let all = PatchEngine::simulate_without_base(
+                            target_vpath,
+                            mod_patches,
+                            &loaded_mods,
+                            options.game_build.as_deref(),
+                        );
+                        diagnostics.extend(all.diagnostics.into_iter().filter(|d| {
+                            d.code == ErrorCode::FxE209
+                                && (rejected
+                                    || d.mods.iter().any(|id| load_rank[id.as_str()] < rank))
+                        }));
+                    }
+                    match decoded {
+                        Ok(base) => {
+                            authored = Some(base);
+                            patches = &patches[first..];
+                        }
+                        Err(reason) => {
+                            diagnostics.push(
+                                Diagnostic::new(
+                                    ErrorCode::FxE203,
+                                    Severity::Error,
+                                    format!("Cannot decode authored asset '{target_vpath}'"),
+                                    vec![layer.mod_id.clone()],
+                                    reason,
+                                    "Repair or remove the invalid whole-file asset.",
+                                )
+                                .with_location(path.display().to_string()),
+                            );
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let base = explicit.or_else(|| authored.as_ref().map(|a| &a.document));
+        let result = if let Some(base_doc) = base {
             PatchEngine::apply_to_document(
                 target_vpath,
                 base_doc,
-                mod_patches,
+                patches,
                 &loaded_mods,
                 options.game_build.as_deref(),
             )
@@ -332,10 +412,44 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
             )
         };
         diagnostics.extend(result.diagnostics);
+        let failed = diagnostics[target_start..]
+            .iter()
+            .any(|d| d.severity == Severity::Error);
+        traces.insert(target_vpath.clone(), result.provenance);
         if let Some(patched) = result.document {
+            if let Some(authored) = authored {
+                // Skipped or idempotent operations must leave the file byte-for-byte intact.
+                if failed || patched == authored.document {
+                    continue;
+                }
+                match (authored.encode)(&patched) {
+                    Ok(bytes) => {
+                        if let Some(layer) = vfs.resolve_mut(target_vpath) {
+                            layer.source = OverrideSource::in_memory(bytes);
+                        }
+                    }
+                    Err(reason) => {
+                        diagnostics.push(Diagnostic::new(
+                            ErrorCode::FxE203,
+                            Severity::Error,
+                            format!("Cannot encode patched asset '{target_vpath}'"),
+                            failing_writer(
+                                target_vpath,
+                                &authored,
+                                patches,
+                                &loaded_mods,
+                                options.game_build.as_deref(),
+                                &reason,
+                            ),
+                            reason,
+                            "Review patch values and the target format's limits.",
+                        ));
+                        continue;
+                    }
+                }
+            }
             patched_documents.insert(target_vpath.clone(), patched);
         }
-        traces.insert(target_vpath.clone(), result.provenance);
     }
 
     let report = CheckReport::from_parts(solved.load_order_ids, diagnostics, options.strict)
@@ -361,6 +475,50 @@ pub fn check_mods_dir(mods_dir: &Path, options: &SceneCheckOptions) -> SceneChec
         spatial_deltas: spatial.registry,
         quest_graphs: quests.registry,
     }
+}
+
+// Only on encode failure. Bisect adjacent prefixes with different outcomes, using the
+// same decoded base and phase ordering. A skipped or idempotent contribution cannot
+// introduce the error. Superseded writes can make failures non-monotonic, so verify
+// the complete composition without the suspect before blaming a mod. If ambiguous,
+// leave the error unattributed and keep the original asset. O(log n) extra replays.
+fn failing_writer(
+    target: &VPath,
+    base: &AuthoredBase,
+    patches: &[ModPatch],
+    loaded: &BTreeSet<String>,
+    build: Option<&str>,
+    reason: &str,
+) -> Option<String> {
+    let replay = |subset: &[ModPatch]| {
+        let result = PatchEngine::apply_to_document(target, &base.document, subset, loaded, build);
+        if result
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error)
+        {
+            return None;
+        }
+        Some((base.encode)(&result.document?).map(|_| ()))
+    };
+    (base.encode)(&base.document).map(|_| ()).ok()?;
+    let (mut good, mut bad) = (0, patches.len());
+    while bad - good > 1 {
+        let mid = good + (bad - good) / 2;
+        match replay(&patches[..mid])? {
+            Ok(()) => good = mid,
+            Err(err) if err == reason => bad = mid,
+            Err(_) => return None,
+        }
+    }
+    let suspect = &patches.get(good)?.mod_id;
+    let remaining: Vec<_> = patches
+        .iter()
+        .filter(|p| p.mod_id != *suspect)
+        .cloned()
+        .collect();
+    replay(&remaining)?.ok()?;
+    Some(suspect.clone())
 }
 
 pub(crate) fn collect_files_sorted(root: &Path) -> Vec<PathBuf> {

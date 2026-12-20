@@ -457,6 +457,312 @@ mod tests {
     }
 
     #[test]
+    fn stage0_serves_later_patch_over_earlier_bxml_asset() {
+        check_stage0_bxml("fablex");
+    }
+
+    #[test]
+    fn sledgehammer_stage0_serves_later_patch_over_earlier_bxml_asset() {
+        check_stage0_bxml("sledgehammer");
+    }
+
+    fn check_stage0_bxml(runtime_name: &'static str) {
+        use fablex_bridge_api::VPath;
+        use fablex_scene::{check_mods_dir, DataDocument, DataNode, SceneCheckOptions, TypedValue};
+
+        run_isolated(&format!("stage_bxml_{runtime_name}"), move || {
+            const TARGET: &str = "Media/Data/Prices.bxml";
+            let tmp = tempdir().unwrap();
+            let mods = tmp.path().join("FableExtMods");
+            fs::create_dir_all(mods.join("_config")).unwrap();
+            fs::write(
+                mods.join("_config/fablex.toml"),
+                format!(
+                    "[core]\nruntime = \"{runtime_name}\"\n[boot]\nstage1_fallback_seconds = 0\n"
+                ),
+            )
+            .unwrap();
+            let base = mods.join("base_prices");
+            write_manifest(
+                &base,
+                "base_prices",
+                serde_json::json!({"tiers": {"assets": true}}),
+            );
+            let mut root = DataNode::new("Prices");
+            root.attributes.insert("cost".into(), TypedValue::I32(10));
+            let mut authored =
+                fablex_bxml::data_to_bxml_document(&DataDocument::new(root)).unwrap();
+            authored.root_flag = 7;
+            authored.string_order = vec!["cost".into(), "Prices".into(), "10".into()];
+            let raw = authored.to_bytes().unwrap();
+            fs::create_dir_all(base.join("assets/Media/Data")).unwrap();
+            let original = base.join("assets").join(TARGET);
+            fs::write(&original, &raw).unwrap();
+
+            let patch = mods.join("adjust_prices");
+            write_manifest(
+                &patch,
+                "adjust_prices",
+                serde_json::json!({
+                    "dependencies": {"base_prices": ">=1.0.0"},
+                    "tiers": {
+                        "patches": ["patches/prices.patch.json"],
+                        "plugins": ["plugins/invalid.dll"]
+                    }
+                }),
+            );
+            // Stage 0 can compose the patch. Only Stage 1 tries to load this plugin.
+            fs::create_dir_all(patch.join("plugins")).unwrap();
+            fs::write(patch.join("plugins/invalid.dll"), b"not a library").unwrap();
+            fs::create_dir_all(patch.join("patches")).unwrap();
+            fs::write(
+                patch.join("patches/prices.patch.json"),
+                serde_json::json!({
+                    "schema_version": 1,
+                    "target": TARGET,
+                    "operations": [{
+                        "op": "add", "path": "Prices/@cost", "value": 5, "value_type": "i32"
+                    }]
+                })
+                .to_string(),
+            )
+            .unwrap();
+
+            // Control: the same two mods compose when check receives the authored base.
+            let target = VPath::new(TARGET).unwrap();
+            let mut opts = SceneCheckOptions::default();
+            opts.base_documents.insert(
+                target.clone(),
+                fablex_bxml::bxml_to_data_document(&authored).unwrap(),
+            );
+            let checked = check_mods_dir(&mods, &opts);
+            assert_eq!(checked.report.load_order, ["base_prices", "adjust_prices"]);
+            let patched = &checked.patched_documents[&target];
+            assert_eq!(patched.root.attributes["cost"], TypedValue::I32(15));
+            let expected = fablex_bxml::data_to_bxml_document_with_base(patched, Some(&authored))
+                .unwrap()
+                .to_bytes()
+                .unwrap();
+            assert_ne!(expected, raw);
+            // A standalone codec lacks the source container's metadata.
+            assert_ne!(
+                runtime::DataCodecRegistry::default()
+                    .encode(&target, patched)
+                    .unwrap(),
+                expected
+            );
+
+            let snapshot = || {
+                let guard = runtime::lock_runtime();
+                let rt = guard.as_ref().unwrap();
+                let served = rt.bridge.vfs().resolve_open_path(TARGET).map(fs::read);
+                (served, rt.disabled_mods.clone())
+            };
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods)).unwrap();
+            let cold = snapshot();
+            shutdown_runtime();
+
+            // Reuse the same cache, then force a real remount through plugin isolation.
+            boot_stage0(Some(&mods)).unwrap();
+            let warm = snapshot();
+            let stage1 = boot_stage1();
+            let (restored, disabled) = snapshot();
+            shutdown_runtime();
+
+            for (served, disabled) in [cold, warm] {
+                assert!(disabled.is_empty(), "{disabled:?}");
+                assert_eq!(
+                    served.expect("missing patched Prices override").unwrap(),
+                    expected
+                );
+            }
+            stage1.unwrap();
+            assert_eq!(disabled.len(), 1, "{disabled:?}");
+            assert!(disabled.contains("adjust_prices"));
+            assert_eq!(restored.expect("missing base after remount").unwrap(), raw);
+            assert_eq!(fs::read(original).unwrap(), raw);
+        });
+    }
+
+    #[test]
+    fn authored_bxml_replacement_masks_prior_edits_and_isolation_reselects_base() {
+        use fablex_bridge_api::VPath;
+        use fablex_scene::{DataDocument, DataNode, ErrorCode, SceneCheckOptions, TypedValue};
+
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path();
+        let target = VPath::new("data/prices.bxml").unwrap();
+        for (id, cost, delta) in [("first", 10, 5), ("second", 20, 2)] {
+            let dir = mods.join(id);
+            let mut extra = serde_json::json!({"tiers": {"assets": true}});
+            if id == "second" {
+                extra["dependencies"] = serde_json::json!({"first": ">=1.0.0"});
+            }
+            write_manifest(&dir, id, extra);
+            let mut root = DataNode::new("Prices");
+            root.attributes.insert("cost".into(), TypedValue::I32(cost));
+            let asset = fablex_bxml::data_to_bxml_document(&DataDocument::new(root)).unwrap();
+            fs::create_dir_all(dir.join("assets/data")).unwrap();
+            fs::write(
+                dir.join("assets/data/prices.bxml"),
+                asset.to_bytes().unwrap(),
+            )
+            .unwrap();
+            fs::create_dir_all(dir.join("patches")).unwrap();
+            fs::write(
+                dir.join("patches/prices.patch.json"),
+                serde_json::json!({
+                    "schema_version": 1, "target": target.as_str(),
+                    "operations": [{"op": "add", "path": "Prices/@cost", "value": delta, "value_type": "i32"}]
+                }).to_string(),
+            ).unwrap();
+        }
+        let opts = SceneCheckOptions {
+            strict: true,
+            ..Default::default()
+        };
+        let checked = fablex_bxml::check_mods_dir(mods, &opts);
+        assert!(!checked.report.ok);
+        assert!(checked
+            .report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == ErrorCode::FxE210));
+        assert_eq!(
+            checked.patched_documents[&target].root.attributes["cost"],
+            TypedValue::I32(22)
+        );
+
+        // A masked exclusive claim still rejects a later edit across the replacement.
+        let first = mods.join("first/patches/prices.patch.json");
+        let original_patch = fs::read(&first).unwrap();
+        let mut exclusive: serde_json::Value = serde_json::from_slice(&original_patch).unwrap();
+        exclusive["exclusive"] = true.into();
+        fs::write(&first, exclusive.to_string()).unwrap();
+        let original = mods.join("second/assets/data/prices.bxml");
+        let valid_bytes = fs::read(&original).unwrap();
+        for malformed in [false, true] {
+            if malformed {
+                fs::write(&original, b"invalid").unwrap();
+            }
+            let rejected = fablex_bxml::check_mods_dir(mods, &SceneCheckOptions::default());
+            let count = |code| {
+                rejected
+                    .report
+                    .diagnostics
+                    .iter()
+                    .filter(|d| d.code == code)
+                    .count()
+            };
+            assert_eq!(count(ErrorCode::FxE209), 1);
+            assert_eq!(count(ErrorCode::FxE203), usize::from(malformed));
+            assert!(!rejected.patched_documents.contains_key(&target));
+            assert_eq!(
+                rejected.vfs.resolve(&target).unwrap().source,
+                fablex_bridge_api::OverrideSource::FilePath(original.clone())
+            );
+        }
+        fs::write(&original, valid_bytes).unwrap();
+        fs::write(first, original_patch).unwrap();
+
+        // No effective edit: retain the exact authored file, without a cache replacement.
+        let patch = mods.join("second/patches/prices.patch.json");
+        let mut skipped: serde_json::Value =
+            serde_json::from_slice(&fs::read(&patch).unwrap()).unwrap();
+        skipped["operations"][0]["when"] = serde_json::json!({"mod_loaded": "absent"});
+        fs::write(&patch, skipped.to_string()).unwrap();
+        let checked = fablex_bxml::check_mods_dir(mods, &SceneCheckOptions::default());
+        assert!(checked.report.ok, "{:?}", checked.report.diagnostics);
+        assert_eq!(
+            checked.vfs.resolve(&target).unwrap().source,
+            fablex_bridge_api::OverrideSource::FilePath(original.clone())
+        );
+        assert!(!checked.patched_documents.contains_key(&target));
+
+        fs::write(original, b"invalid").unwrap();
+        let isolated = isolation::check_with_isolation(mods, &SceneCheckOptions::default());
+        assert_eq!(isolated.outcome.report.load_order, ["first"]);
+        assert_eq!(isolated.disabled[0].mod_id, "second");
+        assert_eq!(isolated.disabled[0].codes, ["FX-E203"]);
+        assert_eq!(
+            isolated.outcome.patched_documents[&target].root.attributes["cost"],
+            TypedValue::I32(15)
+        );
+    }
+
+    #[test]
+    fn bxml_encode_failure_isolates_only_the_effective_writer() {
+        use fablex_bridge_api::VPath;
+        use fablex_scene::{DataDocument, DataNode, SceneCheckOptions, TypedValue};
+        use serde_json::json;
+
+        let tmp = tempdir().unwrap();
+        let mods = tmp.path();
+        let base = mods.join("catalog");
+        write_manifest(&base, "catalog", json!({"tiers": {"assets": true}}));
+        let target = VPath::new("data/prices.bxml").unwrap();
+        let mut root = DataNode::new("Prices");
+        root.attributes.insert("cost".into(), TypedValue::I32(10));
+        root.attributes
+            .insert("label".into(), TypedValue::String("item".into()));
+        let asset = fablex_bxml::data_to_bxml_document(&DataDocument::new(root)).unwrap();
+        fs::create_dir_all(base.join("assets/data")).unwrap();
+        fs::write(
+            base.join("assets/data/prices.bxml"),
+            asset.to_bytes().unwrap(),
+        )
+        .unwrap();
+
+        let mut previous = "catalog";
+        for (id, op) in [
+            (
+                "skipped",
+                json!({"op":"add", "path":"Prices/@cost", "value":1,
+                "when":{"mod_loaded":"absent"}}),
+            ),
+            (
+                "same",
+                json!({"op":"set", "path":"Prices/@label", "value":"item"}),
+            ),
+            (
+                "too_long",
+                json!({"op":"set", "path":"Prices/@label", "value":"x".repeat(32768)}),
+            ),
+            (
+                "valid",
+                json!({"op":"add", "path":"Prices/@cost", "value":5, "value_type":"i32"}),
+            ),
+        ] {
+            let dir = mods.join(id);
+            write_manifest(
+                &dir,
+                id,
+                json!({"dependencies":{"catalog":">=1.0.0"}, "load_after":[previous]}),
+            );
+            fs::create_dir_all(dir.join("patches")).unwrap();
+            fs::write(
+                dir.join("patches/prices.patch.json"),
+                json!({"schema_version":1, "target":target.as_str(), "operations":[op]})
+                    .to_string(),
+            )
+            .unwrap();
+            previous = id;
+        }
+        let opts = SceneCheckOptions::default();
+        let checked = fablex_bxml::check_mods_dir(mods, &opts);
+        assert!(!checked.patched_documents.contains_key(&target));
+        let isolated = isolation::check_with_isolation(mods, &opts);
+        assert_eq!(isolated.disabled.len(), 1, "{:?}", isolated.disabled);
+        assert_eq!(isolated.disabled[0].mod_id, "too_long");
+        assert_eq!(isolated.disabled[0].codes, ["FX-E203"]);
+        assert_eq!(
+            isolated.outcome.patched_documents[&target].root.attributes["cost"],
+            TypedValue::I32(15)
+        );
+    }
+
+    #[test]
     fn mod_disabled_for_missing_ids_mounts_no_files() {
         run_isolated("stage_required_ids", || {
             let tmp = tempdir().unwrap();
