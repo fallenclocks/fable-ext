@@ -502,7 +502,15 @@ fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
     // Rust: path dependency on this checkout, cdylib named after the plugin in the manifest.
     let rust = mods_dir.join("rust-demo");
     let cargo = fs::read_to_string(rust.join("Cargo.toml")).unwrap();
-    assert!(cargo.contains("fablex-sdk = { path = '") && cargo.contains("name = \"rust_demo\""));
+    let parsed: toml::Table = toml::from_str(&cargo).unwrap();
+    assert_eq!(parsed["lib"]["name"].as_str(), Some("rust_demo"));
+    let sdk = parsed["dependencies"]["fablex-sdk"]["path"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        fs::canonicalize(sdk).unwrap(),
+        fs::canonicalize(repo_root().join("crates/fablex-sdk")).unwrap()
+    );
     let mf: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(rust.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(mf["tiers"]["plugins"][0], "plugins/rust_demo.dll");
