@@ -166,3 +166,13 @@ Before each save, FableExt drops per-actor data for actors the engine reports as
 Uninstalled mods share a separate parking budget. FableExt evicts the least recently seen first (`FX-W037`) when they exceed `[cosave].parked_bytes_max` (16 MiB by default). Setting `orphan_keep_saves` also limits how many saves their data survives (`FX-I033`). Neither limit applies to mods disabled for this save. The console’s `perf` command shows each mod’s co-save usage.
 
 The save, load and world-ready events come from three lifecycle IDs in the address library: `game.save_game`, `game.load_game` and `game.world_loaded`. When the ID table defines them for the running build, FableExt hooks those game functions itself (`FX-I060`) and applies each event on the next frame. Until then, `dev.world_ready_after_frames` stands in for world-ready on test beds. See [Lifecycle IDs](/reference/address-library/#lifecycle-ids).
+
+### Delayed saves and unknown paths
+
+If neither a load notification nor the configured save directory identifies the loaded file, FableExt detaches the previous co-save. Mods see an empty store with fresh pairing. New writes stay in memory and are discarded on the next load. FableExt pauses new co-save captures and disk saves (`FX-W060`), but previously captured snapshots can still finish. To resume, provide a save path through the bridge or configure `lifecycle.save_dir` and load a known save.
+
+If a save finishes after a load, FableExt can still pair its captured snapshot with the original save without running the new world's save callbacks or restoring old items into it. If the slot changed again, FableExt tries to keep the rejected snapshot as `<save>.fablex.pending.unread`. If a load arrives before FableExt can process a Level 0 write, it skips that capture (`FX-W060`).
+
+When a save and a subsequent load reach the same frame, only an existing snapshot can be finalized. Bridges that report only after saving should send a before-save notification to capture the outgoing world. Otherwise FableExt leaves the previous co-save untouched and reports `FX-W060`. A save after the last resolved load in the frame uses the newly loaded world.
+
+For consecutive saves with identical bytes, send a fresh before-save notification or ensure FableExt observes a new write. A completion notification alone can look like a duplicate.
