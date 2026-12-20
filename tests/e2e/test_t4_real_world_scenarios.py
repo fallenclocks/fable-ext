@@ -730,6 +730,7 @@ def test_t4_s09_astro_starlight_docs_build_links_and_cloudflare_pages_readiness(
 
 
 @pytest.mark.tier4
+@pytest.mark.serial_e2e
 def test_t4_s10_prelaunch_windows_runtime_and_ci_acceptance_pipeline(
     repo_root: Path,
     cargo_metadata: dict[str, Any],
