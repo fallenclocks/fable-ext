@@ -23,7 +23,8 @@ path = "src/bin/mock.rs"
 required-features = ["mockgame"]
 
 [features]
-mockgame = ["fablex-bridge-api/mock", "dep:clap"]
+# Recorded Lua numbers must decode to the exact f64 used by the original request.
+mockgame = ["fablex-bridge-api/mock", "dep:clap", "serde_json/float_roundtrip"]
 
 [dependencies]
 fablex-abi.workspace = true
