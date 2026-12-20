@@ -268,18 +268,18 @@ jobs:
           ruff check blender scripts/blender
           ruff format --check blender scripts/blender
 
-      - name: Resolve the newest Blender ${{ matrix.blender }} build
+      - name: Test Blender downloads offline
+        run: python -B -m unittest discover -s scripts/blender
+
+      - name: Resolve pinned Blender ${{ matrix.blender }} build
         id: blender-name
-        shell: bash
-        run: |
-          file=$(python scripts/blender/fetch_blender.py ${{ matrix.blender }} --name-only)
-          echo "file=$file" >> "$GITHUB_OUTPUT"
+        run: python scripts/blender/fetch_blender.py ${{ matrix.blender }} --pinned --name-only
 
       - name: Cache the Blender download
         uses: actions/cache@v6
         with:
-          path: ~/blender
-          key: blender-${{ steps.blender-name.outputs.file }}
+          path: ~/blender/${{ steps.blender-name.outputs.file }}
+          key: blender-archive-v2-${{ steps.blender-name.outputs.file }}-${{ steps.blender-name.outputs.sha256 }}
 
       - name: Install Blender's runtime libraries (Linux)
         if: runner.os == 'Linux'
@@ -290,7 +290,7 @@ jobs:
       - name: Download Blender ${{ matrix.blender }}
         id: blender
         shell: bash
-        run: python scripts/blender/fetch_blender.py ${{ matrix.blender }} --dest ~/blender --name "${{ steps.blender-name.outputs.file }}"
+        run: python scripts/blender/fetch_blender.py ${{ matrix.blender }} --pinned
 
       - name: Validate the extension manifest
         shell: bash

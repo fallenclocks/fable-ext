@@ -1,4 +1,4 @@
-"""Downloads and unpacks the newest release of a Blender series for CI.
+"""Downloads and unpacks a Blender release. CI uses --pinned, local runs default to newest.
 
     python scripts/blender/fetch_blender.py 4.5 --dest ~/blender
 
@@ -9,11 +9,14 @@ Prints the path of the Blender program and, on GitHub Actions, writes `exe=<path
 from __future__ import annotations
 
 import argparse
+import hashlib
+import http.client
 import os
 import re
 import shutil
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -60,21 +63,97 @@ def platform_suffix() -> str:
     raise SystemExit(f"unsupported platform {sys.platform}")
 
 
-def newest(series: str, suffix: str) -> str:
+SUFFIXES = ("linux-x64.tar.xz", "windows-x64.zip")
+
+
+def pins():
+    try:
+        import tomllib
+    except ImportError as e:
+        raise SystemExit("Blender pins require Python 3.11 or later (tomllib)") from e
+
+    with Path(__file__).with_name("releases.toml").open("rb") as f:
+        releases = tomllib.load(f)
+    if not releases:
+        raise SystemExit("empty Blender release manifest")
+    for series, record in releases.items():
+        if not (
+            re.fullmatch(r"[0-9]+\.[0-9]+", series)
+            and isinstance(record, dict)
+            and record.keys() == {"patch", *SUFFIXES}
+            and type(record["patch"]) is int
+            and record["patch"] >= 0
+            and all(
+                isinstance(record[k], str) and re.fullmatch("[a-f0-9]{64}", record[k])
+                for k in SUFFIXES
+            )
+        ):
+            raise SystemExit(f"invalid Blender pin for {series}")
+    return releases
+
+
+def listing_for(series: str) -> str:
     with urlopen(f"{BASE}/Blender{series}/", timeout=60) as r:
-        listing = r.read().decode("utf-8", "replace")
+        return r.read().decode("utf-8", "replace")
+
+
+def newest_patch(series: str, suffix: str, listing: str) -> int:
     pattern = re.compile(
-        rf'href="(blender-{re.escape(series)}\.(\d+)-{re.escape(suffix)})"'
+        rf'href="blender-{re.escape(series)}\.([0-9]+)-{re.escape(suffix)}"'
     )
-    found = sorted({(int(m.group(2)), m.group(1)) for m in pattern.finditer(listing)})
+    found = pattern.findall(listing)
     if not found:
         raise SystemExit(f"no Blender {series} build for {suffix}")
-    return found[-1][1]
+    return max(map(int, found))
+
+
+def check_latest() -> int:
+    status = 0
+    for series, record in pins().items():
+        try:
+            listing = listing_for(series)
+            latest = {
+                suffix: newest_patch(series, suffix, listing) for suffix in SUFFIXES
+            }
+        except (OSError, http.client.HTTPException, SystemExit) as e:
+            print(
+                f"Blender {series} listing unavailable or incomplete: {e}",
+                file=sys.stderr,
+            )
+            status = 2
+            continue
+        print(f"Pinned {series}.{record['patch']}")
+        for suffix, number in latest.items():
+            print(f"  {suffix}: {series}.{number}")
+        if any(number != record["patch"] for number in latest.values()):
+            status = max(status, 1)
+        if len(set(latest.values())) > 1:
+            status = 2
+            print(f"Partial release for {series}", file=sys.stderr)
+    return status
+
+
+def verify(path: Path, digest: str) -> None:
+    with path.open("rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+            raise SystemExit(f"SHA-256 mismatch for {path}")
+
+
+def output(**values: str) -> None:
+    if out := os.environ.get("GITHUB_OUTPUT"):
+        with open(out, "a", encoding="utf-8") as f:
+            f.writelines(f"{key}={value}\n" for key, value in values.items())
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("series", help="major.minor, such as 4.5")
+    ap.add_argument(
+        "--check-latest", action="store_true", help="compare all pins against upstream"
+    )
+    ap.add_argument(
+        "--pinned", action="store_true", help="use the reviewed release manifest"
+    )
+    ap.add_argument("series", nargs="?", help="major.minor, such as 4.5")
     ap.add_argument("--dest", default=str(Path.home() / "blender"))
     ap.add_argument(
         "--name-only", action="store_true", help="print the archive name and stop"
@@ -85,23 +164,57 @@ def main() -> int:
         help="archive name from an earlier --name-only run; skips the listing",
     )
     args = ap.parse_args()
+    if args.check_latest:
+        if args.series or args.name or args.pinned or args.name_only:
+            ap.error("run --check-latest by itself")
+        return check_latest()
+    series = args.series
+    if not series or not re.fullmatch(r"[0-9]+\.[0-9]+", series):
+        ap.error("expected a major.minor series")
     suffix = platform_suffix()
-    name = args.name or newest(args.series, suffix)
+    digest = None
+    if args.pinned:
+        record = pins().get(series)
+        if args.name or not record or suffix not in SUFFIXES:
+            ap.error(
+                "--pinned requires a supported series and platform and excludes --name"
+            )
+        name = f"blender-{series}.{record['patch']}-{suffix}"
+        digest = record[suffix]
+    else:
+        name = args.name
+        if not name:
+            number = newest_patch(series, suffix, listing_for(series))
+            name = f"blender-{series}.{number}-{suffix}"
+        if not re.fullmatch(
+            rf"blender-{re.escape(series)}\.[0-9]+-{re.escape(suffix)}", name
+        ):
+            ap.error("invalid archive name for this series and platform")
     if args.name_only:
+        if digest:
+            output(file=name, sha256=digest)
         print(name)
         return 0
     dest = Path(args.dest).expanduser()
     dest.mkdir(parents=True, exist_ok=True)
     archive = dest / name
-    if not archive.is_file():
-        tmp = archive.with_suffix(archive.suffix + ".part")
-        with (
-            urlopen(f"{BASE}/Blender{args.series}/{name}", timeout=600) as r,
-            open(tmp, "wb") as f,
-        ):
-            shutil.copyfileobj(r, f, 1 << 20)
-        tmp.rename(archive)
-    folder = dest / name.replace(".tar.xz", "").replace(".zip", "")
+    if archive.is_file():
+        if digest:
+            verify(archive, digest)
+    else:
+        with tempfile.TemporaryDirectory(dir=dest) as staging:
+            tmp = Path(staging) / name
+            with (
+                urlopen(f"{BASE}/Blender{series}/{name}", timeout=600) as r,
+                tmp.open("wb") as f,
+            ):
+                shutil.copyfileobj(r, f, 1 << 20)
+            if digest:
+                verify(tmp, digest)
+            tmp.replace(archive)
+    if digest:
+        dest = Path(tempfile.mkdtemp(dir=dest))
+    folder = dest / name.removesuffix(".tar.xz").removesuffix(".zip")
     if not folder.is_dir():
         if name.endswith(".tar.xz"):
             with tarfile.open(archive) as t:
@@ -114,10 +227,7 @@ def main() -> int:
         raise SystemExit(f"{exe} not found after unpacking")
     exe = exe.as_posix()
     print(exe)
-    out = os.environ.get("GITHUB_OUTPUT")
-    if out:
-        with open(out, "a", encoding="utf-8") as f:
-            f.write(f"exe={exe}\nfile={name}\n")
+    output(exe=exe, file=name)
     return 0
 
 
