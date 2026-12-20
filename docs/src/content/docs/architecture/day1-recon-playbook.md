@@ -146,6 +146,10 @@ fablex inspect examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml \
 # 3. Package them as MO2 / Nexus FOMOD zips
 fablex pack examples/bxml-economy-rebalance --fomod --out bxml-economy-rebalance.zip
 fablex pack examples/lua-npc-inspector --fomod --out lua-npc-inspector.zip
+# On Windows, stage the native release DLL at its declared path first (Git Bash).
+cargo build --release --manifest-path examples/hero-morph-unlocker/Cargo.toml
+mkdir -p examples/hero-morph-unlocker/plugins
+cp examples/hero-morph-unlocker/target/release/hero_morph_unlocker.dll examples/hero-morph-unlocker/plugins/
 fablex pack examples/hero-morph-unlocker --fomod --out hero-morph-unlocker.zip
 
 # 4. Run Tier 3 native plugin unit tests against MockEngineBridge

@@ -185,6 +185,10 @@ fablex pack <mod_dir> [--out <zip_path>] [--fomod]
 
 Both ZIP formats and `fablex dev` omit `Cargo.toml`, `Cargo.lock` and the entire `.cargo/` directory at the mod root, ignoring ASCII case. This keeps local `--sdk-path` dependencies out of the package. Files with those names under runtime data directories still ship, as do source files and licenses. Copy your release DLL into `plugins/` before packing.
 
+Both `check` and `pack` validate settings, including `config.defaults.toml` without a settings menu. A development run can find a plugin under `target/` or `build/`. Packaging requires each `tiers.plugins`, `tiers.scripts` and `tiers.patches` entry at its exact path in the filtered archive. Each settings file has the same 4 MiB limit as in the runtime. Paths must be valid on Windows and distinct even when case is ignored. If preflight fails, the previous archive stays in place.
+
+For a Windows native starter, build with `cargo build --release` or `cmake --build build --config Release` after configuring CMake. Copy the DLL from `target/release/` or the CMake release output to the path in `tiers.plugins`. Pack both formats, extract each into a fresh folder, then run `fablex run <extracted-mod-folder> --frames 10` and check the greeting. CI repeats this for Lua, Rust and C++ with `python scripts/onboarding/check_examples.py --scaffolds`. Unix CI stages a host library for the mock only. Build the Windows DLL for players.
+
 Passing `--fomod` generates standard `fomod/info.xml` and `fomod/ModuleConfig.xml` metadata compatible with Mod Organizer 2 and Vortex.
 
 ## `fablex codegen`
