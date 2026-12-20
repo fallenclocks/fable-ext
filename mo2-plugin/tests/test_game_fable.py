@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import os
+import sys
+import zipfile
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Self
 
 import pytest  # type: ignore[import-not-found]
 
@@ -34,7 +38,9 @@ def _make_org(mo2_env: dict[str, Any], tmp_path: Path) -> tuple[Any, Any, Path]:
     return (game, org, game_dir)
 
 
-def test_metadata_and_scoped_data_directory(mo2_env: dict[str, Any], tmp_path: Path) -> None:
+def test_metadata_and_scoped_data_directory(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> None:
     game, _org, game_dir = _make_org(mo2_env, tmp_path)
     assert game.binaryName() == "Fable.exe"
     assert "fable" in game.gameName().lower()
@@ -78,7 +84,9 @@ def test_parse_libraryfolders_vdf_and_steam_discovery(
         "  }\n"
         "}\n"
     )
-    (primary_steam / "steamapps" / "libraryfolders.vdf").write_text(vdf_text, encoding="utf-8")
+    (primary_steam / "steamapps" / "libraryfolders.vdf").write_text(
+        vdf_text, encoding="utf-8"
+    )
 
     parsed = mod.parse_libraryfolders_vdf(vdf_text)
     assert steam_lib in parsed
@@ -132,7 +140,10 @@ def test_mod_data_checker_valid_fomod_fixable_and_invalid(
     )
 
     wrapped = build_tree(
-        ["FableExtMods/oakvale_eco/manifest.json", "FableExtMods/oakvale_eco/scripts/main.lua"]
+        [
+            "FableExtMods/oakvale_eco/manifest.json",
+            "FableExtMods/oakvale_eco/scripts/main.lua",
+        ]
     )
     assert checker.dataLooksValid(wrapped) == mobase.ModDataChecker.FIXABLE
     fixed = checker.fix(wrapped)
@@ -189,7 +200,10 @@ def test_mod_data_checker_valid_fomod_fixable_and_invalid(
     fixed_ids = checker.fix(ids)
     assert fixed_ids is not None
     assert fixed_ids.exists("_bin/fablex-ids.json")
-    assert checker.dataLooksValid(build_tree(["_bin/fablex-ids.json"])) == mobase.ModDataChecker.VALID
+    assert (
+        checker.dataLooksValid(build_tree(["_bin/fablex-ids.json"]))
+        == mobase.ModDataChecker.VALID
+    )
 
     for bad_paths in (
         [],
@@ -199,7 +213,8 @@ def test_mod_data_checker_valid_fomod_fixable_and_invalid(
         ["FableExtMods/_runtime/logs/x.log"],
     ):
         assert (
-            checker.dataLooksValid(build_tree(bad_paths)) == mobase.ModDataChecker.INVALID
+            checker.dataLooksValid(build_tree(bad_paths))
+            == mobase.ModDataChecker.INVALID
         )
 
 
@@ -220,7 +235,9 @@ def test_local_savegames_and_cosave_sidecar_isolation(
     assert mappings[0].is_directory is True
     assert mappings[0].source == str(profile_saves.resolve())
     assert local_saves.prepareProfile(mo2_env["FakeProfile"](local_saves=True)) is True
-    assert local_saves.prepareProfile(mo2_env["FakeProfile"](local_saves=False)) is False
+    assert (
+        local_saves.prepareProfile(mo2_env["FakeProfile"](local_saves=False)) is False
+    )
 
     (profile_saves / "slot_01.sav").write_bytes(b"SAV")
     (profile_saves / "slot_01.fablex").write_bytes(b"FXCS")
@@ -241,8 +258,7 @@ def test_usvfs_steam_launch_guard(
     monkeypatch.delenv("SteamGameId", raising=False)
 
     game, org, game_dir = _make_org(mo2_env, tmp_path)
-    forced = game.executableForcedLoads()
-    assert any(f.library().lower() == "version.dll" and f.forced() for f in forced)
+    assert game.executableForcedLoads() == []
     assert len(game.executables()) == 1
 
     # Non-game exe should not create steam_appid.txt
@@ -258,7 +274,9 @@ def test_usvfs_steam_launch_guard(
     assert os.environ.get("SteamGameId") == game.steamAPPId()
 
 
-def test_data_checker_accepts_runtime_zip_with_example_toml_only(mo2_env: dict[str, Any]) -> None:
+def test_data_checker_accepts_runtime_zip_with_example_toml_only(
+    mo2_env: dict[str, Any],
+) -> None:
     """Issue #288: runtime zip ships _config/fablex.example.toml (no fablex.toml)."""
     from game_fable import FableModDataChecker
 
@@ -285,24 +303,13 @@ def test_data_checker_accepts_runtime_zip_with_example_toml_only(mo2_env: dict[s
     assert fixed.exists("_config/fablex.example.toml")
     assert not fixed.exists("_config/fablex.toml")
     assert not fixed.exists("version.dll")
-    assert fixed.exists("_bin/version.dll")
+    assert not fixed.exists("_bin/version.dll")
 
 
-def test_zero_step_proxy_auto_deploy_configurable_settings_and_userdata_saves(
+def test_configurable_settings_and_userdata_saves(
     mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     game, org, game_dir = _make_org(mo2_env, tmp_path)
-    fake_mod_cls = mo2_env["FakeModInterface"]
-
-    # Stage a FableExt runtime mod with _bin/version.dll (as stashed by FableModDataChecker.fix)
-    runtime_mod_dir = Path(org.modsPath()) / "FableExt Runtime"
-    (runtime_mod_dir / "_bin").mkdir(parents=True)
-    proxy_bytes = b"MZ_FABLEX_PROXY_V1"
-    (runtime_mod_dir / "_bin" / "version.dll").write_bytes(proxy_bytes)
-    org._mod_list._mods["FableExt Runtime"] = fake_mod_cls(
-        "FableExt Runtime", runtime_mod_dir, priority=0
-    )
-
     # Custom Steam AppID + custom save extension via MO2 plugin settings
     org.set_setting(game.name(), "steam_app_id", "9998887")
     org.set_setting(game.name(), "save_extensions", "sav,fablesave,slot")
@@ -322,9 +329,222 @@ def test_zero_step_proxy_auto_deploy_configurable_settings_and_userdata_saves(
     assert len(saves) == 1
     assert any(Path(f).name == "autosave.fablex" for f in saves[0].allFiles())
 
-    # Launching Fable.exe auto-copies version.dll into <SteamGameRoot>/version.dll
     assert not (game_dir / "version.dll").exists()
     assert all(org.trigger_about_to_run("Fable.exe"))
-    assert (game_dir / "version.dll").read_bytes() == proxy_bytes
-    assert (game_dir / "steam_appid.txt").read_text(encoding="utf-8").strip() == "9998887"
+    assert not (game_dir / "version.dll").exists()
+    assert (game_dir / "steam_appid.txt").read_text(
+        encoding="utf-8"
+    ).strip() == "9998887"
 
+
+@pytest.mark.parametrize("legacy", [None, False, True, "yes"])
+def test_launch_never_deploys_from_mod_priority(
+    mo2_env: dict[str, Any], tmp_path: Path, legacy: object
+) -> None:
+    game, org, root = _make_org(mo2_env, tmp_path)
+    org.set_setting(game.name(), "auto_deploy_proxy_dll", legacy)
+    for order, label in enumerate(("Runtime", "Other")):
+        mod = Path(org.modsPath()) / label
+        (mod / "_bin").mkdir(parents=True)
+        for path in (mod / "_bin/version.dll", mod / "version.dll"):
+            path.write_bytes(label.encode())
+        org._mod_list._mods[label] = mo2_env["FakeModInterface"](
+            label, mod, priority=order
+        )
+    direct = root / "FableExtMods/_bin"
+    direct.mkdir(parents=True)
+    (direct / "version.dll").write_bytes(b"also unrelated")
+    proxy = root / "version.dll"
+    for initial in (None, b"manual proxy", b"Runtime", None):
+        if initial is None:
+            proxy.unlink(missing_ok=True)
+        else:
+            proxy.write_bytes(initial)
+        assert all(org.trigger_about_to_run("Fable.exe"))
+        assert (proxy.read_bytes() if proxy.exists() else None) == initial
+
+
+def _runtime_zip(
+    archive: Path, fault: str = "", *, payload: bytes = b"inert proxy fixture"
+) -> None:
+    digest = hashlib.sha256(payload).hexdigest()
+    with zipfile.ZipFile(archive, "w") as bundle:
+        proxy = zipfile.ZipInfo("version.dll" + ("\\" if fault == "directory" else ""))
+        if fault == "symlink":
+            proxy.external_attr = 0o120777 << 16
+        if fault == "reparse":
+            proxy.external_attr = 0x400
+        bundle.writestr(proxy, b"tampered" if fault == "checksum" else payload)
+        if fault == "stream":
+            bundle.writestr("version.dll:other", b"fixture")
+        if fault == "duplicates":
+            bundle.writestr("VERSION.DLL", b"different")
+        if fault == "unrelated":
+            return
+        for member in ("fablex_core.dll", "fablex.exe", "fablex-ids.bundled.json"):
+            bundle.writestr(f"FableExtMods/_bin/{member}", b"fixture")
+        bundle.writestr("FableExtMods/SHA256SUMS.txt", f"{digest}  version.dll\n")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "install",
+        "update",
+        "cancel",
+        "decline",
+        "unrelated",
+        "duplicates",
+        "directory",
+        "symlink",
+        "reparse",
+        "stream",
+        "corrupt",
+        "checksum",
+        "existing",
+        "fallback",
+        "race",
+        "failure",
+        "stale",
+        "invalid",
+    ],
+)
+def test_proxy_installer_is_explicit_and_one_shot(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    game, org, root = _make_org(mo2_env, tmp_path)
+    proxy = root / "version.dll"
+    archive = tmp_path / "trusted runtime.zip"
+    _runtime_zip(archive, case)
+    if case == "corrupt":
+        archive.write_bytes(
+            archive.read_bytes().replace(b"inert proxy fixture", b"INERT proxy fixture")
+        )
+    if case == "invalid":
+        archive.write_bytes(b"broken ZIP")
+    if case == "existing":
+        proxy.write_bytes(b"existing")
+    if case == "fallback":
+        (root / "winhttp.dll").write_bytes(b"fallback")
+    calls: list[str] = []
+
+    def choose(*args: Any) -> tuple[str, str]:
+        calls.append("choose")
+        return ("" if case == "cancel" else str(archive), "")
+
+    def confirm(*args: Any) -> int:
+        assert args[-1] == 2  # No is the default.
+        assert str(archive) in args[2] and str(proxy) in args[2]
+        calls.append("confirm")
+        if case == "race":
+            proxy.write_bytes(b"existing")
+        return 2 if case == "decline" else 1
+
+    def fail_link(*args: Any) -> None:
+        raise OSError("hard links unavailable")
+
+    if case == "failure":
+        monkeypatch.setattr(os, "link", fail_link)
+    widgets = SimpleNamespace(
+        QFileDialog=SimpleNamespace(getOpenFileName=choose),
+        QMessageBox=SimpleNamespace(
+            StandardButton=SimpleNamespace(Yes=1, No=2),
+            question=confirm,
+            warning=lambda *args: calls.append("warning"),
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "PyQt6.QtWidgets", widgets)
+    monkeypatch.setattr(
+        org,
+        "setPluginSetting",
+        org.set_setting if case != "stale" else lambda *args: None,
+        raising=False,
+    )
+    org.set_setting(game.name(), "install_proxy_once", True)
+    assert all(org.trigger_about_to_run("other.exe"))
+    assert not calls
+    assert all(org.trigger_about_to_run("Fable.exe")) == (case in ("install", "update"))
+    assert ("warning" in calls) == (
+        case not in ("install", "update", "cancel", "decline")
+    )
+    if case in ("install", "update"):
+        assert proxy.read_bytes() == b"inert proxy fixture"
+        if case == "update":
+            backup = proxy.rename(tmp_path / "previous.dll")
+            archive = tmp_path / "updated runtime.zip"
+            _runtime_zip(archive, payload=b"updated inert fixture")
+            calls.clear()
+            assert all(org.trigger_about_to_run("Fable.exe"))
+            assert not calls and not proxy.exists()
+            org.set_setting(game.name(), "install_proxy_once", True)
+            assert all(org.trigger_about_to_run("Fable.exe"))
+            assert calls == ["choose", "confirm"]
+            assert proxy.read_bytes() == b"updated inert fixture"
+            assert backup.read_bytes() == b"inert proxy fixture"
+        proxy.unlink()
+    elif case in ("race", "existing"):
+        assert proxy.read_bytes() == b"existing"
+        proxy.unlink()
+    assert not proxy.exists() and not list(root.glob("*.tmp"))
+    if case == "stale":
+        assert calls == ["warning"]
+    else:
+        assert org.pluginSetting(game.name(), "install_proxy_once") is False
+        calls.clear()
+        assert all(org.trigger_about_to_run("Fable.exe"))
+        assert not calls and not proxy.exists()
+
+
+def test_runtime_zip_cannot_be_selected_via_link(
+    mo2_env: dict[str, Any], tmp_path: Path
+) -> None:
+    mod = _load_game_module()
+    archive = tmp_path / "runtime.zip"
+    _runtime_zip(archive)
+    linked = tmp_path / "linked.zip"
+    try:
+        linked.symlink_to(archive)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(ValueError, match="Linked"):
+        mod._runtime_proxy(linked)
+
+
+def test_missing_dialogs_consume_install_request(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game, org, root = _make_org(mo2_env, tmp_path)
+    monkeypatch.setattr(org, "setPluginSetting", org.set_setting, raising=False)
+    monkeypatch.setitem(sys.modules, "PyQt6.QtWidgets", None)
+    org.set_setting(game.name(), "install_proxy_once", True)
+    assert not all(org.trigger_about_to_run("Fable.exe"))
+    assert org.pluginSetting(game.name(), "install_proxy_once") is False
+    assert all(org.trigger_about_to_run("Fable.exe"))
+    assert not (root / "version.dll").exists()
+
+
+def test_partial_proxy_write_leaves_no_files(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _load_game_module()
+
+    class PartialWrite:
+        name = str(tmp_path / "partial.tmp")
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def write(self, payload: bytes) -> None:
+            Path(self.name).write_bytes(payload[:1])
+            raise OSError("disk full")
+
+    monkeypatch.setattr(
+        mod.tempfile, "NamedTemporaryFile", lambda **kwargs: PartialWrite()
+    )
+    with pytest.raises(OSError, match="disk full"):
+        mod._publish_proxy(tmp_path / "version.dll", b"fixture")
+    assert not (tmp_path / "version.dll").exists()
+    assert not list(tmp_path.glob("*.tmp"))

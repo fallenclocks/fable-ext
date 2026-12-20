@@ -2,19 +2,23 @@
 
 Targets Steam exclusively, scopes ``dataDirectory`` strictly to
 ``<SteamGameRoot>/FableExtMods``, normalizes Nexus/FOMOD/runtime archives via
-``FableModDataChecker``, auto-deploys ``version.dll`` from installed FableExt
-runtime mods to ``<SteamGameRoot>/version.dll``, isolates saves with adjacent
+``FableModDataChecker``, offers one-time proxy installation from a chosen runtime ZIP, isolates saves with adjacent
 ``<save_slot>.fablex`` co-save sidecars (with Steam Cloud ``userdata`` fallback),
 and guards USVFS against ``SteamAPI_RestartAppIfNecessary``.
 """
 
 from __future__ import annotations
 
+import hashlib
+import html
 import logging
 import os
 import re
-import shutil
+import stat
 import sys
+import tempfile
+import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -56,7 +60,11 @@ def parse_libraryfolders_vdf(text: str) -> list[Path]:
     for match in _VDF_KV_RE.finditer(text):
         key = _unescape_vdf_string(match.group(1)).strip().lower()
         val = _unescape_vdf_string(match.group(2)).strip()
-        is_path_key = key in {"path", "baseinstallfolder_1", "baseinstallfolder"} and bool(val)
+        is_path_key = key in {
+            "path",
+            "baseinstallfolder_1",
+            "baseinstallfolder",
+        } and bool(val)
         is_numbered_path = key.isdigit() and ("/" in val or "\\" in val)
         if is_path_key or is_numbered_path:
             normalized = val.replace("\\", "/") if os.name != "nt" else val
@@ -101,7 +109,9 @@ def _windows_registry_steam_paths() -> list[Path]:
             continue
 
     for app_id in _KNOWN_STEAM_APP_IDS:
-        uninstall_subkey = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App {app_id}"
+        uninstall_subkey = (
+            rf"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App {app_id}"
+        )
         for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
             try:
                 with winreg.OpenKey(hive, uninstall_subkey) as key_handle:
@@ -198,7 +208,10 @@ def discover_fable_steam_path(
         if _has_game_binary(candidate, binary_name):
             return candidate
 
-        for vdf_rel in (Path("steamapps/libraryfolders.vdf"), Path("config/libraryfolders.vdf")):
+        for vdf_rel in (
+            Path("steamapps/libraryfolders.vdf"),
+            Path("config/libraryfolders.vdf"),
+        ):
             vdf_path = candidate / vdf_rel
             if vdf_path.is_file():
                 try:
@@ -263,7 +276,10 @@ def _is_fomod_dir(entry: Any) -> bool:
     if str(entry.name()).lower() != "fomod":
         return False
     for child in entry:
-        if child.isFile() and str(child.name()).lower() in {"moduleconfig.xml", "info.xml"}:
+        if child.isFile() and str(child.name()).lower() in {
+            "moduleconfig.xml",
+            "info.xml",
+        }:
             return True
     return len(list(entry)) > 0
 
@@ -348,7 +364,7 @@ class FableModDataChecker(mobase.ModDataChecker):  # type: ignore[misc]
             and fable_ext_dir.isDir()
             and _tree_has_valid_root_layout(fable_ext_dir)
         ):
-            self._stash_proxy_and_clean_siblings(filetree, fable_ext_dir)
+            self._discard_root_files(filetree, fable_ext_dir)
             self._unwrap_directory(filetree, fable_ext_dir)
             return filetree
 
@@ -365,7 +381,7 @@ class FableModDataChecker(mobase.ModDataChecker):  # type: ignore[misc]
                 and nested_fext.isDir()
                 and _tree_has_valid_root_layout(nested_fext)
             ):
-                self._stash_proxy_and_clean_siblings(wrapper, nested_fext)
+                self._discard_root_files(wrapper, nested_fext)
                 self._unwrap_directory(wrapper, nested_fext)
                 self._unwrap_directory(filetree, wrapper)
                 return filetree
@@ -373,20 +389,10 @@ class FableModDataChecker(mobase.ModDataChecker):  # type: ignore[misc]
         return None
 
     @staticmethod
-    def _stash_proxy_and_clean_siblings(parent: Any, fable_ext_dir: Any) -> None:
-        """Stash top-level ``version.dll`` into ``_bin/version.dll`` for auto-deploy on launch,
-        and detach root-only docs/fallbacks so they do not pollute ``FableExtMods/``."""
-        bin_dir = _find_child_ci(fable_ext_dir, "_bin")
+    def _discard_root_files(parent: Any, fable_ext_dir: Any) -> None:
+        """Keep game-root files out of virtual mod data, even for runtime archives."""
         for sibling in [e for e in parent if e is not fable_ext_dir]:
-            if (
-                sibling.isFile()
-                and str(sibling.name()).lower() == "version.dll"
-                and bin_dir is not None
-                and bin_dir.isDir()
-            ):
-                bin_dir.move(sibling, "version.dll", mobase.IFileTree.InsertPolicy.REPLACE)
-            else:
-                sibling.detach()
+            sibling.detach()
 
     @staticmethod
     def _unwrap_directory(target_parent: Any, wrapper_dir: Any) -> None:
@@ -427,6 +433,102 @@ class FableLocalSavegames(BasicLocalSavegames):  # type: ignore[misc]
         ]
 
 
+_INSTALL_ONCE = "install_proxy_once"
+
+
+def _check_local_path(path: Path) -> None:
+    """Refuse indirect paths, including junctions on older embedded Python versions."""
+    if (
+        not path.is_absolute()
+        or ".." in path.parts
+        or any(":" in part for part in path.parts[1:])
+        or path.drive.startswith("\\\\")
+    ):
+        raise ValueError("Choose a local absolute path without links.")
+    for entry in (*reversed(path.parents), path):
+        info = entry.lstat()
+        if (
+            stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0)
+            & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise ValueError(
+                "Linked files and folders are unsupported. Install manually."
+            )
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("Choose a regular file.")
+
+
+def _runtime_proxy(archive: Path) -> bytes:
+    """Read only the chosen payload. The bundled checksum checks integrity, not trust."""
+    _check_local_path(archive)
+    if archive.stat().st_size > 256 * 1024 * 1024:
+        raise ValueError("Runtime ZIP is too large. Check your download.")
+    with zipfile.ZipFile(archive) as bundle:
+        files: dict[str, zipfile.ZipInfo] = {}
+        for item in bundle.infolist():
+            name = item.filename.replace("\\", "/").casefold().removesuffix("/")
+            if (
+                name in files
+                or ":" in name
+                or "\x00" in item.orig_filename
+                or any(
+                    part in ("", ".", "..") or part.endswith((".", " "))
+                    for part in name.split("/")
+                )
+            ):
+                raise ValueError("Ambiguous ZIP entries. Download a fresh runtime ZIP.")
+            files[name] = item
+        for name in (
+            "version.dll",
+            "fableextmods/sha256sums.txt",
+            "fableextmods/_bin/fablex_core.dll",
+            "fableextmods/_bin/fablex.exe",
+            "fableextmods/_bin/fablex-ids.bundled.json",
+        ):
+            member = files.get(name)
+            if (
+                member is None
+                or member.orig_filename.endswith(("/", "\\"))
+                or member.external_attr
+                & (stat.FILE_ATTRIBUTE_DIRECTORY | stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                or member.compress_type
+                not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                or not member.file_size
+                or stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG)
+            ):
+                raise ValueError("Choose the original FableExt win64-runtime ZIP.")
+        proxy = files["version.dll"]
+        sums = files["fableextmods/sha256sums.txt"]
+        if proxy.file_size > 16 * 1024 * 1024 or sums.file_size > 64 * 1024:
+            raise ValueError("Unexpected runtime file size. Check your download.")
+        payload = bundle.read(proxy)
+        hashes = [
+            line.split() for line in bundle.read(sums).decode("utf-8-sig").splitlines()
+        ]
+        matches = [
+            pair for pair in hashes if pair and pair[-1].casefold() == "version.dll"
+        ]
+        if matches != [[hashlib.sha256(payload).hexdigest(), "version.dll"]]:
+            raise ValueError("Proxy checksum mismatch. Download a fresh runtime ZIP.")
+        return payload
+
+
+def _publish_proxy(dest: Path, payload: bytes) -> None:
+    """Publish complete bytes without replacing any existing destination, even in a race."""
+    staged: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=dest.parent, suffix=".tmp", delete=False
+        ) as tmp:
+            staged = Path(tmp.name)
+            tmp.write(payload)
+        os.link(staged, dest)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+
+
 class FableGame(BasicGame):  # type: ignore[misc]
     """MO2 ``BasicGame`` plugin for Fable (2027) on Steam."""
 
@@ -434,7 +536,7 @@ class FableGame(BasicGame):  # type: ignore[misc]
     Author: ClassVar[str] = "FableExt Contributors"
     Description: ClassVar[str] = (
         "Mod Organizer 2 support for Fable (2027) on Steam with FableExtMods "
-        "scoping, FableModDataChecker, zero-step version.dll deployment, "
+        "scoping, FableModDataChecker, optional one-time proxy installation, "
         "co-save isolation, and USVFS Steam guard."
     )
     Version: ClassVar[str] = "0.1.0"
@@ -477,7 +579,7 @@ class FableGame(BasicGame):  # type: ignore[misc]
         return default
 
     def settings(self) -> list[Any]:
-        """Expose launch-day configurable Steam AppID, save path/ext, and proxy auto-deploy."""
+        """Expose launch-day configurable Steam AppID, save path/ext, and one-time proxy installation."""
         return [
             mobase.PluginSetting(
                 "ensure_steam_appid_txt",
@@ -485,9 +587,9 @@ class FableGame(BasicGame):  # type: ignore[misc]
                 True,
             ),
             mobase.PluginSetting(
-                "auto_deploy_proxy_dll",
-                "Automatically copy version.dll from installed FableExt runtime mod into game root before launch",
-                True,
+                _INSTALL_ONCE,
+                "Choose a trusted FableExt runtime ZIP on the next Fable launch to install a missing version.dll once",
+                False,
             ),
             mobase.PluginSetting(
                 "steam_app_id",
@@ -539,7 +641,11 @@ class FableGame(BasicGame):  # type: ignore[misc]
                 if clean:
                     parsed.append(clean)
         declared_ext = self.GameSaveExtension.lstrip(".").lower()
-        return tuple(dict.fromkeys([ext for ext in (declared_ext, *parsed, *_SAVE_EXTENSIONS) if ext]))
+        return tuple(
+            dict.fromkeys(
+                [ext for ext in (declared_ext, *parsed, *_SAVE_EXTENSIONS) if ext]
+            )
+        )
 
     def detectGame(self) -> None:
         """Locate Fable (2027) via Steam registry entries and libraryfolders.vdf."""
@@ -561,12 +667,8 @@ class FableGame(BasicGame):  # type: ignore[misc]
         return QDir(str(base / "FableExtMods"))
 
     def executableForcedLoads(self) -> list[Any]:
-        """Force-load ``version.dll`` (``fablex-proxy``) when launching ``Fable.exe``."""
-        return [
-            mobase.ExecutableForcedLoadSetting(self.binaryName(), "version.dll")
-            .withEnabled(True)
-            .withForced(True),
-        ]
+        """Never ask MO2 to load a DLL based solely on its filename."""
+        return []
 
     def executables(self) -> list[Any]:
         """Return default launch configurations for Fable (2027)."""
@@ -596,42 +698,76 @@ class FableGame(BasicGame):  # type: ignore[misc]
                 saves.append(FableSaveGame(item))
         return saves
 
-    def _find_staged_proxy_dll(self, game_root: Path) -> Path | None:
-        """Locate ``version.dll`` from the highest-priority active MO2 mod or ``FableExtMods/_bin``."""
-        candidates: list[Path] = []
-        if self._organizer is not None and hasattr(self._organizer, "modList"):
-            mod_list = self._organizer.modList()
-            if mod_list is not None and hasattr(mod_list, "allModsByProfilePriority"):
-                active_flag = getattr(getattr(mobase, "ModState", None), "ACTIVE", 2)
-                for mod_name in reversed(list(mod_list.allModsByProfilePriority())):
-                    state = mod_list.state(mod_name)
-                    if not (int(state) & int(active_flag)):
-                        continue
-                    mod_obj = mod_list.getMod(mod_name)
-                    if mod_obj is None:
-                        continue
-                    mod_dir = Path(mod_obj.absolutePath())
-                    for rel in (Path("_bin/version.dll"), Path("version.dll")):
-                        cand = mod_dir / rel
-                        if cand.is_file():
-                            candidates.append(cand)
-        direct_bin = game_root / "FableExtMods" / "_bin" / "version.dll"
-        if direct_bin.is_file():
-            candidates.append(direct_bin)
-        return candidates[0] if candidates else None
-
-    def _sync_proxy_dll_to_game_root(self, game_root: Path) -> None:
-        """Copy ``version.dll`` into ``<SteamGameRoot>/version.dll`` when missing or updated."""
-        src = self._find_staged_proxy_dll(game_root)
-        if src is None:
-            return
-        dst = game_root / "version.dll"
+    def _install_proxy_once(self) -> bool:
+        """Consume the request before any dialog. Cancel or failure cancels this launch."""
         try:
-            if dst.is_file() and dst.read_bytes() == src.read_bytes():
-                return
-            shutil.copy2(src, dst)
-        except OSError as exc:
-            _LOG.warning("Could not auto-deploy version.dll to %s: %s", dst, exc)
+            self._organizer.setPluginSetting(self.name(), _INSTALL_ONCE, False)
+            reset = self._setting(_INSTALL_ONCE) is False
+        except (OSError, ValueError, RuntimeError, AttributeError, TypeError):
+            reset = False
+
+        try:
+            from PyQt6.QtWidgets import QFileDialog, QMessageBox  # type: ignore[import-not-found]
+        except ImportError:
+            _LOG.warning(
+                "Proxy setup needs MO2 dialogs. Turn off install_proxy_once in Settings > Plugins. "
+                "If neither version.dll nor winhttp.dll exists next to Fable.exe, "
+                "copy version.dll there from your verified runtime ZIP and relaunch."
+            )
+            return False
+
+        try:
+            if not reset:
+                raise ValueError(
+                    "Could not reset the one-time setting. Turn off install_proxy_once in Settings > Plugins and install manually."
+                )
+            root = Path(self._gamePath)
+            _check_local_path(root / self.binaryName())
+            dest = root / "version.dll"
+            if os.path.lexists(dest) or os.path.lexists(root / "winhttp.dll"):
+                raise ValueError(
+                    "A proxy already exists. Check version.dll and winhttp.dll in the game folder. "
+                    "Back up your previous FableExt proxy before updating. Leave unfamiliar files alone."
+                )
+            filename, _ = QFileDialog.getOpenFileName(
+                None,
+                "Choose a trusted FableExt runtime ZIP",
+                "",
+                "Runtime archives (*.zip)",
+            )
+            if not filename:
+                return False
+            archive = Path(filename)
+            payload = _runtime_proxy(archive)
+            answer = QMessageBox.question(
+                None,
+                "Install FableExt proxy?",
+                f"Copy version.dll from <b>{html.escape(str(archive))}</b> to "
+                f"<b>{html.escape(str(dest))}</b>?<br><br>"
+                "Only accept if you verified this download and enabled the same runtime in MO2. "
+                "This file affects all profiles and stays installed until removed manually.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+            _check_local_path(root / self.binaryName())
+            if os.path.lexists(root / "winhttp.dll"):
+                raise ValueError("A winhttp.dll proxy appeared. Check the game folder.")
+            _publish_proxy(dest, payload)
+            return True
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            AttributeError,
+            TypeError,
+            EOFError,
+            zipfile.BadZipFile,
+            zlib.error,
+        ) as exc:
+            QMessageBox.warning(None, "FableExt setup stopped", html.escape(str(exc)))
+            return False
 
     def _on_about_to_run(
         self,
@@ -639,10 +775,14 @@ class FableGame(BasicGame):  # type: ignore[misc]
         _working_dir: Any = None,
         _arguments: str = "",
     ) -> bool:
-        """Auto-deploy ``version.dll`` and guard against ``SteamAPI_RestartAppIfNecessary``."""
+        """Handle explicit setup requests and guard against ``SteamAPI_RestartAppIfNecessary``."""
         exe_name = Path(str(app_name)).name.lower()
-        if exe_name and exe_name != self.binaryName().lower():
+        if exe_name != self.binaryName().lower():
             return True
+
+        # The retired auto_deploy_proxy_dll setting never authorizes a copy.
+        if self._setting(_INSTALL_ONCE) is True and not self._install_proxy_once():
+            return False
 
         app_id = self.steamAPPId().strip() or _DEFAULT_STEAM_APP_ID
         os.environ.setdefault("SteamAppId", app_id)
@@ -651,22 +791,18 @@ class FableGame(BasicGame):  # type: ignore[misc]
         ensure_txt = self._setting("ensure_steam_appid_txt", True)
         if not isinstance(ensure_txt, bool):
             ensure_txt = True
-        auto_proxy = self._setting("auto_deploy_proxy_dll", True)
-        if not isinstance(auto_proxy, bool):
-            auto_proxy = True
-
-        if self._gamePath:
+        if self._gamePath and ensure_txt:
             game_root = Path(self._gamePath)
-            if game_root.is_dir():
-                if auto_proxy:
-                    self._sync_proxy_dll_to_game_root(game_root)
-                if ensure_txt:
-                    appid_file = game_root / "steam_appid.txt"
-                    if not appid_file.exists():
-                        try:
-                            appid_file.write_text(f"{app_id}\n", encoding="utf-8")
-                        except OSError as exc:
-                            _LOG.warning("Could not write steam_appid.txt guard: %s", exc)
+            try:
+                _check_local_path(game_root / self.binaryName())
+                with (game_root / "steam_appid.txt").open(
+                    "x", encoding="utf-8"
+                ) as stream:
+                    stream.write(f"{app_id}\n")
+            except FileExistsError:
+                pass
+            except (OSError, ValueError) as exc:
+                _LOG.warning("Could not write steam_appid.txt guard: %s", exc)
         return True
 
 

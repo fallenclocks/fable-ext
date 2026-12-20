@@ -102,6 +102,131 @@ fn cli_new_check_pack_roundtrip_all_tiers() {
 }
 
 #[test]
+fn pack_checks_filtered_entries_and_settings_before_replacing_archives() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("mods");
+    let dir = root.join("demo");
+    fs::create_dir_all(dir.join("target/debug")).unwrap();
+    fs::create_dir_all(dir.join("build")).unwrap();
+    fs::create_dir_all(dir.join("plugins")).unwrap();
+    let dll = fablex_scene::dll_deps::build_synthetic_pe64_with_imports(&["KERNEL32.dll"]);
+    for name in [
+        "target/debug/demo.dll",
+        "build/extra.dll",
+        "plugins/staged.dll",
+    ] {
+        fs::write(dir.join(name), &dll).unwrap();
+    }
+    let manifest = |plugins: &[&str]| {
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::json!({
+                "schema_version":1, "mod_id":"demo", "name":"Demo", "version":"0.1.0",
+                "abi_version":"0.3", "tiers":{"plugins":plugins}
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let archive = tmp.path().join("prior.zip");
+    fs::write(&archive, b"previous release").unwrap();
+    let reject = |messages: &[&str]| {
+        for fomod in [false, true] {
+            let mut cmd = Command::new(fablex_exe());
+            cmd.arg("pack").arg(&dir).arg("--out").arg(&archive);
+            if fomod {
+                cmd.arg("--fomod");
+            }
+            let result = cmd.output().unwrap();
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(!result.status.success(), "{stderr}");
+            for message in messages {
+                assert!(stderr.contains(message), "expected {message}: {stderr}");
+            }
+            assert_eq!(fs::read(&archive).unwrap(), b"previous release");
+        }
+    };
+    manifest(&["plugins/demo.dll", "build/extra.dll", "plugins/staged.dll"]);
+    reject(&["plugins/demo.dll", "build/extra.dll", "copy it to"]);
+    manifest(&["plugins/staged.dll"]);
+    for (file, code) in [
+        ("config.defaults.toml", "FX-E114"),
+        ("config.ui.toml", "FX-E113"),
+    ] {
+        fs::write(dir.join(file), "broken = [").unwrap();
+        let result = Command::new(fablex_exe())
+            .arg("check")
+            .arg(&root)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let report = String::from_utf8_lossy(&result.stdout);
+        assert!(report.contains(code), "{report}");
+        reject(&[code, file]);
+        fs::remove_file(dir.join(file)).unwrap();
+    }
+    // The settings themselves are valid. Only the comment exceeds the runtime limit.
+    let defaults = dir.join("config.defaults.toml");
+    let ui = dir.join("config.ui.toml");
+    let padding = format!("#{}\n", "x".repeat(fablex_sdk::MAX_CONFIG_FILE_BYTES));
+    let menu = r#"schema_version = 1
+[[pages]]
+id = "p"
+label = "P"
+[[pages.sections]]
+id = "s"
+label = "S"
+[[pages.sections.settings]]
+type = "int"
+key = "level"
+label = "L"
+min = 0
+max = 10
+"#;
+    fs::write(&defaults, "level = 5\n").unwrap();
+    fs::write(&ui, format!("{padding}{menu}")).unwrap();
+    let check = Command::new(fablex_exe())
+        .arg("check")
+        .arg(&root)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(!check.status.success());
+    assert!(String::from_utf8_lossy(&check.stdout).contains("FX-E113"));
+    reject(&["FX-E113", "config.ui.toml"]);
+    fs::remove_file(ui).unwrap();
+    fs::write(&defaults, format!("{padding}level = 5\n")).unwrap();
+    reject(&["FX-E114", "config.defaults.toml"]);
+    fs::remove_file(defaults).unwrap();
+
+    #[cfg(unix)]
+    {
+        let duplicate = dir.join("plugins/STAGED.dll");
+        if !duplicate.exists() {
+            fs::write(&duplicate, b"second file").unwrap();
+            reject(&["collide", "STAGED.dll", "staged.dll"]);
+            fs::remove_file(duplicate).unwrap();
+        }
+        let invalid = dir.join(r"plugins\staged.dll");
+        fs::write(&invalid, b"ambiguous separator").unwrap();
+        reject(&["Invalid archive path"]);
+        fs::remove_file(invalid).unwrap();
+    }
+    // A destination pointing at the plugin must never overwrite that source file.
+    let staged = dir.join("plugins/staged.dll");
+    let result = Command::new(fablex_exe())
+        .arg("pack")
+        .arg(&dir)
+        .arg("--out")
+        .arg(&staged)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(fs::read(staged).unwrap(), dll);
+}
+
+#[test]
 fn cli_new_rejects_invalid_ids_and_nonempty_dir() {
     let tmp = TempDir::new().expect("tempdir");
     let mods_dir = tmp.path().join("mods");
