@@ -878,7 +878,7 @@ The key in `ui.explorer_hotkey` is not valid or is already used, so the default 
 
 ### `FX-W060`: Mod save data was skipped for one save
 
-FableExt could not hook a save or load function, identify the save file, or tell whether a file write came before or after a load. This warning concerns mod data only. Some mods may start fresh for that save.
+FableExt could not hook a save or load function, identify the save file, or capture mod data before another world loaded. This warning concerns mod data only. If the load path was unknown, new mod saves pause until you load a save that FableExt can identify.
 
 1. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
 

@@ -866,12 +866,23 @@ mod tests {
                 kind: LifecycleKind::Saved,
                 path: None,
             });
+            forzatech_bridge::frame::on_present();
+            assert!(saves.join("slot2.fablex").is_file());
+
+            // A later load in the same batch makes an after-only save unsafe,
+            // even if the newest-file fallback resolves the slot.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            fs::write(saves.join("slot3.sav"), b"another save").unwrap();
+            push_event(LifecycleEvent {
+                kind: LifecycleKind::Saved,
+                path: None,
+            });
             push_event(LifecycleEvent {
                 kind: LifecycleKind::Loaded,
                 path: Some(slot1),
             });
             forzatech_bridge::frame::on_present();
-            assert!(saves.join("slot2.fablex").is_file());
+            assert!(!saves.join("slot3.fablex").exists());
             assert_eq!(eval("return SAVED"), serde_json::json!(2));
             assert_eq!(eval("return LOADED"), serde_json::json!(1));
 

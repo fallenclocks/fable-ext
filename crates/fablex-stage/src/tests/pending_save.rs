@@ -40,6 +40,10 @@ fn check_pending_save_isolation(core: &'static str) {
         after_only_receipts,
         callback_order,
         ambiguous_level_zero_batch,
+        pathless_load_blocks_live_saves,
+        queued_load_suppresses_inventory_restore,
+        queued_saves_use_only_the_current_world,
+        unchanged_load_retires_cancelled_save,
         overlapping_inventory,
         crash_recovery,
     ];
@@ -51,7 +55,7 @@ fn check_pending_save_isolation(core: &'static str) {
         fs::create_dir_all(&saves).unwrap();
         fs::write(
             mods.join("_config/fablex.toml"),
-            format!("[core]\nruntime = \"{core}\"\n"),
+            format!("[core]\nruntime = \"{core}\"\n[cosave]\nactor_limit_kib = 37\nmod_actor_limit_mib = 3\n"),
         )
         .unwrap();
         lua_mod(
@@ -156,12 +160,6 @@ fn delayed_snapshot_and_fresh_reuse(f: Fixture) {
         assert!(view.get("callback").unwrap().is_none());
         assert_eq!(store.isolated_mod_items()["keeper:token"], 3);
     };
-    let item = PersistedModItem {
-        id: "keeper:token".into(),
-        count: 3,
-    };
-    let b = saves.join("b.sav");
-    fs::write(&b, b"world b").unwrap();
     for mode in ["poll", "direct", "same", "pathless"] {
         let a = saves.join(format!("{mode}.sav"));
         mark(mode);
@@ -213,6 +211,7 @@ fn delayed_snapshot_and_fresh_reuse(f: Fixture) {
         );
     }
 
+    notify_game_loaded(&b).unwrap();
     mark("b");
 
     // A fresh before-save in this world can reuse the retired path.
@@ -368,10 +367,104 @@ fn ambiguous_level_zero_batch(f: Fixture) {
     fs::write(&c, b"ambiguous write").unwrap();
     tick();
     tick();
+    // An immediate load also arrives too late to attribute an undrained write.
+    let direct = saves.join("direct_ambiguous.sav");
+    assert!(observer.observe_path(&direct, true).is_some());
+    fs::write(&direct, b"write before direct load").unwrap();
+    notify_game_loaded(&b).unwrap();
     observer.set_save_dir(None);
+    tick();
+    tick();
+    mark("incoming");
+    notify_game_saved(&direct).unwrap();
+    notify_game_saved(&c).unwrap();
+    assert!(!pending_cosave_path_for_save(&direct).exists());
+    assert!(!cosave_path_for_save(&direct).exists());
     assert!(!pending_cosave_path_for_save(&c).exists());
     assert!(!cosave_path_for_save(&c).exists());
     assert_eq!(callbacks(), serde_json::json!(0));
+
+    fs::write(&direct, b"later write").unwrap();
+    notify_game_saved(&direct).unwrap();
+    assert!(cosave_path_for_save(&direct).is_file());
+    assert_eq!(callbacks(), serde_json::json!(1));
+
+    // A successful save explicitly ordered after the final load supersedes
+    // the ambiguous observation of the same file.
+    observer.set_save_dir(Some(&saves));
+    assert!(observer.observe_path(&c, true).is_some());
+    fs::write(&c, b"ordered save").unwrap();
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Loaded,
+        path: Some(b),
+    });
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Saved,
+        path: Some(c.clone()),
+    });
+    tick();
+    observer.set_save_dir(None);
+    assert!(cosave_path_for_save(&c).is_file());
+    assert_eq!(callbacks(), serde_json::json!(2));
+}
+
+fn pathless_load_blocks_live_saves(f: Fixture) {
+    let host = active_script_host().unwrap();
+    mark("original");
+    let saved = notify_game_saved(&f.b).unwrap();
+    let original = fs::read(&saved).unwrap();
+    assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Paired);
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Loaded,
+        path: None,
+    });
+    tick();
+    assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Fresh);
+    {
+        let shared = host.cosave();
+        let store = shared.lock().unwrap();
+        assert_eq!(store.actor_limits().bytes_per_actor, 37 * 1024);
+        assert_eq!(store.actor_limits().bytes_per_mod, 3 * 1024 * 1024);
+        assert!(store.journal_enabled());
+        assert!(store.journal().is_empty());
+        let view = store.scoped("keeper").unwrap();
+        assert!(view.get("slot").unwrap().is_none());
+        assert!(view.actor(77).unwrap().get("slot").unwrap().is_none());
+    }
+    mark("detached");
+    let other = f.saves.join("detached.sav");
+    fs::write(&other, b"unknown world").unwrap();
+    assert!(notify_game_saving(&other).is_err());
+    assert!(notify_game_saved(&other).is_err());
+    assert!(!pending_cosave_path_for_save(&other).exists());
+    assert!(!cosave_path_for_save(&other).exists());
+
+    let observer = fablex_bridge_api::level0_save_observer();
+    observer.set_save_dir(Some(&f.saves));
+    assert!(observer.observe_path(&f.b, true).is_some());
+    tick();
+    tick();
+    observer.set_save_dir(None);
+    assert_eq!(fs::read(&saved).unwrap(), original);
+    assert!(!pending_cosave_path_for_save(&f.b).exists());
+    assert_eq!(callbacks(), serde_json::json!(1));
+
+    notify_game_loaded(&f.b).unwrap();
+    assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Paired);
+    notify_game_saving(&other).unwrap();
+    fs::write(&other, b"resolved world").unwrap();
+    let resumed = notify_game_saved(&other).unwrap();
+    let store = CoSaveStore::load_from_file(&resumed).unwrap();
+    assert_eq!(
+        store
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("original")
+    );
+    assert_eq!(callbacks(), serde_json::json!(2));
 }
 
 fn overlapping_inventory(f: Fixture) {
@@ -478,20 +571,9 @@ fn crash_recovery(f: Fixture) {
     notify_game_saved(&cancelled).unwrap();
     let leftover = notify_game_saving(&cancelled).unwrap();
     let captured = fs::read(&leftover).unwrap();
-    shutdown_runtime();
-
-    fs::write(
-        mods.join("_config/fablex.toml"),
-        format!(
-            "[core]\nruntime = \"{core}\"\n[lifecycle]\nsave_dir = '{}'\n",
-            saves.display()
-        ),
-    )
-    .unwrap();
-    bootstrap_runtime_with_dir(Some(&mods)).unwrap();
+    restart_with_scan(&mods, core, &saves);
     assert_eq!(fs::read(&sidecar).unwrap(), original);
     assert_eq!(fs::read(cosave_path_for_save(&replaced)).unwrap(), expected);
-    fablex_bridge_api::level0_save_observer().set_save_dir(None);
     assert!(!leftover.exists());
     assert_eq!(
         fs::read(leftover.with_extension("pending.unread")).unwrap(),
@@ -508,4 +590,168 @@ fn crash_recovery(f: Fixture) {
     notify_game_loaded(&backup).unwrap();
     assert!(shared.is_file());
     assert!(!cosave_path_for_save(&backup).exists());
+}
+
+fn restart_with_scan(mods: &std::path::Path, core: &str, saves: &std::path::Path) {
+    shutdown_runtime();
+
+    fs::write(
+        mods.join("_config/fablex.toml"),
+        format!(
+            "[core]\nruntime = \"{core}\"\n[lifecycle]\nsave_dir = '{}'\n",
+            saves.display()
+        ),
+    )
+    .unwrap();
+    bootstrap_runtime_with_dir(Some(mods)).unwrap();
+
+    fablex_bridge_api::level0_save_observer().set_save_dir(None);
+}
+
+fn unchanged_load_retires_cancelled_save(f: Fixture) {
+    let slot = f.saves.join("paired.sav");
+    fs::write(&slot, b"paired").unwrap();
+    mark("paired");
+    let destination = notify_game_saved(&slot).unwrap();
+    let original = fs::read(&destination).unwrap();
+    mark("cancelled");
+    let pending = notify_game_saving(&slot).unwrap();
+    notify_game_loaded(&slot).unwrap();
+    assert!(!pending.exists());
+    assert_eq!(fs::read(&destination).unwrap(), original);
+    fs::write(&slot, b"later save").unwrap();
+    mark("later");
+    notify_game_saved(&slot).unwrap();
+    let later = fs::read(&destination).unwrap();
+    assert_ne!(later, original);
+    let store = CoSaveStore::load_from_file(&destination).unwrap();
+    assert_eq!(
+        store
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("later")
+    );
+
+    // Restart after the game bytes change but before an after-only notification.
+    mark("also cancelled");
+    notify_game_saving(&slot).unwrap();
+    notify_game_loaded(&slot).unwrap();
+    fs::write(&slot, b"another write").unwrap();
+    restart_with_scan(&f.mods, f.core, &f.saves);
+    assert_eq!(fs::read(&destination).unwrap(), later);
+    assert!(!pending.exists());
+}
+
+fn queued_load_suppresses_inventory_restore(f: Fixture) {
+    for failed in [true, false] {
+        notify_game_loaded(&f.b).unwrap();
+        let slot = f.saves.join(format!("queued_{failed}.sav"));
+        *f.inventory.0.lock().unwrap() = vec![f.item.clone()];
+        mark("outgoing");
+        let pending = notify_game_saving(&slot).unwrap();
+        assert!(f.inventory.list_mod_content().unwrap().is_empty());
+        let incoming = PersistedModItem {
+            id: "keeper:incoming".into(),
+            count: 9,
+        };
+        *f.inventory.0.lock().unwrap() = vec![incoming.clone()];
+        if failed {
+            crate::lifecycle::queue_failed_save_for_test(slot.clone());
+        } else {
+            fs::write(&slot, b"saved").unwrap();
+            push_event(LifecycleEvent {
+                kind: LifecycleKind::Saved,
+                path: Some(slot.clone()),
+            });
+        }
+        push_event(LifecycleEvent {
+            kind: LifecycleKind::Loaded,
+            path: None,
+        });
+        tick();
+        assert_eq!(f.inventory.list_mod_content().unwrap(), [incoming]);
+        assert_eq!(callbacks(), serde_json::json!(0));
+        assert!(!pending.exists());
+        let sidecar = cosave_path_for_save(&slot);
+        if failed {
+            assert!(!sidecar.exists());
+        } else {
+            let store = CoSaveStore::load_from_file(&sidecar).unwrap();
+            assert_eq!(store.isolated_mod_items()["keeper:token"], 3);
+            let view = store.scoped("keeper").unwrap();
+            assert!(view.get("callback").unwrap().is_none());
+            assert_eq!(
+                view.actor(77)
+                    .unwrap()
+                    .get_json::<String>("slot")
+                    .unwrap()
+                    .as_deref(),
+                Some("outgoing")
+            );
+        }
+    }
+}
+
+fn queued_saves_use_only_the_current_world(f: Fixture) {
+    let captured = f.saves.join("captured.sav");
+    let skipped = f.saves.join("skipped.sav");
+    let current = f.saves.join("current.sav");
+    mark("outgoing");
+    notify_game_saving(&captured).unwrap();
+    fs::write(&captured, b"captured").unwrap();
+    fs::write(&skipped, b"uncaptured").unwrap();
+    let previous = cosave_path_for_save(&skipped);
+    replacement().save_to_file(&previous).unwrap();
+    let original = fs::read(&previous).unwrap();
+
+    for (kind, path) in [
+        (LifecycleKind::Saved, &captured),
+        (LifecycleKind::Loaded, &f.b),
+        (LifecycleKind::Saved, &skipped),
+        (LifecycleKind::Loaded, &f.b),
+    ] {
+        push_event(LifecycleEvent {
+            kind,
+            path: Some(path.clone()),
+        });
+    }
+    tick();
+    assert_eq!(callbacks(), serde_json::json!(0));
+    assert_eq!(fs::read(&previous).unwrap(), original);
+    let store = CoSaveStore::load_from_file(&cosave_path_for_save(&captured)).unwrap();
+    assert_eq!(
+        store
+            .scoped("keeper")
+            .unwrap()
+            .actor(77)
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("outgoing")
+    );
+
+    fs::write(&current, b"current world").unwrap();
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Loaded,
+        path: Some(f.b),
+    });
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Saved,
+        path: Some(current.clone()),
+    });
+    tick();
+    assert_eq!(callbacks(), serde_json::json!(1));
+    let store = CoSaveStore::load_from_file(&cosave_path_for_save(&current)).unwrap();
+    assert_eq!(
+        store
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<usize>("callback")
+            .unwrap(),
+        Some(1)
+    );
 }

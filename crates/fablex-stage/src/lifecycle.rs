@@ -149,6 +149,14 @@ pub fn drain_events() -> Vec<LifecycleEvent> {
         .collect()
 }
 
+#[cfg(test)]
+pub(crate) fn queue_failed_save_for_test(path: PathBuf) {
+    push_failed_save(FailedSaveNotice {
+        path: Some(path),
+        raw_return: 0,
+    });
+}
+
 fn push_failed_save(notice: FailedSaveNotice) {
     tracing::warn!(
         target: "fablex_lifecycle",

@@ -1124,7 +1124,7 @@
   {
     "code": "FX-W060",
     "title": "Mod save data was skipped for one save",
-    "meaning": "FableExt could not hook a save or load function, identify the save file, or tell whether a file write came before or after a load. This warning concerns mod data only. Some mods may start fresh for that save.",
+    "meaning": "FableExt could not hook a save or load function, identify the save file, or capture mod data before another world loaded. This warning concerns mod data only. If the load path was unknown, new mod saves pause until you load a save that FableExt can identify.",
     "player_steps": [
       "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
     ],
