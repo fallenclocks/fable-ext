@@ -169,6 +169,8 @@ impl SdkError {
             | Self::CoSave(
                 CoSaveError::ValueTooLarge { .. }
                 | CoSaveError::EntryLimitExceeded { .. }
+                | CoSaveError::ActorQuotaExceeded { .. }
+                | CoSaveError::ModQuotaExceeded { .. }
                 | CoSaveError::FileTooLarge { .. },
             ) => FablexStatus::ErrQuotaExceeded,
             Self::Config(ConfigError::Io { .. }) | Self::CoSave(CoSaveError::Io { .. }) => {

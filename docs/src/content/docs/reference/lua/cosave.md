@@ -40,7 +40,7 @@ Stores a JSON-like value in the co-save. It is written next to the game save whe
 | `key` | `string` |  |
 | `value` | `FablexJsonValue` |  |
 
-**Errors:** Raises an error for a value that is not JSON-like (a function, a userdata or a table with cycles) or that is nested too deeply.
+**Errors:** Raises an error for a value that is not JSON-like (a function, a userdata or a table with cycles) or that is nested too deeply. Also raises an error when growth exceeds the combined global and actor budget (`cosave.mod_total_limit_mib`, `FX-W420`).
 
 ```lua
 local visits = (fablex.cosave.get("visits") or 0) + 1
@@ -148,7 +148,7 @@ Setting nil deletes the key. Raises an error past the per-actor or per-mod size 
 | `key` | `string` |  |
 | `value` | `FablexJsonValue` |  |
 
-**Errors:** Raises an error past `cosave.actor_limit_kib` for the actor or `cosave.mod_actor_limit_mib` for the mod (`FX-W420`).
+**Errors:** Raises an error past `cosave.actor_limit_kib` for one actor, `cosave.mod_actor_limit_mib` for all actors, or `cosave.mod_total_limit_mib` for global and actor data combined (`FX-W420`).
 
 ```lua
 fablex.cosave.actor(42):set("met_player", true)

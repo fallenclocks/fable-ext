@@ -977,13 +977,13 @@ Some script mods ran a frame late. Normal with many script mods; only a problem 
 
 1. If the game stutters, try disabling script mods one at a time.
 
-### `FX-W420`: A mod tried to save too much data for one character
+### `FX-W420`: A mod exceeded a co-save data limit
 
 The mod's save data per character, or in total, hit FableExt's limit, so that write was refused. Your saves are fine.
 
-1. If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib` and `mod_actor_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml.
+1. If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib`, `mod_actor_limit_mib` and `mod_total_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml.
 
-*For the mod's author:* Store less per actor; keep large shared data in the mod's global co-save.
+*For the mod's author:* Use the perf console command to inspect actor and combined usage. Remove obsolete keys or shrink stored values.
 
 ### `FX-W430`: A mod was temporarily suspended after repeated errors
 

@@ -123,6 +123,8 @@ on_unpaired = "warn"
 # A write past either limit is refused (FX-W420).
 actor_limit_kib = 64
 mod_actor_limit_mib = 8
+# Optional combined cap per mod. Uncomment to limit global and actor records together.
+# mod_total_limit_mib = 8
 
 [pipelines.winners]
 # Optional player-pinned override winner per value pipeline seam:
@@ -154,6 +156,10 @@ When the game saves to `<save>`, FableExt writes `<save>.fablex` next to it with
 Format v3 uses a 160-byte header with SHA-256 save-bytes binding, a per-mod schema-version ledger, and per-actor data keyed by each actor's persistent ID (`fablex.cosave.actor(id)` in Lua, `host.cosave()?.actor(id)` in Rust, `cosave_actor_get`/`set`/`delete` in C). Older v1 and v2 co-saves still load and automatically upgrade to v3 on the next save. Saves pair with their co-save via two-step `.fablex.pending` reconciliation (`FX-I034`, `FX-I035`); when a loaded save's hash does not match its co-save, `[cosave].on_unpaired` (`"warn"` or `"start_empty"`, `FX-W036`) controls the response and scripts can inspect `fablex.cosave.pairing()`. If a mod's installed `cosave.schema` version is lower than the save recorded, that mod is disabled for that save (`FX-E409`) while its newer data stays parked untouched.
 
 If a schema downgrade or a failed migration disables a mod for the current save, its global and per-actor co-save data stays readable. Native writes and deletes return `ErrPermissionDenied`. Direct Lua co-save writes and deletes raise an error. Hot reload skips the disabled mod and preserves its existing Lua VM. Retry the reload after loading a compatible save. Saved morph writes, morph clears and body assignments return `nil, reason` in Lua. `fablex.bodies.clear` returns `false` and leaves the assignment in place. Transient morph writes with `save = false` remain available. Other mods can still write their own data. Loading a compatible save restores access, and loading the incompatible save again restores the protection.
+
+`[cosave] mod_total_limit_mib` accepts positive whole MiB up to 64. Larger values are capped at 64. Missing, zero or negative values use 64 MiB to keep existing saves readable without imposing a smaller default. The same setting applies to `fablex run` through its config directory. The budget counts global keys (including `mod_id:`) and values, plus actor key slugs and values. Replacements charge only the difference. Actor limits still apply independently. The 16 MiB single-value limit and 64 MiB whole-file limit, including metadata and journal, still apply.
+
+A lower budget never trims existing records. A mod over budget can read, shrink, delete or replace data without growth. Growth past the ceiling leaves the original record intact. Direct Lua writes raise an error and native writes return `ErrQuotaExceeded` (`FX-W420`). Use `perf` to check actor and combined usage. A migration that exceeds the budget rolls back and disables that mod for the save. Reduce stored data or restore a sufficient budget before reloading.
 
 Before each save, FableExt drops per-actor data for actors the engine reports as gone (`FX-I032`). If the engine cannot list live actors yet, it keeps that data. For a mod disabled by a downgrade or failed migration, FableExt preserves even missing actors’ data and the saved schema until the mod is compatible again.
 

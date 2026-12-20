@@ -1264,12 +1264,12 @@
   },
   {
     "code": "FX-W420",
-    "title": "A mod tried to save too much data for one character",
+    "title": "A mod exceeded a co-save data limit",
     "meaning": "The mod's save data per character, or in total, hit FableExt's limit, so that write was refused. Your saves are fine.",
     "player_steps": [
-      "If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib` and `mod_actor_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml."
+      "If a mod misbehaves, report it. Advanced: limits are `actor_limit_kib`, `mod_actor_limit_mib` and `mod_total_limit_mib` under `[cosave]` in FableExtMods/_config/fablex.toml."
     ],
-    "author_fix": "Store less per actor; keep large shared data in the mod's global co-save.",
+    "author_fix": "Use the perf console command to inspect actor and combined usage. Remove obsolete keys or shrink stored values.",
     "audience": "author"
   },
   {

@@ -1258,10 +1258,10 @@ unsafe extern "C" fn host_cosave_set(
         let Ok(mut scoped) = store.scoped_mut(mod_str) else {
             return FablexStatus::ErrInvalidArg;
         };
-        match scoped.set(key_str, bytes.to_vec()) {
-            Ok(()) => FablexStatus::Ok,
-            Err(_) => FablexStatus::ErrInvalidArg,
-        }
+        let result =
+            crate::native_interop::cosave_value(bytes).and_then(|value| scoped.set(key_str, value));
+        drop(store);
+        crate::native_interop::cosave_write_status(mod_str, result)
     })
 }
 
@@ -1614,6 +1614,57 @@ mod interop_tests {
         assert!(interop
             .call("lua_mod", "nat_mod/bodies", None, "list", &json!(null))
             .is_err());
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn native_combined_budget_refuses_global_and_actor_growth() {
+        let (mgr, _) = manager();
+        let store = &mgr.host_ctx.as_ref().unwrap().cosave;
+        store.lock().unwrap().set_mod_total_limit(13);
+        store.lock().unwrap().set_journal_enabled(true);
+        // SAFETY: the manager owns the host table and remains alive through these calls.
+        let api = unsafe { fablex_sdk::HostApi::from_raw(mgr.host_api_for_tests()) }.unwrap();
+        let scoped = api.cosave_for("nat_mod").unwrap();
+        scoped.set("x", b"a").unwrap(); // 10 bytes with namespace
+        let actor = scoped.actor(77).unwrap();
+        actor.set("y", b"ab").unwrap();
+        let before = store.lock().unwrap().clone();
+        assert_eq!(before.journal().len(), 2);
+        for e in [
+            scoped.set("x", b"ab").unwrap_err(),
+            actor.set("y", b"abc").unwrap_err(),
+        ] {
+            assert_eq!(e.to_status(), FablexStatus::ErrQuotaExceeded);
+        }
+        // The SDK checks large global writes locally. Call both ABI slots directly
+        // to verify the host status when the value and combined limits overlap.
+        let raw = mgr.host_api_for_tests();
+        let large = vec![0; fablex_sdk::MAX_COSAVE_VALUE_BYTES + 1];
+        let bytes = FablexBytes::from_slice(&large);
+        let id = FablexStr::from_str("nat_mod");
+        // SAFETY: the manager and byte slice outlive both synchronous host calls.
+        let statuses = unsafe {
+            [
+                raw.cosave_set.unwrap()(raw.host_ctx, id, FablexStr::from_str("x"), bytes),
+                raw.cosave_actor_set.unwrap()(
+                    raw.host_ctx,
+                    id,
+                    77,
+                    FablexStr::from_str("y"),
+                    bytes,
+                ),
+            ]
+        };
+        assert_eq!(statuses, [FablexStatus::ErrQuotaExceeded; 2]);
+        assert_eq!(scoped.get("x").unwrap().as_deref(), Some(b"a".as_slice()));
+        assert_eq!(actor.get("y").unwrap().as_deref(), Some(b"ab".as_slice()));
+        let store = store.lock().unwrap();
+        assert_eq!(store.mod_total_bytes("nat_mod"), 13);
+        assert_eq!(
+            *store, before,
+            "a refused write changed data, usage or journal"
+        );
     }
 
     #[test]

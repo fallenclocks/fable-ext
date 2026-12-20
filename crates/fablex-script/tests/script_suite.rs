@@ -376,6 +376,40 @@ fn cross_vm_event_bus_isolates_values_and_caps_recursion_at_16() {
 }
 
 #[test]
+fn lua_combined_budget_reports_both_refusals_and_preserves_data() {
+    let host = ScriptHost::with_mock_bridge();
+    host.cosave().lock().unwrap().set_mod_total_limit(12);
+    host.load_inline_mod(
+        "mod_a",
+        "scripts/main.lua",
+        r#"
+        local c = fablex.cosave
+        local a = c.actor(77)
+        c.set("x", 1)
+        a.set("y", 123)
+        for _, write in ipairs({
+            function() c.set("x", 12) end,
+            function() a.set("y", 1234) end
+        }) do
+            local ok, why = pcall(write)
+            assert(not ok and string.find(tostring(why), "mod_total_limit_mib", 1, true))
+        end
+        assert(c.get("x") == 1 and a.get("y") == 123)
+    "#,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        host.logs()
+            .iter()
+            .filter(|l| l.message.contains("FX-W420"))
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn config_cosave_log_and_mod_metadata_are_isolated_and_persisted() {
     let tmp = TempDir::new().unwrap();
     let mod_a_dir = tmp.path().join("mods/mod_a");

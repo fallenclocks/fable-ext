@@ -332,6 +332,17 @@ pub enum CoSaveError {
     #[error("invalid actor ID 0 in co-save")]
     InvalidActor,
 
+    /// Combined payload across the mod's global and actor records would grow past its limit.
+    #[error("co-save data for mod '{mod_id}' would grow to {actual} bytes (global + actor limit {max} bytes). Remove unused keys or reduce data before retrying. See [cosave] mod_total_limit_mib.")]
+    ModQuotaExceeded {
+        /// The mod writing.
+        mod_id: String,
+        /// Combined bytes after the attempted write.
+        actual: usize,
+        /// Configured byte budget.
+        max: usize,
+    },
+
     /// A per-actor size limit would be exceeded.
     #[error("co-save per-actor data for mod '{mod_id}' would be {actual} bytes, over the {scope} limit of {max} bytes")]
     ActorQuotaExceeded {
@@ -611,6 +622,15 @@ pub struct CoSaveStore {
     /// Runtime-only current frame counter stamped onto new journal entries.
     current_frame: u64,
     limits: ActorLimits,
+    // Derived on load, never serialized. Keep zero-usage mods out of the index.
+    usage: BTreeMap<String, ModUsage>,
+    mod_limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ModUsage {
+    global: usize,
+    actors: usize,
 }
 
 /// Size limits on per-actor data. Not stored in the file; set by the runtime from
@@ -1119,6 +1139,7 @@ impl CoSaveStore {
             });
         }
 
+        store.rebuild_usage();
         Ok(store)
     }
 
@@ -1376,44 +1397,80 @@ impl CoSaveStore {
         self.actor_entries.len()
     }
 
-    /// Bytes of per-actor data `mod_id` holds (slugs plus values), for the console `perf`
-    /// command and the per-mod limit.
-    #[must_use]
-    pub fn mod_actor_bytes(&self, mod_id: &str) -> usize {
-        self.actor_entries
-            .iter()
-            .filter(|((_, m, _), _)| m == mod_id)
-            .map(|((_, _, slug), v)| record_bytes(slug, v))
-            .sum()
+    /// Sets the combined global and actor budget in bytes for each mod, without
+    /// deleting existing data. Over-budget mods may still replace without growth.
+    /// Runtime-only, like the actor limits. Defaults to the file size ceiling.
+    pub fn set_mod_total_limit(&mut self, bytes: usize) {
+        self.mod_limit = (bytes < MAX_COSAVE_FILE_BYTES).then_some(bytes);
     }
 
-    /// Bytes of global data `mod_id` holds (keys plus values).
+    /// Combined byte budget for each mod. File framing and the journal are separate.
+    #[must_use]
+    pub fn mod_total_limit(&self) -> usize {
+        self.mod_limit.unwrap_or(MAX_COSAVE_FILE_BYTES)
+    }
+
+    fn rebuild_usage(&mut self) {
+        self.usage.clear();
+        for (key, value) in &self.entries {
+            let (id, _) = key.split_once(':').expect("validated global key");
+            self.usage.entry(id.to_owned()).or_default().global += record_bytes(key, value);
+        }
+        for ((_, id, slug), value) in &self.actor_entries {
+            self.usage.entry(id.clone()).or_default().actors += record_bytes(slug, value);
+        }
+    }
+
+    fn usage_for(&self, id: &str) -> ModUsage {
+        self.usage.get(id).copied().unwrap_or_default()
+    }
+
+    fn update_usage(&mut self, id: &str, usage: ModUsage) {
+        if usage == ModUsage::default() {
+            self.usage.remove(id);
+        } else if let Some(current) = self.usage.get_mut(id) {
+            *current = usage;
+        } else {
+            self.usage.insert(id.to_owned(), usage);
+        }
+    }
+
+    fn check_growth(&self, id: &str, old: usize, new: usize) -> Result<(), CoSaveError> {
+        let actual = self.mod_total_bytes(id) - old + new;
+        let max = self.mod_total_limit();
+        if new > old && actual > max {
+            return Err(CoSaveError::ModQuotaExceeded {
+                mod_id: id.to_owned(),
+                actual,
+                max,
+            });
+        }
+        Ok(())
+    }
+
+    /// Bytes of per-actor data (slugs plus values).
+    #[must_use]
+    pub fn mod_actor_bytes(&self, mod_id: &str) -> usize {
+        self.usage_for(mod_id).actors
+    }
+
+    /// Bytes of global data (namespaced keys plus values).
     #[must_use]
     pub fn mod_global_bytes(&self, mod_id: &str) -> usize {
-        let prefix = format!("{mod_id}:");
-        self.entries
-            .iter()
-            .filter(|(k, _)| k.starts_with(&prefix))
-            .map(|(k, v)| k.len() + v.len())
-            .sum()
+        self.usage_for(mod_id).global
     }
 
     /// Every mod that has any data in this co-save (global or per-actor), sorted.
     #[must_use]
     pub fn mods_with_data(&self) -> BTreeSet<String> {
-        let mut out: BTreeSet<String> = self
-            .entries
-            .keys()
-            .filter_map(|k| k.split_once(':').map(|(m, _)| m.to_owned()))
-            .collect();
-        out.extend(self.actor_entries.keys().map(|(_, m, _)| m.clone()));
-        out
+        self.usage.keys().cloned().collect()
     }
 
     /// Total bytes of global + per-actor data `mod_id` holds.
     #[must_use]
     pub fn mod_total_bytes(&self, mod_id: &str) -> usize {
-        self.mod_global_bytes(mod_id) + self.mod_actor_bytes(mod_id)
+        let usage = self.usage_for(mod_id);
+        usage.global + usage.actors
     }
 
     /// Playthrough lineage ID stored in the v3 header (`0` until initialized).
@@ -1801,6 +1858,9 @@ impl CoSaveStore {
                 }
                 keep
             });
+            if report.dropped_actor_entries != 0 {
+                self.rebuild_usage();
+            }
             report.dropped_actors = dropped_actors.len();
         }
 
@@ -1886,6 +1946,7 @@ impl CoSaveStore {
     fn remove_mod_data(&mut self, mod_id: &str) -> usize {
         let prefix = format!("{mod_id}:");
         let before = self.entries.len() + self.actor_entries.len();
+        self.usage.remove(mod_id);
         self.entries.retain(|k, _| !k.starts_with(&prefix));
         self.actor_entries.retain(|(_, m, _), _| m != mod_id);
         before - (self.entries.len() + self.actor_entries.len())
@@ -2337,7 +2398,7 @@ impl ActorCoSave<'_> {
             .sum::<usize>()
             - old
             + new;
-        if actor_total > limits.bytes_per_actor {
+        if new > old && actor_total > limits.bytes_per_actor {
             return Err(CoSaveError::ActorQuotaExceeded {
                 mod_id: self.mod_id.clone(),
                 scope: "per actor",
@@ -2346,7 +2407,7 @@ impl ActorCoSave<'_> {
             });
         }
         let mod_total = self.store.mod_actor_bytes(&self.mod_id) - old + new;
-        if mod_total > limits.bytes_per_mod {
+        if new > old && mod_total > limits.bytes_per_mod {
             return Err(CoSaveError::ActorQuotaExceeded {
                 mod_id: self.mod_id.clone(),
                 scope: "per mod",
@@ -2364,7 +2425,13 @@ impl ActorCoSave<'_> {
             });
         }
         let size = bytes.len();
+        self.store.check_growth(&self.mod_id, old, new)?;
         self.store.actor_entries.insert(key, bytes);
+        self.store
+            .usage
+            .entry(self.mod_id.clone())
+            .or_default()
+            .actors = mod_total;
         if self.store.journal_enabled {
             let jkey = format!("actor:{}/{slug}", self.actor);
             self.store
@@ -2382,26 +2449,37 @@ impl ActorCoSave<'_> {
     /// Deletes `slug` for this actor, returning `true` if a value was removed.
     pub fn delete(&mut self, slug: &str) -> Result<bool, CoSaveError> {
         validate_cosave_slug(slug)?;
-        let removed = self
-            .store
-            .actor_entries
-            .remove(&(self.actor, self.mod_id.clone(), slug.to_owned()))
-            .is_some();
-        if removed && self.store.journal_enabled {
+        let Some(value) =
+            self.store
+                .actor_entries
+                .remove(&(self.actor, self.mod_id.clone(), slug.to_owned()))
+        else {
+            return Ok(false);
+        };
+        let mut usage = self.store.usage_for(&self.mod_id);
+        usage.actors -= record_bytes(slug, &value);
+        self.store.update_usage(&self.mod_id, usage);
+        if self.store.journal_enabled {
             let jkey = format!("actor:{}/{slug}", self.actor);
             self.store
                 .record_journal_entry(&self.mod_id, jkey, CoSaveJournalOp::ActorDelete, 0);
         }
-        Ok(removed)
+        Ok(true)
     }
 
     /// Removes everything this mod stores for this actor; returns the entry count.
     pub fn clear(&mut self) -> usize {
         let before = self.store.actor_entries.len();
         let (actor, mod_id) = (self.actor, self.mod_id.clone());
-        self.store
-            .actor_entries
-            .retain(|(a, m, _), _| !(*a == actor && *m == mod_id));
+        let mut usage = self.store.usage_for(&mod_id);
+        self.store.actor_entries.retain(|(a, m, slug), value| {
+            if *a == actor && *m == mod_id {
+                usage.actors -= record_bytes(slug, value);
+                return false;
+            }
+            true
+        });
+        self.store.update_usage(&mod_id, usage);
         before - self.store.actor_entries.len()
     }
 
@@ -2472,7 +2550,17 @@ impl<'a> ScopedCoSave<'a> {
             });
         }
         let size = bytes.len();
+        let old = self
+            .store
+            .entries
+            .get(&full_key)
+            .map_or(0, |v| record_bytes(&full_key, v));
+        let new = record_bytes(&full_key, &bytes);
+        self.store.check_growth(self.mod_id, old, new)?;
         self.store.entries.insert(full_key, bytes);
+        let mut usage = self.store.usage_for(self.mod_id);
+        usage.global = usage.global - old + new;
+        self.store.update_usage(self.mod_id, usage);
         if self.store.journal_enabled {
             self.store
                 .record_journal_entry(self.mod_id, slug, CoSaveJournalOp::Set, size);
@@ -2490,12 +2578,17 @@ impl<'a> ScopedCoSave<'a> {
     pub fn delete(&mut self, slug: &str) -> Result<bool, CoSaveError> {
         validate_cosave_slug(slug)?;
         let full_key = format!("{}{slug}", self.prefix);
-        let removed = self.store.entries.remove(&full_key).is_some();
-        if removed && self.store.journal_enabled {
+        let Some(value) = self.store.entries.remove(&full_key) else {
+            return Ok(false);
+        };
+        let mut usage = self.store.usage_for(self.mod_id);
+        usage.global -= record_bytes(&full_key, &value);
+        self.store.update_usage(self.mod_id, usage);
+        if self.store.journal_enabled {
             self.store
                 .record_journal_entry(self.mod_id, slug, CoSaveJournalOp::Delete, 0);
         }
-        Ok(removed)
+        Ok(true)
     }
 
     /// Removes all entries belonging strictly to `self.mod_id`, leaving all other mods intact.
@@ -2503,6 +2596,9 @@ impl<'a> ScopedCoSave<'a> {
         self.store
             .entries
             .retain(|k, _| !k.starts_with(&self.prefix));
+        let mut usage = self.store.usage_for(self.mod_id);
+        usage.global = 0;
+        self.store.update_usage(self.mod_id, usage);
     }
 
     /// Returns all sorted slugs belonging strictly to `self.mod_id` (prefix stripped).

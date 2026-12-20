@@ -643,9 +643,12 @@ fn build_cosave_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResul
                     .delete(&key)
                     .map_err(|e| LuaError::RuntimeError(format!("cosave.set error: {e}")))?;
             } else {
-                scoped
-                    .set_json(&key, &json_val)
-                    .map_err(|e| LuaError::RuntimeError(format!("cosave.set error: {e}")))?;
+                let res = scoped.set_json(&key, &json_val);
+                if let Err(e @ fablex_sdk::CoSaveError::ModQuotaExceeded { .. }) = &res {
+                    drop(guard);
+                    host_set.record_log(&mod_id, "warn", format!("FX-W420: {e}"));
+                }
+                res.map_err(|e| LuaError::RuntimeError(format!("cosave.set error: {e}")))?;
             }
             Ok(())
         })?,
@@ -816,8 +819,12 @@ fn build_actor_cosave_table(
             } else {
                 view.set_json(&key, &json)
             };
-            if let Err(fablex_sdk::CoSaveError::ActorQuotaExceeded { .. }) = &res {
-                let msg = format!("FX-W420: {}", res.as_ref().unwrap_err());
+            if let Err(
+                e @ (fablex_sdk::CoSaveError::ActorQuotaExceeded { .. }
+                | fablex_sdk::CoSaveError::ModQuotaExceeded { .. }),
+            ) = &res
+            {
+                let msg = format!("FX-W420: {e}");
                 drop(guard);
                 h.record_log(&m, "warn", msg);
             }

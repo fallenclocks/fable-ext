@@ -1163,3 +1163,108 @@ fn bounded_change_journal_round_trips_and_counts_overflow() {
     assert_eq!(big_loaded.journal_overflow(), 10);
     assert_eq!(big_loaded.journal(), big.journal());
 }
+
+#[test]
+fn combined_budget_charges_replacements_and_rejects_atomically() {
+    let mut store = CoSaveStore::new();
+    assert_eq!(store.mod_total_limit(), MAX_COSAVE_FILE_BYTES);
+    store.set_mod_total_limit(16);
+    store.set_journal_enabled(true);
+    store.set_mod_schema_version("mod_a", 3).unwrap();
+    {
+        let mut a = store.scoped_mut("mod_a").unwrap();
+        a.set("x", b"abc").unwrap(); // mod_a:x + 3 = 10
+        a.actor(1).unwrap().set("y", b"12345").unwrap(); // 6
+        a.set("x", b"def").unwrap();
+    }
+    assert_eq!(store.mod_total_bytes("mod_a"), 16);
+    let before = store.clone();
+    for err in [
+        store
+            .scoped_mut("mod_a")
+            .unwrap()
+            .set("x", b"abcd")
+            .unwrap_err(),
+        store
+            .scoped_mut("mod_a")
+            .unwrap()
+            .actor(1)
+            .unwrap()
+            .set("y", b"123456")
+            .unwrap_err(),
+        store
+            .scoped_mut("mod_a")
+            .unwrap()
+            .actor(2)
+            .unwrap()
+            .set("z", Vec::new())
+            .unwrap_err(),
+    ] {
+        assert!(matches!(
+            err,
+            CoSaveError::ModQuotaExceeded {
+                actual: 17,
+                max: 16,
+                ..
+            }
+        ));
+        assert!(err.to_string().contains("mod_total_limit_mib"));
+    }
+    assert_eq!(store, before);
+    store
+        .scoped_mut("mod_b")
+        .unwrap()
+        .set("x", b"123456789")
+        .unwrap();
+    let mut a = store.scoped_mut("mod_a").unwrap();
+    assert!(a.actor(1).unwrap().delete("y").unwrap());
+    a.set("x", b"123456789").unwrap();
+    assert!(a.delete("x").unwrap());
+    assert_eq!(store.mod_total_bytes("mod_b"), 16);
+    assert_eq!(store.mods_with_data(), ["mod_b".to_owned()].into());
+}
+
+#[test]
+fn combined_budget_loaded_parked_data_can_shrink_without_eviction() {
+    let mut store = CoSaveStore::new();
+    let mut a = store.scoped_mut("mod_a").unwrap();
+    a.set("x", b"12345").unwrap();
+    a.actor(1).unwrap().set("mood", b"calm").unwrap();
+    store.set_mod_parked("mod_a", true).unwrap();
+    let bytes = store.to_bytes().unwrap();
+    let mut loaded = CoSaveStore::from_bytes(&bytes).unwrap();
+    loaded.set_mod_total_limit(8);
+    assert_eq!(loaded.to_bytes().unwrap(), bytes);
+    assert!(loaded.is_mod_parked("mod_a"));
+    assert_eq!(loaded.mod_total_bytes("mod_a"), 20);
+    let mut a = loaded.scoped_mut("mod_a").unwrap();
+    a.set("x", b"1234").unwrap();
+    a.actor(1).unwrap().set("mood", b"ok").unwrap();
+    assert!(matches!(
+        a.set("x", b"12345"),
+        Err(CoSaveError::ModQuotaExceeded { .. })
+    ));
+    assert!(a.delete("x").unwrap());
+    a.actor(2).unwrap().set("y", b"1").unwrap();
+    assert_eq!(loaded.mod_total_bytes("mod_a"), 8);
+    let reloaded = CoSaveStore::from_bytes(&loaded.to_bytes().unwrap()).unwrap();
+    assert_eq!(reloaded.mod_total_bytes("mod_a"), 8);
+    assert_eq!(reloaded.mod_total_limit(), MAX_COSAVE_FILE_BYTES);
+}
+
+#[test]
+fn combined_budget_tracks_clear_sweep_and_mod_removal() {
+    let mut store = CoSaveStore::new();
+    let mut a = store.scoped_mut("mod_a").unwrap();
+    a.set("x", b"abc").unwrap();
+    for id in 1..=3 {
+        a.actor(id).unwrap().set("mood", b"calm").unwrap();
+    }
+    a.clear();
+    assert_eq!(a.actor(1).unwrap().clear(), 1);
+    assert_eq!(store.mod_total_bytes("mod_a"), 16);
+    store.prepare_for_save(&["mod_a".to_owned()].into(), Some(&[3].into()), 1);
+    assert_eq!(store.mod_total_bytes("mod_a"), 8);
+    assert_eq!(store.drop_mod_data("mod_a"), 1);
+    assert!(store.mods_with_data().is_empty());
+}

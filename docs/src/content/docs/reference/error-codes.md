@@ -189,7 +189,7 @@ These appear in `FableExtMods/_runtime/logs/` as JSONL lines. They are not failu
 | `FX-W411` | `warn` | A Lua mod's work averages more than `lua.slow_mod_ms` per frame. With `lua.throttle_slow_mods` on, it now runs every 2nd, 4th or 8th frame (`interval`). Also shown in the console. |
 | `FX-I411` | `info` | A throttled Lua mod is fast again and runs more often (`interval` 1 = every frame). |
 | `FX-W412` | `warn` | Lua work went over the shared `lua.frame_budget_ms`, so some mods ran a frame late. Logged at most once every 600 frames with counts. |
-| `FX-W420` | `warn` | A per-actor co-save write was refused because it would go over `cosave.actor_limit_kib` for that actor or `cosave.mod_actor_limit_mib` for the mod. The Lua call raises an error. |
+| `FX-W420` | `warn` | A co-save write would exceed `cosave.actor_limit_kib` for one actor, `cosave.mod_actor_limit_mib` across actors, or `cosave.mod_total_limit_mib` across global and actor records. Direct Lua writes raise an error. |
 | `FX-W430` | `warn` | The supervisor temporarily suspended a mod (skipping callbacks/timers/pipelines and releasing leases) after repeated faults within the strike window. |
 | `FX-I430` | `info` | A suspended mod's cooldown ended and the supervisor resumed running it. |
 | `FX-W431` | `warn` | The asset breaker refused a mismatched asset at mount time (`AssetRefused`) or disabled a single suspected file after three consecutive crashes (`_runtime/asset_strikes.json`). |

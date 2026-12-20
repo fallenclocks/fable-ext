@@ -459,6 +459,10 @@ impl CoSaveStore {
 
         // Execute against an isolated clone so partial failure never mutates `self`.
         let mut working = self.clone();
+        // A rename releases its source before inserting the destination. Allow a
+        // loaded over-budget mod to reuse those bytes, but never grow its footprint.
+        let limit = self.mod_total_limit();
+        working.set_mod_total_limit(limit.max(self.mod_total_bytes(mod_id)));
         let mut ops_executed = 0usize;
         let mut entries_changed = 0usize;
 
@@ -483,6 +487,7 @@ impl CoSaveStore {
                 source,
             })?;
 
+        working.set_mod_total_limit(limit);
         *self = working;
         Ok(ModMigrationReport {
             mod_id: mod_id.to_owned(),
@@ -526,10 +531,10 @@ fn apply_migration_op(
                         return Ok(0);
                     };
                     let dest_exists = scoped.get(to).map_err(map_storage)?.is_some();
+                    scoped.delete(from).map_err(map_storage)?;
                     if !dest_exists || *overwrite {
                         scoped.set(to, val).map_err(map_storage)?;
                     }
-                    scoped.delete(from).map_err(map_storage)?;
                     Ok(1)
                 }
                 CoSaveMigrationScope::Actor => {
@@ -542,10 +547,10 @@ fn apply_migration_op(
                             continue;
                         };
                         let dest_exists = av.get(to).map_err(map_storage)?.is_some();
+                        av.delete(from).map_err(map_storage)?;
                         if !dest_exists || *overwrite {
                             av.set(to, val).map_err(map_storage)?;
                         }
-                        av.delete(from).map_err(map_storage)?;
                         changed += 1;
                     }
                     Ok(changed)
@@ -903,6 +908,36 @@ mod tests {
         // Running a second time is idempotent (`UpToDate`).
         let second = store.migrate_mod_schema("oakvale_bank", 3, &steps).unwrap();
         assert_eq!(second.status, ModMigrationStatus::UpToDate);
+    }
+
+    #[test]
+    fn combined_budget_migration_reuses_source_bytes_and_rolls_back_growth() {
+        let mut store = CoSaveStore::new();
+        store.set_journal_enabled(true);
+        store.scoped_mut("mod_a").unwrap().set("old", b"1").unwrap();
+        store.set_mod_schema_version("mod_a", 1).unwrap();
+        store.set_mod_total_limit(store.mod_total_bytes("mod_a"));
+        let before = store.clone();
+        let mut steps: Vec<CoSaveMigrationStep> = serde_json::from_value(json!([{
+            "from": 1, "to": 2, "ops": [
+                {"op":"rename_key", "from":"old", "to":"new"},
+                {"op":"copy_key", "from":"new", "to":"extra"}
+            ]
+        }]))
+        .unwrap();
+        let err = store.migrate_mod_schema("mod_a", 2, &steps).unwrap_err();
+        assert!(matches!(
+            err,
+            CoSaveMigrationError::Storage {
+                source: CoSaveError::ModQuotaExceeded { .. },
+                ..
+            }
+        ));
+        assert_eq!(store, before);
+        steps[0].ops.pop();
+        store.migrate_mod_schema("mod_a", 2, &steps).unwrap();
+        assert_eq!(store.mod_schema_version("mod_a"), Some(2));
+        assert_eq!(store.mod_total_bytes("mod_a"), store.mod_total_limit());
     }
 
     #[test]

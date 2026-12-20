@@ -749,7 +749,7 @@ fn run_with_mods(
         .map(|r| r.manifest.seed)
         .or(options.seed)
         .unwrap_or(0x5EED_FAB1_E000_0001);
-    let initial_store = if let Some(ref repro) = loaded_repro {
+    let mut initial_store = if let Some(ref repro) = loaded_repro {
         if repro.cosave_bytes.is_empty() {
             CoSaveStore::new()
         } else {
@@ -770,6 +770,12 @@ fn run_with_mods(
         s.set_character_seed(session_seed);
         s
     };
+    if let Some(raw) = config_dir
+        .as_ref()
+        .and_then(|dir| std::fs::read_to_string(dir.join("fablex.toml")).ok())
+    {
+        crate::boot::BootConfig::parse(&raw).apply_cosave_limits(&mut initial_store);
+    }
     let initial_cosave_bytes = initial_store.to_bytes().unwrap_or_default();
     let cosave = Arc::new(Mutex::new(initial_store));
     let host = Arc::new(ScriptHost::new(ScriptHostOptions {
@@ -1367,6 +1373,31 @@ mod tests {
             expect: expect.iter().map(|s| (*s).to_owned()).collect(),
             ..MockOptions::default()
         }
+    }
+
+    #[test]
+    fn mock_combined_budget_uses_the_config_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = lua_mod(
+            tmp.path(),
+            "budget_mod",
+            r#"
+            local chunk = string.rep("x", 65536)
+            for i = 1, 15 do fablex.cosave.set("key" .. i, chunk) end
+            local ok, why = pcall(fablex.cosave.set, "last", chunk)
+            assert(not ok and string.find(tostring(why), "mod_total_limit_mib", 1, true))
+            fablex.log.info("budget applied")
+        "#,
+        );
+        let config = tmp.path().join("_config");
+        std::fs::create_dir(&config).unwrap();
+        std::fs::write(
+            config.join("fablex.toml"),
+            "[cosave]\nmod_total_limit_mib = 1",
+        )
+        .unwrap();
+        let report = run(&opts(vec![dir], &["budget applied"]));
+        assert!(report.passed(), "{report:?}");
     }
 
     #[test]
