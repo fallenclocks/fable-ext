@@ -205,7 +205,12 @@ jobs:
           $buildNote
 
           1. Windows (Steam):
-             Extract the contents of this archive directly into your Fable game root
+             Verify the ZIP against the release checksum and close the game. Check
+             beside Fable.exe for version.dll and winhttp.dll. If either is present,
+             stop unless it matches the hash in FableExtMods\SHA256SUMS.txt inside
+             your verified previous runtime ZIP. Move only a confirmed FableExt
+             proxy to a backup folder outside the game. Never overwrite a proxy.
+             Extract the contents of this archive into your Fable game root
              (the folder containing Fable.exe), so you have:
                <GameRoot>\version.dll
                <GameRoot>\FableExtMods\_bin\fablex_core.dll
@@ -220,8 +225,9 @@ jobs:
              After a game update, check for a matching ID table. Extract the new table
              (fablex-ids-<game build>.zip) the same way. FableExt uses the newer table.
 
-             Fallback proxy: ONLY if version.dll conflicts with another wrapper, remove
-             version.dll and copy fallback-winhttp\winhttp.dll next to Fable.exe instead.
+             Fallback proxy: If needed, back up the verified FableExt version.dll
+             as above. Only when both proxy paths are empty, copy the archive's
+             fallback-winhttp\winhttp.dll next to Fable.exe.
              Never place both version.dll and winhttp.dll in the game root together.
 
           2. Steam Deck / Linux Proton:
@@ -229,7 +235,7 @@ jobs:
                WINEDLLOVERRIDES="version=n,b" %command%
              (Or if using the fallback winhttp.dll proxy: WINEDLLOVERRIDES="winhttp=n,b" %command%)
 
-          3. Verifying the files (optional):
+          3. Verifying the files:
              FableExt binaries are not code-signed. FableExtMods\SHA256SUMS.txt lists the
              SHA-256 hash of every DLL and EXE in this archive; the release page lists the
              hash of the archive itself. Windows Defender may hold a new DLL for a few
