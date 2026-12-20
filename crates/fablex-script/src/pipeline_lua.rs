@@ -314,7 +314,7 @@ pub(crate) fn build_pipeline_function(
                             vm.release_lua_value(token);
                             pipe_err("fablex.pipeline:add", e)
                         })?;
-                    vm.record_handle(DomainCallbackHandle::Pipeline(handle));
+                    vm.record_handle(&host, DomainCallbackHandle::Pipeline(handle), Some(token))?;
                     build_handle_table(lua_ref, &vm, &host, handle, Some(token))
                 })?,
             )?;
@@ -358,7 +358,7 @@ pub(crate) fn build_pipeline_function(
                             vm.release_lua_value(token);
                             pipe_err("fablex.pipeline:multiply", e)
                         })?;
-                    vm.record_handle(DomainCallbackHandle::Pipeline(handle));
+                    vm.record_handle(&host, DomainCallbackHandle::Pipeline(handle), Some(token))?;
                     build_handle_table(lua_ref, &vm, &host, handle, Some(token))
                 })?,
             )?;
@@ -418,7 +418,7 @@ pub(crate) fn build_pipeline_function(
                             host.report_invalid_call(&vm, "fablex.pipeline:override", &e.to_string());
                             pipe_err("fablex.pipeline:override", e)
                         })?;
-                    vm.record_handle(DomainCallbackHandle::Pipeline(handle));
+                    vm.record_handle(&host, DomainCallbackHandle::Pipeline(handle), Some(token))?;
                     build_handle_table(lua_ref, &vm, &host, handle, Some(token))
                 })?,
             )?;
@@ -462,7 +462,7 @@ pub(crate) fn build_pipeline_function(
                             vm.release_lua_value(token);
                             pipe_err("fablex.pipeline:clamp", e)
                         })?;
-                    vm.record_handle(DomainCallbackHandle::Pipeline(handle));
+                    vm.record_handle(&host, DomainCallbackHandle::Pipeline(handle), Some(token))?;
                     build_handle_table(lua_ref, &vm, &host, handle, Some(token))
                 })?,
             )?;
@@ -511,7 +511,7 @@ pub(crate) fn build_pipeline_function(
                             vm.release_lua_value(token);
                             pipe_err("fablex.pipeline:validate", e)
                         })?;
-                    vm.record_handle(DomainCallbackHandle::Pipeline(handle));
+                    vm.record_handle(&host, DomainCallbackHandle::Pipeline(handle), Some(token))?;
                     build_handle_table(lua_ref, &vm, &host, handle, Some(token))
                 })?,
             )?;
@@ -548,7 +548,7 @@ pub(crate) fn build_pipeline_function(
                             vm.release_lua_value(token);
                             pipe_err("fablex.pipeline:after", e)
                         })?;
-                    vm.record_handle(DomainCallbackHandle::Pipeline(handle));
+                    vm.record_handle(&host, DomainCallbackHandle::Pipeline(handle), Some(token))?;
                     build_handle_table(lua_ref, &vm, &host, handle, Some(token))
                 })?,
             )?;
@@ -661,7 +661,7 @@ pub(crate) fn build_pipeline_function(
                             host.report_invalid_call(&vm, "fablex.pipeline:constant", &e.to_string());
                             pipe_err("fablex.pipeline:constant", e)
                         })?;
-                    vm.record_handle(DomainCallbackHandle::Pipeline(handle));
+                    vm.record_handle(&host, DomainCallbackHandle::Pipeline(handle), None)?;
                     build_handle_table(lua_ref, &vm, &host, handle, None)
                 })?,
             )?;

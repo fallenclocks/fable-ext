@@ -101,6 +101,27 @@ pub(crate) struct ModOwnedHandles {
     pub items: Vec<DomainCallbackHandle>,
 }
 
+/// Owned by a dispatcher snapshot, never by the VM's permanent callback table.
+/// Dropping the last handler under a dispatcher lock must not enter Lua.
+pub(crate) struct DispatchCallback {
+    key: Option<mlua::RegistryKey>,
+    pending: Arc<AtomicBool>,
+}
+
+impl DispatchCallback {
+    pub fn function(&self, lua: &Lua) -> LuaResult<Function> {
+        lua.registry_value(self.key.as_ref().expect("live callback owns its key"))
+    }
+}
+
+impl Drop for DispatchCallback {
+    fn drop(&mut self) {
+        // mlua queues the unref. Publish only after it has been enqueued.
+        drop(self.key.take());
+        self.pending.store(true, Ordering::Release);
+    }
+}
+
 /// Isolated runtime state for a single mod's Lua 5.4 VM.
 pub(crate) struct ModVmHandle {
     pub mod_id: String,
@@ -112,6 +133,7 @@ pub(crate) struct ModVmHandle {
     pub alive: AtomicBool,
     pub next_cb_token: AtomicU64,
     pub handles: Mutex<ModOwnedHandles>,
+    pub pending_unref: Arc<AtomicBool>,
     pub config: RwLock<JsonMap<String, JsonValue>>,
     /// Defaults and `config.ui.toml`, read once at boot (see `mod_config`).
     pub config_source: crate::mod_config::ModConfigSource,
@@ -124,25 +146,52 @@ pub(crate) struct ModVmHandle {
 }
 
 impl ModVmHandle {
-    pub fn record_handle(&self, handle: DomainCallbackHandle) {
-        self.handles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .items
-            .push(handle);
+    pub fn dispatch_callback(&self, func: Function) -> LuaResult<DispatchCallback> {
+        Ok(DispatchCallback {
+            key: Some(self.lua.create_registry_value(func)?),
+            pending: self.pending_unref.clone(),
+        })
     }
 
-    pub fn remove_event_handle(&self, sub_id: u64) {
-        let mut g = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-        g.items
-            .retain(|h| !matches!(h, DomainCallbackHandle::EventSub(id) if *id == sub_id));
+    pub fn expire_callbacks(&self) {
+        if self.pending_unref.load(Ordering::Acquire)
+            && self.pending_unref.swap(false, Ordering::AcqRel)
+        {
+            self.lua.expire_registry_values();
+        }
     }
 
-    pub fn remove_multiplexer_handle(&self, handle: CallbackHandle) {
+    /// An in-flight callback can outlive unload or synchronously replace its own VM.
+    /// Serialize publication with the teardown drain. If the drain won, undo only
+    /// this registration, never the new VM's registrations under the same mod ID.
+    pub fn record_handle(
+        &self,
+        host: &HostShared,
+        handle: DomainCallbackHandle,
+        token: Option<u64>,
+    ) -> LuaResult<()> {
+        {
+            let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+            if self.alive.load(Ordering::Acquire) {
+                handles.items.push(handle);
+                return Ok(());
+            }
+        }
+        host.detach_recorded_handles(vec![handle]);
+        if let Some(token) = token {
+            self.release_lua_value(token);
+        }
+        self.expire_callbacks();
+        Err(mlua::Error::RuntimeError("mod VM unloaded".to_owned()))
+    }
+
+    pub fn take_handle(&self, handle: DomainCallbackHandle) -> bool {
         let mut g = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-        g.items.retain(
-            |h| !matches!(h, DomainCallbackHandle::Multiplexer(existing) if *existing == handle),
-        );
+        let Some(index) = g.items.iter().position(|h| *h == handle) else {
+            return false;
+        };
+        g.items.swap_remove(index);
+        true
     }
 
     pub fn remove_pipeline_handle(&self, handle: PipelineHandle) {
@@ -383,7 +432,7 @@ impl HostShared {
         let start = Instant::now();
         let mut entered = false;
         let result = self.invoke_mod_callback_inner(weak_vm, false, |vm| call(vm, &mut entered));
-        if !entered {
+        if !entered || !vm.alive.load(Ordering::Acquire) {
             return result;
         }
         let took = start.elapsed();
@@ -504,6 +553,10 @@ impl HostShared {
     ) -> SupervisorAction {
         let action = {
             let mut fs = self.frame.lock().unwrap_or_else(|e| e.into_inner());
+            // A nested reload can leave the old Lua caller running under a reused mod ID.
+            if !vm.alive.load(Ordering::Acquire) {
+                return SupervisorAction::Continue;
+            }
             let frame_no = fs.frame;
             fs.mod_state(&vm.mod_id)
                 .supervisor
@@ -625,6 +678,14 @@ impl HostShared {
             addressing.unhook_all(&vm.mod_id);
         }
 
+        self.detach_recorded_handles(items);
+        vm.expire_callbacks();
+    }
+
+    pub(crate) fn detach_recorded_handles(&self, items: Vec<DomainCallbackHandle>) {
+        if items.is_empty() {
+            return;
+        }
         let rpg = self.engine_bridge.query_rpg_domain();
         for item in items {
             match item {
@@ -760,9 +821,14 @@ impl HostShared {
                     arg: 0,
                 },
             );
+            vm.expire_callbacks();
             let _guard = vm.quota.enter_call();
             call(&vm)
         };
+        // A reentrant reload invalidates this result and its accounting.
+        if !vm.alive.load(Ordering::Acquire) {
+            return Err(unavailable());
+        }
         if let Some(start) = timed {
             let took = start.elapsed();
             let mut costs = self.frame_costs.lock().unwrap_or_else(|e| e.into_inner());
@@ -859,9 +925,14 @@ impl HostShared {
                     arg: 0,
                 },
             );
+            vm.expire_callbacks();
             let _guard = vm.quota.enter_call();
             call(&vm)
         };
+        // A reentrant reload invalidates this result and its accounting.
+        if !vm.alive.load(Ordering::Acquire) {
+            return None;
+        }
         let took = start.elapsed();
         if in_frame {
             let mut costs = self.frame_costs.lock().unwrap_or_else(|e| e.into_inner());
@@ -999,6 +1070,7 @@ mod quarantine_exhaustiveness_tests {
             alive: _,
             next_cb_token: _,
             handles: _,
+            pending_unref: _,
             config: _,
             config_source: _,
             scheduler: _,

@@ -92,6 +92,23 @@ pub struct ScriptHost {
     lifecycle_seen: Mutex<Vec<&'static str>>,
 }
 
+impl Drop for ScriptHost {
+    fn drop(&mut self) {
+        // External dispatchers can outlive this host. Invalidate every snapshot
+        // first, then detach exact handles without sweeping native registrations
+        // that happen to share an owner name.
+        let vms = self.vms.get_mut().unwrap_or_else(|e| e.into_inner());
+        for vm in vms.values() {
+            vm.alive.store(false, Ordering::Release);
+        }
+        for vm in vms.values() {
+            let items =
+                std::mem::take(&mut vm.handles.lock().unwrap_or_else(|e| e.into_inner()).items);
+            self.shared.detach_recorded_handles(items);
+        }
+    }
+}
+
 /// Boot lifecycle callbacks that a hot reload replays, in dispatch order.
 const REPLAYED_LIFECYCLE: [&str; 3] = ["on_init", "on_world_pre_init", "on_world_ready"];
 
@@ -865,6 +882,7 @@ impl ScriptHost {
             alive: AtomicBool::new(true),
             next_cb_token: AtomicU64::new(1),
             handles: Mutex::new(ModOwnedHandles::default()),
+            pending_unref: Arc::new(AtomicBool::new(false)),
             config: RwLock::new(config_map),
             config_source: crate::mod_config::ModConfigSource::load(spec.mod_dir.as_deref()),
             scheduler: Mutex::new(crate::scheduler::ModScheduler::default()),
@@ -940,6 +958,7 @@ impl ScriptHost {
             .with_location(chunk_label));
         }
 
+        vm.expire_callbacks();
         let _guard = vm.quota.enter_call();
         let full_chunk = format!("@{chunk_label}");
         let eval_res: mlua::Result<Value> = vm
@@ -1293,6 +1312,9 @@ impl ScriptHost {
                 self.shared.invoke_mod_callback(&weak, |v| {
                     run_mod_frame(&self.shared, v, pending_dt, now, &mut tick_attempted)
                 });
+                if !vm.alive.load(Ordering::Acquire) {
+                    continue;
+                }
                 if has_tick && !tick_attempted && vm.quota.frame_blocked() {
                     let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
                     let m = fs.mod_state(mod_id);
@@ -1586,6 +1608,7 @@ impl ScriptHost {
                 "Reload or fix the quarantined mod.",
             ));
         }
+        vm.expire_callbacks();
         let _guard = vm.quota.enter_call();
         let res = (|| -> mlua::Result<Value> {
             let func: Function = vm.lua.globals().get(func_name)?;
@@ -1746,8 +1769,18 @@ impl ScriptHost {
     }
 
     fn teardown_existing_vm(&self, mod_id: &str) {
-        // An address hook can run between frames. Its pending charge belongs
-        // to the outgoing VM, even if the replacement has the same mod ID.
+        // Reload can occur between callbacks in one frame. Pending costs and
+        // strikes belong to the outgoing VM even when the mod ID is reused.
+        self.shared
+            .frame_costs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(mod_id);
+        self.shared
+            .soft_overruns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|owner| owner != mod_id);
         self.shared
             .hook_costs
             .lock()
@@ -2084,10 +2117,16 @@ fn run_mod_frame(
     tick_attempted: &mut bool,
 ) -> mlua::Result<()> {
     crate::lua_windows::deliver_window_events(v)?;
+    if !v.alive.load(Ordering::Acquire) {
+        return Ok(());
+    }
     if let Value::Function(on_tick) = v.lua.globals().raw_get::<Value>("on_tick")? {
         v.quota.begin_scheduled_call()?;
         *tick_attempted = true;
         let result = on_tick.call::<()>(dt);
+        if !v.alive.load(Ordering::Acquire) {
+            return Ok(());
+        }
         {
             let mut frame = shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             let stats = &mut frame.mod_state(&v.mod_id).stats;
@@ -2120,6 +2159,9 @@ fn run_mod_frame(
             v.release_lua_value(token);
         }
         func.call::<()>(())?;
+        if !v.alive.load(Ordering::Acquire) {
+            return Ok(());
+        }
     }
 
     let tasks = v
@@ -2158,6 +2200,9 @@ fn run_mod_frame(
                 return Err(err);
             }
         };
+        if !v.alive.load(Ordering::Acquire) {
+            return Ok(());
+        }
         if thread.status() == ThreadStatus::Resumable {
             let wait_us = match yielded.into_iter().next() {
                 Some(Value::Number(secs)) if secs.is_finite() && secs > 0.0 => {
