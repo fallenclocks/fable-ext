@@ -714,7 +714,7 @@ impl ScriptHost {
         {
             let mut frame = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             for state in frame.mods.values_mut() {
-                state.pending_dt = 0.0;
+                state.reset_pending();
             }
         }
         let vms: Vec<_> = self
@@ -1236,9 +1236,14 @@ impl ScriptHost {
                 if !vm.alive.load(Ordering::Acquire)
                     || self.shared.is_save_disabled(&vm.mod_id)
                     || !self.shared.is_supervisor_running(&vm.mod_id)
-                    || !self.mod_has_frame_work(&vm, now)
                 {
-                    // Mods with nothing to do (or suspended/quarantined) are skipped.
+                    continue;
+                }
+                let has_tick = matches!(
+                    vm.lua.globals().get::<Value>("on_tick"),
+                    Ok(Value::Function(_))
+                );
+                if !has_tick && !Self::has_other_frame_work(&vm, now) {
                     continue;
                 }
                 let pending_dt = {
@@ -1246,11 +1251,17 @@ impl ScriptHost {
                     let m = fs.mod_state(mod_id);
                     m.pending_dt += dt;
                     if !m.throttle_allows_run() {
+                        if has_tick {
+                            m.miss_tick(frame_no, dt, true);
+                        }
                         report.mods_throttled += 1;
                         continue;
                     }
                     let over = !settings.budget.is_zero() && start.elapsed() >= settings.budget;
                     if ran_any && over {
+                        if has_tick {
+                            m.miss_tick(frame_no, dt, false);
+                        }
                         m.stats.deferred += 1;
                         report.mods_deferred += 1;
                         first_deferred.get_or_insert(idx);
@@ -1261,8 +1272,9 @@ impl ScriptHost {
                 ran_any = true;
                 report.mods_run += 1;
                 let weak = Arc::downgrade(&vm);
-                self.shared
-                    .invoke_mod_callback(&weak, |v| run_mod_frame(v, pending_dt, now));
+                self.shared.invoke_mod_callback(&weak, |v| {
+                    run_mod_frame(&self.shared, v, pending_dt, now)
+                });
             }
             let mut fs = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner());
             fs.cursor = first_deferred.unwrap_or(0);
@@ -1399,20 +1411,12 @@ impl ScriptHost {
         }
     }
 
-    fn mod_has_frame_work(&self, vm: &ModVmHandle, now: u64) -> bool {
-        if vm
-            .scheduler
+    fn has_other_frame_work(vm: &ModVmHandle, now: u64) -> bool {
+        vm.scheduler
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .has_due(now)
             || crate::lua_windows::has_pending_window_events(vm)
-        {
-            return true;
-        }
-        matches!(
-            vm.lua.globals().get::<Value>("on_tick"),
-            Ok(Value::Function(_))
-        )
     }
 
     fn quarantine_for_overruns(&self, mod_id: &str) {
@@ -1712,6 +1716,13 @@ impl ScriptHost {
     }
 
     fn teardown_existing_vm(&self, mod_id: &str) {
+        // An address hook can run between frames. Its pending charge belongs
+        // to the outgoing VM, even if the replacement has the same mod ID.
+        self.shared
+            .hook_costs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(mod_id);
         // Reset frame counters and supervisor state on reload/unload (rule 7).
         self.shared
             .frame
@@ -2035,10 +2046,18 @@ fn collect_entry_scripts(spec: &RegisteredModSpec) -> Result<Vec<(String, String
 /// Runs inside one quota call, so all of it shares the mod's per-tick instruction limit.
 /// Timers are taken one at a time, so if the limit stops the frame early the rest stay
 /// scheduled for the next frame.
-fn run_mod_frame(v: &ModVmHandle, dt: f64, now: u64) -> mlua::Result<()> {
+fn run_mod_frame(shared: &HostShared, v: &ModVmHandle, dt: f64, now: u64) -> mlua::Result<()> {
     crate::lua_windows::deliver_window_events(v)?;
     if let Value::Function(on_tick) = v.lua.globals().get::<Value>("on_tick")? {
-        on_tick.call::<()>(dt)?;
+        let result = on_tick.call::<()>(dt);
+        {
+            let mut frame = shared.frame.lock().unwrap_or_else(|e| e.into_inner());
+            let stats = &mut frame.mod_state(&v.mod_id).stats;
+            stats.tick_calls += 1;
+            stats.tick_errors += u64::from(result.is_err());
+            stats.tick_seconds += dt;
+        }
+        result?;
     }
 
     loop {

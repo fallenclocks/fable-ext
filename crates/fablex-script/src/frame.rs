@@ -389,6 +389,24 @@ pub struct ModFrameStats {
     pub runs: u64,
     /// Runs postponed by the shared budget.
     pub deferred: u64,
+    /// Entries into the ordinary Lua `on_tick` function, including errors.
+    pub tick_calls: u64,
+    /// Ordinary tick calls that returned a Lua error.
+    pub tick_errors: u64,
+    /// Entries into Lua `fablex.hooks.on("tick", ...)` handlers, including errors.
+    pub shared_tick_calls: u64,
+    /// Shared tick calls that returned a Lua error.
+    pub shared_tick_errors: u64,
+    /// Registered ordinary ticks postponed by the shared budget.
+    pub tick_deferred: u64,
+    /// Registered ordinary ticks skipped by throttling.
+    pub tick_throttled: u64,
+    /// Longest consecutive run of ordinary tick deferrals or throttle skips.
+    pub max_tick_wait_frames: u64,
+    /// Most simulated seconds accumulated in such a run, excluding the delivery frame.
+    pub max_tick_wait_seconds: f64,
+    /// Total simulated seconds passed to ordinary ticks, including catch-up time.
+    pub tick_seconds: f64,
     /// Per-tick instruction overruns (`FX-W410`).
     pub overruns: u64,
     /// Frames between runs (`1` = every frame; higher = throttled).
@@ -408,6 +426,9 @@ pub(crate) struct ModFrameState {
     pub stats: ModFrameStats,
     /// Game time not yet handed to the mod's `on_tick` (deferred or throttled frames).
     pub pending_dt: f64,
+    last_tick_miss: u64,
+    tick_wait_frames: u64,
+    tick_wait_seconds: f64,
     pub skip_count: u32,
     pub slow_runs: u32,
     pub fast_runs: u32,
@@ -426,6 +447,34 @@ impl ModFrameState {
             supervisor: Supervisor::new(policy),
             ..Self::default()
         }
+    }
+
+    /// Retire elapsed time and the current wait together, keeping lifetime stats.
+    pub fn reset_pending(&mut self) {
+        self.pending_dt = 0.0;
+        self.last_tick_miss = 0;
+        self.tick_wait_frames = 0;
+        self.tick_wait_seconds = 0.0;
+    }
+
+    /// Only consecutive eligible misses belong to the same wait. Idle and
+    /// save-disabled frames interrupt the streak without changing pending_dt.
+    pub fn miss_tick(&mut self, frame: u64, dt: f64, throttled: bool) {
+        if self.last_tick_miss + 1 != frame {
+            self.tick_wait_frames = 0;
+            self.tick_wait_seconds = 0.0;
+        }
+        self.last_tick_miss = frame;
+        self.tick_wait_frames += 1;
+        self.tick_wait_seconds += dt;
+        let st = &mut self.stats;
+        if throttled {
+            st.tick_throttled += 1;
+        } else {
+            st.tick_deferred += 1;
+        }
+        st.max_tick_wait_frames = st.max_tick_wait_frames.max(self.tick_wait_frames);
+        st.max_tick_wait_seconds = st.max_tick_wait_seconds.max(self.tick_wait_seconds);
     }
 
     /// Counts a throttled frame. Returns `true` if the mod should run this frame.

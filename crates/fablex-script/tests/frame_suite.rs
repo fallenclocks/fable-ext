@@ -395,6 +395,199 @@ fn shared_budget_defers_mods_and_keeps_game_time() {
 }
 
 #[test]
+fn world_load_splits_tick_waits_but_keeps_delivery_history() {
+    let host = host();
+    host.set_frame_settings(FrameSettings {
+        budget: Duration::from_nanos(1),
+        slow_mod: Duration::ZERO,
+        throttle_slow_mods: false,
+    });
+    for id in ["mod_a", "mod_b", "mod_c"] {
+        load(&host, id, "function on_tick(dt) elapsed = dt end");
+    }
+
+    // A runs before load. Its longer frame leaves a distinct historical maximum.
+    host.run_frame(3.0 * DT);
+    host.begin_world_load();
+    host.run_frame(DT); // B runs, C waits again in the new world.
+    host.begin_world_ready();
+    host.run_frame(DT); // C receives both new-world frames, including the wait before ready.
+
+    let stats = host.frame_stats();
+    let owner = stats.iter().find(|s| s.mod_id == "mod_c").unwrap();
+    assert_eq!((owner.tick_calls, owner.tick_deferred), (1, 2));
+    assert_eq!(owner.max_tick_wait_frames, 1);
+    assert!((owner.max_tick_wait_seconds - f64::from(3.0 * DT)).abs() < 1e-6);
+    assert!((owner.tick_seconds - f64::from(2.0 * DT)).abs() < 1e-6);
+    assert_eq!(
+        eval(&host, "mod_c", "elapsed").as_f64().unwrap(),
+        owner.tick_seconds
+    );
+}
+
+#[test]
+fn shared_ticks_are_counted_even_when_ordinary_ticks_wait() {
+    for budget in [Duration::ZERO, Duration::from_nanos(1)] {
+        let host = host();
+        host.set_frame_settings(FrameSettings {
+            budget,
+            slow_mod: Duration::ZERO,
+            throttle_slow_mods: false,
+        });
+        let ids = ["mod_a", "mod_b", "mod_c"];
+        for id in ids {
+            load(
+                &host,
+                id,
+                r#"
+                hooks, ticks, elapsed = 0, 0, 0
+                fablex.hooks.on("tick", function() hooks = hooks + 1 end)
+                function on_tick(dt) ticks = ticks + 1; elapsed = elapsed + dt end
+            "#,
+            );
+        }
+        let deferred: usize = (0..6).map(|_| host.run_frame(DT).mods_deferred).sum();
+        assert_eq!(deferred, if budget.is_zero() { 0 } else { 12 });
+        let stats = host.frame_stats();
+        for (index, id) in ids.into_iter().enumerate() {
+            let owner = stats.iter().find(|s| s.mod_id == id).unwrap();
+            let (calls, missed, gap, steps) = if budget.is_zero() {
+                (6, 0, 0, 6)
+            } else {
+                (2, 4, 2, 4 + index)
+            };
+            assert_eq!(eval(&host, id, "ticks"), json!(calls));
+            assert_eq!(eval(&host, id, "hooks"), json!(6));
+            assert_eq!((owner.tick_calls, owner.shared_tick_calls), (calls, 6));
+            assert_eq!((owner.tick_deferred, owner.tick_throttled), (missed, 0));
+            assert_eq!(owner.max_tick_wait_frames, gap);
+            assert!((owner.max_tick_wait_seconds - gap as f64 * f64::from(DT)).abs() < 1e-6);
+            assert!((owner.tick_seconds - steps as f64 * f64::from(DT)).abs() < 1e-6);
+            assert_eq!(
+                eval(&host, id, "elapsed").as_f64().unwrap(),
+                owner.tick_seconds
+            );
+            assert_eq!(owner.hook_calls, 0);
+        }
+    }
+}
+
+#[test]
+fn tick_delivery_tracks_errors_and_excludes_missing_disabled_and_detached_callbacks() {
+    let host = host();
+    load(
+        &host,
+        "observer",
+        r#"
+        token = fablex.hooks.on("tick", function() error("shared failure") end)
+        fablex.every(0, function() end)
+    "#,
+    );
+    load(
+        &host,
+        "ordinary",
+        "function on_tick() error('ordinary failure') end",
+    );
+    host.run_frame(DT);
+    host.set_save_disabled_mods(["observer".to_owned(), "ordinary".to_owned()].into());
+    host.run_frame(DT);
+    let stats = host.frame_stats();
+    let observer = stats.iter().find(|s| s.mod_id == "observer").unwrap();
+    assert_eq!(
+        (observer.shared_tick_calls, observer.shared_tick_errors),
+        (1, 1)
+    );
+    assert_eq!(
+        (
+            observer.tick_calls,
+            observer.tick_errors,
+            observer.max_tick_wait_frames
+        ),
+        (0, 0, 0)
+    );
+    let ordinary = stats.iter().find(|s| s.mod_id == "ordinary").unwrap();
+    assert_eq!((ordinary.tick_calls, ordinary.tick_errors), (1, 1));
+    assert_eq!(ordinary.shared_tick_calls, 0);
+
+    host.set_save_disabled_mods(Default::default());
+    assert_eq!(
+        eval(&host, "observer", "fablex.hooks.off(token)"),
+        json!(true)
+    );
+    host.run_frame(DT);
+    let observer = host
+        .frame_stats()
+        .into_iter()
+        .find(|s| s.mod_id == "observer")
+        .unwrap();
+    assert_eq!(observer.shared_tick_calls, 1);
+    host.reload_mod("observer").unwrap();
+    host.run_frame(DT);
+    let observer = host
+        .frame_stats()
+        .into_iter()
+        .find(|s| s.mod_id == "observer")
+        .unwrap();
+    assert_eq!(
+        (observer.shared_tick_calls, observer.shared_tick_errors),
+        (1, 1)
+    );
+}
+
+#[test]
+fn shared_tick_cancellation_counts_only_handlers_reached_in_priority_order() {
+    let host = host();
+    load(
+        &host,
+        "chain",
+        r#"
+        seen = false
+        fablex.hooks.on("tick", function() error("cancelled handler ran") end, 2)
+        fablex.hooks.on("tick", function(ctx) ctx.data.marked = true end, 0)
+        fablex.hooks.on("tick", function(ctx)
+            seen = ctx.data.marked
+            return "cancel"
+        end, 1)
+    "#,
+    );
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "chain", "seen"), json!(true));
+    let stats = host.frame_stats();
+    let st = stats.iter().find(|s| s.mod_id == "chain").unwrap();
+    assert_eq!(
+        (st.shared_tick_calls, st.shared_tick_errors, st.tick_calls),
+        (2, 0, 0)
+    );
+}
+
+#[test]
+fn suspended_tick_listener_stops_counting_while_suspended() {
+    let host = host();
+    load(
+        &host,
+        "listener",
+        r#"
+        fablex.hooks.on("tick", function() error("listener failure") end)
+    "#,
+    );
+    for _ in 0..4 {
+        host.run_frame(DT);
+    }
+    assert_eq!(host.mod_status("listener"), Some(ModVmStatus::Suspended));
+    let stats = host.frame_stats();
+    let st = stats.iter().find(|s| s.mod_id == "listener").unwrap();
+    assert_eq!((st.shared_tick_calls, st.shared_tick_errors), (3, 3));
+    assert_eq!(st.tick_deferred, 0);
+    let mut console = fablex_script::Console::new(std::sync::Arc::new(host));
+    console.submit("perf");
+    assert!(console
+        .view()
+        .lines
+        .iter()
+        .any(|line| line.text.contains("shared tick 3 (3 errors)")));
+}
+
+#[test]
 fn slow_mods_are_throttled_and_profiled() {
     let host = host();
     host.set_frame_settings(FrameSettings {
@@ -426,6 +619,27 @@ fn slow_mods_are_throttled_and_profiled() {
     let st = stats.iter().find(|s| s.mod_id == "slowpoke").unwrap();
     assert_eq!(st.interval, 2);
     assert!(st.avg_ms > 0.0 && st.runs as i64 == runs);
+    assert_eq!(st.tick_calls, runs as u64);
+    assert_eq!(st.tick_throttled, 200 - st.tick_calls);
+    assert_eq!(st.tick_deferred, 0);
+    assert_eq!(st.max_tick_wait_frames, 1);
+    assert!((st.max_tick_wait_seconds - f64::from(DT)).abs() < 1e-6);
+    host.set_frame_settings(FrameSettings {
+        budget: Duration::ZERO,
+        slow_mod: Duration::from_secs(10),
+        throttle_slow_mods: true,
+    });
+    for _ in 0..1200 {
+        host.run_frame(DT);
+    }
+    let recovered = host
+        .frame_stats()
+        .into_iter()
+        .find(|s| s.mod_id == "slowpoke")
+        .unwrap();
+    assert_eq!(recovered.interval, 1);
+    assert_eq!(recovered.tick_calls + recovered.tick_throttled, 1400);
+    assert_eq!(recovered.max_tick_wait_frames, 1);
     // Mods with nothing to do each frame are never called or charged.
     assert!(stats.iter().all(|s| s.mod_id != "idle"));
     assert!(host
