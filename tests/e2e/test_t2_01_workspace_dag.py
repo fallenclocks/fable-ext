@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -11,12 +10,17 @@ import pytest
 
 from _helpers import load_toml, run_cargo, run_cargo_tree, strip_rust_comments
 
+# Host-specific dependencies (e.g. ZIP support on Windows) do not describe the Linux build.
+LINUX_TARGET = "x86_64-unknown-linux-gnu"
+
 CORE_CRATES: tuple[str, ...] = (
     "fablex-abi",
     "forzatech-formats",
     "fablex-sdk",
     "fablex-bridge-api",
+    "fablex-addrlib",
     "fablex-scene",
+    "fablex-character",
     "fablex-script",
     "fablex-cli",
 )
@@ -53,7 +57,7 @@ def test_core_crates_zero_os_or_dx12_leakage(
             f"Core crate {crate!r} directly depends on forbidden OS/DX12 crates: {sorted(leaked_direct)}"
         )
 
-        tree_res = run_cargo_tree(repo_root, crate, edges="normal,build")
+        tree_res = run_cargo_tree(repo_root, crate, target=LINUX_TARGET)
         assert tree_res.returncode == 0, f"cargo tree -p {crate} failed:\n{tree_res.stderr}"
         tree_pkgs = _tree_package_names(tree_res.stdout)
         leaked_tree = tree_pkgs & WIN32_CRATE_NAMES
@@ -87,7 +91,7 @@ def test_windows_crates_cfg_gated_on_linux(
 ) -> None:
     pkgs = {pkg["name"]: pkg for pkg in cargo_metadata_no_deps.get("packages", [])}
     win_crates = ("forzatech-bridge", "fablex-proxy", "fablex-stage", "dummy-dx12-host")
-    gated_deps = {"windows", "windows-core", "minhook", "imgui"}
+    gated_deps = WIN32_CRATE_NAMES
 
     for crate in win_crates:
         assert crate in pkgs, f"Missing required Windows crate {crate!r} in workspace metadata"
@@ -99,14 +103,13 @@ def test_windows_crates_cfg_gated_on_linux(
                     f"got target={dep.get('target')!r}"
                 )
 
-        if sys.platform != "win32":
-            tree_res = run_cargo_tree(repo_root, crate, edges="normal,build")
-            assert tree_res.returncode == 0, f"cargo tree -p {crate} failed on Linux:\n{tree_res.stderr}"
-            tree_pkgs = _tree_package_names(tree_res.stdout)
-            leaked = tree_pkgs & gated_deps
-            assert not leaked, (
-                f"Windows crate {crate!r} leaked {sorted(leaked)} into Linux cargo tree"
-            )
+        tree_res = run_cargo_tree(repo_root, crate, target=LINUX_TARGET)
+        assert tree_res.returncode == 0, f"cargo tree -p {crate} failed on Linux:\n{tree_res.stderr}"
+        tree_pkgs = _tree_package_names(tree_res.stdout)
+        leaked = tree_pkgs & gated_deps
+        assert not leaked, (
+            f"Windows crate {crate!r} leaked {sorted(leaked)} into Linux cargo tree"
+        )
 
 
 @pytest.mark.tier2
