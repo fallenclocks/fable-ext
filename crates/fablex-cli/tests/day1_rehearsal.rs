@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use fablex_addrlib::testing::{section_rva, Blob, PeBuilder, SCN_CODE, SCN_DATA, SCN_RDATA};
-use fablex_addrlib::{resolve, IdKind, IdTable, PeImage, ResolveOptions, Rva};
+use fablex_addrlib::{resolve, IdKind, IdTable, PeImage, ResolveOptions, Rva, Signature};
 use fablex_bridge_api::ValueType;
 use fablex_cli::commands::addrlib::sha256_hex;
 use serde_json::{json, Value};
@@ -42,6 +42,25 @@ fn repo_root() -> PathBuf {
         .join("../..")
         .canonicalize()
         .expect("fable-ext repo root")
+}
+
+fn readiness(table: &Path, exe: Option<&Path>, canary: Option<&Path>, expected: i32) -> Value {
+    let mut cmd = Command::new(fablex_exe());
+    cmd.args(["addrlib", "readiness", "--json", "--table"])
+        .arg(table);
+    if let Some(path) = exe {
+        cmd.arg("--exe").arg(path);
+    }
+    if let Some(path) = canary {
+        cmd.arg("--report").arg(path);
+    }
+    let out = cmd.output().unwrap();
+    assert_eq!(out.status.code(), Some(expected), "{out:?}");
+    let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(result["schema"], "fablex.addrlib-readiness/1");
+    assert_eq!(result["passed"], expected == 0);
+    assert!(!result.to_string().contains("Fable_v"));
+    result
 }
 
 fn fablex_exe() -> PathBuf {
@@ -155,10 +174,24 @@ fn build_synthetic_forzatech_exe(build2: bool) -> SyntheticForzaBuild {
         ],
     );
 
+    // The lifecycle audit requires positive function-start evidence.
+    rdata.put_u32(0x700, 1); // UNWIND_INFO version 1, no chained entries.
+    let pdata_rva = section_rva(3);
+    let mut pdata = Blob::data(pdata_rva, 48);
+    for (index, start) in [world_loaded, save_game, load_game, pause_open]
+        .into_iter()
+        .enumerate()
+    {
+        pdata.put_u32(index * 12, start);
+        pdata.put_u32(index * 12 + 4, start + 32);
+        pdata.put_u32(index * 12 + 8, rdata_rva + 0x700);
+    }
     let bytes = PeBuilder::new()
         .section(".text", SCN_CODE, text.bytes)
         .section(".rdata", SCN_RDATA, rdata.bytes)
         .section(".data", SCN_DATA, data.bytes)
+        .section(".pdata", SCN_RDATA, pdata.bytes)
+        .data_directory(3, pdata_rva, 48)
         .build_file();
     let sha256 = sha256_hex(&bytes);
 
@@ -403,6 +436,237 @@ fn forzatech_pack_directions_and_manifest_rehearsal() {
     assert!(non_ft.applies.is_empty());
 }
 
+fn assert_candidate_readiness(
+    baseline_path: &Path,
+    cand1_path: &Path,
+    exe1_path: &Path,
+    exe2_path: &Path,
+) {
+    assert_eq!(
+        readiness(baseline_path, None, None, 2)["ids"][0]["status"],
+        "missing"
+    );
+    assert_eq!(
+        readiness(cand1_path, None, None, 2)["scope"],
+        "inventory_only"
+    );
+    assert_eq!(
+        readiness(cand1_path, Some(exe2_path), None, 2)["ids"][0]["status"],
+        "unknown_build"
+    );
+    let ready = readiness(cand1_path, Some(exe1_path), None, 0);
+    assert_eq!(ready["canary"], "not_supplied");
+    let warnings = ready["warnings"].to_string();
+    assert!(warnings.contains("game.save_game: success_return"));
+    assert!(!warnings.contains("game.load_game: success_return"));
+    assert_eq!(ready["ids"][3]["required"], false);
+    assert_eq!(ready["ids"][3]["status"], "missing");
+}
+
+fn assert_signature_readiness(
+    table1: &IdTable,
+    b1: &SyntheticForzaBuild,
+    altered: &Path,
+    exe1_path: &Path,
+) {
+    let id = "game.world_loaded";
+    // Both starts are valid, but the signatures identify the opposite functions.
+    let mut swapped = table1.clone();
+    let offsets = &mut swapped.builds.get_mut(&b1.sha256).unwrap().offsets;
+    offsets.insert(id.into(), Rva(b1.save_game));
+    offsets.insert("game.save_game".into(), Rva(b1.world_loaded));
+    fs::write(altered, swapped.to_json().unwrap()).unwrap();
+    let audit = readiness(altered, Some(exe1_path), None, 2);
+    assert_eq!(audit["ids"][0]["status"], "signature_mismatch");
+    assert_eq!(audit["ids"][1]["status"], "signature_mismatch");
+    assert!(audit["next_steps"].to_string().contains("Compare all hits"));
+
+    let mut conflicting = table1.clone();
+    conflicting
+        .ids
+        .get_mut(id)
+        .unwrap()
+        .signatures
+        .push(table1.ids["game.save_game"].signatures[0].clone());
+    fs::write(altered, conflicting.to_json().unwrap()).unwrap();
+    let audit = readiness(altered, Some(exe1_path), None, 2);
+    assert_eq!(audit["ids"][0]["status"], "signature_mismatch");
+
+    let historical = Signature::StringRef {
+        string: "EarlierFixtureOnly".into(),
+        offset: 0,
+        rip: None,
+    };
+    let mut prior = table1.clone();
+    prior
+        .ids
+        .get_mut(id)
+        .unwrap()
+        .signatures
+        .insert(0, historical.clone());
+    fs::write(altered, prior.to_json().unwrap()).unwrap();
+    let audit = readiness(altered, Some(exe1_path), None, 0);
+    assert!(!audit["warnings"]
+        .to_string()
+        .contains("structural checks only"));
+    assert_eq!(audit["ids"][0]["status"], "verified");
+    prior.ids.get_mut(id).unwrap().signatures = vec![historical.clone()];
+    fs::write(altered, prior.to_json().unwrap()).unwrap();
+    let audit = readiness(altered, Some(exe1_path), None, 2);
+    assert_eq!(audit["passed"], false);
+    assert_eq!(audit["ids"][0]["status"], "structural_only");
+    assert!(audit["next_steps"]
+        .to_string()
+        .contains("matching signature for this exact build"));
+    assert!(audit["warnings"]
+        .to_string()
+        .contains("game.world_loaded: structural checks only"));
+
+    // An absent signature list still fails the strict table reader.
+    prior.ids.get_mut(id).unwrap().signatures.clear();
+    let err = IdTable::from_json(&prior.to_json().unwrap()).unwrap_err();
+    assert!(err
+        .to_string()
+        .contains("needs at least one fallback signature"));
+
+    let mut optional = table1.clone();
+    optional
+        .ids
+        .insert("game.update".into(), table1.ids[id].clone());
+    optional
+        .builds
+        .get_mut(&b1.sha256)
+        .unwrap()
+        .offsets
+        .insert("game.update".into(), Rva(b1.pause_open));
+    fs::write(altered, optional.to_json().unwrap()).unwrap();
+    let audit = readiness(altered, Some(exe1_path), None, 0);
+    assert_eq!(audit["ids"][3]["status"], "signature_mismatch");
+
+    optional.ids.get_mut("game.update").unwrap().signatures = vec![historical];
+    fs::write(altered, optional.to_json().unwrap()).unwrap();
+    let audit = readiness(altered, Some(exe1_path), None, 0);
+    assert_eq!(audit["ids"][3]["status"], "structural_only");
+    assert_eq!(audit["passed"], true);
+
+    assert_resolution_failures(table1, altered, exe1_path);
+}
+
+fn assert_resolution_failures(table: &IdTable, altered: &Path, exe: &Path) {
+    let id = "game.world_loaded";
+    // Shared by the save and load prologues.
+    let ambiguous: Signature = serde_json::from_value(json!({
+        "kind": "pattern", "pattern": "48 83 EC 20 48 8D 0D"
+    }))
+    .unwrap();
+    let invalid = Signature::StringRef {
+        string: "ForzaTech::WorldLoaded".into(),
+        offset: -0x10000,
+        rip: None,
+    };
+    let mut candidate = table.clone();
+    for (sig, status, advice) in [
+        (ambiguous.clone(), "signature_ambiguous", "one unique match"),
+        (invalid.clone(), "signature_invalid", "offset and operand"),
+    ] {
+        candidate.ids.get_mut(id).unwrap().signatures =
+            vec![table.ids[id].signatures[0].clone(), sig];
+        fs::write(altered, candidate.to_json().unwrap()).unwrap();
+        let audit = readiness(altered, Some(exe), None, 2);
+        assert_eq!(audit["ids"][0]["status"], status);
+        assert!(audit["next_steps"].to_string().contains(advice));
+        assert!(!audit["warnings"]
+            .to_string()
+            .contains("structural checks only"));
+    }
+    candidate.ids.get_mut(id).unwrap().signatures = vec![
+        ambiguous,
+        invalid,
+        table.ids["game.save_game"].signatures[0].clone(),
+    ];
+    fs::write(altered, candidate.to_json().unwrap()).unwrap();
+    let audit = readiness(altered, Some(exe), None, 2);
+    assert_eq!(audit["ids"][0]["status"], "signature_mismatch");
+    for detail in [
+        "matches multiple locations",
+        "out-of-bounds",
+        "different address",
+    ] {
+        assert!(audit["warnings"].to_string().contains(detail));
+    }
+}
+
+fn assert_invalid_candidates(
+    table1: &IdTable,
+    b1: &SyntheticForzaBuild,
+    altered: &Path,
+    exe1_path: &Path,
+    baseline_path: &Path,
+) {
+    let id = "game.world_loaded";
+    for status in [
+        "unrecorded",
+        "held",
+        "invalid",
+        "unconfirmed_start",
+        "duplicate_rva",
+        "wrong_kind",
+        "sample",
+    ] {
+        let mut candidate = table1.clone();
+        let build = candidate.builds.get_mut(&b1.sha256).unwrap();
+        build.offsets.remove(id);
+        match status {
+            "unrecorded" => build.offsets.clear(),
+            "held" => {
+                build.held.insert(id.into());
+            }
+            "invalid" => {
+                build.offsets.insert(id.into(), Rva(b1.world_loaded + 1));
+            }
+            "unconfirmed_start" => {
+                build.offsets.insert(id.into(), Rva(section_rva(0) + 0xF00));
+            }
+            "duplicate_rva" => {
+                build.offsets.insert(id.into(), Rva(b1.save_game));
+            }
+            "wrong_kind" => {
+                candidate
+                    .ids
+                    .insert(id.into(), table1.ids["character.health"].clone());
+            }
+            _ => {
+                build.offsets.insert(id.into(), Rva(b1.world_loaded));
+                candidate
+                    .ids
+                    .insert("recon.sample_function".into(), table1.ids[id].clone());
+            }
+        }
+        fs::write(altered, candidate.to_json().unwrap()).unwrap();
+        let audit = readiness(altered, Some(exe1_path), None, 2);
+        if status == "sample" {
+            assert!(audit["blockers"]
+                .to_string()
+                .contains("recon.sample_function"));
+        } else {
+            assert_eq!(audit["ids"][0]["status"], status);
+        }
+        if status == "unrecorded" {
+            for path in [altered, baseline_path] {
+                let out = Command::new(fablex_exe())
+                    .args(["addrlib", "validate"])
+                    .arg(path)
+                    .arg("--exe")
+                    .arg(exe1_path)
+                    .output()
+                    .unwrap();
+                assert!(!out.status.success());
+                assert!(out.stdout.is_empty());
+            }
+        }
+    }
+}
+
 #[test]
 fn forzatech_day1_and_day2_patch_rehearsal_end_to_end() {
     let repo = repo_root();
@@ -593,6 +857,11 @@ fn forzatech_day1_and_day2_patch_rehearsal_end_to_end() {
             .value_type,
         ValueType::F32
     );
+    assert_candidate_readiness(&baseline_path, &cand1_path, &exe1_path, &exe2_path);
+    let altered = root.join("altered.json");
+    assert_signature_readiness(&table1, &b1, &altered, &exe1_path);
+    assert_invalid_candidates(&table1, &b1, &altered, &exe1_path, &baseline_path);
+
     let img1 = PeImage::from_file_bytes(&b1.bytes).expect("img1");
     let res1 = resolve(&table1, &b1.sha256, &img1, &ResolveOptions::default());
     assert!(res1.failed.is_empty());
@@ -875,6 +1144,23 @@ fn forzatech_day1_and_day2_patch_rehearsal_end_to_end() {
     assert_eq!(rep2["passed"], true);
     assert_eq!(resolved2, 4);
 
+    assert_eq!(
+        readiness(&cand2_path, Some(&exe2_path), Some(&canary1_path), 2)["canary"],
+        "failed"
+    );
+    // A passing mock canary cannot corroborate the retained v1 signatures on v2.
+    let audit = readiness(&cand2_path, Some(&exe2_path), Some(&canary2_path), 2);
+    assert_eq!(audit["canary"], "passed");
+    for (row, id) in [(1, "game.save_game"), (2, "game.load_game")] {
+        assert_eq!(audit["ids"][row]["id"], id);
+        assert_eq!(audit["ids"][row]["status"], "structural_only");
+        assert_eq!(table2.ids[id].signatures, table1.ids[id].signatures);
+    }
+    // The table contains both builds. A current table digest alone must not pass.
+    assert_eq!(
+        readiness(&cand2_path, Some(&exe1_path), Some(&canary2_path), 2)["canary"],
+        "failed"
+    );
     // Reusing Build v1's canary report for Build v2 MUST FAIL.
     let stale_v1_on_v2 = Command::new(fablex_exe())
         .args(["addrlib", "verify-canary", "--table"])
@@ -889,7 +1175,7 @@ fn forzatech_day1_and_day2_patch_rehearsal_end_to_end() {
         "Build v1 canary report must never unlock Build v2 publish gate"
     );
 
-    // Fresh Build v2 canary report PASSES the publish gate!
+    // The unchanged v2 report passes standalone canary verification.
     let vc2 = Command::new(fablex_exe())
         .args(["addrlib", "verify-canary", "--table"])
         .arg(&cand2_path)
@@ -903,6 +1189,49 @@ fn forzatech_day1_and_day2_patch_rehearsal_end_to_end() {
         "v2 verify-canary failed: {}",
         String::from_utf8_lossy(&vc2.stderr)
     );
+
+    assert_reviewed_patch(&table2, &b2, &exe1_path, &exe2_path, &canary2_path);
+}
+
+fn assert_reviewed_patch(
+    candidate: &IdTable,
+    build: &SyntheticForzaBuild,
+    exe1: &Path,
+    exe2: &Path,
+    original_report: &Path,
+) {
+    let image = PeImage::from_file_bytes(&build.bytes).unwrap();
+    let mut reviewed = candidate.clone();
+    // Both synthetic functions reference a unique string six bytes after entry.
+    for (id, anchor, start) in [
+        ("game.save_game", "ForzaTech::SaveGame", build.save_game),
+        ("game.load_game", "ForzaTech::LoadGame", build.load_game),
+    ] {
+        let sig = Signature::StringRef {
+            string: anchor.into(),
+            offset: -6,
+            rip: None,
+        };
+        assert_eq!(sig.resolve(&image).unwrap(), Rva(start));
+        assert_eq!(candidate.builds[&build.sha256].offsets[id], Rva(start));
+        reviewed.ids.get_mut(id).unwrap().signatures.push(sig);
+    }
+    let revised = original_report.with_file_name("candidate-day2-reviewed.json");
+    fs::write(&revised, reviewed.to_json().unwrap()).unwrap();
+    assert_eq!(
+        readiness(&revised, Some(exe2), Some(original_report), 2)["canary"],
+        "failed"
+    );
+
+    let fresh = original_report.with_file_name("canary-v2-reviewed.json");
+    let (report, resolved) = run_mock_canary_for_table(&revised, &build.sha256, &fresh);
+    assert_eq!(report["passed"], true);
+    assert_eq!(resolved, 4);
+    assert_eq!(
+        readiness(&revised, Some(exe2), Some(&fresh), 0)["canary"],
+        "passed"
+    );
+    readiness(&revised, Some(exe1), None, 0);
 }
 
 fn push_varint(buf: &mut Vec<u8>, mut v: u64) {

@@ -231,10 +231,17 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$game/bin/x64" | Out-Null
           Copy-Item target/release/fablex.exe "$game/bin/x64/Cyberpunk2077.exe" -Force
           Set-Content "$lib/appmanifest_1091500.acf" "`"AppState`"`n{`n`t`"buildid`"`t`t`"123`"`n}`n"
-          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/selftest/recon.ps1 -Game cyberpunk -Drill -SkipSelfTest -NoOpen `
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/selftest/recon.ps1 -Game cyberpunk -Drill -SkipSelfTest -NoOpen -NoClipboard `
             -GameDir $game -ExeRel "bin\x64\Cyberpunk2077.exe" -Fablex target/release/fablex.exe
           if ($LASTEXITCODE -ne 0) { throw "recon.ps1 reported a failed step (exit $LASTEXITCODE)" }
           $summary = Get-ChildItem scripts/selftest/local/recon -Recurse -Filter recon-summary.md | Select-Object -First 1
+          $run = $summary.DirectoryName
+          $sample = Get-Content "$run/fablex-ids.sample.json" -Raw | ConvertFrom-Json -AsHashtable
+          $candidate = Get-Content "$run/fablex-ids.candidates.json" -Raw | ConvertFrom-Json -AsHashtable
+          if (!$sample.ids.Contains("recon.sample_function") -or !$sample.builds.Count) { throw "Missing regenerated probe" }
+          if ($candidate.ids.Count -or $candidate.builds.Count) { throw "Probe leaked into candidate table" }
+          $guide = Get-Content "$run/candidates.md" -Raw
+          if ($guide -notmatch '(?s)fablex-ids\.candidates\.json.*addrlib scan.*addrlib regen.*--write.*addrlib validate.*addrlib readiness') { throw "Incomplete first-build instructions" }
           $text = Get-Content $summary.FullName -Raw
           Write-Output $text
           if ($text -notmatch "Recon drill" -or $text -notmatch "string_ref 20/20") { throw "recon summary is missing results" }

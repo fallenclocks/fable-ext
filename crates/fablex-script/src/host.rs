@@ -415,6 +415,12 @@ impl ScriptHost {
         reports
     }
 
+    /// Whether this mod is disabled for the currently loaded save.
+    #[must_use]
+    pub fn is_save_disabled(&self, mod_id: &str) -> bool {
+        self.shared.is_save_disabled(mod_id)
+    }
+
     /// Returns the set of mods currently disabled for the active save (e.g. `FX-E409`).
     #[must_use]
     pub fn save_disabled_mods(&self) -> BTreeSet<String> {
@@ -1607,6 +1613,18 @@ impl ScriptHost {
                     "Load the mod before calling reload_mod.",
                 )
             })?;
+
+        // A replacement VM could run top-level writes against protected data.
+        if self.is_save_disabled(mod_id) {
+            return Err(Diagnostic::new(
+                ErrorCode::FxE401,
+                Severity::Error,
+                format!("Skipped reload of '{mod_id}' because it is disabled for this save"),
+                vec![mod_id.to_owned()],
+                "The current save protects this mod's co-save data. Its Lua VM was left untouched.",
+                "Load a compatible save and retry the reload.",
+            ));
+        }
 
         let old_alive = self
             .vms

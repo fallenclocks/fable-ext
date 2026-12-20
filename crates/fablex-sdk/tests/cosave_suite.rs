@@ -929,6 +929,101 @@ fn parked_mod_survives_50_saves_and_restores_on_reinstall() {
 }
 
 #[test]
+fn protected_actor_and_schema_only_rows_survive_until_reactivation() {
+    let mut store = CoSaveStore::new();
+    for owner in ["active", "absent", "protected"] {
+        store
+            .scoped_mut(owner)
+            .unwrap()
+            .actor(7)
+            .unwrap()
+            .set("state", b"saved")
+            .unwrap();
+    }
+    store
+        .scoped_mut("absent")
+        .unwrap()
+        .set("key", b"value")
+        .unwrap();
+    let protected = installed(&["protected", "empty"]);
+    for owner in &protected {
+        store.set_mod_schema_version(owner, 3).unwrap();
+    }
+    let all = installed(&["active", "absent", "protected", "empty"]);
+    store.prepare_for_save_with_policy(&all, None, SaveSweepPolicy::default());
+    let policy = SaveSweepPolicy {
+        orphan_keep_saves: Some(0),
+        parked_bytes_max: 1,
+    };
+    for pass in 0..2 {
+        let report = store.prepare_for_save_with_protected_mods(
+            &installed(&["active"]),
+            &protected,
+            Some(&Default::default()),
+            policy,
+        );
+        if pass == 0 {
+            assert_eq!(report.dropped_actor_entries, 2);
+            assert_eq!(report.dropped_orphan_mods.get("absent"), Some(&1));
+        }
+        assert_eq!(report.parked_mods, protected);
+        assert!(report.evicted_parked_mods.is_empty());
+        store = CoSaveStore::from_bytes(&store.to_bytes().unwrap()).unwrap();
+        for owner in &protected {
+            assert!(store.is_mod_parked(owner));
+            assert_eq!(store.mod_schema_version(owner), Some(3));
+            assert_eq!(store.mod_ledger()[owner].last_seen, 1);
+        }
+        assert_eq!(store.mods_with_data(), installed(&["protected"]));
+    }
+    store.prepare_for_save_with_policy(&all, None, policy);
+    assert!(!store.has_parked_data());
+    assert_eq!(store.mod_schema_version("empty"), Some(3));
+    assert_eq!(
+        store
+            .scoped("protected")
+            .unwrap()
+            .actor(7)
+            .unwrap()
+            .get("state")
+            .unwrap(),
+        Some(&b"saved"[..])
+    );
+}
+
+#[test]
+fn protected_mods_do_not_consume_the_absent_mod_budget() {
+    let mut store = CoSaveStore::new();
+    store
+        .scoped_mut("absent")
+        .unwrap()
+        .set("key", b"v")
+        .unwrap();
+    store
+        .scoped_mut("protected")
+        .unwrap()
+        .set("key", b"larger value")
+        .unwrap();
+    let mut policy = SaveSweepPolicy {
+        orphan_keep_saves: None,
+        parked_bytes_max: store.mod_total_bytes("absent"),
+    };
+    let protected = installed(&["protected"]);
+    let report = store.prepare_for_save_with_protected_mods(&protected, &protected, None, policy);
+    assert_eq!(report.parked_mods, installed(&["absent", "protected"]));
+    assert!(report.evicted_parked_mods.is_empty());
+    policy.parked_bytes_max = 1;
+    let report =
+        store.prepare_for_save_with_protected_mods(&installed(&[]), &protected, None, policy);
+    assert!(report.evicted_parked_mods.contains_key("absent"));
+    assert_eq!(report.parked_mods, protected);
+    assert_eq!(
+        store.scoped("protected").unwrap().get("key").unwrap(),
+        Some(&b"larger value"[..])
+    );
+}
+
+#[test]
 fn parked_bytes_max_evicts_least_recently_seen_mod_first() {
     let mut store = CoSaveStore::new();
     for m in ["mod_old", "mod_mid", "mod_new", "stay"] {

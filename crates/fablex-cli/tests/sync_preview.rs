@@ -296,6 +296,8 @@ fn sync_preview_day1_to_patch_hold_and_restore_lifecycle() {
 
     // Candidate must parse strictly and resolve every synthesized signature on Build 1!
     let table1 = IdTable::load(&cand1_path).expect("candidate 1 valid IdTable");
+    assert_eq!(table1.builds[&build1].steam_build_id, None);
+    assert!(table1.builds[&build1].exe_version.is_empty());
     assert_eq!(table1.ids.len(), 3);
     let img1 = PeImage::from_file_bytes(&exe1_bytes).expect("pe1");
     let res1 = resolve(&table1, &build1, &img1, &ResolveOptions::default());
@@ -384,6 +386,7 @@ fn sync_preview_day1_to_patch_hold_and_restore_lifecycle() {
         .arg(pkg1_dir.join("manifest.json"))
         .arg("--out-candidate")
         .arg(&cand2_path)
+        .args(["--steam-build-id", "12345", "--exe-version", "1.2.3"])
         .output()
         .expect("run sync-preview r2");
     assert!(
@@ -406,6 +409,12 @@ fn sync_preview_day1_to_patch_hold_and_restore_lifecycle() {
         serde_json::from_slice(&fs::read(&cand2_path).expect("read cand2")).expect("json");
     assert_eq!(cand2_val["min_reader"], 2);
     let table2 = IdTable::load(&cand2_path).expect("table2 valid");
+    assert_eq!(table2.builds[&build2].steam_build_id, Some(12345));
+    assert_eq!(table2.builds[&build2].exe_version, "1.2.3");
+    assert_eq!(table2.builds[&build1], table1.builds[&build1]);
+    assert_eq!(fs::read(&cand1_path).unwrap(), cand1_bytes);
+    let cand2_bytes = fs::read(&cand2_path).unwrap();
+    assert_eq!(report2["candidate_sha256"], sha256_hex(&cand2_bytes));
     let res2 = resolve(&table2, &build2, &img2, &ResolveOptions::default());
     assert!(res2.failed.contains_key("core.save_load"));
     assert_eq!(res2.resolved["core.frame_tick"].rva, Rva(tick2));
@@ -464,25 +473,45 @@ fn sync_preview_day1_to_patch_hold_and_restore_lifecycle() {
         ],
     );
     let cand3_path = root.join("stage/candidate-r3.json");
-    let out3 = Command::new(fablex_exe())
-        .args(["sync-preview", "--json", "--exe"])
-        .arg(&exe2_path)
-        .arg("--baseline")
-        .arg(&cand2_path)
-        .arg("--package")
-        .arg(&pkg3_dir)
-        .args(["--library", "fablex.core", "--manifest-sha256", &m3_sha])
-        .arg("--parent-manifest")
-        .arg(pkg2_dir.join("manifest.json"))
-        .arg("--out-candidate")
-        .arg(&cand3_path)
-        .output()
-        .expect("run sync-preview r3");
+    let run_r3 = |extra: &[&str]| {
+        Command::new(fablex_exe())
+            .args(["sync-preview", "--json", "--exe"])
+            .arg(&exe2_path)
+            .arg("--baseline")
+            .arg(&cand2_path)
+            .arg("--package")
+            .arg(&pkg3_dir)
+            .args(["--library", "fablex.core", "--manifest-sha256", &m3_sha])
+            .arg("--parent-manifest")
+            .arg(pkg2_dir.join("manifest.json"))
+            .arg("--out-candidate")
+            .arg(&cand3_path)
+            .args(extra)
+            .output()
+            .expect("run sync-preview r3")
+    };
+    for (flag, value) in [
+        ("--steam-build-id", "0"),
+        ("--exe-version", "   "),
+        ("--steam-build-id", "54321"),
+        ("--exe-version", "1.2.4"),
+    ] {
+        let rejected = run_r3(&[flag, value]);
+        assert!(!rejected.status.success());
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains(flag));
+        assert!(!cand3_path.exists());
+        assert_eq!(fs::read(&cand2_path).unwrap(), cand2_bytes);
+    }
+    let out3 = run_r3(&[]);
     assert!(
         out3.status.success(),
         "sync-preview r3 failed: {}",
         String::from_utf8_lossy(&out3.stderr)
     );
+    let table3 = IdTable::load(&cand3_path).unwrap();
+    assert_eq!(table3.builds[&build2].steam_build_id, Some(12345));
+    assert_eq!(table3.builds[&build2].exe_version, "1.2.3");
+    assert_eq!(fs::read(&cand2_path).unwrap(), cand2_bytes);
     let report3: Value = serde_json::from_slice(&out3.stdout).expect("report3 json");
     assert_eq!(report3["table_revision"], 4);
     assert_eq!(report3["min_reader"], 1);

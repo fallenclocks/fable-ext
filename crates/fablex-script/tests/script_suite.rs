@@ -845,6 +845,46 @@ fn hot_reload_with_a_syntax_error_keeps_the_previous_version_running() {
 }
 
 #[test]
+fn hot_reload_preserves_save_disabled_vm_until_compatible_load() {
+    let tmp = TempDir::new().unwrap();
+    let (saved, main) = disk_mod(
+        &tmp,
+        "saved_mod",
+        "LOADS = 0; function on_load() LOADS = LOADS + 1 end",
+    );
+    let (neighbor, other) = disk_mod(&tmp, "neighbor", "VERSION = 1");
+    let host = ScriptHost::with_mock_bridge();
+    host.load_resolved_mods(&[saved, neighbor], None);
+    host.set_save_disabled_mods(["saved_mod".to_owned()].into());
+    std::fs::write(main, "fablex.cosave.set('version', 2)").unwrap();
+    std::fs::write(other, "VERSION = 2").unwrap();
+
+    let diag = host.reload_mod("saved_mod").unwrap_err();
+    assert!(diag.what.contains("disabled for this save"));
+    host.reload_mod("neighbor").unwrap();
+    assert_eq!(
+        host.eval_json_in_mod("neighbor", "probe", "return VERSION")
+            .unwrap(),
+        json!(2)
+    );
+
+    // Match the save loader's policy update followed by on_load dispatch.
+    host.set_save_disabled_mods(Default::default());
+    let _ = host.dispatch_lifecycle_global("on_load", None);
+    assert_eq!(
+        host.eval_json_in_mod("saved_mod", "probe", "return LOADS")
+            .unwrap(),
+        json!(1)
+    );
+    host.reload_mod("saved_mod").unwrap();
+    assert_eq!(
+        host.eval_json_in_mod("saved_mod", "probe", "return fablex.cosave.get('version')")
+            .unwrap(),
+        json!(2)
+    );
+}
+
+#[test]
 fn hot_reload_replays_lifecycle_reached_so_far_then_on_reload() {
     let tmp = TempDir::new().unwrap();
     let script = r#"

@@ -1,0 +1,247 @@
+//! Read-only lifecycle preflight. A PE check cannot establish the semantics of a hook.
+use super::{
+    parse_table, print_json, read, sha256_hex, verify_snapshot, IdKind, PeImage, EXIT_BROKEN_IDS,
+};
+use fablex_addrlib::{Rva, SigError, Signature};
+use serde::Serialize;
+use std::{path::Path, process::ExitCode};
+
+const REQUIRED: [&str; 3] = ["game.world_loaded", "game.save_game", "game.load_game"];
+const OPTIONAL: &str = "game.update";
+
+#[derive(Serialize)]
+struct Row {
+    id: &'static str,
+    required: bool,
+    status: &'static str,
+}
+
+fn check_signatures(
+    id: &str,
+    signatures: &[Signature],
+    pe: &PeImage<'_>,
+    expected: Rva,
+    warnings: &mut Vec<String>,
+    next: &mut Vec<&'static str>,
+) -> &'static str {
+    let mut matched = false;
+    let mut conflict = false;
+    let mut ambiguous = false;
+    let mut invalid = false;
+    for (index, sig) in signatures.iter().enumerate() {
+        let issue = match sig.resolve(pe) {
+            Ok(hit) if hit == expected => {
+                matched = true;
+                continue;
+            }
+            Ok(_) => {
+                conflict = true;
+                "resolves to a different address"
+            }
+            // Older signatures may have no match on this build.
+            Err(SigError::NotFound { .. }) => continue,
+            Err(SigError::Ambiguous { .. }) => {
+                ambiguous = true;
+                "matches multiple locations"
+            }
+            Err(SigError::OutOfBounds { .. }) => {
+                invalid = true;
+                "computes an out-of-bounds address"
+            }
+        };
+        warnings.push(format!("{id}: signature #{index} {issue}."));
+    }
+    // Report all problems while giving conflicting hits priority in the row.
+    let mut status = "verified";
+    for (present, code, advice) in [
+        (invalid, "signature_invalid", "Check the signature offset and operand against the executable in Sledgehammer before regenerating it."),
+        (ambiguous, "signature_ambiguous", "Narrow the ambiguous signature in Sledgehammer until it has one unique match."),
+        (conflict, "signature_mismatch", "Compare all hits with the recorded offset in Sledgehammer and correct the signature or offset before using that ID."),
+    ] {
+        if present {
+            status = code;
+            if !next.contains(&advice) {
+                next.push(advice);
+            }
+        }
+    }
+    if status == "verified" && !matched {
+        status = "structural_only";
+        warnings.push(format!(
+            "{id}: structural checks only. No signature matched this build."
+        ));
+    }
+    status
+}
+
+pub(super) fn run(
+    path: &Path,
+    exe: Option<&Path>,
+    report: Option<&Path>,
+    json: bool,
+) -> Result<ExitCode, String> {
+    let bytes = read(path)?;
+    let table = parse_table(path, &bytes)?;
+    let binary = exe.map(read).transpose()?;
+    let digest = binary.as_deref().map(sha256_hex);
+    let image = binary
+        .as_deref()
+        .map(PeImage::from_file_bytes)
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let build = digest.as_ref().and_then(|key| table.builds.get(key));
+    let mut rows = Vec::new();
+    let mut warnings = Vec::new();
+    let mut blockers = Vec::new();
+    let mut next = Vec::new();
+    if table.ids.contains_key("recon.sample_function") {
+        blockers.push("Remove recon.sample_function from the candidate before release.");
+    }
+    if image.is_none() {
+        next.push("Supply --exe to verify recorded offsets against the exact local build.");
+    }
+    if digest.is_some() && build.is_none() {
+        blockers.push("Unknown executable SHA-256. No exact build in the table.");
+    }
+    if build.is_some_and(|b| b.steam_build_id.is_none()) {
+        warnings.push("No Steam build ID recorded. Check publication build selection.".to_owned());
+    }
+    for id in REQUIRED.into_iter().chain([OPTIONAL]) {
+        let required = id != OPTIONAL;
+        let entry = table.ids.get(id);
+        let status = match (entry, image.as_ref(), build) {
+            (None, _, _) => "missing",
+            (_, _, Some(b)) if b.held.contains(id) => "held",
+            (Some(e), _, _) if e.kind != IdKind::Function => "wrong_kind",
+            (_, None, _) => "unchecked",
+            (_, _, None) => "unknown_build",
+            (Some(e), Some(pe), Some(b)) => match b.offsets.get(id) {
+                None => "unrecorded",
+                Some(rva) if e.kind.check(pe, *rva).is_err() => "invalid",
+                Some(rva)
+                    if REQUIRED.into_iter().chain([OPTIONAL]).any(|other| {
+                        other != id
+                            && b.offsets.get(other) == Some(rva)
+                            && table
+                                .ids
+                                .get(other)
+                                .is_some_and(|entry| entry.kind == IdKind::Function)
+                    }) =>
+                {
+                    "duplicate_rva"
+                }
+                // kind.check accepts leaf functions without unwind data. That's useful for
+                // scanning but insufficient evidence for an automatic lifecycle preflight.
+                Some(rva) if pe.function_start(rva.0) != Some(*rva) => "unconfirmed_start",
+                Some(rva) => {
+                    check_signatures(id, &e.signatures, pe, *rva, &mut warnings, &mut next)
+                }
+            },
+        };
+        if matches!(id, "game.load_game" | "game.save_game") {
+            if let Some(e) = entry {
+                if e.path_arg.is_none() {
+                    warnings.push(format!(
+                        "{id}: path_arg absent. Confirm how the save path is supplied."
+                    ));
+                }
+                if id == "game.save_game" && e.success_return.is_none() {
+                    warnings.push(format!(
+                        "{id}: success_return absent. Confirm how failures are detected."
+                    ));
+                }
+            }
+        }
+        rows.push(Row {
+            id,
+            required,
+            status,
+        });
+    }
+    if rows.iter().any(|r| r.status == "structural_only") {
+        next.push("Use Sledgehammer to obtain a matching signature for this exact build. Verify that it uniquely identifies the recorded function start.");
+    }
+    if rows.iter().any(|r| r.required && r.status != "verified") {
+        blockers.push("All three required lifecycle functions need distinct verified offsets.");
+        if rows
+            .iter()
+            .any(|r| r.required && !matches!(r.status, "unchecked" | "verified"))
+        {
+            next.push("Review lifecycle IDs in Sledgehammer and check the candidate with fablex sync-preview.");
+        }
+        if image.is_some() {
+            next.push("For signatures, inspect fablex addrlib scan and review addrlib regen before recording offsets. Never override held IDs without review.");
+        }
+    }
+    if rows.iter().any(|r| r.status == "unconfirmed_start") {
+        next.push(
+            "No .pdata evidence for a function start. Review the binding manually before using it.",
+        );
+    }
+    let canary = match report {
+        None => "not_supplied",
+        Some(file) if verify_snapshot(path, &table, &bytes, file, digest.as_deref()).is_ok() => {
+            "passed"
+        }
+        Some(_) => {
+            blockers.push("Canary verification failed. Use addrlib verify-canary with --exe-sha256 for details.");
+            "failed"
+        }
+    };
+    if canary != "passed" {
+        next.push(
+            "Run the canary on the exact build and candidate, then supply --exe and --report.",
+        );
+    }
+    let scope = if image.is_some() {
+        "exact_exe"
+    } else {
+        "inventory_only"
+    };
+    let passed = blockers.is_empty();
+    if json {
+        print_json(&serde_json::json!({
+            "schema": "fablex.addrlib-readiness/1", "scope": scope, "passed": passed,
+            "exe_sha256": digest, "table_digest": format!("sha256:{}", sha256_hex(&bytes)),
+            "known_build": build.is_some(), "ids": rows, "canary": canary,
+            "blockers": blockers, "warnings": warnings, "next_steps": next
+        }))?;
+    } else {
+        println!(
+            "Lifecycle preflight ({scope}): {} | Canary: {canary}",
+            if passed { "passed" } else { "incomplete" }
+        );
+        if let Some(hash) = digest {
+            println!(
+                "EXE SHA-256: {hash} ({})",
+                if build.is_some() {
+                    "known build"
+                } else {
+                    "unknown build"
+                }
+            );
+        }
+        for row in rows {
+            println!(
+                "  {}{}: {}",
+                row.id,
+                if row.required { "" } else { " (optional)" },
+                row.status
+            );
+        }
+        for line in blockers {
+            println!("Blocked: {line}");
+        }
+        for line in warnings {
+            println!("Warning: {line}");
+        }
+        for line in next {
+            println!("Next: {line}");
+        }
+    }
+    Ok(if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(EXIT_BROKEN_IDS)
+    })
+}

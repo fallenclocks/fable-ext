@@ -10,6 +10,12 @@ FableExt targets Playground Games' 2027 *Fable* only. It is not for *Fable: The 
 
 **Sledgehammer Desktop:** Open this folder or [`sledgehammer.toml`](sledgehammer.toml) in Sledgehammer Desktop to load the Fable profile (ForzaTech engine pack, Fable run directions, and `package-sync-v1` table sync for `data/addrlib/fablex-ids.json`). The expected executable name `Fable.exe` is provisional until release.
 
+## Build and test before release
+
+- **Mod authors** can extract the Windows SDK, put its folder on `PATH`, and run `fablex new lanterns --lang lua` followed by `fablex run lanterns`. Open the generated folder in VS Code and choose **Terminal > Run Task** to watch or package the mod. For a native mod, start with [SDK-START.md](scripts/release/SDK-START.md).
+- **Address maintainers** can run `fablex addrlib readiness --table data/addrlib/fablex-ids.json`. A table-only check exits 2 because it cannot verify an executable. Follow the [first-build guide](docs/src/content/docs/reference/address-library.md#check-the-first-build) to review a local candidate.
+- **Rehearse a patch** with `python scripts/selftest/rehearse_patch.py`. This [synthetic drill](scripts/selftest/README-patch.md) follows three builds from the pinned Sledgehammer checkout through address resolution and a Lua test. It leaves the repository table unchanged.
+
 ## Architecture & Strict Crate DAG
 
 FableExt strictly separates cross-platform core logic from Windows x64 / DirectX 12 runtime components and keeps engine binary formats isolated from core scene orchestration:

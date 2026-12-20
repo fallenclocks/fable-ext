@@ -409,6 +409,16 @@ impl HostShared {
             .contains(mod_id)
     }
 
+    // Top-level Lua can run during a reload even when lifecycle callbacks are suspended.
+    pub(crate) fn ensure_save_writable(&self, mod_id: &str) -> mlua::Result<()> {
+        if self.is_save_disabled(mod_id) {
+            return Err(mlua::Error::RuntimeError(format!(
+                "mod '{mod_id}' is disabled for this save"
+            )));
+        }
+        Ok(())
+    }
+
     /// Returns `true` when `mod_id`'s supervisor allows its callbacks to run.
     pub fn is_supervisor_running(&self, mod_id: &str) -> bool {
         self.frame

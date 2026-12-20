@@ -7,12 +7,11 @@ use std::path::{Path, PathBuf};
 
 use fablex_bridge_api::VPath;
 use fablex_scene::{
-    check_mods_dir, CheckReport, DataDocument, Diagnostic, ErrorCode, ModManifest, PatchDocument,
+    check_mods_dir, CheckReport, Diagnostic, ErrorCode, ModManifest, PatchDocument,
     SceneCheckOptions, Severity,
 };
-use forzatech_formats::{inspect_file, AssetInspection, BxmlDocument, SltInspection};
+use forzatech_formats::{inspect_file, AssetInspection, SltInspection};
 
-use crate::bxml_adapter::bxml_to_data_document;
 use crate::cli::CheckArgs;
 use crate::schemas::{SchemaKind, SchemaSuite};
 
@@ -647,7 +646,7 @@ pub fn run_check_pipeline_with(
 ) -> Result<CheckReport, String> {
     let schemas = SchemaSuite::compile()?;
 
-    let mut base_opts = SceneCheckOptions {
+    let base_opts = SceneCheckOptions {
         load_order_path: load_order_path.map(Path::to_path_buf),
         game_build: game_build.map(str::to_owned),
         available_domains: None,
@@ -660,18 +659,7 @@ pub fn run_check_pipeline_with(
         ..SceneCheckOptions::default()
     };
 
-    let initial_outcome = check_mods_dir(mods_dir, &base_opts);
-
-    // If an earlier mod in load order supplies a valid .bxml asset under assets/ and a later mod
-    // patches that same VPath, decode the .bxml into base_documents so PatchEngine checks concrete
-    // selector matches (FX-E214 / FX-E215 / FX-E202) as well.
-    let base_documents = collect_preceding_bxml_bases(&initial_outcome);
-    let outcome = if base_documents.is_empty() {
-        initial_outcome
-    } else {
-        base_opts.base_documents = base_documents;
-        check_mods_dir(mods_dir, &base_opts)
-    };
+    let outcome = fablex_bxml::check_mods_dir(mods_dir, &base_opts);
 
     let mut diagnostics = outcome.report.diagnostics;
 
@@ -865,62 +853,6 @@ pub fn check_field_ids(
     vec![diag]
 }
 
-fn collect_preceding_bxml_bases(
-    outcome: &fablex_scene::SceneCheckOutcome,
-) -> BTreeMap<VPath, DataDocument> {
-    let mut mod_index: BTreeMap<&str, usize> = BTreeMap::new();
-    for (idx, m) in outcome.resolved_mods.iter().enumerate() {
-        mod_index.insert(m.mod_id.as_str(), idx);
-    }
-
-    let mut earliest_patcher: BTreeMap<VPath, usize> = BTreeMap::new();
-    for resolved in &outcome.resolved_mods {
-        let Some(ref mod_dir) = resolved.mod_dir else {
-            continue;
-        };
-        let Some(&idx) = mod_index.get(resolved.mod_id.as_str()) else {
-            continue;
-        };
-        for pfile in collect_mod_patch_files(mod_dir, &resolved.manifest) {
-            if let Ok(doc) = PatchDocument::from_file(&pfile, &resolved.mod_id) {
-                earliest_patcher
-                    .entry(doc.target)
-                    .and_modify(|cur| *cur = (*cur).min(idx))
-                    .or_insert(idx);
-            }
-        }
-    }
-
-    let mut bases = BTreeMap::new();
-    for (target_vpath, patch_idx) in earliest_patcher {
-        if !target_vpath
-            .as_str()
-            .to_ascii_lowercase()
-            .ends_with(".bxml")
-        {
-            continue;
-        }
-        let layers = outcome.vfs.layers_for(&target_vpath);
-        let preceding = layers.iter().rev().find(|layer| {
-            mod_index
-                .get(layer.mod_id.as_str())
-                .is_some_and(|&layer_idx| layer_idx < patch_idx)
-        });
-        if let Some(layer) = preceding {
-            if let fablex_bridge_api::OverrideSource::FilePath(ref path) = layer.source {
-                if let Ok(bytes) = fs::read(path) {
-                    if let Ok(bxml_doc) = BxmlDocument::from_bytes(&bytes) {
-                        if let Ok(data_doc) = bxml_to_data_document(&bxml_doc) {
-                            bases.insert(target_vpath, data_doc);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    bases
-}
-
 /// Validates a single mod's `assets/` and `new_assets/` trees via `forzatech-formats`, emitting
 /// `FX-E203` on invalid, truncated, or corrupt ForzaTech binary asset headers.
 pub fn validate_mod_assets(mod_id: &str, mod_dir: &Path, diagnostics: &mut Vec<Diagnostic>) {
@@ -974,6 +906,12 @@ fn validate_asset_tree(
             continue;
         }
 
+        // A concrete authored-base error already identifies this file. Do not reopen it.
+        if ext.eq_ignore_ascii_case("bxml")
+            && has_diag_for_location(diagnostics, ErrorCode::FxE203, &loc)
+        {
+            continue;
+        }
         match inspect_file(&abs_file) {
             Ok(AssetInspection::Unknown {
                 size_bytes,

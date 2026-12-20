@@ -141,11 +141,13 @@ function FablexCoSave.get(key) end
 
 ---Stores a JSON-like value in the co-save. It is written next to the game save when
 ---the game saves, and only this mod can read it.
+---Raises an error if this mod is disabled for the current save.
 ---@param key string
 ---@param value FablexJsonValue
 function FablexCoSave.set(key, value) end
 
 ---Removes a co-save key. Returns true if it existed.
+---Raises an error if this mod is disabled for the current save.
 ---@param key string
 ---@return boolean
 function FablexCoSave.delete(key) end
@@ -170,11 +172,13 @@ local FablexActorCoSave = {}
 function FablexActorCoSave:get(key) end
 
 ---Setting nil deletes the key. Raises an error past the per-actor or per-mod size limit.
+---Raises an error if this mod is disabled for the current save.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param key string
 ---@param value FablexJsonValue
 function FablexActorCoSave:set(key, value) end
 
+---Raises an error if this mod is disabled for the current save.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param key string
 ---@return boolean removed
@@ -329,6 +333,7 @@ function FablexBodies.get(actor) end
 ---Returns "applied", "pending" (applied when the actor's model is ready) or
 ---"not_applied_yet" (this game build has no `bodies.assign` capability yet), or
 ---nil and an `FX-E602`, `FX-I613` or `FX-E611` message.
+---Also returns nil and a reason if this mod is disabled for the current save.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param package string
@@ -338,6 +343,7 @@ function FablexBodies.get(actor) end
 function FablexBodies.assign(actor, package, opts) end
 
 ---Removes this mod's assignment. Returns true if there was one.
+---Returns false without removing the assignment if this mod is disabled for the current save.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@return boolean
@@ -364,6 +370,7 @@ local FablexMorphs = {}
 ---Returns "applied", "pending" (the actor is not loaded; applied when its model is
 ---ready) or "not_applied_yet" (no `morphs.apply` capability yet; kept and saved), or
 ---nil and an error (`FX-E602`: undeclared channel; `FX-I613`: the player excluded the actor).
+---If this mod is disabled for the current save, saved writes return nil and a reason.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param channel string `<mod_id>:<name>` declared in some mod's character/morphs.json
@@ -391,6 +398,7 @@ function FablexMorphs.value(actor, channel) end
 
 ---Removes this mod's value on one channel, or on every channel when `channel` is nil,
 ---saved values included. Returns true if there was any.
+---Returns nil and a reason if this mod is disabled for the current save.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param actor FablexActorRef
 ---@param channel? string

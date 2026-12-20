@@ -15,8 +15,8 @@ fablex new <mod_id> --tier asset [--dir <path>]
 ```
 
 - `<mod_id>`: Must match `^[a-z0-9][a-z0-9_-]{1,63}$`.
-- `--lang lua`: Lua script mod (`scripts/init.lua`, `config.defaults.toml`) with editor autocomplete: the API types are copied to `.fablex/types/fablex_api.lua` and wired up in `.luarc.json`, and `.vscode/extensions.json` recommends the Lua extension.
-- `--lang rust`: native plugin crate (`Cargo.toml`, `src/lib.rs`) depending on `fablex-sdk` from the FableExt git repository. `--sdk-path` points it at a local checkout instead.
+- `--lang lua`: Lua script mod (`scripts/init.lua`, `config.defaults.toml`) with editor autocomplete: the API types are copied to `.fablex/types/fablex_api.lua` and wired up in `.luarc.json`, and `.vscode/extensions.json` recommends the Lua extension. With `fablex` on `PATH`, open the generated folder in VS Code and choose **Terminal > Run Task** to run the mock game, watch for changes or build a FOMOD zip. The tasks in `.vscode/tasks.json` run only on request and stay out of release archives.
+- `--lang rust`: native plugin crate (`Cargo.toml`, `src/lib.rs`) depending on `fablex-sdk` from the FableExt git repository. `--sdk-path` can point to a local checkout or the extracted Windows SDK.
 - `--lang cpp`: native plugin with `CMakeLists.txt`, `src/plugin.cpp` and copies of `include/fablex_sdk.h` and the C++ wrapper `include/fablex.hpp`.
 - `--tier asset`: patches and asset overrides only (`patches/sample.patch.json`, `assets/`). `--tier script` and `--tier native` still work and mean `--lang lua` and `--lang rust`.
 - `--dir`: Optional parent directory (defaults to current working directory).
@@ -173,6 +173,8 @@ Preflight-check a mod and package it into a Nexus-ready `.zip` archive:
 fablex pack <mod_dir> [--out <zip_path>] [--fomod]
 ```
 
+Both ZIP formats and `fablex dev` omit `Cargo.toml`, `Cargo.lock` and the entire `.cargo/` directory at the mod root, ignoring ASCII case. This keeps local `--sdk-path` dependencies out of the package. Files with those names under runtime data directories still ship, as do source files and licenses. Copy your release DLL into `plugins/` before packing.
+
 Passing `--fomod` generates standard `fomod/info.xml` and `fomod/ModuleConfig.xml` metadata compatible with Mod Organizer 2 and Vortex.
 
 ## `fablex codegen`
@@ -244,6 +246,7 @@ fablex observations check <exchange.json> [--json]
 
 ```bash
 fablex addrlib validate <table> [--exe <game.exe>]
+fablex addrlib readiness --table <table> [--exe <game.exe> [--report <canary.json>]] [--json]
 fablex addrlib scan  --table <table> --exe <game.exe> [--json]
 fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--exe-version <v>] [--write] [--report-md <file>] [--report-json <file>]
 fablex addrlib find  --exe <game.exe> (--grep <text> | --string <text> | --rva <hex> [--field <offset>] | --rtti <class> | --self-check [N]) [--json]
@@ -259,7 +262,9 @@ fablex addrlib preview-review --table <table> --exe <game.exe> --bundle <file> -
 
 `preview-review` prints a candidate table from a local offline review; see [Preview an offline review](/reference/address-library/#preview-an-offline-review).
 
-`validate --exe` also checks that every `function` row of the table lands on the start of a function in that EXE (from its exception directory), which catches an address that a search moved into the middle of a function. `validate`, `scan` and `regen` are described in [Address Library & Hooks](/reference/address-library/#regenerating-after-a-game-patch).
+`readiness` audits a [first-build candidate](/reference/address-library/#check-the-first-build) from `sync-preview` or manual regeneration. JSON uses `fablex.addrlib-readiness/1`. Exit 2 indicates incomplete verification, including a table-only inventory, a missing or invalid required lifecycle address, a leftover `recon.sample_function`, or a failed supplied canary. `game.update` is optional. Exit 0 without `--report` leaves the canary unchecked. Unlike `validate --exe`, which accepts leaf functions without unwind records, `readiness` requires positive `.pdata` evidence for each required function start. A missing record yields `unconfirmed_start`. Any resolving signature that disagrees with the recorded offset yields `signature_mismatch` and blocks a required ID. Multiple matches (`signature_ambiguous`) and out-of-bounds results (`signature_invalid`) also block required IDs. If all signatures return no match, the ID is `structural_only`. For a required ID this means `passed: false` and exit 2 even when `validate --exe` succeeds. Historical misses are allowed alongside a unique match at the recorded start.
+
+`validate --exe` requires an exact executable hash with at least one recorded offset. It checks each recorded offset against its ID kind. A function offset inside a known unwind range must match its start. A leaf function outside those ranges can still pass. Plain `validate` checks the table structure without requiring a build. `validate`, `scan` and `regen` are described in [Address Library & Hooks](/reference/address-library/#regenerating-after-a-game-patch).
 
 `find` is for writing new IDs. It reads the EXE on disk and never runs it:
 
@@ -290,10 +295,10 @@ The [Game Object Explorer](/reference/explorer/) from the command line, with `--
 
 ## `fablex doctor`
 
-For players: checks a FableExt install and explains, in plain words, why it is not working. It only reads files.
+Checks a FableExt install and explains how to fix problems. By default, the CLI creates `_config/fablex.toml` if it is missing and keeps existing settings. Use `fablex doctor --read-only` to leave files untouched. The read-only option conflicts with `--reset-asset-strikes`, which clears recorded asset crashes.
 
 ```bash
-fablex doctor [--game-dir <path>] [--mods-dir <path>] [--exe <name>] [--mod-manager <auto|mo2|vortex|none>] [--no-hash] [--reset-asset-strikes] [--json]
+fablex doctor [--game-dir <path>] [--mods-dir <path>] [--exe <name>] [--mod-manager <auto|mo2|vortex|none>] [--no-hash] [--read-only | --reset-asset-strikes] [--json]
 ```
 
 - Finds the game folder on its own when run from `FableExtMods/_bin/` (as `Run-FableExt-Doctor.cmd` does), from the game folder, or from `FableExtMods`. `--game-dir` may also point at `FableExtMods`.
@@ -381,5 +386,8 @@ The checker that Sledgehammer Desktop runs during its `package-sync-v1` table sy
 ```bash
 fablex sync-preview --json --exe <game.exe> --baseline data/addrlib/fablex-ids.json \
   --package <dir> --library <name> --manifest-sha256 <hex> --out-candidate <file> \
-  [--parent-manifest <file>] [--requirements <file>] [--field-specs <file> --field-specs-sha256 <hex>]
+  [--parent-manifest <file>] [--requirements <file>] [--field-specs <file> --field-specs-sha256 <hex>] \
+  [--steam-build-id <positive-integer>] [--exe-version <version>]
 ```
+
+Supply either metadata flag only when you know the value for this exact executable. Missing flags preserve existing values. Zero build IDs, blank versions and conflicts with recorded values stop the preview before it writes the candidate.

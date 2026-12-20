@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import io
 import struct
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -22,8 +23,13 @@ assert _spec and _spec.loader
 vr = importlib.util.module_from_spec(_spec)
 sys.modules["verify_release"] = vr
 _spec.loader.exec_module(vr)
+_stage = importlib.util.spec_from_file_location("stage_rust_sdk", ROOT / "scripts/release/stage_rust_sdk.py")
+assert _stage and _stage.loader
+staging = importlib.util.module_from_spec(_stage)
+_stage.loader.exec_module(staging)
 
 TAG = "v0.1.0-rc.1"
+ECONOMY_FIXTURE = "examples/bxml-economy-rebalance/assets/Media/Data/Economy.bxml"
 
 
 def fake_pe(
@@ -168,18 +174,32 @@ def runtime_files() -> dict[str, bytes]:
     return files
 
 
-def sdk_files() -> dict[str, bytes]:
-    files = {
+def sdk_bundle_stubs() -> dict[str, bytes]:
+    """Files supplied by the release workflow outside the source staging step."""
+    return {
         "fablex.exe": fake_pe(salt=b"cli", pdb_guid=_guid("cli"), pdb_name="fablex.pdb"),
         "fablex-mock.exe": fake_pe(salt=b"m", pdb_guid=_guid("mock"), pdb_name="fablex_mock.pdb"),
+        "LICENSE-MIT": b"mit",
+        "LICENSE-MPL-2.0": b"mpl",
+        "THIRD-PARTY-NOTICES.html": b"<html>",
+    }
+
+
+def sdk_files() -> dict[str, bytes]:
+    files = {
+        **sdk_bundle_stubs(),
         "sdk-types/fablex_sdk.h": b"// h",
         "sdk-types/fablex_api.lua": b"-- lua",
         "sdk-types/fablex.hpp": b"// hpp",
+        ECONOMY_FIXTURE: (ROOT / ECONOMY_FIXTURE).read_bytes(),
         "schemas/manifest.schema.json": b"{}",
-        "README.md": b"# r",
-        "LICENSE-MIT": b"mit",
-        "THIRD-PARTY-NOTICES.html": b"<html>",
+        "README.md": (ROOT / "scripts/release/SDK-START.md").read_bytes(),
+        "Cargo.toml": staging.workspace_manifest(ROOT).encode(),
     }
+    for folder in ("crates/fablex-abi", "crates/fablex-sdk", "crates/fablex-bridge-api",
+                   "examples/first-rust-mod", "examples/hero-morph-unlocker"):
+        files[f"{folder}/Cargo.toml"] = (ROOT / folder / "Cargo.toml").read_bytes()
+        files[f"{folder}/src/lib.rs"] = b"// synthetic source"
     files["SHA256SUMS.txt"] = sums_for(files)
     return files
 
@@ -253,6 +273,75 @@ def test_good_release_passes(tmp_path: Path) -> None:
     rel = make_release(tmp_path / "rel")
     assert failures(rel) == []
     assert vr.main([str(rel), "--tag", TAG]) == 0
+
+
+@pytest.mark.parametrize(
+    "path",
+    [ECONOMY_FIXTURE, ECONOMY_FIXTURE.lower(), "other/Economy.bxml", "other/Economy.BXML"],
+)
+def test_sdk_only_accepts_the_exact_synthetic_example(tmp_path: Path, path: str) -> None:
+    sdk = sdk_files()
+    original = sdk.pop(ECONOMY_FIXTURE)
+    sdk[path] = original + b"changed" if path == ECONOMY_FIXTURE else original
+    out = failures(make_release(tmp_path / "rel", sdk=sdk))
+    assert any(f"{path} has a forbidden file type" in f for f in out), out
+
+
+@pytest.mark.parametrize(
+    "alias",
+    ["cargo.toml", "/Cargo.toml", "C:Cargo.toml", "C:/Cargo.toml", "./Cargo.toml", "a/../Cargo.toml",
+     "a//Cargo.toml", "a./Cargo.toml", "a /Cargo.toml", "Cargo.toml.", "Cargo.toml "],
+)
+def test_zip_rejects_windows_path_aliases(tmp_path: Path, alias: str) -> None:
+    path = tmp_path / "aliases.zip"
+    write_zip(path, {"Cargo.toml": b"first", alias: b"second"})
+    with pytest.raises(zipfile.BadZipFile, match="duplicate or noncanonical"):
+        vr.read_archive(path)
+
+
+@pytest.mark.parametrize("child", ["src/lib.rs", "src/", "src/nested/"])
+@pytest.mark.parametrize("file_first", [True, False])
+def test_zip_rejects_file_directory_collisions(tmp_path: Path, child: str, file_first: bool) -> None:
+    path = tmp_path / "collision.zip"
+    entries = [("CRATES/fablex-sdk/SRC", b"file"), (f"crates/fablex-sdk/{child}", b"")]
+    write_zip(path, dict(entries if file_first else reversed(entries)))
+    with pytest.raises(zipfile.BadZipFile, match="used as directory|duplicate or noncanonical"):
+        vr.read_archive(path)
+
+
+def test_zip_keeps_same_named_symbols_in_separate_folders(tmp_path: Path) -> None:
+    path = tmp_path / "symbols.zip"
+    files = {"version/proxy.pdb": b"one", "fallback-winhttp/proxy.pdb": b"two"}
+    write_zip(path, {"version/": b"", **files, "fallback-winhttp/": b"", "empty/": b""})
+    assert vr.read_archive(path) == files
+
+
+def test_duplicate_example_cannot_hide_a_substitution(tmp_path: Path) -> None:
+    path = tmp_path / "duplicate.zip"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(ECONOMY_FIXTURE, b"replacement")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            zf.writestr(ECONOMY_FIXTURE, (ROOT / ECONOMY_FIXTURE).read_bytes())
+    with pytest.raises(zipfile.BadZipFile, match="duplicate or noncanonical"):
+        vr.read_archive(path)
+
+
+def test_backslash_alias_of_example_is_rejected(tmp_path: Path) -> None:
+    # zipfile normalizes separators when writing on Windows. Set the
+    # archive member spelling directly in the local and central headers.
+    path = tmp_path / "alias.zip"
+    write_zip(path, {ECONOMY_FIXTURE: (ROOT / ECONOMY_FIXTURE).read_bytes()})
+    name = ECONOMY_FIXTURE.encode()
+    path.write_bytes(path.read_bytes().replace(name, name.replace(b"/", b"\\")))
+    with pytest.raises(zipfile.BadZipFile, match="duplicate or noncanonical"):
+        vr.read_archive(path)
+
+
+def test_synthetic_example_is_forbidden_in_the_runtime(tmp_path: Path) -> None:
+    runtime = runtime_files()
+    runtime[ECONOMY_FIXTURE] = (ROOT / ECONOMY_FIXTURE).read_bytes()
+    out = failures(make_release(tmp_path / "rel", runtime=runtime))
+    assert any(f"{ECONOMY_FIXTURE} has a forbidden file type" in f for f in out), out
 
 
 def test_wrong_tag_and_missing_archive(tmp_path: Path) -> None:
@@ -363,6 +452,150 @@ def test_reports_bundled_id_table(tmp_path: Path) -> None:
     rel = make_release(tmp_path / "rel")
     notes = vr.verify(rel, TAG).notes
     assert any("bundled ID table revision 2" in n for n in notes), notes
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["crates/fablex-sdk/src/lib.rs", "crates/fablex-bridge-api/Cargo.toml",
+     "examples/first-rust-mod/src/lib.rs", "README.md", "LICENSE-MPL-2.0"],
+)
+def test_incomplete_rust_sdk_is_rejected(tmp_path: Path, path: str) -> None:
+    files = sdk_files()
+    del files[path]
+    out = failures(make_release(tmp_path / "rel", sdk=files))
+    assert any(f"missing {path}" in f for f in out), out
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["examples/first-rust-mod/target/debug/test.txt", "examples/first-cpp-mod/build/cache.txt",
+     "examples/first-rust-mod/plugins/debug.dll", "crates/fablex-stage/src/lib.rs"],
+)
+def test_sdk_rejects_unrelated_sources_and_artifacts(tmp_path: Path, path: str) -> None:
+    files = sdk_files()
+    files[path] = b"unrelated"
+    out = failures(make_release(tmp_path / "rel", sdk=files))
+    assert any("unexpected" in f and path in f for f in out), out
+
+
+@pytest.mark.parametrize(
+    "path",
+    [*(f"crates/{name}/build.rs" for name in vr.SDK_CRATES),
+     *(f"examples/{name}/build.rs" for name in vr.SDK_EXAMPLES),
+     "crates/fablex-sdk/BUILD.RS", ".cargo/config", "crates/.cargo/config.toml",
+     "examples/first-rust-mod/.cargo/config.toml", "examples/hero-morph-unlocker/.CARGO/CONFIG"],
+)
+def test_sdk_rejects_implicit_build_inputs(tmp_path: Path, path: str) -> None:
+    files = sdk_files()
+    files[path] = b'[build]\nrustflags = ["-C", "opt-level=1"]'
+    out = failures(make_release(tmp_path / "rel", sdk=files))
+    assert any("unexpected SDK" in failure and path in failure for failure in out), out
+
+
+@pytest.mark.parametrize("leaf", ["build.rs", ".cargo/config", ".cargo/config.toml"])
+def test_staging_rejects_unexpected_example_build_inputs(tmp_path: Path, monkeypatch, leaf: str) -> None:
+    source = f"examples/first-rust-mod/{leaf}"
+    path = tmp_path / source
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"[build]")
+    monkeypatch.setattr(staging, "ROOT", tmp_path)
+    monkeypatch.setattr(staging.subprocess, "check_output", lambda *args, **kwargs: source.encode())
+    with pytest.raises(ValueError, match="unexpected SDK"):
+        staging.stage(tmp_path / "stage")
+    assert not (tmp_path / "stage").exists()
+
+
+def test_stage_rust_sdk_is_self_contained_and_refuses_stale_sources(tmp_path: Path) -> None:
+    stage = tmp_path / "SDK path with spaces"
+    command = [sys.executable, str(ROOT / "scripts/release/stage_rust_sdk.py"), str(stage)]
+    subprocess.run(command, check=True)
+    files = sdk_bundle_stubs()
+    files.update({p.relative_to(stage).as_posix(): p.read_bytes() for p in stage.rglob("*") if p.is_file()})
+    files["SHA256SUMS.txt"] = sums_for(files)
+    # Include every tracked module, even ones outside the verifier's required entry points.
+    roots = [f"crates/{crate}/src" for crate in vr.SDK_CRATES]
+    roots.extend(f"examples/{example}/src" for example in vr.SDK_EXAMPLES)
+    tracked = subprocess.check_output(["git", "ls-files", "-z", "--", *roots], cwd=ROOT)
+    for name in tracked.decode("utf-8").split("\0"):
+        if name:
+            assert files[name] == (ROOT / name).read_bytes()
+    assert failures(make_release(tmp_path / "rel", sdk=files)) == []
+    assert files["README.md"] == (ROOT / "scripts/release/SDK-START.md").read_bytes()
+    assert "SDK-START.md" not in files
+    assert not list(stage.rglob("Cargo.lock"))
+    assert "sledgehammer" not in (stage / "Cargo.toml").read_text("utf-8")
+    assert {p.name for p in (stage / "crates").iterdir()} == {"fablex-abi", "fablex-sdk", "fablex-bridge-api"}
+    result = subprocess.run(command, check=False, capture_output=True, text=True)
+    assert result.returncode != 0 and "fresh SDK stage" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new"),
+    [
+        ("Cargo.toml", b"serde_json = ", b"unrelated = "),
+        ("Cargo.toml", b"cbindgen = ", b"unused_tool = "),
+        ("Cargo.toml", b'path = "crates/fablex-sdk"', b'path = "../fablex-sdk"'),
+        ("Cargo.toml", b"[workspace.dependencies]", b'[workspace.dependencies]\nextra = { path = "../unrelated" }'),
+        ("crates/fablex-abi/Cargo.toml", b'name = "fablex-abi"', b'name = "wrong"'),
+        ("crates/fablex-sdk/Cargo.toml", b'path = "."', b'path = "../../../unrelated"'),
+        ("crates/fablex-bridge-api/Cargo.toml", b"serde.workspace = true", b'serde = { path = "../../other" }'),
+        ("examples/first-rust-mod/Cargo.toml", b"[dependencies]", b'[dependencies]\nextra = { path = "../../../other" }'),
+    ],
+)
+def test_sdk_rejects_invalid_workspace_links(tmp_path: Path, path: str, old: bytes, new: bytes) -> None:
+    files = sdk_files()
+    assert old in files[path]
+    files[path] = files[path].replace(old, new)
+    out = failures(make_release(tmp_path / "rel", sdk=files))
+    assert any("invalid SDK workspace" in failure for failure in out), out
+
+
+@pytest.mark.parametrize("crate", vr.SDK_CRATES)
+@pytest.mark.parametrize("contents", [b"", b"[package", b'[package]\nname = "wrong"'])
+def test_sdk_requires_valid_member_manifests(tmp_path: Path, crate: str, contents: bytes) -> None:
+    files = sdk_files()
+    files[f"crates/{crate}/Cargo.toml"] = contents
+    out = failures(make_release(tmp_path / "rel", sdk=files))
+    assert any("invalid SDK workspace" in failure for failure in out), out
+
+
+@pytest.mark.parametrize("path", ["SDK-START.md", "README.md"])
+def test_sdk_requires_a_single_quickstart(tmp_path: Path, path: str) -> None:
+    files = sdk_files()
+    files[path] = b"# Repository overview"
+    out = failures(make_release(tmp_path / "rel", sdk=files))
+    assert any("expected the SDK quickstart" in failure for failure in out), out
+
+
+def test_sdk_stage_preserves_existing_readme(tmp_path: Path) -> None:
+    readme = tmp_path / "README.md"
+    readme.write_bytes(b"existing")
+    with pytest.raises(ValueError, match="fresh SDK stage"):
+        staging.stage(tmp_path)
+    assert readme.read_bytes() == b"existing"
+
+
+@pytest.mark.parametrize("example", vr.SDK_EXAMPLES)
+def test_example_sdk_dependency_cannot_be_dev_only(tmp_path: Path, example: str) -> None:
+    files = sdk_files()
+    path = f"examples/{example}/Cargo.toml"
+    lines = files[path].splitlines(keepends=True)
+    sdk = next(line for line in lines if line.startswith(b"fablex-sdk = "))
+    lines.remove(sdk)
+    manifest = b"".join(lines)
+    if b"[dev-dependencies]" not in manifest:
+        manifest = manifest.replace(b"[workspace]", b"[dev-dependencies]\n\n[workspace]")
+    files[path] = manifest.replace(b"[dev-dependencies]", b"[dev-dependencies]\n" + sdk)
+    out = failures(make_release(tmp_path / "rel", sdk=files))
+    assert any(f"missing local SDK dependency in {example}" in failure for failure in out), out
+
+
+def test_example_must_reference_the_packaged_sdk(tmp_path: Path) -> None:
+    files = sdk_files()
+    path = "examples/first-rust-mod/Cargo.toml"
+    files[path] = files[path].replace(b"../../crates/", b"../../../unrelated/")
+    out = failures(make_release(tmp_path / "rel", sdk=files))
+    assert any("incorrect fablex-sdk path in first-rust-mod" in f for f in out), out
 
 
 def test_blender_addon_is_its_own_download(tmp_path: Path) -> None:

@@ -3,7 +3,7 @@ title: Troubleshooting (for players)
 description: Run fablex doctor to find out why FableExt or a mod is not working, and what every FX code means in plain words.
 ---
 
-Something not working? Run the **doctor** first. It checks your install and tells you, in plain words, what is wrong and how to fix it. It only reads files: it never changes anything, never starts the game and never sends anything anywhere.
+Something not working? Run the **doctor** first. It checks your install and tells you, in plain words, what is wrong and how to fix it. By default it creates `FableExtMods/_config/fablex.toml` if missing and preserves your edits. Run `fablex doctor --read-only` to check without writing files. The doctor never starts the game or sends data anywhere.
 
 ## Run the doctor
 
