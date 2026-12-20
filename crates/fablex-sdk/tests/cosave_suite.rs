@@ -1268,3 +1268,98 @@ fn combined_budget_tracks_clear_sweep_and_mod_removal() {
     assert_eq!(store.drop_mod_data("mod_a"), 1);
     assert!(store.mods_with_data().is_empty());
 }
+
+#[test]
+fn incremental_usage_matches_full_scan_after_mixed_transitions() {
+    const MODS: [&str; 3] = ["mod_a", "mod_b", "mod_c"];
+    const LIMIT: usize = 16;
+
+    fn check(store: &CoSaveStore) {
+        let mut owners = std::collections::BTreeSet::new();
+        for id in MODS {
+            let global: usize = store
+                .entries()
+                .iter()
+                .filter(|(key, _)| key.split_once(':').unwrap().0 == id)
+                .map(|(key, value)| key.len() + value.len())
+                .sum();
+            let actors: usize = store
+                .actor_entries()
+                .iter()
+                .filter(|((_, owner, _), _)| owner == id)
+                .map(|((_, _, slug), value)| slug.len() + value.len())
+                .sum();
+            assert_eq!(store.mod_global_bytes(id), global, "{id}");
+            assert_eq!(store.mod_actor_bytes(id), actors, "{id}");
+            assert_eq!(store.mod_total_bytes(id), global + actors, "{id}");
+            if global + actors > 0 {
+                owners.insert(id.to_owned());
+            }
+        }
+        assert_eq!(store.mods_with_data(), owners);
+    }
+
+    let mut store = CoSaveStore::new();
+    store.set_mod_total_limit(LIMIT);
+    store.set_journal_enabled(true);
+    let mut order = MODS;
+    for _ in 0..MODS.len() {
+        let [active, protected, absent] = order;
+        for id in order {
+            store.scoped_mut(id).unwrap().set("x", b"abc").unwrap();
+            check(&store);
+            let mut scope = store.scoped_mut(id).unwrap();
+            scope.actor(1).unwrap().set("y", b"12345").unwrap();
+            check(&store);
+
+            // Global and actor records now jointly fill the 16-byte budget.
+            let before = store.clone();
+            let err = store.scoped_mut(id).unwrap().set("x", b"abcd");
+            assert!(matches!(err, Err(CoSaveError::ModQuotaExceeded { .. })));
+            assert_eq!(store, before);
+            check(&store);
+            let mut scope = store.scoped_mut(id).unwrap();
+            let err = scope.actor(1).unwrap().set("y", b"123456");
+            assert!(matches!(err, Err(CoSaveError::ModQuotaExceeded { .. })));
+            assert_eq!(store, before);
+            check(&store);
+        }
+
+        assert!(store.scoped_mut(active).unwrap().delete("x").unwrap());
+        check(&store);
+        let mut scope = store.scoped_mut(active).unwrap();
+        scope.actor(2).unwrap().set("z", b"ok").unwrap();
+        check(&store);
+        let mut scope = store.scoped_mut(active).unwrap();
+        assert_eq!(scope.actor(2).unwrap().clear(), 1);
+        check(&store);
+        let mut scope = store.scoped_mut(absent).unwrap();
+        assert!(scope.actor(1).unwrap().delete("y").unwrap());
+        check(&store);
+        assert_eq!(store.drop_mod_data(absent), 1);
+        check(&store);
+
+        let live = Default::default();
+        store.prepare_for_save_with_protected_mods(
+            &installed(&[active]),
+            &installed(&[protected]),
+            Some(&live),
+            SaveSweepPolicy::default(),
+        );
+        assert_eq!(store.actor_entry_count(), 1);
+        check(&store);
+        let mut loaded = CoSaveStore::from_bytes(&store.to_bytes().unwrap()).unwrap();
+        assert_eq!(loaded.entries(), store.entries());
+        assert_eq!(loaded.actor_entries(), store.actor_entries());
+        loaded.set_mod_total_limit(LIMIT);
+        loaded.set_journal_enabled(true);
+        store = loaded;
+        check(&store);
+        store.prepare_for_save(&installed(&MODS), Some(&live), 0);
+        assert_eq!(store.actor_entry_count(), 0);
+        check(&store);
+        store.scoped_mut(protected).unwrap().clear();
+        check(&store);
+        order.rotate_left(1);
+    }
+}
