@@ -43,7 +43,15 @@ fn check_pending_save_isolation(core: &'static str) {
         callback_order,
         ambiguous_level_zero_batch,
         pathless_load_blocks_live_saves,
+        save_directory_does_not_identify_loads,
+        only_final_load_affects_live_world,
+        mixed_load_notifications,
+        malformed_abi_load_detaches_world,
+        #[cfg(windows)]
+        unreadable_game_file_pauses_writes,
         queued_load_suppresses_inventory_restore,
+        failed_notice_preserves_retired_snapshot,
+        shutdown_drops_session_notices,
         queued_saves_use_only_the_current_world,
         unchanged_load_retires_cancelled_save,
         overlapping_inventory,
@@ -203,7 +211,13 @@ fn delayed_snapshot_and_fresh_reuse(f: Fixture) {
             tick();
         }
         check_slot(&a, mode);
-        notify_game_saved(&a).unwrap();
+        // The captured snapshot finished. A duplicate cannot claim that new
+        // writes are succeeding while a pathless load still has them paused.
+        if mode == "pathless" {
+            assert!(notify_game_saved(&a).is_err());
+        } else {
+            notify_game_saved(&a).unwrap();
+        }
         check_slot(&a, mode);
         assert_eq!(callbacks(), serde_json::json!(0));
         assert_eq!(host.cosave().lock().unwrap().to_bytes().unwrap(), before);
@@ -438,15 +452,21 @@ fn pathless_load_blocks_live_saves(f: Fixture) {
     fs::write(&other, b"unknown world").unwrap();
     assert!(notify_game_saving(&other).is_err());
     assert!(notify_game_saved(&other).is_err());
+    assert!(notify_game_saved(&other).is_err());
     assert!(!pending_cosave_path_for_save(&other).exists());
     assert!(!cosave_path_for_save(&other).exists());
 
     let observer = fablex_bridge_api::level0_save_observer();
     observer.set_save_dir(Some(&f.saves));
     assert!(observer.observe_path(&f.b, true).is_some());
+    let observed = f.saves.join("observed.sav");
+    fs::write(&observed, b"observed").unwrap();
+    assert!(observer.observe_path(&observed, true).is_some());
     tick();
     tick();
     observer.set_save_dir(None);
+    assert!(notify_game_saved(&observed).is_err());
+    assert!(!cosave_path_for_save(&observed).exists());
     assert_eq!(fs::read(&saved).unwrap(), original);
     assert!(!pending_cosave_path_for_save(&f.b).exists());
     assert_eq!(callbacks(), serde_json::json!(1));
@@ -467,6 +487,336 @@ fn pathless_load_blocks_live_saves(f: Fixture) {
         Some("original")
     );
     assert_eq!(callbacks(), serde_json::json!(2));
+}
+
+fn save_directory_does_not_identify_loads(f: Fixture) {
+    let a = f.saves.join("a.sav");
+    fs::write(&a, b"world a").unwrap();
+    let stamp = |p: &std::path::Path, offset: u64| {
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + offset);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+    mark("A");
+    let first = notify_game_saved(&a).unwrap();
+    stamp(&a, 0);
+    mark("B");
+    let second = notify_game_saved(&f.b).unwrap();
+    stamp(&f.b, 10);
+    let originals = || [fs::read(&first).unwrap(), fs::read(&second).unwrap()];
+    let bytes = originals();
+    restart_with_scan(&f.mods, f.core, &f.saves);
+    let host = active_script_host().unwrap();
+    let metadata = f.saves.join("index.json");
+    for candidate in [&f.b, &metadata] {
+        if candidate == &metadata {
+            fs::write(&metadata, b"{}").unwrap();
+            stamp(&metadata, 20);
+        }
+        assert_eq!(
+            crate::lifecycle::newest_save_in(&f.saves).as_ref(),
+            Some(candidate)
+        );
+        notify_game_loaded(&a).unwrap();
+        assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Paired);
+        push_event(LifecycleEvent {
+            kind: LifecycleKind::Loaded,
+            path: None,
+        });
+        tick();
+        assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Fresh);
+        {
+            let shared = host.cosave();
+            let store = shared.lock().unwrap();
+            let view = store.scoped("keeper").unwrap();
+            assert!(view.get("slot").unwrap().is_none());
+            assert!(view.actor(77).unwrap().get("slot").unwrap().is_none());
+        }
+        let unknown = f.saves.join(if candidate == &f.b {
+            "unknown1.sav"
+        } else {
+            "unknown2.sav"
+        });
+        assert!(notify_game_saving(&unknown).is_err());
+        assert!(notify_game_saved(&unknown).is_err());
+        assert!(!pending_cosave_path_for_save(&unknown).exists());
+        assert!(!cosave_path_for_save(&unknown).exists());
+        assert_eq!(originals(), bytes);
+        assert!(!cosave_path_for_save(&metadata).exists());
+    }
+    for invalid in [
+        PathBuf::new(),
+        f.saves.clone(),
+        f.saves.join("missing.sav"),
+        first.clone(),
+    ] {
+        notify_game_loaded(&a).unwrap();
+        assert!(notify_game_loaded(&invalid).is_err());
+        assert!(notify_game_saving(&a).is_err());
+    }
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Loaded,
+        path: Some(a),
+    });
+    tick();
+    let resumed = f.saves.join("resumed.sav");
+    fs::write(&resumed, b"resumed").unwrap();
+    let written = notify_game_saved(&resumed).unwrap();
+    let store = CoSaveStore::load_from_file(&written).unwrap();
+    assert_eq!(
+        store
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("A")
+    );
+    assert_eq!(originals(), bytes);
+    shutdown_runtime();
+    let log = fs::read_to_string(f.mods.join("_runtime/logs/fablex.jsonl")).unwrap();
+    assert!(log
+        .lines()
+        .any(|line| line.contains("FX-W060") && line.contains("Load path unknown")));
+}
+
+fn only_final_load_affects_live_world(f: Fixture) {
+    let a = f.saves.join("a.sav");
+    let item = |count| PersistedModItem {
+        count,
+        ..f.item.clone()
+    };
+    for (path, name, count) in [(&a, "A", 11), (&f.b, "B", 22)] {
+        mark(name);
+        *f.inventory.0.lock().unwrap() = vec![item(count)];
+        notify_game_saving(path).unwrap();
+        fs::write(path, name).unwrap();
+        notify_game_saved(path).unwrap();
+    }
+    let host = active_script_host().unwrap();
+    host.exec_in_mod(
+        "keeper",
+        "trace",
+        r#"
+        TRACE = ""
+        function on_load() TRACE = TRACE .. fablex.cosave.get("slot") end
+        function on_world_ready() TRACE = TRACE .. "R" end
+    "#,
+    )
+    .unwrap();
+    let trace = || {
+        host.eval_json_in_mod("keeper", "trace", "return TRACE")
+            .unwrap()
+    };
+    // A captured save may still finish between loads, but the engine inventory
+    // already belongs to the last world in this batch.
+    mark("outgoing");
+    let delayed = f.saves.join("delayed.sav");
+    notify_game_saving(&delayed).unwrap();
+    fs::write(&delayed, b"delayed").unwrap();
+    *f.inventory.0.lock().unwrap() = vec![item(44)];
+    for (kind, path) in [
+        (LifecycleKind::Loaded, Some(a.clone())),
+        (LifecycleKind::WorldLoaded, None),
+        (LifecycleKind::Saved, Some(delayed.clone())),
+        (LifecycleKind::Loaded, None),
+    ] {
+        push_event(LifecycleEvent { kind, path });
+    }
+    tick();
+    assert_eq!(trace(), serde_json::json!(""));
+    assert_eq!(f.inventory.list_mod_content().unwrap(), [item(44)]);
+    assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Fresh);
+    let store = CoSaveStore::load_from_file(&cosave_path_for_save(&delayed)).unwrap();
+    assert_eq!(
+        store.save_hash(),
+        Some(fablex_sdk::hash_file_sha256(&delayed).unwrap())
+    );
+    assert_eq!(
+        store
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("outgoing")
+    );
+    assert!(notify_game_saving(&a).is_err());
+
+    for path in [a, f.b] {
+        push_event(LifecycleEvent {
+            kind: LifecycleKind::Loaded,
+            path: Some(path),
+        });
+        push_event(LifecycleEvent {
+            kind: LifecycleKind::WorldLoaded,
+            path: None,
+        });
+    }
+    tick();
+    assert_eq!(trace(), serde_json::json!("BR"));
+    assert_eq!(f.inventory.list_mod_content().unwrap(), [item(22)]);
+    assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Paired);
+}
+
+fn mixed_load_notifications(f: Fixture) {
+    let a = f.saves.join("slot.fablextest.sav");
+    fs::write(&a, b"world a").unwrap();
+    mark("A");
+    notify_game_saved(&a).unwrap();
+    mark("B");
+    let b_sidecar = notify_game_saved(&f.b).unwrap();
+    let original = fs::read(&b_sidecar).unwrap();
+    notify_game_loaded(&a).unwrap();
+    let host = active_script_host().unwrap();
+    let slot = || {
+        host.eval_json_in_mod("keeper", "slot", "return fablex.cosave.get('slot')")
+            .unwrap()
+    };
+    assert_eq!(slot(), serde_json::json!("A"));
+    host.exec_in_mod(
+        "keeper",
+        "trace",
+        r#"
+        TRACE = ""
+        function on_world_ready() TRACE = TRACE .. "R" end
+        function on_load() TRACE = TRACE .. fablex.cosave.get("slot") end
+    "#,
+    )
+    .unwrap();
+    let trace = || {
+        host.eval_json_in_mod("keeper", "trace", "return TRACE")
+            .unwrap()
+    };
+
+    let captured = f.saves.join("captured.sav");
+    notify_game_saving(&captured).unwrap();
+    fs::write(&captured, b"captured").unwrap();
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::WorldLoaded,
+        path: None,
+    });
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Loaded,
+        path: None,
+    });
+    assert!(notify_game_saving(&f.b).is_err());
+    assert_eq!(reconcile_pending_cosaves(), 0);
+    assert!(notify_game_saved(&f.b).is_err());
+    assert_eq!(fs::read(&b_sidecar).unwrap(), original);
+    assert_eq!(trace(), serde_json::json!(""));
+    let restored = notify_game_saved(&captured).unwrap();
+    let store = CoSaveStore::load_from_file(&restored).unwrap();
+    assert_eq!(
+        store
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("A")
+    );
+
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Loaded,
+        path: Some(a),
+    });
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::WorldLoaded,
+        path: None,
+    });
+    notify_game_loaded(&f.b).unwrap();
+    tick();
+    assert_eq!(trace(), serde_json::json!("B"));
+    assert_eq!(slot(), serde_json::json!("B"));
+}
+
+#[expect(
+    unsafe_code,
+    reason = "Exercise the C ABI with controlled path buffers"
+)]
+fn malformed_abi_load_detaches_world(f: Fixture) {
+    use fablex_abi::FablexStatus;
+    let a = f.saves.join("a.sav");
+    fs::write(&a, b"world a").unwrap();
+    mark("A");
+    notify_game_saved(&a).unwrap();
+    mark("B");
+    let sidecar = notify_game_saved(&f.b).unwrap();
+    let original = fs::read(&sidecar).unwrap();
+    let host = active_script_host().unwrap();
+    let b = f.b.to_str().unwrap().as_bytes();
+    let malformed = [0xff_u8];
+    for (ptr, len) in [
+        (std::ptr::null(), 0),
+        (std::ptr::null(), 1),
+        (b.as_ptr(), 0),
+        (malformed.as_ptr(), malformed.len()),
+    ] {
+        notify_game_loaded(&a).unwrap();
+        assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Paired);
+        // SAFETY: Null and zero-length inputs are rejected without dereferencing.
+        // The malformed UTF-8 slice is readable for its entire length.
+        let status = unsafe { fablex_notify_game_loaded(ptr, len) };
+        assert_eq!(status, FablexStatus::ErrInvalidArg.as_i32());
+        assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Fresh);
+        assert!(host.cosave().lock().unwrap().is_empty());
+        assert!(notify_game_saved(&f.b).is_err());
+        assert_eq!(fs::read(&sidecar).unwrap(), original);
+        // SAFETY: The path bytes remain alive for the entire call.
+        let status = unsafe { fablex_notify_game_loaded(b.as_ptr(), b.len()) };
+        assert_eq!(status, FablexStatus::Ok.as_i32());
+        assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Paired);
+        assert_eq!(
+            host.eval_json_in_mod("keeper", "slot", "return fablex.cosave.get('slot')")
+                .unwrap(),
+            serde_json::json!("B")
+        );
+    }
+    let resumed = f.saves.join("resumed.sav");
+    notify_game_saving(&resumed).unwrap();
+    fs::write(&resumed, b"resumed").unwrap();
+    assert!(notify_game_saved(&resumed).unwrap().is_file());
+}
+
+#[cfg(windows)]
+fn unreadable_game_file_pauses_writes(f: Fixture) {
+    use std::os::windows::fs::OpenOptionsExt;
+    mark("original");
+    let sidecar = notify_game_saved(&f.b).unwrap();
+    let original = fs::read(&sidecar).unwrap();
+    shutdown_runtime();
+    fs::write(
+        f.mods.join("_config/fablex.toml"),
+        format!(
+            "[core]\nruntime = '{}'\n[cosave]\non_unpaired = 'start_empty'\n",
+            f.core
+        ),
+    )
+    .unwrap();
+    bootstrap_runtime_with_dir(Some(&f.mods)).unwrap();
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&f.b)
+        .unwrap();
+    assert!(f.b.is_file());
+    assert!(notify_game_loaded(&f.b)
+        .unwrap_err()
+        .contains("Unable to read"));
+    drop(held);
+    let host = active_script_host().unwrap();
+    assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Fresh);
+    assert!(host.cosave().lock().unwrap().is_empty());
+    assert!(notify_game_saving(&f.b).is_err());
+    assert!(notify_game_saved(&f.b).is_err());
+    assert_eq!(fs::read(&sidecar).unwrap(), original);
+    notify_game_loaded(&f.b).unwrap();
+    assert_eq!(host.cosave_pairing(), fablex_sdk::PairingState::Paired);
 }
 
 fn overlapping_inventory(f: Fixture) {
@@ -645,6 +995,72 @@ fn unchanged_load_retires_cancelled_save(f: Fixture) {
     restart_with_scan(&f.mods, f.core, &f.saves);
     assert_eq!(fs::read(&destination).unwrap(), later);
     assert!(!pending.exists());
+}
+
+fn failed_notice_preserves_retired_snapshot(f: Fixture) {
+    for direct in [false, true] {
+        let a = f.saves.join(format!("retired_{direct}.sav"));
+        mark("outgoing");
+        notify_game_saving(&a).unwrap();
+        fs::write(&a, b"finished in old world").unwrap();
+        notify_game_loaded(&f.b).unwrap();
+        mark("incoming");
+        crate::lifecycle::queue_failed_save_for_test(a.clone());
+        if direct {
+            let c = f.saves.join("third.sav");
+            fs::write(&c, b"third world").unwrap();
+            notify_game_loaded(&c).unwrap();
+        } else {
+            tick();
+        }
+        let sidecar = notify_game_saved(&a).unwrap();
+        let store = CoSaveStore::load_from_file(&sidecar).unwrap();
+        assert_eq!(
+            store
+                .scoped("keeper")
+                .unwrap()
+                .get_json::<String>("slot")
+                .unwrap()
+                .as_deref(),
+            Some("outgoing")
+        );
+        assert_eq!(
+            store.save_hash(),
+            Some(fablex_sdk::hash_file_sha256(&a).unwrap())
+        );
+        assert_eq!(callbacks(), serde_json::json!(0));
+    }
+}
+
+fn shutdown_drops_session_notices(f: Fixture) {
+    let a = f.saves.join("previous.sav");
+    fs::write(&a, b"previous session").unwrap();
+    tick();
+    push_event(LifecycleEvent {
+        kind: LifecycleKind::Loaded,
+        path: Some(a),
+    });
+    crate::lifecycle::queue_failed_save_for_test(f.b.clone());
+    shutdown_runtime();
+    bootstrap_runtime_with_dir(Some(&f.mods)).unwrap();
+    assert!(!crate::lifecycle::has_queued_load());
+    mark("current");
+    let pending = notify_game_saving(&f.b).unwrap();
+    tick();
+    assert!(pending.is_file());
+    fs::write(&f.b, b"current session").unwrap();
+    let sidecar = notify_game_saved(&f.b).unwrap();
+    let store = CoSaveStore::load_from_file(&sidecar).unwrap();
+    assert_eq!(
+        store
+            .scoped("keeper")
+            .unwrap()
+            .get_json::<String>("slot")
+            .unwrap()
+            .as_deref(),
+        Some("current")
+    );
+    assert_eq!(callbacks(), serde_json::json!(1));
 }
 
 fn queued_load_suppresses_inventory_restore(f: Fixture) {

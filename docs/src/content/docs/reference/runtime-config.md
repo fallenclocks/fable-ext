@@ -108,9 +108,9 @@ throttle_slow_mods = true
 # mark_key = "F8"
 
 [lifecycle]
-# The game's save folder (%VAR% expanded). Used to find the save file when the
-# game.save_game / game.load_game hooks have no path_arg in the ID table: the newest
-# file there (co-saves excluded) is taken as the save that was just written or read.
+# The game's save folder (%VAR% expanded). A game.save_game hook without
+# a path uses the newest file here (co-saves excluded). A game.load_game
+# hook must identify the loaded file directly.
 save_dir = "%LOCALAPPDATA%\\Fable\\Saves"
 
 [cosave]
@@ -175,10 +175,12 @@ The save, load and world-ready events come from three lifecycle IDs in the addre
 
 ### Delayed saves and unknown paths
 
-If neither a load notification nor the configured save directory identifies the loaded file, FableExt detaches the previous co-save. Mods see an empty store with fresh pairing. New writes stay in memory and are discarded on the next load. FableExt pauses new co-save captures and disk saves (`FX-W060`), but previously captured snapshots can still finish. To resume, provide a save path through the bridge or configure `lifecycle.save_dir` and load a known save.
+If a load notification has no path, names a co-save or temporary file, or cannot identify a readable game save, FableExt detaches the previous co-save. Check file permissions and retry the load if the game file was locked. The newest file in a folder might belong to a different slot. Mods see an empty store with fresh pairing. New writes stay in memory and are discarded on the next load. FableExt pauses new co-save captures and disk saves (`FX-W060`), but previously captured snapshots can still finish. To resume, load a save whose path the bridge or the `game.load_game` hook can supply. Setting `lifecycle.save_dir` alone cannot resume writes.
 
 If a save finishes after a load, FableExt can still pair its captured snapshot with the original save without running the new world's save callbacks or restoring old items into it. If the slot changed again, FableExt tries to keep the rejected snapshot as `hero.fablex.pending.unread`. If a load arrives before FableExt can process a Level 0 write, it skips that capture (`FX-W060`).
 
-When a save and a subsequent load reach the same frame, only an existing snapshot can be finalized. Bridges that report only after saving should send a before-save notification to capture the outgoing world. Otherwise FableExt leaves the previous co-save untouched and reports `FX-W060`. A save after the last resolved load in the frame uses the newly loaded world.
+When a save and a subsequent load reach the same frame, only an existing snapshot can be finalized. Bridges that report only after saving should send a before-save notification to capture the outgoing world. Otherwise FableExt leaves the previous co-save untouched and reports `FX-W060`. When several loads arrive in a frame, each retires its outgoing world. Only the final load can restore inventory, migrate data or run load callbacks. World-ready notifications before that final load are skipped. A subsequent save uses that world if the final load identified its file.
+
+Bridges that mix queued hook events and direct notifications must send direct load, world-ready and after-save calls on the frame thread. Direct loads supersede earlier queued loads. Direct world-ready and after-save calls process queued loads first. A direct before-save call cannot run scripts to catch up, so it rejects the capture while a load is queued. Wait for the next frame before starting a new save.
 
 For consecutive saves with identical bytes, send a fresh before-save notification or ensure FableExt observes a new write. A completion notification alone can look like a duplicate.
