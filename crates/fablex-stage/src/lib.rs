@@ -558,18 +558,83 @@ mod tests {
                 let served = rt.bridge.vfs().resolve_open_path(TARGET).map(fs::read);
                 (served, rt.disabled_mods.clone())
             };
+            // Two independent oversized values cannot be attributed to one writer.
+            // The healthy Prices patch must still work alongside this failed target.
+            const LABELS: &str = "Media/Data/Labels.bxml";
+            let mut labels = DataNode::new("Labels");
+            for attr in ["title", "detail"] {
+                labels
+                    .attributes
+                    .insert(attr.into(), TypedValue::String("base".into()));
+                let dir = mods.join(attr);
+                write_manifest(
+                    &dir,
+                    attr,
+                    serde_json::json!({
+                        "dependencies": {"base_prices": ">=1.0.0"}
+                    }),
+                );
+                fs::create_dir_all(dir.join("patches")).unwrap();
+                fs::write(
+                    dir.join("patches/labels.patch.json"),
+                    serde_json::json!({
+                        "schema_version": 1, "target": LABELS,
+                        "operations": [{
+                            "op": "set", "path": format!("Labels/@{attr}"),
+                            "value": attr.repeat(8192), "value_type": "string"
+                        }]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            let labels = fablex_bxml::data_to_bxml_document(&DataDocument::new(labels))
+                .unwrap()
+                .to_bytes()
+                .unwrap();
+            // Keep the load order stable for the Prices cache key. The first pass
+            // sees symbolic label patches, then the new authored base makes them concrete.
             let _ = shutdown_runtime();
             boot_stage0(Some(&mods)).unwrap();
             let cold = snapshot();
             shutdown_runtime();
 
+            fs::write(base.join("assets").join(LABELS), &labels).unwrap();
+            let read_labels = || {
+                runtime::lock_runtime()
+                    .as_ref()
+                    .unwrap()
+                    .bridge
+                    .vfs()
+                    .resolve_open_path(LABELS)
+                    .map(fs::read)
+            };
+
             // Reuse the same cache, then force a real remount through plugin isolation.
             boot_stage0(Some(&mods)).unwrap();
             let warm = snapshot();
+            let before = read_labels();
             let stage1 = boot_stage1();
             let (restored, disabled) = snapshot();
+            let after = read_labels();
             shutdown_runtime();
 
+            for served in [before, after] {
+                assert_eq!(served.expect("missing fallback asset").unwrap(), labels);
+            }
+            let log = fs::read_to_string(mods.join("_runtime/logs/fablex.jsonl")).unwrap();
+            let failures: Vec<_> = log
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|row| row["code"] == "FX-E203")
+                .collect();
+            assert_eq!(failures.len(), 2, "{failures:?}");
+            for (row, phase) in failures.iter().zip(["startup", "remount"]) {
+                assert_eq!(row["phase"], phase);
+                assert_eq!(row["mods"], serde_json::json!([]));
+                assert!(row["message"].as_str().unwrap().contains(LABELS));
+                assert!(row["why"].as_str().unwrap().contains("32767"));
+            }
             for (served, disabled) in [cold, warm] {
                 assert!(disabled.is_empty(), "{disabled:?}");
                 assert_eq!(

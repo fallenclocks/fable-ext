@@ -827,6 +827,10 @@ pub(crate) fn stage0_armed(
             }
         }
         for diag in &outcome.report.diagnostics {
+            // Report unresolved asset failures only for the final plan after ID gating.
+            if unattributed_asset_error(diag) {
+                continue;
+            }
             emit_log(
                 &mods_dir,
                 cw,
@@ -915,6 +919,10 @@ pub(crate) fn stage0_armed(
             }
             (rerun.outcome, disabled_mods)
         };
+
+        log_asset_failures(&outcome.report.diagnostics, "startup", |line| {
+            emit_log(&mods_dir, cw, line);
+        });
 
         // FX-W070: one plain line for players when the game build is newer than the ID table.
         if let Some(res) = addressing.resolution() {
@@ -4155,6 +4163,32 @@ fn materialize_cache_and_vfs(
     Ok(())
 }
 
+fn unattributed_asset_error(diag: &fablex_scene::Diagnostic) -> bool {
+    diag.code == ErrorCode::FxE203 && diag.mods.is_empty()
+}
+
+// Ambiguous codec failures leave the authored file in place. No mod is disabled,
+// so the usual per-mod isolation messages cannot explain the missing edits.
+fn log_asset_failures(
+    diagnostics: &[fablex_scene::Diagnostic],
+    phase: &str,
+    mut log: impl FnMut(&str),
+) {
+    for diag in diagnostics.iter().filter(|d| unattributed_asset_error(d)) {
+        log(&serde_json::json!({
+            "code": diag.code.as_str(),
+            "level": diag.severity.to_string(),
+            "component": "fablex-scene",
+            "phase": phase,
+            "mods": diag.mods,
+            "message": diag.what,
+            "why": diag.why,
+            "how_to_fix": diag.how_to_fix,
+        })
+        .to_string());
+    }
+}
+
 /// Recomputes patches and VFS layers with `rt.disabled_mods` excluded and swaps the mounts:
 /// the new plan is computed first, then the Stage 0 mounts are rolled back and the new ones
 /// mounted, keeping the window without overrides as short as possible.
@@ -4164,6 +4198,9 @@ fn remount_without_disabled(rt: &mut StageRuntime, old_tx: TransactionLog) -> Tr
         ..rt.check_opts.clone()
     };
     let isolated = check_with_isolation(&rt.mods_dir, &opts);
+    log_asset_failures(&isolated.unattributed_errors, "remount", |line| {
+        rt.log(line)
+    });
     for extra in &isolated.disabled {
         if rt.disabled_mods.insert(extra.mod_id.clone()) {
             rt.disabled_codes
