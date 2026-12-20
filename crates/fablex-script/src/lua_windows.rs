@@ -103,17 +103,17 @@ struct PendingEvent {
 #[derive(Debug, Default)]
 struct WindowState {
     widgets: Vec<Widget>,
-    events: Vec<PendingEvent>,
+    events: std::collections::VecDeque<PendingEvent>,
     dropped_events: u64,
 }
 
 impl WindowState {
     fn push_event(&mut self, ev: PendingEvent) {
         if self.events.len() >= MAX_PENDING_EVENTS {
-            self.events.remove(0);
+            self.events.pop_front();
             self.dropped_events += 1;
         }
-        self.events.push(ev);
+        self.events.push_back(ev);
     }
 
     /// Draws every widget once. Runs on the render thread with the state locked; no Lua.
@@ -256,10 +256,7 @@ pub(crate) fn deliver_window_events(v: &ModVmHandle) -> LuaResult<()> {
     for win in windows {
         let (events, dropped) = {
             let mut st = lock(&win.state);
-            (
-                std::mem::take(&mut st.events),
-                std::mem::take(&mut st.dropped_events),
-            )
+            (st.events.len(), std::mem::take(&mut st.dropped_events))
         };
         if dropped > 0 {
             tracing::warn!(
@@ -269,7 +266,13 @@ pub(crate) fn deliver_window_events(v: &ModVmHandle) -> LuaResult<()> {
                 "Lua window events dropped while the mod was not ticking"
             );
         }
-        for ev in events {
+        // A quota error aborts only the attempted callback. Leave the rest in
+        // their bounded queue, and never hold its mutex while running Lua.
+        for _ in 0..events {
+            v.quota.begin_scheduled_call()?;
+            let Some(ev) = lock(&win.state).events.pop_front() else {
+                break;
+            };
             let Some(f) = v.lookup_lua_callback(ev.token) else {
                 continue;
             };

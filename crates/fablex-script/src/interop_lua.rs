@@ -12,7 +12,7 @@ use serde_json::Value as JsonValue;
 
 use crate::interop::{ContractInvoker, GatherRule, InteropError, InteropInvoker, ProviderKind};
 use crate::runtime::{HostShared, ModVmHandle};
-use crate::sandbox::{json_to_lua, lua_to_json};
+use crate::sandbox::{json_to_lua, lua_to_json, QuotaState};
 
 /// Hidden field marking a proxy table, so `proxy:method(args)` works as well as
 /// `proxy.method(args)`.
@@ -25,8 +25,20 @@ fn failure(lua: &mlua::Lua, err: &InteropError) -> LuaResult<MultiValue> {
     ]))
 }
 
-fn success(lua: &mlua::Lua, val: &JsonValue) -> LuaResult<MultiValue> {
-    Ok(MultiValue::from_vec(vec![json_to_lua(lua, val)?]))
+fn call_result(
+    lua: &mlua::Lua,
+    caller: &QuotaState,
+    result: Result<JsonValue, InteropError>,
+) -> LuaResult<MultiValue> {
+    // A provider can call back into the caller via events. An exhausted
+    // caller must stop even when the provider itself succeeded.
+    if caller.frame_blocked() {
+        return Err(caller.instruction_error(" during interop"));
+    }
+    match result {
+        Ok(val) => Ok(MultiValue::from_vec(vec![json_to_lua(lua, &val)?])),
+        Err(err) => failure(lua, &err),
+    }
 }
 
 /// Takes the call arguments, dropping a leading proxy table (colon-call syntax).
@@ -126,6 +138,7 @@ pub(crate) fn build_interop_table(
 
     // fablex.interop.call(name, method, args) -> result | nil, err
     let caller = vm.mod_id.clone();
+    let caller_quota = Arc::clone(&vm.quota);
     let weak_host = Arc::downgrade(host);
     tbl.raw_set(
         "call",
@@ -138,10 +151,11 @@ pub(crate) fn build_interop_table(
                     None | Some(Value::Nil) => JsonValue::Null,
                     Some(v) => lua_to_json(&v)?,
                 };
-                match host_ref.interop.call(&caller, &full, None, &method, &json) {
-                    Ok(v) => success(lua_ref, &v),
-                    Err(e) => failure(lua_ref, &e),
-                }
+                call_result(
+                    lua_ref,
+                    &caller_quota,
+                    host_ref.interop.call(&caller, &full, None, &method, &json),
+                )
             },
         )?,
     )?;
@@ -164,6 +178,7 @@ pub(crate) fn build_interop_table(
 
     // fablex.interop.get(name, requirement?) -> proxy | nil, err
     let caller = vm.mod_id.clone();
+    let caller_quota = Arc::clone(&vm.quota);
     let weak_host = Arc::downgrade(host);
     tbl.raw_set(
         "get",
@@ -178,6 +193,7 @@ pub(crate) fn build_interop_table(
             proxy.raw_set(PROXY_MARK, full.as_str())?;
             let meta = lua_ref.create_table()?;
             let caller_idx = caller.clone();
+            let quota_idx = Arc::clone(&caller_quota);
             let host_idx = Arc::downgrade(&host_ref);
             let full_idx = full.clone();
             meta.raw_set(
@@ -188,6 +204,7 @@ pub(crate) fn build_interop_table(
                     };
                     let method = method.to_str()?.to_owned();
                     let caller = caller_idx.clone();
+                    let caller_quota = Arc::clone(&quota_idx);
                     let host = host_idx.clone();
                     let full = full_idx.clone();
                     let req = req.clone();
@@ -199,13 +216,13 @@ pub(crate) fn build_interop_table(
                                 &InteropError::ProviderUnavailable(full.clone()),
                             );
                         };
-                        match host_ref
-                            .interop
-                            .call(&caller, &full, req.as_deref(), &method, &json)
-                        {
-                            Ok(v) => success(lua_call, &v),
-                            Err(e) => failure(lua_call, &e),
-                        }
+                        call_result(
+                            lua_call,
+                            &caller_quota,
+                            host_ref
+                                .interop
+                                .call(&caller, &full, req.as_deref(), &method, &json),
+                        )
                     })?;
                     Ok(Value::Function(f))
                 })?,
@@ -294,7 +311,7 @@ pub(crate) fn build_contracts_table(
                     lua_to_json(&out).map(Some)
                 });
                 if let Err(InteropError::Handler { ref message, .. }) = res {
-                    if let Some(vm_live) = provider_vm.upgrade() {
+                    if let Some(vm_live) = provider_vm.upgrade().filter(|v| !v.quota.frame_blocked()) {
                         let diag = fablex_scene::Diagnostic::new(
                             fablex_scene::ErrorCode::FxE401,
                             fablex_scene::Severity::Error,
@@ -327,6 +344,7 @@ pub(crate) fn build_contracts_table(
 
     // fablex.contracts.ask(name, query?, default_gather_rule?) -> gathered value
     let caller = vm.mod_id.clone();
+    let caller_quota = Arc::clone(&vm.quota);
     let weak_host = Arc::downgrade(host);
     tbl.raw_set(
         "ask",
@@ -357,6 +375,9 @@ pub(crate) fn build_contracts_table(
                         );
                     })
                     .map_err(|e| LuaError::RuntimeError(format!("fablex.contracts.ask: {e}")))?;
+                if caller_quota.frame_blocked() {
+                    return Err(caller_quota.instruction_error(" during contract dispatch"));
+                }
                 json_to_lua(lua_ref, &ans)
             },
         )?,

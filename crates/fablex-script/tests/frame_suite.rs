@@ -844,3 +844,545 @@ fn transition_resets_deferred_time_without_restarting_rotation() {
     assert_eq!(eval(&host, "mod_b", "last"), json!(0.25));
     assert_eq!(eval(&host, "mod_a", "last"), json!(0.5));
 }
+
+#[test]
+fn shared_hooks_spend_one_allowance_and_one_strike_per_frame() {
+    for (hooks, iterations, trips) in [
+        (1, 1_500, false),
+        (3, 1_500, true),
+        (1, 4_500, true),
+        (3, 12_000, true),
+    ] {
+        let host = host();
+        host.load_inline_mod(
+            "busy",
+            "busy.lua",
+            &format!(
+                r#"
+            done, ticks = 0, 0
+            for n = 1, {hooks} do
+                fablex.hooks.on("tick", function()
+                    local sum = 0
+                    for i = 1, {iterations} do sum = sum + i end
+                    done = done + 1
+                end)
+            end
+            function on_tick() ticks = ticks + 1 end
+        "#
+            ),
+            Some(LuaLimits {
+                max_instructions_per_tick: 5_000,
+                ..Default::default()
+            }),
+            None,
+        )
+        .unwrap();
+        load(
+            &host,
+            "control",
+            r#"
+            n = 0
+            fablex.hooks.on("tick", function() n = n + 1 end)
+            function on_tick() n = n + 1 end
+        "#,
+        );
+        for frame in 1..=3 {
+            let report = host.run_frame(DT);
+            let strikes: Vec<_> = report
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    FrameEvent::TickOverBudget {
+                        mod_id, strikes, ..
+                    } => {
+                        assert_eq!(mod_id, "busy");
+                        Some(*strikes)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if trips {
+                assert_eq!(strikes, [frame], "hooks={hooks} iterations={iterations}");
+            } else {
+                assert!(strikes.is_empty());
+            }
+            assert_eq!(
+                host.mod_status("busy"),
+                Some(if trips && frame == 3 {
+                    ModVmStatus::Suspended
+                } else {
+                    ModVmStatus::Active
+                })
+            );
+            assert_eq!(eval(&host, "control", "n"), json!(2 * frame));
+            assert_eq!(
+                eval(&host, "busy", "ticks"),
+                json!(if trips { 0 } else { frame })
+            );
+        }
+        if hooks == 3 && iterations == 1_500 {
+            assert_eq!(eval(&host, "busy", "done"), json!(3));
+        }
+    }
+}
+
+#[test]
+fn exhausted_owner_resumes_due_work_and_elapsed_time_next_frame() {
+    let host = host();
+    host.load_inline_mod(
+        "busy",
+        "busy.lua",
+        r#"
+        initial, timer, task, elapsed = true, 0, 0, 0
+        fablex.after(0, function() timer = timer + 1 end)
+        fablex.task(function() task = task + 1 end)
+        fablex.events.on("busy.work", function()
+            local n = 0
+            for i = 1, 12000 do n = n + i end
+        end)
+        fablex.hooks.on("tick", function()
+            if initial then
+                initial = false
+                pcall(function() fablex.events.emit("busy.work", {}) end)
+            end
+        end)
+        function on_tick(dt) elapsed = elapsed + dt end
+    "#,
+        Some(LuaLimits {
+            max_instructions_per_tick: 5_000,
+            ..Default::default()
+        }),
+        None,
+    )
+    .unwrap();
+    let report = host.run_frame(0.25);
+    assert_eq!(report.mods_deferred, 0);
+    assert_eq!(
+        report
+            .events
+            .iter()
+            .filter(|e| matches!(e, FrameEvent::TickOverBudget { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        eval(&host, "busy", "{timer,task,elapsed}"),
+        json!([0, 0, 0])
+    );
+    // Work outside run_frame still uses its own hard per-call allowance.
+    host.exec_in_mod("busy", "outside", "local n=0; for i=1,12000 do n=n+i end")
+        .unwrap();
+    host.run_frame(0.25);
+    assert_eq!(
+        eval(&host, "busy", "{timer,task,elapsed}"),
+        json!([1, 1, 0.5])
+    );
+    for _ in 2..600 {
+        assert!(!host
+            .run_frame(DT)
+            .events
+            .iter()
+            .any(|e| matches!(e, FrameEvent::BudgetExceeded { .. })));
+    }
+}
+
+#[test]
+fn nested_tick_trip_stops_the_emitter_without_consuming_due_work() {
+    let host = host();
+    host.load_inline_mod(
+        "busy",
+        "busy.lua",
+        r#"
+        tick, timer, task, leaked = 0, 0, 0, false
+        fablex.after(0, function() timer = timer + 1 end)
+        fablex.task(function() task = task + 1 end)
+        fablex.events.on("busy.work", function()
+            local n = 0
+            for i = 1, 12000 do n = n + i end
+        end)
+        function on_tick()
+            tick = tick + 1
+            if tick == 1 then
+                fablex.events.emit("busy.work", {})
+                leaked = true
+            end
+        end
+    "#,
+        Some(LuaLimits {
+            max_instructions_per_tick: 5000,
+            ..Default::default()
+        }),
+        None,
+    )
+    .unwrap();
+    let first = host.run_frame(DT);
+    assert_eq!(
+        first
+            .events
+            .iter()
+            .filter(|e| matches!(e, FrameEvent::TickOverBudget { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        eval(&host, "busy", "{tick,timer,task,leaked}"),
+        json!([1, 0, 0, false])
+    );
+    host.run_frame(DT);
+    assert_eq!(
+        eval(&host, "busy", "{tick,timer,task,leaked}"),
+        json!([2, 1, 1, false])
+    );
+}
+
+#[test]
+fn timer_and_tick_have_independent_hard_but_shared_soft_limits() {
+    let host = host();
+    host.load_inline_mod(
+        "two",
+        "two.lua",
+        r#"
+        function work()
+            local n = 0
+            for i = 1, 1500 do n = n + i end
+        end
+        function on_tick() work() end
+        fablex.after(0, work)
+    "#,
+        Some(LuaLimits {
+            max_instructions_per_call: 5000,
+            max_instructions_per_tick: 5000,
+            ..Default::default()
+        }),
+        None,
+    )
+    .unwrap();
+    let report = host.run_frame(DT);
+    assert!(report
+        .events
+        .iter()
+        .any(|e| matches!(e, FrameEvent::TickOverBudget { strikes: 1, .. })));
+    assert_eq!(host.mod_status("two"), Some(ModVmStatus::Active));
+}
+
+#[test]
+fn short_coroutines_cannot_hide_below_the_main_hook_interval() {
+    for launch in [
+        "fablex.task(work)",
+        "coroutine.wrap(work)()",
+        "coroutine.resume(coroutine.create(work))",
+    ] {
+        let host = host();
+        host.load_inline_mod(
+            "many",
+            "many.lua",
+            &format!(
+                r#"
+            done = 0
+            function work()
+                local n = 0
+                for i = 1,100 do n = n + i end
+                done = done + 1
+            end
+            local queued = false
+            function on_tick()
+                if queued then return end
+                queued = true
+                for i = 1,64 do {launch} end
+            end
+        "#
+            ),
+            Some(LuaLimits {
+                max_instructions_per_tick: 5000,
+                ..Default::default()
+            }),
+            None,
+        )
+        .unwrap();
+        if launch == "fablex.task(work)" {
+            // Tasks started inside on_tick wake at now + 1 microsecond.
+            let queued = host.run_frame(DT);
+            assert!(!queued
+                .events
+                .iter()
+                .any(|e| matches!(e, FrameEvent::TickOverBudget { .. })));
+            assert_eq!(eval(&host, "many", "done"), json!(0));
+        }
+        let report = host.run_frame(DT);
+        assert!(
+            report
+                .events
+                .iter()
+                .any(|e| matches!(e, FrameEvent::TickOverBudget { strikes: 1, .. })),
+            "{launch}"
+        );
+        assert!((1..64).contains(&eval(&host, "many", "done").as_u64().unwrap()));
+        assert_eq!(host.mod_status("many"), Some(ModVmStatus::Active));
+    }
+}
+
+#[test]
+fn slow_run_consumes_the_nested_soft_trip_once() {
+    let host = host();
+    host.load_inline_mod(
+        "slow",
+        "slow.lua",
+        r#"
+        ticks = 0
+        fablex.events.on("slow.work", function()
+            local n = 0
+            for i = 1,12000 do n = n + i end
+        end)
+        fablex.events.on("outer", function()
+            fablex.events.emit("slow.work", {})
+        end)
+        function on_tick()
+            ticks = ticks + 1
+            if ticks == 1 then fablex.events.emit("outer", {}) end
+        end
+        "#,
+        Some(LuaLimits {
+            max_instructions_per_tick: 5000,
+            max_run_ms: Some(100),
+            ..Default::default()
+        }),
+        None,
+    )
+    .unwrap();
+    // This observer runs after the nested Lua listener has exhausted its allowance.
+    host.event_bus()
+        .subscribe(
+            "observer",
+            "slow.work",
+            std::sync::Arc::new(|_, _| {
+                std::thread::sleep(Duration::from_millis(125));
+            }),
+        )
+        .unwrap();
+    for _ in 0..2 {
+        let report = host.run_frame(DT);
+        assert!(!report
+            .events
+            .iter()
+            .any(|e| matches!(e, FrameEvent::TickOverBudget { .. })));
+    }
+    assert_eq!(
+        host.logs()
+            .iter()
+            .filter(|l| l.mod_id == "slow"
+                && l.level == "error"
+                && l.message.contains("max_run_ms"))
+            .count(),
+        1
+    );
+    assert_eq!(eval(&host, "slow", "ticks"), json!(2));
+}
+
+#[test]
+fn interop_rethrows_the_callers_nested_trip_after_a_successful_provider() {
+    for call in [
+        r#"fablex.interop.call("service/api", "run")"#,
+        r#"fablex.interop.get("service/api"):run()"#,
+        r#"coroutine.wrap(function() fablex.interop.get("service/api"):run() end)()"#,
+    ] {
+        let host = host();
+        load(
+            &host,
+            "service",
+            r#"
+            completed = false
+            local function run()
+                fablex.events.emit("service.work", {})
+                completed = true
+                return true
+            end
+            fablex.interop.provide("api", "1.0.0", {run = run})
+        "#,
+        );
+        host.load_inline_mod(
+            "caller",
+            "caller.lua",
+            &format!(
+                r#"
+            leaked, ticks = false, 0
+            fablex.events.on("service.work", function()
+                local n = 0
+                for i = 1,12000 do n = n + i end
+            end)
+            function on_tick()
+                ticks = ticks + 1
+                if ticks == 1 then
+                    {call}
+                    leaked = true
+                end
+            end
+        "#
+            ),
+            Some(LuaLimits {
+                max_instructions_per_tick: 5000,
+                ..Default::default()
+            }),
+            None,
+        )
+        .unwrap();
+        let report = host.run_frame(DT);
+        assert!(report.events.iter().any(|e| matches!(e, FrameEvent::TickOverBudget {mod_id, strikes: 1, ..} if mod_id == "caller")), "{call}: {:?}", report.events);
+        assert_eq!(eval(&host, "service", "completed"), json!(true), "{call}");
+        host.run_frame(DT);
+        assert_eq!(
+            eval(&host, "caller", "{leaked, ticks}"),
+            json!([false, 2]),
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn tick_lookup_never_runs_a_global_index_metamethod() {
+    let host = host();
+    host.load_inline_mod(
+        "lookup",
+        "lookup.lua",
+        r#"
+        lookups = 0
+        local first = true
+        fablex.hooks.on("tick", function()
+            if first then
+                first = false
+                local n = 0
+                for i = 1,12000 do n = n + i end
+            end
+        end)
+        setmetatable(_G, {__index = function(_, key)
+            if key == "on_tick" then lookups = lookups + 1 end
+        end})
+    "#,
+        Some(LuaLimits {
+            max_instructions_per_tick: 5000,
+            ..Default::default()
+        }),
+        None,
+    )
+    .unwrap();
+    assert!(host
+        .run_frame(DT)
+        .events
+        .iter()
+        .any(|e| matches!(e, FrameEvent::TickOverBudget { .. })));
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "lookup", "lookups"), json!(0));
+}
+
+#[test]
+fn exhausted_contract_provider_gets_one_strike_and_the_next_provider_answers() {
+    let host = host();
+    host.load_inline_mod(
+        "busy",
+        "busy.lua",
+        r#"
+        fablex.contracts.provide("contract.heat_source", function()
+            local n = 0
+            for i = 1,12000 do n = n + i end
+            return false
+        end)
+    "#,
+        Some(LuaLimits {
+            max_instructions_per_tick: 5000,
+            ..Default::default()
+        }),
+        None,
+    )
+    .unwrap();
+    load(
+        &host,
+        "healthy",
+        r#"
+        fablex.contracts.provide("contract.heat_source", function() return true end)
+    "#,
+    );
+    load(
+        &host,
+        "caller",
+        r#"
+        function on_tick()
+            answer = fablex.contracts.ask("contract.heat_source", {})
+        end
+    "#,
+    );
+    let report = host.run_frame(DT);
+    let strikes: Vec<_> = report
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            FrameEvent::TickOverBudget {
+                mod_id, strikes, ..
+            } => Some((mod_id.as_str(), *strikes)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(strikes, [("busy", 1)]);
+    assert_eq!(eval(&host, "caller", "answer"), json!(true));
+    assert!(!host
+        .logs()
+        .iter()
+        .any(|l| l.mod_id == "busy" && l.level == "error"));
+    assert_eq!(host.mod_status("busy"), Some(ModVmStatus::Active));
+}
+
+#[test]
+fn repeated_manual_resumes_spend_the_frame_allowance_and_leave_peers_running() {
+    let host = host();
+    host.load_inline_mod(
+        "busy",
+        "busy.lua",
+        r#"
+        resumed, leaked = 0, false
+        local worker = coroutine.create(function()
+            while true do
+                local n = 0
+                for i = 1,60 do n = n + i end
+                resumed = resumed + 1
+                coroutine.yield()
+            end
+        end)
+        function on_tick()
+            for i = 1,100 do coroutine.resume(worker) end
+            leaked = true
+        end
+    "#,
+        Some(LuaLimits {
+            max_instructions_per_tick: 5000,
+            ..Default::default()
+        }),
+        None,
+    )
+    .unwrap();
+    load(
+        &host,
+        "peer",
+        r#"
+        ticks, tasks = 0, 0
+        function on_tick() ticks = ticks + 1 end
+        fablex.task(function()
+            tasks = tasks + 1
+            fablex.wait(0)
+            tasks = tasks + 1
+        end)
+    "#,
+    );
+    let first = host.run_frame(DT);
+    assert!(first.events.iter().any(
+        |e| matches!(e, FrameEvent::TickOverBudget {mod_id, strikes: 1, ..} if mod_id == "busy")
+    ));
+    assert_eq!(
+        eval(
+            &host,
+            "busy",
+            "resumed > 0 and resumed < 100 and not leaked"
+        ),
+        json!(true)
+    );
+    assert_eq!(eval(&host, "peer", "{ticks, tasks}"), json!([1, 1]));
+    host.run_frame(DT);
+    assert_eq!(eval(&host, "peer", "{ticks, tasks}"), json!([2, 2]));
+}

@@ -816,3 +816,48 @@ fn bench_500_actors_20_filtered_subscribers() {
         w.host.event_bus().actor_payloads_built()
     );
 }
+
+#[test]
+fn deferred_actor_events_resume_only_for_unattempted_listeners() {
+    let w = World::new();
+    for id in ["busy", "healthy"] {
+        w.host
+            .load_inline_mod(
+                id,
+                "listener.lua",
+                &format!(
+                    r#"
+            first, second = "", ""
+            fablex.events.on("actor.spawned", function(ev)
+                first = first .. ev.template
+                if "{id}" == "busy" and first == "a" then
+                    local n = 0
+                    for i = 1, 12000 do n = n + i end
+                end
+            end)
+            fablex.events.on("actor.spawned", function(ev) second = second .. ev.template end)
+        "#
+                ),
+                Some(fablex_scene::LuaLimits {
+                    max_instructions_per_tick: 5_000,
+                    ..Default::default()
+                }),
+                None,
+            )
+            .unwrap();
+    }
+    for (id, template) in [(101, "a"), (102, "b")] {
+        w.actors()
+            .spawn(MockActorSpec::template(template).with_id(id));
+    }
+    w.frame();
+    assert_eq!(w.eval("busy", "return {first, second}"), json!(["a", ""]));
+    assert_eq!(
+        w.eval("healthy", "return {first, second}"),
+        json!(["ab", "ab"])
+    );
+    w.frame();
+    for id in ["busy", "healthy"] {
+        assert_eq!(w.eval(id, "return {first, second}"), json!(["ab", "ab"]));
+    }
+}

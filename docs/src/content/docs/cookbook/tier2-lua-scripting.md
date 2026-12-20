@@ -85,11 +85,15 @@ Lua runs on the **frame thread** (do not rely on which OS thread that is: ticks 
 
 | Limit | Default | What happens when it is hit |
 | :--- | :--- | :--- |
-| `lua_limits.max_instructions_per_tick` | 100,000 instructions (roughly 0.3 to 1 ms) | Your work for that frame (`on_tick`, timers, tasks, `tick` hooks) is stopped and `FX-W410` is logged. `pcall` cannot catch it. Each overrun is a strike: three within about 10 seconds suspend the mod (`FX-W430`), as described above. |
+| `lua_limits.max_instructions_per_tick` | 100,000 instructions per mod | The current callback stops. The mod gets one strike for that frame (`FX-W410`). Three strikes within about 10 seconds suspend it (`FX-W430`). Other mods can keep running. |
 | `lua.frame_budget_ms` (player setting) | 2 ms shared by all Lua mods | Mods that have not run yet this frame run next frame instead. Their `on_tick` then gets the combined `dt`, so timers and game time stay correct. |
 | `lua.slow_mod_ms` (player setting) | 1 ms average | `FX-W411`, then the mod runs every 2nd, 4th, then 8th frame until it is fast again. |
 
-Boot-time code (top-level script, `on_init`, console commands) still gets the larger `max_instructions_per_call` limit.
+**Your callbacks share one frame allowance.** Hooks, events, `on_tick`, timers and tasks all count toward it. A `pcall` cannot clear an overrun. Due timers, tasks and queued actor and window notifications that have yet to start wait for the next frame.
+
+The host samples instruction counts. Each task or coroutine resume reserves up to 63 instructions to cover work between samples. Tighter limits reduce the reservation. Frequent yields can exhaust the allowance early.
+
+Code outside frame delivery (top-level scripts, `on_init`, console commands) still gets the `max_instructions_per_call` limit.
 
 **Spread heavy work across frames.** Instead of a big loop in `on_tick`, run it as a task and yield every so often:
 
