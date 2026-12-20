@@ -325,8 +325,11 @@ fn verify_entry(path: &Path, expected: Option<&CoSaveHeader>) -> io::Result<()> 
 }
 
 #[cfg(test)]
+type BeforePublishHook = fn(&Path, &Path);
+
+#[cfg(test)]
 thread_local! {
-    static BEFORE_PUBLISH: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
+    static BEFORE_PUBLISH: std::cell::Cell<Option<BeforePublishHook>> = const { std::cell::Cell::new(None) };
     static BEFORE_UNLINK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
