@@ -6,6 +6,8 @@ use fablex_sdk::{cosave_path_for_save, pending_cosave_path_for_save, CoSaveStore
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+mod recovery;
+
 #[derive(Default)]
 struct Inventory(Mutex<Vec<PersistedModItem>>);
 impl PersistenceBridge for Inventory {
