@@ -170,6 +170,14 @@ pub struct StageRuntime {
     current_save: Option<PathBuf>,
     /// A pathless load detached the shared store. Boot without a prior load is still writable.
     awaiting_save_path: bool,
+    /// Per-world item IDs the bridge could not restore. Absence in live state is
+    /// not evidence that the player consumed one of these items.
+    unrestored_items: BTreeSet<String>,
+    /// A failed bridge operation can leave a partially modified live inventory.
+    inventory_untrusted: bool,
+    /// A bridge appearing mid-world cannot distinguish stale items from this
+    /// world's inventory until it participates in an actual load.
+    defer_inventory_capture: bool,
     /// A co-save that failed to read this session (I/O error); moved aside before the next save.
     unread_cosave: Option<PathBuf>,
     /// Pending before-save snapshots waiting to be bound or discarded once the save settles.
@@ -228,6 +236,53 @@ impl std::fmt::Debug for StageRuntime {
 }
 
 impl StageRuntime {
+    fn active_save_mods(&self) -> impl Iterator<Item = &ResolvedMod> {
+        self.resolved_mods.iter().filter(|m| {
+            !self.disabled_mods.contains(&m.mod_id)
+                && !self.cosave_disabled_mods.contains(&m.mod_id)
+        })
+    }
+
+    pub(crate) fn protected_save_mods(&self) -> BTreeSet<String> {
+        self.disabled_mods
+            .union(&self.cosave_disabled_mods)
+            .cloned()
+            .collect()
+    }
+
+    fn inventory_error(&mut self, error: impl std::fmt::Display) -> String {
+        self.inventory_untrusted = true;
+        let message = format!(
+            "Inventory isolation failed: {error}. Co-save writes paused until a successful reload."
+        );
+        self.log(
+            &serde_json::json!({
+                "code": "FX-W060", "level": "warn", "component": "fablex-lifecycle",
+                "message": message,
+            })
+            .to_string(),
+        );
+        message
+    }
+
+    fn return_stripped_items(&mut self, items: &[fablex_bridge_api::PersistedModItem]) {
+        if items.is_empty() {
+            return;
+        }
+        let Some(persistence) = self.persistence() else {
+            self.inventory_error("inventory bridge unavailable");
+            return;
+        };
+        match fablex_bridge_api::finish_isolated_save(persistence, items) {
+            Ok(parked) => self
+                .unrestored_items
+                .extend(parked.into_iter().map(|item| item.id)),
+            Err(error) => {
+                self.inventory_error(error);
+            }
+        }
+    }
+
     fn persistence(&self) -> Option<&dyn fablex_bridge_api::PersistenceBridge> {
         #[cfg(test)]
         if let Some(bridge) = &self.test_persistence {
@@ -1131,6 +1186,9 @@ pub(crate) fn stage0_armed(
         lifecycle,
         current_save: None,
         awaiting_save_path: false,
+        unrestored_items: BTreeSet::new(),
+        inventory_untrusted: false,
+        defer_inventory_capture: false,
         unread_cosave: None,
         pending_saves: BTreeMap::new(),
         save_generation: 0,
@@ -2554,8 +2612,8 @@ impl PendingSaveRecord {
             .find(|r| r.generation == self.generation)
         {
             other.stripped_mod_items = items;
-        } else if let Some(persistence) = rt.persistence() {
-            let _ = fablex_bridge_api::finish_isolated_save(persistence, &items);
+        } else {
+            rt.return_stripped_items(&items);
         }
     }
 }
@@ -2762,13 +2820,6 @@ fn game_saving_locked_with_replaces(
     let pending_path = pending_cosave_path_for_save(save_path);
     let game_build = parse_hex_sha256(rt.identity.info.exe_sha256.as_deref());
     let now_ms = unix_now_ms();
-    let installed_for_isolation: BTreeSet<String> = rt
-        .resolved_mods
-        .iter()
-        .map(|m| m.mod_id.clone())
-        .chain(rt.disabled_mods.iter().cloned())
-        .filter(|m| !rt.cosave_disabled_mods.contains(m))
-        .collect();
     let key = save_key(save_path);
     if other_slot_pending(rt, save_path) {
         return Err("A different save sharing this sidecar is still pending.".into());
@@ -2778,21 +2829,32 @@ fn game_saving_locked_with_replaces(
         .values()
         .any(|r| r.is_live(rt) && !r.stripped_mod_items.is_empty());
     let previous_sidecar = CoSaveStore::read_header_from_file(&sidecar).ok();
-    let (snapshot, stripped_mod_items) = {
+    if rt.inventory_untrusted {
+        return Err("Co-save writes paused until inventory is successfully reloaded.".into());
+    }
+    // Never hold the store lock across a bridge call. Overlapping captures share
+    // the first strip until the last outstanding write completes.
+    let capture = if let Some(persistence) = rt.persistence().filter(|_| !already_stripped) {
+        match persistence.strip_mod_content() {
+            Ok(items) => Some(items),
+            Err(error) => return Err(rt.inventory_error(error)),
+        }
+    } else {
+        None
+    };
+    let snapshot = {
         let mut store = live.cosave.lock().unwrap_or_else(|e| e.into_inner());
-        // A second strip would erase the rows already captured in this store.
-        let stripped = if already_stripped {
-            Vec::new()
-        } else if let Some(persistence) = rt.persistence() {
-            fablex_bridge_api::begin_isolated_save(
-                persistence,
+        // Even a late bridge must strip and return its live items around the
+        // engine write. Do not replace or add rows until a load has restored it.
+        if let Some(items) = capture.as_ref().filter(|_| !rt.defer_inventory_capture) {
+            let active = rt.active_save_mods().map(|m| m.mod_id.clone()).collect();
+            fablex_bridge_api::content::merge_isolated_items(
                 &mut store,
-                &installed_for_isolation,
-            )
-            .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+                &active,
+                &rt.unrestored_items,
+                items,
+            );
+        }
         store.ensure_lineage();
         let mut snap = store.clone();
         let next_cp = snap
@@ -2804,17 +2866,16 @@ fn game_saving_locked_with_replaces(
         snap.set_replaces(replaces);
         snap.set_game_build(game_build);
         snap.set_pending(true);
-        (snap, stripped)
+        snap
     };
+    let stripped_mod_items = capture.unwrap_or_default();
     let pending_header = match snapshot
         .save_to_file(&pending_path)
         .and_then(|()| CoSaveStore::read_header_from_file(&pending_path))
     {
         Ok(header) => header,
         Err(e) => {
-            if let Some(persistence) = rt.persistence().filter(|_| !stripped_mod_items.is_empty()) {
-                let _ = fablex_bridge_api::finish_isolated_save(persistence, &stripped_mod_items);
-            }
+            rt.return_stripped_items(&stripped_mod_items);
             return Err(e.to_string());
         }
     };
@@ -2891,6 +2952,13 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     } else {
         None
     };
+    // Even a rejected completion belongs to this world. Remember its bytes
+    // before checking duplicate receipts so it can never save a later world.
+    // A successful capture remains valid if returning its items failed.
+    if pending_record.is_none() && rt.inventory_untrusted {
+        rt.finished_saves.insert(key, now_hash);
+        return Err("Co-save writes paused until inventory is successfully reloaded.".into());
+    }
     if pending_record.is_none() {
         if let Some(hash) = rt.finished_saves.get(&key) {
             if *hash == now_hash || now_hash.is_none() {
@@ -2976,19 +3044,9 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     }
     // Save-time cleanup: drop per-actor data of actors known to be gone (only when the
     // bridge can list live actors) and park data of absent or schema-downgraded mods.
-    let installed: BTreeSet<String> = rt
-        .resolved_mods
-        .iter()
-        .map(|m| m.mod_id.clone())
-        .chain(rt.disabled_mods.iter().cloned())
-        .filter(|m| !rt.cosave_disabled_mods.contains(m))
-        .collect();
+    let protected = rt.protected_save_mods();
     let active_schemas: BTreeMap<String, u32> = rt
-        .resolved_mods
-        .iter()
-        .filter(|m| {
-            !rt.disabled_mods.contains(&m.mod_id) && !rt.cosave_disabled_mods.contains(&m.mod_id)
-        })
+        .active_save_mods()
         .map(|m| {
             (
                 m.mod_id.clone(),
@@ -2996,6 +3054,7 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
             )
         })
         .collect();
+    let active = active_schemas.keys().cloned().collect();
     let live_actors: Option<BTreeSet<u64>> = rt
         .bridge
         .live_actor_ids()
@@ -3005,8 +3064,8 @@ fn game_saved_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<PathBuf,
     let (sweep, result) = {
         let mut store = live.cosave.lock().unwrap_or_else(|e| e.into_inner());
         let sweep = store.prepare_for_save_with_protected_mods(
-            &installed,
-            &rt.cosave_disabled_mods,
+            &active,
+            &protected,
             live_actors.as_ref(),
             SaveSweepPolicy {
                 parked_bytes_max: rt.boot_cfg.cosave_parked_bytes_max,
@@ -3619,10 +3678,6 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     }
     rt.current_save = Some(save_path.to_path_buf());
     let live = rt.live.as_ref().ok_or("Stage 1 did not complete")?;
-    // Rule 9: restore isolated mod content for installed mods; absent mods' items stay parked.
-    if let Some(persistence) = rt.persistence() {
-        let _ = fablex_bridge_api::restore_isolated_on_load(persistence, &store);
-    }
     rt.boot_cfg.apply_cosave_limits(&mut store);
     store.set_journal_enabled(true);
     store.clear_journal();
@@ -3634,6 +3689,31 @@ fn game_loaded_locked(rt: &mut StageRuntime, save_path: &Path) -> Result<(), Str
     // data parked and never stamp their new schema version over unmigrated data on save.
     let migration_disabled = live.script_host.save_disabled_mods();
     rt.cosave_disabled_mods.extend(migration_disabled);
+    // Migrations can suspend additional owners. Only restore eligible items,
+    // before load callbacks run and without holding the store lock across bridge calls.
+    rt.unrestored_items.clear();
+    rt.inventory_untrusted = false;
+    if let Some(persistence) = rt.persistence() {
+        let mut rows = live
+            .cosave
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .isolated_mod_items();
+        rows.retain(|id, _| {
+            id.split_once(':').is_some_and(|(owner, _)| {
+                installed_schemas.contains_key(owner) && !rt.cosave_disabled_mods.contains(owner)
+            })
+        });
+        match fablex_bridge_api::content::restore_isolated_rows(persistence, rows) {
+            Ok(parked) => rt
+                .unrestored_items
+                .extend(parked.into_iter().map(|item| item.id)),
+            Err(error) => return Err(rt.inventory_error(error)),
+        }
+        rt.defer_inventory_capture = false;
+    } else {
+        rt.defer_inventory_capture = true;
+    }
     let payload = serde_json::json!({
         "save_path": save_path.to_string_lossy(),
         "had_cosave": had_cosave,
@@ -3704,7 +3784,14 @@ fn capture_level0_writes(rt: &mut StageRuntime, ambiguous: bool) -> BTreeSet<Pat
             let existing_hash = CoSaveStore::read_header_from_file(&cosave_path_for_save(&path))
                 .ok()
                 .and_then(|h| h.save_hash);
-            let _ = game_saving_locked_with_replaces(rt, &path, existing_hash);
+            if game_saving_locked_with_replaces(rt, &path, existing_hash).is_err()
+                && rt.inventory_untrusted
+                && !rt.pending_saves.contains_key(&save_key(&path))
+            {
+                // An observed write may have no separate completion notification.
+                rt.finished_saves
+                    .insert(save_key(&path), hash_file_on_worker(path));
+            }
         }
     }
     skipped

@@ -188,31 +188,44 @@ pub trait PersistenceBridge: Send + Sync {
 }
 
 /// Step 1 of Rule 9 save isolation: strips live mod-range content via `persistence`, updates
-/// `store`'s isolated-item rows (preserving parked items of mods not in `installed_mods`), and
+/// `store`'s isolated-item rows (only replacing rows for the supplied active owners), and
 /// returns the stripped items so [`finish_isolated_save`] can restore them afterwards.
 pub fn begin_isolated_save(
     persistence: &dyn PersistenceBridge,
     store: &mut fablex_sdk::CoSaveStore,
-    installed_mods: &BTreeSet<String>,
+    active_mods: &BTreeSet<String>,
 ) -> BridgeResult<Vec<PersistedModItem>> {
     let stripped = persistence.strip_mod_content()?;
-    // Keep parked items belonging to uninstalled/disabled mods untouched; replace rows for
-    // currently installed mods with what was live right before saving.
-    let mut merged: BTreeMap<String, u32> = store
-        .isolated_mod_items()
-        .into_iter()
-        .filter(|(id, _)| {
-            id.split_once(':')
-                .is_none_or(|(owner, _)| !installed_mods.contains(owner))
-        })
-        .collect();
-    for item in &stripped {
-        if item.count > 0 {
+    merge_isolated_items(store, active_mods, &BTreeSet::new(), &stripped);
+    Ok(stripped)
+}
+
+/// Updates isolated inventory from an already completed strip. Call the bridge outside
+/// the co-save lock. Keep any item IDs the bridge could not restore on this load,
+/// even when other items from the same owner are active.
+pub fn merge_isolated_items(
+    store: &mut fablex_sdk::CoSaveStore,
+    active_mods: &BTreeSet<String>,
+    unrestored: &BTreeSet<String>,
+    stripped: &[PersistedModItem],
+) {
+    // The bridge can still contain stale items from an owner disabled for this save.
+    // Restore everything we stripped to the current world, but never let those
+    // stale counts overwrite the owner's parked records.
+    let active = |id: &str| {
+        !unrestored.contains(id)
+            && id
+                .split_once(':')
+                .is_some_and(|(owner, _)| active_mods.contains(owner))
+    };
+    let mut merged = store.isolated_mod_items();
+    merged.retain(|id, _| !active(id));
+    for item in stripped {
+        if item.count > 0 && active(&item.id) {
             merged.insert(item.id.clone(), item.count);
         }
     }
     store.set_isolated_mod_items(&merged);
-    Ok(stripped)
 }
 
 /// Step 2 of Rule 9 save isolation: restores previously stripped mod-range items into live
@@ -248,9 +261,17 @@ pub fn restore_isolated_on_load(
     persistence: &dyn PersistenceBridge,
     store: &fablex_sdk::CoSaveStore,
 ) -> BridgeResult<Vec<PersistedModItem>> {
+    restore_isolated_rows(persistence, store.isolated_mod_items())
+}
+
+/// Replaces the previous world's live inventory with the eligible rows from a load.
+/// The caller must retain returned items as parked rows until a later successful load.
+pub fn restore_isolated_rows(
+    persistence: &dyn PersistenceBridge,
+    rows: BTreeMap<String, u32>,
+) -> BridgeResult<Vec<PersistedModItem>> {
     let _ = persistence.strip_mod_content()?;
-    let items: Vec<PersistedModItem> = store
-        .isolated_mod_items()
+    let items: Vec<PersistedModItem> = rows
         .into_iter()
         .map(|(id, count)| PersistedModItem { id, count })
         .collect();

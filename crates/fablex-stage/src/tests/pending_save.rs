@@ -35,6 +35,9 @@ struct Fixture {
 
 fn check_pending_save_isolation(core: &'static str) {
     let cases: &[fn(Fixture)] = &[
+        partial_inventory_restore,
+        inventory_failure_receipts,
+        late_inventory_bridge,
         delayed_snapshot_and_fresh_reuse,
         replaced_live_files,
         after_only_receipts,
@@ -111,6 +114,167 @@ fn pending_save_isolation_on_sledgehammer() {
     });
 }
 
+#[test]
+fn disabled_save_owners_keep_inventory_and_actor_data() {
+    run_isolated("disabled_save_owners", || {
+        for core in ["fablex", "sledgehammer"] {
+            check_disabled_save_owners(core);
+        }
+    });
+}
+
+fn check_disabled_save_owners(core: &str) {
+    let tmp = tempdir().unwrap();
+    let mods = tmp.path().join("FableExtMods");
+    let save = tmp.path().join("hero.sav");
+    let sidecar = cosave_path_for_save(&save);
+    fs::create_dir_all(mods.join("_config")).unwrap();
+    fs::write(
+        mods.join("_config/fablex.toml"),
+        format!(
+            "[core]\nruntime = '{core}'\n[cosave]\norphan_keep_saves = 0\nparked_bytes_max = 1\n"
+        ),
+    )
+    .unwrap();
+    let install = |id: &str, schema: u32| {
+        lua_mod(&mods, id, "function on_load() end");
+        let migrations = if schema == 4 {
+            // The saved stage is a string, so this operation must roll back.
+            serde_json::json!([{"from":3,"to":4,"ops":[{"op":"transform_number","key":"stage","scale":2}]}])
+        } else {
+            serde_json::json!([])
+        };
+        write_manifest(
+            &mods.join(id),
+            id,
+            serde_json::json!({
+                "tiers":{"scripts":["scripts/main.lua"]},
+                "cosave":{"schema":schema,"migrations":migrations}
+            }),
+        );
+    };
+    install("healthy", 3);
+    install("paused", 3);
+    install("older", 2);
+    install("broken", 4);
+    crate::boot::set_user_mod_disabled(&mods, "paused", true).unwrap();
+
+    let item = |owner: &str, count| PersistedModItem {
+        id: format!("{owner}:token"),
+        count,
+    };
+    fs::write(&save, b"before").unwrap();
+    let mut seed = CoSaveStore::new();
+    seed.set_save_hash(Some(fablex_sdk::hash_file_sha256(&save).unwrap()));
+    let owners = ["healthy", "paused", "older", "broken", "absent"];
+    for owner in owners {
+        seed.set_mod_schema_version(owner, 3).unwrap();
+        let mut view = seed.scoped_mut(owner).unwrap();
+        view.set_json("stage", &"original").unwrap();
+        view.actor(77).unwrap().set_json("level", &7).unwrap();
+    }
+    let mut expected: std::collections::BTreeMap<_, _> =
+        owners.into_iter().map(|id| (item(id, 3).id, 3)).collect();
+    seed.set_isolated_mod_items(&expected);
+    seed.save_to_file(&sidecar).unwrap();
+
+    let inventory = Arc::new(Inventory::default());
+    let boot = || {
+        let _ = shutdown_runtime();
+        bootstrap_runtime_with_dir(Some(&mods)).unwrap();
+        runtime::lock_runtime().as_mut().unwrap().test_persistence = Some(inventory.clone());
+        notify_game_loaded(&save).unwrap();
+    };
+    boot();
+    assert_eq!(
+        runtime::disabled_mods(),
+        std::collections::BTreeSet::from(["paused".into()])
+    );
+    assert_eq!(
+        active_script_host().unwrap().save_disabled_mods(),
+        std::collections::BTreeSet::from(["older".into(), "broken".into()])
+    );
+    let protected = runtime::lock_runtime()
+        .as_ref()
+        .unwrap()
+        .protected_save_mods();
+    assert_eq!(
+        protected,
+        std::collections::BTreeSet::from(["paused", "older", "broken"].map(String::from))
+    );
+    assert_eq!(inventory.list_mod_content().unwrap(), [item("healthy", 3)]);
+
+    // Exercise the same owner set with an engine that reports no live actors.
+    let swept = seed.prepare_for_save_with_protected_mods(
+        &["healthy".to_owned()].into(),
+        &protected,
+        Some(&Default::default()),
+        fablex_sdk::SaveSweepPolicy {
+            orphan_keep_saves: Some(0),
+            parked_bytes_max: 1,
+        },
+    );
+    assert_eq!(swept.dropped_actor_entries, 2);
+    assert_eq!(seed.actor_entry_count(), 3);
+    assert!(seed
+        .scoped("healthy")
+        .unwrap()
+        .actor(77)
+        .unwrap()
+        .get("level")
+        .unwrap()
+        .is_none());
+
+    // A stale item left in the engine must be returned to the same world on
+    // completion, without replacing the compatible count parked in the file.
+    let stripped = vec![item("healthy", 5), item("older", 99)];
+    *inventory.0.lock().unwrap() = stripped.clone();
+    let pending = notify_game_saving(&save).unwrap();
+    assert!(inventory.list_mod_content().unwrap().is_empty());
+    expected.insert("healthy:token".into(), 5);
+    assert_eq!(
+        CoSaveStore::load_from_file(&pending)
+            .unwrap()
+            .isolated_mod_items(),
+        expected
+    );
+    fs::write(&save, b"after").unwrap();
+    notify_game_saved(&save).unwrap();
+    assert_eq!(inventory.list_mod_content().unwrap(), stripped);
+    let written = CoSaveStore::load_from_file(&sidecar).unwrap();
+    assert_eq!(written.isolated_mod_items(), expected);
+    assert_eq!(written.mod_total_bytes("absent"), 0);
+    for id in &protected {
+        assert!(written.is_mod_parked(id));
+        assert_eq!(written.mod_schema_version(id), Some(3));
+        let view = written.scoped(id).unwrap();
+        assert_eq!(
+            view.get_json::<String>("stage").unwrap().as_deref(),
+            Some("original")
+        );
+        assert_eq!(
+            view.actor(77).unwrap().get_json::<u32>("level").unwrap(),
+            Some(7)
+        );
+    }
+
+    shutdown_runtime();
+    crate::boot::set_user_mod_disabled(&mods, "paused", false).unwrap();
+    install("older", 3);
+    install("broken", 3);
+    boot();
+    assert_eq!(
+        inventory.list_mod_content().unwrap(),
+        [
+            item("broken", 3),
+            item("healthy", 5),
+            item("older", 3),
+            item("paused", 3)
+        ]
+    );
+    shutdown_runtime();
+}
+
 fn mark(slot: &str) {
     active_script_host()
         .unwrap()
@@ -127,6 +291,239 @@ fn callbacks() -> serde_json::Value {
 
 fn tick() {
     assert_eq!(tick_runtime(0.016), fablex_abi::FablexStatus::Ok);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum InventoryMode {
+    Complete,
+    MissingItem,
+    StripError,
+    RestoreError,
+}
+
+struct FallibleInventory {
+    live: Arc<Inventory>,
+    mode: Mutex<InventoryMode>,
+    store: Arc<Mutex<CoSaveStore>>,
+}
+
+impl FallibleInventory {
+    fn check(&self, failure: InventoryMode) -> BridgeResult<()> {
+        assert!(
+            self.store.try_lock().is_ok(),
+            "bridge called with store locked"
+        );
+        if *self.mode.lock().unwrap() == failure {
+            return Err(fablex_bridge_api::BridgeError::GameplayUnavailable {
+                feature: "inventory",
+                reason: "test failure".into(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl PersistenceBridge for FallibleInventory {
+    fn list_mod_content(&self) -> BridgeResult<Vec<PersistedModItem>> {
+        self.live.list_mod_content()
+    }
+    fn strip_mod_content(&self) -> BridgeResult<Vec<PersistedModItem>> {
+        self.check(InventoryMode::StripError)?;
+        self.live.strip_mod_content()
+    }
+    fn restore_mod_content(
+        &self,
+        items: &[PersistedModItem],
+    ) -> BridgeResult<Vec<PersistedModItem>> {
+        self.check(InventoryMode::RestoreError)?;
+        if *self.mode.lock().unwrap() == InventoryMode::MissingItem {
+            let (parked, active): (Vec<_>, Vec<_>) = items
+                .iter()
+                .cloned()
+                .partition(|row| row.id == "keeper:missing");
+            self.live.restore_mod_content(&active)?;
+            Ok(parked)
+        } else {
+            self.live.restore_mod_content(items)
+        }
+    }
+}
+
+fn partial_inventory_restore(f: Fixture) {
+    use InventoryMode::*;
+    let bridge = Arc::new(FallibleInventory {
+        live: f.inventory.clone(),
+        mode: Mutex::new(Complete),
+        store: active_script_host().unwrap().cosave().clone(),
+    });
+    runtime::lock_runtime().as_mut().unwrap().test_persistence = Some(bridge.clone());
+    let missing = PersistedModItem {
+        id: "keeper:missing".into(),
+        count: 4,
+    };
+    let save = f.saves.join("partial.sav");
+    let sidecar = cosave_path_for_save(&save);
+    let rows = || {
+        CoSaveStore::load_from_file(&sidecar)
+            .unwrap()
+            .isolated_mod_items()
+    };
+    let write = |bytes: &[u8]| {
+        notify_game_saving(&save).unwrap();
+        fs::write(&save, bytes).unwrap();
+        notify_game_saved(&save).unwrap();
+    };
+    *f.inventory.0.lock().unwrap() = vec![missing.clone(), f.item.clone()];
+    write(b"original");
+    *bridge.mode.lock().unwrap() = MissingItem;
+    for count in [7, 2] {
+        notify_game_loaded(&save).unwrap();
+        let mut active = f.inventory.list_mod_content().unwrap();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, f.item.id);
+        active[0].count = count;
+        *f.inventory.0.lock().unwrap() = active;
+        write(&[count as u8]);
+        assert_eq!(rows()[&missing.id], missing.count);
+        assert_eq!(rows()[&f.item.id], count);
+    }
+
+    // Partial return after the strip must also survive the next capture.
+    *bridge.mode.lock().unwrap() = Complete;
+    notify_game_loaded(&save).unwrap();
+    *bridge.mode.lock().unwrap() = MissingItem;
+    write(b"return");
+    write(b"repeat");
+    assert_eq!(rows()[&missing.id], missing.count);
+
+    // An uncertain inventory cannot authorize a new capture or an after-only write.
+    let original = fs::read(&sidecar).unwrap();
+    for mode in [StripError, RestoreError] {
+        *bridge.mode.lock().unwrap() = mode;
+        assert!(notify_game_loaded(&save).is_err());
+        assert!(notify_game_saving(&save).is_err());
+        let other = f.saves.join("unknown.sav");
+        fs::write(&other, b"untrusted").unwrap();
+        assert!(notify_game_saved(&other).is_err());
+        assert!(!cosave_path_for_save(&other).exists());
+        assert!(!pending_cosave_path_for_save(&save).exists());
+        assert_eq!(fs::read(&sidecar).unwrap(), original);
+    }
+    *bridge.mode.lock().unwrap() = Complete;
+    notify_game_loaded(&save).unwrap();
+    *bridge.mode.lock().unwrap() = StripError;
+    assert!(notify_game_saving(&save).is_err());
+    fs::write(&save, b"strip failed").unwrap();
+    assert!(notify_game_saved(&save).is_err());
+    assert_eq!(fs::read(&sidecar).unwrap(), original);
+    *bridge.mode.lock().unwrap() = Complete;
+    fs::write(&save, b"repeat").unwrap();
+    notify_game_loaded(&save).unwrap();
+
+    // A completed capture remains valid even when the bridge cannot put items back.
+    *bridge.mode.lock().unwrap() = RestoreError;
+    write(b"failed return");
+    assert_eq!(rows()[&missing.id], missing.count);
+    assert!(notify_game_saving(&save).is_err());
+    *bridge.mode.lock().unwrap() = Complete;
+    notify_game_loaded(&save).unwrap();
+    let mut restored = f.inventory.0.lock().unwrap();
+    assert!(restored.contains(&missing));
+    restored.retain(|row| row.id != missing.id);
+    drop(restored);
+    write(b"consumed");
+    assert!(!rows().contains_key(&missing.id));
+}
+
+fn inventory_failure_receipts(f: Fixture) {
+    use InventoryMode::*;
+    let bridge = Arc::new(FallibleInventory {
+        live: f.inventory.clone(),
+        mode: Mutex::new(Complete),
+        store: active_script_host().unwrap().cosave().clone(),
+    });
+    runtime::lock_runtime().as_mut().unwrap().test_persistence = Some(bridge.clone());
+    for observed in [false, true] {
+        let a = f.saves.join(format!("failed_{observed}.sav"));
+        fs::write(&a, b"original").unwrap();
+        mark("A");
+        let sidecar = notify_game_saved(&a).unwrap();
+        let original = fs::read(&sidecar).unwrap();
+        let before = callbacks();
+        *bridge.mode.lock().unwrap() = StripError;
+        if observed {
+            fs::write(&a, b"changed").unwrap();
+            let observer = fablex_bridge_api::level0_save_observer();
+            observer.set_save_dir(Some(&f.saves));
+            assert!(observer.observe_path(&a, true).is_some());
+            tick();
+            observer.set_save_dir(None);
+            assert!(!pending_cosave_path_for_save(&a).exists());
+        } else {
+            assert!(notify_game_saving(&a).is_err());
+            fs::write(&a, b"changed").unwrap();
+            assert!(notify_game_saved(&a).is_err());
+            assert!(notify_game_saved(&a).is_err());
+        }
+        *bridge.mode.lock().unwrap() = Complete;
+        notify_game_loaded(&f.b).unwrap();
+        mark("B");
+        notify_game_saved(&a).unwrap();
+        assert_eq!(callbacks(), before);
+        assert_eq!(fs::read(&sidecar).unwrap(), original);
+        notify_game_saving(&a).unwrap();
+        fs::write(&a, b"intentional").unwrap();
+        notify_game_saved(&a).unwrap();
+        assert_ne!(fs::read(&sidecar).unwrap(), original);
+        assert_eq!(callbacks().as_u64().unwrap(), before.as_u64().unwrap() + 1);
+    }
+}
+
+fn late_inventory_bridge(f: Fixture) {
+    let save = f.saves.join("late.sav");
+    let sidecar = cosave_path_for_save(&save);
+    let rows = || {
+        CoSaveStore::load_from_file(&sidecar)
+            .unwrap()
+            .isolated_mod_items()
+    };
+    let write = |label: &str| {
+        notify_game_saving(&save).unwrap();
+        assert!(f.inventory.list_mod_content().unwrap().is_empty());
+        fs::write(&save, label).unwrap();
+        notify_game_saved(&save).unwrap();
+    };
+    *f.inventory.0.lock().unwrap() = vec![f.item.clone()];
+    write("original");
+    runtime::lock_runtime().as_mut().unwrap().test_persistence = None;
+    notify_game_loaded(&save).unwrap();
+    f.inventory.0.lock().unwrap().clear();
+    runtime::lock_runtime().as_mut().unwrap().test_persistence = Some(f.inventory.clone());
+    write("empty bridge");
+    assert_eq!(rows()[&f.item.id], f.item.count);
+    let stale = vec![
+        PersistedModItem {
+            id: f.item.id.clone(),
+            count: 99,
+        },
+        PersistedModItem {
+            id: "keeper:outgoing".into(),
+            count: 7,
+        },
+    ];
+    *f.inventory.0.lock().unwrap() = stale.clone();
+    write("late bridge");
+    assert_eq!(f.inventory.list_mod_content().unwrap(), stale);
+    assert_eq!(rows().len(), 1);
+    assert_eq!(rows()[&f.item.id], f.item.count);
+    notify_game_loaded(&save).unwrap();
+    assert_eq!(
+        f.inventory.list_mod_content().unwrap(),
+        std::slice::from_ref(&f.item)
+    );
+    f.inventory.0.lock().unwrap()[0].count = 2;
+    write("restored");
+    assert_eq!(rows()[&f.item.id], 2);
 }
 
 fn delayed_snapshot_and_fresh_reuse(f: Fixture) {
