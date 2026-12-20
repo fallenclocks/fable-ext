@@ -54,10 +54,16 @@ Then in Blender: **Load Skeleton** on `practice/sample_body.modelbin`, model and
 
 ## How it is tested
 
-The add-on is tested with no person and no Blender knowledge. CI runs Blender headless on Linux and Windows for the oldest supported and the newest Blender release:
+CI tests the add-on in headless Blender on Windows and Linux using reviewed patches of the oldest supported series and the latest series.
 
 - Each scene is built by script (no `.blend` files or game assets): the practice skeleton loaded with **Load Skeleton**, a skinned torso with UVs, a material, a shape key and one extra bone, and LODs from **Generate LODs**.
 - The clean scene must export and check with no findings, build with the test layout, declare `testmod:tail` in `character/extra_bones.json`, export back to glTF, and re-import with the same triangles, positions, bone names, weights and shape keys.
 - One broken scene per lint rule must produce that rule's code on the right object. Rules a Blender export cannot trigger (for example invalid numbers, which Blender's exporter never writes) are covered by `cargo test`.
 
 Run them yourself with `blender --background --factory-startup --python blender/tests/run_tests.py -- --fablex target/debug/fablex`, or with the `bpy` package from PyPI: `python blender/tests/run_tests.py --fablex target/debug/fablex`.
+
+### Updating Blender in CI
+
+1. With Python 3.12, run `python scripts/blender/fetch_blender.py --check-latest`. It checks the pinned series only. Exit 0 means both platforms match the pins. Exit 1 means the platforms agree but at least one pin differs from the latest release. Exit 2 means a listing failed, a build is missing, or the platforms disagree. Retry once both builds are available.
+2. Review the official checksum file at `https://download.blender.org/release/BlenderX.Y/blender-X.Y.Z.sha256`. Update the patch and both x64 SHA-256 values in `scripts/blender/releases.toml`. Check for new series separately and keep the CI matrix and packaging conditions aligned when changing series.
+3. Run the Blender CI tests on Windows and Linux. If a cached archive fails verification, delete its immutable cache entry in GitHub Actions and rerun the job.
