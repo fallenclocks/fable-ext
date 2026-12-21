@@ -475,6 +475,67 @@ pub fn execute(args: &AddrlibArgs) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        AddrlibCommand::VerifySig {
+            table,
+            sig,
+            pubkey,
+            json,
+        } => {
+            let sig_path = sig
+                .clone()
+                .unwrap_or_else(|| fablex_addrlib::signature_path_for(table));
+            let mut keys = fablex_addrlib::configured_trusted_keys();
+            if let Some(hex) = pubkey {
+                let parsed = fablex_addrlib::parse_ed25519_pubkey_hex(hex)?;
+                if !keys.contains(&parsed) {
+                    keys.push(parsed);
+                }
+            }
+            let status = fablex_addrlib::verify_table_signature_with_path(table, &sig_path, &keys);
+            let ok = status.is_verified();
+            let (fingerprint, error) = match &status {
+                fablex_addrlib::SignatureStatus::Verified { key_fingerprint } => {
+                    (Some(key_fingerprint.clone()), None)
+                }
+                fablex_addrlib::SignatureStatus::Invalid(msg) => (None, Some(msg.clone())),
+                fablex_addrlib::SignatureStatus::Unsigned => (
+                    None,
+                    Some(format!("signature file not found: {}", sig_path.display())),
+                ),
+                fablex_addrlib::SignatureStatus::UnverifiedNoTrustedKeys => (
+                    None,
+                    Some("no trusted Ed25519 public keys configured (pass --pubkey or set FABLEX_ADDRLIB_PUBKEYS)".to_owned()),
+                ),
+            };
+            if *json {
+                print_json(&serde_json::json!({
+                    "schema": "fablex.addrlib-signature/1",
+                    "ok": ok,
+                    "status": status.tag(),
+                    "table": table.display().to_string(),
+                    "signature": sig_path.display().to_string(),
+                    "key_fingerprint": fingerprint,
+                    "error": error,
+                }))?;
+            } else if ok {
+                println!(
+                    "OK: Ed25519 signature verified for {} (key {})",
+                    table.display(),
+                    fingerprint.as_deref().unwrap_or("unknown")
+                );
+            } else {
+                eprintln!(
+                    "FAIL: {} ({})",
+                    error.as_deref().unwrap_or("signature verification failed"),
+                    status.tag()
+                );
+            }
+            Ok(if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
         AddrlibCommand::Sample {
             out,
             variant,

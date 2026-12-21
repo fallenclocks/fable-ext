@@ -540,6 +540,7 @@ dependencies = [
  "fablex-bridge-api",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sledgehammer-discover",
  "sledgehammer-scan",
  "tempfile",

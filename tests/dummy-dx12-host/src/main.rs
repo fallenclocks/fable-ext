@@ -30,11 +30,15 @@ impl HostMode {
 struct CliArgs {
     mode: HostMode,
     mods_dir: std::path::PathBuf,
+    probe_winhttp: bool,
+    expect_module: Option<String>,
 }
 
 fn parse_cli_args() -> Result<CliArgs, String> {
     let mut mode: Option<HostMode> = None;
     let mut mods_dir: Option<std::path::PathBuf> = None;
+    let mut probe_winhttp = false;
+    let mut expect_module: Option<String> = None;
 
     let mut iter = std::env::args().skip(1);
     while let Some(flag) = iter.next() {
@@ -48,6 +52,13 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         } else if flag == "--mods-dir" {
             let val = iter.next().ok_or("missing value for --mods-dir")?;
             mods_dir = Some(std::path::PathBuf::from(val));
+        } else if flag == "--probe-winhttp" {
+            probe_winhttp = true;
+        } else if let Some(val) = flag.strip_prefix("--expect-module=") {
+            expect_module = Some(val.to_owned());
+        } else if flag == "--expect-module" {
+            let val = iter.next().ok_or("missing value for --expect-module")?;
+            expect_module = Some(val);
         } else {
             return Err(format!("unknown CLI flag '{flag}'"));
         }
@@ -65,6 +76,8 @@ fn parse_cli_args() -> Result<CliArgs, String> {
             "missing required --mode <hdr-resize|hot-reload|safe-mode|seh-crash|addrlib-hook>",
         )?,
         mods_dir: resolved_mods,
+        probe_winhttp,
+        expect_module,
     })
 }
 
@@ -101,7 +114,7 @@ mod win_host {
     use windows::Win32::System::Diagnostics::Debug::{
         SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
     };
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject, INFINITE};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, UnregisterClassW,
@@ -548,6 +561,14 @@ mod win_host {
         // whose imports are hidden; the runtime must then arrive via the fallback thread.
         let forced_fallback = std::env::var("FABLEX_PROXY_FORCE_FALLBACK").as_deref() == Ok("1");
 
+        let winhttp_mod = if args.probe_winhttp {
+            let hmod = unsafe { LoadLibraryW(w!("winhttp.dll")) }
+                .map_err(|e| format!("LoadLibraryW(winhttp.dll) failed: {e}"))?;
+            Some(hmod)
+        } else {
+            None
+        };
+
         let core = if forced_fallback {
             // Do not touch the proxy's exports first: that would boot via the export stub.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
@@ -564,12 +585,37 @@ mod win_host {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
+        } else if let Some(hmod) = winhttp_mod {
+            let sym = unsafe { GetProcAddress(hmod, s!("WinHttpCheckPlatform")) }
+                .ok_or("missing WinHttpCheckPlatform export from winhttp.dll proxy")?;
+            let check_platform: unsafe extern "system" fn() -> i32 = unsafe {
+                core::mem::transmute::<usize, unsafe extern "system" fn() -> i32>(sym as usize)
+            };
+            let ok = unsafe { check_platform() };
+            println!("dummy-dx12-host: WinHttpCheckPlatform()={ok}");
+            if ok == 0 {
+                return Err("WinHttpCheckPlatform() returned 0 via winhttp.dll proxy".into());
+            }
+
+            let core = resolve_core_api()?;
+            let bootstrapped = unsafe { (core.is_bootstrapped)() };
+            if bootstrapped != 1 {
+                return Err(format!(
+                    "expected fablex_is_bootstrapped() == 1 after winhttp.dll proxy bootstrap, got {bootstrapped}"
+                ));
+            }
+            core
         } else {
             // Exercise static `version.dll` import early to verify forwarding and proxy loading.
             let mut ver_handle = 0u32;
             let k32_wide: Vec<u16> = OsStr::new("kernel32.dll\0").encode_wide().collect();
             let ver_size = unsafe { GetFileVersionInfoSizeW(k32_wide.as_ptr(), &mut ver_handle) };
             println!("dummy-dx12-host: GetFileVersionInfoSizeW(kernel32.dll)={ver_size}");
+            if ver_size == 0 {
+                return Err(
+                    "GetFileVersionInfoSizeW(kernel32.dll) returned 0 via version.dll proxy".into(),
+                );
+            }
 
             let core = resolve_core_api()?;
             let bootstrapped = unsafe { (core.is_bootstrapped)() };
@@ -580,6 +626,17 @@ mod win_host {
             }
             core
         };
+
+        if let Some(ref expected_mod) = args.expect_module {
+            let wide: Vec<u16> = OsStr::new(expected_mod)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe { GetModuleHandleW(PCWSTR::from_raw(wide.as_ptr())) }.map_err(|e| {
+                format!("expected chained/loaded module '{expected_mod}' was not loaded: {e}")
+            })?;
+            println!("dummy-dx12-host: verified loaded module '{expected_mod}'");
+        }
 
         let boot_path = std::env::var("FABLEX_PROXY_BOOT").unwrap_or_default();
         println!("dummy-dx12-host: proxy boot path = '{boot_path}'");
@@ -1054,9 +1111,11 @@ fn main() {
         let _ = &prepare_hot_reload_lua_mods;
         let _ = &prepare_addrlib_mods;
         println!(
-            "dummy-dx12-host ({:?}, mods_dir={}) requires Windows x64 + DX12 WARP",
+            "dummy-dx12-host ({:?}, mods_dir={}, probe_winhttp={}, expect_module={:?}) requires Windows x64 + DX12 WARP",
             args.mode,
-            args.mods_dir.display()
+            args.mods_dir.display(),
+            args.probe_winhttp,
+            args.expect_module
         );
     }
 }

@@ -1,10 +1,10 @@
 //! Pure-Rust ZIP (including ZIP64, Forza LZX method 21 and encrypted method 22) and `.minizip` (`PGZP`) inspectors,
-//! plus bounded safe extraction for Store (`0`) and Deflate (`8`) ZIP entries.
+//! plus bounded safe extraction for Store (`0`), Deflate (`8`), and Forza LZX (`21`, `XMemCompress` framing) ZIP entries.
 //!
 //! Inspection parses archive metadata directly from byte slices without attempting decompression
-//! and without bundling any proprietary decryption keys. Extraction strictly rejects Forza LZX
-//! (`21`/`22`) and encrypted entries, enforces a streaming uncompressed byte cap, and verifies
-//! CRC-32 and declared sizes.
+//! and without bundling any proprietary decryption keys. Extraction strictly rejects encrypted
+//! entries (including method `22` TransformIT), enforces a streaming uncompressed byte cap, and
+//! verifies CRC-32 and declared sizes.
 
 use std::collections::HashSet;
 use std::fs::File;

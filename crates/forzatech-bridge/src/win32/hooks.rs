@@ -258,6 +258,22 @@ fn install_exit_process_hook(seen: &mut HashSet<usize>) {
     }
 }
 
+/// Installs and enables only the `kernel32!ExitProcess` detour.
+///
+/// Used by [`super::sh_io`] when DX12 hooks are disabled (`Dx12Hooks::None`) so process-exit
+/// flushing (`#272`) still runs on `[core] runtime = "sledgehammer"`, matching [`install_hooks_once`].
+pub(crate) fn install_exit_process_hook_standalone() {
+    if ORIG_EXIT_PROCESS.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    let mut seen = HashSet::new();
+    install_exit_process_hook(&mut seen);
+    if ORIG_EXIT_PROCESS.load(Ordering::Acquire) != 0 {
+        // SAFETY: Enables the ExitProcess detour just created; existing hooks are unchanged.
+        let _ = unsafe { MinHook::enable_all_hooks() };
+    }
+}
+
 /// Runs on the render thread from Present: every few seconds, tries the DirectStorage hook
 /// again until `dstorage.dll` shows up, then stops.
 fn retry_directstorage_hook_if_pending() {

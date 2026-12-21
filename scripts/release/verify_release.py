@@ -164,6 +164,7 @@ LINUX_REQUIRED = (
 
 ADDON_RE = re.compile(r"^fablex_mesh_tools-(?P<version>\d+\.\d+\.\d+)\.zip$")
 ADDON_REQUIRED = ("blender_manifest.toml", "__init__.py", "LICENSE")
+SBOM_RE = re.compile(r"^fable-ext-(?P<tag>v[^/]+?)-sbom\.cdx\.json$")
 
 IMAGE_FILE_MACHINE_AMD64 = 0x8664
 
@@ -507,6 +508,33 @@ def verify(folder: Path, tag: str | None) -> Report:
         report.fail(f"expected one Blender add-on zip (fablex_mesh_tools-<version>.zip), found {len(addons)}")
     for addon in addons:
         check_addon(addon, sums, report)
+
+    sboms = sorted(p for p in folder.iterdir() if p.is_file() and SBOM_RE.match(p.name))
+    for sbom_path in sboms:
+        m = SBOM_RE.match(sbom_path.name)
+        assert m is not None
+        if tag is not None and m.group("tag") != tag:
+            report.fail(f"{sbom_path.name}: SBOM tag {m.group('tag')} does not match --tag {tag}")
+        sbom_bytes = sbom_path.read_bytes()
+        expected = sums.get(sbom_path.name)
+        if expected is None:
+            report.fail(f"{sbom_path.name} is not listed in SHA256SUMS.txt")
+        elif sha256(sbom_bytes) != expected:
+            report.fail(f"{sbom_path.name} does not match SHA256SUMS.txt")
+        try:
+            doc = json.loads(sbom_bytes.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            report.fail(f"{sbom_path.name}: invalid CycloneDX JSON: {e}")
+        else:
+            if (
+                not isinstance(doc, dict)
+                or doc.get("bomFormat") != "CycloneDX"
+                or not isinstance(doc.get("components"), list)
+                or len(doc["components"]) == 0
+            ):
+                report.fail(f"{sbom_path.name}: expected CycloneDX BOM with non-empty components list")
+            else:
+                report.ok(f"{sbom_path.name}: CycloneDX {doc.get('specVersion')} SBOM ({len(doc['components'])} components)")
 
     for listed in sums:
         if not (folder / listed).is_file():

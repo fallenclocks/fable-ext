@@ -18,6 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::signature::{configured_trusted_keys, verify_table_signature, SignatureStatus};
 use crate::table::{IdTable, TableReadReport};
 
 /// File name of the standalone table in `FableExtMods/_bin/` (the separate download).
@@ -65,6 +66,8 @@ pub struct TableCandidate {
     pub table: Result<IdTable, String>,
     /// What the reader left out of a table from a newer FableExt (empty when unreadable).
     pub notes: TableReadReport,
+    /// Verification outcome of the optional detached `<table_path>.sig` Ed25519 signature.
+    pub signature: SignatureStatus,
 }
 
 /// The result of [`select_installed_table`].
@@ -121,6 +124,21 @@ impl TableSelection {
                 source.label()
             ));
             if let Some(c) = self.chosen() {
+                match &c.signature {
+                    SignatureStatus::Verified { key_fingerprint } => {
+                        out.push(format!(
+                            "address library table {}: Ed25519 signature verified (key {key_fingerprint})",
+                            path.display()
+                        ));
+                    }
+                    SignatureStatus::Invalid(reason) => {
+                        out.push(format!(
+                            "address library table {}: WARNING invalid Ed25519 signature ({reason})",
+                            path.display()
+                        ));
+                    }
+                    SignatureStatus::Unsigned | SignatureStatus::UnverifiedNoTrustedKeys => {}
+                }
                 for line in c.notes.log_lines() {
                     out.push(format!("address library table {}: {line}", path.display()));
                 }
@@ -146,6 +164,7 @@ impl TableSelection {
 /// Finds the ID tables in `bin_dir` (`FableExtMods/_bin`) and picks the one to use.
 #[must_use]
 pub fn select_installed_table(bin_dir: &Path) -> TableSelection {
+    let trusted_keys = configured_trusted_keys();
     let candidates: Vec<TableCandidate> = [TableSource::Standalone, TableSource::Bundled]
         .into_iter()
         .filter_map(|source| {
@@ -157,10 +176,12 @@ pub fn select_installed_table(bin_dir: &Path) -> TableSelection {
                     Ok((table, notes)) => (Ok(table), notes),
                     Err(e) => (Err(e.to_string()), TableReadReport::default()),
                 };
+                let signature = verify_table_signature(&path, &trusted_keys);
                 TableCandidate {
                     source,
                     table,
                     notes,
+                    signature,
                     path,
                 }
             })
