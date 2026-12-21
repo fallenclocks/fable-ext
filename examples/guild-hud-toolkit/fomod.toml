@@ -1,0 +1,35 @@
+[info]
+name = "Guild HUD Toolkit"
+description = "Install the Guild HUD overlay and optional bounty multiplier patch."
+
+[[required_files]]
+source = "manifest.json"
+
+[[required_files]]
+source = "config.defaults.toml"
+
+[[required_files]]
+source = "config.ui.toml"
+
+[[required_files]]
+source = "scripts"
+
+[[steps]]
+name = "Optional Modules"
+
+[[steps.groups]]
+name = "Guild Bounty Balance"
+type = "SelectExactlyOne"
+
+[[steps.groups.options]]
+name = "Include Bounty Multiplier Patch"
+description = "Applies the configurable Tier-1 guild bounty reward multiplier."
+type = "Recommended"
+files = [{ source = "patches/guild_bounties.patch.json", priority = 0 }]
+flags = { bounty_patch = "on" }
+
+[[steps.groups.options]]
+name = "HUD Only (No Economy Patch)"
+description = "Installs only the Lua HUD window and keybind without touching bounty data."
+type = "Optional"
+flags = { bounty_patch = "off" }

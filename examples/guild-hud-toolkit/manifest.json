@@ -1,0 +1,25 @@
+{
+  "$schema": "../../schemas/manifest.schema.json",
+  "schema_version": 1,
+  "mod_id": "guild_hud_toolkit",
+  "name": "Guild HUD Toolkit",
+  "version": "1.0.0",
+  "author": "FableExt Contributors",
+  "description": "Flagship example demonstrating config-driven patches, color & visible_when settings UI, rich fablex.ui widgets, fablex.input keybinds, offline fablex test unit tests, and declarative fomod.toml packaging.",
+  "license": "MIT OR Apache-2.0",
+  "keybinds": [
+    {
+      "id": "toggle_hud",
+      "label": "Toggle Guild HUD",
+      "default_key": "F6"
+    }
+  ],
+  "tiers": {
+    "patches": [
+      "patches/guild_bounties.patch.json"
+    ],
+    "scripts": [
+      "scripts/init.lua"
+    ]
+  }
+}

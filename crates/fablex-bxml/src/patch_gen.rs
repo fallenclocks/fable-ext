@@ -330,6 +330,7 @@ pub fn synthesize_str_patch(
     }
 
     let doc = PatchDocument {
+        schema_uri: None,
         schema_version: PATCH_SCHEMA_VERSION,
         target: probe.target,
         operations: ops,
@@ -1105,6 +1106,7 @@ fn make_basic_op(
         op,
         path,
         value,
+        value_from_config: None,
         min: None,
         max: None,
         value_type,
@@ -1125,6 +1127,7 @@ fn finalize_and_verify_data_patch(
 ) -> Result<PatchGenOutcome, PatchGenError> {
     let probe = parse_validated_target_doc(&options.target)?;
     let doc = PatchDocument {
+        schema_uri: None,
         schema_version: PATCH_SCHEMA_VERSION,
         target: probe.target,
         operations,

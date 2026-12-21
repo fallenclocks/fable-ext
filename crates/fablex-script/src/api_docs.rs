@@ -180,6 +180,13 @@ static PAGES: &[PageSpec] = &[
         intro: "Overlay windows for Lua mods. `create_window` returns a window object whose methods are listed below. This is not the parked `fablex.domains.ui`. Experimental until the day-one runbook has run on the real game (see the [stability policy](/reference/stability/)). See [Overlay windows](/reference/overlay-windows/#lua-mod-windows).",
     },
     PageSpec {
+        file: "input",
+        label: "fablex.input",
+        title: "fablex.input",
+        prefix: "fablex.input.",
+        intro: "Keybind subscriptions for hotkeys declared in `manifest.json` (`keybinds`). Respects user rebinds stored under `keybinds.<id>` (or `<id>`) in `FableExtMods/_config/<mod_id>.toml` and suppresses dispatch while the overlay captures keyboard focus.",
+    },
+    PageSpec {
         file: "leases",
         label: "fablex.leases",
         title: "fablex.leases",

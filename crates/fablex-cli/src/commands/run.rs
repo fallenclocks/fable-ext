@@ -88,6 +88,12 @@ pub fn execute(args: &RunArgs) -> Result<ExitCode, String> {
     if let Some(ref sha) = args.exe_sha256 {
         cmd.arg("--exe-sha256").arg(sha);
     }
+    if args.profile {
+        cmd.arg("--profile");
+    }
+    if args.enforce_budget {
+        cmd.arg("--enforce-budget");
+    }
     let status = cmd
         .status()
         .map_err(|e| format!("failed to start {MOCK_EXE}: {e}"))?;

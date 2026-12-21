@@ -397,6 +397,42 @@ fablex save park   <save>.fablex [--list | --drop <mod_id>] [--json]
 - `verify` checks the co-save's checksums and, with `--save`, that it belongs to that game save (the SHA-256 pairing). It exits `1` if either check fails.
 - `park` lists data kept for mods that are no longer installed (see [Co-saves](/reference/runtime-config/#co-saves)). `--drop <mod_id>` deletes that mod's parked data and rewrites the file, so copy the file first if you may want it back.
 
+## `fablex test`
+
+Run offline Lua unit tests (`tests/**/*.test.lua`) for a single mod folder or across every mod in a `FableExtMods/` directory:
+
+```bash
+fablex test [<path>] [--filter <substring>] [--config-dir <dir>] [--allow-empty] [--json]
+```
+
+Each test file runs in an isolated mock `ScriptHost` with the mod's lifecycle booted (`on_init`, `on_world_pre_init`, `on_world_ready`). Test scripts use `test(name, fn)`, `assert_eq`, `assert_ne`, `assert_true`, `assert_false`, `assert_near`, `assert_contains`, `assert_throws`, and `fablex_test` helpers (`tick`, `emit`, `trigger_keybind`, `set_config`, `logs`). `--json` emits `fablex.test/1`.
+
+## `fablex conflicts`
+
+Analyze a `FableExtMods/` directory for declared `manifest.conflicts`, VFS asset override collisions, exclusive-path clashes, multi-mod patch overlaps (conflicting vs. composable), strong `pipeline_overrides` collisions, and default keybind collisions:
+
+```bash
+fablex conflicts [<mods_dir>] [--load-order <path>] [--mod <mod_id>] [--fail-on-conflict] [--json]
+```
+
+Compiles in both the developer and player/mod-manager CLI builds (`--no-default-features`). `--json` emits `fablex.conflicts/1`.
+
+## `fablex sync-sdk`
+
+Refresh the bundled Draft 2020-12 JSON Schemas (`.fablex/schemas/`), LuaLS API stubs (`.fablex/types/fablex_api.lua` and `fablex_api.json`), and optional C/C++ headers (`include/fablex_sdk.h`, `include/fablex.hpp`) inside an existing mod folder from the currently installed `fablex` binary:
+
+```bash
+fablex sync-sdk [<mod_dir>] [--lua] [--native] [--json]
+```
+
+## `fablex mcp`
+
+Start a read-only Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio exposing `fablex_check`, `fablex_explain`, `fablex_api`, `fablex_doctor`, `fablex_inspect`, `fablex_conflicts`, `fablex_mods_list`, and `fablex_test` directly to AI coding assistants:
+
+```bash
+fablex mcp
+```
+
 ## `fablex sync-preview`
 
 The checker that Sledgehammer Desktop runs during its `package-sync-v1` table sync. It reads a verified Sledgehammer address package, projects it onto the current ID table and writes a candidate table, without touching the baseline. Developers only; see [Sync from Sledgehammer Desktop](/reference/address-library/#sync-from-sledgehammer-desktop-package-sync-v1) for the full command and what it checks.

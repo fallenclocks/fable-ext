@@ -98,3 +98,13 @@ summary = "Adds a brand-new sword next to the originals (content/*.json and new_
 teaches = ["content/*.json", "new_assets/", "fablex.content", "ext keys"]
 tutorial = "/cookbook/add-a-new-item/"
 expect = ["Declared Flame Sword", "Gave the player a Flame Sword"]
+
+[[example]]
+dir = "guild-hud-toolkit"
+title = "Guild HUD Toolkit"
+language = "Lua"
+level = "Intermediate"
+summary = "Flagship toolkit combining config-driven Tier-1 patches, color & visible_when settings UI, tabbed fablex.ui widgets, fablex.input keybinds, offline fablex test unit tests, and declarative fomod.toml packaging."
+teaches = ["config-driven patches", "config.ui.toml color & visible_when", "fablex.ui", "fablex.input", "fablex test", "fomod.toml"]
+expect = ["Guild HUD Toolkit loaded", "Guild HUD Toolkit ready"]
+

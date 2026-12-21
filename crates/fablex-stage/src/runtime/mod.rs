@@ -281,6 +281,10 @@ pub struct StageRuntime {
     boot_conflicts: BTreeMap<String, Vec<String>>,
     /// Timestamp when Stage 1 began, used alongside `BOOT_HEALTHY_FRAMES` for boot-loop health.
     stage1_started_at: Option<Instant>,
+    /// Deterministic quest graph state-machine engine populated from active mods' `quests/*.json`.
+    quest_engine: Arc<fablex_scene::QuestGraphEngine>,
+    /// Composed world spatial delta plans populated from active mods' `world/*.json`.
+    spatial_deltas: Arc<fablex_scene::SpatialDeltaRegistry>,
 }
 
 impl std::fmt::Debug for StageRuntime {
@@ -1029,6 +1033,8 @@ pub(crate) fn stage0_armed(
         patched_documents,
         vfs,
         content_reg,
+        quest_graphs,
+        spatial_deltas,
         content_diags,
         addressing,
         game_update_notice_msg,
@@ -1081,6 +1087,8 @@ pub(crate) fn stage0_armed(
             BTreeMap::new(),
             Default::default(),
             Default::default(),
+            fablex_scene::QuestGraphRegistry::default(),
+            fablex_scene::SpatialDeltaRegistry::default(),
             Vec::new(),
             addressing,
             game_update_notice_msg,
@@ -1267,6 +1275,8 @@ pub(crate) fn stage0_armed(
             outcome.patched_documents,
             outcome.vfs,
             outcome.content,
+            outcome.quest_graphs,
+            outcome.spatial_deltas,
             outcome.report.diagnostics,
             addressing,
             game_update_notice_msg,
@@ -1458,6 +1468,8 @@ pub(crate) fn stage0_armed(
         startup_phases,
         boot_conflicts,
         stage1_started_at: None,
+        quest_engine: Arc::new(fablex_scene::QuestGraphEngine::new(quest_graphs)),
+        spatial_deltas: Arc::new(spatial_deltas),
     };
     if let Some((code, msg)) = boot_notice {
         rt.notices.push_with_duration(
@@ -1685,6 +1697,74 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         );
     }
     script_host.set_content(Some(Arc::new(rt.content.without_mods(&rt.disabled_mods))));
+    // Register declared `manifest.keybinds` on the overlay registry so conflict lists and UI see them.
+    {
+        use fablex_bridge_api::FableUiBridge as _;
+        let overlay = rt.bridge.overlay_ui();
+        for resolved in &rt.resolved_mods {
+            if rt.disabled_mods.contains(&resolved.mod_id) {
+                continue;
+            }
+            for kb in &resolved.manifest.keybinds {
+                let _ = overlay.register_keybind(&resolved.mod_id, kb);
+            }
+        }
+    }
+    // Wire `QuestGraphEngine` to the shared event bus so `fablex.quest.event` and
+    // `fablex.quest.attach` execute deterministic co-save-backed quest transitions.
+    if !rt.quest_engine.registry().is_empty() {
+        let engine = Arc::clone(&rt.quest_engine);
+        let cosave_q = Arc::clone(&cosave);
+        let bus_q = Arc::clone(script_host.event_bus());
+        let bridge_q = Arc::clone(&rt.bridge);
+        let _ = script_host.event_bus().subscribe(
+            "fablex.quest",
+            "fablex.quest.event",
+            Arc::new(move |_topic, payload| {
+                let Some(graph_id) = payload.get("graph_id").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                let Some(event) = payload.get("event").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                let actuators = bridge_q.query_actuators();
+                let outcome = {
+                    let mut store = cosave_q.lock().unwrap_or_else(|e| e.into_inner());
+                    engine.fire_event(&mut store, graph_id, event, actuators)
+                };
+                if let Ok(Some(step)) = outcome {
+                    let _ = bus_q.emit(
+                        "fablex.quest.transition",
+                        &serde_json::json!({
+                            "graph_id": step.graph_id,
+                            "mod_id": step.mod_id,
+                            "previous_state": step.previous_state,
+                            "current_state": step.current_state,
+                            "completed": step.completed,
+                        }),
+                    );
+                }
+            }),
+        );
+    }
+    if !rt.spatial_deltas.regions().is_empty() {
+        let regions: Vec<&str> = rt
+            .spatial_deltas
+            .regions()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        rt.log(
+            &serde_json::json!({
+                "level": "info",
+                "component": "fablex-spatial",
+                "region_count": regions.len(),
+                "regions": regions,
+                "message": format!("Loaded composed spatial deltas for {} world region(s)", regions.len()),
+            })
+            .to_string(),
+        );
+    }
     {
         let notices_for_toast = Arc::clone(&rt.notices);
         script_host.set_toast_sink(Some(Arc::new(move |mod_id, title, message| {
@@ -2319,29 +2399,32 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     }
 
     if let Some(ref mut reloader) = live.hot_reloader {
-        let events = reloader.process_reloads(&live.script_host);
-        for (mod_id, ok) in events {
-            let msg = if ok {
-                format!("Hot-reloaded Lua scripts for '{mod_id}'")
-            } else if live.script_host.is_save_disabled(&mod_id) {
-                format!("Skipped reload of '{mod_id}' because it is disabled for this save. Retry after loading a compatible save.")
+        let native_configs = live.native_plugins.merged_configs_handle();
+        let events = reloader.process_reloads_detailed(&live.script_host, native_configs.as_ref());
+        for ev in events {
+            let msg = if !ev.ok && live.script_host.is_save_disabled(&ev.mod_id) {
+                format!(
+                    "Skipped reload of '{}' because it is disabled for this save. Retry after loading a compatible save.",
+                    ev.mod_id
+                )
             } else {
-                format!("Hot-reload failed for '{mod_id}'; previous version kept running")
+                ev.detail
             };
             let line = serde_json::json!({
-                "code": if ok { "FX-I020" } else { "FX-E401" },
-                "level": if ok { "info" } else { "error" },
+                "code": if ev.ok { "FX-I020" } else { "FX-E401" },
+                "level": if ev.ok { "info" } else { "error" },
                 "component": "fablex-hot-reload",
-                "mod_id": mod_id,
-                "reloaded": ok,
+                "mod_id": ev.mod_id,
+                "kind": format!("{:?}", ev.kind),
+                "reloaded": ev.ok,
                 "message": msg,
             })
             .to_string();
             emit_log(&rt.mods_dir, rt.crashwatch.as_ref(), &line);
             rt.notices.push(
-                if ok { "FX-I020" } else { "FX-E401" },
-                Some(mod_id),
-                if ok {
+                if ev.ok { "FX-I020" } else { "FX-E401" },
+                Some(ev.mod_id),
+                if ev.ok {
                     crate::notices::NoticeSeverity::Info
                 } else {
                     crate::notices::NoticeSeverity::Error
@@ -2357,6 +2440,11 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
         let mut store = live.cosave.lock().unwrap_or_else(|e| e.into_inner());
         let next_frame = store.current_frame().saturating_add(1);
         store.set_current_frame(next_frame);
+    }
+
+    // Dispatch non-captured key presses collected from the overlay input hook to mod keybinds.
+    for (vk_code, scan, mods) in rt.bridge.overlay_ui().drain_pending_key_presses() {
+        let _ = live.script_host.dispatch_key_press(vk_code, scan, mods);
     }
 
     // Lua: `tick` hooks, `on_tick`, timers and tasks, inside the shared frame budget.

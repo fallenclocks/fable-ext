@@ -319,21 +319,30 @@ impl EventBus {
             tap(topic, payload);
         }
         // Handlers run without the lock held (they may subscribe or emit); the `Arc`
-        // keeps this snapshot alive even if the topic changes meanwhile.
-        let Some(snapshot) = self
-            .subs_by_topic
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(topic)
-            .cloned()
-        else {
-            return Ok(0);
+        // keeps these snapshots alive even if the topic changes meanwhile.
+        let (exact, wildcard) = {
+            let guard = self.subs_by_topic.read().unwrap_or_else(|e| e.into_inner());
+            let exact = guard.get(topic).cloned();
+            let wildcard = if topic != "*" {
+                guard.get("*").cloned()
+            } else {
+                None
+            };
+            (exact, wildcard)
         };
         let mut count = 0usize;
         // Filtered subscriptions are for actor events only; they never get plain emits.
-        for sub in snapshot.iter().filter(|s| s.filter.is_none()) {
-            (sub.handler)(topic, payload);
-            count += 1;
+        if let Some(snapshot) = exact {
+            for sub in snapshot.iter().filter(|s| s.filter.is_none()) {
+                (sub.handler)(topic, payload);
+                count += 1;
+            }
+        }
+        if let Some(snapshot) = wildcard {
+            for sub in snapshot.iter().filter(|s| s.filter.is_none()) {
+                (sub.handler)(topic, payload);
+                count += 1;
+            }
         }
         Ok(count)
     }

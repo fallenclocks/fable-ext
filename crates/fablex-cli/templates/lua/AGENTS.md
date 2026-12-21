@@ -28,12 +28,14 @@ Do not guess function names. Every function is under the `fablex` global.
 
 Run these from this folder after each edit, and fix what they report before saying you are done:
 
-1. `fablex run . --expect "<text your change should log>"` runs the mod in a headless mock
+1. `fablex test .` runs offline Lua unit tests under `tests/*.test.lua` (add `--json` for
+   machine-readable output).
+2. `fablex run . --expect "<text your change should log>"` runs the mod in a headless mock
    game (a quick check, not the real game) and exits non-zero if a script fails or the text never appears.
    Add `--json` for a machine-readable report (`passed`, `errors`, `logs`).
-2. `fablex check ..` validates the manifest, load order and Lua syntax.
-3. Errors start with a code such as `FX-E401`. Run `fablex explain FX-E401` for what it
-   means and how to fix it.
+3. `fablex check ..` validates the manifest, load order and Lua syntax.
+4. Errors start with a code such as `FX-E401`. Run `fablex explain FX-E401` for what it
+   means and how to fix it. Run `fablex sync-sdk .` after updating `fablex` to refresh `.fablex/`.
 
 Log what your change does with `fablex.log.info(...)` so step 1 can see it.
 

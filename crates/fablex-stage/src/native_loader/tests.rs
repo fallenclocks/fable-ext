@@ -842,4 +842,123 @@ mod config_merge_tests {
         .join()
         .expect("worker thread must not panic");
     }
+
+    #[test]
+    fn additive_host_api_frame_tasks_wildcard_events_content_and_contracts() {
+        use fablex_bridge_api::LeaseService;
+        use fablex_scene::{ContentKind, ContentRecord, ContentRegistry, PipelineRegistry};
+        use fablex_script::interop::GatherRule;
+        use fablex_script::{EventBus, InteropRegistry, ProviderKind};
+        use fablex_sdk::{CoSaveStore, HostApi};
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        use super::{NativeHostContext, NativePluginManager};
+
+        let mut content = ContentRegistry::default();
+        let mut ext = BTreeMap::new();
+        ext.insert("stats/damage".to_owned(), serde_json::json!(25));
+        content.insert_record(ContentRecord {
+            id: "forge:iron_blade".to_owned(),
+            kind: ContentKind::Item,
+            mod_id: "forge".to_owned(),
+            template: "game:iron_sword".to_owned(),
+            name: Some("Iron Blade".to_owned()),
+            assets: BTreeMap::new(),
+            ext,
+            ext_set_by: BTreeMap::new(),
+            source: None,
+        });
+
+        let interop = Arc::new(InteropRegistry::new());
+        interop
+            .provide_contract(
+                "econ_mod",
+                "contract.tax_bonus",
+                Some(GatherRule::Sum),
+                ProviderKind::Native,
+                Arc::new(|_q| Ok(serde_json::json!(15.0))),
+            )
+            .unwrap();
+
+        let mgr = NativePluginManager::new(NativeHostContext {
+            event_bus: Arc::new(EventBus::new()),
+            cosave: Arc::new(Mutex::new(CoSaveStore::new())),
+            merged_configs: Arc::new(Mutex::new(BTreeMap::new())),
+            domain_available: [false; 6],
+            interop: Arc::clone(&interop),
+            leases: Arc::new(LeaseService::new()),
+            morphs: crate::native_morphs::test_morph_host(),
+            pipelines: Arc::new(PipelineRegistry::new()),
+            interop_state: crate::native_interop::NativeInteropState::default()
+                .with_content(Arc::new(content)),
+            pipeline_state: crate::native_pipelines::NativePipelineState::default(),
+            actuator: None,
+        });
+        let raw_api = *mgr.host_api_for_tests();
+        let host = unsafe { HostApi::from_raw_for_mod(&raw_api, "test_mod") }.unwrap();
+
+        // 1. Wildcard `*` subscription must receive the actual emitted topic, and RAII guard unsubscribes.
+        let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let seen_cb = Arc::clone(&seen);
+        {
+            let _guard = host
+                .subscribe_event_scoped("*", move |topic, payload| {
+                    seen_cb
+                        .lock()
+                        .unwrap()
+                        .push((topic.to_owned(), payload.to_owned()));
+                })
+                .unwrap();
+            host.emit_event("quest.started", &serde_json::json!({"id": 1}))
+                .unwrap();
+            assert_eq!(seen.lock().unwrap().len(), 1);
+            assert_eq!(seen.lock().unwrap()[0].0, "quest.started");
+        }
+        // Guard dropped -> unsubscribed; further events must not deliver.
+        host.emit_event("quest.completed", &serde_json::json!({"id": 1}))
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+
+        // 2. Background thread marshals work onto the active frame thread via run_on_frame_thread.
+        let frame_tid = std::thread::current().id();
+        let ran_on = Arc::new(Mutex::new(None));
+        let ran_on_bg = Arc::clone(&ran_on);
+        let kept = host.keep().unwrap();
+        std::thread::spawn(move || {
+            kept.run_on_frame_thread(move || {
+                *ran_on_bg.lock().unwrap() = Some(std::thread::current().id());
+            })
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        assert_eq!(*ran_on.lock().unwrap(), None);
+        mgr.tick_all(0.016);
+        assert_eq!(*ran_on.lock().unwrap(), Some(frame_tid));
+
+        // 3. Content & contract queries work through HostApi.
+        let rec_json = host.content_get_json("forge:iron_blade").unwrap().unwrap();
+        let rec: serde_json::Value = serde_json::from_str(&rec_json).unwrap();
+        assert_eq!(rec["name"], "Iron Blade");
+        assert_eq!(rec["ext"]["stats/damage"], 25);
+        assert_eq!(
+            host.content_list_ids(Some("item"), Some("forge"), Some("stats/damage"))
+                .unwrap(),
+            vec!["forge:iron_blade".to_owned()]
+        );
+        assert!(host
+            .content_list_ids(Some("item"), Some("other"), None)
+            .unwrap()
+            .is_empty());
+
+        let answer = host
+            .contract_ask_json("contract.tax_bonus", "{}", None)
+            .unwrap();
+        assert_eq!(serde_json::from_str::<f64>(&answer).unwrap(), 15.0);
+        let list_json = host.contract_list_json().unwrap();
+        let list: serde_json::Value = serde_json::from_str(&list_json).unwrap();
+        assert_eq!(list[0]["name"], "contract.tax_bonus");
+        assert_eq!(list[0]["gather"], "sum");
+    }
 }

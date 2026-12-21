@@ -7,6 +7,11 @@
   "additionalProperties": false,
   "required": ["schema"],
   "properties": {
+    "$schema": {
+      "type": "string",
+      "maxLength": 1024,
+      "description": "Optional JSON Schema URI for editor IntelliSense."
+    },
     "schema": {
       "const": 1,
       "description": "Sidecar schema version."

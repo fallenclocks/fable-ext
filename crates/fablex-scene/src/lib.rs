@@ -79,9 +79,9 @@ pub use manifest::{
 };
 pub use multiplexer::CallbackMultiplexer;
 pub use patch::{
-    AttrEqualsGuard, ModIdOrList, ModPatch, OnMissing, PatchApplyResult, PatchDocument,
-    PatchEngine, PatchOpKind, PatchOperation, ProvenanceStep, ProvenanceTrace, WhenGuard,
-    PATCH_SCHEMA_VERSION,
+    is_valid_config_key, load_mod_config_json, lookup_config_json, AttrEqualsGuard, ConfigGuard,
+    ModIdOrList, ModPatch, OnMissing, PatchApplyResult, PatchDocument, PatchEngine, PatchOpKind,
+    PatchOperation, ProvenanceStep, ProvenanceTrace, WhenGuard, PATCH_SCHEMA_VERSION,
 };
 pub use patch_plan::{
     CellRef, PatchPlan, PatchTarget, PlannedCell, PlannedContribution, PlannedOp,

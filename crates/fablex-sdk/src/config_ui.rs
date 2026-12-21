@@ -96,6 +96,9 @@ pub enum ConfigValueError {
     /// Keybind table malformed.
     #[error("invalid keybind value: {0}")]
     InvalidKeybind(String),
+    /// Color string or RGBA array malformed.
+    #[error("invalid color value: {0}")]
+    InvalidColor(String),
     /// The setting's own `min`/`max` are inverted or not finite, so no value can be
     /// validated. `fablex check` reports this as FX-E113.
     #[error("setting has invalid bounds [{min}, {max}]")]
@@ -105,6 +108,52 @@ pub enum ConfigValueError {
         /// Declared upper bound.
         max: String,
     },
+}
+
+/// Conditional visibility predicate evaluated against a mod's effective config values.
+///
+/// When both `equals` and `not_equals` are omitted, the guard checks whether the referenced
+/// key is truthy (non-false, non-zero, non-empty string, non-null).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisibleWhen {
+    /// Dotted config key to inspect.
+    pub key: String,
+    /// Show when the key equals this scalar value.
+    #[serde(default)]
+    pub equals: Option<Value>,
+    /// Show when the key does not equal this scalar value.
+    #[serde(default)]
+    pub not_equals: Option<Value>,
+}
+
+impl VisibleWhen {
+    /// Evaluates whether this visibility condition is satisfied against `values`.
+    #[must_use]
+    pub fn is_satisfied(&self, values: &serde_json::Map<String, Value>) -> bool {
+        let current = crate::config_path::get_dotted(values, &self.key);
+        if let Some(ref eq) = self.equals {
+            return current.is_some_and(|v| scalar_json_eq(v, eq));
+        }
+        if let Some(ref neq) = self.not_equals {
+            return current.is_none_or(|v| !scalar_json_eq(v, neq));
+        }
+        match current {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+            Some(Value::String(s)) => !s.is_empty(),
+            Some(Value::Array(a)) => !a.is_empty(),
+            Some(Value::Object(m)) => !m.is_empty(),
+            Some(Value::Null) | None => false,
+        }
+    }
+}
+
+fn scalar_json_eq(a: &Value, b: &Value) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) if a.is_number() && b.is_number() => x == y,
+        _ => a == b,
+    }
 }
 
 /// A problem found while validating a [`ConfigUiDocument`].
@@ -173,6 +222,12 @@ pub enum SettingKind {
     },
     /// Key chord; value is `{ key = "F8", modifiers = ["ctrl"] }`.
     Keybind,
+    /// RGBA color picker; value is `"#RRGGBB"`, `"#RRGGBBAA"`, or `[r, g, b, a]` in `0.0..=1.0`.
+    Color {
+        /// Whether the alpha channel is editable (defaults to `true`).
+        #[serde(default = "default_true")]
+        alpha: bool,
+    },
 }
 
 const fn default_int_step() -> i64 {
@@ -181,6 +236,10 @@ const fn default_int_step() -> i64 {
 
 const fn default_string_max_length() -> usize {
     DEFAULT_STRING_MAX_LENGTH
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 /// A single typed setting bound to a key in `config.defaults.toml`.
@@ -196,6 +255,9 @@ pub struct Setting {
     /// Whether a change only applies after restarting the game.
     #[serde(default)]
     pub requires_restart: bool,
+    /// Optional conditional visibility predicate.
+    #[serde(default)]
+    pub visible_when: Option<VisibleWhen>,
     /// Type and bounds.
     #[serde(flatten)]
     pub kind: SettingKind,
@@ -211,6 +273,9 @@ pub struct Section {
     /// Optional description.
     #[serde(default)]
     pub description: Option<String>,
+    /// Optional conditional visibility predicate for the whole section.
+    #[serde(default)]
+    pub visible_when: Option<VisibleWhen>,
     /// Settings in display order.
     pub settings: Vec<Setting>,
 }
@@ -520,6 +585,9 @@ impl ConfigUiDocument {
                         "duplicate section id within page",
                     ));
                 }
+                if let Some(ref vw) = section.visible_when {
+                    validate_visible_when(&sloc, vw, &mut out);
+                }
                 for setting in &section.settings {
                     let loc = format!("{sloc}/{}", setting.key);
                     if !is_config_key(&setting.key) {
@@ -533,6 +601,9 @@ impl ConfigUiDocument {
                     }
                     if setting.label.trim().is_empty() {
                         out.push(ConfigUiIssue::new(&loc, "label must not be empty"));
+                    }
+                    if let Some(ref vw) = setting.visible_when {
+                        validate_visible_when(&loc, vw, &mut out);
                     }
                     setting.kind.validate_structure(&loc, &mut out);
                 }
@@ -548,8 +619,31 @@ impl ConfigUiDocument {
         let mut out = Vec::new();
         for page in &self.pages {
             for section in &page.sections {
+                let sloc = format!("{}/{}", page.id, section.id);
+                if let Some(ref vw) = section.visible_when {
+                    if lookup_dotted(defaults, &vw.key).is_none() {
+                        out.push(ConfigUiIssue::new(
+                            &sloc,
+                            format!(
+                                "visible_when key '{}' does not exist in config.defaults.toml",
+                                vw.key
+                            ),
+                        ));
+                    }
+                }
                 for setting in &section.settings {
                     let loc = format!("{}/{}/{}", page.id, section.id, setting.key);
+                    if let Some(ref vw) = setting.visible_when {
+                        if lookup_dotted(defaults, &vw.key).is_none() {
+                            out.push(ConfigUiIssue::new(
+                                &loc,
+                                format!(
+                                    "visible_when key '{}' does not exist in config.defaults.toml",
+                                    vw.key
+                                ),
+                            ));
+                        }
+                    }
                     match lookup_dotted(defaults, &setting.key) {
                         None => out.push(ConfigUiIssue::new(
                             &loc,
@@ -574,10 +668,35 @@ impl ConfigUiDocument {
     }
 }
 
+fn validate_visible_when(loc: &str, vw: &VisibleWhen, out: &mut Vec<ConfigUiIssue>) {
+    if !is_config_key(&vw.key) {
+        out.push(ConfigUiIssue::new(
+            loc,
+            format!("visible_when key '{}' is not a valid config key", vw.key),
+        ));
+    }
+    if vw.equals.is_some() && vw.not_equals.is_some() {
+        out.push(ConfigUiIssue::new(
+            loc,
+            "visible_when cannot specify both 'equals' and 'not_equals'",
+        ));
+    }
+    for (field, val) in [("equals", &vw.equals), ("not_equals", &vw.not_equals)] {
+        if let Some(v) = val {
+            if !matches!(v, Value::Bool(_) | Value::Number(_) | Value::String(_)) {
+                out.push(ConfigUiIssue::new(
+                    loc,
+                    format!("visible_when.{field} must be a bool, number, or string"),
+                ));
+            }
+        }
+    }
+}
+
 impl SettingKind {
     fn validate_structure(&self, loc: &str, out: &mut Vec<ConfigUiIssue>) {
         match self {
-            Self::Bool | Self::Keybind => {}
+            Self::Bool | Self::Keybind | Self::Color { .. } => {}
             Self::Int { min, max, step } => {
                 if min > max {
                     out.push(ConfigUiIssue::new(
@@ -710,7 +829,96 @@ impl SettingKind {
                 Ok(value.clone())
             }
             Self::Keybind => coerce_keybind(value),
+            Self::Color { alpha } => coerce_color(value, *alpha),
         }
+    }
+}
+
+/// Parses a color config value (`"#RRGGBB"`, `"#RRGGBBAA"`, or `[r, g, b]` / `[r, g, b, a]`
+/// floats in `0.0..=1.0`) into normalized `[r, g, b, a]` channels.
+pub fn parse_color_rgba(value: &Value) -> Result<[f32; 4], ConfigValueError> {
+    let bad = |m: &str| ConfigValueError::InvalidColor(m.to_owned());
+    match value {
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            let hex = trimmed
+                .strip_prefix('#')
+                .ok_or_else(|| bad("color string must start with '#' (#RRGGBB or #RRGGBBAA)"))?;
+            if hex.len() != 6 && hex.len() != 8 {
+                return Err(bad("color hex string must be #RRGGBB or #RRGGBBAA"));
+            }
+            let byte = |offset: usize| -> Result<f32, ConfigValueError> {
+                let v = u8::from_str_radix(&hex[offset..offset + 2], 16)
+                    .map_err(|_| bad("color hex string contains non-hexadecimal characters"))?;
+                Ok(f32::from(v) / 255.0)
+            };
+            let r = byte(0)?;
+            let g = byte(2)?;
+            let b = byte(4)?;
+            let a = if hex.len() == 8 { byte(6)? } else { 1.0 };
+            Ok([r, g, b, a])
+        }
+        Value::Array(items) => {
+            if items.len() != 3 && items.len() != 4 {
+                return Err(bad(
+                    "color array must have 3 ([r,g,b]) or 4 ([r,g,b,a]) channels",
+                ));
+            }
+            let mut out = [0.0f32, 0.0, 0.0, 1.0];
+            for (idx, item) in items.iter().enumerate() {
+                let c = as_float(item)
+                    .map_err(|_| bad("color array channels must be finite numbers in 0..=1"))?;
+                if !(0.0..=1.0).contains(&c) {
+                    return Err(bad("color array channels must be within 0.0..=1.0"));
+                }
+                out[idx] = c as f32;
+            }
+            Ok(out)
+        }
+        other => Err(mismatch("color string or RGBA array", other)),
+    }
+}
+
+/// Formats normalized `[r, g, b, a]` channels into uppercase `#RRGGBB` or `#RRGGBBAA`.
+#[must_use]
+pub fn format_color_hex(rgba: [f32; 4], include_alpha: bool) -> String {
+    let to_u8 = |c: f32| -> u8 { (c.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    let r = to_u8(rgba[0]);
+    let g = to_u8(rgba[1]);
+    let b = to_u8(rgba[2]);
+    if include_alpha {
+        let a = to_u8(rgba[3]);
+        format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
+    } else {
+        format!("#{r:02X}{g:02X}{b:02X}")
+    }
+}
+
+fn coerce_color(value: &Value, alpha: bool) -> Result<Value, ConfigValueError> {
+    let mut rgba = parse_color_rgba(value)?;
+    if !alpha {
+        rgba[3] = 1.0;
+    }
+    match value {
+        Value::String(_) => Ok(Value::String(format_color_hex(rgba, alpha))),
+        Value::Array(_) => {
+            let channels: Vec<f32> = if alpha {
+                rgba.to_vec()
+            } else {
+                rgba[..3].to_vec()
+            };
+            let arr = channels
+                .into_iter()
+                .map(|c| {
+                    let rounded = (f64::from(c) * 10_000.0).round() / 10_000.0;
+                    Number::from_f64(rounded)
+                        .map(Value::Number)
+                        .unwrap_or_else(|| Value::from(0.0))
+                })
+                .collect();
+            Ok(Value::Array(arr))
+        }
+        _ => unreachable!("parse_color_rgba only accepts string or array"),
     }
 }
 
@@ -1089,5 +1297,78 @@ a = "Option A (FR)"
         } else {
             panic!("expected enum");
         }
+    }
+
+    #[test]
+    fn color_and_visible_when_parse_validate_and_evaluate() {
+        let toml_src = r##"
+schema_version = 1
+
+[[pages]]
+id = "visual"
+label = "Visual"
+
+[[pages.sections]]
+id = "tint"
+label = "Tint"
+
+[[pages.sections.settings]]
+type = "bool"
+key = "visual.enabled"
+label = "Enable Tint"
+
+[[pages.sections.settings]]
+type = "color"
+key = "visual.hex_color"
+label = "Hex Color"
+alpha = true
+visible_when = { key = "visual.enabled", equals = true }
+
+[[pages.sections.settings]]
+type = "color"
+key = "visual.rgb_array"
+label = "RGB Array"
+alpha = false
+visible_when = { key = "visual.enabled" }
+"##;
+        let doc = ConfigUiDocument::from_toml_str(toml_src).expect("parse color + visible_when");
+        assert!(
+            doc.validate_structure().is_empty(),
+            "{:?}",
+            doc.validate_structure()
+        );
+        let defaults = json!({
+            "visual": {
+                "enabled": true,
+                "hex_color": "#336699cc",
+                "rgb_array": [0.2, 0.4, 0.6]
+            }
+        });
+        assert!(
+            doc.validate_against_defaults(&defaults).is_empty(),
+            "{:?}",
+            doc.validate_against_defaults(&defaults)
+        );
+        assert_eq!(
+            doc.coerce_user_value("visual.hex_color", &json!("#aabbccdd"))
+                .unwrap(),
+            json!("#AABBCCDD")
+        );
+        assert_eq!(
+            doc.coerce_user_value("visual.rgb_array", &json!([0.5, 0.25, 0.75, 0.1]))
+                .unwrap(),
+            json!([0.5, 0.25, 0.75])
+        );
+        assert!(matches!(
+            doc.coerce_user_value("visual.hex_color", &json!("not-hex")),
+            Err(ConfigValueError::InvalidColor(_))
+        ));
+
+        let s = doc.setting("visual.hex_color").unwrap();
+        let vw = s.visible_when.as_ref().unwrap();
+        let enabled_map = defaults.as_object().unwrap();
+        assert!(vw.is_satisfied(enabled_map));
+        let disabled = json!({ "visual": { "enabled": false } });
+        assert!(!vw.is_satisfied(disabled.as_object().unwrap()));
     }
 }

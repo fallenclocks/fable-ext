@@ -779,6 +779,34 @@ impl LoadOrderSolver {
                     }
                 }
             }
+
+            // Declared incompatibilities (`conflicts`): FX-E102 when a matching version is active.
+            for (conflict_id, req_str) in &mf.conflicts {
+                if let Some(other_ver) = active_versions.get(conflict_id) {
+                    if let Ok(req) = parse_semver_req("conflicts", req_str) {
+                        if req.matches(other_ver) {
+                            let mut diag = Diagnostic::new(
+                                ErrorCode::FxE102,
+                                Severity::Error,
+                                format!(
+                                    "Mod '{id}' declares an incompatibility with '{conflict_id}' ({req_str}, installed {other_ver})"
+                                ),
+                                vec![id.clone(), conflict_id.clone()],
+                                format!(
+                                    "Mod '{id}' lists '{conflict_id}' ({req_str}) in manifest.json `conflicts`, and version {other_ver} is active."
+                                ),
+                                format!(
+                                    "Disable either '{id}' or '{conflict_id}', or install a version of '{conflict_id}' outside '{req_str}'."
+                                ),
+                            );
+                            if let Some(ref l) = loc {
+                                diag = diag.with_location(l.clone());
+                            }
+                            diagnostics.push(diag);
+                        }
+                    }
+                }
+            }
         }
 
         // 5. Build directed ordering constraint graph: `earlier -> later`.
@@ -828,6 +856,20 @@ impl LoadOrderSolver {
                     }
                 }
             }
+
+            // `load_before`: this mod (`id`) should load earlier than each active target.
+            for before in &mf.load_before {
+                if active_set.contains(before) {
+                    if let Some(targets) = adj.get_mut(id) {
+                        if targets.insert(before.clone()) {
+                            if let Some(deg) = in_degree.get_mut(before) {
+                                *deg += 1;
+                            }
+                            dependency_edges.push((id.clone(), before.clone()));
+                        }
+                    }
+                }
+            }
         }
 
         // 6. Detect cycles across the constraint graph (FX-E104) in both MO2 and standalone modes.
@@ -837,13 +879,13 @@ impl LoadOrderSolver {
             diagnostics.push(Diagnostic::new(
                 ErrorCode::FxE104,
                 Severity::Error,
-                format!("Dependency/load_after cycle detected involving: {joined}"),
+                format!("Dependency/load_after/load_before cycle detected involving: {joined}"),
                 scc.clone(),
                 format!(
-                    "Mods [{}] form a circular dependency or load_after loop.",
+                    "Mods [{}] form a circular dependency, load_after, or load_before loop.",
                     scc.join(", ")
                 ),
-                "Break the cycle by removing one dependency or load_after constraint in manifest.json.",
+                "Break the cycle by removing one dependency, load_after, or load_before constraint in manifest.json.",
             ));
         }
 

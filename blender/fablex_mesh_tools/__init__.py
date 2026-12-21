@@ -42,13 +42,11 @@ class FABLEX_Finding(bpy.types.PropertyGroup):
     how_to_fix: StringProperty()
     object_name: StringProperty()
     bone_name: StringProperty()
+    shape_key_name: StringProperty()
 
 
 def _layout_items(self, context):
-    return [
-        ("GAME", "Game layout", "The game's own layout (not known yet: build will say so)"),
-        ("synthetic-v1", "synthetic-v1 (test)", "Test layout: checks the whole pipeline, the game cannot load it"),
-    ]
+    return core.cached_layout_items()
 
 
 class FABLEX_SceneSettings(bpy.types.PropertyGroup):
@@ -59,6 +57,14 @@ class FABLEX_SceneSettings(bpy.types.PropertyGroup):
     )
     mesh_name: StringProperty(name="File name", description="Name of the exported glTF (default: scene name)")
     family: StringProperty(name="Body family", description="Body family this mesh is, or is made for")
+    fits: StringProperty(
+        name="Also fits",
+        description="Comma-separated body family IDs (<mod_id>:<family>) this outfit or attachment also fits",
+    )
+    slot: StringProperty(
+        name="Attachment slot",
+        description="Named attachment slot (<mod_id>:<slot>) for skinned attachments",
+    )
     skeleton_path: StringProperty(
         name="Target skeleton",
         subtype="FILE_PATH",
@@ -135,6 +141,22 @@ class FABLEX_OT_build(bpy.types.Operator):
         _report(self, report)
         if report.build:
             self.report({"INFO"}, f"Built {report.build.get('output')}")
+        return {"FINISHED"}
+
+
+class FABLEX_OT_refresh_layouts(bpy.types.Operator):
+    """Query `fablex mesh layouts --json` to refresh available mesh layouts"""
+
+    bl_idname = "fablex.refresh_layouts"
+    bl_label = "Refresh Layouts"
+
+    def execute(self, context):
+        try:
+            found = core.refresh_layouts(context)
+        except cli.CliError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Loaded {len(found)} layout(s) from fablex")
         return {"FINISHED"}
 
 
@@ -215,7 +237,7 @@ class FABLEX_OT_generate_lods(bpy.types.Operator):
 
 
 class FABLEX_OT_select_finding(bpy.types.Operator):
-    """Select the object this finding belongs to"""
+    """Select the object (and offending bone or shape key) this finding belongs to"""
 
     bl_idname = "fablex.select_finding"
     bl_label = "Select"
@@ -223,13 +245,11 @@ class FABLEX_OT_select_finding(bpy.types.Operator):
     index: IntProperty()
 
     def execute(self, context):
-        f = context.scene.fablex.findings[self.index]
-        obj = context.scene.objects.get(f.object_name)
-        if obj is None:
+        findings = context.scene.fablex.findings
+        if self.index < 0 or self.index >= len(findings):
             return {"CANCELLED"}
-        for o in context.view_layer.objects:
-            o.select_set(o == obj)
-        context.view_layer.objects.active = obj
+        if not core.select_finding_target(context, findings[self.index]):
+            return {"CANCELLED"}
         return {"FINISHED"}
 
 
@@ -246,6 +266,8 @@ class FABLEX_PT_panel(bpy.types.Panel):
             "mod_dir",
             "target_path",
             "family",
+            "fits",
+            "slot",
             "skeleton_path",
             "reference_path",
             "max_influences",
@@ -261,7 +283,9 @@ class FABLEX_PT_panel(bpy.types.Panel):
         row.prop(s, "lod_count")
         row.operator(FABLEX_OT_generate_lods.bl_idname)
         col.separator()
-        col.prop(s, "layout")
+        row = col.row(align=True)
+        row.prop(s, "layout")
+        row.operator(FABLEX_OT_refresh_layouts.bl_idname, text="", icon="FILE_REFRESH")
         row = col.row(align=True)
         row.operator(FABLEX_OT_check.bl_idname, icon="CHECKMARK")
         row.operator(FABLEX_OT_build.bl_idname, icon="EXPORT")
@@ -270,11 +294,33 @@ class FABLEX_PT_panel(bpy.types.Panel):
             for i, f in enumerate(s.findings):
                 icon = "ERROR" if f.severity == "error" else "INFO"
                 row = box.row()
-                op = row.operator(FABLEX_OT_select_finding.bl_idname, text=f"{f.code} {f.object_name}", icon=icon)
+                detail = f.bone_name or f.shape_key_name
+                label = f"{f.code} {f.object_name} ({detail})" if detail else f"{f.code} {f.object_name}"
+                op = row.operator(FABLEX_OT_select_finding.bl_idname, text=label.strip(), icon=icon)
                 op.index = i
                 box.label(text=f.what)
                 if f.how_to_fix:
                     box.label(text=f"Fix: {f.how_to_fix}")
+
+
+class FABLEX_PT_materials(bpy.types.Panel):
+    bl_label = "Material Slot Mapping"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "FableExt"
+    bl_parent_id = "FABLEX_PT_panel"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        mats = core.scope_materials(context)
+        if not mats:
+            self.layout.label(text="No materials in export scope.")
+            return
+        col = self.layout.column(align=True)
+        for mat in mats:
+            row = col.row(align=True)
+            row.label(text=mat.name, icon="MATERIAL")
+            row.prop(mat, "fablex_material", text="")
 
 
 CLASSES = (
@@ -283,12 +329,14 @@ CLASSES = (
     FABLEX_SceneSettings,
     FABLEX_OT_check,
     FABLEX_OT_build,
+    FABLEX_OT_refresh_layouts,
     FABLEX_OT_import_skeleton,
     FABLEX_OT_limit_normalize,
     FABLEX_OT_transfer_weights,
     FABLEX_OT_generate_lods,
     FABLEX_OT_select_finding,
     FABLEX_PT_panel,
+    FABLEX_PT_materials,
 )
 
 
@@ -296,9 +344,15 @@ def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.fablex = PointerProperty(type=FABLEX_SceneSettings)
+    bpy.types.Material.fablex_material = StringProperty(
+        name="Game material",
+        description="Game .materialbin virtual path written into <mesh>.fablex.json",
+        default="",
+    )
 
 
 def unregister():
+    del bpy.types.Material.fablex_material
     del bpy.types.Scene.fablex
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

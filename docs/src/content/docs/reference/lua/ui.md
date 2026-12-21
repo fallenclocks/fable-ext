@@ -82,7 +82,7 @@ win:set_widgets{
 FablexWindow:get(id) -> any
 ```
 
-Current value of the widget with this id (label text, checkbox state, slider value, combo item number), or nil.
+Current value of the widget with this id (label/input_text string, checkbox/selectable state, slider value, combo item number), or nil. Searches inside containers too.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -102,7 +102,7 @@ local on = win:get("god")
 FablexWindow:set(id, value)
 ```
 
-Sets a widget's value without calling its on_change.
+Sets a widget's value without calling its on_change. Searches inside containers too.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -225,16 +225,34 @@ Methods: [`FablexWindow:set_widgets`](#fablexwindowset_widgets), [`FablexWindow:
 
 | Field | Type | Notes |
 | :--- | :--- | :--- |
-| `type` | `"label"\|"button"\|"checkbox"\|"slider"\|"combo"\|"separator"` |  |
+| `type` | `"label"\|"button"\|"selectable"\|"checkbox"\|"slider"\|"combo"\|"input_text"\|"separator"\|"same_line"\|"collapsing_header"\|"tab_bar"\|"child"` |  |
 | `id` | `string` | may be nil; Needed for win:get and win:set, and to keep a value across set_widgets calls |
 | `label` | `string` | may be nil; Text next to the control (labels use `text`) |
 | `text` | `string` | may be nil; Text of a label |
+| `color` | `string\|number[]` | may be nil; Optional label color ("#RRGGBB", "#RRGGBBAA", or {r, g, b[, a]} in 0..1) |
 | `tooltip` | `string` | may be nil; Shown while the mouse is over the widget |
 | `disabled` | `boolean` | may be nil; Greyed out and not clickable |
-| `value` | `boolean\|number` | may be nil; Checkbox state, slider value, or combo item number (from 1) |
+| `value` | `boolean\|number\|string` | may be nil; Checkbox/selectable state, slider value, combo item number (from 1), or input_text string |
+| `selected` | `boolean` | may be nil; Highlight state for selectable rows |
+| `hint` | `string` | may be nil; Placeholder text for input_text |
+| `enter_returns_true` | `boolean` | may be nil; Report Enter as submitted for input_text (default true) |
+| `read_only` | `boolean` | may be nil; Prevent editing for input_text |
+| `width` | `number` | may be nil; Optional width in pixels for input_text or child regions |
+| `height` | `number` | may be nil; Optional height in pixels for child regions (default 160) |
+| `border` | `boolean` | may be nil; Draw a border around child regions (default true) |
+| `default_open` | `boolean` | may be nil; Whether a collapsing_header starts expanded (default true) |
+| `widgets` | `FablexWidget[]` | may be nil; Child widgets for collapsing_header or child containers |
+| `tabs` | `FablexTabSpec[]` | may be nil; Tab definitions for tab_bar containers |
 | `min` | `number` | may be nil; Slider minimum |
 | `max` | `number` | may be nil; Slider maximum |
 | `integer` | `boolean` | may be nil; Slider moves in whole numbers |
 | `items` | `string[]` | may be nil; Combo choices |
-| `on_click` | `fun()` | may be nil; Button callback |
-| `on_change` | `fun(value: any, item?: string)` | may be nil; Checkbox, slider (when released) or combo callback |
+| `on_click` | `fun()` | may be nil; Button or selectable callback |
+| `on_change` | `fun(value: any, extra?: any)` | may be nil; Checkbox, slider (when released), combo `(index, item)`, or input_text `(text, submitted)` callback |
+
+### `FablexTabSpec`
+
+| Field | Type | Notes |
+| :--- | :--- | :--- |
+| `label` | `string` | Tab title |
+| `widgets` | `FablexWidget[]` | Widgets shown while this tab is selected |

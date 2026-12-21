@@ -62,6 +62,12 @@ struct Args {
     /// Optional lowercase 64-hex EXE SHA-256 recorded in `--canary-out`.
     #[arg(long, value_name = "HEX")]
     exe_sha256: Option<String>,
+    /// Print per-mod tick latency, overrun, and memory profiling summary at session end.
+    #[arg(long)]
+    profile: bool,
+    /// Enforce real frame budgets/throttling and fail if any mod overruns or exceeds slow-mod budget.
+    #[arg(long)]
+    enforce_budget: bool,
 }
 
 fn main() -> ExitCode {
@@ -87,6 +93,8 @@ fn main() -> ExitCode {
         permute: args.permute,
         canary_out: args.canary_out,
         exe_sha256: args.exe_sha256,
+        profile: args.profile,
+        enforce_budget: args.enforce_budget,
         ..MockOptions::default()
     });
     if args.json {

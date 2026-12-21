@@ -29,6 +29,32 @@
       "problemMatcher": []
     },
     {
+      "label": "FableExt: Run Lua unit tests",
+      "type": "process",
+      "command": "fablex",
+      "args": [
+        "test",
+        "."
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "FableExt: Check mod",
+      "type": "process",
+      "command": "fablex",
+      "args": [
+        "check",
+        ".."
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "FableExt: Package for FOMOD",
       "type": "process",
       "command": "fablex",

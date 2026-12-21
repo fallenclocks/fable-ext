@@ -122,6 +122,14 @@ impl Drop for DispatchCallback {
     }
 }
 
+/// Registered `fablex.input.on_keybind` callback owned by a single mod VM.
+#[derive(Debug, Clone)]
+pub(crate) struct KeybindHandler {
+    pub handle: u64,
+    pub keybind_id: String,
+    pub token: u64,
+}
+
 /// Isolated runtime state for a single mod's Lua 5.4 VM.
 pub(crate) struct ModVmHandle {
     pub mod_id: String,
@@ -135,14 +143,18 @@ pub(crate) struct ModVmHandle {
     pub handles: Mutex<ModOwnedHandles>,
     pub pending_unref: Arc<AtomicBool>,
     pub config: RwLock<JsonMap<String, JsonValue>>,
-    /// Defaults and `config.ui.toml`, read once at boot (see `mod_config`).
-    pub config_source: crate::mod_config::ModConfigSource,
+    /// Defaults and `config.ui.toml`, refreshed on hot config reload (see `mod_config`).
+    pub config_source: RwLock<crate::mod_config::ModConfigSource>,
     /// Timers and tasks (`fablex.after`, `fablex.every`, `fablex.task`).
     pub scheduler: Mutex<ModScheduler>,
     /// `true` while the mod's entry scripts run (`fablex.interop.provide` is allowed).
     pub loading: AtomicBool,
     /// Overlay windows created with `fablex.ui.create_window`.
     pub ui_windows: Mutex<Vec<Arc<crate::lua_windows::LuaWindow>>>,
+    /// Registered `fablex.input.on_keybind` handlers.
+    pub keybind_handlers: Mutex<Vec<KeybindHandler>>,
+    /// Monotonic handle allocator for `fablex.input.on_keybind`.
+    pub next_keybind_handle: AtomicU64,
 }
 
 impl ModVmHandle {
@@ -686,6 +698,15 @@ impl HostShared {
         for token in scheduler.into_tokens() {
             vm.release_lua_value(token);
         }
+        let keybind_handlers = std::mem::take(
+            &mut *vm
+                .keybind_handlers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        for handler in keybind_handlers {
+            vm.release_lua_value(handler.token);
+        }
         let _ = self.multiplexer.detach_mod(&vm.mod_id);
         let _ = self.event_bus.detach_mod(&vm.mod_id);
         let _ = self.pipelines.detach_mod(&vm.mod_id);
@@ -1096,6 +1117,8 @@ mod quarantine_exhaustiveness_tests {
             scheduler: _,
             loading: _,
             ui_windows: _,
+            keybind_handlers: _,
+            next_keybind_handle: _,
         } = vm;
     }
 }

@@ -1,0 +1,12 @@
+# Default settings for Guild HUD Toolkit.
+# Players override these in FableExtMods/_config/guild_hud_toolkit.toml or via the in-game menu.
+
+[hud]
+enabled = true
+accent_color = "#D4AF37"
+show_advanced = false
+note_prefix = "Guild"
+
+[economy]
+enable_bounty_bonus = true
+bounty_multiplier = 1.25

@@ -49,6 +49,14 @@ The hero grows more muscular as strength rises, changing smoothly over time like
 
 Shows: `character/morphs.json`, `fablex.morphs`, `fablex.actors.player`, `fablex.stats`.
 
+### Guild HUD Toolkit
+
+**Intermediate** · [`examples/guild-hud-toolkit`](https://github.com/fallenclocks/fable-ext/tree/main/examples/guild-hud-toolkit)
+
+Flagship toolkit combining config-driven Tier-1 patches, color & visible_when settings UI, tabbed fablex.ui widgets, fablex.input keybinds, offline fablex test unit tests, and declarative fomod.toml packaging.
+
+Shows: `config-driven patches`, `config.ui.toml color & visible_when`, `fablex.ui`, `fablex.input`, `fablex test`, `fomod.toml`.
+
 ## Rust
 
 ### Playtime Tracker

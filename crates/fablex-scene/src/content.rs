@@ -98,6 +98,14 @@ pub struct ContentRegistry {
 }
 
 impl ContentRegistry {
+    /// Inserts or replaces a resolved content record in registration order.
+    pub fn insert_record(&mut self, record: ContentRecord) {
+        if !self.records.contains_key(&record.id) {
+            self.order.push(record.id.clone());
+        }
+        self.records.insert(record.id.clone(), record);
+    }
+
     /// Record with full ID `id`.
     #[must_use]
     pub fn get(&self, id: &str) -> Option<&ContentRecord> {

@@ -287,12 +287,14 @@ pub(crate) fn apply_config_change(
     value: JsonValue,
     source: ConfigChangeSource,
 ) -> Result<JsonValue, ConfigSetError> {
+    let (defaults_val, ui_doc) = {
+        let src = vm.config_source.read().unwrap_or_else(|e| e.into_inner());
+        (get_dotted(&src.defaults, key).cloned(), src.ui.clone())
+    };
     let value = if value.is_null() {
-        get_dotted(&vm.config_source.defaults, key)
-            .cloned()
-            .unwrap_or(JsonValue::Null)
+        defaults_val.unwrap_or(JsonValue::Null)
     } else {
-        match vm.config_source.ui.as_deref() {
+        match ui_doc.as_deref() {
             Some(doc) => match doc.coerce_user_value(key, &value) {
                 Ok(v) => v,
                 Err(ConfigValueError::UnknownKey(_)) => value,
@@ -315,7 +317,9 @@ pub(crate) fn apply_config_change(
         }
         let mut async_diff = None;
         if let Some(ref dir) = shared.config_override_dir {
-            let diff = diff_against_defaults(&guard, &vm.config_source.defaults);
+            let src = vm.config_source.read().unwrap_or_else(|e| e.into_inner());
+            let diff = diff_against_defaults(&guard, &src.defaults);
+            drop(src);
             let coalescer = shared
                 .config_writer
                 .read()
@@ -348,21 +352,23 @@ pub(crate) fn apply_config_change(
     Ok(value)
 }
 
-/// Replaces `vm`'s effective config with `fresh` and emits one event per changed key.
+/// Replaces `vm`'s effective config with `fresh`, emits one event per changed key, and returns
+/// the number of changed keys.
 pub(crate) fn replace_config(
     shared: &HostShared,
     vm: &ModVmHandle,
     fresh: JsonMap<String, JsonValue>,
     source: ConfigChangeSource,
-) {
+) -> usize {
     let (before, changed) = {
         let mut guard = vm.config.write().unwrap_or_else(|e| e.into_inner());
         let changed = changed_leaf_keys(&guard, &fresh);
         let before = std::mem::replace(&mut *guard, fresh);
         (before, changed)
     };
-    if changed.is_empty() {
-        return;
+    let count = changed.len();
+    if count == 0 {
+        return 0;
     }
     let after = vm.config.read().unwrap_or_else(|e| e.into_inner()).clone();
     for key in changed {
@@ -372,6 +378,7 @@ pub(crate) fn replace_config(
             .unwrap_or(JsonValue::Null);
         emit_change(shared, &vm.mod_id, &key, &new, &old, source);
     }
+    count
 }
 
 fn emit_change(

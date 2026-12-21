@@ -11,6 +11,11 @@
     "operations"
   ],
   "properties": {
+    "$schema": {
+      "type": "string",
+      "maxLength": 1024,
+      "description": "Optional JSON Schema URI for editor IntelliSense."
+    },
     "schema_version": {
       "type": "integer",
       "const": 1,
@@ -161,6 +166,13 @@
         }
       ]
     },
+    "configKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*$",
+      "description": "Dotted key path in the mod's merged TOML config (e.g. \"general.enabled\" or \"economy.iron_sword_price_multiplier\")."
+    },
     "whenGuard": {
       "type": "object",
       "additionalProperties": false,
@@ -195,6 +207,25 @@
             }
           },
           "description": "True when the attribute matched by keyedPath currently equals value."
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "key"
+          ],
+          "properties": {
+            "key": {
+              "$ref": "#/$defs/configKey"
+            },
+            "equals": {
+              "$ref": "#/$defs/scalarOrVec3"
+            },
+            "not_equals": {
+              "$ref": "#/$defs/scalarOrVec3"
+            }
+          },
+          "description": "True when the mod's merged TOML config setting at `key` satisfies `equals` / `not_equals`, or is truthy when neither is specified."
         },
         "all": {
           "type": "array",
@@ -249,7 +280,11 @@
           "description": "Attribute-keyed selector path identifying target node(s) or attribute(s)."
         },
         "value": {
-          "description": "Operation payload; shape is enforced per op (scalarOrVec3 for set/set_if_default, numericOrVec3 for add/multiply, dataNode for append/prepend/insert_*/upsert, non-empty attrMap for merge_attrs, disallowed for clamp/remove)."
+          "description": "Operation payload; shape is enforced per op (scalarOrVec3 for set/set_if_default, numericOrVec3 for add/multiply, dataNode for append/prepend/insert_*/upsert, non-empty attrMap for merge_attrs, disallowed for clamp/remove). When `value_from_config` is also set, `value` acts as the fallback default."
+        },
+        "value_from_config": {
+          "$ref": "#/$defs/configKey",
+          "description": "Optional dotted key in this mod's merged TOML config (config.defaults.toml + _config/<mod_id>.toml) overriding `value` for set, set_if_default, add, or multiply."
         },
         "min": {
           "type": "number",
@@ -388,6 +423,7 @@
             ],
             "properties": {
               "value": false,
+              "value_from_config": false,
               "min": {
                 "type": "number"
               },
@@ -422,6 +458,7 @@
               "value": {
                 "$ref": "#/$defs/dataNode"
               },
+              "value_from_config": false,
               "min": false,
               "max": false
             }
@@ -453,6 +490,7 @@
                   }
                 ]
               },
+              "value_from_config": false,
               "min": false,
               "max": false
             }
@@ -472,6 +510,7 @@
           "then": {
             "properties": {
               "value": false,
+              "value_from_config": false,
               "min": false,
               "max": false
             }

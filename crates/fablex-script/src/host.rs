@@ -221,6 +221,16 @@ impl ScriptHost {
             .unwrap_or_else(|e| e.into_inner()) = registry;
     }
 
+    /// Returns the currently installed content registry, if any.
+    #[must_use]
+    pub fn content(&self) -> Option<Arc<fablex_scene::ContentRegistry>> {
+        self.shared
+            .content
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// Installs the overlay window registry behind `fablex.ui` (Lua mod windows).
     ///
     /// Call before loading mods. Without one, `fablex.ui.is_available()` is `false` and
@@ -892,13 +902,15 @@ impl ScriptHost {
             handles: Mutex::new(ModOwnedHandles::default()),
             pending_unref: Arc::new(AtomicBool::new(false)),
             config: RwLock::new(config_map),
-            config_source: crate::mod_config::ModConfigSource::load_with_locale(
+            config_source: RwLock::new(crate::mod_config::ModConfigSource::load_with_locale(
                 spec.mod_dir.as_deref(),
                 ui_locale.as_deref(),
-            ),
+            )),
             scheduler: Mutex::new(crate::scheduler::ModScheduler::default()),
             loading: AtomicBool::new(true),
             ui_windows: Mutex::new(Vec::new()),
+            keybind_handlers: Mutex::new(Vec::new()),
+            next_keybind_handle: AtomicU64::new(1),
         });
 
         if let Err(err) = install_fablex_bindings(&vm, &self.shared) {
@@ -1872,14 +1884,17 @@ impl ScriptHost {
             .values()
             .filter(|vm| vm.alive.load(Ordering::Acquire))
             .filter_map(|vm| {
-                let ui = vm.config_source.ui.clone()?;
+                let src = vm.config_source.read().unwrap_or_else(|e| e.into_inner());
+                let ui = src.ui.clone()?;
+                let defaults = src.defaults.clone();
+                drop(src);
                 Some((
                     vm.load_order_index,
                     crate::mod_config::ModSettings {
                         mod_id: vm.mod_id.clone(),
                         name: vm.manifest.name.clone(),
                         ui,
-                        defaults: vm.config_source.defaults.clone(),
+                        defaults,
                         values: vm.config.read().unwrap_or_else(|e| e.into_inner()).clone(),
                     },
                 ))
@@ -1889,6 +1904,198 @@ impl ScriptHost {
         out.into_iter().map(|(_, m)| m).collect()
     }
 
+    /// Re-reads `config.defaults.toml`, `config.ui.toml`, and `_config/<mod_id>.toml` for a
+    /// live mod in place without tearing down its Lua VM, firing `fablex.config.on_change` for
+    /// every key that changed. Returns the number of changed leaf keys.
+    #[allow(clippy::result_large_err)]
+    pub fn reload_mod_config(&self, mod_id: &str) -> Result<usize, Diagnostic> {
+        let vm = self
+            .vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .filter(|vm| vm.alive.load(Ordering::Acquire))
+            .cloned()
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    ErrorCode::FxE401,
+                    Severity::Error,
+                    format!("Cannot reload config for unknown or inactive mod '{mod_id}'"),
+                    vec![mod_id.to_owned()],
+                    format!("Mod '{mod_id}' is not active in ScriptHost."),
+                    "Load the mod before reloading its configuration.",
+                )
+            })?;
+        let loaded = load_effective_config_map(
+            vm.mod_dir.as_deref(),
+            self.shared.config_override_dir.as_deref(),
+            &vm.mod_id,
+        )
+        .map_err(|err| {
+            Diagnostic::new(
+                ErrorCode::FxE401,
+                Severity::Error,
+                format!("Failed to reload config for '{mod_id}'"),
+                vec![mod_id.to_owned()],
+                format!("Could not parse config TOML: {err}"),
+                "Fix the syntax error in config.defaults.toml or _config/<mod_id>.toml.",
+            )
+        })?;
+        let locale = self
+            .shared
+            .ui_locale
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let fresh_source = crate::mod_config::ModConfigSource::load_with_locale(
+            vm.mod_dir.as_deref(),
+            locale.as_deref(),
+        );
+        *vm.config_source.write().unwrap_or_else(|e| e.into_inner()) = fresh_source;
+        let changed = crate::mod_config::replace_config(
+            &self.shared,
+            &vm,
+            loaded,
+            crate::mod_config::ConfigChangeSource::Reload,
+        );
+        Ok(changed)
+    }
+
+    /// Re-reads `config.ui.toml` (plus its active locale overlay) for a live mod without
+    /// touching its Lua VM state. Returns `true` when the mod is active and refreshed.
+    pub fn reload_mod_config_ui(&self, mod_id: &str) -> bool {
+        let Some(vm) = self
+            .vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .filter(|vm| vm.alive.load(Ordering::Acquire))
+            .cloned()
+        else {
+            return false;
+        };
+        let locale = self
+            .shared
+            .ui_locale
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let fresh_source = crate::mod_config::ModConfigSource::load_with_locale(
+            vm.mod_dir.as_deref(),
+            locale.as_deref(),
+        );
+        *vm.config_source.write().unwrap_or_else(|e| e.into_inner()) = fresh_source;
+        true
+    }
+
+    /// Dispatches a non-captured key press to any active mod whose declared `manifest.keybinds`
+    /// entry (honoring user config overrides) matches `(vk_code, scan, mods)` and has
+    /// registered `fablex.input.on_keybind` handlers. Returns the number of handlers invoked.
+    pub fn dispatch_key_press(
+        &self,
+        vk_code: u16,
+        scan: u16,
+        mods: fablex_sdk::Modifiers,
+    ) -> usize {
+        let mut active_vms: Vec<Arc<ModVmHandle>> = self
+            .vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|vm| vm.alive.load(Ordering::Acquire))
+            .cloned()
+            .collect();
+        active_vms.sort_by(|a, b| {
+            a.load_order_index
+                .cmp(&b.load_order_index)
+                .then_with(|| a.mod_id.cmp(&b.mod_id))
+        });
+
+        let mut invoked = 0usize;
+        for vm in active_vms {
+            if self.mod_status(&vm.mod_id) != Some(ModVmStatus::Active) {
+                continue;
+            }
+            let handlers = vm
+                .keybind_handlers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if handlers.is_empty() {
+                continue;
+            }
+            let weak_vm = Arc::downgrade(&vm);
+            for handler in handlers {
+                let Some(chord) =
+                    crate::bindings::resolve_mod_keybind_chord(&vm, &handler.keybind_id)
+                else {
+                    continue;
+                };
+                if !chord.matches(vk_code, scan, mods) {
+                    continue;
+                }
+                let kb_id = handler.keybind_id.clone();
+                let tok = handler.token;
+                let ran = self.shared.invoke_mod_callback(&weak_vm, |v| {
+                    if let Some(f) = v.lookup_lua_callback(tok) {
+                        f.call::<()>(kb_id)?;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                });
+                if ran == Some(true) {
+                    invoked += 1;
+                }
+            }
+        }
+        invoked
+    }
+
+    /// Triggers all `fablex.input.on_keybind(keybind_id, fn)` handlers registered by `mod_id`
+    /// directly by keybind ID (for offline tests, console tools, and automation).
+    pub fn trigger_keybind(&self, mod_id: &str, keybind_id: &str) -> usize {
+        let Some(vm) = self
+            .vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .filter(|vm| vm.alive.load(Ordering::Acquire))
+            .cloned()
+        else {
+            return 0;
+        };
+        if self.mod_status(&vm.mod_id) != Some(ModVmStatus::Active) {
+            return 0;
+        }
+        let handlers: Vec<_> = vm
+            .keybind_handlers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|h| h.keybind_id == keybind_id)
+            .cloned()
+            .collect();
+        let weak_vm = Arc::downgrade(&vm);
+        let mut invoked = 0usize;
+        for handler in handlers {
+            let kb_id = handler.keybind_id.clone();
+            let tok = handler.token;
+            let ran = self.shared.invoke_mod_callback(&weak_vm, |v| {
+                if let Some(f) = v.lookup_lua_callback(tok) {
+                    f.call::<()>(kb_id)?;
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            });
+            if ran == Some(true) {
+                invoked += 1;
+            }
+        }
+        invoked
+    }
+
     /// Current effective config of `mod_id` (defaults merged with the user override).
     #[must_use]
     pub fn mod_config(&self, mod_id: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
@@ -1896,6 +2103,15 @@ impl ScriptHost {
         let vm = vms.get(mod_id)?;
         let cfg = vm.config.read().unwrap_or_else(|e| e.into_inner()).clone();
         Some(cfg)
+    }
+
+    pub(crate) fn vm_handle(&self, mod_id: &str) -> Option<Arc<ModVmHandle>> {
+        self.vms
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(mod_id)
+            .filter(|vm| vm.alive.load(Ordering::Acquire))
+            .cloned()
     }
 
     /// Sets the active `[ui] locale` (e.g. `"fr"`, `"de"`, `"ja"`) overlaid onto each mod's

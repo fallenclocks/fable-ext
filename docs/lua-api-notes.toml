@@ -1209,3 +1209,35 @@ example = '''
 local out = fablex.act.register_interact_prompt("fable:notice_board_01", "Read Notices")
 fablex.log.info("register_interact_prompt: " .. out.status)
 '''
+
+# fablex.input ---------------------------------------------------------------------------------
+
+["fablex.input.on_keybind"]
+errors = "Raises an error if `id` is not declared in `manifest.json` `keybinds`, if `fn` is not a function, or if called inside a pure pipeline phase."
+run = false
+example = '''
+-- Requires `"keybinds": [{ "id": "toggle_hud", "label": "Toggle HUD", "default_key": "F6" }]` in manifest.json.
+local handle = fablex.input.on_keybind("toggle_hud", function(id)
+  fablex.log.info("triggered keybind: " .. id)
+end)
+'''
+
+["fablex.input.off_keybind"]
+example = '''
+local removed = fablex.input.off_keybind(999)
+fablex.log.info("removed: " .. tostring(removed))
+'''
+
+["fablex.input.keybind_label"]
+example = '''
+local label = fablex.input.keybind_label("toggle_hud")
+fablex.log.info("binding: " .. tostring(label or "unbound"))
+'''
+
+["fablex.input.list_keybinds"]
+example = '''
+for _, kb in ipairs(fablex.input.list_keybinds()) do
+  fablex.log.info(kb.id .. " = " .. tostring(kb.chord or "unbound"))
+end
+'''
+

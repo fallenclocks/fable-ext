@@ -53,8 +53,9 @@ pub use config_path::{
     changed_leaf_keys, diff_against_defaults, get_dotted, set_dotted, ConfigPathError,
 };
 pub use config_ui::{
-    locale_candidates, ConfigUiDocument, ConfigUiError, ConfigUiIssue, ConfigUiLocale,
-    ConfigValueError, Setting, SettingKind, CONFIG_UI_FILE_NAME, CONFIG_UI_SCHEMA_VERSION,
+    format_color_hex, locale_candidates, parse_color_rgba, ConfigUiDocument, ConfigUiError,
+    ConfigUiIssue, ConfigUiLocale, ConfigValueError, Setting, SettingKind, VisibleWhen,
+    CONFIG_UI_FILE_NAME, CONFIG_UI_SCHEMA_VERSION,
 };
 pub use cosave::{
     cosave_path_for_save, crc32_ieee, validate_cosave_slug, validate_namespaced_key, ActorCoSave,
@@ -87,7 +88,9 @@ pub use fablex_abi::{
 };
 pub use ffi::MAX_HOST_BUFFER_BYTES;
 pub use field::{FieldOffset, FieldScalar};
-pub use host::{HostActorCoSave, HostApi, HostCoSave, KeptHost, MIN_BASE_HOST_API_SIZE};
+pub use host::{
+    EventSubscriptionGuard, HostActorCoSave, HostApi, HostCoSave, KeptHost, MIN_BASE_HOST_API_SIZE,
+};
 pub use interop::InterfaceHandler;
 pub use keybind::{KeybindDescriptor, KeybindError, Modifiers};
 pub use leases::{LeaseEvent, LeaseGuard, LeasePriority, LeaseSpec};
@@ -97,7 +100,9 @@ pub use pairing::{
     unix_now_ms, CoSaveMeta, Finalize, Pairing, PairingInputs, PairingState, SaveHash,
     DEFAULT_CLOCK_SLACK_MS, DEFAULT_MAX_SAVE_DELAY_MS,
 };
-pub use pipelines::{NativePipelineHandle, PipelineDecision, PipelineEval, PipelinePhase};
+pub use pipelines::{
+    NativePipelineGuard, NativePipelineHandle, PipelineDecision, PipelineEval, PipelinePhase,
+};
 pub use plugin::FablexPlugin;
 
 /// Internal macro support items — NOT part of the public API contract.

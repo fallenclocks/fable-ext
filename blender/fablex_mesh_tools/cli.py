@@ -216,6 +216,42 @@ def layouts(exe: str) -> list[dict]:
     return _json_or_error(_run(exe, ["mesh", "layouts", "--json"], timeout=30), "fablex mesh layouts")
 
 
+def parse_fits(raw: str) -> list[str]:
+    """Splits comma/whitespace-separated body family IDs, preserving order without duplicates."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for part in re.split(r"[\s,]+", raw.strip()):
+        if part and part not in seen:
+            seen.add(part)
+            out.append(part)
+    return out
+
+
+def layout_enum_items(raw_layouts: list[dict] | None) -> list[tuple[str, str, str]]:
+    """Converts `fablex mesh layouts --json` output into Blender EnumProperty items."""
+    items: list[tuple[str, str, str]] = [
+        ("GAME", "Game layout", "The game's default layout (auto-selected by fablex)"),
+    ]
+    seen = {"GAME"}
+    source = raw_layouts if raw_layouts else [
+        {
+            "id": "synthetic-v1",
+            "summary": "Test layout: checks the whole pipeline, the game cannot load it",
+            "loads_in_game": False,
+        }
+    ]
+    for entry in source:
+        lid = str(entry.get("id", "")).strip()
+        if not lid or lid in seen:
+            continue
+        seen.add(lid)
+        loads = bool(entry.get("loads_in_game"))
+        label = lid if loads else f"{lid} (test)"
+        summary = str(entry.get("summary", ""))
+        items.append((lid, label, summary))
+    return items
+
+
 def write_sidecar(path: str, data: dict) -> None:
     """Writes a `<name>.fablex.json` sidecar (schema 1), leaving out empty values."""
     clean = {"schema": 1}

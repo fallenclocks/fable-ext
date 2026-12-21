@@ -134,6 +134,44 @@ impl SchemaKind {
             Self::QuestGraph => "schemas/quest_graph.schema.json",
         }
     }
+
+    /// Returns just the base filename (e.g. `manifest.schema.json`).
+    #[must_use]
+    pub const fn short_file_name(self) -> &'static str {
+        match self {
+            Self::Manifest => "manifest.schema.json",
+            Self::Patch => "patch.schema.json",
+            Self::LoadOrder => "load_order.schema.json",
+            Self::ConfigUi => "config_ui.schema.json",
+            Self::MeshInfo => "mesh_info.schema.json",
+            Self::MeshSurvey => "mesh_survey.schema.json",
+            Self::MeshSidecar => "mesh_sidecar.schema.json",
+            Self::ExtraBones => "extra_bones.schema.json",
+            Self::CharacterTags => "character_tags.schema.json",
+            Self::CharacterBodies => "character_bodies.schema.json",
+            Self::CharacterMorphs => "character_morphs.schema.json",
+            Self::CharacterExclusions => "character_exclusions.schema.json",
+            Self::Content => "content.schema.json",
+            Self::SpatialDelta => "spatial_delta.schema.json",
+            Self::QuestGraph => "quest_graph.schema.json",
+        }
+    }
+
+    /// Mod-authoring schemas bundled into `<mod>/.fablex/schemas/` by `fablex new` and `fablex sync-sdk`.
+    pub const MOD_AUTHOR_SCHEMAS: &'static [Self] = &[
+        Self::Manifest,
+        Self::Patch,
+        Self::ConfigUi,
+        Self::Content,
+        Self::MeshSidecar,
+        Self::ExtraBones,
+        Self::CharacterTags,
+        Self::CharacterBodies,
+        Self::CharacterMorphs,
+        Self::CharacterExclusions,
+        Self::SpatialDelta,
+        Self::QuestGraph,
+    ];
 }
 
 /// Compiled Draft 2020-12 validator bundle for all FableExt schemas.

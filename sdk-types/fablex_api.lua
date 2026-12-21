@@ -863,6 +863,43 @@ function FablexLeases.available(kind) end
 ---@return FablexLeaseInfo[]
 function FablexLeases.mine() end
 
+---@class FablexKeybindInfo
+---@field id string Keybind identifier from `manifest.json` `keybinds`
+---@field label string Human-readable display label
+---@field chord? string Currently active key chord (user override or default)
+---@field default_chord? string Default chord declared in `manifest.json`
+---@field allow_gamepad_chord boolean Whether gamepad chords are permitted
+
+---@class FablexInput
+local FablexInput = {}
+
+---Subscribes `fn` to a keybind declared in this mod's `manifest.json` `keybinds` array.
+---Fires on the frame thread whenever the player presses the bound chord while the
+---overlay is not capturing keyboard input, respecting overrides in `keybinds.<id>`.
+--- Stability: Preview until verified in game (see stability policy).
+---@param id string Keybind ID declared in `manifest.json`
+---@param fn fun(id: string)
+---@return integer handle pass to `fablex.input.off_keybind`
+function FablexInput.on_keybind(id, fn) end
+
+---Unregisters a handler returned by `fablex.input.on_keybind`.
+--- Stability: Preview until verified in game (see stability policy).
+---@param handle integer
+---@return boolean removed
+function FablexInput.off_keybind(handle) end
+
+---Returns the active chord label (for example `"Ctrl+F6"`) for one of this mod's keybinds,
+---or `nil` if the keybind is unbound or undeclared.
+--- Stability: Preview until verified in game (see stability policy).
+---@param id string
+---@return string?
+function FablexInput.keybind_label(id) end
+
+---Lists every keybind declared in this mod's `manifest.json`, with its active chord.
+--- Stability: Preview until verified in game (see stability policy).
+---@return FablexKeybindInfo[]
+function FablexInput.list_keybinds() end
+
 ---@class FablexDomains
 ---@field character FablexCharacterDomain?
 ---@field ui FablexUiDomain?
@@ -882,11 +919,20 @@ local FablexDomains = {}
 ---@field domains FablexDomains
 ---@field addr FablexAddr
 ---@field interop FablexInterop
+---@field contracts FablexContracts
+---@field act FablexAct
 ---@field actors FablexActors
 ---@field tags FablexTags
 ---@field bodies FablexBodies
 ---@field morphs FablexMorphs
 ---@field leases FablexLeases
+---@field input FablexInput
+---@field ui FablexUi
+---@field content FablexContent
+---@field player FablexPlayer
+---@field inventory FablexInventory
+---@field stats FablexStats
+---@field world FablexWorld
 fablex = {}
 fablex.log = FablexLog
 fablex.mod = FablexModInfo
@@ -902,6 +948,7 @@ fablex.tags = FablexTags
 fablex.bodies = FablexBodies
 fablex.morphs = FablexMorphs
 fablex.leases = FablexLeases
+fablex.input = FablexInput
 
 ---True when the running engine bridge offers capability `name`
 ---(for example "core.interop", "cosave.actor", "actors.identity").
@@ -1146,11 +1193,6 @@ function FablexWorld.time_of_day() end
 ---@return integer subscription_id
 function FablexWorld.on_time_skipped(fn) end
 
----@class FablexApi
----@field player FablexPlayer
----@field inventory FablexInventory
----@field stats FablexStats
----@field world FablexWorld
 fablex.player = FablexPlayer
 fablex.inventory = FablexInventory
 fablex.stats = FablexStats
@@ -1178,20 +1220,35 @@ function FablexUi.is_available() end
 ---@field size? number[] {width, height} as fractions of the screen (default {0.3, 0.5})
 ---@field pos? number[] {x, y} of the top-left corner as fractions of the screen
 
+---@class FablexTabSpec
+---@field label string Tab title
+---@field widgets FablexWidget[] Widgets shown while this tab is selected
+
 ---@class FablexWidget
----@field type "label"|"button"|"checkbox"|"slider"|"combo"|"separator"
+---@field type "label"|"button"|"selectable"|"checkbox"|"slider"|"combo"|"input_text"|"separator"|"same_line"|"collapsing_header"|"tab_bar"|"child"
 ---@field id? string Needed for win:get and win:set, and to keep a value across set_widgets calls
 ---@field label? string Text next to the control (labels use `text`)
 ---@field text? string Text of a label
+---@field color? string|number[] Optional label color ("#RRGGBB", "#RRGGBBAA", or {r, g, b[, a]} in 0..1)
 ---@field tooltip? string Shown while the mouse is over the widget
 ---@field disabled? boolean Greyed out and not clickable
----@field value? boolean|number Checkbox state, slider value, or combo item number (from 1)
+---@field value? boolean|number|string Checkbox/selectable state, slider value, combo item number (from 1), or input_text string
+---@field selected? boolean Highlight state for selectable rows
+---@field hint? string Placeholder text for input_text
+---@field enter_returns_true? boolean Report Enter as submitted for input_text (default true)
+---@field read_only? boolean Prevent editing for input_text
+---@field width? number Optional width in pixels for input_text or child regions
+---@field height? number Optional height in pixels for child regions (default 160)
+---@field border? boolean Draw a border around child regions (default true)
+---@field default_open? boolean Whether a collapsing_header starts expanded (default true)
+---@field widgets? FablexWidget[] Child widgets for collapsing_header or child containers
+---@field tabs? FablexTabSpec[] Tab definitions for tab_bar containers
 ---@field min? number Slider minimum
 ---@field max? number Slider maximum
 ---@field integer? boolean Slider moves in whole numbers
 ---@field items? string[] Combo choices
----@field on_click? fun() Button callback
----@field on_change? fun(value: any, item?: string) Checkbox, slider (when released) or combo callback
+---@field on_click? fun() Button or selectable callback
+---@field on_change? fun(value: any, extra?: any) Checkbox, slider (when released), combo `(index, item)`, or input_text `(text, submitted)` callback
 
 ---A window created with fablex.ui.create_window.
 ---@class FablexWindow
@@ -1206,14 +1263,14 @@ local FablexWindow = {}
 ---@param widgets FablexWidget[]
 function FablexWindow:set_widgets(widgets) end
 
----Current value of the widget with this id (label text, checkbox state, slider value,
----combo item number), or nil.
+---Current value of the widget with this id (label/input_text string, checkbox/selectable state,
+---slider value, combo item number), or nil. Searches inside containers too.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@return any
 function FablexWindow:get(id) end
 
----Sets a widget's value without calling its on_change.
+---Sets a widget's value without calling its on_change. Searches inside containers too.
 --- Stability: Preview until verified in game (see stability policy).
 ---@param id string
 ---@param value any
@@ -1248,8 +1305,6 @@ function FablexWindow:destroy() end
 ---@return FablexWindow
 function FablexUi.create_window(spec) end
 
----@class FablexApi
----@field ui FablexUi
 fablex.ui = FablexUi
 
 ---New items that mods declare in content/*.json. Records are read-only. Every mod
@@ -1292,8 +1347,6 @@ function FablexContent.list(filter) end
 ---@return any
 function FablexContent.ext(id, key) end
 
----@class FablexApi
----@field content FablexContent
 fablex.content = FablexContent
 
 ---@class FablexPipelineClamp

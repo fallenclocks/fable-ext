@@ -1253,6 +1253,7 @@ pub(crate) fn should_exclude_relative(rel: &Path) -> bool {
                 | "src"
                 | "include"
                 | "tests"
+                | "fomod.toml"
                 | "AGENTS.md"
                 | "CLAUDE.md"
         ) {

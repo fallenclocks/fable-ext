@@ -91,6 +91,37 @@
         }
       }
     },
+    "visibleWhen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key"
+      ],
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/configKey"
+        },
+        "equals": {
+          "type": [
+            "boolean",
+            "integer",
+            "number",
+            "string"
+          ],
+          "description": "Show when the referenced config key equals this value."
+        },
+        "not_equals": {
+          "type": [
+            "boolean",
+            "integer",
+            "number",
+            "string"
+          ],
+          "description": "Show when the referenced config key does not equal this value."
+        }
+      },
+      "description": "Conditional visibility guard evaluated against the mod's effective config values. Omit equals/not_equals to test truthiness."
+    },
     "section": {
       "type": "object",
       "additionalProperties": false,
@@ -108,6 +139,9 @@
         },
         "description": {
           "$ref": "#/$defs/tooltip"
+        },
+        "visible_when": {
+          "$ref": "#/$defs/visibleWhen"
         },
         "settings": {
           "type": "array",
@@ -138,6 +172,9 @@
         },
         {
           "$ref": "#/$defs/keybindSetting"
+        },
+        {
+          "$ref": "#/$defs/colorSetting"
         }
       ]
     },
@@ -167,6 +204,9 @@
           "type": "boolean",
           "default": false,
           "description": "True when a change only takes effect after restarting the game."
+        },
+        "visible_when": {
+          "$ref": "#/$defs/visibleWhen"
         }
       }
     },
@@ -197,6 +237,9 @@
         "requires_restart": {
           "type": "boolean",
           "default": false
+        },
+        "visible_when": {
+          "$ref": "#/$defs/visibleWhen"
         },
         "min": {
           "type": "integer"
@@ -239,6 +282,9 @@
           "type": "boolean",
           "default": false
         },
+        "visible_when": {
+          "$ref": "#/$defs/visibleWhen"
+        },
         "min": {
           "type": "number"
         },
@@ -278,6 +324,9 @@
         "requires_restart": {
           "type": "boolean",
           "default": false
+        },
+        "visible_when": {
+          "$ref": "#/$defs/visibleWhen"
         },
         "options": {
           "type": "array",
@@ -331,6 +380,9 @@
           "type": "boolean",
           "default": false
         },
+        "visible_when": {
+          "$ref": "#/$defs/visibleWhen"
+        },
         "max_length": {
           "type": "integer",
           "minimum": 1,
@@ -365,6 +417,45 @@
         "requires_restart": {
           "type": "boolean",
           "default": false
+        },
+        "visible_when": {
+          "$ref": "#/$defs/visibleWhen"
+        }
+      }
+    },
+    "colorSetting": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "key",
+        "label"
+      ],
+      "properties": {
+        "type": {
+          "const": "color",
+          "description": "RGBA color picker; the config value is '#RRGGBB', '#RRGGBBAA', or an array of 3-4 normalized channel numbers [r, g, b, a] in 0..=1."
+        },
+        "key": {
+          "$ref": "#/$defs/configKey"
+        },
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "tooltip": {
+          "$ref": "#/$defs/tooltip"
+        },
+        "requires_restart": {
+          "type": "boolean",
+          "default": false
+        },
+        "visible_when": {
+          "$ref": "#/$defs/visibleWhen"
+        },
+        "alpha": {
+          "type": "boolean",
+          "default": true,
+          "description": "Allow editing the alpha channel (defaults to true)."
         }
       }
     }
