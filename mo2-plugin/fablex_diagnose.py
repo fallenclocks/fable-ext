@@ -178,6 +178,11 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
         return (game_dir, mods_dir, overwrite_dir)
 
     def _find_fablex_binary(self, game_dir: Path | None, mods_dir: Path | None) -> Path | None:
+        # Security boundary: never auto-execute binaries from mod-writable folders
+        # (`FableExtMods/_bin` or `<game_dir>`) because a downloaded mod could drop
+        # a spoofed `fablex.exe` there. Match `vortex-extension/lib/check.js`: resolve
+        # only the explicit plugin setting, `FABLEX_BIN`, or `PATH`.
+        _ = (game_dir, mods_dir)
         explicit = str(self._get_setting("fablex_cli_path", "")).strip()
         if explicit:
             candidate = Path(explicit)
@@ -191,18 +196,6 @@ class FablexDiagnose(mobase.IPlugin, mobase.IPluginDiagnose):  # type: ignore[mi
                 return candidate
 
         exe_names = ("fablex.exe", "fablex") if sys.platform == "win32" else ("fablex", "fablex.exe")
-        search_dirs: list[Path] = []
-        if mods_dir is not None:
-            search_dirs.append(mods_dir / "_bin")
-        if game_dir is not None:
-            search_dirs.append(game_dir)
-
-        for folder in search_dirs:
-            for exe_name in exe_names:
-                candidate = folder / exe_name
-                if candidate.is_file():
-                    return candidate
-
         for exe_name in exe_names:
             found = shutil.which(exe_name)
             if found:

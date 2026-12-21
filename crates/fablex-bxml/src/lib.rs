@@ -36,7 +36,7 @@ pub fn check_mods_dir(
     check_mods_dir_with_discovery(mods_dir, opts, |_| {})
 }
 
-/// Checks authored BXML layers and reports installed candidates before load-order filtering.
+/// Checks authored BXML and `.str` layers and reports installed candidates before load-order filtering.
 #[must_use]
 pub fn check_mods_dir_with_discovery(
     mods_dir: &std::path::Path,
@@ -47,19 +47,24 @@ pub fn check_mods_dir_with_discovery(
         mods_dir,
         opts,
         |target, path| {
-            target
-                .to_ascii_lowercase()
-                .ends_with(".bxml")
-                .then(|| decode_asset(mods_dir, path))
+            let lower = target.to_ascii_lowercase();
+            if lower.ends_with(".bxml") {
+                Some(decode_bxml_asset(mods_dir, path))
+            } else if lower.ends_with(".str") {
+                Some(decode_str_asset(mods_dir, path))
+            } else {
+                None
+            }
         },
         observe,
     )
 }
 
-fn decode_asset(
+fn read_regular_mod_asset(
     mods_dir: &std::path::Path,
     path: &std::path::Path,
-) -> Result<fablex_scene::check::AuthoredBase, String> {
+    kind_label: &str,
+) -> Result<Vec<u8>, String> {
     // A linked assets/ root could otherwise turn an external file into a cache input.
     // Discovery canonicalizes the root for single-mod checks such as `fablex check .`.
     let mut current = if path.starts_with(mods_dir) {
@@ -88,7 +93,7 @@ fn decode_asset(
     let metadata = path.symlink_metadata().map_err(|e| e.to_string())?;
     if !metadata.is_file() || metadata.len() > LIMIT {
         return Err(format!(
-            "Expected a regular BXML file of at most {LIMIT} bytes"
+            "Expected a regular {kind_label} file of at most {LIMIT} bytes"
         ));
     }
     let mut bytes = Vec::new();
@@ -96,8 +101,16 @@ fn decode_asset(
         .and_then(|file| file.take(LIMIT + 1).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > LIMIT {
-        return Err(format!("BXML input exceeds {LIMIT} bytes"));
+        return Err(format!("{kind_label} input exceeds {LIMIT} bytes"));
     }
+    Ok(bytes)
+}
+
+fn decode_bxml_asset(
+    mods_dir: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<fablex_scene::check::AuthoredBase, String> {
+    let bytes = read_regular_mod_asset(mods_dir, path, "BXML")?;
     let base = BxmlDocument::from_bytes(&bytes).map_err(|e| e.to_string())?;
     Ok(fablex_scene::check::AuthoredBase {
         document: bxml_to_data_document(&base).map_err(|e| e.to_string())?,
@@ -107,6 +120,113 @@ fn decode_asset(
                 .map_err(|e| e.to_string())
         }),
     })
+}
+
+fn decode_str_asset(
+    mods_dir: &std::path::Path,
+    path: &std::path::Path,
+) -> Result<fablex_scene::check::AuthoredBase, String> {
+    let bytes = read_regular_mod_asset(mods_dir, path, "STR")?;
+    let base = forzatech_formats::StrTable::from_bytes(&bytes).map_err(|e| e.to_string())?;
+    let encoding = match base.dialect {
+        forzatech_formats::StrFormatKind::FstrUtf8 => forzatech_formats::StrEncoding::Utf8,
+        forzatech_formats::StrFormatKind::FstrUtf16Le => forzatech_formats::StrEncoding::Utf16Le,
+        other => {
+            return Err(format!(
+                "Authored .str patching supports canonical FSTR tables; got {other:?}"
+            ))
+        }
+    };
+    let document = str_table_to_data_document(&base);
+    Ok(fablex_scene::check::AuthoredBase {
+        document,
+        encode: Box::new(move |doc| {
+            data_to_str_table(doc, encoding)
+                .and_then(|tbl| tbl.to_bytes(encoding).map_err(|e| e.to_string()))
+        }),
+    })
+}
+
+/// Converts a [`forzatech_formats::StrTable`] into a `Strings/String[@id='...']/@text` [`DataDocument`].
+#[must_use]
+pub fn str_table_to_data_document(table: &forzatech_formats::StrTable) -> DataDocument {
+    let mut root = DataNode::new("Strings");
+    for entry in &table.entries {
+        let key = entry
+            .key
+            .clone()
+            .unwrap_or_else(|| format!("0x{:016x}", entry.key_hash));
+        let mut node = DataNode::new("String");
+        node.attributes
+            .insert("id".to_owned(), TypedValue::String(key));
+        node.attributes
+            .insert("text".to_owned(), TypedValue::String(entry.value.clone()));
+        root.children.push(node);
+    }
+    DataDocument::new(root)
+}
+
+/// Converts a `Strings/String[@id='...']/@text` [`DataDocument`] back into a canonical `FSTR` [`forzatech_formats::StrTable`].
+pub fn data_to_str_table(
+    doc: &DataDocument,
+    encoding: forzatech_formats::StrEncoding,
+) -> Result<forzatech_formats::StrTable, String> {
+    if doc.root.tag != "Strings" {
+        return Err(format!(
+            "expected 'Strings' root element for .str table, found '{}'",
+            doc.root.tag
+        ));
+    }
+    let mut entries = Vec::with_capacity(doc.root.children.len());
+    for child in &doc.root.children {
+        if child.tag != "String" {
+            return Err(format!(
+                "expected 'String' entry inside .str table, found '{}'",
+                child.tag
+            ));
+        }
+        let id = match child.attributes.get("id") {
+            Some(TypedValue::String(s)) => s.clone(),
+            _ => return Err("String entry missing string '@id' attribute".to_owned()),
+        };
+        let text = match child.attributes.get("text") {
+            Some(TypedValue::String(s)) => s.clone(),
+            _ => {
+                return Err(format!(
+                    "String[@id='{id}'] missing string '@text' attribute"
+                ))
+            }
+        };
+        entries.push(forzatech_formats::StrEntry {
+            key_hash: fablex_scene::fnv1a64(&id),
+            key: Some(id),
+            value: text,
+        });
+    }
+    let dialect = match encoding {
+        forzatech_formats::StrEncoding::Utf8 => forzatech_formats::StrFormatKind::FstrUtf8,
+        forzatech_formats::StrEncoding::Utf16Le => forzatech_formats::StrFormatKind::FstrUtf16Le,
+    };
+    Ok(forzatech_formats::StrTable {
+        dialect,
+        version: forzatech_formats::str_table::FSTR_VERSION,
+        entries,
+    })
+}
+
+/// Encodes a `Strings/String[@id='...']/@text` [`DataDocument`] directly into canonical UTF-8
+/// `FSTR` `.str` bytes without requiring callers to depend on `forzatech-formats`.
+pub fn encode_str_table_utf8(doc: &DataDocument) -> Result<Vec<u8>, String> {
+    data_to_str_table(doc, forzatech_formats::StrEncoding::Utf8).and_then(|tbl| {
+        tbl.to_bytes(forzatech_formats::StrEncoding::Utf8)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Decodes raw `.str` bytes into a `Strings/String[@id='...']/@text` [`DataDocument`].
+pub fn decode_str_table_bytes(bytes: &[u8]) -> Result<DataDocument, String> {
+    let tbl = forzatech_formats::StrTable::from_bytes(bytes).map_err(|e| e.to_string())?;
+    Ok(str_table_to_data_document(&tbl))
 }
 
 /// Converts a [`BxmlDocument`] into an engine-agnostic [`DataDocument`] iteratively.
@@ -475,5 +595,136 @@ mod tests {
         node.attributes
             .insert("x".to_owned(), TypedValue::F32(f32::NAN));
         assert!(data_to_bxml_document(&DataDocument::new(node)).is_err());
+    }
+
+    #[test]
+    fn str_table_round_trips_utf8_and_utf16le_through_data_document() {
+        use forzatech_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
+
+        let utf8_table = StrTable {
+            dialect: StrFormatKind::FstrUtf8,
+            version: forzatech_formats::str_table::FSTR_VERSION,
+            entries: vec![
+                StrEntry {
+                    key_hash: fablex_scene::fnv1a64("ui.hero_title"),
+                    key: Some("ui.hero_title".to_owned()),
+                    value: "Hero of Bowerstone".to_owned(),
+                },
+                StrEntry {
+                    key_hash: fablex_scene::fnv1a64("item.guild_seal"),
+                    key: Some("item.guild_seal".to_owned()),
+                    value: "Guild Seal".to_owned(),
+                },
+            ],
+        };
+
+        let data = str_table_to_data_document(&utf8_table);
+        assert_eq!(data.root.tag, "Strings");
+        assert_eq!(data.root.children.len(), 2);
+        assert_eq!(data.root.children[0].tag, "String");
+        assert_eq!(
+            data.root.children[0].attributes.get("id"),
+            Some(&TypedValue::String("ui.hero_title".to_owned()))
+        );
+        assert_eq!(
+            data.root.children[0].attributes.get("text"),
+            Some(&TypedValue::String("Hero of Bowerstone".to_owned()))
+        );
+
+        let rebuilt = data_to_str_table(&data, StrEncoding::Utf8).expect("encode utf8 str");
+        assert_eq!(rebuilt.dialect, StrFormatKind::FstrUtf8);
+        assert_eq!(rebuilt.entries, utf8_table.entries);
+
+        let rebuilt16 = data_to_str_table(&data, StrEncoding::Utf16Le).expect("encode utf16le str");
+        assert_eq!(rebuilt16.dialect, StrFormatKind::FstrUtf16Le);
+        let bytes16 = rebuilt16
+            .to_bytes(StrEncoding::Utf16Le)
+            .expect("serialize utf16le");
+        let parsed16 = StrTable::from_bytes(&bytes16).expect("parse utf16le");
+        assert_eq!(parsed16.dialect, StrFormatKind::FstrUtf16Le);
+        assert_eq!(parsed16.entries, utf8_table.entries);
+    }
+
+    #[test]
+    fn check_mods_dir_patches_authored_str_file() {
+        use forzatech_formats::{StrEncoding, StrEntry, StrFormatKind, StrTable};
+
+        let root =
+            std::env::temp_dir().join(format!("fablex_bxml_str_patch_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mod_dir = root.join("locale_mod");
+        std::fs::create_dir_all(mod_dir.join("assets").join("text")).unwrap();
+        std::fs::create_dir_all(mod_dir.join("patches")).unwrap();
+
+        std::fs::write(
+            mod_dir.join("manifest.json"),
+            r#"{
+              "schema_version": 1,
+              "mod_id": "locale_mod",
+              "name": "Locale Mod",
+              "version": "1.0.0",
+              "tiers": {
+                "patches": ["patches/rename.patch.json"],
+                "assets": true
+              }
+            }"#,
+        )
+        .unwrap();
+
+        let base = StrTable {
+            dialect: StrFormatKind::FstrUtf8,
+            version: forzatech_formats::str_table::FSTR_VERSION,
+            entries: vec![StrEntry {
+                key_hash: fablex_scene::fnv1a64("title.default"),
+                key: Some("title.default".to_owned()),
+                value: "Chicken Chaser".to_owned(),
+            }],
+        };
+        std::fs::write(
+            mod_dir.join("assets").join("text").join("en.str"),
+            base.to_bytes(StrEncoding::Utf8).unwrap(),
+        )
+        .unwrap();
+
+        std::fs::write(
+            mod_dir.join("patches").join("rename.patch.json"),
+            r#"{
+              "schema_version": 1,
+              "target": "text/en.str",
+              "operations": [
+                {
+                  "op": "set",
+                  "path": "Strings/String[@id='title.default']/@text",
+                  "value": "Arseface"
+                }
+              ]
+            }"#,
+        )
+        .unwrap();
+
+        let outcome = check_mods_dir(&root, &fablex_scene::SceneCheckOptions::default());
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            outcome.report.ok,
+            "diagnostics: {:?}",
+            outcome.report.diagnostics
+        );
+        let (_, patched_doc) = outcome
+            .patched_documents
+            .iter()
+            .find(|(k, _)| k.as_str() == "text/en.str")
+            .expect("patched .str document present");
+        let parsed = data_to_str_table(patched_doc, StrEncoding::Utf8).expect("valid patched FSTR");
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries[0].key.as_deref(), Some("title.default"));
+        assert_eq!(parsed.entries[0].value, "Arseface");
+        assert!(
+            outcome
+                .vfs
+                .active_overrides()
+                .iter()
+                .any(|l| l.vpath.as_str() == "text/en.str"),
+            "expected patched .str layer mounted in VFS"
+        );
     }
 }

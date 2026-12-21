@@ -606,6 +606,10 @@ pub(crate) fn create_sandboxed_lua(
     for forbidden in ["io", "os", "debug", "dofile", "loadfile"] {
         globals.raw_set(forbidden, Value::Nil)?;
     }
+    // Strip `string.dump`: binary bytecode is forbidden inside the sandbox.
+    if let Ok(string_tbl) = globals.get::<Table>("string") {
+        string_tbl.raw_set("dump", Value::Nil)?;
+    }
 
     // Install deterministic per-mod seeded `math.random` / `math.randomseed` (`F-77`).
     install_seeded_math_random(&lua, session_seed, mod_id)?;
@@ -642,6 +646,10 @@ pub(crate) fn create_sandboxed_lua(
             scripts_root.and_then(|p| std::fs::canonicalize(p).ok());
         let mod_owned = mod_id.to_owned();
         let file_searcher = lua.create_function(move |lua_ref, module_name: String| {
+            use std::io::Read as _;
+            /// Upper bound for a single required Lua module file (4 MiB).
+            const MAX_LUA_MODULE_BYTES: u64 = 4 * 1024 * 1024;
+
             let Some(ref root) = canon_scripts_root else {
                 return Ok(MultiValue::from_vec(vec![Value::String(
                     lua_ref.create_string(format!(
@@ -670,9 +678,27 @@ pub(crate) fn create_sandboxed_lua(
                     "module '{module_name}' escapes scripts/ root of mod '{mod_owned}'"
                 )));
             }
-            let src = std::fs::read_to_string(&canon_file).map_err(|e| {
+            let file = std::fs::File::open(&canon_file).map_err(|e| {
                 LuaError::RuntimeError(format!(
                     "failed reading module '{module_name}' in mod '{mod_owned}': {e}"
+                ))
+            })?;
+            let mut raw = Vec::new();
+            file.take(MAX_LUA_MODULE_BYTES + 1)
+                .read_to_end(&mut raw)
+                .map_err(|e| {
+                    LuaError::RuntimeError(format!(
+                        "failed reading module '{module_name}' in mod '{mod_owned}': {e}"
+                    ))
+                })?;
+            if raw.len() as u64 > MAX_LUA_MODULE_BYTES {
+                return Err(LuaError::RuntimeError(format!(
+                    "module '{module_name}' in mod '{mod_owned}' exceeds maximum size of {MAX_LUA_MODULE_BYTES} bytes"
+                )));
+            }
+            let src = String::from_utf8(raw).map_err(|e| {
+                LuaError::RuntimeError(format!(
+                    "module '{module_name}' in mod '{mod_owned}' is not valid UTF-8: {e}"
                 ))
             })?;
             let chunk_name = format!(
@@ -822,6 +848,9 @@ fn check_quota_after_protected(lua_ref: &Lua, quota: &QuotaState) -> LuaResult<(
             "{QUOTA_SENTINEL}: memory limit ({mem_cap} bytes) exceeded"
         )));
     }
+    if quota.tripped_slow_run.load(Ordering::Acquire) {
+        return Err(quota.slow_run_error());
+    }
     if quota.tripped_instructions.load(Ordering::Acquire)
         || quota.tripped_tick.load(Ordering::Acquire)
     {
@@ -849,7 +878,8 @@ pub(crate) fn activate_memory_limit(lua: &Lua, quota: &QuotaState) -> LuaResult<
 }
 
 /// Sanitizes Lua `require("sub.mod")` module paths to relative `.lua` paths inside
-/// `scripts/`, blocking `..`, leading `/`, backslashes, drive colons, and empty parts.
+/// `scripts/`, blocking `..`, leading `/`, backslashes, drive colons, empty parts,
+/// and Windows reserved device names (`con`, `prn`, `aux`, `nul`, `com1-9`, `lpt1-9`).
 fn sanitize_lua_module_name(name: &str) -> Option<PathBuf> {
     if name.is_empty()
         || name.contains('\0')
@@ -866,6 +896,34 @@ fn sanitize_lua_module_name(name: &str) -> Option<PathBuf> {
     let mut parts = Vec::new();
     for seg in trimmed.split(['.', '/']) {
         if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        let stem = seg.split('.').next().unwrap_or(seg).to_ascii_lowercase();
+        if matches!(
+            stem.as_str(),
+            "con"
+                | "prn"
+                | "aux"
+                | "nul"
+                | "com1"
+                | "com2"
+                | "com3"
+                | "com4"
+                | "com5"
+                | "com6"
+                | "com7"
+                | "com8"
+                | "com9"
+                | "lpt1"
+                | "lpt2"
+                | "lpt3"
+                | "lpt4"
+                | "lpt5"
+                | "lpt6"
+                | "lpt7"
+                | "lpt8"
+                | "lpt9"
+        ) {
             return None;
         }
         parts.push(seg);
@@ -1164,5 +1222,69 @@ fn measure_coroutine_quota_hooks() {
             samples.sort_unstable();
             eprintln!("{tasks} task(s) x {iterations} additions, hook every {step}: median {:?}, p95 {:?}", samples[50], samples[95]);
         }
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn string_dump_is_stripped_from_sandbox() {
+        let quota = Arc::new(QuotaState::new(&LuaLimits::default()));
+        let lua =
+            create_sandboxed_lua("test_mod", None, &quota, DEFAULT_SESSION_SEED).expect("sandbox");
+        let dump_val: Value = lua.load("return string.dump").eval().expect("eval");
+        assert!(matches!(dump_val, Value::Nil), "string.dump must be nil");
+    }
+
+    #[test]
+    fn sanitize_lua_module_name_rejects_windows_reserved_device_names() {
+        assert!(sanitize_lua_module_name("helpers.math").is_some());
+        for bad in [
+            "con", "nul", "prn", "aux", "com1", "lpt9", "sub.nul", "CON.foo",
+        ] {
+            assert!(
+                sanitize_lua_module_name(bad).is_none(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn require_rejects_oversized_lua_module() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let scripts = tmp.path().join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let big = format!("return \"{}\"", "a".repeat(4 * 1024 * 1024 + 64));
+        std::fs::write(scripts.join("huge.lua"), big).unwrap();
+
+        let quota = Arc::new(QuotaState::new(&LuaLimits::default()));
+        let lua = create_sandboxed_lua("test_mod", Some(&scripts), &quota, DEFAULT_SESSION_SEED)
+            .expect("sandbox");
+        let err = lua
+            .load("return require('huge')")
+            .eval::<Value>()
+            .expect_err("oversized module must fail require");
+        assert!(
+            err.to_string().contains("exceeds maximum size"),
+            "expected size limit error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn pcall_does_not_swallow_tripped_slow_run_quota() {
+        let quota = Arc::new(QuotaState::new(&LuaLimits::default()));
+        let lua =
+            create_sandboxed_lua("test_mod", None, &quota, DEFAULT_SESSION_SEED).expect("sandbox");
+        quota.tripped_slow_run.store(true, Ordering::Release);
+        let res = lua
+            .load("return pcall(function() return 1 end)")
+            .eval::<(bool, Value)>();
+        let err = res.expect_err("pcall must re-raise tripped_slow_run");
+        assert!(
+            err.to_string().contains(QUOTA_SENTINEL) && err.to_string().contains("run time limit"),
+            "expected slow-run quota error, got: {err}"
+        );
     }
 }

@@ -62,6 +62,14 @@ fn validate_mod_id_boundary_matrix() {
         "mod with spaces",
         "mod.dot",
         "mod:colon",
+        "con",
+        "prn",
+        "aux",
+        "nul",
+        "com1",
+        "com9",
+        "lpt1",
+        "lpt9",
     ];
     for id in invalid_ids {
         assert!(

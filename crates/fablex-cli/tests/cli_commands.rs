@@ -750,19 +750,24 @@ fn rust_pack_and_dev_omit_only_root_cargo_metadata() {
         ".cargo/config.toml",
         "CaRgO.LoCk",
         ".CARGO/sub/local.toml",
+        "src/lib.rs",
+        "CMakeLists.txt",
+        "include/fablex_sdk.h",
+        ".gitignore",
     ];
     let shipped = [
         "plugins/demo.dll",
-        "src/lib.rs",
         "LICENSE",
         "data/Cargo.toml",
         "data/Cargo.lock",
         "data/.cargo/config.toml",
     ];
-    for name in excluded[2..].iter().chain(&shipped[2..]) {
+    for name in excluded[2..].iter().chain(&shipped[1..]) {
         let path = src.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "# fixture").unwrap();
+        if !path.exists() {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "# fixture").unwrap();
+        }
     }
     for fomod in [false, true] {
         let path = root.join(if fomod { "installer.zip" } else { "plain.zip" });

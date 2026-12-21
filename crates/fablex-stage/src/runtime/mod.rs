@@ -109,6 +109,10 @@ struct LiveRuntime {
     empty_store: CoSaveStore,
     native_plugins: NativePluginManager,
     hot_reloader: Option<HotReloader>,
+    /// Background flight-recorder chunk writer (`_runtime/flight/chunk_*.jsonl`, `F-77`).
+    flight_writer: Option<Arc<crate::flight_recorder::FlightChunkWriter>>,
+    /// Recording bridge wrapping `StageRuntime::bridge` for flight-recorder chunks.
+    recording_bridge: Option<Arc<fablex_bridge_api::RecordingBridge<ForzaTechBridge>>>,
     /// Monotonic sequence cursor into `script_host.diagnostics_since(...)` (`#268`).
     script_diag_seq: u64,
     /// Monotonic cursor into `script_host.logs_since(...)` (`#268`).
@@ -1177,6 +1181,10 @@ pub(crate) fn stage0_armed(
     // redirect resolves its owning mod index off the hot path (F-51).
     fablex_bridge_api::breadcrumbs::set_load_order(&load_order);
 
+    // Construct the notice queue before Stage 0 VFS/cache materialization so `FX-W431`
+    // asset-breaker refusals and crash-strike disable notices reach the in-game overlay.
+    let notices = Arc::new(crate::notices::NoticeQueue::new());
+
     // Patched cache files and VFS overrides must be live before the game opens any file.
     let build_key = identity
         .info
@@ -1191,7 +1199,7 @@ pub(crate) fn stage0_armed(
         build_key,
         &bridge,
         &mut tx,
-        None,
+        Some(&notices),
         boot_cfg.vfs_strict_format_check,
     ) {
         let report = tx.rollback(err.clone(), load_order.clone());
@@ -1336,7 +1344,7 @@ pub(crate) fn stage0_armed(
         boot_health_cleared: false,
         disarmed: false,
         exited: false,
-        notices: Arc::new(crate::notices::NoticeQueue::new()),
+        notices,
     };
     if let Some(msg) = game_update_notice_msg {
         rt.notices.push_with_ttl(
@@ -1466,6 +1474,26 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     let mods_dir = rt.mods_dir.clone();
     let mut tx = rt.transaction_log.take().unwrap_or_default();
 
+    // Spawn background flight-recorder chunk writer (`_runtime/flight/chunk_*.jsonl`, F-77)
+    // and wrap the bridge for `ScriptHost` so live sessions populate crash-bundle flight chunks.
+    let flight_dir = mods_dir.join("_runtime").join("flight");
+    let flight_writer = crate::flight_recorder::FlightChunkWriter::spawn(
+        &flight_dir,
+        crate::flight_recorder::DEFAULT_CHUNK_FRAMES,
+    )
+    .ok()
+    .map(Arc::new);
+    let recording_bridge = flight_writer.as_ref().map(|writer| {
+        Arc::new(fablex_bridge_api::RecordingBridge::new(
+            Arc::clone(&rt.bridge),
+            Arc::clone(writer) as Arc<dyn fablex_bridge_api::RecordSink>,
+        ))
+    });
+    let script_bridge: Arc<dyn EngineBridge> = match recording_bridge.as_ref() {
+        Some(rb) => Arc::clone(rb) as Arc<dyn EngineBridge>,
+        None => rt.bridge.clone(),
+    };
+
     // Shared script host state (event bus, co-saves) used by both tiers.
     // The co-save store stays in memory and is written next to the game save when the game
     // saves (`notify_game_saved`), and replaced when it loads one (`notify_game_loaded`).
@@ -1475,7 +1503,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     empty_store.set_journal_enabled(true);
     let cosave = Arc::new(Mutex::new(empty_store.clone()));
     let script_host = Arc::new(ScriptHost::new(ScriptHostOptions {
-        engine_bridge: rt.bridge.clone(),
+        engine_bridge: script_bridge,
         multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
         cosave: Arc::clone(&cosave),
         // Always set: `fablex.config.set` and the settings menu create `_config/` on first save.
@@ -1557,7 +1585,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     let mut native_plugins = NativePluginManager::new(NativeHostContext {
         event_bus: Arc::clone(script_host.event_bus()),
         cosave: Arc::clone(script_host.cosave()),
-        merged_configs: Mutex::new(merged_configs),
+        merged_configs: Arc::new(Mutex::new(merged_configs)),
         domain_available: domain_availability_array(&*rt.bridge),
         interop: Arc::clone(script_host.interop()),
         leases: Arc::clone(script_host.leases()),
@@ -1710,6 +1738,9 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         None
     };
 
+    let native_configs = native_plugins.merged_configs_handle();
+    let native_states = Some(native_plugins.supervisor_states_handle());
+
     rt.transaction_log = Some(tx);
     rt.live = Some(LiveRuntime {
         script_host: Arc::clone(&script_host),
@@ -1717,6 +1748,8 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         empty_store,
         native_plugins,
         hot_reloader,
+        flight_writer,
+        recording_bridge: recording_bridge.clone(),
         script_diag_seq,
         script_log_cursor,
     });
@@ -1734,6 +1767,10 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         &rt.bridge,
         &script_host,
         menu_catalog,
+        &rt.resolved_mods,
+        &rt.disabled_mods,
+        native_configs,
+        native_states,
         build_label,
         Arc::clone(&rt.notices),
         None,
@@ -1754,11 +1791,17 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     );
 
     // Lifecycle: the renderer is up and every mod is loaded; the world is not loaded yet.
+    if let Some(ref rb) = recording_bridge {
+        rb.record_lifecycle("on_init");
+    }
     let _ = script_host.dispatch_lifecycle_global("on_init", None);
     let mut pre_ctx = HookContext::new(HookPoint::WorldPreInit);
     script_host.dispatch_hook(&HookPoint::WorldPreInit, &mut pre_ctx);
     rt.bridge
         .dispatch_hook(HookPoint::WorldPreInit, &mut pre_ctx);
+    if let Some(ref rb) = recording_bridge {
+        rb.record_lifecycle("on_world_pre_init");
+    }
     let _ = script_host.dispatch_lifecycle_global("on_world_pre_init", None);
     if let Some(ref live) = rt.live {
         live.native_plugins.fire_world_pre_init();
@@ -1991,49 +2034,39 @@ pub(crate) fn process_exit_locked() -> bool {
                 reconcile_pending_cosaves_locked(rt, true);
             }
             if let Some(ref live) = rt.live {
+                if let Some(ref rb) = live.recording_bridge {
+                    rb.record_lifecycle("on_shutdown");
+                }
                 let _ = live
                     .script_host
                     .dispatch_lifecycle_global("on_shutdown", None);
             }
             drain_script_logs_and_diagnostics_locked(rt);
+            if let Some(ref live) = rt.live {
+                if let Some(ref writer) = live.flight_writer {
+                    writer.shutdown();
+                }
+            }
+            // A clean session with at least one ticked frame resets non-disabled asset crash streaks.
+            if rt.frames_ticked > 0 {
+                let mut strikes = crate::asset_breaker::AssetStrikes::load(&rt.mods_dir);
+                if !strikes.files.is_empty() {
+                    strikes.record_clean_session();
+                    let _ = strikes.save(&rt.mods_dir);
+                }
+            }
+        }
+        // Flush recon VFS events and write final `recon_report.json` before ExitProcess terminates
+        // (ForzaTechBridge::drop is not invoked on ExitProcess).
+        if rt.flags.recon_enabled {
+            rt.bridge.recon().flush_vfs_events();
+            if let Err(err) = rt.bridge.recon().write_report_json() {
+                warn!("Failed writing recon_report.json on ExitProcess: {err}");
+            }
         }
     }
     drop(guard);
     crate::runtime_log::flush_active();
-    true
-}
-
-/// Logs `FX-I006`. Gives a frame in flight up to two seconds to finish; returns `false`
-/// when the runtime lock stayed busy, so the caller doesn't hang the exit on it.
-#[allow(dead_code)]
-pub(crate) fn log_process_exit() -> bool {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match runtime_lock().try_lock() {
-            Ok(guard) => {
-                if let Some(rt) = guard.as_ref() {
-                    rt.log(
-                        &serde_json::json!({
-                            "code": "FX-I006",
-                            "level": "info",
-                            "component": "fablex-stage",
-                            "message": "The game called ExitProcess",
-                            "exit_code": frame::exit_code(),
-                            "stage": BOOT_STAGE.load(Ordering::Acquire),
-                        })
-                        .to_string(),
-                    );
-                }
-                drop(guard);
-                break;
-            }
-            Err(TryLockError::Poisoned(_)) => break,
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(TryLockError::WouldBlock) => return false,
-        }
-    }
     true
 }
 
@@ -2068,6 +2101,9 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     };
     rt.frames_ticked += 1;
     fablex_bridge_api::breadcrumbs::set_current_frame(rt.frames_ticked as u32);
+    if let Some(ref rb) = live.recording_bridge {
+        rb.record_frame(rt.frames_ticked, dt_seconds);
+    }
 
     // The game can install its own crash handler after Stage 0; keep ours on top
     // (it chains to theirs). One SetUnhandledExceptionFilter call per frame at first, then per second.
@@ -2566,6 +2602,9 @@ fn fire_world_ready_locked(rt: &mut StageRuntime, source: &str) {
         .to_string(),
     );
     live.native_plugins.bind_current_thread();
+    if let Some(ref rb) = live.recording_bridge {
+        rb.record_lifecycle("on_world_ready");
+    }
     let mut ctx = HookContext::new(HookPoint::WorldReady);
     live.script_host
         .dispatch_hook(&HookPoint::WorldReady, &mut ctx);
@@ -2626,10 +2665,16 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
     crate::selftest::stop();
     if let Some(mut rt) = slot.take() {
         crate::settings_menu::uninstall();
+        let had_live = rt.live.is_some();
         if let Some(mut live) = rt.live.take() {
-            let _ = live
-                .script_host
-                .dispatch_lifecycle_global("on_shutdown", None);
+            if !rt.exited {
+                if let Some(ref rb) = live.recording_bridge {
+                    rb.record_lifecycle("on_shutdown");
+                }
+                let _ = live
+                    .script_host
+                    .dispatch_lifecycle_global("on_shutdown", None);
+            }
             let (diags, _) = live.script_host.diagnostics_since(live.script_diag_seq);
             for diag in diags {
                 emit_log(
@@ -2647,7 +2692,21 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
                     &entry.message,
                 );
             }
+            if let Some(ref writer) = live.flight_writer {
+                writer.shutdown();
+            }
             live.native_plugins.unload_all();
+        }
+        if had_live && rt.frames_ticked > 0 && !rt.exited {
+            let mut strikes = crate::asset_breaker::AssetStrikes::load(&rt.mods_dir);
+            if !strikes.files.is_empty() {
+                strikes.record_clean_session();
+                let _ = strikes.save(&rt.mods_dir);
+            }
+        }
+        if rt.flags.recon_enabled && !rt.exited {
+            rt.bridge.recon().flush_vfs_events();
+            let _ = rt.bridge.recon().write_report_json();
         }
         // Unpatch every hook, Lua ones included, so the next boot in this process sees
         // the original prologues and the signatures still match.

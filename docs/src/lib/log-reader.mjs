@@ -161,13 +161,24 @@ export function summarizeRecords(records, catalog, crash = {}) {
   }
 
   const attr = crash.attribution ?? null;
+  const causal = crash.causal ?? null;
+  const doctor = crash.doctor ?? null;
+  const lastBoot = crash.lastBoot ?? null;
   let crashInfo = null;
   if (attr && typeof attr === 'object') {
+    const rawMod = String(attr.mod_id ?? attr.owner ?? '');
+    const rawSite = String(attr.callback_site ?? attr.site ?? '');
+    const rawExc = String(attr.exception_code ?? attr.exception ?? '');
+    let rawCode = String(attr.error_code ?? '');
+    if (!rawCode && typeof attr.status === 'string') {
+      const m = attr.status.match(/\bFX-[EWI]\d{3}\b/);
+      rawCode = m ? m[0] : (rawMod ? 'FX-E405' : '');
+    }
     crashInfo = {
-      mod_id: String(attr.mod_id ?? ''),
-      callback_site: String(attr.callback_site ?? ''),
-      exception_code: String(attr.exception_code ?? ''),
-      error_code: String(attr.error_code ?? ''),
+      mod_id: rawMod,
+      callback_site: rawSite,
+      exception_code: rawExc,
+      error_code: rawCode,
     };
     const code = crashInfo.error_code;
     if (code && !problems.has(code)) {
@@ -176,9 +187,40 @@ export function summarizeRecords(records, catalog, crash = {}) {
         level: 'error',
         count: 1,
         mods: crashInfo.mod_id ? [crashInfo.mod_id] : [],
-        message: `Crash in ${crashInfo.callback_site || 'a mod callback'} (${crashInfo.exception_code})`,
+        message: `Crash in ${crashInfo.callback_site || 'a mod callback'}${crashInfo.exception_code ? ` (${crashInfo.exception_code})` : ''}`,
         help: byCode.get(code) ?? null,
       });
+    }
+  }
+
+  /** @type {Array<{mod_id: string, score: number, reasons: string[]}>} */
+  const causalSuspects = [];
+  if (causal && Array.isArray(causal.suspects)) {
+    for (const s of causal.suspects) {
+      if (s && typeof s.mod_id === 'string') {
+        causalSuspects.push({
+          mod_id: s.mod_id,
+          score: typeof s.score === 'number' ? s.score : 0,
+          reasons: Array.isArray(s.reasons) ? s.reasons.map(String) : [],
+        });
+      }
+    }
+  }
+
+  /** @type {Array<{id: string, status: string, title: string, fix: string[]}>} */
+  const doctorChecks = [];
+  if (doctor && Array.isArray(doctor.checks)) {
+    for (const c of doctor.checks) {
+      if (!c || typeof c !== 'object') continue;
+      const st = String(c.status ?? '').toLowerCase();
+      if (st === 'fail' || st === 'warn') {
+        doctorChecks.push({
+          id: String(c.id ?? ''),
+          status: st,
+          title: String(c.title ?? ''),
+          fix: Array.isArray(c.fix) ? c.fix.map(String) : [],
+        });
+      }
     }
   }
 
@@ -188,32 +230,50 @@ export function summarizeRecords(records, catalog, crash = {}) {
       ? 'Mods loaded, but the game world had not finished loading yet.'
       : has('FX-I001')
         ? 'FableExt started, but mods never finished loading.'
-        : records.length
-          ? 'The start of the game session is not in this file, so this may be only part of the log.'
-          : 'No FableExt log lines found.';
+        : lastBoot && typeof lastBoot.stage === 'string'
+          ? `Last recorded boot stage: ${lastBoot.stage}.`
+          : records.length
+            ? 'The start of the game session is not in this file, so this may be only part of the log.'
+            : doctor
+              ? 'Read a FableExt doctor support bundle.'
+              : 'No FableExt log lines found.';
 
   const sorted = [...problems.values()].sort((a, b) => {
     if (a.level !== b.level) return a.level === 'error' ? -1 : 1;
     return (order.get(a.code) ?? 1e9) - (order.get(b.code) ?? 1e9) || a.code.localeCompare(b.code);
   });
 
+  const hasContent = Boolean(attr || causal || doctor || lastBoot || crash.summaryText || records.length);
+  const source = doctor
+    ? 'bundle'
+    : attr || causal
+      ? 'crash'
+      : hasContent
+        ? 'log'
+        : 'empty';
+
   return {
-    source: attr ? 'crash' : records.length ? 'log' : 'empty',
-    fablexVersion: boot?.fablex_version ?? env?.fablex_version ?? null,
+    source,
+    fablexVersion: boot?.fablex_version ?? env?.fablex_version ?? lastBoot?.fablex_version ?? doctor?.fablex_version ?? null,
     gameBuild,
     stage,
     blockedBy: BLOCKING.find((c) => problems.has(c)) ?? null,
     disabledMods: [...disabled.values()],
     problems: sorted,
     crash: crashInfo,
+    causalSuspects,
+    doctorChecks,
+    summaryText: typeof crash.summaryText === 'string' ? crash.summaryText : null,
+    proxyBoot: typeof crash.proxyBoot === 'string' ? crash.proxyBoot : null,
+    hasCrashDump: Boolean(crash.hasCrashDump),
     sessions: starts,
     lines: session.length,
   };
 }
 
 // ---------------------------------------------------------------------------------------
-// Zip reading (crash reports). Only what our own crash zips use: stored or deflated
-// entries, found through the central directory.
+// Zip reading (crash reports & doctor support bundles). Only what our own zips use:
+// stored or deflated entries, found through the central directory.
 
 /**
  * Lists the entries of a zip file and returns a function that inflates one by name.
@@ -272,8 +332,16 @@ function tryJson(text) {
   }
 }
 
+async function firstText(zip, candidates) {
+  for (const name of candidates) {
+    const found = await zip.text(name);
+    if (found != null) return found;
+  }
+  return null;
+}
+
 /**
- * Summarizes a file the player picked: a crash report zip, or log text.
+ * Summarizes a file the player picked: a crash report zip, a doctor support bundle zip, or log text.
  * @param {Uint8Array} bytes
  * @param {Array<any>} catalog
  * @returns {Promise<Summary>}
@@ -281,13 +349,85 @@ function tryJson(text) {
 export async function summarizeFile(bytes, catalog) {
   if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b) {
     const zip = readZip(bytes);
-    const logs = (await zip.text('recent_logs.jsonl')) ?? '';
+    const logs =
+      (await firstText(zip, [
+        'recent_logs.jsonl',
+        'fablex.jsonl',
+        'latest_crash/recent_logs.jsonl',
+      ])) ?? '';
+    const attribution = tryJson(
+      await firstText(zip, ['attribution.json', 'latest_crash/attribution.json']),
+    );
+    const environment = tryJson(
+      await firstText(zip, ['environment.json', 'latest_crash/environment.json']),
+    );
+    const causal = tryJson(await firstText(zip, ['causal.json', 'latest_crash/causal.json']));
+    const doctor = tryJson(await zip.text('doctor.json'));
+    const lastBoot = tryJson(
+      await firstText(zip, ['last_boot.json', 'latest_crash/last_boot.json']),
+    );
+    const summaryText = await firstText(zip, ['SUMMARY.txt', 'latest_crash/SUMMARY.txt']);
+    const proxyBoot = await firstText(zip, ['proxy_boot.txt', 'latest_crash/proxy_boot.txt']);
+    const hasCrashDump = zip.names.some((n) => n.toLowerCase().endsWith('.dmp'));
     return summarizeRecords(parseLines(logs), catalog, {
-      attribution: tryJson(await zip.text('attribution.json')),
-      environment: tryJson(await zip.text('environment.json')),
+      attribution,
+      environment,
+      causal,
+      doctor,
+      lastBoot,
+      summaryText,
+      proxyBoot,
+      hasCrashDump,
     });
   }
   return summarizeText(new TextDecoder().decode(bytes), catalog);
+}
+
+/**
+ * Formats a concise plain-text summary suitable for Discord, Nexus, or GitHub bug reports.
+ * Never includes private stack memory or raw dump bytes.
+ * @param {Summary} s
+ * @returns {string}
+ */
+export function formatPlainSummary(s) {
+  const lines = [];
+  lines.push(`FableExt: ${s.fablexVersion ?? 'unknown'}`);
+  if (s.gameBuild) {
+    const parts = [
+      s.gameBuild.exe_version && `v${s.gameBuild.exe_version}`,
+      s.gameBuild.steam_build_id != null && `Steam build ${s.gameBuild.steam_build_id}`,
+    ].filter(Boolean);
+    if (parts.length) lines.push(`Game build: ${parts.join(', ')}`);
+  }
+  lines.push(`Stage: ${s.stage}`);
+  if (s.blockedBy) lines.push(`Blocked by: ${s.blockedBy}`);
+  if (s.crash) {
+    lines.push(
+      `Crash: ${s.crash.mod_id || 'unknown'} (${s.crash.callback_site || 'unknown site'}${s.crash.exception_code ? `, ${s.crash.exception_code}` : ''})`,
+    );
+  }
+  if (s.causalSuspects?.length) {
+    lines.push(
+      `Causal suspects: ${s.causalSuspects.slice(0, 5).map((x) => `${x.mod_id} (score ${x.score})`).join(', ')}`,
+    );
+  }
+  if (s.disabledMods?.length) {
+    lines.push(`Disabled mods: ${s.disabledMods.map((m) => m.mod_id).join(', ')}`);
+  }
+  if (s.problems?.length) {
+    lines.push('Problems:');
+    for (const p of s.problems) {
+      const mods = p.mods.length ? ` [${p.mods.join(', ')}]` : '';
+      lines.push(`- ${p.code} (${p.level}, x${p.count})${mods}: ${p.help?.title ?? p.message}`);
+    }
+  }
+  if (s.doctorChecks?.length) {
+    lines.push('Doctor findings:');
+    for (const c of s.doctorChecks) {
+      lines.push(`- [${c.status.toUpperCase()}] ${c.id}: ${c.title}`);
+    }
+  }
+  return lines.join('\n');
 }
 
 /**

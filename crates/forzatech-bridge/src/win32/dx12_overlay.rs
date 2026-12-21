@@ -1032,7 +1032,7 @@ impl OverlayRenderer {
         }
 
         let ui = self.imgui_ctx.new_frame();
-        if !panel_titles.is_empty() || !commands.is_empty() {
+        if !commands.is_empty() {
             ui.window("FableExt")
                 .position([12.0, 12.0], imgui::Condition::FirstUseEver)
                 .build(|| {

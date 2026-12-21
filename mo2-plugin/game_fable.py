@@ -44,7 +44,7 @@ _MOD_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,63}$")
 _VDF_KV_RE = re.compile(r'"((?:\\.|[^"\\])*)"\s+"((?:\\.|[^"\\])*)"')
 
 _DEFAULT_STEAM_APP_ID = "2769570"
-_KNOWN_STEAM_APP_IDS: tuple[str, ...] = ("2769570", "1234567")
+_KNOWN_STEAM_APP_IDS: tuple[str, ...] = ("2769570",)
 _SAVE_EXTENSIONS: tuple[str, ...] = ("sav", "fablesave")
 _DEFAULT_SAVE_EXTENSIONS_CSV = "sav,fablesave"
 

@@ -177,6 +177,16 @@ pub fn platform_backend_for(runtime: crate::CoreRuntime) -> Box<dyn HookBackend>
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[allow(unsafe_code)]
+pub(crate) unsafe fn call_original_with_frame(
+    original: usize,
+    frame: *mut fablex_addrlib::RawCallFrame,
+) {
+    // SAFETY: Caller passes a valid original trampoline and mutable `RawCallFrame`.
+    unsafe { x64_thunk::fablex_call_original_with_frame(original, frame) }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(unsafe_code)]
 mod x64_thunk {
     use core::arch::global_asm;
     use fablex_addrlib::RawCallFrame;

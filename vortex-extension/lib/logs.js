@@ -1,6 +1,6 @@
 'use strict';
 // Pure-JS reader for `_runtime/logs/fablex.log`, `_runtime/logs/fablex.jsonl`, and
-// `_runtime/last_boot.json` so Vortex users get plain-English diagnostics and log
+// `_runtime/logs/last_boot.json` so Vortex users get plain-English diagnostics and log
 // viewing even when the standalone `fablex` CLI is not installed on PATH.
 
 const fs = require('fs');
@@ -15,10 +15,10 @@ function mapLevelToSeverity(level, code) {
 }
 
 // Extracts normalized check-shaped diagnostics from `_runtime/logs/fablex.jsonl` and
-// `_runtime/last_boot.json` when `fablex` CLI is unavailable.
+// `_runtime/logs/last_boot.json` when `fablex` CLI is unavailable.
 function diagnosticsFromRuntimeLogs({ modsDir, fsLike = fs, includeWarnings = true, includeInfo = false }) {
   const jsonlPath = path.join(modsDir, '_runtime', 'logs', 'fablex.jsonl');
-  const lastBootPath = path.join(modsDir, '_runtime', 'last_boot.json');
+  const lastBootPath = path.join(modsDir, '_runtime', 'logs', 'last_boot.json');
   const rawDiags = [];
   const seen = new Set();
 
@@ -84,6 +84,17 @@ function diagnosticsFromRuntimeLogs({ modsDir, fsLike = fs, includeWarnings = tr
             severity: mapLevelToSeverity('warn', code),
             what: modId ? `${modId} disabled: ${reason}` : reason,
             mods: modId ? [modId] : [],
+          });
+        }
+      } else if (boot && boot.disabled_mods && typeof boot.disabled_mods === 'object') {
+        for (const [modId, rawCodes] of Object.entries(boot.disabled_mods)) {
+          const codes = Array.isArray(rawCodes) ? rawCodes.map(String) : [];
+          const code = codes[0] || 'FX-E407';
+          pushUnique({
+            code,
+            severity: mapLevelToSeverity('warn', code),
+            what: `${modId} disabled during the last launch (${codes.join(', ') || code})`,
+            mods: [modId],
           });
         }
       }

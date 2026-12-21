@@ -43,8 +43,7 @@ impl WindowsRuntime {
         let weak_ui = Arc::downgrade(ui);
         dx12_overlay::set_ui_pump(Arc::new(move |ctx| {
             if let Some(ui) = weak_ui.upgrade() {
-                let titles = ui.panel_titles();
-                ui.render_frame(ctx);
+                let titles = ui.render_frame_active_titles(ctx);
                 (titles, ui.effective_capture())
             } else {
                 Default::default()

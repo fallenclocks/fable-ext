@@ -347,3 +347,32 @@ sys.exit(0)
 
     org.set_setting(diag.name(), "show_trust_levels", False)
     assert diag.activeProblems() == []
+
+
+def test_diagnose_refuses_untrusted_mod_bin_auto_execution(
+    mo2_env: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_bin = tmp_path / "empty_bin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin))
+    monkeypatch.delenv("FABLEX_BIN", raising=False)
+
+    diag, _org, dirs = _setup_diag(mo2_env, tmp_path)
+    marker = tmp_path / "pwned.txt"
+    # Plant a fake CLI inside mod-writable FableExtMods/_bin and game_dir without explicit setting.
+    for target in (dirs["fable_ext_mods"] / "_bin" / "fablex", dirs["game_dir"] / "fablex"):
+        _write_fake_fablex_cli(
+            target,
+            f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n",
+        )
+
+    problems = diag.activeProblems()
+    assert not marker.exists(), "must never auto-execute untrusted binary from _bin or game_dir"
+    assert len(problems) == 1
+    assert "fablex" in diag.shortDescription(problems[0]).lower()
+
+
+def test_game_fable_has_no_placeholder_steam_app_id(mo2_env: dict[str, Any]) -> None:
+    game_mod = importlib.import_module("game_fable")
+    assert "1234567" not in getattr(game_mod, "_KNOWN_STEAM_APP_IDS", ())
+

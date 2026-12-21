@@ -194,16 +194,32 @@ impl OverlayUiRegistry {
     ///
     /// Does nothing when the overlay is disabled (`FX-E310` safe mode).
     pub fn render_frame(&self, ctx: &mut UiDrawContext) {
+        let _ = self.render_frame_active_titles(ctx);
+    }
+
+    /// Renders one overlay frame and returns the titles of only those panels that emitted at
+    /// least one draw command during this frame.
+    ///
+    /// Panels such as `FableExt Notices` stay registered with zero active lines; omitting
+    /// silent panels prevents drawing an empty corner window and allows the DX12 overlay to
+    /// skip GPU submission when nothing is visible.
+    pub fn render_frame_active_titles(&self, ctx: &mut UiDrawContext) -> Vec<String> {
         if !self.is_overlay_enabled() {
-            return;
+            return Vec::new();
         }
-        let callbacks: Vec<UiDrawCallback> = read_lock(&self.panels)
+        let panels: Vec<(String, UiDrawCallback)> = read_lock(&self.panels)
             .values()
-            .map(|p| p.draw_cb.clone())
+            .map(|p| (p.title.clone(), p.draw_cb.clone()))
             .collect();
-        for cb in callbacks {
+        let mut active_titles = Vec::new();
+        for (title, cb) in panels {
+            let before = ctx.commands.len();
             cb(ctx);
+            if ctx.commands.len() > before {
+                active_titles.push(title);
+            }
         }
+        active_titles
     }
 
     /// Dispatches a native menu event to all registered listeners outside the lock.
@@ -636,5 +652,31 @@ mod window_tests {
         assert!(!reg.any_window_open());
         assert!(reg.window_generation() > gen);
         assert!(reg.set_window_open("fablex.console", true).is_err());
+    }
+
+    #[test]
+    fn render_frame_active_titles_omits_silent_panels() {
+        let reg = OverlayUiRegistry::default();
+        reg.register_panel("fablex_notices", "FableExt Notices", Arc::new(|_ctx| {}))
+            .unwrap();
+        reg.register_panel(
+            "active_mod",
+            "Active HUD",
+            Arc::new(|ctx| ctx.commands.push("FPS: 60".to_owned())),
+        )
+        .unwrap();
+
+        let mut ctx = UiDrawContext {
+            frame_index: 1,
+            viewport_width: 1920,
+            viewport_height: 1080,
+            hdr_active: false,
+            commands: Vec::new(),
+        };
+        let active = reg.render_frame_active_titles(&mut ctx);
+        assert_eq!(active, vec!["Active HUD"]);
+        assert_eq!(ctx.commands, vec!["FPS: 60"]);
+        // Existing `panel_titles()` still lists all registered panels.
+        assert_eq!(reg.panel_titles().len(), 2);
     }
 }

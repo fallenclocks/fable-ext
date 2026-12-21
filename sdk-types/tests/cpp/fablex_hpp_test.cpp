@@ -20,7 +20,9 @@ static int failures = 0;
 namespace {
 
 std::vector<std::string> g_logs;
-std::string g_config = "# settings\nevery = 3\nname = \"Hero\" # comment\nratio = 0.5\non = true\n\n[table]\nevery = 9\n";
+std::string g_config =
+    "# settings\nevery = 3\nname = \"Hero\" # comment\nratio = 0.5\non = true\n\n"
+    "[table]\nevery = 9\n\n[general]\nenabled = true\nscale = 2.25\n";
 std::string g_saved;
 FablexEventCallbackFn g_cb = nullptr;
 void* g_cb_data = nullptr;
@@ -168,6 +170,10 @@ int main() {
   // Host wrapper.
   fablex::Host h(&host, "probe-mod");
   CHECK(h.config_int("every", 1) == 3);  // the top-level key, not [table].every
+  CHECK(h.config_int("table.every", 0) == 9);
+  CHECK(h.config_bool("general.enabled", false));
+  CHECK(h.config_float("general.scale", 0.0) == 2.25);
+  CHECK(!h.config_value("general.missing").has_value());
   CHECK(h.config_value("name") == std::optional<std::string>{"Hero"});
   CHECK(h.config_float("ratio", 0.0) == 0.5);
   CHECK(h.config_bool("on", false));
