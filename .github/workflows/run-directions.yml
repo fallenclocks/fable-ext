@@ -20,7 +20,7 @@ jobs:
     name: directions check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fetch Sledgehammer at the workspace pinned commit
         run: |
           SLEDGEHAMMER_REV=$(sed -n 's/^sledgehammer-discover = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
