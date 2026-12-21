@@ -277,7 +277,7 @@ def test_usvfs_steam_launch_guard(
 def test_data_checker_accepts_runtime_zip_with_example_toml_only(
     mo2_env: dict[str, Any],
 ) -> None:
-    """Issue #288: runtime zip ships _config/fablex.example.toml (no fablex.toml)."""
+    """Issue #288: DLL-only runtime zip ships _config/fablex.example.toml (no fablex.toml, no EXEs)."""
     from game_fable import FableModDataChecker
 
     checker = FableModDataChecker()
@@ -288,12 +288,9 @@ def test_data_checker_accepts_runtime_zip_with_example_toml_only(
             "INSTALL.txt",
             "fallback-winhttp/winhttp.dll",
             "FableExtMods/_bin/fablex_core.dll",
-            "FableExtMods/_bin/fablex-crashwatch.exe",
-            "FableExtMods/_bin/fablex.exe",
             "FableExtMods/_bin/fablex-ids.bundled.json",
             "FableExtMods/_config/fablex.example.toml",
-            "FableExtMods/Run-FableExt-Doctor.cmd",
-            "FableExtMods/Start-FableExt-SafeMode.cmd",
+            "FableExtMods/SHA256SUMS.txt",
         ]
     )
     assert checker.dataLooksValid(tree) == mobase.ModDataChecker.FIXABLE
@@ -304,6 +301,27 @@ def test_data_checker_accepts_runtime_zip_with_example_toml_only(
     assert not fixed.exists("_config/fablex.toml")
     assert not fixed.exists("version.dll")
     assert not fixed.exists("_bin/version.dll")
+
+    # Optional Diagnostics & Crash Watcher zip installs as its own non-overlapping mod.
+    diag = mo2_env["build_tree"](
+        [
+            "FableExtMods/_bin/fablex-crashwatch.exe",
+            "FableExtMods/_bin/fablex.exe",
+            "FableExtMods/Run-FableExt-Doctor.cmd",
+            "FableExtMods/Start-FableExt-SafeMode.cmd",
+            "FableExtMods/Create-Support-Bundle.cmd",
+            "FableExtMods/DIAGNOSTICS.txt",
+            "FableExtMods/SHA256SUMS-diagnostics.txt",
+        ]
+    )
+    assert checker.dataLooksValid(diag) == mobase.ModDataChecker.FIXABLE
+    fixed_diag = checker.fix(diag)
+    assert fixed_diag is not None
+    assert checker.dataLooksValid(fixed_diag) == mobase.ModDataChecker.VALID
+    assert fixed_diag.exists("_bin/fablex-crashwatch.exe")
+    assert fixed_diag.exists("_bin/fablex.exe")
+    assert fixed_diag.exists("Run-FableExt-Doctor.cmd")
+    assert fixed_diag.exists("SHA256SUMS-diagnostics.txt")
 
 
 def test_configurable_settings_and_userdata_saves(
@@ -381,7 +399,7 @@ def _runtime_zip(
             bundle.writestr("VERSION.DLL", b"different")
         if fault == "unrelated":
             return
-        for member in ("fablex_core.dll", "fablex.exe", "fablex-ids.bundled.json"):
+        for member in ("fablex_core.dll", "fablex-ids.bundled.json"):
             bundle.writestr(f"FableExtMods/_bin/{member}", b"fixture")
         bundle.writestr("FableExtMods/SHA256SUMS.txt", f"{digest}  version.dll\n")
 

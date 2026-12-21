@@ -44,8 +44,8 @@ The release workflow is rehearsed end to end before the day, so Feb 18 only adds
    python3 scripts/release/verify_release.py rc1 --tag v0.1.0-rc.1
    ```
 
-   It checks the outer and inner `SHA256SUMS.txt`, that the runtime zip extracts into the game root with `version.dll` at the top and nothing else stray beside it, that every DLL and EXE is x64 and links the Visual C++ runtime statically, that no game file type or `.pdb` slipped in, that `fablex.toml` is not shipped (only `fablex.example.toml`), that `Start-FableExt-SafeMode.cmd` and `Run-FableExt-Doctor.cmd` are there, and that the separate `win64-symbols.zip` holds PDBs that match the shipped DLLs. It also prints the shipped `overlay_enabled` default.
-4. **VirusTotal:** upload each DLL and EXE from the runtime and SDK zips (not the zips). Uploads are public, which is fine for open-source builds. Note any detections, with the engine names, in the Nexus email thread.
+   It checks the outer and inner `SHA256SUMS.txt` (and `SHA256SUMS-diagnostics.txt`), that the runtime zip extracts into the game root with `version.dll` at the top and contains no `.exe` or `.cmd` files, that the optional `win64-diagnostics.zip` sits cleanly under `FableExtMods/` with zero file overlap against the runtime zip, that every DLL and EXE is x64 and links the Visual C++ runtime statically, that no game file type or `.pdb` slipped in, that `fablex.toml` is not shipped (only `fablex.example.toml`), and that the separate `win64-symbols.zip` holds PDBs matching every shipped DLL and EXE. It also prints the shipped `overlay_enabled` default.
+4. **VirusTotal:** upload each DLL and EXE from the runtime, diagnostics, and SDK zips (not the zips). Uploads are public, which is fine for open-source builds. Note any detections, with the engine names, in the Nexus email thread.
 5. **Rehearse from the zip** on Cyberpunk 2077 (#39): install the release runtime, not a dev build, and run the full self-test.
 6. Fix anything found on `main` and tag `rc.2`. Candidates are never deleted, so links in the Nexus thread keep working.
 

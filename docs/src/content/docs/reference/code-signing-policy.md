@@ -15,8 +15,8 @@ Only binaries built from this repository by its public release workflow ([`relea
 
 | File | Release archive |
 | :--- | :--- |
-| `version.dll`, `winhttp.dll` (the proxy) | runtime |
-| `fablex_core.dll`, `fablex-crashwatch.exe`, `fablex.exe` | runtime |
+| `version.dll`, `winhttp.dll` (the proxy), `fablex_core.dll` | runtime |
+| `fablex-crashwatch.exe`, `fablex.exe` (slim player CLI) | diagnostics & crash watcher (optional) |
 | `fablex.exe`, `fablex-mock.exe` | SDK and CLI |
 
 Nothing else is signed: not third-party mods, not files built on someone's own machine, not nightly or pull request builds. Third-party code inside our binaries comes only from the dependencies listed in each release's `THIRD-PARTY-NOTICES.html`, which CI checks for license and source (`cargo-deny`).

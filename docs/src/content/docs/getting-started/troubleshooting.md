@@ -7,7 +7,8 @@ Something not working? Run the **doctor** first. It checks your install and tell
 
 ## Run the doctor
 
-- **Easiest:** open your game folder, go into `FableExtMods`, and double-click **`Run-FableExt-Doctor.cmd`**. A window opens with the report. With Mod Organizer 2 the `FableExtMods` folder is inside the FableExt mod's folder in MO2 (right-click the mod, **Open in Explorer**).
+- **No extra download (browser):** drop `FableExtMods/_runtime/logs/fablex.jsonl` or a `crash_report_*.zip` onto [Read a log](/getting-started/read-a-log/) to see the same findings in your browser.
+- **Double-click (optional Diagnostics add-on):** install `fable-ext-<tag>-win64-diagnostics.zip` from [GitHub Releases](https://github.com/fallenclocks/fable-ext/releases), open `FableExtMods`, and double-click **`Run-FableExt-Doctor.cmd`**. A window opens with the report. With Mod Organizer 2 the `FableExtMods` folder is inside the FableExt Diagnostics mod's folder in MO2 (right-click the mod, **Open in Explorer**).
 - **Vortex:** double-click the `.cmd` file as above. The optional [Vortex diagnostics extension](/getting-started/vortex/) (not part of the launch download) adds a **Run FableExt doctor** button to the Mods toolbar.
 - **Mod Organizer 2:** problems appear in MO2's **Problems** list (the warning triangle). MO2 runs the doctor for you.
 - **Command line:** `fablex doctor`, from the game folder or with `--game-dir "<game folder>"`.
@@ -21,7 +22,7 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 | Game folder | The game's `.exe` and the `FableExtMods` folder are where they should be, including FableExt extracted into its own subfolder by mistake. |
 | Store build | Microsoft Store / Game Pass installs, which FableExt does not support (`FX-E502`). |
 | Proxy DLL | FableExt's `version.dll` (or the `winhttp.dll` fallback) sits next to the game's `.exe`; another mod's `version.dll` in its place; both proxies installed at once; an empty file left by an antivirus. |
-| Runtime files | `FableExtMods/_bin/fablex_core.dll` and `fablex-crashwatch.exe` exist, and match `SHA256SUMS.txt` from the same release. |
+| Runtime files | `FableExtMods/_bin/fablex_core.dll` exists and matches `SHA256SUMS.txt` from the same release (and, if the optional Diagnostics add-on is installed, `fablex-crashwatch.exe` and `fablex.exe` match `SHA256SUMS-diagnostics.txt`). |
 | Settings | `_config/fablex.toml` parses, the kill switch is off (`FX-E501`), `boot.allowed_exes` includes the game, test settings are off. |
 | Game version | Your game `.exe` is listed in FableExt's game-code table: the newer of `_bin/fablex-ids.bundled.json` (comes with FableExt) and `_bin/fablex-ids.json` (the separate ID table download). It says which one is in use, and names an older separate table that is being ignored. If your game is not listed, install the ID table for your game version or update FableExt (`FX-E302`, `FX-E304`). |
 | Other wrappers | ReShade, `dxgi.dll`, `dinput8.dll`, `.asi` loaders and anti-cheat files, which are fine but worth knowing about when the game crashes on start. |
@@ -38,7 +39,7 @@ Each line starts with `[ OK ]`, `[INFO]`, `[WARN]` or `[FAIL]`. Fix the `[FAIL]`
 
 FableExt has two separate safe modes so you can isolate overlay issues and mod crashes independently:
 
-- **Start without mods (`[boot] safe_mode` / `Start-FableExt-SafeMode.cmd`):** Double-click **`FableExtMods\Start-FableExt-SafeMode.cmd`** to start your **next** launch with zero mods loaded (`FX-W081`); the launch after that loads your mods normally again. To keep it on across launches, set `safe_mode = "no_mods"` (zero mods) or `safe_mode = "no_native"` (Lua and data mods only, no native DLL plugins) under `[boot]` in `FableExtMods/_config/fablex.toml`.
+- **Start without mods (`[boot] safe_mode` / `safe_mode_once`):** Create an empty file named `safe_mode_once` in `FableExtMods/_config/` (or double-click **`FableExtMods\Start-FableExt-SafeMode.cmd`** if you installed the optional Diagnostics add-on) to start your **next** launch with zero mods loaded (`FX-W081`); the launch after that loads your mods normally again. To keep it on across launches, set `safe_mode = "no_mods"` (zero mods) or `safe_mode = "no_native"` (Lua and data mods only, no native DLL plugins) under `[boot]` in `FableExtMods/_config/fablex.toml`.
 - **Automatic boot-loop guard (`FX-W080`):** If two consecutive starts crash or exit before the first frame finishes with mods loaded, the third start automatically switches to `no_native` (skipping native DLL plugins) so you can reach the game and run `fablex doctor`. One healthy start clears the guard automatically.
 - **Overlay safe mode (`FABLEX_SAFE_MODE=1` or `--mode safe-mode`):** Turns off only the DX12 ImGui overlay (`FX-E310`). Mods still load and run normally.
 

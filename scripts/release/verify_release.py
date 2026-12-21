@@ -51,10 +51,11 @@ from check_pe_imports import (
 )
 
 ARCHIVE_RE = re.compile(
-    r"^fable-ext-(?P<tag>v[^/]+?)-(?P<kind>win64-runtime\.zip|win64-sdk-cli\.zip|win64-symbols\.zip|mo2-plugin\.zip|vortex-extension\.zip|linux-x64-cli\.tar\.gz)$"
+    r"^fable-ext-(?P<tag>v[^/]+?)-(?P<kind>win64-runtime\.zip|win64-diagnostics\.zip|win64-sdk-cli\.zip|win64-symbols\.zip|mo2-plugin\.zip|vortex-extension\.zip|linux-x64-cli\.tar\.gz)$"
 )
 KINDS = {
     "win64-runtime.zip": "runtime",
+    "win64-diagnostics.zip": "diagnostics",
     "win64-sdk-cli.zip": "sdk",
     "win64-symbols.zip": "symbols",
     "mo2-plugin.zip": "mo2",
@@ -81,18 +82,17 @@ FORBIDDEN_SUFFIXES = (
     ".pfx",
 )
 
+# Executables and shell scripts are excluded from the main player runtime archive so
+# Nexus Mods does not quarantine runtime updates; they ship in win64-diagnostics.zip.
+RUNTIME_FORBIDDEN_SUFFIXES = (".exe", ".cmd", ".bat", ".ps1")
+
 RUNTIME_REQUIRED = (
     "version.dll",
     "INSTALL.txt",
     "fallback-winhttp/winhttp.dll",
     "FableExtMods/_bin/fablex_core.dll",
-    "FableExtMods/_bin/fablex-crashwatch.exe",
-    "FableExtMods/_bin/fablex.exe",
     "FableExtMods/_bin/fablex-ids.bundled.json",
     "FableExtMods/_config/fablex.example.toml",
-    "FableExtMods/Run-FableExt-Doctor.cmd",
-    "FableExtMods/Start-FableExt-SafeMode.cmd",
-    "FableExtMods/Create-Support-Bundle.cmd",
     "FableExtMods/SHA256SUMS.txt",
     "FableExtMods/licenses/LICENSE-MPL-2.0",
     "FableExtMods/licenses/LICENSE-MIT",
@@ -108,10 +108,38 @@ RUNTIME_FORBIDDEN = (
     "winhttp.dll",
     "fablex-mock.exe",
     "FableExtMods/_bin/fablex-mock.exe",
+    "FableExtMods/_bin/fablex-crashwatch.exe",
+    "FableExtMods/_bin/fablex.exe",
     "FableExtMods/_bin/fablex-ids.json",
     "FableExtMods/_config/fablex.toml",
 )
 BUNDLED_TABLE = "FableExtMods/_bin/fablex-ids.bundled.json"
+
+DIAGNOSTICS_REQUIRED = (
+    "FableExtMods/_bin/fablex-crashwatch.exe",
+    "FableExtMods/_bin/fablex.exe",
+    "FableExtMods/Run-FableExt-Doctor.cmd",
+    "FableExtMods/Start-FableExt-SafeMode.cmd",
+    "FableExtMods/Create-Support-Bundle.cmd",
+    "FableExtMods/DIAGNOSTICS.txt",
+    "FableExtMods/SHA256SUMS-diagnostics.txt",
+    "FableExtMods/licenses-diagnostics/LICENSE-MPL-2.0",
+    "FableExtMods/licenses-diagnostics/LICENSE-MIT",
+    "FableExtMods/licenses-diagnostics/THIRD-PARTY-NOTICES.html",
+)
+# Everything in the optional diagnostics zip sits under FableExtMods/ so nothing lands
+# next to the game EXE and nothing overlaps with win64-runtime.zip.
+DIAGNOSTICS_TOP_LEVEL = {"FableExtMods"}
+DIAGNOSTICS_FORBIDDEN = (
+    "version.dll",
+    "winhttp.dll",
+    "FableExtMods/_bin/fablex_core.dll",
+    "FableExtMods/_bin/fablex-mock.exe",
+    "FableExtMods/_bin/fablex-ids.json",
+    "FableExtMods/_bin/fablex-ids.bundled.json",
+    "FableExtMods/_config/fablex.toml",
+    "FableExtMods/SHA256SUMS.txt",
+)
 
 SDK_CRATES = ("fablex-abi", "fablex-sdk", "fablex-bridge-api")
 SDK_EXAMPLES = ("first-rust-mod", "hero-morph-unlocker")
@@ -451,6 +479,12 @@ def check_runtime(name: str, files: dict[str, bytes], report: Report) -> None:
     for bad in RUNTIME_FORBIDDEN:
         if bad in files:
             report.fail(f"{name}: must not contain {bad}")
+    for path in sorted(files):
+        if path.lower().endswith(RUNTIME_FORBIDDEN_SUFFIXES):
+            report.fail(
+                f"{name}: runtime archive must not contain executable or script file {path} "
+                "(ship in win64-diagnostics.zip instead)"
+            )
     check_inner_sums(name, files, "FableExtMods/SHA256SUMS.txt", "", report)
     check_bundled_table(name, files, report)
     toml = files.get("FableExtMods/_config/fablex.example.toml", b"").decode("utf-8", "replace")
@@ -458,6 +492,17 @@ def check_runtime(name: str, files: dict[str, bytes], report: Report) -> None:
     report.ok(f"{name}: shipped overlay_enabled = {m.group(1) if m else 'unset'}")
     if re.search(r"(?m)^\s*recon\s*=\s*true", toml):
         report.fail(f"{name}: fablex.example.toml ships with recon = true")
+
+
+def check_diagnostics(name: str, files: dict[str, bytes], report: Report) -> None:
+    require(name, files, DIAGNOSTICS_REQUIRED, report)
+    top = {p.split("/", 1)[0] for p in files}
+    for extra in sorted(top - DIAGNOSTICS_TOP_LEVEL):
+        report.fail(f"{name}: unexpected top-level entry {extra!r}; diagnostics files must sit under FableExtMods/")
+    for bad in DIAGNOSTICS_FORBIDDEN:
+        if bad in files:
+            report.fail(f"{name}: must not contain {bad}")
+    check_inner_sums(name, files, "FableExtMods/SHA256SUMS-diagnostics.txt", "", report)
 
 
 def check_bundled_table(name: str, files: dict[str, bytes], report: Report) -> None:
@@ -542,6 +587,8 @@ def verify(folder: Path, tag: str | None) -> Report:
     shipped_pe_bins: list[tuple[str, str, bytes]] = []
     pdb_index: dict[bytes, tuple[str, PdbSignature]] = {}
     symbols_archive_name: str | None = None
+    runtime_entries: set[str] | None = None
+    diagnostics_entries: set[str] | None = None
 
     for archive in archives:
         data = archive.read_bytes()
@@ -560,6 +607,13 @@ def verify(folder: Path, tag: str | None) -> Report:
         check_binaries(archive.name, files, report, kind=kind)
         if kind == "runtime":
             check_runtime(archive.name, files, report)
+            runtime_entries = {p.casefold() for p in files}
+            for rel, blob in files.items():
+                if rel.lower().endswith((".dll", ".exe")):
+                    shipped_pe_bins.append((archive.name, rel, blob))
+        elif kind == "diagnostics":
+            check_diagnostics(archive.name, files, report)
+            diagnostics_entries = {p.casefold() for p in files}
             for rel, blob in files.items():
                 if rel.lower().endswith((".dll", ".exe")):
                     shipped_pe_bins.append((archive.name, rel, blob))
@@ -604,6 +658,13 @@ def verify(folder: Path, tag: str | None) -> Report:
             except (AttributeError, KeyError, TypeError, ValueError) as exc:
                 report.fail(f"{archive.name}: invalid Linux SDK workspace or Rust example manifest: {exc}")
         report.ok(f"{archive.name}: {len(files)} files, {len(data)} bytes, sha256 {sha256(data)[:16]}...")
+
+    if runtime_entries is not None and diagnostics_entries is not None:
+        overlap = sorted(runtime_entries & diagnostics_entries)
+        if overlap:
+            report.fail(
+                f"win64-runtime.zip and win64-diagnostics.zip must not overlap ({', '.join(overlap)})"
+            )
 
     if symbols_archive_name is not None:
         matched_bins = 0

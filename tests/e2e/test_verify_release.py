@@ -160,18 +160,29 @@ def runtime_files() -> dict[str, bytes]:
         "INSTALL.txt": b"install",
         "fallback-winhttp/winhttp.dll": fake_pe(salt=b"w", pdb_guid=_guid("winhttp"), pdb_name="fablex_proxy.pdb"),
         "FableExtMods/_bin/fablex_core.dll": fake_pe(salt=b"c", pdb_guid=_guid("core"), pdb_name="fablex_core.pdb"),
-        "FableExtMods/_bin/fablex-crashwatch.exe": fake_pe(salt=b"cw", pdb_guid=_guid("cw"), pdb_name="fablex_crashwatch.pdb"),
-        "FableExtMods/_bin/fablex.exe": fake_pe(salt=b"cli", pdb_guid=_guid("cli"), pdb_name="fablex.pdb"),
         "FableExtMods/_bin/fablex-ids.bundled.json": b'{"format": 1, "game": "fable", "table_version": 2, "ids": {}, "builds": {}}',
         "FableExtMods/_config/fablex.example.toml": b"[ui]\noverlay_enabled = false\n[fablex]\nrecon = false\n",
-        "FableExtMods/Run-FableExt-Doctor.cmd": b"@echo off",
-        "FableExtMods/Start-FableExt-SafeMode.cmd": b"@echo off",
-        "FableExtMods/Create-Support-Bundle.cmd": b"@echo off",
         "FableExtMods/licenses/LICENSE-MPL-2.0": b"mpl",
         "FableExtMods/licenses/LICENSE-MIT": b"mit",
         "FableExtMods/licenses/THIRD-PARTY-NOTICES.html": b"<html>",
     }
     files["FableExtMods/SHA256SUMS.txt"] = sums_for(files)
+    return files
+
+
+def diagnostics_files() -> dict[str, bytes]:
+    files = {
+        "FableExtMods/_bin/fablex-crashwatch.exe": fake_pe(salt=b"cw", pdb_guid=_guid("cw"), pdb_name="fablex_crashwatch.pdb"),
+        "FableExtMods/_bin/fablex.exe": fake_pe(salt=b"pcli", pdb_guid=_guid("player-cli"), pdb_name="fablex.pdb"),
+        "FableExtMods/Run-FableExt-Doctor.cmd": b"@echo off",
+        "FableExtMods/Start-FableExt-SafeMode.cmd": b"@echo off",
+        "FableExtMods/Create-Support-Bundle.cmd": b"@echo off",
+        "FableExtMods/DIAGNOSTICS.txt": b"diagnostics",
+        "FableExtMods/licenses-diagnostics/LICENSE-MPL-2.0": b"mpl",
+        "FableExtMods/licenses-diagnostics/LICENSE-MIT": b"mit",
+        "FableExtMods/licenses-diagnostics/THIRD-PARTY-NOTICES.html": b"<html>",
+    }
+    files["FableExtMods/SHA256SUMS-diagnostics.txt"] = sums_for(files)
     return files
 
 
@@ -211,6 +222,7 @@ def symbols_files() -> dict[str, bytes]:
         "fallback-winhttp/fablex_proxy.pdb": fake_pdb7(_guid("winhttp")),
         "fablex_core.pdb": fake_pdb7(_guid("core")),
         "fablex_crashwatch.pdb": fake_pdb7(_guid("cw")),
+        "player-cli/fablex.pdb": fake_pdb7(_guid("player-cli")),
         "fablex.pdb": fake_pdb7(_guid("cli")),
         "fablex_mock.pdb": fake_pdb7(_guid("mock")),
     }
@@ -233,12 +245,14 @@ def write_tar(path: Path, files: dict[str, bytes]) -> None:
 def make_release(
     folder: Path,
     runtime: dict[str, bytes] | None = None,
+    diagnostics: dict[str, bytes] | None = None,
     sdk: dict[str, bytes] | None = None,
     symbols: dict[str, bytes] | None = None,
     tag: str = TAG,
 ) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     write_zip(folder / f"fable-ext-{tag}-win64-runtime.zip", runtime or runtime_files())
+    write_zip(folder / f"fable-ext-{tag}-win64-diagnostics.zip", diagnostics or diagnostics_files())
     write_zip(folder / f"fable-ext-{tag}-win64-sdk-cli.zip", sdk or sdk_files())
     write_zip(folder / f"fable-ext-{tag}-win64-symbols.zip", symbols if symbols is not None else symbols_files())
     write_zip(
@@ -424,6 +438,22 @@ def test_tampered_archive_fails_outer_sums(tmp_path: Path) -> None:
             lambda f: f.__setitem__("FableExtMods/_config/fablex.example.toml", b"[fablex]\nrecon = true\n"),
             "recon = true",
         ),
+        (
+            lambda f: f.__setitem__("FableExtMods/_bin/tool.exe", fake_pe()),
+            "must not contain executable or script file",
+        ),
+        (
+            lambda f: f.__setitem__("FableExtMods/Run-FableExt-Doctor.cmd", b"@echo off"),
+            "must not contain executable or script file",
+        ),
+        (
+            lambda f: f.__setitem__("FableExtMods/helper.bat", b"@echo off"),
+            "must not contain executable or script file",
+        ),
+        (
+            lambda f: f.__setitem__("FableExtMods/helper.ps1", b"Write-Host hi"),
+            "must not contain executable or script file",
+        ),
     ],
 )
 def test_runtime_layout_problems(tmp_path: Path, change, expected: str) -> None:  # type: ignore[no-untyped-def]
@@ -432,6 +462,32 @@ def test_runtime_layout_problems(tmp_path: Path, change, expected: str) -> None:
     rel = make_release(tmp_path / "rel", runtime=files)
     out = failures(rel)
     assert any(expected in f for f in out), out
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (lambda f: f.pop("FableExtMods/_bin/fablex-crashwatch.exe"), "missing FableExtMods/_bin/fablex-crashwatch.exe"),
+        (lambda f: f.pop("FableExtMods/_bin/fablex.exe"), "missing FableExtMods/_bin/fablex.exe"),
+        (lambda f: f.__setitem__("DIAGNOSTICS.txt", b"stray"), "unexpected top-level entry 'DIAGNOSTICS.txt'"),
+        (lambda f: f.__setitem__("FableExtMods/_bin/fablex_core.dll", fake_pe()), "must not contain FableExtMods/_bin/fablex_core.dll"),
+        (lambda f: f.__setitem__("FableExtMods/SHA256SUMS.txt", b""), "must not contain FableExtMods/SHA256SUMS.txt"),
+        (lambda f: f.__setitem__("FableExtMods/_bin/fablex-crashwatch.exe", fake_pe(salt=b"tampered")), "does not match its hash"),
+    ],
+)
+def test_diagnostics_layout_problems(tmp_path: Path, change, expected: str) -> None:  # type: ignore[no-untyped-def]
+    files = diagnostics_files()
+    change(files)
+    rel = make_release(tmp_path / "rel", diagnostics=files)
+    out = failures(rel)
+    assert any(expected in f for f in out), out
+
+
+def test_runtime_and_diagnostics_overlap_is_rejected(tmp_path: Path) -> None:
+    diag = diagnostics_files()
+    diag["FableExtMods/licenses/LICENSE-MIT"] = b"duplicate"
+    out = failures(make_release(tmp_path / "rel", diagnostics=diag))
+    assert any("must not overlap" in f and "fableextmods/licenses/license-mit" in f for f in out), out
 
 
 def test_dynamic_vc_runtime_import_is_rejected(tmp_path: Path) -> None:
@@ -454,6 +510,14 @@ def test_missing_or_mismatched_pdb_in_symbols_archive_fails(tmp_path: Path) -> N
     rel = make_release(tmp_path / "rel", symbols=syms)
     out = failures(rel)
     assert any("has no matching PDB" in f and "fablex_core.dll" in f for f in out), out
+
+
+def test_missing_diagnostics_pdb_in_symbols_archive_fails(tmp_path: Path) -> None:
+    syms = symbols_files()
+    del syms["player-cli/fablex.pdb"]
+    rel = make_release(tmp_path / "rel", symbols=syms)
+    out = failures(rel)
+    assert any("has no matching PDB" in f and "fablex.exe" in f for f in out), out
 
 
 def test_unpacking_runtime_zip_over_existing_install_keeps_player_fablex_toml(tmp_path: Path) -> None:
