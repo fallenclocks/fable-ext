@@ -212,6 +212,7 @@ fn ensure_sledgehammer_after_save_subscriber() {
     });
 }
 
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 type Fn8 = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
 
 fn call_original_frame(original: usize, frame: &mut fablex_addrlib::RawCallFrame) {
