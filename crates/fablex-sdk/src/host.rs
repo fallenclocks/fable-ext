@@ -38,6 +38,26 @@ struct EventCallbackBox {
     handler: EventHandlerFn,
 }
 
+struct FrameTaskBox {
+    task: Box<dyn FnOnce() + Send>,
+}
+
+#[allow(unsafe_code)]
+unsafe extern "C" fn frame_task_trampoline(user_data: *mut c_void) {
+    if user_data.is_null() {
+        return;
+    }
+    if !(user_data as usize).is_multiple_of(core::mem::align_of::<FrameTaskBox>()) {
+        return;
+    }
+    catch_void_ffi_panic(|| {
+        // SAFETY: `user_data` was created by `Box::into_raw(Box::new(FrameTaskBox { .. }))` in
+        // `HostApi::run_on_frame_thread` and is invoked at most once by the host on the frame thread.
+        let boxed = unsafe { Box::from_raw(user_data.cast::<FrameTaskBox>()) };
+        (boxed.task)();
+    });
+}
+
 #[allow(unsafe_code)]
 unsafe extern "C" fn event_trampoline(
     user_data: *mut c_void,
@@ -63,6 +83,68 @@ unsafe extern "C" fn event_trampoline(
     });
 }
 
+/// RAII handle for an event bus subscription created via [`HostApi::subscribe_event_scoped`].
+///
+/// Dropping this guard calls `FablexHostApi::unsubscribe_event` so the callback stops receiving
+/// events before the plugin unloads.
+pub struct EventSubscriptionGuard {
+    host_ctx: *mut c_void,
+    unsubscribe:
+        Option<unsafe extern "C" fn(*mut c_void, FablexStr, FablexCallbackHandle) -> FablexStatus>,
+    mod_id: std::sync::Arc<str>,
+    handle: FablexCallbackHandle,
+    armed: bool,
+}
+
+// SAFETY: Host context and function pointer remain valid until `on_unload`; `Drop` should run on
+// the frame thread (off-thread `unsubscribe_event` fails safely with `ErrConflict`).
+#[allow(unsafe_code)]
+unsafe impl Send for EventSubscriptionGuard {}
+
+impl fmt::Debug for EventSubscriptionGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EventSubscriptionGuard")
+            .field("mod_id", &self.mod_id)
+            .field("handle", &self.handle)
+            .field("armed", &self.armed)
+            .finish()
+    }
+}
+
+impl EventSubscriptionGuard {
+    /// Returns the underlying subscription handle.
+    #[must_use]
+    pub const fn handle(&self) -> FablexCallbackHandle {
+        self.handle
+    }
+
+    /// Consumes the guard without unsubscribing, returning the raw handle.
+    #[must_use]
+    pub fn disarm(mut self) -> FablexCallbackHandle {
+        self.armed = false;
+        self.handle
+    }
+}
+
+impl Drop for EventSubscriptionGuard {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(f) = self.unsubscribe {
+            // SAFETY: Validated host pointer and function pointer from `HostApi::subscribe_event_scoped`.
+            let _ = unsafe {
+                f(
+                    self.host_ctx,
+                    FablexStr::from_str(&self.mod_id),
+                    self.handle,
+                )
+            };
+        }
+    }
+}
+
 /// Minimum base prefix size of [`FablexHostApi`] through `query_domain`.
 pub const MIN_BASE_HOST_API_SIZE: usize = core::mem::offset_of!(FablexHostApi, query_domain)
     + core::mem::size_of::<Option<unsafe extern "C" fn(*mut c_void, u32, u32) -> *const c_void>>();
@@ -78,11 +160,13 @@ const REQUIRED_HOST_API_SIZE: usize = if FABLEX_ABI_MAJOR == 0 {
 /// # Threading contract
 ///
 /// `KeptHost` is `Send + Sync` so plugins may store it in global/plugin state across callbacks.
-/// However, only [`KeptHost::log`] and read-only queries (`resolve_id`, `resolve_field`,
-/// `build_info_json`, `config_toml`, `has_capability`, `query_interface`) may be called from
-/// arbitrary worker or detour threads. Frame-thread-only operations (`emit_event`,
-/// `subscribe_event`, co-saves, hooks, leases, morphs, pipelines, `actuate`) return
-/// `FablexStatus::ErrConflict` if invoked off the active frame/callback thread.
+/// However, only [`KeptHost::log`], [`KeptHost::run_on_frame_thread`], and read-only queries
+/// (`resolve_id`, `resolve_field`, `build_info_json`, `config_toml`, `has_capability`,
+/// `query_interface`, `content_get_json`, `content_list_ids`, `contract_list_json`) may be called
+/// from arbitrary worker or detour threads. Frame-thread-only operations (`emit_event`,
+/// `subscribe_event`, `unsubscribe_event`, co-saves, hooks, leases, morphs, pipelines,
+/// `contract_ask_json`, `actuate`) return `FablexStatus::ErrConflict` if invoked off the active
+/// frame/callback thread.
 pub struct KeptHost {
     raw: *const FablexHostApi,
     min_required_size: usize,
@@ -130,6 +214,16 @@ impl KeptHost {
         if let Ok(api) = self.api() {
             let _ = api.log(level, msg);
         }
+    }
+
+    /// Schedules `task` to execute once on FableExt's active frame thread during the next tick.
+    ///
+    /// Safe to call from any thread (including native detour and background worker threads).
+    pub fn run_on_frame_thread<F>(&self, task: F) -> Result<(), SdkError>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.api()?.run_on_frame_thread(task)
     }
 }
 
@@ -720,6 +814,236 @@ impl<'a> HostApi<'a> {
         .unwrap_or_default();
         String::from_utf8(bytes).map_err(|source| SdkError::InvalidUtf8 {
             operation: "actuate",
+            source,
+        })
+    }
+
+    /// Cancels an event bus subscription previously registered by this mod.
+    ///
+    /// Returns `Ok(true)` if removed or `Ok(false)` if no matching subscription was found.
+    #[allow(unsafe_code)]
+    pub fn unsubscribe_event(&self, handle: FablexCallbackHandle) -> Result<bool, SdkError> {
+        let Some(f) = self.raw.unsubscribe_event else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "unsubscribe_event",
+            });
+        };
+        // SAFETY: Validated host vtable; borrowed `mod_id` outlives the call.
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id.unwrap_or("")),
+                handle,
+            )
+        };
+        match status {
+            FablexStatus::Ok => Ok(true),
+            FablexStatus::ErrNotFound => Ok(false),
+            other => Err(SdkError::HostStatus {
+                operation: "unsubscribe_event",
+                status: other,
+                code: other.as_i32(),
+            }),
+        }
+    }
+
+    /// Subscribes a Rust closure to `topic` and returns an RAII [`EventSubscriptionGuard`]
+    /// that calls `unsubscribe_event` when dropped.
+    pub fn subscribe_event_scoped<F>(
+        &self,
+        topic: &str,
+        handler: F,
+    ) -> Result<EventSubscriptionGuard, SdkError>
+    where
+        F: Fn(&str, &str) + Send + Sync + 'static,
+    {
+        let handle = self.subscribe_event(topic, handler)?;
+        Ok(EventSubscriptionGuard {
+            host_ctx: self.raw.host_ctx,
+            unsubscribe: self.raw.unsubscribe_event,
+            mod_id: std::sync::Arc::from(self.mod_id.unwrap_or("")),
+            handle,
+            armed: true,
+        })
+    }
+
+    /// Schedules `task` to run once on FableExt's active frame thread on the next tick (`#292`).
+    ///
+    /// Safe to call from detour or worker threads. Panics inside `task` are caught at the FFI
+    /// boundary.
+    #[allow(unsafe_code)]
+    pub fn run_on_frame_thread<F>(&self, task: F) -> Result<(), SdkError>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let Some(f) = self.raw.run_on_frame_thread else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "run_on_frame_thread",
+            });
+        };
+        let raw_box = Box::into_raw(Box::new(FrameTaskBox {
+            task: Box::new(task),
+        }));
+        // SAFETY: Validated host vtable; `raw_box` is owned by the host until `frame_task_trampoline`
+        // runs (or reclaimed immediately below if queueing fails).
+        let status = unsafe {
+            f(
+                self.raw.host_ctx,
+                FablexStr::from_str(self.mod_id.unwrap_or("")),
+                Some(frame_task_trampoline),
+                raw_box.cast::<c_void>(),
+            )
+        };
+        if status.is_ok() {
+            Ok(())
+        } else {
+            // SAFETY: Queueing failed so the host will never invoke `frame_task_trampoline`.
+            let _ = unsafe { Box::from_raw(raw_box) };
+            Err(SdkError::HostStatus {
+                operation: "run_on_frame_thread",
+                status,
+                code: status.as_i32(),
+            })
+        }
+    }
+
+    /// Reads one content record declared in `content/*.json` as UTF-8 JSON (`#225`), or
+    /// `Ok(None)` if no content record has `id`. Thread-safe read-only query.
+    #[allow(unsafe_code)]
+    pub fn content_get_json(&self, id: &str) -> Result<Option<String>, SdkError> {
+        let Some(f) = self.raw.content_get else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "content_get",
+            });
+        };
+        let bytes = read_host_bytes("content_get", true, |buf_ptr, buf_cap, out_len| {
+            // SAFETY: Validated host vtable; slices and `out_len` are valid for the call.
+            unsafe {
+                f(
+                    self.raw.host_ctx,
+                    FablexStr::from_str(id),
+                    buf_ptr,
+                    buf_cap,
+                    out_len,
+                )
+            }
+        })?;
+        bytes
+            .map(|b| {
+                String::from_utf8(b).map_err(|source| SdkError::InvalidUtf8 {
+                    operation: "content_get",
+                    source,
+                })
+            })
+            .transpose()
+    }
+
+    /// Lists content record IDs matching optional `kind`, `mod_id`, and `ext` filters (`#225`).
+    /// Thread-safe read-only query.
+    #[allow(unsafe_code)]
+    pub fn content_list_ids(
+        &self,
+        kind: Option<&str>,
+        mod_id: Option<&str>,
+        ext: Option<&str>,
+    ) -> Result<Vec<String>, SdkError> {
+        let Some(f) = self.raw.content_list else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "content_list",
+            });
+        };
+        let mut filter = serde_json::Map::new();
+        if let Some(k) = kind {
+            filter.insert("kind".to_owned(), serde_json::Value::String(k.to_owned()));
+        }
+        if let Some(m) = mod_id {
+            filter.insert("mod".to_owned(), serde_json::Value::String(m.to_owned()));
+        }
+        if let Some(e) = ext {
+            filter.insert("ext".to_owned(), serde_json::Value::String(e.to_owned()));
+        }
+        let filter_json = if filter.is_empty() {
+            String::new()
+        } else {
+            serde_json::Value::Object(filter).to_string()
+        };
+        let bytes = read_host_bytes("content_list", false, |buf_ptr, buf_cap, out_len| {
+            // SAFETY: Validated host vtable; slices and `out_len` are valid for the call.
+            unsafe {
+                f(
+                    self.raw.host_ctx,
+                    FablexStr::from_str(&filter_json),
+                    buf_ptr,
+                    buf_cap,
+                    out_len,
+                )
+            }
+        })?
+        .unwrap_or_default();
+        serde_json::from_slice(&bytes).map_err(|source| SdkError::Json {
+            operation: "content_list",
+            source,
+        })
+    }
+
+    /// Queries a shared multi-provider contract (`#225`) and returns the gathered UTF-8 JSON
+    /// value. Must be called on the active frame thread.
+    #[allow(unsafe_code)]
+    pub fn contract_ask_json(
+        &self,
+        name: &str,
+        query_json: &str,
+        default_gather: Option<&str>,
+    ) -> Result<String, SdkError> {
+        let Some(f) = self.raw.contract_ask else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "contract_ask",
+            });
+        };
+        let bytes = read_host_bytes("contract_ask", false, |buf_ptr, buf_cap, out_len| {
+            // SAFETY: Validated host vtable; slices and `out_len` are valid for the call.
+            unsafe {
+                f(
+                    self.raw.host_ctx,
+                    FablexStr::from_str(self.mod_id.unwrap_or("")),
+                    FablexStr::from_str(name),
+                    FablexStr::from_str(query_json),
+                    FablexStr::from_str(default_gather.unwrap_or("")),
+                    buf_ptr,
+                    buf_cap,
+                    out_len,
+                )
+            }
+        })?
+        .unwrap_or_default();
+        String::from_utf8(bytes).map_err(|source| SdkError::InvalidUtf8 {
+            operation: "contract_ask",
+            source,
+        })
+    }
+
+    /// Lists active shared contracts as UTF-8 JSON (`[{"name","gather","providers"}]`) (`#225`).
+    /// Thread-safe read-only query.
+    #[allow(unsafe_code)]
+    pub fn contract_list_json(&self) -> Result<String, SdkError> {
+        let Some(f) = self.raw.contract_list else {
+            return Err(SdkError::MissingFunctionPointer {
+                context: "FablexHostApi",
+                field: "contract_list",
+            });
+        };
+        let bytes = read_host_bytes("contract_list", false, |buf_ptr, buf_cap, out_len| {
+            // SAFETY: Validated host vtable; `out_len` is valid for the call.
+            unsafe { f(self.raw.host_ctx, buf_ptr, buf_cap, out_len) }
+        })?
+        .unwrap_or_default();
+        String::from_utf8(bytes).map_err(|source| SdkError::InvalidUtf8 {
+            operation: "contract_list",
             source,
         })
     }

@@ -294,6 +294,7 @@ fn load_order_solver_mo2_and_standalone_toposort_and_errors() {
 
     // 2. MO2 load_order overrides standalone priority and disables disabled mods
     let lo = LoadOrderFile {
+        schema_uri: None,
         schema_version: 1,
         generated_by: LoadOrderGenerator::Mo2,
         generated_at: "2026-12-09T18:00:00Z".to_owned(),
@@ -1417,6 +1418,7 @@ fn excluded_mods_are_skipped_and_dependents_report_fx_e102() {
 
     // An explicit load order that still lists the excluded mod as enabled must not raise FX-E112.
     let lo = LoadOrderFile {
+        schema_uri: None,
         schema_version: 1,
         generated_by: LoadOrderGenerator::Mo2,
         generated_at: "2026-12-10T00:00:00Z".to_owned(),
@@ -1815,4 +1817,308 @@ fn issue267_requires_fablex_lenient_prepass_and_unknown_field_handling() {
     let parsed =
         ModManifest::from_json_value_with_options(ok_manifest, None, None, &runtime_opts).unwrap();
     assert_eq!(parsed.requires_fablex.as_deref(), Some(">=0.1.0"));
+}
+
+#[test]
+fn manifest_conflicts_load_before_and_schema_uri() {
+    // 1. `$schema`, `conflicts`, and `load_before` parse cleanly.
+    let z_first = json!({
+        "$schema": "./.fablex/schemas/manifest.schema.json",
+        "schema_version": 1,
+        "mod_id": "zeta_early",
+        "name": "Zeta Early",
+        "version": "1.0.0",
+        "load_before": ["alpha_late"]
+    });
+    let a_late = json!({
+        "$schema": "./.fablex/schemas/manifest.schema.json",
+        "schema_version": 1,
+        "mod_id": "alpha_late",
+        "name": "Alpha Late",
+        "version": "1.0.0"
+    });
+    let solved = LoadOrderSolver::solve(
+        &[candidate_from_value(a_late), candidate_from_value(z_first)],
+        Vec::new(),
+        &SolveOptions::default(),
+    );
+    assert!(
+        solved.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        solved.diagnostics
+    );
+    assert_eq!(solved.load_order_ids, vec!["zeta_early", "alpha_late"]);
+
+    // 2. Mutual `load_before` creates a cycle (FX-E104).
+    let cyc_a = json!({
+        "schema_version": 1,
+        "mod_id": "cyc_a",
+        "name": "Cycle A",
+        "version": "1.0.0",
+        "load_before": ["cyc_b"]
+    });
+    let cyc_b = json!({
+        "schema_version": 1,
+        "mod_id": "cyc_b",
+        "name": "Cycle B",
+        "version": "1.0.0",
+        "load_before": ["cyc_a"]
+    });
+    let solved_cycle = LoadOrderSolver::solve(
+        &[candidate_from_value(cyc_a), candidate_from_value(cyc_b)],
+        Vec::new(),
+        &SolveOptions::default(),
+    );
+    assert!(
+        solved_cycle
+            .diagnostics
+            .iter()
+            .any(|d| d.code == ErrorCode::FxE104),
+        "expected FX-E104 cycle diagnostic, got: {:?}",
+        solved_cycle.diagnostics
+    );
+
+    // 3. Declared `conflicts` matching active mod version emits FX-E102.
+    let mod_a = json!({
+        "schema_version": 1,
+        "mod_id": "combat_a",
+        "name": "Combat A",
+        "version": "1.2.0",
+        "conflicts": { "combat_b": ">=1.0.0, <2.0.0" }
+    });
+    let mod_b = json!({
+        "schema_version": 1,
+        "mod_id": "combat_b",
+        "name": "Combat B",
+        "version": "1.5.0"
+    });
+    let solved_conflict = LoadOrderSolver::solve(
+        &[candidate_from_value(mod_a), candidate_from_value(mod_b)],
+        Vec::new(),
+        &SolveOptions::default(),
+    );
+    assert!(
+        solved_conflict
+            .diagnostics
+            .iter()
+            .any(|d| d.code == ErrorCode::FxE102 && d.mods.contains(&"combat_a".to_owned())),
+        "expected FX-E102 conflict diagnostic, got: {:?}",
+        solved_conflict.diagnostics
+    );
+
+    // 4. Non-matching conflict version range is allowed.
+    let mod_a2 = json!({
+        "schema_version": 1,
+        "mod_id": "combat_a",
+        "name": "Combat A",
+        "version": "1.2.0",
+        "conflicts": { "combat_b": "<1.0.0" }
+    });
+    let mod_b2 = json!({
+        "schema_version": 1,
+        "mod_id": "combat_b",
+        "name": "Combat B",
+        "version": "1.5.0"
+    });
+    let solved_ok = LoadOrderSolver::solve(
+        &[candidate_from_value(mod_a2), candidate_from_value(mod_b2)],
+        Vec::new(),
+        &SolveOptions::default(),
+    );
+    assert!(
+        solved_ok.diagnostics.is_empty(),
+        "unexpected conflict diagnostic: {:?}",
+        solved_ok.diagnostics
+    );
+
+    // 5. Self-conflict and self-load_before are rejected by manifest validation.
+    let self_conflict = json!({
+        "schema_version": 1,
+        "mod_id": "self_bad",
+        "name": "Self Bad",
+        "version": "1.0.0",
+        "conflicts": { "self_bad": "*" }
+    });
+    assert!(ModManifest::from_json_value(self_conflict, None, None).is_err());
+
+    let self_before = json!({
+        "schema_version": 1,
+        "mod_id": "self_before",
+        "name": "Self Before",
+        "version": "1.0.0",
+        "load_before": ["self_before"]
+    });
+    assert!(ModManifest::from_json_value(self_before, None, None).is_err());
+}
+
+#[test]
+fn config_driven_tier1_patches_bind_and_gate_from_toml() {
+    let tmp = TempDir::new().unwrap();
+    let mods_dir = tmp.path();
+    let mod_dir = mods_dir.join("cfg_economy");
+    std::fs::create_dir_all(mod_dir.join("patches")).unwrap();
+    std::fs::create_dir_all(mods_dir.join("_config")).unwrap();
+
+    std::fs::write(
+        mod_dir.join("manifest.json"),
+        serde_json::to_string_pretty(&json!({
+            "$schema": "./.fablex/schemas/manifest.schema.json",
+            "schema_version": 1,
+            "mod_id": "cfg_economy",
+            "name": "Config Economy",
+            "version": "1.0.0",
+            "tiers": { "patches": ["patches/economy.patch.json"] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    std::fs::write(
+        mod_dir.join("config.defaults.toml"),
+        "[general]\nenabled = true\nmode = \"hard\"\n[economy]\nprice_mult = 1.5\nsurcharge = 10\n",
+    )
+    .unwrap();
+
+    std::fs::write(
+        mod_dir.join("patches/economy.patch.json"),
+        serde_json::to_string_pretty(&json!({
+            "$schema": "../.fablex/schemas/patch.schema.json",
+            "schema_version": 1,
+            "target": "Media/Data/Economy.bxml",
+            "operations": [
+                {
+                    "op": "multiply",
+                    "path": "Economy/Item[@id='sword']/@price",
+                    "value": 1.0,
+                    "value_from_config": "economy.price_mult",
+                    "when": {
+                        "all": [
+                            { "config": { "key": "general.enabled" } },
+                            { "config": { "key": "general.mode", "equals": "hard" } }
+                        ]
+                    }
+                },
+                {
+                    "op": "add",
+                    "path": "Economy/Item[@id='sword']/@price",
+                    "value": 5,
+                    "value_from_config": "economy.surcharge",
+                    "when": { "config": { "key": "general.enabled" } }
+                },
+                {
+                    "op": "set",
+                    "path": "Economy/Item[@id='sword']/@fallback",
+                    "value": 99,
+                    "value_from_config": "economy.unset_key"
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let base_doc = DataDocument::new(
+        DataNode::new("Economy").with_child(
+            DataNode::new("Item")
+                .with_attr("id", TypedValue::String("sword".to_owned()))
+                .with_attr("price", TypedValue::I32(100))
+                .with_attr("fallback", TypedValue::I32(1)),
+        ),
+    );
+
+    let target = VPath::new("Media/Data/Economy.bxml").unwrap();
+    let mut opts = SceneCheckOptions::default();
+    opts.base_documents.insert(target.clone(), base_doc);
+
+    // 1. Defaults apply with commutative semantics: (base + sum(adds)) * product(muls) = (100 + 10) * 1.5 = 165.
+    let rep = check_mods_dir(mods_dir, &opts);
+    assert_eq!(
+        rep.report.summary.errors, 0,
+        "unexpected diags: {:?}",
+        rep.report.diagnostics
+    );
+    let patched = rep.patched_documents.get(&target).unwrap();
+    assert_eq!(
+        patched.root.children[0].attributes.get("price"),
+        Some(&TypedValue::I32(165))
+    );
+    assert_eq!(
+        patched.root.children[0].attributes.get("fallback"),
+        Some(&TypedValue::I32(99))
+    );
+
+    // 2. User override changes price_mult to 2.0 and disables general.mode = "hard":
+    //    multiply is skipped, add (+25) applies -> 125.
+    std::fs::write(
+        mods_dir.join("_config/cfg_economy.toml"),
+        "[general]\nmode = \"normal\"\n[economy]\nprice_mult = 2.0\nsurcharge = 25\n",
+    )
+    .unwrap();
+    let rep2 = check_mods_dir(mods_dir, &opts);
+    assert_eq!(
+        rep2.report.summary.errors, 0,
+        "unexpected diags: {:?}",
+        rep2.report.diagnostics
+    );
+    let patched2 = rep2.patched_documents.get(&target).unwrap();
+    assert_eq!(
+        patched2.root.children[0].attributes.get("price"),
+        Some(&TypedValue::I32(125))
+    );
+
+    // 3. Invalid operand type from _config/<mod_id>.toml (string for multiply) emits FX-E201.
+    std::fs::write(
+        mods_dir.join("_config/cfg_economy.toml"),
+        "[general]\nmode = \"hard\"\n[economy]\nprice_mult = \"not_a_number\"\n",
+    )
+    .unwrap();
+    let rep3 = check_mods_dir(mods_dir, &opts);
+    assert!(
+        rep3.report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == ErrorCode::FxE201),
+        "expected FX-E201 on string multiply value_from_config, got: {:?}",
+        rep3.report.diagnostics
+    );
+
+    // 3b. Type mismatch on `set` (string from config written to I32 attribute) emits FX-E202.
+    std::fs::write(
+        mods_dir.join("_config/cfg_economy.toml"),
+        "[general]\nmode = \"normal\"\n[economy]\nunset_key = \"not_an_int\"\n",
+    )
+    .unwrap();
+    let rep3b = check_mods_dir(mods_dir, &opts);
+    assert!(
+        rep3b
+            .report
+            .diagnostics
+            .iter()
+            .any(|d| d.code == ErrorCode::FxE202),
+        "expected FX-E202 on string-to-I32 value_from_config, got: {:?}",
+        rep3b.report.diagnostics
+    );
+
+    // 4. When all operations in a patch are gated off by `when.config`, `bind_config` yields None.
+    let gated_doc = PatchDocument::from_json_value(
+        json!({
+            "schema_version": 1,
+            "target": "Media/Data/Economy.bxml",
+            "operations": [
+                {
+                    "op": "set",
+                    "path": "Economy/Item[@id='sword']/@price",
+                    "value": 500,
+                    "when": { "config": { "key": "general.enabled", "equals": true } }
+                }
+            ]
+        }),
+        "cfg_economy",
+        None,
+    )
+    .unwrap();
+    let (bound_off, errs_off) =
+        gated_doc.bind_config(Some(&json!({"general": {"enabled": false}})));
+    assert!(errs_off.is_empty());
+    assert!(bound_off.is_none());
 }

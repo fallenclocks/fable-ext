@@ -1,0 +1,64 @@
+schema_version = 1
+title = "Guild HUD Toolkit"
+
+[[pages]]
+id = "hud"
+label = "HUD & Overlay"
+
+[[pages.sections]]
+id = "general"
+label = "General"
+
+[[pages.sections.settings]]
+key = "hud.enabled"
+type = "bool"
+label = "Enable Guild HUD"
+tooltip = "Show the Guild HUD overlay window."
+
+[[pages.sections.settings]]
+key = "hud.accent_color"
+type = "color"
+label = "Accent Color"
+tooltip = "Accent hex color used for Guild HUD headings."
+alpha = false
+visible_when = { key = "hud.enabled", equals = true }
+
+[[pages.sections.settings]]
+key = "hud.show_advanced"
+type = "bool"
+label = "Show Advanced Options"
+visible_when = { key = "hud.enabled", equals = true }
+
+[[pages.sections]]
+id = "advanced"
+label = "Advanced"
+visible_when = { key = "hud.show_advanced", equals = true }
+
+[[pages.sections.settings]]
+key = "hud.note_prefix"
+type = "string"
+label = "Journal Note Prefix"
+max_length = 32
+
+[[pages]]
+id = "economy"
+label = "Guild Bounties"
+
+[[pages.sections]]
+id = "bounties"
+label = "Bounty Rewards"
+
+[[pages.sections.settings]]
+key = "economy.enable_bounty_bonus"
+type = "bool"
+label = "Enable Bounty Bonus Patch"
+tooltip = "Applies the composable Tier-1 guild bounty multiplier."
+
+[[pages.sections.settings]]
+key = "economy.bounty_multiplier"
+type = "float"
+label = "Bounty Multiplier"
+min = 0.5
+max = 3.0
+step = 0.05
+visible_when = { key = "economy.enable_bounty_bonus", equals = true }

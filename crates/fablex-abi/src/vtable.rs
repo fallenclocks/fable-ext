@@ -109,6 +109,12 @@ pub type FablexPipelineCallbackFn = Option<
     ),
 >;
 
+/// Callback scheduled via `run_on_frame_thread` to execute once on FableExt's active
+/// frame thread during the next tick.
+///
+/// Wrapped in `Option` so C callers may pass `NULL` without triggering Rust UB.
+pub type FablexFrameTaskFn = Option<unsafe extern "C" fn(user_data: *mut c_void)>;
+
 /// Pre-1.0 (`0.x`) C ABI host vtable supplied by `fablex-stage` to Tier 3 native plugins.
 ///
 /// Consumers MUST validate offset-0 `struct_size` before forming references or reading fields
@@ -123,19 +129,20 @@ pub type FablexPipelineCallbackFn = Option<
 ///
 /// All plugin lifecycle callbacks (`fablex_plugin_entry`, `on_register`, `on_world_pre_init`,
 /// `on_world_ready`, `on_tick`, `on_unload`), event subscribers, pipeline callbacks, lease
-/// callbacks, timers, and save/load events run on FableExt's **frame thread** (one callback at a
-/// time). Do not rely on which OS thread the frame thread is: today it is driven by DX12
-/// `Present`, and may switch to a `game.update` hook once verified in game.
+/// callbacks, frame tasks, timers, and save/load events run on FableExt's **frame thread**
+/// (one callback at a time). Do not rely on which OS thread the frame thread is: today it is
+/// driven by DX12 `Present`, and may switch to a `game.update` hook once verified in game.
 ///
 /// Native function hook detours installed via `hook_install` run on **whichever game thread calls
 /// the hooked function**, which may be a worker or simulation thread concurrently with the frame
 /// thread.
 ///
 /// **Calling host functions off the frame thread:** `log`, `resolve_id`, `resolve_field`,
-/// `get_build_info`, `get_config_toml`, `has_capability`, `query_interface`, and `query_domain`
-/// are thread-safe and may be called from any thread. All other `FablexHostApi` functions MUST
-/// be called on the active frame/callback thread; off-thread calls are rejected with
-/// [`FablexStatus::ErrConflict`].
+/// `get_build_info`, `get_config_toml`, `has_capability`, `query_interface`, `query_domain`,
+/// `run_on_frame_thread`, `content_get`, `content_list`, and `contract_list` are thread-safe and
+/// may be called from any thread. All other `FablexHostApi` functions MUST be called on the active
+/// frame/callback thread; off-thread calls are rejected with [`FablexStatus::ErrConflict`]. Use
+/// `run_on_frame_thread` to marshal work from detour or worker threads onto the frame thread.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct FablexHostApi {
@@ -550,6 +557,91 @@ pub struct FablexHostApi {
             out_len: *mut usize,
         ) -> FablexStatus,
     >,
+    /// Schedules `callback(user_data)` to run once on FableExt's active frame thread on the next
+    /// tick (`#292`). Thread-safe: safe to call from detour or background worker threads.
+    ///
+    /// Purely additive: check `struct_size` before calling. Returns `FablexStatus::ErrQuotaExceeded`
+    /// if the frame task queue is full, or `FablexStatus::ErrPermissionDenied` if `mod_id` has
+    /// already been unloaded or quarantined.
+    pub run_on_frame_thread: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            callback: FablexFrameTaskFn,
+            user_data: *mut c_void,
+        ) -> FablexStatus,
+    >,
+    /// Cancels an event bus subscription previously registered by `mod_id` via `subscribe_event`.
+    ///
+    /// Purely additive: check `struct_size` before calling. Returns `FablexStatus::Ok` when
+    /// removed, or `FablexStatus::ErrNotFound` if `handle` does not match an active subscription
+    /// owned by `mod_id`.
+    pub unsubscribe_event: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            handle: FablexCallbackHandle,
+        ) -> FablexStatus,
+    >,
+    /// Reads one content record declared in a mod's `content` JSON files as UTF-8 JSON (`id`,
+    /// `kind`, `mod`, `template`, `name`, `created`, `assets`, `ext`) into `out_buf` using
+    /// two-call buffer sizing (`#225`). Thread-safe read-only query.
+    ///
+    /// Purely additive: check `struct_size` before calling. Returns `FablexStatus::ErrNotFound`
+    /// when no content record with `id` exists.
+    pub content_get: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            id: FablexStr,
+            out_buf: *mut u8,
+            buf_cap: usize,
+            out_len: *mut usize,
+        ) -> FablexStatus,
+    >,
+    /// Lists content record IDs as a UTF-8 JSON string array into `out_buf` using two-call buffer
+    /// sizing (`#225`). `filter_json` may be empty or a JSON object with optional string fields
+    /// `kind`, `mod`, and `ext`. Thread-safe read-only query.
+    ///
+    /// Purely additive: check `struct_size` before calling.
+    pub content_list: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            filter_json: FablexStr,
+            out_buf: *mut u8,
+            buf_cap: usize,
+            out_len: *mut usize,
+        ) -> FablexStatus,
+    >,
+    /// Queries a shared multi-provider contract (`fablex.contracts.ask` equivalent, `#225`) and
+    /// writes the gathered UTF-8 JSON result into `out_buf` using two-call buffer sizing.
+    ///
+    /// `query_json` may be empty (treated as `null`). `default_gather` may be empty or one of
+    /// `any`, `all`, `sum`, `min`, `max`, `list`, `first`. Must be called on the frame thread.
+    /// Purely additive: check `struct_size` before calling.
+    pub contract_ask: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            mod_id: FablexStr,
+            name: FablexStr,
+            query_json: FablexStr,
+            default_gather: FablexStr,
+            out_buf: *mut u8,
+            buf_cap: usize,
+            out_len: *mut usize,
+        ) -> FablexStatus,
+    >,
+    /// Lists active shared contracts as a UTF-8 JSON array (`[{"name","gather","providers"}]`)
+    /// into `out_buf` using two-call buffer sizing (`#225`). Thread-safe read-only query.
+    ///
+    /// Purely additive: check `struct_size` before calling.
+    pub contract_list: Option<
+        unsafe extern "C" fn(
+            host_ctx: *mut c_void,
+            out_buf: *mut u8,
+            buf_cap: usize,
+            out_len: *mut usize,
+        ) -> FablexStatus,
+    >,
 }
 
 impl FablexHostApi {
@@ -593,6 +685,12 @@ impl FablexHostApi {
             pipeline_remove: None,
             pipeline_constant: None,
             actuate: None,
+            run_on_frame_thread: None,
+            unsubscribe_event: None,
+            content_get: None,
+            content_list: None,
+            contract_ask: None,
+            contract_list: None,
         }
     }
 }

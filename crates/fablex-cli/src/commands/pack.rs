@@ -112,8 +112,20 @@ pub fn execute(args: &PackArgs) -> Result<ExitCode, String> {
             return Err(format!("Refusing to replace a source file inside the mod: '{}'. Choose a separate .zip destination.", existing.display()));
         }
     }
+    let fomod_toml_path = mod_dir.join(crate::commands::fomod::FOMOD_TOML_FILE_NAME);
+    let compiled_fomod = if fomod_toml_path.is_file() {
+        let raw = fs::read_to_string(&fomod_toml_path)
+            .map_err(|e| format!("failed reading '{}': {e}", fomod_toml_path.display()))?;
+        Some(crate::commands::fomod::compile_fomod_toml(
+            &raw, mod_dir, &manifest,
+        )?)
+    } else {
+        None
+    };
+    let effective_fomod = args.fomod || compiled_fomod.is_some();
+
     let files = collect_package_files(mod_dir, abs_out.as_deref())?;
-    validate_archive_paths(&manifest.mod_id, &files, args.fomod)?;
+    validate_archive_paths(&manifest.mod_id, &files, effective_fomod)?;
     validate_package_files(mod_dir, &manifest, &files)?;
 
     // Write into an adjacent temporary file and rename atomically so a mid-write I/O error
@@ -128,7 +140,13 @@ pub fn execute(args: &PackArgs) -> Result<ExitCode, String> {
             parent.display()
         )
     })?;
-    write_mod_zip(tmp.as_file_mut(), &manifest, &files, args.fomod)?;
+    write_mod_zip(
+        tmp.as_file_mut(),
+        &manifest,
+        &files,
+        effective_fomod,
+        compiled_fomod.as_ref(),
+    )?;
     tmp.persist(&out_zip)
         .map_err(|e| format!("failed to finalize archive '{}': {e}", out_zip.display()))?;
 
@@ -140,7 +158,7 @@ pub fn execute(args: &PackArgs) -> Result<ExitCode, String> {
             version: manifest.version,
             out: Some(out_zip.display().to_string()),
             file_count: files.len(),
-            fomod: args.fomod,
+            fomod: effective_fomod,
             diagnostics,
         };
         println!(
@@ -148,11 +166,17 @@ pub fn execute(args: &PackArgs) -> Result<ExitCode, String> {
             serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
         );
     } else {
+        let fomod_label = if compiled_fomod.is_some() {
+            " + FOMOD (compiled from fomod.toml)"
+        } else if effective_fomod {
+            " + FOMOD"
+        } else {
+            ""
+        };
         println!(
-            "Packed '{}' ({} file(s){}) -> {}",
+            "Packed '{}' ({} file(s){fomod_label}) -> {}",
             manifest.mod_id,
             files.len(),
-            if args.fomod { " + FOMOD" } else { "" },
             out_zip.display()
         );
     }
@@ -308,10 +332,28 @@ fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnost
     let mut loaded_set = BTreeSet::new();
     loaded_set.insert(manifest.mod_id.clone());
 
+    let mods_parent = mod_dir.parent().unwrap_or(mod_dir);
+    let mod_config = fablex_scene::load_mod_config_json(mods_parent, mod_dir, &manifest.mod_id);
     for patch_file in collect_mod_patch_files(mod_dir, &manifest) {
         validate_patch_json_schema(&schemas, &patch_file, &manifest.mod_id, &mut diagnostics);
         match PatchDocument::from_file(&patch_file, &manifest.mod_id) {
             Ok(doc) => {
+                let loc = patch_file.display().to_string();
+                let (bound_doc, bind_errors) = doc.bind_config(mod_config.as_ref());
+                for (code, msg) in bind_errors {
+                    diagnostics.push(
+                        Diagnostic::new(
+                            code,
+                            Severity::Error,
+                            format!("Config-bound patch error in '{}'", manifest.mod_id),
+                            vec![manifest.mod_id.clone()],
+                            msg,
+                            "Ensure config.defaults.toml matches the expected value_type of value_from_config.",
+                        )
+                        .with_location(loc.clone()),
+                    );
+                }
+                let doc = bound_doc.unwrap_or(doc);
                 for cap in doc.required_patch_capabilities() {
                     if !manifest.required_capabilities.iter().any(|c| c == cap) {
                         diagnostics.push(
@@ -488,6 +530,7 @@ fn write_mod_zip(
     manifest: &ModManifest,
     files: &[(PathBuf, String)],
     include_fomod: bool,
+    compiled_fomod: Option<&crate::commands::fomod::CompiledFomod>,
 ) -> Result<(), String> {
     let writer = BufWriter::with_capacity(64 * 1024, file);
     let mut zip = ZipWriter::new(writer);
@@ -514,13 +557,22 @@ fn write_mod_zip(
     }
 
     if include_fomod {
-        let info_xml = build_fomod_info_xml(manifest);
+        let (info_xml, module_cfg_xml) = if let Some(compiled) = compiled_fomod {
+            (
+                compiled.info_xml.clone(),
+                compiled.module_config_xml.clone(),
+            )
+        } else {
+            (
+                build_fomod_info_xml(manifest),
+                build_fomod_module_config_xml(manifest),
+            )
+        };
         zip.start_file("fomod/info.xml", file_opts)
             .map_err(|e| format!("failed adding fomod/info.xml: {e}"))?;
         zip.write_all(info_xml.as_bytes())
             .map_err(|e| format!("failed writing fomod/info.xml: {e}"))?;
 
-        let module_cfg_xml = build_fomod_module_config_xml(manifest);
         zip.start_file("fomod/ModuleConfig.xml", file_opts)
             .map_err(|e| format!("failed adding fomod/ModuleConfig.xml: {e}"))?;
         zip.write_all(module_cfg_xml.as_bytes())

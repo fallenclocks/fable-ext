@@ -1537,8 +1537,13 @@ fn config_ui_schema_contract() {
         setting(json!({"type": "int", "min": 0, "max": 9, "step": 3})),
         setting(json!({"type": "float", "min": 0.5, "max": 2, "step": 0.25})),
         setting(json!({"type": "enum", "options": [{"value": "a", "label": "A"}]})),
-        setting(json!({"type": "string", "max_length": 64})),
+        setting(
+            json!({"type": "string", "max_length": 64, "visible_when": {"key": "a.b", "equals": true}}),
+        ),
         setting(json!({"type": "keybind"})),
+        setting(
+            json!({"type": "color", "alpha": true, "visible_when": {"key": "a.b", "not_equals": false}}),
+        ),
     ]);
     assert!(c.strict_formats.is_valid(&valid));
     assert!(c.regex_only.is_valid(&valid));

@@ -224,6 +224,7 @@ pub(crate) fn install_fablex_bindings(
     )?;
     crate::gameplay::install_gameplay_bindings(lua, &fablex_tbl, host, vm)?;
     fablex_tbl.raw_set("ui", crate::lua_windows::build_ui_table(vm, host)?)?;
+    fablex_tbl.raw_set("input", build_input_table(vm, host)?)?;
     fablex_tbl.raw_set(
         "content",
         crate::content_lua::build_content_table(lua, host)?,
@@ -2191,6 +2192,166 @@ fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<
             Ok(addressing_of(&host_c)?
                 .unhook(&vm_ref.mod_id, handle)
                 .is_ok())
+        })?,
+    )?;
+
+    Ok(tbl)
+}
+
+/// Resolves the active [`fablex_bridge_api::KeyChord`] for a declared `manifest.keybinds` entry,
+/// honoring user overrides stored in `_config/<mod_id>.toml` (at `keybinds.<id>` or `<id>`).
+pub(crate) fn resolve_mod_keybind_chord(
+    vm: &ModVmHandle,
+    keybind_id: &str,
+) -> Option<fablex_bridge_api::KeyChord> {
+    let desc = vm.manifest.keybinds.iter().find(|k| k.id == keybind_id)?;
+    let cfg = vm.config.read().unwrap_or_else(|e| e.into_inner());
+    let override_val = fablex_sdk::get_dotted(&cfg, &format!("keybinds.{keybind_id}"))
+        .or_else(|| fablex_sdk::get_dotted(&cfg, keybind_id));
+    if let Some(val) = override_val {
+        if let Some(obj) = val.as_object() {
+            if let Some(key) = obj.get("key").and_then(JsonValue::as_str) {
+                let trimmed = key.trim();
+                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                    return None;
+                }
+                if let Ok(base) = fablex_bridge_api::KeyChord::parse(trimmed) {
+                    let mods: fablex_sdk::Modifiers = obj
+                        .get("modifiers")
+                        .cloned()
+                        .and_then(|m| serde_json::from_value(m).ok())
+                        .unwrap_or_default();
+                    return Some(fablex_bridge_api::KeyChord {
+                        key: base.key,
+                        modifiers: base.modifiers | mods,
+                    });
+                }
+            }
+        } else if let Some(s) = val.as_str() {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                return None;
+            }
+            if let Ok(chord) = fablex_bridge_api::KeyChord::parse(trimmed) {
+                return Some(chord);
+            }
+        }
+    }
+    let default_key = desc.default_key.trim();
+    if default_key.is_empty() || default_key.eq_ignore_ascii_case("none") {
+        return None;
+    }
+    let base = fablex_bridge_api::KeyChord::parse(default_key).ok()?;
+    Some(fablex_bridge_api::KeyChord {
+        key: base.key,
+        modifiers: base.modifiers | desc.modifiers,
+    })
+}
+
+fn default_descriptor_chord_label(desc: &fablex_sdk::KeybindDescriptor) -> Option<String> {
+    let base = fablex_bridge_api::KeyChord::parse(desc.default_key.trim()).ok()?;
+    Some(
+        fablex_bridge_api::KeyChord {
+            key: base.key,
+            modifiers: base.modifiers | desc.modifiers,
+        }
+        .to_string(),
+    )
+}
+
+fn build_input_table(vm: &Arc<ModVmHandle>, _host: &Arc<HostShared>) -> LuaResult<Table> {
+    let lua = &vm.lua;
+    let tbl = lua.create_table()?;
+
+    let weak_vm = Arc::downgrade(vm);
+    tbl.raw_set(
+        "on_keybind",
+        lua.create_function(move |_, (id, func): (String, Function)| {
+            ensure_not_in_pure_phase("fablex.input.on_keybind").map_err(LuaError::RuntimeError)?;
+            let vm_ref = weak_vm.upgrade().ok_or_else(vm_gone)?;
+            if !vm_ref.manifest.keybinds.iter().any(|k| k.id == id) {
+                let declared: Vec<&str> = vm_ref
+                    .manifest
+                    .keybinds
+                    .iter()
+                    .map(|k| k.id.as_str())
+                    .collect();
+                return Err(LuaError::RuntimeError(format!(
+                    "fablex.input.on_keybind: keybind '{id}' is not declared in manifest.json `keybinds` (declared: [{}])",
+                    declared.join(", ")
+                )));
+            }
+            let token = vm_ref.register_lua_callback(func)?;
+            let handle = vm_ref
+                .next_keybind_handle
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            vm_ref
+                .keybind_handlers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(crate::runtime::KeybindHandler {
+                    handle,
+                    keybind_id: id,
+                    token,
+                });
+            Ok(handle)
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    tbl.raw_set(
+        "off_keybind",
+        lua.create_function(move |_, handle: u64| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Ok(false);
+            };
+            let mut handlers = vm_ref
+                .keybind_handlers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let Some(pos) = handlers.iter().position(|h| h.handle == handle) else {
+                return Ok(false);
+            };
+            let removed = handlers.swap_remove(pos);
+            drop(handlers);
+            vm_ref.release_lua_value(removed.token);
+            Ok(true)
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    tbl.raw_set(
+        "keybind_label",
+        lua.create_function(move |_, id: String| {
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Ok(None);
+            };
+            Ok(resolve_mod_keybind_chord(&vm_ref, &id).map(|c| c.to_string()))
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    tbl.raw_set(
+        "list_keybinds",
+        lua.create_function(move |lua_ref, ()| {
+            let out = lua_ref.create_table()?;
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Ok(out);
+            };
+            for (idx, desc) in vm_ref.manifest.keybinds.iter().enumerate() {
+                let row = lua_ref.create_table()?;
+                row.raw_set("id", desc.id.as_str())?;
+                row.raw_set("label", desc.label.as_str())?;
+                if let Some(active) = resolve_mod_keybind_chord(&vm_ref, &desc.id) {
+                    row.raw_set("chord", active.to_string())?;
+                }
+                if let Some(def) = default_descriptor_chord_label(desc) {
+                    row.raw_set("default_chord", def)?;
+                }
+                row.raw_set("allow_gamepad_chord", desc.allow_gamepad_chord)?;
+                out.raw_set(idx + 1, row)?;
+            }
+            Ok(out)
         })?,
     )?;
 

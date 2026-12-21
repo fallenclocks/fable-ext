@@ -122,6 +122,8 @@ pub struct OverlayUiRegistry {
     keybinds: RwLock<BTreeMap<(String, String), KeybindDescriptor>>,
     next_window_id: AtomicU64,
     windows: RwLock<WindowTable>,
+    pending_key_presses:
+        std::sync::Mutex<std::collections::VecDeque<(u16, u16, fablex_sdk::Modifiers)>>,
 }
 
 impl Default for OverlayUiRegistry {
@@ -137,6 +139,7 @@ impl Default for OverlayUiRegistry {
             keybinds: RwLock::new(BTreeMap::new()),
             next_window_id: AtomicU64::new(1),
             windows: RwLock::new(WindowTable::default()),
+            pending_key_presses: std::sync::Mutex::new(std::collections::VecDeque::new()),
         }
     }
 }
@@ -420,39 +423,63 @@ impl OverlayUiRegistry {
         if !self.is_overlay_enabled() {
             return false;
         }
-        let mut table = write_lock(&self.windows);
-        if vk_code == vk::ESCAPE && mods.is_empty() {
-            if self.is_escape_suppressed() {
+        {
+            let mut table = write_lock(&self.windows);
+            if vk_code == vk::ESCAPE && mods.is_empty() {
+                if self.is_escape_suppressed() {
+                    return false;
+                }
+                let top = table.open_order.last().copied();
+                if let Some(top) = top {
+                    if table
+                        .windows
+                        .get(&top)
+                        .is_some_and(|w| w.spec.close_on_escape)
+                    {
+                        table.set_open(top, false);
+                        return true;
+                    }
+                }
                 return false;
             }
-            let top = table.open_order.last().copied();
-            if let Some(top) = top {
-                if table
-                    .windows
-                    .get(&top)
-                    .is_some_and(|w| w.spec.close_on_escape)
-                {
-                    table.set_open(top, false);
-                    return true;
-                }
+            let hit = table
+                .windows
+                .iter()
+                .find(|(_, w)| {
+                    w.spec
+                        .toggle_key
+                        .is_some_and(|k| k.matches(vk_code, scan, mods))
+                })
+                .map(|(h, _)| *h);
+            if let Some(h) = hit {
+                let open = !table.open_order.contains(&h);
+                table.set_open(h, open);
+                return true;
             }
-            return false;
         }
-        let hit = table
-            .windows
-            .iter()
-            .find(|(_, w)| {
-                w.spec
-                    .toggle_key
-                    .is_some_and(|k| k.matches(vk_code, scan, mods))
-            })
-            .map(|(h, _)| *h);
-        if let Some(h) = hit {
-            let open = !table.open_order.contains(&h);
-            table.set_open(h, open);
-            return true;
+        if !self.effective_capture().keyboard {
+            const MAX_PENDING_KEYS: usize = 64;
+            let mut q = self
+                .pending_key_presses
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if q.len() >= MAX_PENDING_KEYS {
+                q.pop_front();
+            }
+            q.push_back((vk_code, scan, mods));
         }
         false
+    }
+
+    /// Drains non-captured key presses observed since the previous frame for frame-thread
+    /// mod keybind dispatch (`fablex.input.on_keybind`).
+    #[must_use]
+    pub fn drain_pending_key_presses(&self) -> Vec<(u16, u16, fablex_sdk::Modifiers)> {
+        let mut q = self
+            .pending_key_presses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        q.drain(..).collect()
     }
 
     /// Input the game must not see right now: what mods requested with

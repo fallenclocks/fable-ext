@@ -356,6 +356,8 @@ pub fn is_valid_contract_name(name: &str) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ModManifestWire {
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    schema_uri: Option<String>,
     schema_version: u32,
     mod_id: String,
     name: String,
@@ -380,8 +382,12 @@ struct ModManifestWire {
     dependencies: BTreeMap<String, String>,
     #[serde(default)]
     optional_dependencies: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    conflicts: BTreeMap<String, String>,
     #[serde(default)]
     load_after: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    load_before: Vec<String>,
     #[serde(default)]
     required_domains: BTreeMap<DomainId, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -434,7 +440,9 @@ impl From<ModManifestWire> for ModManifest {
             game_build_range: w.game_build_range,
             dependencies: w.dependencies,
             optional_dependencies: w.optional_dependencies,
+            conflicts: w.conflicts,
             load_after: w.load_after,
+            load_before: w.load_before,
             required_domains: w.required_domains,
             requires_ids: w.requires_ids,
             exclusive_paths: w.exclusive_paths,
@@ -464,6 +472,7 @@ impl From<ModManifest> for ModManifestWire {
             })
         };
         Self {
+            schema_uri: None,
             schema_version: m.schema_version,
             mod_id: m.mod_id,
             name: m.name,
@@ -478,7 +487,9 @@ impl From<ModManifest> for ModManifestWire {
             game_build_range: m.game_build_range,
             dependencies: m.dependencies,
             optional_dependencies: m.optional_dependencies,
+            conflicts: m.conflicts,
             load_after: m.load_after,
+            load_before: m.load_before,
             required_domains: m.required_domains,
             requires_ids: m.requires_ids,
             exclusive_paths: m.exclusive_paths,
@@ -530,8 +541,12 @@ pub struct ModManifest {
     pub dependencies: BTreeMap<String, String>,
     /// Optional mod dependencies ordered earlier and SemVer-checked when installed.
     pub optional_dependencies: BTreeMap<String, String>,
+    /// Declared incompatible mods mapped from `mod_id` to conflicting SemVer range (`FX-E102`).
+    pub conflicts: BTreeMap<String, String>,
     /// Soft ordering hints naming `mod_id`s that should load earlier when installed.
     pub load_after: Vec<String>,
+    /// Soft ordering hints naming `mod_id`s that should load later when installed.
+    pub load_before: Vec<String>,
     /// Capability-gated `0.x-experimental` RPG domains required by this mod.
     pub required_domains: BTreeMap<DomainId, String>,
     /// Address-library IDs this mod needs; an unresolved ID disables only this mod
@@ -601,6 +616,7 @@ impl ManifestParseOptions {
 }
 
 const KNOWN_MANIFEST_FIELDS: &[&str] = &[
+    "$schema",
     "schema_version",
     "mod_id",
     "name",
@@ -615,7 +631,9 @@ const KNOWN_MANIFEST_FIELDS: &[&str] = &[
     "game_build_range",
     "dependencies",
     "optional_dependencies",
+    "conflicts",
     "load_after",
+    "load_before",
     "required_domains",
     "requires_ids",
     "exclusive_paths",
@@ -987,12 +1005,37 @@ impl ModManifest {
             parse_semver_req(&format!("optional_dependencies.{dep_id}"), req)?;
         }
 
+        for (conflict_id, req) in &self.conflicts {
+            validate_mod_id(conflict_id)
+                .map_err(|e| format!("invalid conflicts mod_id '{conflict_id}': {e}"))?;
+            if conflict_id == &self.mod_id {
+                return Err(format!(
+                    "conflicts cannot reference this mod itself ('{conflict_id}')"
+                ));
+            }
+            parse_semver_req(&format!("conflicts.{conflict_id}"), req)?;
+        }
+
         let mut seen_after = HashSet::with_capacity(self.load_after.len());
         for after_id in &self.load_after {
             validate_mod_id(after_id)
                 .map_err(|e| format!("invalid load_after mod_id '{after_id}': {e}"))?;
             if !seen_after.insert(after_id.as_str()) {
                 return Err(format!("duplicate entry '{after_id}' in load_after"));
+            }
+        }
+
+        let mut seen_before = HashSet::with_capacity(self.load_before.len());
+        for before_id in &self.load_before {
+            validate_mod_id(before_id)
+                .map_err(|e| format!("invalid load_before mod_id '{before_id}': {e}"))?;
+            if before_id == &self.mod_id {
+                return Err(format!(
+                    "load_before cannot reference this mod itself ('{before_id}')"
+                ));
+            }
+            if !seen_before.insert(before_id.as_str()) {
+                return Err(format!("duplicate entry '{before_id}' in load_before"));
             }
         }
 

@@ -1,0 +1,22 @@
+{
+  "$schema": "../../../schemas/patch.schema.json",
+  "schema_version": 1,
+  "target": "Media/Data/GuildBounties.bxml",
+  "description": "Config-driven Guild bounty reward multiplier (bound to config.defaults.toml).",
+  "operations": [
+    {
+      "op": "multiply",
+      "path": "Bounties/Contract[@id='hobbe_cave']/@gold_reward",
+      "value": 1.25,
+      "value_from_config": "economy.bounty_multiplier",
+      "value_type": "f32",
+      "when": {
+        "config": {
+          "key": "economy.enable_bounty_bonus",
+          "equals": true
+        }
+      },
+      "comment": "Scales the Hobbe Cave bounty gold reward using the player's configured multiplier."
+    }
+  ]
+}

@@ -103,11 +103,31 @@ def objects_in_scope(context) -> list:
     return [o for o in objs if o.type in {"MESH", "ARMATURE"}]
 
 
+#: Cached `fablex mesh layouts --json` entries so Blender UI redraws stay instant.
+_CACHED_LAYOUTS: list[dict] | None = None
+
+
+def cached_layout_items() -> list[tuple[str, str, str]]:
+    """Returns cached EnumProperty layout items (or fallback items before refresh)."""
+    return cli.layout_enum_items(_CACHED_LAYOUTS)
+
+
+def refresh_layouts(context) -> list[dict]:
+    """Queries `fablex mesh layouts --json` and updates the cached dropdown list."""
+    global _CACHED_LAYOUTS  # noqa: PLW0603
+    exe = fablex_exe(context)
+    found = cli.layouts(exe)
+    _CACHED_LAYOUTS = found if isinstance(found, list) else []
+    return _CACHED_LAYOUTS
+
+
 def sidecar_data(context, materials: dict[str, str] | None = None) -> dict:
     s = context.scene.fablex
     return {
         "target": s.target_path.replace("\\", "/"),
-        "family": s.family,
+        "family": s.family.strip(),
+        "fits": cli.parse_fits(getattr(s, "fits", "")),
+        "slot": getattr(s, "slot", "").strip(),
         "skeleton": bpy.path.abspath(s.skeleton_path) if s.skeleton_path else "",
         "reference": bpy.path.abspath(s.reference_path) if s.reference_path else "",
         "max_influences": s.max_influences,
@@ -142,14 +162,35 @@ def morph_map(context) -> dict[str, str]:
     return out
 
 
-def material_map(context) -> dict[str, str]:
-    """Material name -> game material path, from each material's `fablex_material` property."""
-    out = {}
+def scope_materials(context) -> list:
+    """Unique Blender materials assigned to meshes in the active export scope, in scene order."""
+    seen: set[str] = set()
+    out: list = []
     for obj in objects_in_scope(context):
         for slot in getattr(obj, "material_slots", []):
             mat = slot.material
-            if mat is not None and mat.get("fablex_material"):
-                out[mat.name] = str(mat["fablex_material"])
+            if mat is not None and mat.name not in seen:
+                seen.add(mat.name)
+                out.append(mat)
+    return out
+
+
+def material_game_path(mat) -> str:
+    """Reads a material's game material path from the RNA property or custom property."""
+    rna_val = getattr(mat, "fablex_material", "")
+    if isinstance(rna_val, str) and rna_val.strip():
+        return rna_val.strip()
+    custom = mat.get("fablex_material") if hasattr(mat, "get") else None
+    return str(custom).strip() if custom else ""
+
+
+def material_map(context) -> dict[str, str]:
+    """Material name -> game material path, from each material's `fablex_material` property."""
+    out = {}
+    for mat in scope_materials(context):
+        game_path = material_game_path(mat)
+        if game_path:
+            out[mat.name] = game_path
     return out
 
 
@@ -198,47 +239,98 @@ def clear_findings(context) -> None:
     context.scene.fablex.findings.clear()
 
 
-def attach_findings(context, report: cli.Report) -> None:
-    """Shows each finding on the object it names (or the armature that has the named bone)."""
-    clear_findings(context)
-    by_object: dict[str, list[dict]] = {}
-    scene = context.scene
-    for f in report.findings:
-        obj = resolve_target(context, f.target)
-        item = scene.fablex.findings.add()
-        item.code = f.code
-        item.severity = f.severity
-        item.what = f.what
-        item.how_to_fix = f.how_to_fix
-        item.object_name = obj.name if obj else ""
-        item.bone_name = f.target if obj is not None and obj.type == "ARMATURE" and f.target != obj.name else ""
-        if obj is not None:
-            by_object.setdefault(obj.name, []).append(
-                {"code": f.code, "severity": f.severity, "what": f.what, "how_to_fix": f.how_to_fix}
-            )
-    for name, items in by_object.items():
-        scene.objects[name][FINDINGS_PROP] = json.dumps(items)
-
-
-def resolve_target(context, target: str | None):
-    """Object named `target`, else the armature with a bone named `target` (or `<mod>:target`)."""
+def resolve_target_detail(context, target: str | None) -> tuple[object | None, str, str]:
+    """Returns `(object, bone_name, shape_key_name)` for a finding's `#target`."""
     if not target:
-        return None
+        return None, "", ""
     objs = context.scene.objects
     if target in objs:
-        return objs[target]
+        return objs[target], "", ""
     bare = target.split(":", 1)[-1]
     for obj in objs:
-        if obj.type == "ARMATURE" and (target in obj.data.bones or bare in obj.data.bones):
-            return obj
-    # A morph target: the mesh with that shape key (or the key the sidecar mapped to it).
+        if obj.type == "ARMATURE":
+            bones = obj.data.bones
+            if target in bones:
+                return obj, target, ""
+            if bare in bones:
+                return obj, bare, ""
     mapped = {v: k for k, v in morph_map(context).items()}
     key_name = mapped.get(target, target)
     for obj in objs:
         keys = getattr(getattr(obj, "data", None), "shape_keys", None)
         if obj.type == "MESH" and keys is not None and key_name in keys.key_blocks:
-            return obj
-    return None
+            return obj, "", key_name
+    return None, "", ""
+
+
+def resolve_target(context, target: str | None):
+    """Object named `target`, else the armature with a bone named `target` (or `<mod>:target`)."""
+    obj, _, _ = resolve_target_detail(context, target)
+    return obj
+
+
+def attach_findings(context, report: cli.Report) -> None:
+    """Shows each finding on the object it names (or the armature/bone or mesh/shape key)."""
+    clear_findings(context)
+    by_object: dict[str, list[dict]] = {}
+    scene = context.scene
+    for f in report.findings:
+        obj, bone_name, shape_key_name = resolve_target_detail(context, f.target)
+        item = scene.fablex.findings.add()
+        item.code = f.code
+        item.severity = f.severity
+        item.what = f.what
+        item.how_to_fix = f.how_to_fix
+        item.object_name = obj.name if obj is not None else ""
+        item.bone_name = bone_name
+        if hasattr(item, "shape_key_name"):
+            item.shape_key_name = shape_key_name
+        if obj is not None:
+            by_object.setdefault(obj.name, []).append(
+                {
+                    "code": f.code,
+                    "severity": f.severity,
+                    "what": f.what,
+                    "how_to_fix": f.how_to_fix,
+                    "bone": bone_name,
+                    "shape_key": shape_key_name,
+                }
+            )
+    for name, items in by_object.items():
+        scene.objects[name][FINDINGS_PROP] = json.dumps(items)
+
+
+def select_finding_target(context, finding) -> bool:
+    """Selects the finding's object and focuses its offending bone or shape key when present."""
+    obj = context.scene.objects.get(finding.object_name)
+    if obj is None:
+        return False
+    if getattr(context, "mode", "OBJECT") != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    for o in context.view_layer.objects:
+        o.select_set(o == obj)
+    context.view_layer.objects.active = obj
+
+    bone_name = getattr(finding, "bone_name", "")
+    if bone_name and obj.type == "ARMATURE":
+        bones = obj.data.bones
+        target_bone = bones.get(bone_name) or bones.get(bone_name.split(":", 1)[-1])
+        if target_bone is not None:
+            for b in bones:
+                b.select = b == target_bone
+            bones.active = target_bone
+            if hasattr(bpy.ops.object, "mode_set"):
+                bpy.ops.object.mode_set(mode="POSE")
+
+    shape_key_name = getattr(finding, "shape_key_name", "")
+    if shape_key_name and obj.type == "MESH":
+        keys = getattr(getattr(obj, "data", None), "shape_keys", None)
+        if keys is not None and shape_key_name in keys.key_blocks:
+            for idx, kb in enumerate(keys.key_blocks):
+                if kb.name == shape_key_name:
+                    obj.active_shape_key_index = idx
+                    break
+    return True
 
 
 def run_check(context) -> cli.Report:

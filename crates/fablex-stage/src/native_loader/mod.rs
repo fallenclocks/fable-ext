@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use fablex_abi::{
     check_abi_for_host, AbiCompatibility, FablexBytes, FablexCallbackHandle, FablexDomainId,
-    FablexEventCallbackFn, FablexHostApi, FablexLogLevel, FablexPluginVTable, FablexStatus,
-    FablexStr, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR, FABLEX_ABI_MIN_MAJOR, FABLEX_ABI_MIN_MINOR,
-    FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
+    FablexEventCallbackFn, FablexFrameTaskFn, FablexHostApi, FablexLogLevel, FablexPluginVTable,
+    FablexStatus, FablexStr, FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR, FABLEX_ABI_MIN_MAJOR,
+    FABLEX_ABI_MIN_MINOR, FABLEX_DOMAIN_VERSION_EXPERIMENTAL_0_1,
 };
 use fablex_script::{
     EventBus, Fault, Supervisor, SupervisorAction, SupervisorPolicy, SupervisorState,
@@ -230,6 +230,12 @@ impl NativePluginManager {
             pipeline_remove: Some(crate::native_pipelines::host_pipeline_remove),
             pipeline_constant: Some(crate::native_pipelines::host_pipeline_constant),
             actuate: Some(host_actuate),
+            run_on_frame_thread: Some(host_run_on_frame_thread),
+            unsubscribe_event: Some(host_unsubscribe_event),
+            content_get: Some(host_content_get),
+            content_list: Some(host_content_list),
+            contract_ask: Some(host_contract_ask),
+            contract_list: Some(host_contract_list),
         });
         Self {
             plugins: Vec::new(),
@@ -407,6 +413,7 @@ impl NativePluginManager {
 
     fn detach_mod_subscriptions(&self, mod_id: &str) {
         if let Some(ref ctx) = self.host_ctx {
+            ctx.interop_state.block_and_drop_frame_tasks(mod_id);
             let _ = ctx.event_bus.detach_mod(mod_id);
             self.detach_mod_interfaces(mod_id);
         }
@@ -584,12 +591,37 @@ impl NativePluginManager {
         self.tick_all_at_frame(frame, dt_seconds);
     }
 
+    /// Drains and runs all callbacks queued via `FablexHostApi::run_on_frame_thread` on the
+    /// current (frame) thread, skipping any mod that is currently suspended or quarantined.
+    pub fn drain_frame_tasks(&self) {
+        let Some(ref ctx) = self.host_ctx else {
+            return;
+        };
+        let tasks = ctx.interop_state.drain_frame_tasks();
+        for task in tasks {
+            if let Some(plugin) = self.plugins.iter().find(|p| p.mod_id == task.mod_id) {
+                if !self.is_plugin_running(plugin) {
+                    continue;
+                }
+            }
+            let cb = task.callback;
+            let ud = task.user_data;
+            let _ = call_closure_seh_guarded(&task.mod_id_c, c"frame_task", || {
+                unsafe {
+                    cb(ud as *mut c_void);
+                }
+                0
+            });
+        }
+    }
+
     /// Invokes `on_tick` on every loaded Tier 3 native plugin at explicit runtime `frame`,
     /// advancing per-plugin supervisors, skipping suspended/quarantined plugins, and detaching
     /// hooks on quarantine without unloading the DLL (`F-42`).
     pub fn tick_all_at_frame(&self, frame: u64, dt_seconds: f32) {
         self.bind_current_thread();
         self.frame_counter.store(frame, Ordering::Release);
+        self.drain_frame_tasks();
         for plugin in &self.plugins {
             let resumed = {
                 let mut sup = plugin.supervisor.lock().unwrap_or_else(|e| e.into_inner());
@@ -1270,18 +1302,17 @@ unsafe extern "C" fn host_subscribe_event(
         let Some(func) = cb else {
             return FablexStatus::ErrInvalidArg;
         };
-        let topic_owned = topic_str.to_string();
         let ud = user_data as usize;
         let Ok(sub_id) = ctx.event_bus.subscribe(
             mod_str,
             topic_str,
-            Arc::new(move |_topic, payload| {
+            Arc::new(move |delivered_topic, payload| {
                 let json = payload.to_string();
                 let _ = call_closure_seh_guarded(&mod_id_c, c"event_callback", || {
                     unsafe {
                         func(
                             ud as *mut c_void,
-                            FablexStr::from_str(&topic_owned),
+                            FablexStr::from_str(delivered_topic),
                             FablexStr::from_str(&json),
                         );
                     }
@@ -1495,6 +1526,246 @@ unsafe extern "C" fn host_actuate(
             }
         };
         let Ok(bytes) = serde_json::to_vec(&outcome) else {
+            return FablexStatus::ErrInternal;
+        };
+        unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+    })
+}
+
+unsafe extern "C" fn host_run_on_frame_thread(
+    host_ctx: *mut c_void,
+    mod_id: FablexStr,
+    callback: FablexFrameTaskFn,
+    user_data: *mut c_void,
+) -> FablexStatus {
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if mod_str.is_empty() {
+            return FablexStatus::ErrInvalidArg;
+        }
+        let Some(func) = callback else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        ctx.interop_state
+            .enqueue_frame_task(mod_str, func, user_data as usize)
+    })
+}
+
+unsafe extern "C" fn host_unsubscribe_event(
+    host_ctx: *mut c_void,
+    mod_id: FablexStr,
+    handle: FablexCallbackHandle,
+) -> FablexStatus {
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let Ok(mod_str) = (unsafe { mod_id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if !handle.is_valid() {
+            return FablexStatus::ErrInvalidArg;
+        }
+        if ctx.event_bus.unsubscribe_for_mod(mod_str, handle.0) {
+            FablexStatus::Ok
+        } else {
+            FablexStatus::ErrNotFound
+        }
+    })
+}
+
+unsafe extern "C" fn host_content_get(
+    host_ctx: *mut c_void,
+    id: FablexStr,
+    out_buf: *mut u8,
+    buf_cap: usize,
+    out_len: *mut usize,
+) -> FablexStatus {
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(id_str) = (unsafe { id.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Some(reg) = ctx.interop_state.content() else {
+            return FablexStatus::ErrNotFound;
+        };
+        let Some(rec) = reg.get(id_str) else {
+            return FablexStatus::ErrNotFound;
+        };
+        let payload = serde_json::json!({
+            "id": rec.id,
+            "kind": rec.kind.as_str(),
+            "mod": rec.mod_id,
+            "template": rec.template,
+            "name": rec.name,
+            "created": reg.is_created(&rec.id),
+            "assets": rec.assets,
+            "ext": rec.ext,
+        });
+        let Ok(bytes) = serde_json::to_vec(&payload) else {
+            return FablexStatus::ErrInternal;
+        };
+        unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+    })
+}
+
+unsafe extern "C" fn host_content_list(
+    host_ctx: *mut c_void,
+    filter_json: FablexStr,
+    out_buf: *mut u8,
+    buf_cap: usize,
+    out_len: *mut usize,
+) -> FablexStatus {
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let Ok(filter_str) = (unsafe { filter_json.as_str() }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let (mut kind, mut mod_id, mut ext_key) = (None::<String>, None::<String>, None::<String>);
+        if !filter_str.trim().is_empty() {
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(filter_str) else {
+                return FablexStatus::ErrInvalidArg;
+            };
+            if !val.is_null() {
+                let Some(obj) = val.as_object() else {
+                    return FablexStatus::ErrInvalidArg;
+                };
+                for (k, v) in obj {
+                    let Some(s) = v.as_str() else {
+                        return FablexStatus::ErrInvalidArg;
+                    };
+                    match k.as_str() {
+                        "kind" => kind = Some(s.to_owned()),
+                        "mod" => mod_id = Some(s.to_owned()),
+                        "ext" => ext_key = Some(s.to_owned()),
+                        _ => return FablexStatus::ErrInvalidArg,
+                    }
+                }
+            }
+        }
+        let reg = ctx.interop_state.content();
+        let mut ids = Vec::new();
+        if let Some(ref reg) = reg {
+            for rec in reg.iter() {
+                if kind.as_deref().is_some_and(|k| k != rec.kind.as_str())
+                    || mod_id.as_deref().is_some_and(|m| m != rec.mod_id)
+                    || ext_key.as_deref().is_some_and(|k| !rec.ext.contains_key(k))
+                {
+                    continue;
+                }
+                ids.push(rec.id.as_str());
+            }
+        }
+        let Ok(bytes) = serde_json::to_vec(&ids) else {
+            return FablexStatus::ErrInternal;
+        };
+        unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+    })
+}
+
+unsafe extern "C" fn host_contract_ask(
+    host_ctx: *mut c_void,
+    mod_id: FablexStr,
+    name: FablexStr,
+    query_json: FablexStr,
+    default_gather: FablexStr,
+    out_buf: *mut u8,
+    buf_cap: usize,
+    out_len: *mut usize,
+) -> FablexStatus {
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if let Err(st) = ctx.interop_state.check_frame_thread() {
+            return st;
+        }
+        let (Ok(mod_str), Ok(name_str), Ok(query_str), Ok(rule_str)) = (
+            unsafe { mod_id.as_str() },
+            unsafe { name.as_str() },
+            unsafe { query_json.as_str() },
+            unsafe { default_gather.as_str() },
+        ) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let query: serde_json::Value = if query_str.trim().is_empty() {
+            serde_json::Value::Null
+        } else {
+            let Ok(v) = serde_json::from_str(query_str) else {
+                return FablexStatus::ErrInvalidArg;
+            };
+            v
+        };
+        let default_rule = if rule_str.trim().is_empty() {
+            None
+        } else {
+            let Some(rule) = fablex_script::interop::GatherRule::parse(rule_str) else {
+                return FablexStatus::ErrInvalidArg;
+            };
+            Some(rule)
+        };
+        let answer = match ctx.interop.ask_contract(
+            mod_str,
+            name_str,
+            &query,
+            default_rule,
+            |provider, err| {
+                warn!(
+                    contract = name_str,
+                    provider, "Native contract_ask skipped faulting provider: {err}"
+                );
+            },
+        ) {
+            Ok(v) => v,
+            Err(fablex_script::InteropError::Invalid(_)) => return FablexStatus::ErrInvalidArg,
+            Err(
+                fablex_script::InteropError::TooDeep(_)
+                | fablex_script::InteropError::Reentry { .. },
+            ) => return FablexStatus::ErrConflict,
+            Err(_) => return FablexStatus::ErrInternal,
+        };
+        let Ok(bytes) = serde_json::to_vec(&answer) else {
+            return FablexStatus::ErrInternal;
+        };
+        unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }
+    })
+}
+
+unsafe extern "C" fn host_contract_list(
+    host_ctx: *mut c_void,
+    out_buf: *mut u8,
+    buf_cap: usize,
+    out_len: *mut usize,
+) -> FablexStatus {
+    catch_host_status(|| {
+        let Some(ctx) = (unsafe { host_ctx_ref(host_ctx) }) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        let items: Vec<serde_json::Value> = ctx
+            .interop
+            .list_contracts()
+            .into_iter()
+            .map(|info| {
+                serde_json::json!({
+                    "name": info.name,
+                    "gather": info.gather.as_str(),
+                    "providers": info.providers,
+                })
+            })
+            .collect();
+        let Ok(bytes) = serde_json::to_vec(&items) else {
             return FablexStatus::ErrInternal;
         };
         unsafe { copy_bytes_two_call(&bytes, out_buf, buf_cap, out_len) }

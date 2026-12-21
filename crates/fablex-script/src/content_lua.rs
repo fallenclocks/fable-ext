@@ -189,7 +189,5 @@ function FablexContent.list(filter) end
 ---@return any
 function FablexContent.ext(id, key) end
 
----@class FablexApi
----@field content FablexContent
 fablex.content = FablexContent
 "#;

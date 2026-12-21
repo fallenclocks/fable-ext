@@ -35,18 +35,26 @@ pub enum Commands {
     /// too (`fablex dev`).
     #[cfg(feature = "full-dev")]
     Run(RunArgs),
+    /// Run offline Lua unit tests (`tests/*.test.lua`) for a mod or `FableExtMods/` folder.
+    #[cfg(feature = "full-dev")]
+    Test(TestArgs),
     /// Work on a mod in the real game: check it, copy it into `FableExtMods/`, turn on hot
     /// reload, and keep it in sync while you edit.
     #[cfg(feature = "full-dev")]
     Dev(DevArgs),
     /// Validate mod manifests, load order, patches, Lua 5.4 scripts, and ForzaTech assets.
     Check(CheckArgs),
+    /// Analyze a `FableExtMods/` folder for manifest, VFS, patch, pipeline, and keybind conflicts.
+    Conflicts(ConflictsArgs),
     /// Inspect ForzaTech binary assets, archives, SQLite `.slt` tables, or `.bxml` patch traces.
     #[cfg(feature = "full-dev")]
     Inspect(InspectArgs),
     /// Run preflight validation and package a mod into a Nexus/MO2-ready `.zip` archive.
     #[cfg(feature = "full-dev")]
     Pack(PackArgs),
+    /// Refresh embedded JSON Schemas, LuaLS stubs, and C/C++ SDK headers inside a mod folder.
+    #[cfg(feature = "full-dev")]
+    SyncSdk(SyncSdkArgs),
     /// Generate or drift-check `sdk-types/fablex_sdk.h`, `fablex_api.lua` and `fablex_api.json`.
     #[cfg(feature = "full-dev")]
     Codegen(CodegenArgs),
@@ -70,6 +78,9 @@ pub enum Commands {
     /// Look up the Lua API: a function's signature, parameters and description.
     #[cfg(feature = "full-dev")]
     Api(ApiArgs),
+    /// Start a read-only Model Context Protocol (MCP) JSON-RPC stdio server for AI coding assistants.
+    #[cfg(feature = "full-dev")]
+    Mcp(McpArgs),
     /// Developer tool: export typed metadata observations for Sledgehammer's offline
     /// discovery, or check an exchange file. Reads the game folder only; prints counts only.
     #[cfg(feature = "full-dev")]
@@ -909,6 +920,31 @@ pub struct RunArgs {
     /// Optional lowercase 64-hex EXE SHA-256 recorded in `--canary-out`.
     #[arg(long, value_name = "HEX")]
     pub exe_sha256: Option<String>,
+    /// Print per-mod tick latency, overrun, and memory profiling summary at session end.
+    #[arg(long)]
+    pub profile: bool,
+    /// Enforce real frame budgets/throttling and fail if any mod overruns or exceeds slow-mod budget.
+    #[arg(long)]
+    pub enforce_budget: bool,
+}
+
+/// Arguments for `fablex test`.
+#[derive(Debug, Clone, Args)]
+pub struct TestArgs {
+    /// Mod folder (containing `manifest.json`) or `FableExtMods/` directory (defaults to `.`).
+    pub path: Option<PathBuf>,
+    /// Only run test cases or test files whose name contains this substring.
+    #[arg(long, value_name = "TEXT")]
+    pub filter: Option<String>,
+    /// Folder containing `<mod_id>.toml` config overrides for test runs.
+    #[arg(long, value_name = "DIR")]
+    pub config_dir: Option<PathBuf>,
+    /// Succeed with exit code 0 when no `tests/*.test.lua` files or matching cases are found.
+    #[arg(long)]
+    pub allow_empty: bool,
+    /// Emit machine-readable JSON (`fablex.test/1`) on stdout.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for `fablex check`.
@@ -1548,3 +1584,44 @@ pub enum MeshCommand {
         dir: PathBuf,
     },
 }
+
+/// Arguments for `fablex conflicts`.
+#[derive(Debug, Clone, Args)]
+pub struct ConflictsArgs {
+    /// Path to `FableExtMods/` (or game folder containing `FableExtMods/`; defaults to current folder).
+    #[arg(value_name = "MODS_DIR")]
+    pub mods_dir: Option<PathBuf>,
+    /// Optional explicit path to `fablex_load_order.json`.
+    #[arg(long, value_name = "PATH")]
+    pub load_order: Option<PathBuf>,
+    /// Filter conflict output to entries involving a specific `mod_id`.
+    #[arg(long = "mod", value_name = "MOD_ID")]
+    pub mod_id: Option<String>,
+    /// Exit non-zero (1) when any conflict is detected (useful for CI/modpack checks).
+    #[arg(long)]
+    pub fail_on_conflict: bool,
+    /// Emit machine-readable JSON (`fablex.conflicts/1`) on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `fablex sync-sdk`.
+#[derive(Debug, Clone, Args)]
+pub struct SyncSdkArgs {
+    /// Path to the mod directory (defaults to current working directory).
+    #[arg(value_name = "MOD_DIR")]
+    pub dir: Option<PathBuf>,
+    /// Always write `.fablex/types/fablex_api.lua` and `fablex_api.json` even if `scripts/` does not exist yet.
+    #[arg(long)]
+    pub lua: bool,
+    /// Always write `include/fablex_sdk.h` and `include/fablex.hpp` even if `include/` does not exist yet.
+    #[arg(long)]
+    pub native: bool,
+    /// Emit machine-readable JSON (`fablex.sync-sdk/1`) on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `fablex mcp`.
+#[derive(Debug, Clone, Args, Default)]
+pub struct McpArgs {}

@@ -12,6 +12,11 @@
     "mods"
   ],
   "properties": {
+    "$schema": {
+      "type": "string",
+      "maxLength": 1024,
+      "description": "Optional JSON Schema URI for editor IntelliSense."
+    },
     "schema_version": {
       "type": "integer",
       "const": 1,

@@ -42,6 +42,9 @@ pub struct ExtraBone {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtraBonesFile {
+    /// Optional JSON Schema URI for editor IntelliSense.
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    pub schema_uri: Option<String>,
     /// Schema version (currently `1`).
     pub schema: u32,
     /// Declarations, sorted by id.
@@ -51,6 +54,7 @@ pub struct ExtraBonesFile {
 impl Default for ExtraBonesFile {
     fn default() -> Self {
         Self {
+            schema_uri: None,
             schema: SCHEMA_VERSION,
             bones: Vec::new(),
         }

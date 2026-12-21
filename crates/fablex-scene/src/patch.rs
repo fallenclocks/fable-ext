@@ -147,6 +147,124 @@ pub struct AttrEqualsGuard {
     pub value: serde_json::Value,
 }
 
+/// Mod configuration condition inside [`WhenGuard`] (`when.config`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigGuard {
+    /// Dotted key path in the mod's merged TOML config (e.g. `"general.enabled"`).
+    pub key: String,
+    /// Optional expected scalar or `vec3` value (`==`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equals: Option<serde_json::Value>,
+    /// Optional disallowed scalar or `vec3` value (`!=`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_equals: Option<serde_json::Value>,
+}
+
+/// Returns `true` when `key` is a valid dotted TOML config path (`^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$`).
+#[must_use]
+pub fn is_valid_config_key(key: &str) -> bool {
+    if key.is_empty() || key.len() > 256 {
+        return false;
+    }
+    key.split('.').all(|seg| {
+        !seg.is_empty()
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+
+/// Resolves a dotted key path inside a JSON representation of a mod's merged TOML config.
+#[must_use]
+pub fn lookup_config_json<'a>(
+    config: &'a serde_json::Value,
+    key: &str,
+) -> Option<&'a serde_json::Value> {
+    let mut cur = config;
+    for seg in key.split('.') {
+        cur = cur.as_object()?.get(seg)?;
+    }
+    Some(cur)
+}
+
+fn json_scalar_eq(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    if a == b {
+        return true;
+    }
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => (x - y).abs() <= 1e-9,
+        _ => match (a.as_array(), b.as_array()) {
+            (Some(xs), Some(ys)) if xs.len() == ys.len() => {
+                xs.iter().zip(ys.iter()).all(|(x, y)| json_scalar_eq(x, y))
+            }
+            _ => false,
+        },
+    }
+}
+
+fn json_is_truthy(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        serde_json::Value::String(s) => !s.is_empty(),
+        serde_json::Value::Array(a) => !a.is_empty(),
+        serde_json::Value::Object(o) => !o.is_empty(),
+    }
+}
+
+impl ConfigGuard {
+    /// Validates `when.config` key syntax and value shapes.
+    pub fn validate(&self) -> Result<(), String> {
+        if !is_valid_config_key(&self.key) {
+            return Err(format!(
+                "when.config.key '{}' must be a non-empty dotted config path",
+                self.key
+            ));
+        }
+        if let Some(ref eq) = self.equals {
+            if !is_scalar_or_vec3_json(eq) {
+                return Err("when.config.equals must be a scalar or vec3".to_owned());
+            }
+        }
+        if let Some(ref neq) = self.not_equals {
+            if !is_scalar_or_vec3_json(neq) {
+                return Err("when.config.not_equals must be a scalar or vec3".to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Evaluates this config guard against a mod's merged TOML config JSON.
+    #[must_use]
+    pub fn evaluate(&self, config: Option<&serde_json::Value>) -> bool {
+        let actual = config.and_then(|c| lookup_config_json(c, &self.key));
+        if self.equals.is_none() && self.not_equals.is_none() {
+            return actual.is_some_and(json_is_truthy);
+        }
+        if let Some(ref expected) = self.equals {
+            if !actual.is_some_and(|v| json_scalar_eq(v, expected)) {
+                return false;
+            }
+        }
+        if let Some(ref disallowed) = self.not_equals {
+            if actual.is_some_and(|v| json_scalar_eq(v, disallowed)) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Result of partially evaluating `when.config` clauses against a mod's merged config.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ConfigFold {
+    AlwaysTrue,
+    AlwaysFalse,
+    Residual(Box<WhenGuard>),
+}
+
 /// Recursive conditional execution guard matching `schemas/patch.schema.json` (`whenGuard`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,6 +281,9 @@ pub struct WhenGuard {
     /// True when the attribute selected by `path` currently equals `value`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attr_equals: Option<AttrEqualsGuard>,
+    /// True when the mod's merged TOML config setting satisfies `key`/`equals`/`not_equals`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<ConfigGuard>,
     /// Logical conjunction (`AND`) of child guards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub all: Option<Vec<WhenGuard>>,
@@ -181,6 +302,7 @@ impl WhenGuard {
             + usize::from(self.mod_not_loaded.is_some())
             + usize::from(self.build_gte.is_some())
             + usize::from(self.attr_equals.is_some())
+            + usize::from(self.config.is_some())
             + usize::from(self.all.is_some())
             + usize::from(self.any.is_some())
             + usize::from(self.not.is_some());
@@ -208,6 +330,9 @@ impl WhenGuard {
                 return Err("when.attr_equals.value must be a scalar or vec3".to_owned());
             }
         }
+        if let Some(ref cfg) = self.config {
+            cfg.validate()?;
+        }
         if let Some(ref all) = self.all {
             if all.is_empty() {
                 return Err("when.all must contain at least one guard".to_owned());
@@ -228,6 +353,72 @@ impl WhenGuard {
             not.validate()?;
         }
         Ok(())
+    }
+
+    pub(crate) fn fold_config(&self, config: Option<&serde_json::Value>) -> ConfigFold {
+        if let Some(ref cfg) = self.config {
+            if !cfg.evaluate(config) {
+                return ConfigFold::AlwaysFalse;
+            }
+        }
+        let mut residual = self.clone();
+        residual.config = None;
+
+        if let Some(ref children) = self.all {
+            let mut kept = Vec::new();
+            for child in children {
+                match child.fold_config(config) {
+                    ConfigFold::AlwaysFalse => return ConfigFold::AlwaysFalse,
+                    ConfigFold::AlwaysTrue => {}
+                    ConfigFold::Residual(r) => kept.push(*r),
+                }
+            }
+            residual.all = (!kept.is_empty()).then_some(kept);
+        }
+
+        if let Some(ref children) = self.any {
+            let mut kept = Vec::new();
+            let mut satisfied = false;
+            for child in children {
+                match child.fold_config(config) {
+                    ConfigFold::AlwaysTrue => {
+                        satisfied = true;
+                        break;
+                    }
+                    ConfigFold::AlwaysFalse => {}
+                    ConfigFold::Residual(r) => kept.push(*r),
+                }
+            }
+            if satisfied {
+                residual.any = None;
+            } else if kept.is_empty() {
+                return ConfigFold::AlwaysFalse;
+            } else {
+                residual.any = Some(kept);
+            }
+        }
+
+        if let Some(ref inner) = self.not {
+            match inner.fold_config(config) {
+                ConfigFold::AlwaysTrue => return ConfigFold::AlwaysFalse,
+                ConfigFold::AlwaysFalse => residual.not = None,
+                ConfigFold::Residual(r) => residual.not = Some(r),
+            }
+        }
+
+        let has_remaining = residual.mod_loaded.is_some()
+            || residual.mod_not_loaded.is_some()
+            || residual.build_gte.is_some()
+            || residual.attr_equals.is_some()
+            || residual.all.is_some()
+            || residual.any.is_some()
+            || residual.not.is_some();
+
+        if has_remaining {
+            ConfigFold::Residual(Box::new(residual))
+        } else {
+            ConfigFold::AlwaysTrue
+        }
     }
 
     pub(crate) fn eval_symbolic(
@@ -274,6 +465,9 @@ impl WhenGuard {
         }
         if let Some(ref eq) = self.attr_equals {
             acc = acc.and(GuardTruth::from_bool(attr_matches(eq)));
+        }
+        if self.config.is_some() {
+            acc = acc.and(GuardTruth::Unknown);
         }
         if let Some(ref all) = self.all {
             let mut sub = GuardTruth::True;
@@ -369,6 +563,9 @@ impl WhenGuard {
             };
             acc = acc.and(attr_truth);
         }
+        if self.config.is_some() {
+            acc = acc.and(GuardTruth::Unknown);
+        }
         if let Some(ref all) = self.all {
             let mut sub = GuardTruth::True;
             for g in all {
@@ -445,9 +642,14 @@ pub struct PatchOperation {
     pub op: PatchOpKind,
     /// Attribute-keyed selector path (`FX-E201` if positional `[N]`).
     pub path: KeyedPath,
-    /// Operation payload (shape depends on `op`).
+    /// Operation payload (shape depends on `op`). When `value_from_config` is also set, acts as
+    /// the static fallback default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<serde_json::Value>,
+    /// Optional dotted key in this mod's merged TOML config overriding `value` for `set`,
+    /// `set_if_default`, `add`, or `multiply`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_from_config: Option<String>,
     /// Inclusive lower bound (valid only for `clamp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
@@ -495,6 +697,29 @@ impl PatchOperation {
         }
         if let Some(ref w) = self.when {
             w.validate().map_err(|e| (ErrorCode::FxE201, e))?;
+        }
+        if let Some(ref key) = self.value_from_config {
+            if !is_valid_config_key(key) {
+                return Err((
+                    ErrorCode::FxE201,
+                    format!("value_from_config '{key}' must be a valid dotted config key"),
+                ));
+            }
+            if !matches!(
+                self.op,
+                PatchOpKind::Set
+                    | PatchOpKind::SetIfDefault
+                    | PatchOpKind::Add
+                    | PatchOpKind::Multiply
+            ) {
+                return Err((
+                    ErrorCode::FxE201,
+                    format!(
+                        "op '{}' does not support 'value_from_config' (only set, set_if_default, add, multiply)",
+                        self.op
+                    ),
+                ));
+            }
         }
 
         match self.op {
@@ -700,6 +925,9 @@ impl PatchOperation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PatchDocument {
+    /// Optional JSON Schema URI for editor IntelliSense.
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    pub schema_uri: Option<String>,
     /// Patch schema version (locked to `1`).
     pub schema_version: u32,
     /// Normalized relative virtual path of the target data file.
@@ -714,7 +942,76 @@ pub struct PatchDocument {
     pub description: Option<String>,
 }
 
+/// Loads a mod's merged `config.defaults.toml` + `<mods_dir>/_config/<mod_id>.toml` as JSON
+/// for Tier-1 config-driven patch evaluation (`when.config`, `value_from_config`).
+#[must_use]
+pub fn load_mod_config_json(
+    mods_dir: &Path,
+    mod_dir: &Path,
+    mod_id: &str,
+) -> Option<serde_json::Value> {
+    if !mod_dir.join("config.defaults.toml").is_file() {
+        return None;
+    }
+    fablex_sdk::load_mod_config::<serde_json::Value>(mod_dir, &mods_dir.join("_config"), mod_id)
+        .ok()
+}
+
 impl PatchDocument {
+    /// Evaluates `when.config` guards and resolves `value_from_config` bindings against `config`
+    /// (the mod's merged TOML config).
+    ///
+    /// Returns `(Some(bound_doc), warnings)` when at least one operation remains enabled, or
+    /// `(None, warnings)` when all operations were gated off by `when.config`. Invalid override
+    /// types in the user's config fall back to the static `value` and report `FX-E202` errors.
+    #[must_use]
+    pub fn bind_config(
+        &self,
+        config: Option<&serde_json::Value>,
+    ) -> (Option<Self>, Vec<(ErrorCode, String)>) {
+        let mut errors = Vec::new();
+        let mut out_ops = Vec::with_capacity(self.operations.len());
+        for op in &self.operations {
+            let mut op = op.clone();
+            if let Some(ref guard) = op.when {
+                match guard.fold_config(config) {
+                    ConfigFold::AlwaysFalse => continue,
+                    ConfigFold::AlwaysTrue => op.when = None,
+                    ConfigFold::Residual(r) => op.when = Some(*r),
+                }
+            }
+            if let Some(ref cfg_key) = op.value_from_config {
+                if let Some(cfg_val) = config.and_then(|c| lookup_config_json(c, cfg_key)) {
+                    let mut candidate = op.clone();
+                    candidate.value = Some(cfg_val.clone());
+                    match candidate.validate() {
+                        Ok(()) => {
+                            op.value = Some(cfg_val.clone());
+                            let tag = format!("[config:{cfg_key}={cfg_val}]");
+                            op.comment = Some(match op.comment {
+                                Some(ref prev) if !prev.is_empty() => format!("{prev} {tag}"),
+                                _ => tag,
+                            });
+                        }
+                        Err((code, msg)) => {
+                            errors.push((
+                                code,
+                                format!("config key '{cfg_key}' for op '{}': {msg}", op.op),
+                            ));
+                        }
+                    }
+                }
+            }
+            out_ops.push(op);
+        }
+        if out_ops.is_empty() {
+            return (None, errors);
+        }
+        let mut doc = self.clone();
+        doc.operations = out_ops;
+        (Some(doc), errors)
+    }
+
     /// Reads, parses, and validates a `*.patch.json` file from disk (`FX-E201` / `FX-E202`).
     #[allow(clippy::result_large_err)]
     pub fn from_file(path: &Path, mod_id: &str) -> Result<Self, Diagnostic> {

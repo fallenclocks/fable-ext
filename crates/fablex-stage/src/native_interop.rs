@@ -6,7 +6,7 @@
 
 #![allow(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ffi::{c_void, CString};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -26,11 +26,24 @@ use crate::native_loader::{
 const FIRST_RESULT_BUFFER: usize = 64 * 1024;
 /// Largest result a native provider may return (16 MiB).
 const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum queued `run_on_frame_thread` tasks awaiting the next frame tick.
+pub(crate) const MAX_QUEUED_FRAME_TASKS: usize = 4096;
+
+/// One pending callback queued via `FablexHostApi::run_on_frame_thread`.
+#[derive(Debug)]
+pub(crate) struct QueuedFrameTask {
+    pub mod_id: String,
+    pub mod_id_c: CString,
+    pub callback: unsafe extern "C" fn(*mut c_void),
+    pub user_data: usize,
+}
 
 /// Per-context interop and thread-affinity state for native plugins.
 #[derive(Debug, Default)]
 pub struct NativeInteropState {
     save_policy: Option<std::sync::Weak<fablex_script::ScriptHost>>,
+    /// Optional explicit content registry override (tests without a `ScriptHost`).
+    content_override: Mutex<Option<Arc<fablex_scene::ContentRegistry>>>,
     /// Active frame/callback thread allowed to invoke non-thread-safe `FablexHostApi` calls.
     pub(crate) owner_thread: Mutex<Option<ThreadId>>,
     /// The mod whose `fablex_plugin_entry` / `on_register` is running (`provide_interface`
@@ -40,6 +53,10 @@ pub struct NativeInteropState {
     /// keyed by `(name, req, method, args)`, so the retry returns it without running the
     /// provider again.
     pending: Mutex<BTreeMap<String, (String, Vec<u8>)>>,
+    /// Tasks enqueued from any thread via `run_on_frame_thread`, drained on the frame thread.
+    frame_tasks: Mutex<VecDeque<QueuedFrameTask>>,
+    /// Mods that have been unloaded or quarantined and may no longer enqueue frame tasks.
+    blocked_frame_mods: Mutex<HashSet<String>>,
 }
 
 impl NativeInteropState {
@@ -48,6 +65,75 @@ impl NativeInteropState {
             save_policy: Some(Arc::downgrade(host)),
             ..Self::default()
         }
+    }
+
+    /// Sets an explicit content registry when no [`fablex_script::ScriptHost`] is attached.
+    #[cfg(test)]
+    pub(crate) fn with_content(self, content: Arc<fablex_scene::ContentRegistry>) -> Self {
+        *self
+            .content_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(content);
+        self
+    }
+
+    pub(crate) fn content(&self) -> Option<Arc<fablex_scene::ContentRegistry>> {
+        if let Some(explicit) = self
+            .content_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Some(explicit);
+        }
+        self.save_policy
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .and_then(|host| host.content())
+    }
+
+    pub(crate) fn enqueue_frame_task(
+        &self,
+        mod_id: &str,
+        callback: unsafe extern "C" fn(*mut c_void),
+        user_data: usize,
+    ) -> FablexStatus {
+        let Ok(mod_id_c) = CString::new(mod_id) else {
+            return FablexStatus::ErrInvalidArg;
+        };
+        if self
+            .blocked_frame_mods
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(mod_id)
+        {
+            return FablexStatus::ErrPermissionDenied;
+        }
+        let mut q = self.frame_tasks.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() >= MAX_QUEUED_FRAME_TASKS {
+            return FablexStatus::ErrQuotaExceeded;
+        }
+        q.push_back(QueuedFrameTask {
+            mod_id: mod_id.to_owned(),
+            mod_id_c,
+            callback,
+            user_data,
+        });
+        FablexStatus::Ok
+    }
+
+    pub(crate) fn drain_frame_tasks(&self) -> Vec<QueuedFrameTask> {
+        let mut q = self.frame_tasks.lock().unwrap_or_else(|e| e.into_inner());
+        q.drain(..).collect()
+    }
+
+    pub(crate) fn block_and_drop_frame_tasks(&self, mod_id: &str) {
+        self.blocked_frame_mods
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(mod_id.to_owned());
+        let mut q = self.frame_tasks.lock().unwrap_or_else(|e| e.into_inner());
+        q.retain(|task| task.mod_id != mod_id);
     }
 
     pub(crate) fn save_disabled(&self, mod_id: &str) -> bool {

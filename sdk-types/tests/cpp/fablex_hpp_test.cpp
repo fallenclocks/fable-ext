@@ -105,6 +105,144 @@ FablexStatus fake_actuate(void*, FablexStr mod, FablexStr name, FablexStr args, 
   return copy_out(out, buf, cap, len);
 }
 
+int g_unsubscribed = 0;
+FablexFrameTaskFn g_frame_task_fn = nullptr;
+void* g_frame_task_ud = nullptr;
+uint64_t g_hook_removed = 0;
+uint64_t g_lease_released = 0;
+std::string g_actor_saved;
+float g_morph_val = 0.0f;
+FablexInterfaceInvokeFn g_iface_fn = nullptr;
+void* g_iface_ctx = nullptr;
+const void* g_iface_vtable = nullptr;
+int g_dummy_vtable = 77;
+int g_dummy_orig = 88;
+
+FablexStatus fake_unsubscribe(void*, FablexStr, FablexCallbackHandle h) {
+  if (h == 1) {
+    ++g_unsubscribed;
+    g_cb = nullptr;
+    return FablexStatus_Ok;
+  }
+  return FablexStatus_ErrNotFound;
+}
+
+FablexStatus fake_run_on_frame(void*, FablexStr, FablexFrameTaskFn fn, void* ud) {
+  g_frame_task_fn = fn;
+  g_frame_task_ud = ud;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_build_info(void*, uint8_t* buf, size_t cap, size_t* len) {
+  return copy_out("{\"known_build\":true}", buf, cap, len);
+}
+
+const void* fake_query_domain(void*, uint32_t, uint32_t) { return nullptr; }
+
+FablexStatus fake_resolve_field(void*, FablexStr, FablexStr, uint32_t* offset,
+                                uint32_t* value_type) {
+  *offset = 4;
+  if (value_type != nullptr) *value_type = FABLEX_VALUE_F32;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_hook_install(void*, FablexStr, uint64_t, const void*, const void** out_orig,
+                               uint64_t* out_handle) {
+  *out_orig = &g_dummy_orig;
+  *out_handle = 55;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_hook_remove(void*, FablexStr, uint64_t handle) {
+  g_hook_removed = handle;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_provide_interface(void*, FablexStr, FablexStr, FablexStr,
+                                    FablexInterfaceInvokeFn fn, void* ctx, const void* vt) {
+  g_iface_fn = fn;
+  g_iface_ctx = ctx;
+  g_iface_vtable = vt;
+  return FablexStatus_Ok;
+}
+
+const void* fake_query_interface(void*, FablexStr, FablexStr) { return g_iface_vtable; }
+
+FablexStatus fake_call_interface(void*, FablexStr, FablexStr, FablexStr, FablexStr method,
+                                 FablexStr args, uint8_t* buf, size_t cap, size_t* len) {
+  if (g_iface_fn == nullptr) return FablexStatus_ErrNotFound;
+  return g_iface_fn(g_iface_ctx, method, args, buf, cap, len);
+}
+
+FablexStatus fake_cosave_actor_get(void*, FablexStr, uint64_t, FablexStr, uint8_t* buf, size_t cap,
+                                   size_t* len) {
+  if (g_actor_saved.empty()) return FablexStatus_ErrNotFound;
+  return copy_out(g_actor_saved, buf, cap, len);
+}
+
+FablexStatus fake_cosave_actor_set(void*, FablexStr, uint64_t, FablexStr, FablexBytes v) {
+  g_actor_saved.assign(reinterpret_cast<const char*>(v.ptr), v.len);
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_cosave_actor_delete(void*, FablexStr, uint64_t, FablexStr) {
+  g_actor_saved.clear();
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_lease_acquire(void*, FablexStr, FablexStr, uint64_t, FablexStr, uint32_t,
+                                FablexStr, FablexStr, FablexLeaseReleasedFn, void*,
+                                uint64_t* out_token) {
+  *out_token = 91;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_lease_release(void*, FablexStr, uint64_t token) {
+  g_lease_released = token;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_lease_check(void*, FablexStr, FablexStr, uint64_t, FablexStr, uint8_t* buf,
+                              size_t cap, size_t* len) {
+  return copy_out("{\"token\":91,\"holder\":\"probe-mod\"}", buf, cap, len);
+}
+
+FablexStatus fake_morph_set(void*, FablexStr, uint64_t, FablexStr, float value, float, uint32_t,
+                            uint32_t* out_status) {
+  g_morph_val = value;
+  if (out_status != nullptr) *out_status = FABLEX_MORPH_APPLIED;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_morph_get(void*, FablexStr, uint64_t, FablexStr, float* out_val) {
+  *out_val = g_morph_val;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_morph_clear(void*, FablexStr, uint64_t, FablexStr) {
+  g_morph_val = 0.0f;
+  return FablexStatus_Ok;
+}
+
+FablexStatus fake_content_get(void*, FablexStr id, uint8_t* buf, size_t cap, size_t* len) {
+  return copy_out(std::string("{\"id\":\"") + std::string(fablex::view(id)) + "\"}", buf, cap,
+                  len);
+}
+
+FablexStatus fake_content_list(void*, FablexStr, uint8_t* buf, size_t cap, size_t* len) {
+  return copy_out("[\"probe:blade\"]", buf, cap, len);
+}
+
+FablexStatus fake_contract_ask(void*, FablexStr, FablexStr, FablexStr, FablexStr, uint8_t* buf,
+                               size_t cap, size_t* len) {
+  return copy_out("42.5", buf, cap, len);
+}
+
+FablexStatus fake_contract_list(void*, uint8_t* buf, size_t cap, size_t* len) {
+  return copy_out("[{\"name\":\"contract.price\",\"gather\":\"sum\",\"providers\":[\"a\"]}]", buf,
+                  cap, len);
+}
+
 FablexHostApi full_host() {
   FablexHostApi h{};
   h.struct_size = sizeof(FablexHostApi);
@@ -116,10 +254,34 @@ FablexHostApi full_host() {
   h.get_config_toml = fake_config;
   h.cosave_get = fake_cosave_get;
   h.cosave_set = fake_cosave_set;
+  h.query_domain = fake_query_domain;
+  h.get_build_info = fake_build_info;
+  h.hook_install = fake_hook_install;
+  h.hook_remove = fake_hook_remove;
+  h.provide_interface = fake_provide_interface;
+  h.query_interface = fake_query_interface;
+  h.call_interface = fake_call_interface;
+  h.cosave_actor_get = fake_cosave_actor_get;
+  h.cosave_actor_set = fake_cosave_actor_set;
+  h.cosave_actor_delete = fake_cosave_actor_delete;
+  h.resolve_field = fake_resolve_field;
+  h.lease_acquire = fake_lease_acquire;
+  h.lease_release = fake_lease_release;
+  h.lease_check = fake_lease_check;
+  h.morph_set = fake_morph_set;
+  h.morph_get = fake_morph_get;
+  h.morph_value = fake_morph_get;
+  h.morph_clear = fake_morph_clear;
   h.pipeline_register = fake_pipeline_register;
   h.pipeline_remove = fake_pipeline_remove;
   h.pipeline_constant = fake_pipeline_constant;
   h.actuate = fake_actuate;
+  h.run_on_frame_thread = fake_run_on_frame;
+  h.unsubscribe_event = fake_unsubscribe;
+  h.content_get = fake_content_get;
+  h.content_list = fake_content_list;
+  h.contract_ask = fake_contract_ask;
+  h.contract_list = fake_contract_list;
   return h;
 }
 
@@ -185,18 +347,88 @@ int main() {
   CHECK(h.cosave_set("k", big) == FablexStatus_Ok);
   CHECK(h.cosave_get("k") == std::optional<std::string>{big});
 
-  std::string got;
-  CHECK(h.subscribe("t", [&](std::string_view topic, std::string_view json) {
-    got = std::string(topic) + "=" + std::string(json);
-  }) == FablexStatus_Ok);
-  CHECK(h.emit("t", "{\"a\":1}") == FablexStatus_Ok);
-  CHECK(got == "t={\"a\":1}");
+  // Per-actor co-save.
+  CHECK(h.cosave_actor_set(77, "mood", "calm") == FablexStatus_Ok);
+  CHECK(h.cosave_actor_get(77, "mood") == std::optional<std::string>{"calm"});
+  CHECK(h.cosave_actor_delete(77, "mood") == FablexStatus_Ok);
+  CHECK(!h.cosave_actor_get(77, "mood").has_value());
 
-  // Value pipeline wrappers (ABI 0.3).
-  auto ph = h.pipeline_constant("economy.price", FABLEX_PIPELINE_PHASE_ADDITIVE, 12.5);
-  CHECK(ph.has_value() && *ph == 1);
-  CHECK(g_last_pipe_phase == FABLEX_PIPELINE_PHASE_ADDITIVE && g_last_pipe_value == 12.5);
-  CHECK(h.pipeline_remove(*ph) == FablexStatus_Ok);
+  // Scoped event subscription + RAII unsubscribe + run_on_frame_thread.
+  std::string got;
+  {
+    auto sub = h.subscribe_scoped("t", [&](std::string_view topic, std::string_view json) {
+      got = std::string(topic) + "=" + std::string(json);
+    });
+    CHECK(sub.has_value() && sub->handle() == 1);
+    CHECK(h.emit("t", "{\"a\":1}") == FablexStatus_Ok);
+    CHECK(got == "t={\"a\":1}");
+  }
+  CHECK(g_unsubscribed == 1);
+
+  int task_ran = 0;
+  CHECK(h.run_on_frame_thread([&] { task_ran = 7; }) == FablexStatus_Ok);
+  CHECK(g_frame_task_fn != nullptr);
+  g_frame_task_fn(g_frame_task_ud);
+  CHECK(task_ran == 7);
+
+  // Build info, query_domain, typed FieldOffset read/write, and RAII HookGuard.
+  CHECK(h.build_info_json() == std::optional<std::string>{"{\"known_build\":true}"});
+  CHECK(h.query_domain(1, 1) == nullptr);
+  auto fo = h.resolve_field_offset("character.health");
+  CHECK(fo.has_value() && fo->offset == 4 && fo->value_type == FABLEX_VALUE_F32);
+  struct FakeObj {
+    int32_t pad = 0;
+    float hp = 10.0f;
+  } obj;
+  fo->write<float>(&obj, 99.5f);
+  CHECK(fo->read<float>(&obj) == 99.5f);
+  {
+    auto hg = h.hook_install_scoped(0x1234, nullptr);
+    CHECK(hg.has_value() && hg->original() == &g_dummy_orig && hg->handle() == 55);
+  }
+  CHECK(g_hook_removed == 55);
+
+  // Interop provide/query/call (including >256 byte two-call cache).
+  int invoke_calls = 0;
+  CHECK(h.provide_interface(
+            "api", "1.0.0",
+            [&](std::string_view method, std::string_view) -> std::optional<std::string> {
+              ++invoke_calls;
+              if (method == "big") return std::string(400, 'z');
+              return std::nullopt;
+            },
+            &g_dummy_vtable) == FablexStatus_Ok);
+  CHECK(h.query_interface<int>("probe-mod/api") == &g_dummy_vtable);
+  auto call_res = h.call_interface("probe-mod/api", "", "big", "{}");
+  CHECK(call_res.has_value() && call_res->size() == 400 && invoke_calls == 1);
+
+  // RAII LeaseGuard and lease_check.
+  {
+    fablex::LeaseSpec spec{};
+    spec.kind = "actor_control";
+    spec.actor_id = 77;
+    spec.tag = "test";
+    auto lg = h.lease_acquire(spec);
+    CHECK(lg.has_value() && lg->token() == 91);
+    auto chk = h.lease_check("actor_control", 77);
+    CHECK(chk.has_value() && chk->find("probe-mod") != std::string::npos);
+  }
+  CHECK(g_lease_released == 91);
+
+  // Morphs.
+  uint32_t mst = 0;
+  CHECK(h.morph_set(77, "probe:tall", 0.75f, 0.0f, 0, &mst) == FablexStatus_Ok);
+  CHECK(mst == FABLEX_MORPH_APPLIED);
+  CHECK(h.morph_get(77, "probe:tall") == std::optional<float>{0.75f});
+  CHECK(h.morph_value(77, "probe:tall") == std::optional<float>{0.75f});
+  CHECK(h.morph_clear(77, "probe:tall") == FablexStatus_Ok);
+
+  // Value pipeline wrappers (ABI 0.3) including RAII PipelineGuard.
+  {
+    auto pg = h.pipeline_constant_scoped("economy.price", FABLEX_PIPELINE_PHASE_ADDITIVE, 12.5);
+    CHECK(pg.has_value() && pg->handle() == 1);
+    CHECK(g_last_pipe_phase == FABLEX_PIPELINE_PHASE_ADDITIVE && g_last_pipe_value == 12.5);
+  }
   auto rh = h.pipeline_register(
       "economy.price", FABLEX_PIPELINE_PHASE_MULTIPLICATIVE,
       [](void*, FablexStr, double, double, FablexStr, FablexPipelineOutput* out) {
@@ -231,10 +463,15 @@ int main() {
   CHECK(!pout.contributed && !pout.veto);
   CHECK(h.pipeline_remove(*safe_h) == FablexStatus_Ok);
 
-  // Actuate wrapper (ABI 0.3).
+  // Actuate, content, and shared contracts wrappers.
   auto act_res = h.actuate("AdjustGold", "{\"amount\":50}");
   CHECK(act_res.has_value());
   CHECK(act_res->find("\"act\":\"AdjustGold\"") != std::string::npos);
+  CHECK(h.content_get("probe:blade") == std::optional<std::string>{"{\"id\":\"probe:blade\"}"});
+  CHECK(h.content_list() == std::optional<std::string>{"[\"probe:blade\"]"});
+  CHECK(h.contract_ask("contract.price", "{}") == std::optional<std::string>{"42.5"});
+  auto clist = h.contract_list();
+  CHECK(clist.has_value() && clist->find("contract.price") != std::string::npos);
 
   // An older, shorter host table: functions past its end report "not found" and are
   // never read.
@@ -246,6 +483,9 @@ int main() {
   CHECK(!o.config_toml().has_value());
   CHECK(!o.has_capability("actors.events"));
   CHECK(!o.resolve_id("character.apply_damage").has_value());
+  CHECK(o.run_on_frame_thread([] {}) == FablexStatus_ErrNotFound);
+  CHECK(!o.content_get("probe:blade").has_value());
+  CHECK(!o.contract_list().has_value());
 
   // A default Host does nothing.
   fablex::Host none;

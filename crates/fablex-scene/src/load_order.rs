@@ -51,9 +51,12 @@ pub struct LoadOrderEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoadOrderFile {
+    /// Optional JSON Schema URI ignored at runtime (allows editor `$schema` hints).
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    pub schema_uri: Option<String>,
     /// Load-order schema version (locked to `1`).
     pub schema_version: u32,
-    /// Producer that wrote this file (`mo2`, `cli`, or `standalone`).
+    /// Producer that wrote this file (`mo2`, `vortex`, `cli`, or `standalone`).
     pub generated_by: LoadOrderGenerator,
     /// RFC 3339 UTC or offset timestamp when this snapshot was written.
     pub generated_at: String,

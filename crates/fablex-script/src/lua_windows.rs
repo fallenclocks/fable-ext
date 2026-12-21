@@ -28,6 +28,10 @@ pub const MAX_WIDGETS_PER_WINDOW: usize = 256;
 pub const MAX_COMBO_ITEMS: usize = 256;
 /// Longest label or text, in bytes.
 pub const MAX_TEXT_LEN: usize = 1024;
+/// Maximum container nesting depth in a Lua window widget tree.
+pub const MAX_WIDGET_DEPTH: usize = 8;
+/// Most tabs inside a single tab bar.
+pub const MAX_TABS_PER_BAR: usize = 32;
 /// Events kept per window while the mod has not ticked; older ones are dropped.
 const MAX_PENDING_EVENTS: usize = 256;
 
@@ -40,11 +44,21 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct TabEntry {
+    label: String,
+    children: Vec<Widget>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 enum WidgetKind {
     Label {
         text: String,
+        color: Option<[f32; 4]>,
     },
     Button,
+    Selectable {
+        selected: bool,
+    },
     Checkbox {
         value: bool,
     },
@@ -58,7 +72,27 @@ enum WidgetKind {
         items: Vec<String>,
         index: usize,
     },
+    InputText {
+        value: String,
+        hint: Option<String>,
+        enter_returns_true: bool,
+        read_only: bool,
+        width: Option<f32>,
+    },
     Separator,
+    SameLine,
+    CollapsingHeader {
+        default_open: bool,
+        children: Vec<Widget>,
+    },
+    TabBar {
+        tabs: Vec<TabEntry>,
+    },
+    Child {
+        size: [f32; 2],
+        border: bool,
+        children: Vec<Widget>,
+    },
 }
 
 impl WidgetKind {
@@ -66,15 +100,21 @@ impl WidgetKind {
         match self {
             Self::Label { .. } => "label",
             Self::Button => "button",
+            Self::Selectable { .. } => "selectable",
             Self::Checkbox { .. } => "checkbox",
             Self::Slider { .. } => "slider",
             Self::Combo { .. } => "combo",
+            Self::InputText { .. } => "input_text",
             Self::Separator => "separator",
+            Self::SameLine => "same_line",
+            Self::CollapsingHeader { .. } => "collapsing_header",
+            Self::TabBar { .. } => "tab_bar",
+            Self::Child { .. } => "child",
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Widget {
     id: Option<String>,
     label: String,
@@ -85,6 +125,77 @@ struct Widget {
     callback: Option<u64>,
 }
 
+impl Widget {
+    fn collect_callback_tokens(&self, out: &mut Vec<u64>) {
+        if let Some(tok) = self.callback {
+            out.push(tok);
+        }
+        match &self.kind {
+            WidgetKind::CollapsingHeader { children, .. } | WidgetKind::Child { children, .. } => {
+                for child in children {
+                    child.collect_callback_tokens(out);
+                }
+            }
+            WidgetKind::TabBar { tabs } => {
+                for tab in tabs {
+                    for child in &tab.children {
+                        child.collect_callback_tokens(out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn find_widget<'a>(widgets: &'a [Widget], id: &str) -> Option<&'a Widget> {
+    for w in widgets {
+        if w.id.as_deref() == Some(id) {
+            return Some(w);
+        }
+        match &w.kind {
+            WidgetKind::CollapsingHeader { children, .. } | WidgetKind::Child { children, .. } => {
+                if let Some(found) = find_widget(children, id) {
+                    return Some(found);
+                }
+            }
+            WidgetKind::TabBar { tabs } => {
+                for tab in tabs {
+                    if let Some(found) = find_widget(&tab.children, id) {
+                        return Some(found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn find_widget_mut<'a>(widgets: &'a mut [Widget], id: &str) -> Option<&'a mut Widget> {
+    for w in widgets {
+        if w.id.as_deref() == Some(id) {
+            return Some(w);
+        }
+        match &mut w.kind {
+            WidgetKind::CollapsingHeader { children, .. } | WidgetKind::Child { children, .. } => {
+                if let Some(found) = find_widget_mut(children, id) {
+                    return Some(found);
+                }
+            }
+            WidgetKind::TabBar { tabs } => {
+                for tab in tabs {
+                    if let Some(found) = find_widget_mut(&mut tab.children, id) {
+                        return Some(found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// What a callback receives.
 #[derive(Debug, Clone, PartialEq)]
 enum EventValue {
@@ -92,6 +203,7 @@ enum EventValue {
     Bool(bool),
     Number(f64),
     Combo(usize, String),
+    Text(String, bool),
 }
 
 #[derive(Debug, Clone)]
@@ -119,43 +231,67 @@ impl WindowState {
     /// Draws every widget once. Runs on the render thread with the state locked; no Lua.
     fn draw(&mut self, ui: &mut dyn WidgetUi) {
         let mut fired: Vec<PendingEvent> = Vec::new();
-        for (i, w) in self.widgets.iter_mut().enumerate() {
-            let scope = w.id.clone().unwrap_or_else(|| format!("#{i}"));
-            let mut changed: Option<EventValue> = None;
-            ui.with_id(&scope, &mut |ui: &mut dyn WidgetUi| {
-                if w.disabled {
-                    ui.disabled(true, &mut |ui: &mut dyn WidgetUi| {
-                        changed = draw_widget(ui, w);
-                    });
-                } else {
-                    changed = draw_widget(ui, w);
-                }
-                if let Some(tip) = &w.tooltip {
-                    ui.tooltip(tip);
-                }
-            });
-            if let (Some(value), Some(token)) = (changed, w.callback) {
-                fired.push(PendingEvent { token, value });
-            }
-        }
+        draw_widget_slice(ui, &mut self.widgets, &mut fired);
         for ev in fired {
             self.push_event(ev);
         }
     }
 }
 
+fn draw_widget_slice(ui: &mut dyn WidgetUi, widgets: &mut [Widget], fired: &mut Vec<PendingEvent>) {
+    for (i, w) in widgets.iter_mut().enumerate() {
+        // `same_line` must not open an `id` scope before calling `ui.same_line()`.
+        if matches!(w.kind, WidgetKind::SameLine) {
+            ui.same_line();
+            continue;
+        }
+        let scope = w.id.clone().unwrap_or_else(|| format!("#{i}"));
+        let mut changed: Option<EventValue> = None;
+        ui.with_id(&scope, &mut |ui: &mut dyn WidgetUi| {
+            if w.disabled {
+                ui.disabled(true, &mut |ui: &mut dyn WidgetUi| {
+                    changed = draw_widget(ui, w, fired);
+                });
+            } else {
+                changed = draw_widget(ui, w, fired);
+            }
+            if let Some(tip) = &w.tooltip {
+                ui.tooltip(tip);
+            }
+        });
+        if let (Some(value), Some(token)) = (changed, w.callback) {
+            fired.push(PendingEvent { token, value });
+        }
+    }
+}
+
 /// Draws one widget; returns the event to queue, if any.
-fn draw_widget(ui: &mut dyn WidgetUi, w: &mut Widget) -> Option<EventValue> {
+fn draw_widget(
+    ui: &mut dyn WidgetUi,
+    w: &mut Widget,
+    fired: &mut Vec<PendingEvent>,
+) -> Option<EventValue> {
     match &mut w.kind {
-        WidgetKind::Label { text } => {
-            ui.text_wrapped(text);
+        WidgetKind::Label { text, color } => {
+            if let Some(rgba) = color {
+                ui.text_colored(*rgba, text);
+            } else {
+                ui.text_wrapped(text);
+            }
             None
         }
         WidgetKind::Separator => {
             ui.separator();
             None
         }
+        WidgetKind::SameLine => {
+            ui.same_line();
+            None
+        }
         WidgetKind::Button => ui.button(&w.label).then_some(EventValue::Click),
+        WidgetKind::Selectable { selected } => ui
+            .selectable(&w.label, *selected)
+            .then_some(EventValue::Click),
         WidgetKind::Checkbox { value } => ui
             .checkbox(&w.label, value)
             .then_some(EventValue::Bool(*value)),
@@ -184,6 +320,64 @@ fn draw_widget(ui: &mut dyn WidgetUi, w: &mut Widget) -> Option<EventValue> {
             } else {
                 None
             }
+        }
+        WidgetKind::InputText {
+            value,
+            hint,
+            enter_returns_true,
+            read_only,
+            width,
+        } => {
+            let res = ui.input_text(
+                &w.label,
+                value,
+                fablex_bridge_api::InputTextOptions {
+                    hint: hint.as_deref(),
+                    enter_returns_true: *enter_returns_true,
+                    width: *width,
+                    read_only: *read_only,
+                    ..Default::default()
+                },
+            );
+            if value.len() > MAX_TEXT_LEN {
+                value.truncate(value.floor_char_boundary(MAX_TEXT_LEN));
+            }
+            if res.submitted || ui.is_item_deactivated_after_edit() {
+                Some(EventValue::Text(value.clone(), res.submitted))
+            } else {
+                None
+            }
+        }
+        WidgetKind::CollapsingHeader {
+            default_open,
+            children,
+        } => {
+            if ui.collapsing_header(&w.label, *default_open) {
+                draw_widget_slice(ui, children, fired);
+            }
+            None
+        }
+        WidgetKind::TabBar { tabs } => {
+            let bar_id = w.id.as_deref().unwrap_or("tabs");
+            ui.tab_bar(bar_id, &mut |ui: &mut dyn WidgetUi| {
+                for tab in tabs.iter_mut() {
+                    ui.tab_item(&tab.label, &mut |ui: &mut dyn WidgetUi| {
+                        draw_widget_slice(ui, &mut tab.children, fired);
+                    });
+                }
+            });
+            None
+        }
+        WidgetKind::Child {
+            size,
+            border,
+            children,
+        } => {
+            let cid = w.id.as_deref().unwrap_or("child");
+            ui.child(cid, *size, *border, &mut |ui: &mut dyn WidgetUi| {
+                draw_widget_slice(ui, children, fired);
+            });
+            None
         }
     }
 }
@@ -242,11 +436,11 @@ impl LuaWindow {
     }
 
     fn callback_tokens(&self) -> Vec<u64> {
-        lock(&self.state)
-            .widgets
-            .iter()
-            .filter_map(|w| w.callback)
-            .collect()
+        let mut out = Vec::new();
+        for w in &lock(&self.state).widgets {
+            w.collect_callback_tokens(&mut out);
+        }
+        out
     }
 }
 
@@ -281,6 +475,7 @@ pub(crate) fn deliver_window_events(v: &ModVmHandle) -> LuaResult<()> {
                 EventValue::Bool(b) => f.call::<()>(b)?,
                 EventValue::Number(n) => f.call::<()>(n)?,
                 EventValue::Combo(i, item) => f.call::<()>((i as i64 + 1, item))?,
+                EventValue::Text(text, submitted) => f.call::<()>((text, submitted))?,
             }
         }
     }
@@ -354,6 +549,58 @@ fn opt_number(func: &str, t: &Table, field: &str) -> LuaResult<Option<f64>> {
     }
 }
 
+fn opt_color(func: &str, t: &Table, field: &str) -> LuaResult<Option<[f32; 4]>> {
+    match t.raw_get::<Value>(field)? {
+        Value::Nil => Ok(None),
+        Value::String(s) => {
+            let text = s.to_str()?.to_owned();
+            fablex_sdk::parse_color_rgba(&serde_json::Value::String(text))
+                .map(Some)
+                .map_err(|e| fail(func, format!("'{field}': {e}")))
+        }
+        Value::Table(tbl) => {
+            let mut vals = Vec::new();
+            for entry in tbl.sequence_values::<Value>() {
+                let n = match entry? {
+                    Value::Integer(i) => i as f64,
+                    Value::Number(n) if n.is_finite() => n,
+                    other => {
+                        return Err(fail(
+                            func,
+                            format!(
+                                "'{field}' channels must be finite numbers in 0..=1 (got {})",
+                                other.type_name()
+                            ),
+                        ))
+                    }
+                };
+                if !(0.0..=1.0).contains(&n) {
+                    return Err(fail(
+                        func,
+                        format!("'{field}' channels must be within 0..=1 (got {n})"),
+                    ));
+                }
+                vals.push(n as f32);
+            }
+            match vals.as_slice() {
+                [r, g, b] => Ok(Some([*r, *g, *b, 1.0])),
+                [r, g, b, a] => Ok(Some([*r, *g, *b, *a])),
+                _ => Err(fail(
+                    func,
+                    format!("'{field}' must be {{r, g, b}} or {{r, g, b, a}} or '#RRGGBB'"),
+                )),
+            }
+        }
+        other => Err(fail(
+            func,
+            format!(
+                "'{field}' must be '#RRGGBB' or {{r, g, b[, a]}} (got {})",
+                other.type_name()
+            ),
+        )),
+    }
+}
+
 /// Validates a mod-chosen id (`[a-z0-9_-]`, 1 to 32 bytes).
 fn check_local_id(func: &str, what: &str, id: &str) -> LuaResult<()> {
     let ok = !id.is_empty()
@@ -371,20 +618,93 @@ fn check_local_id(func: &str, what: &str, id: &str) -> LuaResult<()> {
     }
 }
 
+struct ParsedWidget {
+    widget: Widget,
+    callback: Option<mlua::Function>,
+    child_parsed: Vec<ParsedWidget>,
+    tab_parsed: Vec<(String, Vec<ParsedWidget>)>,
+}
+
+impl ParsedWidget {
+    fn materialize(mut self, vm: &ModVmHandle) -> LuaResult<Widget> {
+        if let Some(f) = self.callback {
+            self.widget.callback = Some(vm.register_lua_callback(f)?);
+        }
+        match &mut self.widget.kind {
+            WidgetKind::CollapsingHeader { children, .. } | WidgetKind::Child { children, .. } => {
+                for child in self.child_parsed {
+                    children.push(child.materialize(vm)?);
+                }
+            }
+            WidgetKind::TabBar { tabs } => {
+                for (label, list) in self.tab_parsed {
+                    let mut materialized = Vec::with_capacity(list.len());
+                    for child in list {
+                        materialized.push(child.materialize(vm)?);
+                    }
+                    tabs.push(TabEntry {
+                        label,
+                        children: materialized,
+                    });
+                }
+            }
+            _ => {}
+        }
+        Ok(self.widget)
+    }
+}
+
+struct ParseState<'a> {
+    previous: &'a [Widget],
+    seen_ids: std::collections::BTreeSet<String>,
+    total_widgets: usize,
+}
+
+fn parse_widget_list(
+    func: &str,
+    list: &Table,
+    depth: usize,
+    state: &mut ParseState<'_>,
+) -> LuaResult<Vec<ParsedWidget>> {
+    if depth > MAX_WIDGET_DEPTH {
+        return Err(fail(
+            func,
+            format!("widget nesting exceeds maximum depth of {MAX_WIDGET_DEPTH}"),
+        ));
+    }
+    let mut parsed = Vec::new();
+    for (i, entry) in list.sequence_values::<Value>().enumerate() {
+        let Value::Table(t) = entry? else {
+            return Err(fail(func, format!("widget {} must be a table", i + 1)));
+        };
+        let pw = parse_widget(func, i + 1, &t, depth, state)?;
+        parsed.push(pw);
+    }
+    Ok(parsed)
+}
+
 /// Parses one widget table. `previous` supplies values for widgets that keep their id and
 /// type but leave `value` out, so a mod can rebuild its list without resetting the UI.
 fn parse_widget(
     func: &str,
     index: usize,
     t: &Table,
-    previous: &[Widget],
-) -> LuaResult<(Widget, Option<mlua::Function>)> {
+    depth: usize,
+    state: &mut ParseState<'_>,
+) -> LuaResult<ParsedWidget> {
     let at = format!("{func}: widget {index}");
+    state.total_widgets += 1;
+    if state.total_widgets > MAX_WIDGETS_PER_WINDOW {
+        return Err(fail(
+            func,
+            format!("a window may have at most {MAX_WIDGETS_PER_WINDOW} widgets"),
+        ));
+    }
     let ty = match t.raw_get::<Value>("type")? {
         Value::String(s) => s.to_str()?.to_owned(),
         other => {
             return Err(LuaError::RuntimeError(format!(
-                "{at}: 'type' must be one of label, button, checkbox, slider, combo, separator (got {})",
+                "{at}: 'type' must be one of label, button, selectable, checkbox, slider, combo, input_text, separator, same_line, collapsing_header, tab_bar, child (got {})",
                 other.type_name()
             )))
         }
@@ -392,16 +712,17 @@ fn parse_widget(
     let id = opt_string(&at, t, "id")?;
     if let Some(id) = &id {
         check_local_id(&at, "id", id)?;
+        if !state.seen_ids.insert(id.clone()) {
+            return Err(fail(func, format!("widget id '{id}' is used twice")));
+        }
     }
     let label = opt_string(&at, t, "label")?;
     let tooltip = opt_string(&at, t, "tooltip")?;
     let disabled = opt_bool(&at, t, "disabled")?.unwrap_or(false);
-    let prev = id.as_ref().and_then(|id| {
-        previous
-            .iter()
-            .find(|w| w.id.as_deref() == Some(id.as_str()))
-            .map(|w| &w.kind)
-    });
+    let prev = id
+        .as_deref()
+        .and_then(|id| find_widget(state.previous, id))
+        .map(|w| &w.kind);
     let callback_field = |name: &str| -> LuaResult<Option<mlua::Function>> {
         match t.raw_get::<Value>(name)? {
             Value::Nil => Ok(None),
@@ -418,16 +739,38 @@ fn parse_widget(
             .ok_or_else(|| LuaError::RuntimeError(format!("{at}: a {ty} needs a 'label'")))
     };
 
+    let mut child_parsed = Vec::new();
+    let mut tab_parsed = Vec::new();
+
     let (kind, label, callback) = match ty.as_str() {
         "label" => {
             let text = match opt_string(&at, t, "text")?.or(label) {
                 Some(text) => text,
                 None => return Err(LuaError::RuntimeError(format!("{at}: a label needs 'text'"))),
             };
-            (WidgetKind::Label { text }, String::new(), None)
+            let color = opt_color(&at, t, "color")?;
+            (WidgetKind::Label { text, color }, String::new(), None)
         }
         "separator" => (WidgetKind::Separator, String::new(), None),
-        "button" => (WidgetKind::Button, need_label(label)?, callback_field("on_click")?),
+        "same_line" => (WidgetKind::SameLine, String::new(), None),
+        "button" => (
+            WidgetKind::Button,
+            need_label(label)?,
+            callback_field("on_click")?,
+        ),
+        "selectable" => {
+            let selected = match (opt_bool(&at, t, "selected")?.or(opt_bool(&at, t, "value")?), prev)
+            {
+                (Some(v), _) => v,
+                (None, Some(WidgetKind::Selectable { selected })) => *selected,
+                (None, _) => false,
+            };
+            (
+                WidgetKind::Selectable { selected },
+                need_label(label)?,
+                callback_field("on_click")?,
+            )
+        }
         "checkbox" => {
             let value = match (opt_bool(&at, t, "value")?, prev) {
                 (Some(v), _) => v,
@@ -523,14 +866,114 @@ fn parse_widget(
                 callback_field("on_change")?,
             )
         }
+        "input_text" => {
+            let value = match (opt_string(&at, t, "value")?, prev) {
+                (Some(v), _) => v,
+                (None, Some(WidgetKind::InputText { value, .. })) => value.clone(),
+                (None, _) => String::new(),
+            };
+            let hint = opt_string(&at, t, "hint")?;
+            let enter_returns_true = opt_bool(&at, t, "enter_returns_true")?.unwrap_or(true);
+            let read_only = opt_bool(&at, t, "read_only")?.unwrap_or(false);
+            let width = opt_number(&at, t, "width")?.map(|w| w as f32);
+            (
+                WidgetKind::InputText {
+                    value,
+                    hint,
+                    enter_returns_true,
+                    read_only,
+                    width,
+                },
+                need_label(label)?,
+                callback_field("on_change")?,
+            )
+        }
+        "collapsing_header" => {
+            let default_open = opt_bool(&at, t, "default_open")?.unwrap_or(true);
+            if let Value::Table(children_tbl) = t.raw_get::<Value>("widgets")? {
+                child_parsed = parse_widget_list(&at, &children_tbl, depth + 1, state)?;
+            }
+            (
+                WidgetKind::CollapsingHeader {
+                    default_open,
+                    children: Vec::new(),
+                },
+                need_label(label)?,
+                None,
+            )
+        }
+        "tab_bar" => {
+            let Value::Table(tabs_tbl) = t.raw_get::<Value>("tabs")? else {
+                return Err(LuaError::RuntimeError(format!(
+                    "{at}: a tab_bar needs 'tabs', a list of {{ label, widgets }}"
+                )));
+            };
+            for (ti, tab_val) in tabs_tbl.sequence_values::<Value>().enumerate() {
+                if ti >= MAX_TABS_PER_BAR {
+                    return Err(LuaError::RuntimeError(format!(
+                        "{at}: a tab_bar may have at most {MAX_TABS_PER_BAR} tabs"
+                    )));
+                }
+                let Value::Table(tab_t) = tab_val? else {
+                    return Err(LuaError::RuntimeError(format!(
+                        "{at}: tab {} must be a table",
+                        ti + 1
+                    )));
+                };
+                let tab_at = format!("{at}: tab {}", ti + 1);
+                let tab_label = opt_string(&tab_at, &tab_t, "label")?
+                    .filter(|l| !l.is_empty())
+                    .ok_or_else(|| {
+                        LuaError::RuntimeError(format!("{tab_at}: each tab needs a 'label'"))
+                    })?;
+                let tab_children = match tab_t.raw_get::<Value>("widgets")? {
+                    Value::Nil => Vec::new(),
+                    Value::Table(wt) => parse_widget_list(&tab_at, &wt, depth + 1, state)?,
+                    other => {
+                        return Err(LuaError::RuntimeError(format!(
+                            "{tab_at}: 'widgets' must be a list (got {})",
+                            other.type_name()
+                        )))
+                    }
+                };
+                tab_parsed.push((tab_label, tab_children));
+            }
+            if tab_parsed.is_empty() {
+                return Err(LuaError::RuntimeError(format!(
+                    "{at}: a tab_bar needs at least one tab"
+                )));
+            }
+            (
+                WidgetKind::TabBar { tabs: Vec::new() },
+                label.unwrap_or_default(),
+                None,
+            )
+        }
+        "child" => {
+            let width = opt_number(&at, t, "width")?.unwrap_or(0.0) as f32;
+            let height = opt_number(&at, t, "height")?.unwrap_or(160.0) as f32;
+            let border = opt_bool(&at, t, "border")?.unwrap_or(true);
+            if let Value::Table(children_tbl) = t.raw_get::<Value>("widgets")? {
+                child_parsed = parse_widget_list(&at, &children_tbl, depth + 1, state)?;
+            }
+            (
+                WidgetKind::Child {
+                    size: [width, height],
+                    border,
+                    children: Vec::new(),
+                },
+                label.unwrap_or_default(),
+                None,
+            )
+        }
         other => {
             return Err(LuaError::RuntimeError(format!(
-                "{at}: unknown type '{other}' (use label, button, checkbox, slider, combo or separator)"
+                "{at}: unknown type '{other}' (use label, button, selectable, checkbox, slider, combo, input_text, separator, same_line, collapsing_header, tab_bar or child)"
             )))
         }
     };
-    Ok((
-        Widget {
+    Ok(ParsedWidget {
+        widget: Widget {
             id,
             label,
             tooltip,
@@ -539,16 +982,26 @@ fn parse_widget(
             callback: None,
         },
         callback,
-    ))
+        child_parsed,
+        tab_parsed,
+    })
 }
 
 fn widget_value(lua: &Lua, w: &Widget) -> LuaResult<Value> {
     Ok(match &w.kind {
-        WidgetKind::Label { text } => Value::String(lua.create_string(text)?),
+        WidgetKind::Label { text, .. } | WidgetKind::InputText { value: text, .. } => {
+            Value::String(lua.create_string(text)?)
+        }
         WidgetKind::Checkbox { value } => Value::Boolean(*value),
+        WidgetKind::Selectable { selected } => Value::Boolean(*selected),
         WidgetKind::Slider { value, .. } => Value::Number(*value),
         WidgetKind::Combo { index, .. } => Value::Integer(*index as i64 + 1),
-        WidgetKind::Button | WidgetKind::Separator => Value::Nil,
+        WidgetKind::Button
+        | WidgetKind::Separator
+        | WidgetKind::SameLine
+        | WidgetKind::CollapsingHeader { .. }
+        | WidgetKind::TabBar { .. }
+        | WidgetKind::Child { .. } => Value::Nil,
     })
 }
 
@@ -565,10 +1018,14 @@ fn set_widget_value(func: &str, w: &mut Widget, value: Value) -> LuaResult<()> {
         )
     };
     match (&mut w.kind, &value) {
-        (WidgetKind::Label { text }, Value::String(s)) => {
+        (WidgetKind::Label { text, .. }, Value::String(s)) => {
             *text = check_text(func, "text", s.to_str()?.to_owned())?;
         }
+        (WidgetKind::InputText { value: text, .. }, Value::String(s)) => {
+            *text = check_text(func, "value", s.to_str()?.to_owned())?;
+        }
         (WidgetKind::Checkbox { value: v }, Value::Boolean(b)) => *v = *b,
+        (WidgetKind::Selectable { selected }, Value::Boolean(b)) => *selected = *b,
         (
             WidgetKind::Slider {
                 value: v,
@@ -602,12 +1059,22 @@ fn set_widget_value(func: &str, w: &mut Widget, value: Value) -> LuaResult<()> {
             }
             *index = n as usize - 1;
         }
-        (WidgetKind::Label { .. }, v) => return Err(bad("string", v)),
-        (WidgetKind::Checkbox { .. }, v) => return Err(bad("boolean", v)),
-        (WidgetKind::Slider { .. } | WidgetKind::Combo { .. }, v) => return Err(bad("number", v)),
-        (WidgetKind::Button | WidgetKind::Separator, _) => {
-            return Err(fail(func, format!("a {wtype} has no value")))
+        (WidgetKind::Label { .. } | WidgetKind::InputText { .. }, v) => {
+            return Err(bad("string", v))
         }
+        (WidgetKind::Checkbox { .. } | WidgetKind::Selectable { .. }, v) => {
+            return Err(bad("boolean", v))
+        }
+        (WidgetKind::Slider { .. } | WidgetKind::Combo { .. }, v) => return Err(bad("number", v)),
+        (
+            WidgetKind::Button
+            | WidgetKind::Separator
+            | WidgetKind::SameLine
+            | WidgetKind::CollapsingHeader { .. }
+            | WidgetKind::TabBar { .. }
+            | WidgetKind::Child { .. },
+            _,
+        ) => return Err(fail(func, format!("a {wtype} has no value"))),
     }
     Ok(())
 }
@@ -641,33 +1108,16 @@ fn window_object(lua: &Lua, vm: &Arc<ModVmHandle>, win: &Arc<LuaWindow>) -> LuaR
                 return Err(fail(F, "expected a list of widget tables"));
             };
             let previous = lock(&w.state).widgets.clone();
-            let mut parsed = Vec::new();
-            let mut seen_ids = std::collections::BTreeSet::new();
-            for (i, entry) in list.sequence_values::<Value>().enumerate() {
-                let Value::Table(t) = entry? else {
-                    return Err(fail(F, format!("widget {} must be a table", i + 1)));
-                };
-                let (widget, cb) = parse_widget(F, i + 1, &t, &previous)?;
-                if let Some(id) = &widget.id {
-                    if !seen_ids.insert(id.clone()) {
-                        return Err(fail(F, format!("widget id '{id}' is used twice")));
-                    }
-                }
-                parsed.push((widget, cb));
-                if parsed.len() > MAX_WIDGETS_PER_WINDOW {
-                    return Err(fail(
-                        F,
-                        format!("a window may have at most {MAX_WIDGETS_PER_WINDOW} widgets"),
-                    ));
-                }
-            }
+            let mut state = ParseState {
+                previous: &previous,
+                seen_ids: std::collections::BTreeSet::new(),
+                total_widgets: 0,
+            };
+            let parsed = parse_widget_list(F, &list, 0, &mut state)?;
             // Everything parsed: register callbacks and swap the list in one step.
             let mut widgets = Vec::with_capacity(parsed.len());
-            for (mut widget, cb) in parsed {
-                if let Some(f) = cb {
-                    widget.callback = Some(vm.register_lua_callback(f)?);
-                }
-                widgets.push(widget);
+            for pw in parsed {
+                widgets.push(pw.materialize(&vm)?);
             }
             let old_tokens = w.callback_tokens();
             {
@@ -686,11 +1136,7 @@ fn window_object(lua: &Lua, vm: &Arc<ModVmHandle>, win: &Arc<LuaWindow>) -> LuaR
         "get",
         lua.create_function(move |lua, (_this, id): (Value, String)| {
             let st = lock(&w.state);
-            match st
-                .widgets
-                .iter()
-                .find(|x| x.id.as_deref() == Some(id.as_str()))
-            {
+            match find_widget(&st.widgets, &id) {
                 Some(widget) => widget_value(lua, widget),
                 None => Ok(Value::Nil),
             }
@@ -703,11 +1149,7 @@ fn window_object(lua: &Lua, vm: &Arc<ModVmHandle>, win: &Arc<LuaWindow>) -> LuaR
         lua.create_function(move |_, (_this, id, value): (Value, String, Value)| {
             const F: &str = "win:set";
             let mut st = lock(&w.state);
-            let Some(widget) = st
-                .widgets
-                .iter_mut()
-                .find(|x| x.id.as_deref() == Some(id.as_str()))
-            else {
+            let Some(widget) = find_widget_mut(&mut st.widgets, &id) else {
                 return Err(fail(F, format!("no widget with id '{id}'")));
             };
             set_widget_value(F, widget, value)
@@ -916,7 +1358,7 @@ pub(crate) fn build_ui_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> L
 }
 
 /// LuaLS stubs for `fablex.ui`, appended to the generated `fablex_api.lua`.
-pub(crate) const UI_LUALS_STUBS: &str = r#"
+pub(crate) const UI_LUALS_STUBS: &str = r##"
 -- Overlay windows for Lua mods (0.x-experimental). Core keeps your widget list and draws it
 -- every frame, so no Lua runs while drawing; clicks and changes reach your callbacks on
 -- your next tick.
@@ -938,20 +1380,35 @@ function FablexUi.is_available() end
 ---@field size? number[] {width, height} as fractions of the screen (default {0.3, 0.5})
 ---@field pos? number[] {x, y} of the top-left corner as fractions of the screen
 
+---@class FablexTabSpec
+---@field label string Tab title
+---@field widgets FablexWidget[] Widgets shown while this tab is selected
+
 ---@class FablexWidget
----@field type "label"|"button"|"checkbox"|"slider"|"combo"|"separator"
+---@field type "label"|"button"|"selectable"|"checkbox"|"slider"|"combo"|"input_text"|"separator"|"same_line"|"collapsing_header"|"tab_bar"|"child"
 ---@field id? string Needed for win:get and win:set, and to keep a value across set_widgets calls
 ---@field label? string Text next to the control (labels use `text`)
 ---@field text? string Text of a label
+---@field color? string|number[] Optional label color ("#RRGGBB", "#RRGGBBAA", or {r, g, b[, a]} in 0..1)
 ---@field tooltip? string Shown while the mouse is over the widget
 ---@field disabled? boolean Greyed out and not clickable
----@field value? boolean|number Checkbox state, slider value, or combo item number (from 1)
+---@field value? boolean|number|string Checkbox/selectable state, slider value, combo item number (from 1), or input_text string
+---@field selected? boolean Highlight state for selectable rows
+---@field hint? string Placeholder text for input_text
+---@field enter_returns_true? boolean Report Enter as submitted for input_text (default true)
+---@field read_only? boolean Prevent editing for input_text
+---@field width? number Optional width in pixels for input_text or child regions
+---@field height? number Optional height in pixels for child regions (default 160)
+---@field border? boolean Draw a border around child regions (default true)
+---@field default_open? boolean Whether a collapsing_header starts expanded (default true)
+---@field widgets? FablexWidget[] Child widgets for collapsing_header or child containers
+---@field tabs? FablexTabSpec[] Tab definitions for tab_bar containers
 ---@field min? number Slider minimum
 ---@field max? number Slider maximum
 ---@field integer? boolean Slider moves in whole numbers
 ---@field items? string[] Combo choices
----@field on_click? fun() Button callback
----@field on_change? fun(value: any, item?: string) Checkbox, slider (when released) or combo callback
+---@field on_click? fun() Button or selectable callback
+---@field on_change? fun(value: any, extra?: any) Checkbox, slider (when released), combo `(index, item)`, or input_text `(text, submitted)` callback
 
 ---A window created with fablex.ui.create_window.
 ---@class FablexWindow
@@ -965,13 +1422,13 @@ local FablexWindow = {}
 ---@param widgets FablexWidget[]
 function FablexWindow:set_widgets(widgets) end
 
----Current value of the widget with this id (label text, checkbox state, slider value,
----combo item number), or nil.
+---Current value of the widget with this id (label/input_text string, checkbox/selectable state,
+---slider value, combo item number), or nil. Searches inside containers too.
 ---@param id string
 ---@return any
 function FablexWindow:get(id) end
 
----Sets a widget's value without calling its on_change.
+---Sets a widget's value without calling its on_change. Searches inside containers too.
 ---@param id string
 ---@param value any
 function FablexWindow:set(id, value) end
@@ -998,10 +1455,8 @@ function FablexWindow:destroy() end
 ---@return FablexWindow
 function FablexUi.create_window(spec) end
 
----@class FablexApi
----@field ui FablexUi
 fablex.ui = FablexUi
-"#;
+"##;
 
 #[cfg(test)]
 mod tests {
@@ -1095,5 +1550,92 @@ mod tests {
         }
         assert_eq!(st.events.len(), MAX_PENDING_EVENTS);
         assert_eq!(st.dropped_events, 5);
+    }
+
+    #[test]
+    fn nested_containers_and_rich_widgets_draw_and_fire_events() {
+        let mut st = WindowState {
+            widgets: vec![
+                w(
+                    "status",
+                    WidgetKind::Label {
+                        text: "Ready".into(),
+                        color: Some([0.2, 0.9, 0.3, 1.0]),
+                    },
+                    None,
+                ),
+                Widget {
+                    id: None,
+                    label: String::new(),
+                    tooltip: None,
+                    disabled: false,
+                    kind: WidgetKind::SameLine,
+                    callback: None,
+                },
+                w(
+                    "tabs",
+                    WidgetKind::TabBar {
+                        tabs: vec![TabEntry {
+                            label: "General".into(),
+                            children: vec![w(
+                                "grp",
+                                WidgetKind::CollapsingHeader {
+                                    default_open: true,
+                                    children: vec![w(
+                                        "scroll",
+                                        WidgetKind::Child {
+                                            size: [0.0, 120.0],
+                                            border: true,
+                                            children: vec![
+                                                w(
+                                                    "search",
+                                                    WidgetKind::InputText {
+                                                        value: String::new(),
+                                                        hint: Some("Filter".into()),
+                                                        enter_returns_true: true,
+                                                        read_only: false,
+                                                        width: None,
+                                                    },
+                                                    Some(10),
+                                                ),
+                                                w(
+                                                    "row1",
+                                                    WidgetKind::Selectable { selected: false },
+                                                    Some(11),
+                                                ),
+                                            ],
+                                        },
+                                        None,
+                                    )],
+                                },
+                                None,
+                            )],
+                        }],
+                    },
+                    None,
+                ),
+            ],
+            ..WindowState::default()
+        };
+
+        let mut ui = RecordingUi::new();
+        ui.type_text("SEARCH", "oakvale", true);
+        ui.click("ROW1");
+        st.draw(&mut ui);
+
+        let got: Vec<(u64, EventValue)> = st
+            .events
+            .iter()
+            .map(|e| (e.token, e.value.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (10, EventValue::Text("oakvale".into(), true)),
+                (11, EventValue::Click),
+            ]
+        );
+        assert!(find_widget(&st.widgets, "search").is_some());
+        assert!(find_widget(&st.widgets, "row1").is_some());
     }
 }

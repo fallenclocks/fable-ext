@@ -187,6 +187,7 @@ mod tests {
         fs::create_dir_all(real_mod_dir.join("scripts")).unwrap();
 
         let lo = LoadOrderFile {
+            schema_uri: None,
             schema_version: 1,
             generated_by: LoadOrderGenerator::Mo2,
             generated_at: "2026-12-09T00:00:00Z".to_string(),

@@ -337,6 +337,136 @@ impl HostApi<'_> {
             Err(status_err("pipeline_remove", status))
         }
     }
+
+    fn guard_for(&self, handle: NativePipelineHandle) -> NativePipelineGuard {
+        NativePipelineGuard {
+            host_ctx: self.raw().host_ctx,
+            pipeline_remove: self.raw().pipeline_remove,
+            mod_id: std::sync::Arc::from(self.mod_id().unwrap_or("")),
+            handle,
+            armed: true,
+        }
+    }
+
+    /// Registers a dynamic pipeline callback and returns an RAII [`NativePipelineGuard`] that
+    /// removes it automatically when dropped.
+    pub fn pipeline_register_scoped<F>(
+        &self,
+        seam: &str,
+        phase: PipelinePhase,
+        priority: i32,
+        weak: bool,
+        callback: F,
+    ) -> Result<NativePipelineGuard, SdkError>
+    where
+        F: Fn(PipelineEval<'_>) -> PipelineDecision + Send + Sync + 'static,
+    {
+        let handle = self.pipeline_register(seam, phase, priority, weak, callback)?;
+        Ok(self.guard_for(handle))
+    }
+
+    /// Registers a standing additive constant (`+delta`) with an RAII [`NativePipelineGuard`].
+    pub fn pipeline_constant_add_scoped(
+        &self,
+        seam: &str,
+        delta: f64,
+    ) -> Result<NativePipelineGuard, SdkError> {
+        let handle = self.pipeline_constant_add(seam, delta)?;
+        Ok(self.guard_for(handle))
+    }
+
+    /// Registers a standing multiplicative constant (`*factor`) with an RAII [`NativePipelineGuard`].
+    pub fn pipeline_constant_multiply_scoped(
+        &self,
+        seam: &str,
+        factor: f64,
+    ) -> Result<NativePipelineGuard, SdkError> {
+        let handle = self.pipeline_constant_multiply(seam, factor)?;
+        Ok(self.guard_for(handle))
+    }
+
+    /// Registers a standing base override constant with an RAII [`NativePipelineGuard`].
+    pub fn pipeline_constant_override_scoped(
+        &self,
+        seam: &str,
+        value: f64,
+        priority: i32,
+        weak: bool,
+    ) -> Result<NativePipelineGuard, SdkError> {
+        let handle = self.pipeline_constant_override(seam, value, priority, weak)?;
+        Ok(self.guard_for(handle))
+    }
+
+    /// Registers a standing clamp constant with an RAII [`NativePipelineGuard`].
+    pub fn pipeline_constant_clamp_scoped(
+        &self,
+        seam: &str,
+        min: Option<f64>,
+        max: Option<f64>,
+    ) -> Result<NativePipelineGuard, SdkError> {
+        let handle = self.pipeline_constant_clamp(seam, min, max)?;
+        Ok(self.guard_for(handle))
+    }
+}
+
+/// RAII handle for a registered pipeline handler or constant.
+///
+/// Dropping this guard removes the handler/constant from the host via `pipeline_remove`.
+pub struct NativePipelineGuard {
+    host_ctx: *mut c_void,
+    pipeline_remove: Option<unsafe extern "C" fn(*mut c_void, FablexStr, u64) -> FablexStatus>,
+    mod_id: std::sync::Arc<str>,
+    handle: NativePipelineHandle,
+    armed: bool,
+}
+
+// SAFETY: Host context and function pointer remain valid until plugin unload; off-thread drop
+// fails closed via the host's thread-affinity check without UB.
+#[allow(unsafe_code)]
+unsafe impl Send for NativePipelineGuard {}
+
+impl std::fmt::Debug for NativePipelineGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativePipelineGuard")
+            .field("mod_id", &self.mod_id)
+            .field("handle", &self.handle)
+            .field("armed", &self.armed)
+            .finish()
+    }
+}
+
+impl NativePipelineGuard {
+    /// Returns the underlying pipeline handle.
+    #[must_use]
+    pub const fn handle(&self) -> NativePipelineHandle {
+        self.handle
+    }
+
+    /// Consumes the guard without calling `pipeline_remove`, returning the raw handle.
+    #[must_use]
+    pub fn disarm(mut self) -> NativePipelineHandle {
+        self.armed = false;
+        self.handle
+    }
+}
+
+impl Drop for NativePipelineGuard {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Some(f) = self.pipeline_remove {
+            // SAFETY: Validated host pointer and function pointer retained until plugin unload.
+            let _ = unsafe {
+                f(
+                    self.host_ctx,
+                    FablexStr::from_str(&self.mod_id),
+                    self.handle.0,
+                )
+            };
+        }
+    }
 }
 
 #[cfg(test)]

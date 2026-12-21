@@ -606,6 +606,8 @@ fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
     let expected = [
         ("Run in mock game", vec!["run", "."]),
         ("Watch in mock game", vec!["run", ".", "--watch"]),
+        ("Run Lua unit tests", vec!["test", "."]),
+        ("Check mod", vec!["check", ".."]),
         ("Package for FOMOD", vec!["pack", ".", "--fomod"]),
     ];
     assert_eq!(tasks.len(), expected.len());
@@ -618,7 +620,12 @@ fn cli_new_lang_scaffolds_lua_rust_and_cpp() {
         assert!(task.get("runOptions").is_none());
     }
     for dir in ["rust-demo", "cpp_demo"] {
-        assert!(!mods_dir.join(dir).join(tasks_path).exists());
+        assert!(mods_dir.join(dir).join(tasks_path).is_file());
+        assert!(mods_dir.join(dir).join(".vscode/settings.json").is_file());
+        assert!(mods_dir
+            .join(dir)
+            .join(".fablex/schemas/manifest.schema.json")
+            .is_file());
     }
 
     // Every scaffold carries notes for coding assistants, filled in for this mod.

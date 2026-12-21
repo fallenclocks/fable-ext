@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use fablex_bridge_api::widgets::{key_name, vk};
 use fablex_bridge_api::{reserved_key_uses, KeyChord, KeyUse, WidgetUi};
 use fablex_script::ModSettings;
-use fablex_sdk::config_ui::{Page, Setting, SettingKind};
+use fablex_sdk::config_ui::{format_color_hex, parse_color_rgba, Page, Setting, SettingKind};
 use fablex_sdk::{get_dotted, Modifiers};
 use serde_json::{Number, Value};
 
@@ -110,6 +110,7 @@ enum Draft {
     Int(i64),
     Float(f64),
     Text(String),
+    Color([f32; 4]),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,6 +126,7 @@ struct MenuState {
     selected: Option<String>,
     search: String,
     drafts: BTreeMap<SettingId, Draft>,
+    expanded_colors: BTreeSet<SettingId>,
     capturing: Option<SettingId>,
     status: Option<Status>,
     restart_needed: BTreeSet<String>,
@@ -145,6 +147,7 @@ impl Default for MenuState {
             selected: None,
             search: String::new(),
             drafts: BTreeMap::new(),
+            expanded_colors: BTreeSet::new(),
             capturing: None,
             status: None,
             restart_needed: BTreeSet::new(),
@@ -1078,10 +1081,20 @@ fn draw_page(
         ui.text_wrapped(d);
     }
     for section in &page.sections {
+        if let Some(ref vw) = section.visible_when {
+            if !vw.is_satisfied(&m.values) {
+                continue;
+            }
+        }
         let settings: Vec<&Setting> = section
             .settings
             .iter()
-            .filter(|s| filter.is_empty() || setting_matches(s, filter))
+            .filter(|s| {
+                s.visible_when
+                    .as_ref()
+                    .is_none_or(|vw| vw.is_satisfied(&m.values))
+                    && (filter.is_empty() || setting_matches(s, filter))
+            })
             .collect();
         if settings.is_empty() {
             continue;
@@ -1286,6 +1299,87 @@ fn draw_setting(
                 ui.text_colored(YELLOW, &format!("Also used by {}", others.join(", ")));
             }
         }
+        SettingKind::Color { alpha } => {
+            let stored_as_array =
+                current.is_array() || get_dotted(&m.defaults, &s.key).is_some_and(Value::is_array);
+            let mut rgba = match st.drafts.get(&id) {
+                Some(Draft::Color(c)) => *c,
+                _ => parse_color_rgba(&current).unwrap_or([1.0, 1.0, 1.0, 1.0]),
+            };
+            let mut hex_buf = match st.drafts.get(&id) {
+                Some(Draft::Text(t)) => t.clone(),
+                _ => format_color_hex(rgba, *alpha),
+            };
+            ui.text_colored(rgba, "[##]");
+            ui.same_line();
+            ui.set_next_item_width(tail);
+            let res = ui.input_text(
+                &label,
+                &mut hex_buf,
+                fablex_bridge_api::InputTextOptions {
+                    hint: Some(if *alpha { "#RRGGBBAA" } else { "#RRGGBB" }),
+                    enter_returns_true: true,
+                    ..Default::default()
+                },
+            );
+            let done = res.submitted || ui.is_item_deactivated_after_edit();
+            if done {
+                st.drafts.remove(&id);
+                if stored_as_array {
+                    if let Ok(parsed) = parse_color_rgba(&Value::String(hex_buf.clone())) {
+                        commit = Some(color_array_value(parsed, *alpha));
+                    } else {
+                        commit = Some(Value::String(hex_buf));
+                    }
+                } else {
+                    commit = Some(Value::String(hex_buf));
+                }
+            } else if res.changed {
+                st.drafts.insert(id.clone(), Draft::Text(hex_buf));
+            }
+            ui.same_line();
+            let expanded = st.expanded_colors.contains(&id);
+            let toggle = if expanded {
+                format!("Hide##color_sl_{}", s.key)
+            } else {
+                format!("RGB##color_sl_{}", s.key)
+            };
+            if ui.small_button(&toggle) {
+                if expanded {
+                    st.expanded_colors.remove(&id);
+                } else {
+                    st.expanded_colors.insert(id.clone());
+                }
+            }
+            if st.expanded_colors.contains(&id) {
+                let channels: &[(&str, usize)] = if *alpha {
+                    &[("R", 0), ("G", 1), ("B", 2), ("A", 3)]
+                } else {
+                    &[("R", 0), ("G", 1), ("B", 2)]
+                };
+                for &(ch_label, idx) in channels {
+                    let mut c = f64::from(rgba[idx]);
+                    ui.set_next_item_width(tail);
+                    if ui.slider_float(
+                        &format!("{ch_label}##{}_{ch_label}", s.key),
+                        &mut c,
+                        0.0,
+                        1.0,
+                    ) {
+                        rgba[idx] = c as f32;
+                        st.drafts.insert(id.clone(), Draft::Color(rgba));
+                    }
+                    if ui.is_item_deactivated_after_edit() {
+                        st.drafts.remove(&id);
+                        commit = Some(if stored_as_array {
+                            color_array_value(rgba, *alpha)
+                        } else {
+                            Value::String(format_color_hex(rgba, *alpha))
+                        });
+                    }
+                }
+            }
+        }
     }
 
     if let Some(t) = &s.tooltip {
@@ -1428,4 +1522,19 @@ fn others_using(uses: &[KeyUse], chord: KeyChord, mod_id: &str, key: &str) -> Ve
             }
         })
         .collect()
+}
+
+fn color_array_value(rgba: [f32; 4], include_alpha: bool) -> Value {
+    let slice: &[f32] = if include_alpha { &rgba } else { &rgba[..3] };
+    Value::Array(
+        slice
+            .iter()
+            .map(|&c| {
+                let rounded = (f64::from(c.clamp(0.0, 1.0)) * 10_000.0).round() / 10_000.0;
+                Number::from_f64(rounded)
+                    .map(Value::Number)
+                    .unwrap_or_else(|| Value::from(0.0))
+            })
+            .collect(),
+    )
 }

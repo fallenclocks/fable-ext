@@ -33,11 +33,61 @@ pub struct WatchedModRoot {
     pub watch_root: PathBuf,
 }
 
-/// USVFS-safe polling watcher monitoring Lua scripts and `_config/*.toml` overrides.
+/// Which categories of files changed for a single mod since the last reload flush.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DirtyKinds {
+    /// One or more `scripts/**/*.lua` files changed (requires full atomic Lua VM reload).
+    pub script: bool,
+    /// `config.defaults.toml` or `_config/<mod_id>.toml` changed (in-place config reload).
+    pub config: bool,
+    /// `config.ui.toml` changed (in-place settings UI refresh).
+    pub config_ui: bool,
+    /// `patches/*.json` or `character/*.json` changed (emits structured dev data-changed event).
+    pub data: bool,
+}
+
+impl DirtyKinds {
+    fn merge(&mut self, other: Self) {
+        self.script |= other.script;
+        self.config |= other.config;
+        self.config_ui |= other.config_ui;
+        self.data |= other.data;
+    }
+}
+
+/// Kind of hot-reload action executed by [`HotReloader::process_reloads_detailed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReloadOutcomeKind {
+    /// Full atomic Lua VM reload (`scripts/**/*.lua`).
+    Script,
+    /// In-place config reload preserving Lua VM state (`_config/<mod_id>.toml`, `config.defaults.toml`).
+    Config,
+    /// In-place `config.ui.toml` refresh preserving Lua VM state.
+    ConfigUi,
+    /// Notification that static `patches/*.json` or `character/*.json` files changed on disk.
+    DataNotice,
+}
+
+/// Detailed result of one hot-reload action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReloadEvent {
+    /// Mod identifier.
+    pub mod_id: String,
+    /// Kind of reload performed.
+    pub kind: ReloadOutcomeKind,
+    /// Whether the action succeeded.
+    pub ok: bool,
+    /// Human-readable status summary.
+    pub detail: String,
+}
+
+/// USVFS-safe polling watcher monitoring Lua scripts, configs, `config.ui.toml`, patches, and
+/// character JSON files.
 pub struct HotReloader {
     watcher: PollWatcher,
-    dirty_mods: Arc<Mutex<BTreeMap<String, Instant>>>,
+    dirty_mods: Arc<Mutex<BTreeMap<String, (Instant, DirtyKinds)>>>,
     watched_roots: Vec<WatchedModRoot>,
+    mods_dir: PathBuf,
 }
 
 impl std::fmt::Debug for HotReloader {
@@ -88,7 +138,8 @@ impl HotReloader {
 
     /// Starts [`PollWatcher`] with a 200ms poll interval and content-compare hashing.
     pub fn start(mods_dir: &Path, watched_roots: Vec<WatchedModRoot>) -> notify::Result<Self> {
-        let dirty_mods = Arc::new(Mutex::new(BTreeMap::new()));
+        let dirty_mods: Arc<Mutex<BTreeMap<String, (Instant, DirtyKinds)>>> =
+            Arc::new(Mutex::new(BTreeMap::new()));
         let dirty_ref = Arc::clone(&dirty_mods);
         let mapping: Vec<(String, String)> = watched_roots
             .iter()
@@ -112,7 +163,7 @@ impl HotReloader {
                         .extension()
                         .and_then(|e| e.to_str())
                         .map(|s| s.to_ascii_lowercase());
-                    let is_relevant = matches!(ext.as_deref(), Some("lua" | "toml"));
+                    let is_relevant = matches!(ext.as_deref(), Some("lua" | "toml" | "json"));
                     if !is_relevant {
                         continue;
                     }
@@ -120,14 +171,54 @@ impl HotReloader {
                     let mut guard = dirty_ref.lock().unwrap_or_else(|e| e.into_inner());
                     if norm.starts_with(&config_key) && ext.as_deref() == Some("toml") {
                         if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                            guard.insert(stem.to_ascii_lowercase(), now);
+                            let id = stem.to_ascii_lowercase();
+                            if id != "fablex" && id != "disabled_mods" {
+                                let entry = guard.entry(id).or_insert((now, DirtyKinds::default()));
+                                entry.0 = now;
+                                entry.1.config = true;
+                            }
                         }
                         continue;
                     }
+                    let fname = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|s| s.to_ascii_lowercase());
                     for (root_key, mod_id) in &mapping {
-                        if norm.starts_with(root_key) {
-                            guard.insert(mod_id.clone(), now);
+                        if !norm.starts_with(root_key) {
+                            continue;
                         }
+                        let kind = match ext.as_deref() {
+                            Some("lua") => DirtyKinds {
+                                script: true,
+                                ..Default::default()
+                            },
+                            Some("toml") if fname.as_deref() == Some("config.ui.toml") => {
+                                DirtyKinds {
+                                    config_ui: true,
+                                    ..Default::default()
+                                }
+                            }
+                            Some("toml") => DirtyKinds {
+                                config: true,
+                                ..Default::default()
+                            },
+                            Some("json")
+                                if norm.contains("\\patches\\")
+                                    || norm.contains("\\character\\") =>
+                            {
+                                DirtyKinds {
+                                    data: true,
+                                    ..Default::default()
+                                }
+                            }
+                            _ => continue,
+                        };
+                        let entry = guard
+                            .entry(mod_id.clone())
+                            .or_insert((now, DirtyKinds::default()));
+                        entry.0 = now;
+                        entry.1.merge(kind);
                     }
                 }
             },
@@ -139,10 +230,21 @@ impl HotReloader {
             if scripts_dir.is_dir() {
                 let _ = watcher.watch(&scripts_dir, RecursiveMode::Recursive);
             }
-            // The mod folder itself, one level only, for `config.defaults.toml`.
             let defaults = item.watch_root.join("config.defaults.toml");
             if defaults.is_file() {
                 let _ = watcher.watch(&defaults, RecursiveMode::NonRecursive);
+            }
+            let config_ui = item.watch_root.join("config.ui.toml");
+            if config_ui.is_file() {
+                let _ = watcher.watch(&config_ui, RecursiveMode::NonRecursive);
+            }
+            let patches_dir = item.watch_root.join("patches");
+            if patches_dir.is_dir() {
+                let _ = watcher.watch(&patches_dir, RecursiveMode::NonRecursive);
+            }
+            let char_dir = item.watch_root.join("character");
+            if char_dir.is_dir() {
+                let _ = watcher.watch(&char_dir, RecursiveMode::NonRecursive);
             }
         }
         if config_dir.is_dir() {
@@ -153,6 +255,7 @@ impl HotReloader {
             watcher,
             dirty_mods,
             watched_roots,
+            mods_dir: mods_dir.to_path_buf(),
         })
     }
 
@@ -167,20 +270,44 @@ impl HotReloader {
         &self.watched_roots
     }
 
-    /// Marks `mod_id` dirty manually (e.g., programmatic reload test), resetting its settle timer.
+    /// Marks `mod_id` script-dirty manually (e.g., programmatic reload test), resetting its settle timer.
     pub fn mark_dirty(&self, mod_id: &str) {
-        self.dirty_mods
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(mod_id.to_string(), Instant::now());
+        self.mark_dirty_kind(
+            mod_id,
+            DirtyKinds {
+                script: true,
+                ..Default::default()
+            },
+        );
+    }
+
+    /// Marks `mod_id` dirty with specific [`DirtyKinds`], resetting its settle timer.
+    pub fn mark_dirty_kind(&self, mod_id: &str, kinds: DirtyKinds) {
+        let now = Instant::now();
+        let mut guard = self.dirty_mods.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard
+            .entry(mod_id.to_string())
+            .or_insert((now, DirtyKinds::default()));
+        entry.0 = now;
+        entry.1.merge(kinds);
     }
 
     /// Drains all dirty mod identifiers discovered since the last drain immediately (ignoring
     /// the settle window).
     #[must_use]
     pub fn drain_dirty_mods(&self) -> Vec<String> {
+        self.drain_dirty_entries()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Drains all dirty `(mod_id, DirtyKinds)` entries immediately.
+    #[must_use]
+    pub fn drain_dirty_entries(&self) -> Vec<(String, DirtyKinds)> {
         let mut guard = self.dirty_mods.lock().unwrap_or_else(|e| e.into_inner());
-        let list: Vec<String> = guard.keys().cloned().collect();
+        let list: Vec<(String, DirtyKinds)> =
+            guard.iter().map(|(id, (_, k))| (id.clone(), *k)).collect();
         guard.clear();
         list
     }
@@ -189,14 +316,23 @@ impl HotReloader {
     /// at least `quiet_window`, keeping actively-written files queued until settled.
     #[must_use]
     pub fn drain_settled_dirty_mods(&self, quiet_window: Duration) -> Vec<String> {
+        self.drain_settled_dirty_entries(quiet_window)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Drains settled `(mod_id, DirtyKinds)` entries quiet for at least `quiet_window`.
+    #[must_use]
+    pub fn drain_settled_dirty_entries(&self, quiet_window: Duration) -> Vec<(String, DirtyKinds)> {
         let now = Instant::now();
         let mut guard = self.dirty_mods.lock().unwrap_or_else(|e| e.into_inner());
-        let settled: Vec<String> = guard
+        let settled: Vec<(String, DirtyKinds)> = guard
             .iter()
-            .filter(|(_, ts)| now.saturating_duration_since(**ts) >= quiet_window)
-            .map(|(id, _)| id.clone())
+            .filter(|(_, (ts, _))| now.saturating_duration_since(*ts) >= quiet_window)
+            .map(|(id, (_, k))| (id.clone(), *k))
             .collect();
-        for id in &settled {
+        for (id, _) in &settled {
             guard.remove(id);
         }
         settled
@@ -204,37 +340,176 @@ impl HotReloader {
 
     /// Polls once synchronously, then reloads every modified mod immediately (tests and tools).
     pub fn process_reloads_now(&mut self, script_host: &ScriptHost) -> Vec<(String, bool)> {
+        self.process_reloads_now_detailed(script_host, None)
+            .into_iter()
+            .map(|ev| (ev.mod_id, ev.ok))
+            .collect()
+    }
+
+    /// Polls once synchronously and applies smart reloads (in-place config vs full script VM reload).
+    pub fn process_reloads_now_detailed(
+        &mut self,
+        script_host: &ScriptHost,
+        native_configs: Option<&Arc<Mutex<BTreeMap<String, String>>>>,
+    ) -> Vec<ReloadEvent> {
         self.poll_now();
-        let dirty = self.drain_dirty_mods();
-        Self::reload_dirty_list(dirty, script_host)
+        let dirty = self.drain_dirty_entries();
+        self.apply_dirty_entries(dirty, script_host, native_configs)
     }
 
     /// Reloads mods the background poller marked dirty once they have settled for
     /// [`HOT_RELOAD_DEBOUNCE`] (150 ms). Cheap when nothing changed, so it is safe to call
     /// every frame (it never scans the disk itself).
     pub fn process_reloads(&mut self, script_host: &ScriptHost) -> Vec<(String, bool)> {
-        let dirty = self.drain_settled_dirty_mods(HOT_RELOAD_DEBOUNCE);
-        Self::reload_dirty_list(dirty, script_host)
+        self.process_reloads_detailed(script_host, None)
+            .into_iter()
+            .map(|ev| (ev.mod_id, ev.ok))
+            .collect()
     }
 
-    fn reload_dirty_list(dirty: Vec<String>, script_host: &ScriptHost) -> Vec<(String, bool)> {
+    /// Detailed variant of [`Self::process_reloads`] that reloads config files in place without
+    /// tearing down Lua VMs, updates live native plugin configs, and emits dev data-change notices.
+    pub fn process_reloads_detailed(
+        &mut self,
+        script_host: &ScriptHost,
+        native_configs: Option<&Arc<Mutex<BTreeMap<String, String>>>>,
+    ) -> Vec<ReloadEvent> {
+        let dirty = self.drain_settled_dirty_entries(HOT_RELOAD_DEBOUNCE);
+        self.apply_dirty_entries(dirty, script_host, native_configs)
+    }
+
+    fn refresh_native_config(
+        &self,
+        mod_id: &str,
+        native_configs: Option<&Arc<Mutex<BTreeMap<String, String>>>>,
+    ) {
+        let Some(shared) = native_configs else {
+            return;
+        };
+        let mod_dir = self
+            .watched_roots
+            .iter()
+            .find(|r| r.mod_id == mod_id)
+            .map(|r| r.watch_root.clone())
+            .unwrap_or_else(|| self.mods_dir.join(mod_id));
+        let override_dir = self.mods_dir.join("_config");
+        if let Some(merged) =
+            crate::native_loader::merged_config_toml(Some(&mod_dir), &override_dir, mod_id)
+        {
+            shared
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(mod_id.to_owned(), merged);
+        }
+    }
+
+    fn apply_dirty_entries(
+        &self,
+        dirty: Vec<(String, DirtyKinds)>,
+        script_host: &ScriptHost,
+        native_configs: Option<&Arc<Mutex<BTreeMap<String, String>>>>,
+    ) -> Vec<ReloadEvent> {
         let mut results = Vec::with_capacity(dirty.len());
-        for mod_id in dirty {
-            match script_host.reload_mod(&mod_id) {
-                Ok(()) => {
-                    info!(mod_id = %mod_id, "Hot-reloaded Lua VM atomically");
-                    results.push((mod_id, true));
+        for (mod_id, kinds) in dirty {
+            if kinds.script {
+                if kinds.config {
+                    self.refresh_native_config(&mod_id, native_configs);
                 }
-                Err(diag) => {
-                    warn!(
-                        mod_id = %mod_id,
-                        code = %diag.code,
-                        "Hot reload failed: {} {}",
-                        diag.what,
-                        diag.why
-                    );
-                    results.push((mod_id, false));
+                match script_host.reload_mod(&mod_id) {
+                    Ok(()) => {
+                        info!(mod_id = %mod_id, "Hot-reloaded Lua VM atomically");
+                        results.push(ReloadEvent {
+                            detail: format!("Hot-reloaded Lua scripts for '{mod_id}'"),
+                            mod_id: mod_id.clone(),
+                            kind: ReloadOutcomeKind::Script,
+                            ok: true,
+                        });
+                    }
+                    Err(diag) => {
+                        warn!(
+                            mod_id = %mod_id,
+                            code = %diag.code,
+                            "Hot reload failed: {} {}",
+                            diag.what,
+                            diag.why
+                        );
+                        results.push(ReloadEvent {
+                            detail: format!(
+                                "Hot-reload failed for '{mod_id}'; previous version kept running"
+                            ),
+                            mod_id: mod_id.clone(),
+                            kind: ReloadOutcomeKind::Script,
+                            ok: false,
+                        });
+                    }
                 }
+            } else if kinds.config {
+                self.refresh_native_config(&mod_id, native_configs);
+                match script_host.reload_mod_config(&mod_id) {
+                    Ok(changed) => {
+                        info!(
+                            mod_id = %mod_id,
+                            changed,
+                            "Hot-reloaded mod config in place (VM preserved)"
+                        );
+                        results.push(ReloadEvent {
+                            detail: format!(
+                                "Hot-reloaded config for '{mod_id}' in place ({changed} key(s) changed)"
+                            ),
+                            mod_id: mod_id.clone(),
+                            kind: ReloadOutcomeKind::Config,
+                            ok: true,
+                        });
+                    }
+                    Err(diag) => {
+                        warn!(
+                            mod_id = %mod_id,
+                            code = %diag.code,
+                            "Config hot reload failed: {} {}",
+                            diag.what,
+                            diag.why
+                        );
+                        results.push(ReloadEvent {
+                            detail: format!(
+                                "Config hot-reload failed for '{mod_id}': {}",
+                                diag.why
+                            ),
+                            mod_id: mod_id.clone(),
+                            kind: ReloadOutcomeKind::Config,
+                            ok: false,
+                        });
+                    }
+                }
+            } else if kinds.config_ui && script_host.reload_mod_config_ui(&mod_id) {
+                info!(mod_id = %mod_id, "Hot-reloaded config.ui.toml in place");
+                results.push(ReloadEvent {
+                    detail: format!("Refreshed settings UI schema for '{mod_id}'"),
+                    mod_id: mod_id.clone(),
+                    kind: ReloadOutcomeKind::ConfigUi,
+                    ok: true,
+                });
+            }
+
+            if kinds.data {
+                let payload = serde_json::json!({
+                    "mod_id": mod_id,
+                    "scope": "data",
+                });
+                let _ = script_host
+                    .event_bus()
+                    .emit("fablex.dev.data_changed", &payload);
+                info!(
+                    mod_id = %mod_id,
+                    "Detected patch/character JSON change on disk (restart required to re-mount static data)"
+                );
+                results.push(ReloadEvent {
+                    detail: format!(
+                        "Static patch/character files changed for '{mod_id}'; restart to re-mount Stage 0 data"
+                    ),
+                    mod_id,
+                    kind: ReloadOutcomeKind::DataNotice,
+                    ok: true,
+                });
             }
         }
         results
@@ -277,6 +552,88 @@ mod tests {
         assert_eq!(
             reloader.drain_settled_dirty_mods(HOT_RELOAD_DEBOUNCE),
             vec!["settled_edit".to_owned()]
+        );
+    }
+
+    #[test]
+    fn config_only_edit_reloads_in_place_without_tearing_down_lua_vm() {
+        let dir = tempfile::tempdir().unwrap();
+        let mods_dir = dir.path();
+        let mod_dir = mods_dir.join("cfg_hot");
+        std::fs::create_dir_all(mod_dir.join("scripts")).unwrap();
+        std::fs::create_dir_all(mods_dir.join("_config")).unwrap();
+        std::fs::write(
+            mod_dir.join("manifest.json"),
+            r#"{"schema_version":1,"mod_id":"cfg_hot","name":"Cfg Hot","version":"1.0.0","tiers":{"scripts":["scripts/main.lua"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(mod_dir.join("config.defaults.toml"), "rate = 1\n").unwrap();
+        std::fs::write(
+            mod_dir.join("scripts/main.lua"),
+            r#"
+vm_gen = (vm_gen or 0) + 1
+changes = 0
+last_rate = fablex.config.get("rate")
+fablex.config.on_change("rate", function(k, v)
+  changes = changes + 1
+  last_rate = v
+end)
+function on_tick()
+  fablex.log.info("gen=" .. tostring(vm_gen) .. " rate=" .. tostring(last_rate) .. " changes=" .. tostring(changes))
+end
+"#,
+        )
+        .unwrap();
+
+        let bridge = Arc::new(fablex_bridge_api::MockEngineBridge::new());
+        let host = ScriptHost::new(fablex_script::ScriptHostOptions {
+            engine_bridge: bridge,
+            multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: Arc::new(Mutex::new(fablex_sdk::CoSaveStore::new())),
+            config_override_dir: Some(mods_dir.join("_config")),
+        });
+        let manifest =
+            fablex_scene::ModManifest::from_file(&mod_dir.join("manifest.json"), None).unwrap();
+        host.load_resolved_mods(
+            &[fablex_scene::ResolvedMod {
+                mod_id: "cfg_hot".to_owned(),
+                manifest,
+                priority: 0,
+                mod_dir: Some(mod_dir.clone()),
+                real_path: None,
+                source_mod_name: None,
+            }],
+            None,
+        );
+
+        let mut reloader = HotReloader::start(
+            mods_dir,
+            vec![WatchedModRoot {
+                mod_id: "cfg_hot".to_owned(),
+                watch_root: mod_dir.clone(),
+            }],
+        )
+        .unwrap();
+
+        // Write a config override and trigger a config-only reload.
+        std::fs::write(mods_dir.join("_config/cfg_hot.toml"), "rate = 7\n").unwrap();
+        reloader.mark_dirty_kind(
+            "cfg_hot",
+            DirtyKinds {
+                config: true,
+                ..Default::default()
+            },
+        );
+        let events = reloader.process_reloads_now_detailed(&host, None);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, ReloadOutcomeKind::Config);
+        assert!(events[0].ok);
+
+        host.run_frame(0.016);
+        let (logs, _) = host.logs_since(0);
+        assert!(
+            logs.iter().any(|l| l.message == "gen=1 rate=7 changes=1"),
+            "expected VM gen=1 preserved with rate=7 changes=1, got: {logs:?}"
         );
     }
 }

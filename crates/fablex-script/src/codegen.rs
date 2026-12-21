@@ -806,6 +806,39 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
     )
     .expect("in-memory write");
 
+    // Keybind / Input API
+    writeln!(
+        out,
+        "---@class FablexKeybindInfo\n\
+         ---@field id string Keybind identifier from `manifest.json` `keybinds`\n\
+         ---@field label string Human-readable display label\n\
+         ---@field chord? string Currently active key chord (user override or default)\n\
+         ---@field default_chord? string Default chord declared in `manifest.json`\n\
+         ---@field allow_gamepad_chord boolean Whether gamepad chords are permitted\n\n\
+         ---@class FablexInput\n\
+         local FablexInput = {{}}\n\n\
+         ---Subscribes `fn` to a keybind declared in this mod's `manifest.json` `keybinds` array.\n\
+         ---Fires on the frame thread whenever the player presses the bound chord while the\n\
+         ---overlay is not capturing keyboard input, respecting overrides in `keybinds.<id>`.\n\
+         ---@param id string Keybind ID declared in `manifest.json`\n\
+         ---@param fn fun(id: string)\n\
+         ---@return integer handle pass to `fablex.input.off_keybind`\n\
+         function FablexInput.on_keybind(id, fn) end\n\n\
+         ---Unregisters a handler returned by `fablex.input.on_keybind`.\n\
+         ---@param handle integer\n\
+         ---@return boolean removed\n\
+         function FablexInput.off_keybind(handle) end\n\n\
+         ---Returns the active chord label (for example `\"Ctrl+F6\"`) for one of this mod's keybinds,\n\
+         ---or `nil` if the keybind is unbound or undeclared.\n\
+         ---@param id string\n\
+         ---@return string?\n\
+         function FablexInput.keybind_label(id) end\n\n\
+         ---Lists every keybind declared in this mod's `manifest.json`, with its active chord.\n\
+         ---@return FablexKeybindInfo[]\n\
+         function FablexInput.list_keybinds() end\n"
+    )
+    .expect("in-memory write");
+
     // Domain Container & Root FablexApi Global
     writeln!(
         out,
@@ -827,11 +860,20 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@field domains FablexDomains\n\
          ---@field addr FablexAddr\n\
          ---@field interop FablexInterop\n\
+         ---@field contracts FablexContracts\n\
+         ---@field act FablexAct\n\
          ---@field actors FablexActors\n\
          ---@field tags FablexTags\n\
          ---@field bodies FablexBodies\n\
          ---@field morphs FablexMorphs\n\
          ---@field leases FablexLeases\n\
+         ---@field input FablexInput\n\
+         ---@field ui FablexUi\n\
+         ---@field content FablexContent\n\
+         ---@field player FablexPlayer\n\
+         ---@field inventory FablexInventory\n\
+         ---@field stats FablexStats\n\
+         ---@field world FablexWorld\n\
          fablex = {{}}\n\
          fablex.log = FablexLog\n\
          fablex.mod = FablexModInfo\n\
@@ -846,7 +888,8 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          fablex.tags = FablexTags\n\
          fablex.bodies = FablexBodies\n\
          fablex.morphs = FablexMorphs\n\
-         fablex.leases = FablexLeases\n\n\
+         fablex.leases = FablexLeases\n\
+         fablex.input = FablexInput\n\n\
          ---True when the running engine bridge offers capability `name`\n\
          ---(for example \"core.interop\", \"cosave.actor\", \"actors.identity\").\n\
          ---@param name string\n\

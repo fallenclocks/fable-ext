@@ -22,6 +22,7 @@ path = "src/main.rs"
 default = ["full-dev"]
 full-dev = [
     "fablex-addrlib/patch-tools",
+    "fablex-bridge-api/mock",
     "dep:sledgehammer-scan",
     "dep:cbindgen",
     "dep:gltf",

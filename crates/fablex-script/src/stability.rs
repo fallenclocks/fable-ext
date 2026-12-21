@@ -87,6 +87,7 @@ pub fn namespace_stability(path: &str) -> LuaApiStability {
         "fablex.addr",
         "fablex.act",
         "fablex.ui",
+        "fablex.input",
     ];
 
     if PREVIEW_PREFIXES.iter().any(|prefix| {

@@ -12,6 +12,11 @@
     "version"
   ],
   "properties": {
+    "$schema": {
+      "type": "string",
+      "maxLength": 1024,
+      "description": "Optional JSON Schema URI for editor IntelliSense."
+    },
     "schema_version": {
       "type": "integer",
       "const": 1,
@@ -82,6 +87,11 @@
       "default": {},
       "description": "Optional mod dependencies ordered before this mod and SemVer-checked when installed."
     },
+    "conflicts": {
+      "$ref": "#/$defs/modVersionMap",
+      "default": {},
+      "description": "Declared incompatible mods mapped from mod_id to conflicting SemVer range (e.g. \"*\" or \"<2.0.0\"). Active matching mods emit FX-E102."
+    },
     "load_after": {
       "type": "array",
       "items": {
@@ -90,6 +100,15 @@
       "uniqueItems": true,
       "default": [],
       "description": "Soft ordering hints naming mod_ids that should load earlier when installed."
+    },
+    "load_before": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/modId"
+      },
+      "uniqueItems": true,
+      "default": [],
+      "description": "Soft ordering hints naming mod_ids that should load later when installed."
     },
     "required_domains": {
       "$ref": "#/$defs/requiredDomains",

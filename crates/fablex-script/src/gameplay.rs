@@ -696,11 +696,6 @@ function FablexWorld.time_of_day() end
 ---@return integer subscription_id
 function FablexWorld.on_time_skipped(fn) end
 
----@class FablexApi
----@field player FablexPlayer
----@field inventory FablexInventory
----@field stats FablexStats
----@field world FablexWorld
 fablex.player = FablexPlayer
 fablex.inventory = FablexInventory
 fablex.stats = FablexStats

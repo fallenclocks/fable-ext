@@ -18,11 +18,11 @@ use std::process::ExitCode;
 
 pub use cli::{
     AddrlibArgs, AddrlibCommand, ApiArgs, BisectArgs, BisectCommand, CheckArgs, Cli, CodegenArgs,
-    Commands, DoctorArgs, ExplainArgs, InspectArgs, InstallArgs, LockArgs, LockCommand, MeshArgs,
-    MeshCommand, ModManager, ModTier, ModsArgs, ModsCommand, NewArgs, ObservationsArgs,
-    ObservationsCommand, PackArgs, PatchGenArgs, PatchNumericMode, ReconArgs, SaveArgs,
-    SaveCommand, SyncPreviewArgs, TextureArgs, TextureCommand, TextureContainerArg, UninstallArgs,
-    UpdateArgs,
+    Commands, ConflictsArgs, DoctorArgs, ExplainArgs, InspectArgs, InstallArgs, LockArgs,
+    LockCommand, McpArgs, MeshArgs, MeshCommand, ModManager, ModTier, ModsArgs, ModsCommand,
+    NewArgs, ObservationsArgs, ObservationsCommand, PackArgs, PatchGenArgs, PatchNumericMode,
+    ReconArgs, SaveArgs, SaveCommand, SyncPreviewArgs, SyncSdkArgs, TestArgs, TextureArgs,
+    TextureCommand, TextureContainerArg, UninstallArgs, UpdateArgs,
 };
 
 /// Canonical workspace crate name for `fablex-cli`.
@@ -92,6 +92,15 @@ pub fn run(cli: Cli) -> ExitCode {
             }
         },
         #[cfg(feature = "full-dev")]
+        Commands::Test(args) => match commands::test::execute(&args) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(1),
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        #[cfg(feature = "full-dev")]
         Commands::Dev(args) => match commands::dev::execute(&args) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::from(1),
@@ -101,6 +110,14 @@ pub fn run(cli: Cli) -> ExitCode {
             }
         },
         Commands::Check(args) => match commands::check::execute(&args) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(1),
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        Commands::Conflicts(args) => match commands::conflicts::execute(&args) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) => ExitCode::from(1),
             Err(err) => {
@@ -119,6 +136,14 @@ pub fn run(cli: Cli) -> ExitCode {
         #[cfg(feature = "full-dev")]
         Commands::Pack(args) => match commands::pack::execute(&args) {
             Ok(code) => code,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        #[cfg(feature = "full-dev")]
+        Commands::SyncSdk(args) => match commands::sync_sdk::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");
                 ExitCode::from(1)
@@ -157,6 +182,14 @@ pub fn run(cli: Cli) -> ExitCode {
         },
         #[cfg(feature = "full-dev")]
         Commands::Api(args) => match commands::api::execute(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::from(1)
+            }
+        },
+        #[cfg(feature = "full-dev")]
+        Commands::Mcp(args) => match commands::mcp::execute(&args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

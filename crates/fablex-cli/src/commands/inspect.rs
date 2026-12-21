@@ -262,9 +262,28 @@ fn execute_bxml_trace(args: &InspectArgs) -> Result<(), String> {
             let Some(ref mod_dir) = resolved.mod_dir else {
                 continue;
             };
+            let mod_config =
+                fablex_scene::load_mod_config_json(mods_dir, mod_dir, &resolved.mod_id);
             for pfile in collect_mod_patch_files(mod_dir, &resolved.manifest) {
                 match PatchDocument::from_file(&pfile, &resolved.mod_id) {
-                    Ok(doc) => {
+                    Ok(raw_doc) => {
+                        let (bound_doc, cfg_errors) = raw_doc.bind_config(mod_config.as_ref());
+                        for (code, msg) in cfg_errors {
+                            diagnostics.push(
+                                Diagnostic::new(
+                                    code,
+                                    Severity::Error,
+                                    "Config-driven patch binding failed type validation",
+                                    vec![resolved.mod_id.clone()],
+                                    msg,
+                                    "Update _config/<mod_id>.toml to match the expected value type.",
+                                )
+                                .with_location(pfile.display().to_string()),
+                            );
+                        }
+                        let Some(doc) = bound_doc else {
+                            continue;
+                        };
                         let target_str = doc.target.as_str();
                         let target_lower = target_str.to_ascii_lowercase();
                         let is_exact_or_suffix = inspected_norm_lower == target_lower

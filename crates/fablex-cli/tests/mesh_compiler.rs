@@ -336,6 +336,7 @@ fn export_of_an_undecodable_bundle_points_to_the_survey() {
 #[test]
 fn sidecar_schema_matches_the_struct() {
     let full = MeshSidecar {
+        schema_uri: Some("./.fablex/schemas/mesh_sidecar.schema.json".into()),
         schema: 1,
         target: Some(TARGET.into()),
         family: Some("mod:body".into()),

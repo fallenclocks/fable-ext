@@ -101,6 +101,10 @@ pub struct MockOptions {
     pub canary_out: Option<PathBuf>,
     /// Expected lowercase 64-hex EXE SHA-256 recorded in `--canary-out` (defaults to newest build in `--id-table`).
     pub exe_sha256: Option<String>,
+    /// Print per-mod tick latency, overrun, and memory profiling summary at session end.
+    pub profile: bool,
+    /// Enforce real frame budgets/throttling and fail if any mod overruns or exceeds slow-mod budget.
+    pub enforce_budget: bool,
 }
 
 impl Default for MockOptions {
@@ -122,6 +126,8 @@ impl Default for MockOptions {
             permute: None,
             canary_out: None,
             exe_sha256: None,
+            profile: false,
+            enforce_budget: false,
         }
     }
 }
@@ -139,6 +145,42 @@ pub struct MockLogLine {
     pub message: String,
 }
 
+/// Per-mod runtime profiling snapshot captured at the end of a mock session (`--profile`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MockModProfile {
+    /// Mod identifier.
+    pub mod_id: String,
+    /// Moving average Lua tick duration in milliseconds.
+    pub avg_ms: f64,
+    /// Peak single-frame Lua duration in milliseconds.
+    pub peak_ms: f64,
+    /// Number of frame ticks executed.
+    pub runs: u64,
+    /// Frames postponed by the shared budget.
+    pub deferred: u64,
+    /// Per-tick instruction overruns (`FX-W410`).
+    pub overruns: u64,
+    /// Current throttle interval (`1` = every frame).
+    pub throttle_interval: u32,
+    /// Lua heap usage in bytes at session end.
+    pub memory_bytes: usize,
+    /// Declared or default Lua memory ceiling in bytes.
+    pub memory_limit_bytes: usize,
+    /// Mod VM status (`active`, `suspended`, `quarantined`).
+    pub status: String,
+}
+
+/// Aggregate session profile captured by [`run`] (`--profile` / `--enforce-budget`).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MockProfileReport {
+    /// Time spent loading manifests, content, plugins, and Lua VMs (ms).
+    pub load_ms: f64,
+    /// Total simulated frame loop wall duration (ms).
+    pub session_ms: f64,
+    /// Per-mod runtime performance snapshots in load order.
+    pub mods: Vec<MockModProfile>,
+}
+
 /// What a mock session did.
 #[derive(Debug, Default)]
 pub struct MockReport {
@@ -146,6 +188,10 @@ pub struct MockReport {
     pub loaded: Vec<String>,
     /// Native plugin files that loaded, by mod.
     pub plugins: Vec<(String, PathBuf)>,
+    /// Validated quest graph IDs loaded into the mock `QuestGraphEngine`.
+    pub quest_graphs: Vec<String>,
+    /// Validated world spatial delta regions loaded into the mock `SpatialDeltaRegistry`.
+    pub spatial_regions: Vec<String>,
     /// Every mod log line, in order.
     pub logs: Vec<MockLogLine>,
     /// Problems found: load-order errors, quarantined scripts, plugins that failed to load.
@@ -160,6 +206,8 @@ pub struct MockReport {
     pub supervisor_events: Vec<String>,
     /// Cross-VM events emitted during the session (`(frame, topic, payload)`, `F-77`).
     pub event_log: Vec<(u64, String, serde_json::Value)>,
+    /// Per-mod and startup profiling report (`--profile` / `--enforce-budget`).
+    pub profile: Option<MockProfileReport>,
 }
 
 impl MockReport {
@@ -172,7 +220,7 @@ impl MockReport {
     /// The report as JSON (`fablex run --json`), for tools and coding assistants.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut obj = serde_json::json!({
             "schema": "fablex-run-report/1",
             "passed": self.passed(),
             "frames": self.frames,
@@ -181,10 +229,21 @@ impl MockReport {
                 "mod_id": mod_id,
                 "file": file.display().to_string(),
             })).collect::<Vec<_>>(),
+            "quest_graphs": self.quest_graphs,
+            "spatial_regions": self.spatial_regions,
             "errors": self.errors,
             "missing_expectations": self.missing_expectations,
             "logs": self.logs,
-        })
+        });
+        if let Some(ref prof) = self.profile {
+            if let Some(map) = obj.as_object_mut() {
+                map.insert(
+                    "profile".to_owned(),
+                    serde_json::to_value(prof).unwrap_or(serde_json::Value::Null),
+                );
+            }
+        }
+        obj
     }
 }
 
@@ -839,12 +898,18 @@ fn run_with_mods(
                 ));
             })));
     }
-    // Keep headless mock-game runs deterministic regardless of host CPU load.
-    host.set_frame_settings(fablex_script::FrameSettings {
-        budget: std::time::Duration::ZERO,
-        slow_mod: std::time::Duration::ZERO,
-        throttle_slow_mods: false,
-    });
+    let load_started = Instant::now();
+    // Enforce real frame budgets under `--enforce-budget`; otherwise keep mock runs deterministic
+    // regardless of host CPU load.
+    if options.enforce_budget {
+        host.set_frame_settings(fablex_script::FrameSettings::default());
+    } else {
+        host.set_frame_settings(fablex_script::FrameSettings {
+            budget: std::time::Duration::ZERO,
+            slow_mod: std::time::Duration::ZERO,
+            throttle_slow_mods: false,
+        });
+    }
     // Lua mod windows register here; nothing draws them, but ids, hotkeys and errors show.
     let overlay = Arc::new(fablex_bridge_api::OverlayUiRegistry::default());
     host.set_overlay_ui(Some(Arc::clone(&overlay)));
@@ -890,6 +955,82 @@ fn run_with_mods(
     host.leases()
         .set_effects(Some(Arc::new(fablex_bridge_api::MockLeaseEffects::new())));
 
+    // Collect validated `quests/*.json` and `world/*.json` spatial deltas into mock runtime state.
+    let collected_quests = fablex_scene::collect_quest_graphs(&mods);
+    for d in &collected_quests.diagnostics {
+        if d.severity == Severity::Error {
+            let line = format_diag(d);
+            eprintln!("  error  {line}");
+            report.errors.push(line);
+        }
+    }
+    report.quest_graphs = collected_quests
+        .registry
+        .iter()
+        .map(|g| g.graph.id.clone())
+        .collect();
+    if !collected_quests.registry.is_empty() {
+        let quest_engine = Arc::new(fablex_scene::QuestGraphEngine::new(
+            collected_quests.registry,
+        ));
+        let cosave_q = Arc::clone(&cosave);
+        let bus_q = Arc::clone(host.event_bus());
+        let mb_q = mock_bridge.clone();
+        let _ = host.event_bus().subscribe(
+            "fablex.quest",
+            "fablex.quest.event",
+            Arc::new(move |_topic, payload| {
+                let Some(graph_id) = payload.get("graph_id").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                let Some(event) = payload.get("event").and_then(|v| v.as_str()) else {
+                    return;
+                };
+                let actuators = mb_q.as_deref().and_then(EngineBridge::query_actuators);
+                let outcome = {
+                    let mut store = cosave_q.lock().unwrap_or_else(|e| e.into_inner());
+                    quest_engine.fire_event(&mut store, graph_id, event, actuators)
+                };
+                if let Ok(Some(step)) = outcome {
+                    let _ = bus_q.emit(
+                        "fablex.quest.transition",
+                        &serde_json::json!({
+                            "graph_id": step.graph_id,
+                            "mod_id": step.mod_id,
+                            "previous_state": step.previous_state,
+                            "current_state": step.current_state,
+                            "completed": step.completed,
+                        }),
+                    );
+                }
+            }),
+        );
+    }
+
+    let collected_spatial = fablex_scene::collect_spatial_deltas(&mods);
+    for d in &collected_spatial.diagnostics {
+        if d.severity == Severity::Error {
+            let line = format_diag(d);
+            eprintln!("  error  {line}");
+            report.errors.push(line);
+        }
+    }
+    report.spatial_regions = collected_spatial
+        .registry
+        .regions()
+        .keys()
+        .cloned()
+        .collect();
+
+    {
+        use fablex_bridge_api::FableUiBridge as _;
+        for m in &mods {
+            for kb in &m.manifest.keybinds {
+                let _ = overlay.register_keybind(&m.mod_id, kb);
+            }
+        }
+    }
+
     let width = mods
         .iter()
         .map(|m| m.mod_id.len())
@@ -921,6 +1062,20 @@ fn run_with_mods(
     for m in &mods {
         say!("  load   {} {}", m.mod_id, m.manifest.version);
         report.loaded.push(m.mod_id.clone());
+    }
+    if !report.quest_graphs.is_empty() {
+        say!(
+            "  quests {} graph(s): {}",
+            report.quest_graphs.len(),
+            report.quest_graphs.join(", ")
+        );
+    }
+    if !report.spatial_regions.is_empty() {
+        say!(
+            "  world  {} spatial delta region(s): {}",
+            report.spatial_regions.len(),
+            report.spatial_regions.join(", ")
+        );
     }
     if let Some(content) = replay_content {
         host.set_content(Some(Arc::new(content)));
@@ -1002,6 +1157,8 @@ fn run_with_mods(
 
     host.load_resolved_mods(&mods, None);
     printer.drain(&host, 0, &mut report);
+    let load_ms = load_started.elapsed().as_secs_f64() * 1000.0;
+    let session_started = Instant::now();
 
     let world_ready = |host: &ScriptHost, natives: &NativePluginManager| {
         host.begin_world_ready();
@@ -1142,11 +1299,12 @@ fn run_with_mods(
             current_frame_num.store(frame, std::sync::atomic::Ordering::Release);
             let started = Instant::now();
             if let Some(ref mut r) = reloader {
-                for (mod_id, ok) in r.process_reloads(&host) {
-                    if ok {
-                        say!("  reload {mod_id}: ok");
+                let native_cfgs = natives.merged_configs_handle();
+                for ev in r.process_reloads_detailed(&host, native_cfgs.as_ref()) {
+                    if ev.ok {
+                        say!("  reload {}: {}", ev.mod_id, ev.detail);
                     } else {
-                        say!("  reload {mod_id}: failed, the previous version keeps running");
+                        say!("  reload {} FAILED: {}", ev.mod_id, ev.detail);
                     }
                 }
             }
@@ -1384,6 +1542,119 @@ fn run_with_mods(
                 .errors
                 .push("canary suite failed one or more §8.4 checks".to_owned());
         }
+    }
+
+    let session_ms = session_started.elapsed().as_secs_f64() * 1000.0;
+    let frame_stats = host.frame_stats();
+    let mem_bytes_map = host.lua_memory_bytes();
+    let mut mod_profiles = Vec::with_capacity(mods.len());
+    for m in &mods {
+        let stats = frame_stats
+            .iter()
+            .find(|s| s.mod_id == m.mod_id)
+            .cloned()
+            .unwrap_or_default();
+        let mem_bytes = mem_bytes_map.get(&m.mod_id).copied().unwrap_or(0);
+        let mem_limit = m.manifest.lua_limits.as_ref().map_or_else(
+            || fablex_scene::LuaLimits::default().max_memory_bytes,
+            |l| l.max_memory_bytes,
+        );
+        let status_str = match host.mod_status(&m.mod_id) {
+            Some(fablex_script::ModVmStatus::Active) => "active",
+            Some(fablex_script::ModVmStatus::Suspended) => "suspended",
+            Some(fablex_script::ModVmStatus::Quarantined) => "quarantined",
+            None => "inactive",
+        }
+        .to_owned();
+        mod_profiles.push(MockModProfile {
+            mod_id: m.mod_id.clone(),
+            avg_ms: stats.avg_ms,
+            peak_ms: stats.peak.as_secs_f64() * 1000.0,
+            runs: stats.runs,
+            deferred: stats.deferred,
+            overruns: stats.overruns,
+            throttle_interval: stats.interval.max(1),
+            memory_bytes: mem_bytes,
+            memory_limit_bytes: mem_limit,
+            status: status_str,
+        });
+    }
+    let profile_report = MockProfileReport {
+        load_ms,
+        session_ms,
+        mods: mod_profiles,
+    };
+    if options.profile {
+        say!(
+            "fablex profile (load: {:.2} ms, session: {:.2} ms, {} frame(s)):",
+            profile_report.load_ms,
+            profile_report.session_ms,
+            report.frames
+        );
+        say!(
+            "  {:<24} {:>8} {:>8} {:>8} {:>8} {:>9}  {}",
+            "mod_id",
+            "avg_ms",
+            "peak_ms",
+            "overruns",
+            "deferred",
+            "mem_kib",
+            "status"
+        );
+        for p in &profile_report.mods {
+            say!(
+                "  {:<24} {:>8.3} {:>8.3} {:>8} {:>8} {:>9.1}  {}",
+                p.mod_id,
+                p.avg_ms,
+                p.peak_ms,
+                p.overruns,
+                p.deferred,
+                p.memory_bytes as f64 / 1024.0,
+                p.status
+            );
+        }
+    }
+    if options.enforce_budget {
+        let slow_limit_ms = fablex_script::frame::DEFAULT_SLOW_MOD_THRESHOLD.as_secs_f64() * 1000.0;
+        for p in &profile_report.mods {
+            if p.overruns > 0 {
+                let msg = format!(
+                    "[{}] --enforce-budget failed: {} per-tick instruction overrun(s) (FX-W410)",
+                    p.mod_id, p.overruns
+                );
+                eprintln!("  error  {msg}");
+                report.errors.push(msg);
+            }
+            if p.throttle_interval > 1 {
+                let msg = format!(
+                    "[{}] --enforce-budget failed: mod was throttled to every {} frames (avg {:.3} ms)",
+                    p.mod_id, p.throttle_interval, p.avg_ms
+                );
+                eprintln!("  error  {msg}");
+                report.errors.push(msg);
+            }
+            if p.runs > 0 && p.avg_ms > slow_limit_ms {
+                let msg = format!(
+                    "[{}] --enforce-budget failed: avg frame cost {:.3} ms exceeds {:.2} ms threshold",
+                    p.mod_id, p.avg_ms, slow_limit_ms
+                );
+                eprintln!("  error  {msg}");
+                report.errors.push(msg);
+            }
+            if p.status == "suspended" || p.status == "quarantined" {
+                let msg = format!(
+                    "[{}] --enforce-budget failed: mod ended session in '{}' state",
+                    p.mod_id, p.status
+                );
+                if !report.errors.iter().any(|e| e.contains(&p.mod_id)) {
+                    eprintln!("  error  {msg}");
+                    report.errors.push(msg);
+                }
+            }
+        }
+    }
+    if options.profile || options.enforce_budget {
+        report.profile = Some(profile_report);
     }
 
     for q in host.quarantined_mods() {
@@ -2211,5 +2482,100 @@ mod tests {
         let checks = parsed["checks"].as_array().unwrap();
         assert_eq!(checks.len(), 4);
         assert!(checks.iter().all(|c| c["passed"] == true));
+    }
+
+    #[test]
+    fn mock_profile_and_quest_and_spatial_graphs_load_and_transition() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mod_dir = lua_mod(
+            tmp.path(),
+            "quest_demo",
+            r#"
+            local transitions = 0
+            fablex.events.on("fablex.quest.transition", function(ev)
+                transitions = transitions + 1
+                fablex.log.info("transition:" .. ev.graph_id .. ":" .. tostring(ev.previous_state or "init") .. "->" .. ev.current_state)
+            end)
+            function on_world_ready()
+                fablex.events.emit("fablex.quest.event", {
+                    graph_id = "quest_demo:tavern_intro",
+                    event = "talked_to_barkeep",
+                })
+            end
+            "#,
+        );
+        std::fs::create_dir_all(mod_dir.join("quests")).unwrap();
+        std::fs::write(
+            mod_dir.join("quests/tavern.json"),
+            serde_json::json!({
+                "schema": "fablex.quest-graph/1",
+                "id": "quest_demo:tavern_intro",
+                "initial_state": "start",
+                "attach": [
+                    {
+                        "quest": "fable:tavern_main",
+                        "on": "stage_entered",
+                        "point": "speak_barkeep",
+                        "event": "talked_to_barkeep"
+                    }
+                ],
+                "states": {
+                    "start": {
+                        "transitions": [
+                            { "event": "talked_to_barkeep", "to": "done" }
+                        ]
+                    },
+                    "done": {
+                        "terminal": true
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(mod_dir.join("world")).unwrap();
+        std::fs::write(
+            mod_dir.join("world/bowerstone.json"),
+            serde_json::json!({
+                "schema": "fablex.spatial-delta/1",
+                "region": "bowerstone_square",
+                "add": [
+                    {
+                        "id": "quest_demo:signpost",
+                        "template": "fable:prop_signpost",
+                        "transform": { "position": [1.0, 2.0, 3.0] }
+                    }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let report = run(&MockOptions {
+            inputs: vec![mod_dir],
+            frames: 8,
+            world_ready_frame: 1,
+            profile: true,
+            enforce_budget: true,
+            expect: vec!["transition:quest_demo:tavern_intro:init->done".to_owned()],
+            ..MockOptions::default()
+        });
+        assert!(report.passed(), "{report:?}");
+        assert_eq!(report.quest_graphs, vec!["quest_demo:tavern_intro"]);
+        assert_eq!(report.spatial_regions, vec!["bowerstone_square"]);
+        let prof = report.profile.as_ref().expect("profile report present");
+        assert_eq!(prof.mods.len(), 1);
+        assert_eq!(prof.mods[0].mod_id, "quest_demo");
+        assert_eq!(prof.mods[0].overruns, 0);
+        let json_val = report.to_json();
+        assert_eq!(
+            json_val["quest_graphs"],
+            serde_json::json!(["quest_demo:tavern_intro"])
+        );
+        assert_eq!(
+            json_val["spatial_regions"],
+            serde_json::json!(["bowerstone_square"])
+        );
+        assert!(json_val["profile"]["mods"].is_array());
     }
 }

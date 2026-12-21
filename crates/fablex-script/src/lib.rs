@@ -40,6 +40,7 @@ mod scheduler;
 pub mod stability;
 mod string_guard;
 pub mod syntax;
+pub mod test_runner;
 
 /// Canonical workspace crate name for `fablex-script`.
 pub const CRATE_NAME: &str = "fablex-script";
@@ -81,3 +82,4 @@ pub use runtime::{ModVmStatus, ScriptLogEntry, MAX_CONSOLE_LOG_LINES};
 pub use scheduler::MAX_PENDING_PER_MOD;
 pub use stability::{namespace_stability, LuaApiStability};
 pub use syntax::{check_lua_syntax, check_mod_scripts};
+pub use test_runner::LuaTestCaseResult;

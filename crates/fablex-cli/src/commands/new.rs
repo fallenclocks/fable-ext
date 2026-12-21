@@ -54,7 +54,10 @@ impl Kind {
     }
 }
 
+const ASSET_README: &str = include_str!("../../templates/asset/README.md");
+const ASSET_AGENTS: &str = include_str!("../../templates/asset/AGENTS.md");
 const LUA_INIT: &str = include_str!("../../templates/lua/init.lua");
+const LUA_SMOKE_TEST: &str = include_str!("../../templates/lua/smoke.test.lua");
 const LUA_TASKS: &str = include_str!("../../templates/lua/tasks.json");
 const LUA_CONFIG: &str = include_str!("../../templates/lua/config.defaults.toml");
 const LUA_README: &str = include_str!("../../templates/lua/README.md");
@@ -70,6 +73,7 @@ const CPP_AGENTS: &str = include_str!("../../templates/cpp/AGENTS.md");
 /// Points Claude Code at `AGENTS.md` (other assistants read `AGENTS.md` directly).
 const CLAUDE_MD: &str = include_str!("../../templates/common/CLAUDE.md");
 const GITIGNORE: &str = include_str!("../../templates/common/gitignore");
+const COMMON_TASKS: &str = include_str!("../../templates/common/tasks.json");
 const VSCODE_EXTENSIONS: &str = include_str!("../../templates/common/vscode-extensions.json");
 /// The C header and Lua stubs this CLI was built with, copied into new mods.
 const SDK_HEADER: &str = include_str!("../../../../sdk-types/fablex_sdk.h");
@@ -174,8 +178,11 @@ pub fn execute(args: &NewArgs) -> Result<(), String> {
         write_lf(&mod_dir.join("config.defaults.toml"), &config_defaults)?;
     }
 
+    crate::commands::sync_sdk::write_mod_schemas(&mod_dir)?;
+    write_vscode_settings(&mod_dir, kind == Kind::Lua)?;
+
     match kind {
-        Kind::Asset => scaffold_asset_tier(&mod_dir, &args.mod_id, &schemas)?,
+        Kind::Asset => scaffold_asset_tier(&mod_dir, &names, &schemas)?,
         Kind::Lua => scaffold_lua(&mod_dir, &names)?,
         Kind::Rust => scaffold_rust(&mod_dir, &names, &sdk_deps)?,
         Kind::Cpp => scaffold_cpp(&mod_dir, &names)?,
@@ -338,6 +345,7 @@ fn build_manifest_json(names: &Names<'_>, kind: Kind) -> serde_json::Value {
     };
 
     let mut manifest = serde_json::json!({
+        "$schema": "./.fablex/schemas/manifest.schema.json",
         "schema_version": 1,
         "mod_id": names.mod_id,
         "name": names.display,
@@ -362,8 +370,14 @@ fn build_manifest_json(names: &Names<'_>, kind: Kind) -> serde_json::Value {
     manifest
 }
 
-fn scaffold_asset_tier(mod_dir: &Path, mod_id: &str, schemas: &SchemaSuite) -> Result<(), String> {
+fn scaffold_asset_tier(
+    mod_dir: &Path,
+    names: &Names<'_>,
+    schemas: &SchemaSuite,
+) -> Result<(), String> {
+    let mod_id = names.mod_id;
     let patch_val = serde_json::json!({
+        "$schema": "../.fablex/schemas/patch.schema.json",
         "schema_version": 1,
         "target": "Media/Data/Sample.bxml",
         "description": format!("Sample composable patch for {mod_id}"),
@@ -418,11 +432,28 @@ fn scaffold_asset_tier(mod_dir: &Path, mod_id: &str, schemas: &SchemaSuite) -> R
     fs::write(assets_data_dir.join("Sample.bxml"), bxml_bytes)
         .map_err(|e| format!("failed to write Sample.bxml: {e}"))?;
 
+    write_lf(&mod_dir.join("README.md"), &names.fill(ASSET_README))?;
+    write_agent_notes(mod_dir, names, ASSET_AGENTS)?;
+    write_lf(&mod_dir.join(".gitignore"), GITIGNORE)?;
+    mkdir(&mod_dir.join(".vscode"))?;
+    write_lf(&mod_dir.join(".vscode").join("tasks.json"), COMMON_TASKS)?;
+
     Ok(())
 }
 
 fn mkdir(path: &Path) -> Result<(), String> {
     fs::create_dir_all(path).map_err(|e| format!("failed to create '{}': {e}", path.display()))
+}
+
+fn write_vscode_settings(mod_dir: &Path, is_lua: bool) -> Result<(), String> {
+    mkdir(&mod_dir.join(".vscode"))?;
+    let settings = crate::commands::sync_sdk::build_vscode_settings(is_lua);
+    let pretty = serde_json::to_string_pretty(&settings)
+        .map_err(|e| format!("failed to serialize .vscode/settings.json: {e}"))?;
+    write_lf(
+        &mod_dir.join(".vscode").join("settings.json"),
+        &format!("{pretty}\n"),
+    )
 }
 
 fn write_vscode_extension(mod_dir: &Path, extension: &str) -> Result<(), String> {
@@ -435,9 +466,14 @@ fn write_vscode_extension(mod_dir: &Path, extension: &str) -> Result<(), String>
 
 fn scaffold_lua(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
     mkdir(&mod_dir.join("scripts"))?;
+    mkdir(&mod_dir.join("tests"))?;
     write_lf(
         &mod_dir.join("scripts").join("init.lua"),
         &names.fill(LUA_INIT),
+    )?;
+    write_lf(
+        &mod_dir.join("tests").join("smoke.test.lua"),
+        &names.fill(LUA_SMOKE_TEST),
     )?;
     write_lf(
         &mod_dir.join("config.defaults.toml"),
@@ -459,7 +495,9 @@ fn scaffold_lua(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
         "workspace.checkThirdParty": false,
         "diagnostics.globals": [
             "fablex", "on_init", "on_world_pre_init", "on_world_ready", "on_tick",
-            "on_reload", "on_save", "on_load", "on_shutdown"
+            "on_reload", "on_save", "on_load", "on_shutdown",
+            "test", "assert_eq", "assert_ne", "assert_true", "assert_false",
+            "assert_near", "assert_contains", "assert_throws", "fablex_test"
         ]
     });
     let luarc_str = serde_json::to_string_pretty(&luarc)
@@ -489,7 +527,8 @@ fn scaffold_rust(mod_dir: &Path, names: &Names<'_>, sdk_deps: &str) -> Result<()
         &mod_dir.join("plugins").join(".gitkeep"),
         "# Release builds of the plugin go here for `fablex pack`.\n",
     )?;
-    write_vscode_extension(mod_dir, "rust-lang.rust-analyzer")
+    write_vscode_extension(mod_dir, "rust-lang.rust-analyzer")?;
+    write_lf(&mod_dir.join(".vscode").join("tasks.json"), COMMON_TASKS)
 }
 
 fn scaffold_cpp(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
@@ -510,7 +549,8 @@ fn scaffold_cpp(mod_dir: &Path, names: &Names<'_>) -> Result<(), String> {
         &mod_dir.join("plugins").join(".gitkeep"),
         "# Release builds of the plugin go here for `fablex pack`.\n",
     )?;
-    write_vscode_extension(mod_dir, "ms-vscode.cmake-tools")
+    write_vscode_extension(mod_dir, "ms-vscode.cmake-tools")?;
+    write_lf(&mod_dir.join(".vscode").join("tasks.json"), COMMON_TASKS)
 }
 
 /// `AGENTS.md` for coding assistants, plus the `CLAUDE.md` pointer to it.

@@ -199,6 +199,12 @@ impl FakeHostState {
             pipeline_remove: None,
             pipeline_constant: None,
             actuate: None,
+            run_on_frame_thread: None,
+            unsubscribe_event: None,
+            content_get: None,
+            content_list: None,
+            contract_ask: None,
+            contract_list: None,
         }
     }
 

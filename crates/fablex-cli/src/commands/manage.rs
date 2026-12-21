@@ -1216,6 +1216,7 @@ fn cmd_mods_order(
             })
             .collect();
         let file = LoadOrderFile {
+            schema_uri: None,
             schema_version: LOAD_ORDER_SCHEMA_VERSION,
             generated_by: LoadOrderGenerator::Cli,
             generated_at: utc_rfc3339_now(),

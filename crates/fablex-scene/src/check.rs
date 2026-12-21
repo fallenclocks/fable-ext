@@ -245,10 +245,12 @@ pub fn check_with_discovery(
                 }
             }
 
+            let mod_config =
+                crate::patch::load_mod_config_json(mods_dir, mod_dir, &resolved.mod_id);
             for pfile in patch_files {
                 match PatchDocument::from_file(&pfile, &resolved.mod_id) {
-                    Ok(doc) => {
-                        for cap in doc.required_patch_capabilities() {
+                    Ok(raw_doc) => {
+                        for cap in raw_doc.required_patch_capabilities() {
                             if !resolved
                                 .manifest
                                 .required_capabilities
@@ -276,6 +278,23 @@ pub fn check_with_discovery(
                                 );
                             }
                         }
+                        let (bound_doc, cfg_errors) = raw_doc.bind_config(mod_config.as_ref());
+                        for (code, msg) in cfg_errors {
+                            diagnostics.push(
+                                Diagnostic::new(
+                                    code,
+                                    Severity::Error,
+                                    "Config-driven patch binding failed type validation",
+                                    vec![resolved.mod_id.clone()],
+                                    msg,
+                                    "Update the mod's _config/<mod_id>.toml value to match the patch operation's expected type.",
+                                )
+                                .with_location(pfile.display().to_string()),
+                            );
+                        }
+                        let Some(doc) = bound_doc else {
+                            continue;
+                        };
                         vfs.record_patch_target(&resolved.mod_id, doc.target.clone());
                         patches_by_target
                             .entry(doc.target.clone())

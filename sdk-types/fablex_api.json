@@ -2000,6 +2000,89 @@
       ]
     },
     {
+      "path": "fablex.input.on_keybind",
+      "signature": "fablex.input.on_keybind(id, fn)",
+      "description": "Subscribes `fn` to a keybind declared in this mod's `manifest.json` `keybinds` array. Fires on the frame thread whenever the player presses the bound chord while the overlay is not capturing keyboard input, respecting overrides in `keybinds.<id>`.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "Keybind ID declared in `manifest.json`"
+        },
+        {
+          "name": "fn",
+          "type": "fun(id: string)",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "integer",
+          "name": "handle",
+          "description": "pass to `fablex.input.off_keybind`"
+        }
+      ]
+    },
+    {
+      "path": "fablex.input.off_keybind",
+      "signature": "fablex.input.off_keybind(handle)",
+      "description": "Unregisters a handler returned by `fablex.input.on_keybind`.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "handle",
+          "type": "integer",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "removed",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.input.keybind_label",
+      "signature": "fablex.input.keybind_label(id)",
+      "description": "Returns the active chord label (for example `\"Ctrl+F6\"`) for one of this mod's keybinds, or `nil` if the keybind is unbound or undeclared.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "string?",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
+      "path": "fablex.input.list_keybinds",
+      "signature": "fablex.input.list_keybinds()",
+      "description": "Lists every keybind declared in this mod's `manifest.json`, with its active chord.",
+      "stability": "preview",
+      "params": [],
+      "returns": [
+        {
+          "type": "FablexKeybindInfo[]",
+          "name": "",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.has",
       "signature": "fablex.has(name)",
       "description": "True when the running engine bridge offers capability `name` (for example \"core.interop\", \"cosave.actor\", \"actors.identity\").",
@@ -4140,6 +4223,48 @@
       "fields": []
     },
     {
+      "name": "FablexKeybindInfo",
+      "description": "",
+      "fields": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": "Keybind identifier from `manifest.json` `keybinds`"
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "optional": false,
+          "description": "Human-readable display label"
+        },
+        {
+          "name": "chord",
+          "type": "string",
+          "optional": true,
+          "description": "Currently active key chord (user override or default)"
+        },
+        {
+          "name": "default_chord",
+          "type": "string",
+          "optional": true,
+          "description": "Default chord declared in `manifest.json`"
+        },
+        {
+          "name": "allow_gamepad_chord",
+          "type": "boolean",
+          "optional": false,
+          "description": "Whether gamepad chords are permitted"
+        }
+      ]
+    },
+    {
+      "name": "FablexInput",
+      "path": "fablex.input",
+      "description": "",
+      "fields": []
+    },
+    {
       "name": "FablexDomains",
       "path": "fablex.domains",
       "description": "",
@@ -4241,6 +4366,18 @@
           "description": ""
         },
         {
+          "name": "contracts",
+          "type": "FablexContracts",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "act",
+          "type": "FablexAct",
+          "optional": false,
+          "description": ""
+        },
+        {
           "name": "actors",
           "type": "FablexActors",
           "optional": false,
@@ -4267,6 +4404,48 @@
         {
           "name": "leases",
           "type": "FablexLeases",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "input",
+          "type": "FablexInput",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "ui",
+          "type": "FablexUi",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "content",
+          "type": "FablexContent",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "player",
+          "type": "FablexPlayer",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "inventory",
+          "type": "FablexInventory",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "stats",
+          "type": "FablexStats",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "world",
+          "type": "FablexWorld",
           "optional": false,
           "description": ""
         }
@@ -4327,36 +4506,6 @@
       ]
     },
     {
-      "name": "FablexApi",
-      "description": "",
-      "fields": [
-        {
-          "name": "player",
-          "type": "FablexPlayer",
-          "optional": false,
-          "description": ""
-        },
-        {
-          "name": "inventory",
-          "type": "FablexInventory",
-          "optional": false,
-          "description": ""
-        },
-        {
-          "name": "stats",
-          "type": "FablexStats",
-          "optional": false,
-          "description": ""
-        },
-        {
-          "name": "world",
-          "type": "FablexWorld",
-          "optional": false,
-          "description": ""
-        }
-      ]
-    },
-    {
       "name": "FablexUi",
       "path": "fablex.ui",
       "description": "",
@@ -4411,12 +4560,30 @@
       ]
     },
     {
+      "name": "FablexTabSpec",
+      "description": "",
+      "fields": [
+        {
+          "name": "label",
+          "type": "string",
+          "optional": false,
+          "description": "Tab title"
+        },
+        {
+          "name": "widgets",
+          "type": "FablexWidget[]",
+          "optional": false,
+          "description": "Widgets shown while this tab is selected"
+        }
+      ]
+    },
+    {
       "name": "FablexWidget",
       "description": "",
       "fields": [
         {
           "name": "type",
-          "type": "\"label\"|\"button\"|\"checkbox\"|\"slider\"|\"combo\"|\"separator\"",
+          "type": "\"label\"|\"button\"|\"selectable\"|\"checkbox\"|\"slider\"|\"combo\"|\"input_text\"|\"separator\"|\"same_line\"|\"collapsing_header\"|\"tab_bar\"|\"child\"",
           "optional": false,
           "description": ""
         },
@@ -4439,6 +4606,12 @@
           "description": "Text of a label"
         },
         {
+          "name": "color",
+          "type": "string|number[]",
+          "optional": true,
+          "description": "Optional label color (\"#RRGGBB\", \"#RRGGBBAA\", or {r, g, b[, a]} in 0..1)"
+        },
+        {
           "name": "tooltip",
           "type": "string",
           "optional": true,
@@ -4452,9 +4625,69 @@
         },
         {
           "name": "value",
-          "type": "boolean|number",
+          "type": "boolean|number|string",
           "optional": true,
-          "description": "Checkbox state, slider value, or combo item number (from 1)"
+          "description": "Checkbox/selectable state, slider value, combo item number (from 1), or input_text string"
+        },
+        {
+          "name": "selected",
+          "type": "boolean",
+          "optional": true,
+          "description": "Highlight state for selectable rows"
+        },
+        {
+          "name": "hint",
+          "type": "string",
+          "optional": true,
+          "description": "Placeholder text for input_text"
+        },
+        {
+          "name": "enter_returns_true",
+          "type": "boolean",
+          "optional": true,
+          "description": "Report Enter as submitted for input_text (default true)"
+        },
+        {
+          "name": "read_only",
+          "type": "boolean",
+          "optional": true,
+          "description": "Prevent editing for input_text"
+        },
+        {
+          "name": "width",
+          "type": "number",
+          "optional": true,
+          "description": "Optional width in pixels for input_text or child regions"
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "optional": true,
+          "description": "Optional height in pixels for child regions (default 160)"
+        },
+        {
+          "name": "border",
+          "type": "boolean",
+          "optional": true,
+          "description": "Draw a border around child regions (default true)"
+        },
+        {
+          "name": "default_open",
+          "type": "boolean",
+          "optional": true,
+          "description": "Whether a collapsing_header starts expanded (default true)"
+        },
+        {
+          "name": "widgets",
+          "type": "FablexWidget[]",
+          "optional": true,
+          "description": "Child widgets for collapsing_header or child containers"
+        },
+        {
+          "name": "tabs",
+          "type": "FablexTabSpec[]",
+          "optional": true,
+          "description": "Tab definitions for tab_bar containers"
         },
         {
           "name": "min",
@@ -4484,13 +4717,13 @@
           "name": "on_click",
           "type": "fun()",
           "optional": true,
-          "description": "Button callback"
+          "description": "Button or selectable callback"
         },
         {
           "name": "on_change",
-          "type": "fun(value: any, item?: string)",
+          "type": "fun(value: any, extra?: any)",
           "optional": true,
-          "description": "Checkbox, slider (when released) or combo callback"
+          "description": "Checkbox, slider (when released), combo `(index, item)`, or input_text `(text, submitted)` callback"
         }
       ]
     },
@@ -4536,7 +4769,7 @@
         {
           "path": "FablexWindow:get",
           "signature": "FablexWindow:get(id)",
-          "description": "Current value of the widget with this id (label text, checkbox state, slider value, combo item number), or nil.",
+          "description": "Current value of the widget with this id (label/input_text string, checkbox/selectable state, slider value, combo item number), or nil. Searches inside containers too.",
           "stability": "preview",
           "params": [
             {
@@ -4557,7 +4790,7 @@
         {
           "path": "FablexWindow:set",
           "signature": "FablexWindow:set(id, value)",
-          "description": "Sets a widget's value without calling its on_change.",
+          "description": "Sets a widget's value without calling its on_change. Searches inside containers too.",
           "stability": "preview",
           "params": [
             {
@@ -4644,18 +4877,6 @@
       ]
     },
     {
-      "name": "FablexApi",
-      "description": "",
-      "fields": [
-        {
-          "name": "ui",
-          "type": "FablexUi",
-          "optional": false,
-          "description": ""
-        }
-      ]
-    },
-    {
       "name": "FablexContent",
       "path": "fablex.content",
       "description": "New items that mods declare in content/*.json. Records are read-only. Every mod sees every record, so a framework mod can find the ones carrying its ext keys.",
@@ -4712,18 +4933,6 @@
           "type": "table<string, any>",
           "optional": false,
           "description": "Framework data, keyed \"<framework>/<key>\"."
-        }
-      ]
-    },
-    {
-      "name": "FablexApi",
-      "description": "",
-      "fields": [
-        {
-          "name": "content",
-          "type": "FablexContent",
-          "optional": false,
-          "description": ""
         }
       ]
     },

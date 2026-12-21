@@ -29,6 +29,7 @@ Every function a Lua mod can call, generated from the same stubs your editor use
 | [fablex.addr](/reference/lua/addr/) | Preview until verified in game | 8 |
 | [fablex.world](/reference/lua/world/) | Preview until verified in game | 5 |
 | [fablex.ui](/reference/lua/ui/) | Preview until verified in game | 11 |
+| [fablex.input](/reference/lua/input/) | Preview until verified in game | 4 |
 | [fablex.leases](/reference/lua/leases/) | Preview until verified in game | 6 |
 | [fablex.actors](/reference/lua/actors/) | Preview until verified in game | 3 |
 | [fablex.tags](/reference/lua/tags/) | Preview until verified in game | 4 |

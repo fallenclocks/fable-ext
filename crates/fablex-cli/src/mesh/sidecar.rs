@@ -22,6 +22,9 @@ pub const SUFFIX: &str = ".fablex.json";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeshSidecar {
+    /// Optional JSON Schema URI for editor IntelliSense.
+    #[serde(rename = "$schema", default, skip_serializing_if = "Option::is_none")]
+    pub schema_uri: Option<String>,
     /// Schema version (currently `1`).
     pub schema: u32,
     /// Path under the mod's `assets/` folder that the built `.modelbin` is written to, such as

@@ -2,6 +2,7 @@
 //! validators in `fablex-cli` and the Rust domain parsers in `fablex-scene`.
 
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -64,6 +65,7 @@ fn manifest_schema_and_rust_model_parity() {
     let suite = SchemaSuite::compile().expect("schemas compile");
 
     let valid_full = json!({
+        "$schema": "./.fablex/schemas/manifest.schema.json",
         "schema_version": 1,
         "mod_id": "oakvale_overhaul",
         "name": "Oakvale Overhaul",
@@ -77,7 +79,9 @@ fn manifest_schema_and_rust_model_parity() {
         "game_build_range": ">=1.0.0, <2.0.0",
         "dependencies": { "core_lib": "^1.0" },
         "optional_dependencies": { "hd_ui": ">=0.2" },
+        "conflicts": { "legacy_economy": "<2.0.0" },
         "load_after": ["base_fixes"],
+        "load_before": ["late_compat_patch"],
         "required_domains": {
             "character": ">=0.1",
             "ui": ">=0.1",
@@ -181,15 +185,16 @@ fn patch_schema_and_rust_model_parity() {
     let suite = SchemaSuite::compile().expect("schemas compile");
 
     let valid_patch = json!({
+        "$schema": "../.fablex/schemas/patch.schema.json",
         "schema_version": 1,
         "target": "Media/Data/Items.bxml",
         "exclusive": false,
         "description": "All 11 patch operations",
         "operations": [
-            {"op": "set", "path": "Items/Weapon[@id='w1']/@damage", "value": 25, "value_type": "i32"},
+            {"op": "set", "path": "Items/Weapon[@id='w1']/@damage", "value": 25, "value_from_config": "weapons.w1_damage", "value_type": "i32", "when": {"config": {"key": "general.enabled", "equals": true}}},
             {"op": "set_if_default", "path": "Items/Weapon[@id='w1']/@rarity", "value": "common"},
             {"op": "add", "path": "Items/Weapon[@id='w2']/@damage", "value": 5.5, "value_type": "f32"},
-            {"op": "multiply", "path": "Items/Weapon[@id='w3']/@damage", "value": 1.2, "allow_multi_match": true, "expect_matches": 2},
+            {"op": "multiply", "path": "Items/Weapon[@id='w3']/@damage", "value": 1.2, "value_from_config": "weapons.scale", "allow_multi_match": true, "expect_matches": 2},
             {"op": "clamp", "path": "Items/Weapon[@id='w4']/@damage", "min": 1, "max": 100},
             {"op": "append", "path": "Items/Weapons", "value": {"tag": "Weapon", "attrs": {"id": "w_app"}}},
             {"op": "prepend", "path": "Items/Weapons", "value": {"tag": "Weapon", "attrs": {"id": "w_pre"}}},
@@ -216,6 +221,8 @@ fn patch_schema_and_rust_model_parity() {
         json!({"schema_version": 1, "target": "../escape.bxml", "operations": [{"op": "remove", "path": "Items/Weapon[@id='w1']"}]}),
         json!({"schema_version": 1, "target": "Media/Data/Items.bxml", "operations": []}),
         json!({"schema_version": 1, "target": "Media/Data/Items.bxml", "operations": [{"op": "unknown_op", "path": "Items/Weapon[@id='w1']"}]}),
+        json!({"schema_version": 1, "target": "Media/Data/Items.bxml", "operations": [{"op": "remove", "path": "Items/Weapon[@id='w1']", "value_from_config": "general.bad"}]}),
+        json!({"schema_version": 1, "target": "Media/Data/Items.bxml", "operations": [{"op": "set", "path": "Items/Weapon[@id='w1']/@damage", "value": 10, "value_from_config": "Bad..Key"}]}),
     ];
 
     for (idx, bad) in invalid_patches.into_iter().enumerate() {
