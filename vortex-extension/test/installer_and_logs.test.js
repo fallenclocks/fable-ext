@@ -152,4 +152,44 @@ test('planInstall blocks path traversal, reserved Windows names, and mod archive
   assert.strictEqual(installer.isValidModId('com1'), false);
   assert.strictEqual(installer.sanitizeModId('con'), 'dropped_mod');
   assert.deepStrictEqual(installer.planInstall(['con/manifest.json']), []);
+
+  // Runtime archive with version.dll + fallback-winhttp/winhttp.dll stages both cleanly
+  // without ever placing both version.dll and winhttp.dll at game root simultaneously.
+  assert.deepStrictEqual(
+    norm(installer.planInstall([
+      'version.dll',
+      'winhttp.dll',
+      'fallback-winhttp/winhttp.dll',
+      'FableExtMods/_bin/fablex_core.dll',
+    ])),
+    [
+      { src: 'version.dll', dst: 'version.dll' },
+      { src: 'fallback-winhttp/winhttp.dll', dst: 'fallback-winhttp/winhttp.dll' },
+      { src: 'FableExtMods/_bin/fablex_core.dll', dst: 'FableExtMods/_bin/fablex_core.dll' },
+    ],
+  );
+
+  // A winhttp-only framework archive (without version.dll) installs winhttp.dll at root.
+  assert.deepStrictEqual(
+    norm(installer.planInstall([
+      'winhttp.dll',
+      'FableExtMods/_bin/fablex_core.dll',
+    ])),
+    [
+      { src: 'winhttp.dll', dst: 'winhttp.dll' },
+      { src: 'FableExtMods/_bin/fablex_core.dll', dst: 'FableExtMods/_bin/fablex_core.dll' },
+    ],
+  );
+
+  // Mod archives must never drop winhttp.dll or fallback-winhttp/winhttp.dll.
+  assert.deepStrictEqual(
+    norm(installer.planInstall([
+      'winhttp.dll',
+      'fallback-winhttp/winhttp.dll',
+      'FableExtMods/sneaky_mod/manifest.json',
+    ])),
+    [
+      { src: 'FableExtMods/sneaky_mod/manifest.json', dst: 'FableExtMods/sneaky_mod/manifest.json' },
+    ],
+  );
 });

@@ -69,7 +69,7 @@ pub fn execute(args: &BisectArgs) -> Result<ExitCode, String> {
     }
 }
 
-fn resolve_mods_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
+pub(crate) fn resolve_mods_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
         if p.join("FableExtMods").is_dir() && !is_mods_dir_candidate(p) {
             return Ok(p.join("FableExtMods"));
@@ -122,7 +122,10 @@ pub(crate) fn load_disabled_mods(mods_dir: &Path) -> (BTreeSet<String>, bool) {
     (set, existed)
 }
 
-fn save_disabled_mods(mods_dir: &Path, disabled: &BTreeSet<String>) -> Result<(), String> {
+pub(crate) fn save_disabled_mods(
+    mods_dir: &Path,
+    disabled: &BTreeSet<String>,
+) -> Result<(), String> {
     let path = disabled_mods_path(mods_dir);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -132,7 +135,7 @@ fn save_disabled_mods(mods_dir: &Path, disabled: &BTreeSet<String>) -> Result<()
         disabled: disabled.iter().cloned().collect(),
     };
     let mut text = String::from(
-        "# Managed by FableExt Mod Settings (F10) / `fablex bisect`. Mods listed here stay disabled at boot.\n",
+        "# Managed by FableExt Mod Settings (F10) / `fablex mods` / `fablex bisect`. Mods listed here stay disabled at boot.\n",
     );
     let body =
         toml::to_string_pretty(&doc).map_err(|e| format!("encode disabled_mods.toml: {e}"))?;
@@ -192,7 +195,7 @@ fn load_session_state(mods_dir: &Path) -> Result<BisectSessionState, String> {
     Ok(state)
 }
 
-fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = dest.with_extension("bisect-tmp");
     fs::write(&tmp, bytes).map_err(|e| format!("failed writing '{}': {e}", tmp.display()))?;
     if fs::rename(&tmp, dest).is_err() {

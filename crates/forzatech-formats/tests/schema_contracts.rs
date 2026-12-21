@@ -1073,11 +1073,21 @@ fn load_order_schema_full_matrix() {
             }),
         ),
         (
+            "L-V-vortex",
+            true,
+            json!({
+                "schema_version": 1,
+                "generated_by": "vortex",
+                "generated_at": "2026-12-09T20:30:00Z",
+                "mods": []
+            }),
+        ),
+        (
             "L-I02",
             false,
             json!({
                 "schema_version": 1,
-                "generated_by": "vortex",
+                "generated_by": "unknown_manager",
                 "generated_at": "2026-12-09T20:30:00Z",
                 "mods": []
             }),
@@ -1236,7 +1246,7 @@ fn load_order_schema_full_matrix() {
         ),
     ];
 
-    assert_eq!(cases.len(), 22);
+    assert_eq!(cases.len(), 23);
     assert_matrix("load_order.schema.json", &compiled, &cases);
 
     // Exact Gregorian calendar + leap-year RFC 3339 dates enforced in BOTH strict_formats and regex_only (C1-D2).

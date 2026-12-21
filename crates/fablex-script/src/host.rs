@@ -94,6 +94,7 @@ pub struct ScriptHost {
 
 impl Drop for ScriptHost {
     fn drop(&mut self) {
+        self.flush_config_writes();
         // External dispatchers can outlive this host. Invalidate every snapshot
         // first, then detach exact handles without sweeping native registrations
         // that happen to share an owner name.
@@ -872,6 +873,13 @@ impl ScriptHost {
         )
         .unwrap_or_default();
 
+        let ui_locale = self
+            .shared
+            .ui_locale
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+
         let vm = Arc::new(ModVmHandle {
             mod_id: mod_id.clone(),
             mod_dir: spec.mod_dir.clone(),
@@ -884,7 +892,10 @@ impl ScriptHost {
             handles: Mutex::new(ModOwnedHandles::default()),
             pending_unref: Arc::new(AtomicBool::new(false)),
             config: RwLock::new(config_map),
-            config_source: crate::mod_config::ModConfigSource::load(spec.mod_dir.as_deref()),
+            config_source: crate::mod_config::ModConfigSource::load_with_locale(
+                spec.mod_dir.as_deref(),
+                ui_locale.as_deref(),
+            ),
             scheduler: Mutex::new(crate::scheduler::ModScheduler::default()),
             loading: AtomicBool::new(true),
             ui_windows: Mutex::new(Vec::new()),
@@ -1729,6 +1740,7 @@ impl ScriptHost {
             }
         }
 
+        self.flush_config_writes();
         self.boot_mod_spec(spec)?;
         self.replay_lifecycle(mod_id)
     }
@@ -1884,6 +1896,48 @@ impl ScriptHost {
         let vm = vms.get(mod_id)?;
         let cfg = vm.config.read().unwrap_or_else(|e| e.into_inner()).clone();
         Some(cfg)
+    }
+
+    /// Sets the active `[ui] locale` (e.g. `"fr"`, `"de"`, `"ja"`) overlaid onto each mod's
+    /// `config.ui.toml` from `<mod_dir>/locales/<lang>.toml` (`#285`).
+    pub fn set_ui_locale(&self, locale: Option<String>) {
+        *self
+            .shared
+            .ui_locale
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = locale.filter(|s| !s.trim().is_empty());
+    }
+
+    /// Enables off-frame-thread debounced config override persistence (`#290`) when
+    /// `config_override_dir` is configured. Rapid edits coalesce into one atomic write per mod.
+    pub fn enable_debounced_config_writes(&self, debounce: Duration) {
+        let Some(ref dir) = self.shared.config_override_dir else {
+            return;
+        };
+        let mut slot = self
+            .shared
+            .config_writer
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(Arc::new(crate::mod_config::ConfigWriteCoalescer::spawn(
+                dir.clone(),
+                debounce,
+            )));
+        }
+    }
+
+    /// Flushes any queued debounced `_config/<mod_id>.toml` writes to disk synchronously.
+    pub fn flush_config_writes(&self) {
+        let writer = self
+            .shared
+            .config_writer
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(w) = writer {
+            w.flush();
+        }
     }
 
     /// Sets one config value of `mod_id` the way `fablex.config.set` does: validated and

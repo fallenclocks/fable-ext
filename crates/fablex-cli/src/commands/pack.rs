@@ -13,15 +13,33 @@ use fablex_scene::{
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
+use std::process::ExitCode;
+
+use serde::Serialize;
+
 use crate::cli::PackArgs;
 use crate::commands::check::{
-    collect_files_sorted, collect_mod_patch_files, validate_manifest_json_schema,
-    validate_mod_assets, validate_mod_world_and_quest_schemas, validate_patch_json_schema,
+    collect_files_sorted, collect_mod_patch_files, should_exclude_relative,
+    validate_manifest_json_schema, validate_mod_assets, validate_mod_world_and_quest_schemas,
+    validate_patch_json_schema,
 };
 use crate::schemas::SchemaSuite;
 
-/// Executes `fablex pack <mod_dir> [--out <zip_path>] [--fomod]`.
-pub fn execute(args: &PackArgs) -> Result<(), String> {
+#[derive(Debug, Serialize)]
+struct PackReport {
+    schema: &'static str,
+    ok: bool,
+    mod_id: String,
+    version: String,
+    out: Option<String>,
+    file_count: usize,
+    fomod: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// Executes `fablex pack <mod_dir> [--out <zip_path>] [--fomod] [--json]`.
+pub fn execute(args: &PackArgs) -> Result<ExitCode, String> {
     let mod_dir = &args.mod_dir;
     if !mod_dir.is_dir() {
         return Err(format!(
@@ -36,6 +54,23 @@ pub fn execute(args: &PackArgs) -> Result<(), String> {
         .filter(|d| d.severity == Severity::Error)
         .collect();
     if !errors.is_empty() {
+        if args.json {
+            let report = PackReport {
+                schema: "fablex.pack/1",
+                ok: false,
+                mod_id: manifest.mod_id,
+                version: manifest.version,
+                out: None,
+                file_count: 0,
+                fomod: args.fomod,
+                diagnostics,
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            return Ok(ExitCode::from(1));
+        }
         let formatted: Vec<String> = errors
             .iter()
             .map(|d| format!("{d}\n  why: {}\n  fix: {}", d.why, d.how_to_fix))
@@ -97,14 +132,31 @@ pub fn execute(args: &PackArgs) -> Result<(), String> {
     tmp.persist(&out_zip)
         .map_err(|e| format!("failed to finalize archive '{}': {e}", out_zip.display()))?;
 
-    println!(
-        "Packed '{}' ({} file(s){}) -> {}",
-        manifest.mod_id,
-        files.len(),
-        if args.fomod { " + FOMOD" } else { "" },
-        out_zip.display()
-    );
-    Ok(())
+    if args.json {
+        let report = PackReport {
+            schema: "fablex.pack/1",
+            ok: true,
+            mod_id: manifest.mod_id,
+            version: manifest.version,
+            out: Some(out_zip.display().to_string()),
+            file_count: files.len(),
+            fomod: args.fomod,
+            diagnostics,
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "Packed '{}' ({} file(s){}) -> {}",
+            manifest.mod_id,
+            files.len(),
+            if args.fomod { " + FOMOD" } else { "" },
+            out_zip.display()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_single_mod_preflight(mod_dir: &Path) -> Result<(ModManifest, Vec<Diagnostic>), String> {
@@ -423,64 +475,6 @@ fn collect_package_files(
         entries.push((abs_path, posix_rel));
     }
     Ok(entries)
-}
-
-/// Files a packaged (or `fablex dev`-deployed) mod leaves out: build output, editor files,
-/// runtime state and archives.
-pub(crate) fn should_exclude_relative(rel: &Path) -> bool {
-    // Editor and build folders, and coding-assistant notes, that `fablex new` creates at the
-    // top of a mod.
-    if let Some(first) = rel.components().next() {
-        let first = first.as_os_str().to_string_lossy();
-        // A local SDK dependency embeds its absolute path in the root manifest.
-        // Keep identically named files inside runtime data directories.
-        if ["Cargo.toml", "Cargo.lock", ".cargo", "CMakeLists.txt"]
-            .iter()
-            .any(|name| first.eq_ignore_ascii_case(name))
-        {
-            return true;
-        }
-        if matches!(
-            first.as_ref(),
-            ".fablex"
-                | ".vscode"
-                | ".github"
-                | ".gitignore"
-                | ".luarc.json"
-                | "build"
-                | "src"
-                | "include"
-                | "tests"
-                | "AGENTS.md"
-                | "CLAUDE.md"
-        ) {
-            return true;
-        }
-    }
-    for comp in rel.components() {
-        let name = comp.as_os_str().to_string_lossy();
-        if matches!(
-            name.as_ref(),
-            ".git" | "target" | "node_modules" | "__pycache__" | "_runtime" | "_config" | "_bin"
-        ) {
-            return true;
-        }
-    }
-    let Some(file_name) = rel.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    if matches!(
-        file_name,
-        ".DS_Store" | "Thumbs.db" | "fablex_load_order.json"
-    ) {
-        return true;
-    }
-    let lower = file_name.to_ascii_lowercase();
-    lower.ends_with(".tmp")
-        || lower.ends_with(".bak")
-        || lower.ends_with(".swp")
-        || lower.ends_with(".zip")
-        || lower.ends_with(".zip.part")
 }
 
 fn is_precompressed_container(path: &Path) -> bool {

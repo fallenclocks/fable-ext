@@ -368,6 +368,10 @@ pub enum HistoryDirection {
 /// (or `None` to leave the field alone).
 pub type HistoryFn<'a> = &'a mut dyn FnMut(HistoryDirection, &str) -> Option<String>;
 
+/// Tab-completion callback: given the current input text, return the completed replacement text
+/// (or `None` to leave the field alone).
+pub type CompletionFn<'a> = &'a mut dyn FnMut(&str) -> Option<String>;
+
 /// Options for [`WidgetUi::input_text`].
 #[derive(Default)]
 pub struct InputTextOptions<'a> {
@@ -379,6 +383,8 @@ pub struct InputTextOptions<'a> {
     pub width: Option<f32>,
     /// Up/Down arrows call this to recall history.
     pub history: Option<HistoryFn<'a>>,
+    /// Tab calls this to complete the current input line.
+    pub completion: Option<CompletionFn<'a>>,
     /// Field cannot be edited.
     pub read_only: bool,
 }
@@ -390,6 +396,7 @@ impl fmt::Debug for InputTextOptions<'_> {
             .field("enter_returns_true", &self.enter_returns_true)
             .field("width", &self.width)
             .field("history", &self.history.is_some())
+            .field("completion", &self.completion.is_some())
             .field("read_only", &self.read_only)
             .finish()
     }
@@ -455,6 +462,11 @@ pub trait WidgetUi {
     fn tab_bar(&mut self, id: &str, body: WidgetBody<'_>);
     /// One tab; `body` runs only while it is selected.
     fn tab_item(&mut self, label: &str, body: WidgetBody<'_>);
+    /// One tab that can be programmatically focused for this frame when `force_select` is `true`.
+    fn tab_item_selected(&mut self, label: &str, force_select: bool, body: WidgetBody<'_>) {
+        let _ = force_select;
+        self.tab_item(label, body);
+    }
     /// Scrolling child region. `size` components: `0` = fill, negative = fill minus that much.
     fn child(&mut self, id: &str, size: [f32; 2], border: bool, body: WidgetBody<'_>);
     /// Scopes widget ids so repeated labels stay distinct (e.g. one per list row).
@@ -464,6 +476,9 @@ pub trait WidgetUi {
     /// Returns the key chord pressed this frame, if any (for "press a key to bind" UIs).
     /// Modifier keys alone are not reported.
     fn capture_key_chord(&mut self) -> Option<KeyChord>;
+    /// Prevents Escape from closing the topmost overlay window on the next key press
+    /// (for example while a keybind capture widget is listening for a key or Escape cancel).
+    fn suppress_close_on_escape(&mut self) {}
     /// Give keyboard focus to the next widget.
     fn set_keyboard_focus_here(&mut self);
     /// Scroll the current window or child to the bottom.
@@ -481,6 +496,10 @@ pub trait WidgetUi {
     fn content_region_avail(&mut self) -> [f32; 2];
     /// Height of one line of text plus spacing, in pixels.
     fn line_height(&mut self) -> f32;
+    /// Active UI scale factor (`1.0` at 96 DPI, `1.5` at 144 DPI, `2.0` at 4K/192 DPI).
+    fn ui_scale(&mut self) -> f32 {
+        1.0
+    }
     /// Copies `text` to the system clipboard (does nothing where there is none).
     fn set_clipboard(&mut self, text: &str) {
         let _ = text;
@@ -584,6 +603,7 @@ pub struct RecordingUi {
     clicks: BTreeSet<String>,
     typed: BTreeMap<String, (String, bool)>,
     history: BTreeMap<String, HistoryDirection>,
+    completions: BTreeSet<String>,
     checkbox_toggles: BTreeSet<String>,
     combo_picks: BTreeMap<String, usize>,
     chords: VecDeque<KeyChord>,
@@ -593,6 +613,10 @@ pub struct RecordingUi {
     pub selected_tabs: BTreeMap<String, String>,
     /// Collapsing headers the script expanded.
     pub expanded: BTreeSet<String>,
+    /// `true` if a widget called [`WidgetUi::suppress_close_on_escape`] during the draw pass.
+    pub escape_suppressed: bool,
+    /// Scale reported by [`WidgetUi::ui_scale`] (`0.0` defaults to `1.0`).
+    pub scale: f32,
     current_tab_bar: Vec<(String, bool)>,
     disabled_depth: usize,
     last_item_edited: bool,
@@ -605,6 +629,7 @@ impl RecordingUi {
     pub fn new() -> Self {
         Self {
             at_bottom: true,
+            scale: 1.0,
             ..Self::default()
         }
     }
@@ -620,6 +645,10 @@ impl RecordingUi {
     /// Press Up (`Older`) or Down (`Newer`) in the field with this label.
     pub fn press_history(&mut self, label: &str, dir: HistoryDirection) {
         self.history.insert(label.to_owned(), dir);
+    }
+    /// Press Tab in the field with this label to invoke its completion callback.
+    pub fn press_tab(&mut self, label: &str) {
+        self.completions.insert(label.to_owned());
     }
     /// Toggle the checkbox with this label.
     pub fn toggle_checkbox(&mut self, label: &str) {
@@ -758,6 +787,14 @@ impl WidgetUi for RecordingUi {
                 }
             }
         }
+        if self.completions.remove(label) {
+            if let Some(cb) = opts.completion.as_mut() {
+                if let Some(next) = cb(buf) {
+                    *buf = next;
+                    res.changed = true;
+                }
+            }
+        }
         if let Some((text, submit)) = self.typed.remove(label) {
             if *buf != text {
                 *buf = text;
@@ -783,10 +820,16 @@ impl WidgetUi for RecordingUi {
         self.current_tab_bar.pop();
     }
     fn tab_item(&mut self, label: &str, body: WidgetBody<'_>) {
+        self.tab_item_selected(label, false, body);
+    }
+    fn tab_item_selected(&mut self, label: &str, force_select: bool, body: WidgetBody<'_>) {
         self.log.push(format!("tab:{label}"));
         let Some((bar, any_selected)) = self.current_tab_bar.last().cloned() else {
             return;
         };
+        if force_select {
+            self.selected_tabs.insert(bar.clone(), label.to_owned());
+        }
         let selected = match self.selected_tabs.get(&bar) {
             Some(want) => want == label,
             None => !any_selected,
@@ -813,6 +856,9 @@ impl WidgetUi for RecordingUi {
     }
     fn capture_key_chord(&mut self) -> Option<KeyChord> {
         self.chords.pop_front()
+    }
+    fn suppress_close_on_escape(&mut self) {
+        self.escape_suppressed = true;
     }
     fn set_keyboard_focus_here(&mut self) {
         self.log.push("focus".to_owned());
@@ -843,7 +889,14 @@ impl WidgetUi for RecordingUi {
         [800.0, 600.0]
     }
     fn line_height(&mut self) -> f32 {
-        17.0
+        17.0 * self.ui_scale()
+    }
+    fn ui_scale(&mut self) -> f32 {
+        if self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        }
     }
 }
 

@@ -16,7 +16,8 @@ path = "src/main.rs"
 
 [features]
 # Default includes the full developer/maintainer CLI. Player runtime archives build with
-# `--no-default-features` to keep only `check`, `doctor`, and `explain` and drop heavy
+# `--no-default-features` to keep player/manager commands (`check`, `doctor`, `explain`,
+# `bisect`, `save`, `lock`, `install`, `uninstall`, `update`, `mods`) while dropping heavy
 # dev-only dependencies (cbindgen, gltf, patch-tools / sledgehammer-discover, base64, tempfile).
 default = ["full-dev"]
 full-dev = [

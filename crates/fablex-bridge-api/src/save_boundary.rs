@@ -313,12 +313,22 @@ pub struct SaveDirMatcher {
 
 const IGNORED_SUFFIXES: &[&[u8]] = &[
     b".fablex",
+    b".fablex.bak",
     b".fablex.pending",
     b".fablex.pending.unread",
     b".fablex.unread",
     b".tmp",
     b".corrupt",
 ];
+
+#[inline]
+fn is_rolling_backup_wide(wide: &[u16]) -> bool {
+    let mut end = wide.len();
+    while end > 0 && (b'0' as u16..=b'9' as u16).contains(&wide[end - 1]) {
+        end -= 1;
+    }
+    end < wide.len() && ends_with_ascii_ci_wide(&wide[..end], b".fablex.bak.")
+}
 
 #[inline]
 fn norm_u16(c: u16) -> u16 {
@@ -388,7 +398,7 @@ impl SaveDirMatcher {
     /// Classifies `wide_path` against this save folder with **zero heap allocations**.
     ///
     /// Returns `None` if the path is outside `save_dir`, refers to the folder itself, or ends
-    /// with a FableExt co-save / temporary suffix (`.fablex`, `.fablex.pending`, `.tmp`, etc.).
+    /// with a FableExt co-save / temporary suffix (`.fablex`, `.fablex.pending`, `.fablex.bak.N`, `.tmp`, etc.).
     #[must_use]
     pub fn classify_wide(&self, wide_path: &[u16], is_write: bool) -> Option<SaveFileEventKind> {
         let path = strip_win32_device_prefix(wide_path);
@@ -402,6 +412,9 @@ impl SaveDirMatcher {
         }
         let remainder = &path[self.prefix_utf16.len()..];
         if remainder.is_empty() || remainder.iter().all(|&c| norm_u16(c) == b'\\' as u16) {
+            return None;
+        }
+        if is_rolling_backup_wide(remainder) {
             return None;
         }
         for &ignored in IGNORED_SUFFIXES {

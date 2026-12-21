@@ -1,9 +1,11 @@
-//! `fablex save` subcommands: `show`, `diff`, `verify`, `park`, and `migrate`.
+//! `fablex save` subcommands: `show`, `diff`, `verify`, `park`, `migrate`, `backup`, `restore`, and `recover`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use fablex_scene::{check_mods_dir, SceneCheckOptions};
 use fablex_sdk::{
@@ -13,8 +15,9 @@ use fablex_sdk::{
 use serde::Serialize;
 
 use crate::cli::{SaveArgs, SaveCommand};
+use crate::commands::bisect::write_atomic;
 
-/// Executes `fablex save <show|diff|verify|park|migrate>`.
+/// Executes `fablex save <show|diff|verify|park|migrate|backup|restore|recover>`.
 pub fn execute(args: &SaveArgs) -> Result<ExitCode, String> {
     match &args.command {
         SaveCommand::Show { file, json } => cmd_show(file, *json),
@@ -34,6 +37,23 @@ pub fn execute(args: &SaveArgs) -> Result<ExitCode, String> {
             dry_run,
             json,
         } => cmd_migrate(file, mods, *dry_run, *json),
+        SaveCommand::Backup {
+            file,
+            out,
+            include_save,
+            json,
+        } => cmd_backup(file, out.as_deref(), *include_save, *json),
+        SaveCommand::Restore {
+            backup,
+            to,
+            force,
+            json,
+        } => cmd_restore(backup, to.as_deref(), *force, *json),
+        SaveCommand::Recover {
+            save_dir,
+            apply,
+            json,
+        } => cmd_recover(save_dir, *apply, *json),
     }
 }
 
@@ -789,6 +809,509 @@ fn cmd_migrate(
                     r.mod_id, r.from_schema, r.to_schema, r.steps_applied, r.entries_changed
                 );
             }
+        }
+    }
+
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+fn unix_secs_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn paired_save_for_cosave(cosave: &Path) -> Option<PathBuf> {
+    let name = cosave.file_name()?.to_str()?;
+    let lower = name.to_ascii_lowercase();
+    let suffix = format!(".{}", fablex_sdk::COSAVE_EXTENSION);
+    if lower.ends_with(&suffix) && name.len() > suffix.len() {
+        let stem = &name[..name.len() - suffix.len()];
+        Some(cosave.with_file_name(stem))
+    } else {
+        None
+    }
+}
+
+fn infer_restore_destination(backup: &Path) -> Result<PathBuf, String> {
+    let name = backup
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| format!("cannot infer destination from '{}'", backup.display()))?;
+    let lower = name.to_ascii_lowercase();
+    if let Some((prefix_len, _)) = lower
+        .rsplit_once(".fablex.bak.")
+        .filter(|(_, suffix)| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+        .map(|(head, tail)| (head.len(), tail))
+    {
+        let restored_name = format!("{}.{}", &name[..prefix_len], fablex_sdk::COSAVE_EXTENSION);
+        return Ok(backup.with_file_name(restored_name));
+    }
+    if lower.ends_with(".fablex.bak") {
+        let head_len = name.len() - ".bak".len();
+        return Ok(backup.with_file_name(&name[..head_len]));
+    }
+    Err(format!(
+        "cannot infer destination .fablex path from '{}' (pass --to <PATH>)",
+        backup.display()
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct SaveBackupReport {
+    schema: &'static str,
+    ok: bool,
+    source: String,
+    backup: String,
+    bytes: usize,
+    sha256: String,
+    format_version: u16,
+    checkpoint: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paired_save_backup: Option<String>,
+}
+
+fn cmd_backup(
+    file: &Path,
+    out: Option<&Path>,
+    include_save: bool,
+    json: bool,
+) -> Result<ExitCode, String> {
+    let cosave_path = resolve_cosave_target(file);
+    let header = CoSaveStore::read_header_from_file(&cosave_path).map_err(|e| {
+        format!(
+            "refusing to back up invalid co-save '{}': {e}",
+            cosave_path.display()
+        )
+    })?;
+    let _ = CoSaveStore::load_from_file(&cosave_path).map_err(|e| {
+        format!(
+            "refusing to back up corrupt co-save '{}': {e}",
+            cosave_path.display()
+        )
+    })?;
+
+    let bytes = fs::read(&cosave_path)
+        .map_err(|e| format!("failed reading '{}': {e}", cosave_path.display()))?;
+    let digest = hash_file_sha256(&cosave_path)
+        .map_err(|e| format!("failed hashing '{}': {e}", cosave_path.display()))?;
+    let ts = unix_secs_now();
+
+    let dest = match out {
+        Some(p) if p.is_dir() => {
+            let fname = cosave_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("save.fablex");
+            p.join(format!("{fname}.bak.{ts}"))
+        }
+        Some(p) => p.to_path_buf(),
+        None => {
+            let fname = cosave_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("save.fablex");
+            cosave_path.with_file_name(format!("{fname}.bak.{ts}"))
+        }
+    };
+    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed creating '{}': {e}", parent.display()))?;
+    }
+    write_atomic(&dest, &bytes)?;
+
+    let mut paired_save_backup = None;
+    if include_save {
+        if let Some(save_path) = paired_save_for_cosave(&cosave_path).filter(|p| p.is_file()) {
+            let save_bytes = fs::read(&save_path)
+                .map_err(|e| format!("failed reading save '{}': {e}", save_path.display()))?;
+            let save_name = save_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("save");
+            let save_dest = dest
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."))
+                .join(format!("{save_name}.bak.{ts}"));
+            write_atomic(&save_dest, &save_bytes)?;
+            paired_save_backup = Some(save_dest.display().to_string());
+        }
+    }
+
+    let report = SaveBackupReport {
+        schema: "fablex.save-backup/1",
+        ok: true,
+        source: cosave_path.display().to_string(),
+        backup: dest.display().to_string(),
+        bytes: bytes.len(),
+        sha256: hex_bytes(&digest),
+        format_version: header.version,
+        checkpoint: header.checkpoint,
+        paired_save_backup,
+    };
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "[OK] Backed up {} -> {} ({} bytes, FXCS v{}, checkpoint {})",
+            report.source, report.backup, report.bytes, report.format_version, report.checkpoint
+        );
+        if let Some(ref sb) = report.paired_save_backup {
+            println!("  Paired game save backup: {sb}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug, Serialize)]
+struct SaveRestoreReport {
+    schema: &'static str,
+    ok: bool,
+    backup: String,
+    restored_to: String,
+    format_version: u16,
+    checkpoint: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_backup: Option<String>,
+    save_hash_status: &'static str,
+}
+
+fn cmd_restore(
+    backup: &Path,
+    to: Option<&Path>,
+    force: bool,
+    json: bool,
+) -> Result<ExitCode, String> {
+    let header = CoSaveStore::read_header_from_file(backup)
+        .map_err(|e| format!("backup '{}' has an invalid header: {e}", backup.display()))?;
+    let _ = CoSaveStore::load_from_file(backup).map_err(|e| {
+        format!(
+            "backup '{}' failed body CRC validation: {e}",
+            backup.display()
+        )
+    })?;
+
+    let dest = match to {
+        Some(p) => p.to_path_buf(),
+        None => infer_restore_destination(backup)?,
+    };
+
+    let save_hash_status = if let Some(save_path) =
+        paired_save_for_cosave(&dest).filter(|p| p.is_file())
+    {
+        match (header.save_hash, hash_file_sha256(&save_path)) {
+            (Some(expected), Ok(actual)) if expected == actual => "matched",
+            (Some(_), Ok(_)) => {
+                if !force {
+                    return Err(format!(
+                        "backup '{}' is bound to a different save hash than '{}' (pass --force to restore anyway)",
+                        backup.display(),
+                        save_path.display()
+                    ));
+                }
+                "mismatched_forced"
+            }
+            (None, _) => "unbound",
+            (Some(_), Err(_)) => "save_unreadable",
+        }
+    } else {
+        "no_paired_save"
+    };
+
+    let bytes =
+        fs::read(backup).map_err(|e| format!("failed reading '{}': {e}", backup.display()))?;
+    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed creating '{}': {e}", parent.display()))?;
+    }
+
+    let previous_backup = if dest.is_file() && dest != backup {
+        let prev_bytes = fs::read(&dest)
+            .map_err(|e| format!("failed reading existing '{}': {e}", dest.display()))?;
+        let ts = unix_secs_now();
+        let fname = dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("save.fablex");
+        let safety_path = dest.with_file_name(format!("{fname}.bak.{ts}"));
+        write_atomic(&safety_path, &prev_bytes)?;
+        Some(safety_path.display().to_string())
+    } else {
+        None
+    };
+
+    write_atomic(&dest, &bytes)?;
+
+    let report = SaveRestoreReport {
+        schema: "fablex.save-restore/1",
+        ok: true,
+        backup: backup.display().to_string(),
+        restored_to: dest.display().to_string(),
+        format_version: header.version,
+        checkpoint: header.checkpoint,
+        previous_backup,
+        save_hash_status,
+    };
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "[OK] Restored {} -> {} (FXCS v{}, checkpoint {}, save_hash={})",
+            report.backup,
+            report.restored_to,
+            report.format_version,
+            report.checkpoint,
+            report.save_hash_status
+        );
+        if let Some(ref prev) = report.previous_backup {
+            println!("  Preserved previous file at: {prev}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Debug, Serialize)]
+struct RecoverAction {
+    kind: &'static str,
+    target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+    applied: bool,
+    detail: String,
+}
+
+#[derive(Debug, Serialize)]
+struct RecoverSlotSummary {
+    cosave: String,
+    status: &'static str,
+    valid_backups: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct SaveRecoverReport {
+    schema: &'static str,
+    save_dir: String,
+    apply: bool,
+    ok: bool,
+    slots: Vec<RecoverSlotSummary>,
+    actions: Vec<RecoverAction>,
+}
+
+fn parse_rolling_backup_base(file_name: &str) -> Option<String> {
+    let lower = file_name.to_ascii_lowercase();
+    if let Some((head, tail)) = lower.rsplit_once(".fablex.bak.") {
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            let orig_head = &file_name[..head.len()];
+            return Some(format!("{orig_head}.{}", fablex_sdk::COSAVE_EXTENSION));
+        }
+    }
+    if lower.ends_with(".fablex.bak") {
+        let head_len = file_name.len() - ".bak".len();
+        return Some(file_name[..head_len].to_owned());
+    }
+    None
+}
+
+fn cmd_recover(save_dir: &Path, apply: bool, json: bool) -> Result<ExitCode, String> {
+    if !save_dir.is_dir() {
+        return Err(format!(
+            "save directory '{}' does not exist or is not a directory",
+            save_dir.display()
+        ));
+    }
+
+    let mut backups_by_cosave: BTreeMap<String, Vec<(u64, u64, PathBuf)>> = BTreeMap::new();
+    let mut cosaves_seen: BTreeSet<String> = BTreeSet::new();
+    let mut stale_tmps: Vec<PathBuf> = Vec::new();
+    let mut pending_files: Vec<PathBuf> = Vec::new();
+
+    let mut entries: Vec<PathBuf> = fs::read_dir(save_dir)
+        .map_err(|e| format!("failed reading '{}': {e}", save_dir.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    entries.sort();
+
+    for path in entries {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if let Some(base) = parse_rolling_backup_base(name) {
+            cosaves_seen.insert(base.clone());
+            if let Ok(hdr) = CoSaveStore::read_header_from_file(&path) {
+                if CoSaveStore::load_from_file(&path).is_ok() {
+                    backups_by_cosave.entry(base).or_default().push((
+                        hdr.written_unix_ms,
+                        hdr.checkpoint,
+                        path,
+                    ));
+                }
+            }
+        } else if lower.ends_with(".fablex") {
+            cosaves_seen.insert(name.to_owned());
+        } else if lower.ends_with(".fablex.tmp") {
+            stale_tmps.push(path);
+        } else if lower.ends_with(".fablex.pending") {
+            pending_files.push(path);
+        }
+    }
+
+    let mut slots = Vec::new();
+    let mut actions = Vec::new();
+
+    for cosave_name in cosaves_seen {
+        let cosave_path = save_dir.join(&cosave_name);
+        let mut candidates = backups_by_cosave.remove(&cosave_name).unwrap_or_default();
+        // Sort newest-first by written_unix_ms, then checkpoint, then path.
+        candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let valid_backups: Vec<String> = candidates
+            .iter()
+            .map(|(_, _, p)| p.display().to_string())
+            .collect();
+
+        let (status, needs_restore) = if !cosave_path.is_file() {
+            ("missing_primary", !candidates.is_empty())
+        } else if CoSaveStore::read_header_from_file(&cosave_path).is_ok()
+            && CoSaveStore::load_from_file(&cosave_path).is_ok()
+        {
+            ("healthy", false)
+        } else {
+            ("corrupt_primary", true)
+        };
+
+        if needs_restore {
+            if let Some((_, _, newest_bak)) = candidates.first() {
+                let mut did_apply = false;
+                if apply {
+                    if cosave_path.is_file() {
+                        let corrupt_dest =
+                            cosave_path.with_file_name(format!("{cosave_name}.corrupt"));
+                        let _ = fs::rename(&cosave_path, &corrupt_dest);
+                    }
+                    let data = fs::read(newest_bak).map_err(|e| {
+                        format!("failed reading backup '{}': {e}", newest_bak.display())
+                    })?;
+                    write_atomic(&cosave_path, &data)?;
+                    did_apply = true;
+                }
+                actions.push(RecoverAction {
+                    kind: "restore_from_backup",
+                    target: cosave_path.display().to_string(),
+                    source: Some(newest_bak.display().to_string()),
+                    applied: did_apply,
+                    detail: format!(
+                        "{status}: restore newest valid rolling backup '{}'",
+                        newest_bak.display()
+                    ),
+                });
+            } else {
+                actions.push(RecoverAction {
+                    kind: "unrecoverable",
+                    target: cosave_path.display().to_string(),
+                    source: None,
+                    applied: false,
+                    detail: format!(
+                        "{status}: no valid .fablex.bak.<N> rolling backup found for '{cosave_name}'"
+                    ),
+                });
+            }
+        }
+
+        slots.push(RecoverSlotSummary {
+            cosave: cosave_path.display().to_string(),
+            status,
+            valid_backups,
+        });
+    }
+
+    for tmp in stale_tmps {
+        let mut did_apply = false;
+        if apply {
+            fs::remove_file(&tmp)
+                .map_err(|e| format!("failed removing stale temp '{}': {e}", tmp.display()))?;
+            did_apply = true;
+        }
+        actions.push(RecoverAction {
+            kind: "remove_stale_tmp",
+            target: tmp.display().to_string(),
+            source: None,
+            applied: did_apply,
+            detail: "Leftover temporary co-save write artifact".to_owned(),
+        });
+    }
+
+    for pending in pending_files {
+        let valid = CoSaveStore::read_header_from_file(&pending).is_ok()
+            && CoSaveStore::load_from_file(&pending).is_ok();
+        actions.push(RecoverAction {
+            kind: if valid {
+                "pending_present"
+            } else {
+                "pending_corrupt"
+            },
+            target: pending.display().to_string(),
+            source: None,
+            applied: false,
+            detail: if valid {
+                "Valid pending co-save waiting for runtime adoption on next save load".to_owned()
+            } else {
+                "Corrupt pending co-save file".to_owned()
+            },
+        });
+    }
+
+    let ok = !actions.iter().any(|a| a.kind == "unrecoverable");
+    let report = SaveRecoverReport {
+        schema: "fablex.save-recover/1",
+        save_dir: save_dir.display().to_string(),
+        apply,
+        ok,
+        slots,
+        actions,
+    };
+
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "Co-save recovery scan ({}, apply={}): {} slot(s), {} action(s)",
+            report.save_dir,
+            report.apply,
+            report.slots.len(),
+            report.actions.len()
+        );
+        for slot in &report.slots {
+            println!(
+                "  - {} [{}] ({} valid backup(s))",
+                slot.cosave,
+                slot.status,
+                slot.valid_backups.len()
+            );
+        }
+        for act in &report.actions {
+            let tag = if act.applied { "APPLIED" } else { "PLANNED" };
+            println!("  [{tag}] {}: {} ({})", act.kind, act.target, act.detail);
+        }
+        if !apply && !report.actions.is_empty() {
+            println!("Re-run with --apply to execute safe recovery actions.");
         }
     }
 

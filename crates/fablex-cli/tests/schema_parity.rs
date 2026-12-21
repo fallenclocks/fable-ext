@@ -263,8 +263,25 @@ fn load_order_schema_and_rust_model_parity() {
         "valid load_order must pass LoadOrderFile::from_json_value"
     );
 
+    let valid_vortex_lo = json!({
+        "schema_version": 1,
+        "generated_by": "vortex",
+        "generated_at": "2026-12-09T20:00:00Z",
+        "mods": []
+    });
+    assert!(
+        suite
+            .validate(SchemaKind::LoadOrder, &valid_vortex_lo)
+            .is_empty(),
+        "vortex load_order must pass JSON Schema"
+    );
+    assert!(
+        LoadOrderFile::from_json_value(valid_vortex_lo, None).is_ok(),
+        "vortex load_order must pass LoadOrderFile::from_json_value"
+    );
+
     let invalid_los = [
-        json!({"schema_version": 1, "generated_by": "vortex", "generated_at": "2026-12-09T20:00:00Z", "mods": []}),
+        json!({"schema_version": 1, "generated_by": "unknown_manager", "generated_at": "2026-12-09T20:00:00Z", "mods": []}),
         json!({"schema_version": 1, "generated_by": "mo2", "generated_at": "2025-02-29T12:00:00Z", "mods": []}),
         json!({"schema_version": 1, "generated_by": "mo2", "generated_at": "2026-12-09T20:00:00Z", "mods": [{"mod_id": "../bad", "enabled": true, "priority": 0}]}),
         json!({"schema_version": 1, "generated_by": "mo2", "generated_at": "2026-12-09T20:00:00Z", "mods": [{"mod_id": "core_lib", "enabled": true, "priority": -1}]}),

@@ -86,11 +86,48 @@ impl DataCodecRegistry {
     }
 }
 
+fn summarize_tiers(m: &ResolvedMod, has_lua: bool) -> String {
+    let mut parts = Vec::new();
+    let has_t1 = m
+        .manifest
+        .tiers
+        .as_ref()
+        .is_some_and(|t| t.assets || !t.patches.is_empty())
+        || m.mod_dir.as_deref().is_some_and(|d| {
+            d.join("assets").is_dir() || d.join("patches").is_dir() || d.join("content").is_dir()
+        });
+    let has_t3 = m
+        .manifest
+        .tiers
+        .as_ref()
+        .is_some_and(|t| !t.plugins.is_empty());
+    if has_t1 {
+        parts.push("Tier 1 Data");
+    }
+    if has_lua {
+        parts.push("Tier 2 Lua");
+    }
+    if has_t3 {
+        parts.push("Tier 3 Native");
+    }
+    if parts.is_empty() {
+        "Data".to_owned()
+    } else {
+        parts.join(" + ")
+    }
+}
+
 pub(super) fn build_settings_mod_catalog(
     rt: &StageRuntime,
 ) -> Vec<crate::settings_menu::ModCatalogEntry> {
     let mut out = Vec::with_capacity(rt.resolved_mods.len() + rt.disabled_mods.len());
     let mut seen = BTreeSet::new();
+    let order_pos: BTreeMap<&str, usize> = rt
+        .load_order
+        .iter()
+        .enumerate()
+        .map(|(i, id)| (id.as_str(), i + 1))
+        .collect();
     for m in &rt.resolved_mods {
         seen.insert(m.mod_id.clone());
         let boot_disabled = rt.disabled_mods.contains(&m.mod_id);
@@ -115,6 +152,18 @@ pub(super) fn build_settings_mod_catalog(
                 .cloned()
                 .unwrap_or_default(),
             has_lua,
+            load_order_index: if boot_disabled {
+                None
+            } else {
+                order_pos.get(m.mod_id.as_str()).copied()
+            },
+            tier_summary: summarize_tiers(m, has_lua),
+            trust_level: m.manifest.trust_level().display_label().to_owned(),
+            conflicts: rt
+                .boot_conflicts
+                .get(&m.mod_id)
+                .cloned()
+                .unwrap_or_default(),
         });
     }
     for mod_id in &rt.disabled_mods {
@@ -138,6 +187,13 @@ pub(super) fn build_settings_mod_catalog(
             .unwrap_or("unknown")
             .to_owned();
         let has_lua = fablex_script::default_entry_script(&mod_dir).is_some();
+        let trust_level = parsed_mf
+            .as_ref()
+            .and_then(|v| serde_json::from_value::<fablex_scene::ModManifest>(v.clone()).ok())
+            .map_or_else(
+                || "unknown".to_owned(),
+                |mf| mf.trust_level().display_label().to_owned(),
+            );
         out.push(crate::settings_menu::ModCatalogEntry {
             mod_id: mod_id.clone(),
             name,
@@ -146,6 +202,14 @@ pub(super) fn build_settings_mod_catalog(
             boot_reason: rt.disabled_reasons.get(mod_id).cloned(),
             boot_codes: rt.disabled_codes.get(mod_id).cloned().unwrap_or_default(),
             has_lua,
+            load_order_index: None,
+            tier_summary: if has_lua {
+                "Tier 2 Lua".to_owned()
+            } else {
+                "Data".to_owned()
+            },
+            trust_level,
+            conflicts: rt.boot_conflicts.get(mod_id).cloned().unwrap_or_default(),
         });
     }
     out

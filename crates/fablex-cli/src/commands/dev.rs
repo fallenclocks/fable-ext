@@ -19,8 +19,9 @@ use std::time::{Duration, SystemTime};
 use fablex_scene::ModManifest;
 
 use crate::cli::DevArgs;
-use crate::commands::check::{collect_files_sorted, print_human_report, run_check_pipeline};
-use crate::commands::pack::should_exclude_relative;
+use crate::commands::check::{
+    collect_files_sorted, print_human_report, run_check_pipeline, should_exclude_relative,
+};
 
 /// File that marks a `FableExtMods/<mod_id>/` folder as a `fablex dev` copy.
 pub const DEV_MARKER: &str = ".fablex-dev";
@@ -45,30 +46,81 @@ pub fn execute(args: &DevArgs) -> Result<bool, String> {
 
     if args.stop {
         stop(&target, &mods_dir)?;
-        println!("Removed {} and turned hot reload off.", target.display());
+        if args.json {
+            let payload = serde_json::json!({
+                "schema": "fablex.dev/1",
+                "action": "stop",
+                "ok": true,
+                "mod_id": manifest.mod_id,
+                "target": target.display().to_string(),
+                "hot_reload_enabled": false,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+            );
+        } else {
+            println!("Removed {} and turned hot reload off.", target.display());
+        }
         return Ok(true);
     }
 
     claim_target(&target, &args.mod_dir, args.replace)?;
     let copied = sync_mod(&args.mod_dir, &target)?;
-    println!(
-        "Copied {} file(s) of '{}' to {}",
-        copied.len(),
-        manifest.mod_id,
-        target.display()
-    );
-    if set_hot_reload(&mods_dir, true)? {
-        println!("Turned on hot reload in FableExtMods/_config/fablex.toml (fablex dev --stop turns it off).");
-    }
-    let ok = check(&mods_dir);
-    if args.once {
-        return Ok(ok);
+    let hot_reload_toggled = set_hot_reload(&mods_dir, true)?;
+    let check_report = run_check_pipeline(&mods_dir, None, None, false);
+    let ok = match &check_report {
+        Ok(rep) => rep.ok,
+        Err(_) => false,
+    };
+
+    if args.json {
+        let payload = serde_json::json!({
+            "schema": "fablex.dev/1",
+            "action": if args.once { "once" } else { "start" },
+            "ok": ok,
+            "mod_id": manifest.mod_id,
+            "target": target.display().to_string(),
+            "copied_files": copied,
+            "hot_reload_enabled": true,
+            "hot_reload_toggled": hot_reload_toggled,
+            "check": check_report.as_ref().ok(),
+            "check_error": check_report.as_ref().err(),
+        });
+        if args.once {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+            );
+            return Ok(ok);
+        }
+        println!(
+            "{}",
+            serde_json::to_string(&payload).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "Copied {} file(s) of '{}' to {}",
+            copied.len(),
+            manifest.mod_id,
+            target.display()
+        );
+        if hot_reload_toggled {
+            println!("Turned on hot reload in FableExtMods/_config/fablex.toml (fablex dev --stop turns it off).");
+        }
+        match &check_report {
+            Ok(rep) => print_human_report(rep),
+            Err(e) => eprintln!("  check failed to run: {e}"),
+        }
+        if args.once {
+            return Ok(ok);
+        }
+        println!(
+            "Watching {} for changes. Start the game (or keep it running): Lua and config changes reload live. Ctrl+C to stop.",
+            args.mod_dir.display()
+        );
     }
 
-    println!(
-        "Watching {} for changes. Start the game (or keep it running): Lua and config changes reload live. Ctrl+C to stop.",
-        args.mod_dir.display()
-    );
     let interval = Duration::from_millis(args.interval_ms.max(50));
     let mut last = snapshot(&args.mod_dir);
     loop {
@@ -81,18 +133,50 @@ pub fn execute(args: &DevArgs) -> Result<bool, String> {
         match sync_mod(&args.mod_dir, &target) {
             Ok(changed) if changed.is_empty() => {}
             Ok(changed) => {
-                for rel in &changed {
-                    println!("  updated {rel}");
+                if args.json {
+                    let rep = run_check_pipeline(&mods_dir, None, None, false);
+                    let event = serde_json::json!({
+                        "schema": "fablex.dev/1",
+                        "action": "update",
+                        "ok": rep.as_ref().is_ok_and(|r| r.ok),
+                        "mod_id": manifest.mod_id,
+                        "updated_files": changed,
+                        "check": rep.as_ref().ok(),
+                        "check_error": rep.as_ref().err(),
+                    });
+                    if let Ok(line) = serde_json::to_string(&event) {
+                        println!("{line}");
+                    }
+                } else {
+                    for rel in &changed {
+                        println!("  updated {rel}");
+                    }
+                    if changed.iter().any(|r| r.ends_with(".dll")) {
+                        println!("  note: native plugins (.dll) load at game start; restart the game to use the new build.");
+                    }
+                    if changed.iter().any(|r| r == "manifest.json") {
+                        println!(
+                            "  note: manifest.json changes take effect at the next game start."
+                        );
+                    }
+                    check(&mods_dir);
                 }
-                if changed.iter().any(|r| r.ends_with(".dll")) {
-                    println!("  note: native plugins (.dll) load at game start; restart the game to use the new build.");
-                }
-                if changed.iter().any(|r| r == "manifest.json") {
-                    println!("  note: manifest.json changes take effect at the next game start.");
-                }
-                check(&mods_dir);
             }
-            Err(e) => eprintln!("  error: {e}"),
+            Err(e) => {
+                if args.json {
+                    let event = serde_json::json!({
+                        "schema": "fablex.dev/1",
+                        "action": "error",
+                        "ok": false,
+                        "error": e,
+                    });
+                    if let Ok(line) = serde_json::to_string(&event) {
+                        println!("{line}");
+                    }
+                } else {
+                    eprintln!("  error: {e}");
+                }
+            }
         }
     }
 }

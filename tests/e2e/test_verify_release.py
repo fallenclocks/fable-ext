@@ -166,6 +166,7 @@ def runtime_files() -> dict[str, bytes]:
         "FableExtMods/_config/fablex.example.toml": b"[ui]\noverlay_enabled = false\n[fablex]\nrecon = false\n",
         "FableExtMods/Run-FableExt-Doctor.cmd": b"@echo off",
         "FableExtMods/Start-FableExt-SafeMode.cmd": b"@echo off",
+        "FableExtMods/Create-Support-Bundle.cmd": b"@echo off",
         "FableExtMods/licenses/LICENSE-MPL-2.0": b"mpl",
         "FableExtMods/licenses/LICENSE-MIT": b"mit",
         "FableExtMods/licenses/THIRD-PARTY-NOTICES.html": b"<html>",
@@ -243,6 +244,22 @@ def make_release(
     write_zip(
         folder / f"fable-ext-{tag}-mo2-plugin.zip",
         {"fablex/game_fable.py": b"# py", "fablex/LICENSE-MPL-2.0": b"mpl"},
+    )
+    write_zip(
+        folder / f"fable-ext-{tag}-vortex-extension.zip",
+        {
+            "info.json": b'{"name":"FableExt Diagnostics","version":"0.1.0"}',
+            "index.js": b"// entry",
+            "lib/check.js": b"// check",
+            "lib/doctor.js": b"// doctor",
+            "lib/installer.js": b"// installer",
+            "lib/load_order.js": b"// load_order",
+            "lib/logs.js": b"// logs",
+            "lib/nexus.js": b"// nexus",
+            "lib/runner.js": b"// runner",
+            "README.md": b"# readme",
+            "LICENSE": b"MIT",
+        },
     )
     linux_sdk = {
         k: v

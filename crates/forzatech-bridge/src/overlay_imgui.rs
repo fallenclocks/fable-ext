@@ -13,10 +13,12 @@ use std::sync::Mutex;
 use fablex_bridge_api::widgets::{is_modifier_key, vk};
 use fablex_bridge_api::Modifiers;
 use fablex_bridge_api::{
-    HistoryDirection, InputTextOptions, InputTextResult, KeyChord, OverlayUiRegistry,
-    UiWindowHandle, WidgetBody, WidgetUi,
+    CompletionFn, HistoryDirection, HistoryFn, InputTextOptions, InputTextResult, KeyChord,
+    OverlayUiRegistry, UiWindowHandle, WidgetBody, WidgetUi,
 };
-use imgui::{Condition, Key, MouseButton, TreeNodeFlags, Ui};
+use imgui::{BackendFlags, Condition, Key, MouseButton, TabItemFlags, TreeNodeFlags, Ui};
+
+use crate::overlay_layout::{clamp_default_window_rect, xinput_btn};
 
 /// One input event captured from the game window, in the order it arrived.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +40,19 @@ pub enum InputEvent {
     MouseButton(u8, bool),
     /// Wheel delta in notches (`[horizontal, vertical]`).
     Wheel([f32; 2]),
+    /// Normalized XInput gamepad state for ImGui controller navigation.
+    Gamepad {
+        /// XInput `wButtons` bitmask.
+        buttons: u16,
+        /// Left stick X in `[-1.0, 1.0]`.
+        left_x: f32,
+        /// Left stick Y in `[-1.0, 1.0]` (`+1.0` = up).
+        left_y: f32,
+        /// Left trigger in `[0.0, 1.0]`.
+        left_trigger: f32,
+        /// Right trigger in `[0.0, 1.0]`.
+        right_trigger: f32,
+    },
     /// Window lost focus or capture ended: release every key and button.
     ReleaseAll,
 }
@@ -287,6 +302,40 @@ pub fn begin_frame_input(io: &mut imgui::Io, want_input: bool, want_mouse: bool)
                 io.add_mouse_button_event(button, down);
             }
             InputEvent::Wheel(w) => io.add_mouse_wheel_event(w),
+            InputEvent::Gamepad {
+                buttons,
+                left_x,
+                left_y,
+                left_trigger,
+                right_trigger,
+            } => {
+                io.backend_flags.insert(BackendFlags::HAS_GAMEPAD);
+                let btn = |mask: u16| (buttons & mask) != 0;
+                io.add_key_event(Key::GamepadStart, btn(xinput_btn::START));
+                io.add_key_event(Key::GamepadBack, btn(xinput_btn::BACK));
+                io.add_key_event(Key::GamepadFaceDown, btn(xinput_btn::A));
+                io.add_key_event(Key::GamepadFaceRight, btn(xinput_btn::B));
+                io.add_key_event(Key::GamepadFaceLeft, btn(xinput_btn::X));
+                io.add_key_event(Key::GamepadFaceUp, btn(xinput_btn::Y));
+                io.add_key_event(Key::GamepadDpadLeft, btn(xinput_btn::DPAD_LEFT));
+                io.add_key_event(Key::GamepadDpadRight, btn(xinput_btn::DPAD_RIGHT));
+                io.add_key_event(Key::GamepadDpadUp, btn(xinput_btn::DPAD_UP));
+                io.add_key_event(Key::GamepadDpadDown, btn(xinput_btn::DPAD_DOWN));
+                io.add_key_event(Key::GamepadL1, btn(xinput_btn::LEFT_SHOULDER));
+                io.add_key_event(Key::GamepadR1, btn(xinput_btn::RIGHT_SHOULDER));
+                io.add_key_event(Key::GamepadL3, btn(xinput_btn::LEFT_THUMB));
+                io.add_key_event(Key::GamepadR3, btn(xinput_btn::RIGHT_THUMB));
+                io.add_key_analog_event(Key::GamepadL2, left_trigger > 0.1, left_trigger);
+                io.add_key_analog_event(Key::GamepadR2, right_trigger > 0.1, right_trigger);
+                let lx_neg = (-left_x).max(0.0);
+                let lx_pos = left_x.max(0.0);
+                let ly_pos = left_y.max(0.0);
+                let ly_neg = (-left_y).max(0.0);
+                io.add_key_analog_event(Key::GamepadLStickLeft, lx_neg > 0.1, lx_neg);
+                io.add_key_analog_event(Key::GamepadLStickRight, lx_pos > 0.1, lx_pos);
+                io.add_key_analog_event(Key::GamepadLStickUp, ly_pos > 0.1, ly_pos);
+                io.add_key_analog_event(Key::GamepadLStickDown, ly_neg > 0.1, ly_neg);
+            }
             InputEvent::ReleaseAll => release_all(io),
         }
     }
@@ -312,6 +361,26 @@ fn release_all(io: &mut imgui::Io) {
         Key::ModSuper,
         Key::Escape,
         Key::KeypadEnter,
+        Key::GamepadStart,
+        Key::GamepadBack,
+        Key::GamepadFaceDown,
+        Key::GamepadFaceRight,
+        Key::GamepadFaceLeft,
+        Key::GamepadFaceUp,
+        Key::GamepadDpadLeft,
+        Key::GamepadDpadRight,
+        Key::GamepadDpadUp,
+        Key::GamepadDpadDown,
+        Key::GamepadL1,
+        Key::GamepadR1,
+        Key::GamepadL2,
+        Key::GamepadR2,
+        Key::GamepadL3,
+        Key::GamepadR3,
+        Key::GamepadLStickLeft,
+        Key::GamepadLStickRight,
+        Key::GamepadLStickUp,
+        Key::GamepadLStickDown,
     ] {
         io.add_key_event(k, false);
     }
@@ -330,28 +399,64 @@ fn release_all(io: &mut imgui::Io) {
 #[allow(missing_debug_implementations)]
 pub struct ImguiWidgets<'ui> {
     ui: &'ui Ui,
+    ui_scale: f32,
+    escape_suppressed: bool,
 }
 
 impl<'ui> ImguiWidgets<'ui> {
-    /// Wraps the current frame's `Ui`.
+    /// Wraps the current frame's `Ui` at `1.0` scale.
     #[must_use]
     pub fn new(ui: &'ui Ui) -> Self {
-        Self { ui }
+        Self::with_scale(ui, 1.0)
+    }
+
+    /// Wraps the current frame's `Ui` with an explicit HiDPI scale factor.
+    #[must_use]
+    pub fn with_scale(ui: &'ui Ui, ui_scale: f32) -> Self {
+        Self {
+            ui,
+            ui_scale: ui_scale.clamp(
+                crate::overlay_layout::MIN_UI_SCALE,
+                crate::overlay_layout::MAX_UI_SCALE,
+            ),
+            escape_suppressed: false,
+        }
+    }
+
+    /// Returns `true` if any widget asked to suppress Escape-to-close this frame.
+    #[must_use]
+    pub const fn escape_suppressed(&self) -> bool {
+        self.escape_suppressed
     }
 }
 
-struct HistoryHandler<'a, 'b> {
-    cb: &'a mut (dyn FnMut(HistoryDirection, &str) -> Option<String> + 'b),
+struct InputCallbackRouter<'a> {
+    history: Option<HistoryFn<'a>>,
+    completion: Option<CompletionFn<'a>>,
 }
 
-impl imgui::InputTextCallbackHandler for HistoryHandler<'_, '_> {
+impl imgui::InputTextCallbackHandler for InputCallbackRouter<'_> {
     fn on_history(&mut self, dir: imgui::HistoryDirection, mut data: imgui::TextCallbackData) {
+        let Some(cb) = self.history.as_mut() else {
+            return;
+        };
         let d = match dir {
             imgui::HistoryDirection::Up => HistoryDirection::Older,
             imgui::HistoryDirection::Down => HistoryDirection::Newer,
         };
         let current = data.str().to_owned();
-        if let Some(next) = (self.cb)(d, &current) {
+        if let Some(next) = cb(d, &current) {
+            data.clear();
+            data.push_str(&next);
+        }
+    }
+
+    fn on_completion(&mut self, mut data: imgui::TextCallbackData) {
+        let Some(cb) = self.completion.as_mut() else {
+            return;
+        };
+        let current = data.str().to_owned();
+        if let Some(next) = cb(&current) {
             data.clear();
             data.push_str(&next);
         }
@@ -419,6 +524,7 @@ impl WidgetUi for ImguiWidgets<'_> {
             enter_returns_true,
             width,
             history,
+            completion,
             read_only,
         } = opts;
         if let Some(w) = width {
@@ -434,11 +540,25 @@ impl WidgetUi for ImguiWidgets<'_> {
         if let Some(h) = hint {
             builder = builder.hint(h);
         }
-        let pressed = match history {
-            Some(cb) => builder
-                .callback(imgui::InputTextCallback::HISTORY, HistoryHandler { cb })
-                .build(),
-            None => builder.build(),
+        let mut cb_flags = imgui::InputTextCallback::empty();
+        if history.is_some() {
+            cb_flags |= imgui::InputTextCallback::HISTORY;
+        }
+        if completion.is_some() {
+            cb_flags |= imgui::InputTextCallback::COMPLETION;
+        }
+        let pressed = if !cb_flags.is_empty() {
+            builder
+                .callback(
+                    cb_flags,
+                    InputCallbackRouter {
+                        history,
+                        completion,
+                    },
+                )
+                .build()
+        } else {
+            builder.build()
         };
         let changed = buf.len() != before_len || fxhash(buf) != before_hash;
         InputTextResult {
@@ -469,6 +589,16 @@ impl WidgetUi for ImguiWidgets<'_> {
             body(self);
         }
     }
+    fn tab_item_selected(&mut self, label: &str, force_select: bool, body: WidgetBody<'_>) {
+        let flags = if force_select {
+            TabItemFlags::SET_SELECTED
+        } else {
+            TabItemFlags::empty()
+        };
+        if let Some(_t) = self.ui.tab_item_with_flags(label, None, flags) {
+            body(self);
+        }
+    }
     fn child(&mut self, id: &str, size: [f32; 2], border: bool, body: WidgetBody<'_>) {
         let ui = self.ui;
         if let Some(_t) = ui.child_window(id).size(size).border(border).begin() {
@@ -484,6 +614,9 @@ impl WidgetUi for ImguiWidgets<'_> {
     }
     fn capture_key_chord(&mut self) -> Option<KeyChord> {
         let ui = self.ui;
+        if ui.is_key_pressed_no_repeat(Key::Escape) {
+            return Some(KeyChord::key(vk::ESCAPE));
+        }
         let io = ui.io();
         let mut mods = Modifiers::empty();
         if io.key_ctrl {
@@ -504,6 +637,9 @@ impl WidgetUi for ImguiWidgets<'_> {
                 key: code,
                 modifiers: mods,
             })
+    }
+    fn suppress_close_on_escape(&mut self) {
+        self.escape_suppressed = true;
     }
     fn set_keyboard_focus_here(&mut self) {
         self.ui.set_keyboard_focus_here();
@@ -530,6 +666,9 @@ impl WidgetUi for ImguiWidgets<'_> {
     fn line_height(&mut self) -> f32 {
         self.ui.text_line_height_with_spacing()
     }
+    fn ui_scale(&mut self) -> f32 {
+        self.ui_scale
+    }
     fn set_clipboard(&mut self, text: &str) {
         // Dear ImGui's built-in Win32 clipboard functions (no custom backend is set).
         self.ui.set_clipboard_text(text);
@@ -555,28 +694,29 @@ pub struct WindowsDrawn {
     pub panicked: Vec<(String, String)>,
 }
 
-/// Draws every open registry window into the current ImGui frame.
+/// Draws every open registry window into the current ImGui frame at `1.0` scale.
+pub fn draw_windows(ui: &Ui, registry: &OverlayUiRegistry) -> WindowsDrawn {
+    draw_windows_scaled(ui, registry, 1.0)
+}
+
+/// Draws every open registry window into the current ImGui frame using `ui_scale` for
+/// HiDPI / ultrawide window sizing and propagating per-frame Escape suppression.
 ///
 /// A window's callback that panics is closed (never retried until reopened) and reported,
 /// instead of unwinding into the game's Present call.
-pub fn draw_windows(ui: &Ui, registry: &OverlayUiRegistry) -> WindowsDrawn {
+pub fn draw_windows_scaled(ui: &Ui, registry: &OverlayUiRegistry, ui_scale: f32) -> WindowsDrawn {
     let mut out = WindowsDrawn::default();
     let display = ui.io().display_size;
     let open = registry.open_windows();
     let mut last = LAST_OPEN.lock().unwrap_or_else(|e| e.into_inner());
     let now_open: BTreeSet<UiWindowHandle> = open.iter().map(|w| w.handle).collect();
+    let mut any_escape_suppressed = false;
     for w in open {
         let newly_opened = !last.contains(&w.handle);
         let spec = &w.spec;
         let mut keep_open = true;
-        let pos = [
-            display[0] * spec.default_pos[0],
-            display[1] * spec.default_pos[1],
-        ];
-        let size = [
-            (display[0] * spec.default_size[0]).max(200.0),
-            (display[1] * spec.default_size[1]).max(120.0),
-        ];
+        let (pos, size) =
+            clamp_default_window_rect(display, spec.default_pos, spec.default_size, ui_scale);
         let name = format!("{}###{}", spec.title, spec.id);
         let mut builder = ui
             .window(&name)
@@ -588,12 +728,15 @@ pub fn draw_windows(ui: &Ui, registry: &OverlayUiRegistry) -> WindowsDrawn {
             builder = builder.focused(true);
         }
         let cb = w.draw_cb.clone();
+        let mut suppressed = false;
         let result = catch_unwind(AssertUnwindSafe(|| {
             builder.build(|| {
-                let mut widgets = ImguiWidgets::new(ui);
+                let mut widgets = ImguiWidgets::with_scale(ui, ui_scale);
                 cb(&mut widgets);
+                suppressed = widgets.escape_suppressed();
             })
         }));
+        any_escape_suppressed |= suppressed;
         out.drawn += 1;
         match result {
             Ok(_) => {
@@ -612,6 +755,7 @@ pub fn draw_windows(ui: &Ui, registry: &OverlayUiRegistry) -> WindowsDrawn {
             }
         }
     }
+    registry.set_escape_suppressed(any_escape_suppressed);
     *last = now_open;
     out
 }

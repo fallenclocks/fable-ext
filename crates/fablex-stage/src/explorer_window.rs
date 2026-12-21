@@ -232,7 +232,11 @@ pub struct UiState {
     object: Option<Result<ObjectView, String>>,
     /// Cached type list for the current filter (re-queried when the filter changes).
     types_cache: Option<(String, Vec<TypeSummary>)>,
+    /// Cached ID list for the current filter (re-queried when the filter changes).
+    ids_cache: Option<(String, Vec<ExplorerId>)>,
     detail_cache: Option<(String, Option<TypeDetail>, Vec<InstanceRef>)>,
+    /// Optional tab to focus on the next frame (e.g. `"Inspect"` after clicking Inspect on an instance).
+    pending_tab: Option<&'static str>,
 }
 
 /// Registers the explorer window with the overlay.
@@ -264,10 +268,17 @@ pub fn draw(ui: &mut dyn WidgetUi, st: &mut UiState, explorer: Option<&dyn Explo
         return;
     };
     ui.text_disabled(&format!("Source: {}  (read-only)", ex.source_label()));
+    let want_tab = st.pending_tab.take();
     ui.tab_bar("explorer_tabs", &mut |ui| {
-        ui.tab_item("Types", &mut |ui| draw_types(ui, st, ex));
-        ui.tab_item("IDs", &mut |ui| draw_ids(ui, st, ex));
-        ui.tab_item("Inspect", &mut |ui| draw_inspect(ui, st, ex));
+        ui.tab_item_selected("Types", want_tab == Some("Types"), &mut |ui| {
+            draw_types(ui, st, ex)
+        });
+        ui.tab_item_selected("IDs", want_tab == Some("IDs"), &mut |ui| {
+            draw_ids(ui, st, ex)
+        });
+        ui.tab_item_selected("Inspect", want_tab == Some("Inspect"), &mut |ui| {
+            draw_inspect(ui, st, ex)
+        });
     });
 }
 
@@ -303,7 +314,8 @@ fn draw_types(ui: &mut dyn WidgetUi, st: &mut UiState, ex: &dyn Explorer) {
         ui.text_disabled(&format!("{} types", types.len()));
     }
     let mut clicked = None;
-    ui.child("type_list", [0.0, 180.0], true, &mut |ui| {
+    let list_h = 180.0 * ui.ui_scale().max(0.5);
+    ui.child("type_list", [0.0, list_h], true, &mut |ui| {
         for t in types.iter().take(MAX_ROWS) {
             let label = format!("{}  ({} slots)##t{}", t.name, t.slot_count, t.decorated);
             if ui.selectable(&label, st.selected.as_deref() == Some(t.name.as_str())) {
@@ -366,6 +378,7 @@ fn draw_types(ui: &mut dyn WidgetUi, st: &mut UiState, ex: &dyn Explorer) {
             if ui.small_button(&format!("Inspect##i{:X}", i.address)) {
                 st.inspect_target = format!("0x{:X}", i.address);
                 st.object = Some(ex.inspect(&st.inspect_target));
+                st.pending_tab = Some("Inspect");
             }
         }
     });
@@ -381,10 +394,21 @@ fn draw_ids(ui: &mut dyn WidgetUi, st: &mut UiState, ex: &dyn Explorer) {
             ..InputTextOptions::default()
         },
     );
-    let ids = ex.ids(&st.id_filter);
+    let ids_stale = st
+        .ids_cache
+        .as_ref()
+        .is_none_or(|(f, _)| f != &st.id_filter);
+    if ids_stale {
+        st.ids_cache = Some((st.id_filter.clone(), ex.ids(&st.id_filter)));
+    }
+    let ids = st
+        .ids_cache
+        .as_ref()
+        .map(|(_, list)| list.as_slice())
+        .unwrap_or(&[]);
     ui.text_disabled(&format!("{} IDs", ids.len()));
     ui.child("id_list", [0.0, 0.0], true, &mut |ui| {
-        for (row, line) in ids.iter().zip(explorer_text::id_lines(&ids)).take(MAX_ROWS) {
+        for (row, line) in ids.iter().zip(explorer_text::id_lines(ids)).take(MAX_ROWS) {
             if row.resolved {
                 ui.text(&line);
             } else {

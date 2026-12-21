@@ -1,12 +1,12 @@
 //! Implementations for all `fablex` CLI subcommands.
 //!
-//! Player builds (`--no-default-features`) compile only `check`, `doctor`, and `explain`.
+//! Player builds (`--no-default-features`) compile `check`, `doctor`, `explain`,
+//! `bisect`, `lock`, `save`, `install`, `uninstall`, `update`, and `mods`.
 
 #[cfg(feature = "full-dev")]
 pub mod addrlib;
 #[cfg(feature = "full-dev")]
 pub mod api;
-#[cfg(feature = "full-dev")]
 pub mod bisect;
 pub mod check;
 #[cfg(feature = "full-dev")]
@@ -19,8 +19,8 @@ pub mod explain;
 pub mod explore;
 #[cfg(feature = "full-dev")]
 pub mod inspect;
-#[cfg(feature = "full-dev")]
 pub mod lock;
+pub mod manage;
 #[cfg(feature = "full-dev")]
 pub mod mesh;
 #[cfg(feature = "full-dev")]
@@ -35,7 +35,6 @@ pub mod patch_gen;
 pub mod recon;
 #[cfg(feature = "full-dev")]
 pub mod run;
-#[cfg(feature = "full-dev")]
 pub mod save;
 #[cfg(feature = "full-dev")]
 pub mod survey;

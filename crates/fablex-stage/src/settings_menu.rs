@@ -16,13 +16,14 @@ use fablex_sdk::{
     ConfigUiDocument, ConfigValueError,
 };
 use fablex_settings_menu::{
-    install, InstalledMenu, MenuOptions, ModStatusEntry, ModStatusKind, PauseMenuAdapter,
-    SettingsBackend,
+    install, CoreSettingsSnapshot, InstalledMenu, MenuOptions, ModProfilerEntry, ModProfilerKind,
+    ModStatusEntry, ModStatusKind, PauseMenuAdapter, SettingsBackend, StartupPhaseTiming,
 };
 use forzatech_bridge::ForzaTechBridge;
 use serde_json::{json, Map as JsonMap, Value};
 
 use crate::boot::{load_user_disabled_mods, set_user_mod_disabled};
+use crate::native_loader::NativeTickStats;
 use crate::notices::{NoticeQueue, NoticeSeverity};
 
 static INSTALLED: Mutex<Option<InstalledMenu>> = Mutex::new(None);
@@ -47,6 +48,14 @@ pub struct ModCatalogEntry {
     pub boot_codes: Vec<String>,
     /// `true` when the mod ships Lua scripts.
     pub has_lua: bool,
+    /// 1-based position in the resolved load order, if active in the boot plan.
+    pub load_order_index: Option<usize>,
+    /// Short summary of tiers enabled by this mod (e.g. `"Tier 1+2"`, `"Tier 3 Native"`).
+    pub tier_summary: String,
+    /// Trust/privilege level (`"data"`, `"script"`, `"memory/hooks (native-equivalent)"`, `"native (full access)"`).
+    pub trust_level: String,
+    /// Notable conflicts involving this mod (VFS overrides, patch conflicts, keybind collisions).
+    pub conflicts: Vec<String>,
 }
 
 /// Live settings entry for a non-Lua (Tier 1 data/patch or Tier 3 native) mod with `config.ui.toml`.
@@ -69,6 +78,8 @@ struct StageSettingsBackend {
     non_lua_configs: BTreeMap<String, NonLuaModConfig>,
     native_configs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
     native_states: Option<Arc<Mutex<BTreeMap<String, SupervisorState>>>>,
+    native_timings: Option<Arc<Mutex<BTreeMap<String, NativeTickStats>>>>,
+    startup_phases: Vec<StartupPhaseTiming>,
     user_disabled: Mutex<BTreeSet<String>>,
     notices: Arc<NoticeQueue>,
 }
@@ -84,6 +95,9 @@ impl StageSettingsBackend {
         disabled_mods: &BTreeSet<String>,
         native_configs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
         native_states: Option<Arc<Mutex<BTreeMap<String, SupervisorState>>>>,
+        native_timings: Option<Arc<Mutex<BTreeMap<String, NativeTickStats>>>>,
+        startup_phases: Vec<StartupPhaseTiming>,
+        ui_locale: Option<&str>,
         notices: Arc<NoticeQueue>,
     ) -> Self {
         let initial_disabled = load_user_disabled_mods(&mods_dir);
@@ -100,7 +114,7 @@ impl StageSettingsBackend {
             let Some(mod_dir) = m.mod_dir.as_deref() else {
                 continue;
             };
-            let ui = match ConfigUiDocument::load(mod_dir) {
+            let ui = match ConfigUiDocument::load_localized(mod_dir, ui_locale) {
                 Ok(Some(doc)) if doc.validate_structure().is_empty() => Arc::new(doc),
                 _ => continue,
             };
@@ -134,6 +148,8 @@ impl StageSettingsBackend {
             non_lua_configs,
             native_configs,
             native_states,
+            native_timings,
+            startup_phases,
             user_disabled: Mutex::new(initial_disabled),
             notices,
         }
@@ -164,6 +180,143 @@ impl StageSettingsBackend {
         }
         (None, Vec::new())
     }
+}
+
+fn load_core_settings_snapshot(mods_dir: &Path) -> CoreSettingsSnapshot {
+    let mut snap = CoreSettingsSnapshot::default();
+    let cfg_path = mods_dir.join("_config").join("fablex.toml");
+    let Ok(raw) = fs::read_to_string(&cfg_path) else {
+        return snap;
+    };
+    let Ok(val) = toml::from_str::<toml::Value>(&raw) else {
+        return snap;
+    };
+    if let Some(ui) = val.get("ui") {
+        if let Some(v) = ui.get("ui_scale").and_then(toml_as_f64) {
+            snap.ui_scale = v;
+        }
+        if let Some(v) = ui.get("font_size").and_then(toml_as_f64) {
+            snap.font_size = v;
+        }
+        if let Some(v) = ui.get("locale").and_then(toml::Value::as_str) {
+            snap.locale = v.to_owned();
+        }
+        if let Some(v) = ui.get("console_enabled").and_then(toml::Value::as_bool) {
+            snap.console_enabled = v;
+        }
+        if let Some(v) = ui.get("explorer_enabled").and_then(toml::Value::as_bool) {
+            snap.explorer_enabled = v;
+        }
+        if let Some(v) = ui.get("gamepad_menu_chord").and_then(toml::Value::as_str) {
+            snap.gamepad_menu_chord = v.to_owned();
+        }
+        if let Some(v) = ui.get("persist_layout").and_then(toml::Value::as_bool) {
+            snap.persist_layout = v;
+        }
+    }
+    if let Some(boot) = val.get("boot") {
+        if let Some(v) = boot.get("safe_mode").and_then(toml::Value::as_str) {
+            snap.safe_mode = v.to_owned();
+        }
+        if let Some(v) = boot.get("tick_source").and_then(toml::Value::as_str) {
+            snap.tick_source = v.to_owned();
+        }
+        if let Some(v) = boot
+            .get("stage1_fallback_seconds")
+            .and_then(toml::Value::as_integer)
+        {
+            snap.stage1_fallback_seconds = v;
+        }
+    }
+    if let Some(fx) = val.get("fablex") {
+        if let Some(v) = fx.get("recon").and_then(toml::Value::as_bool) {
+            snap.recon = v;
+        }
+    }
+    if let Some(lua) = val.get("lua") {
+        if let Some(v) = lua.get("frame_budget_ms").and_then(toml_as_f64) {
+            snap.lua_frame_budget_ms = v;
+        }
+        if let Some(v) = lua.get("slow_mod_ms").and_then(toml_as_f64) {
+            snap.lua_slow_mod_ms = v;
+        }
+        if let Some(v) = lua.get("throttle_slow_mods").and_then(toml::Value::as_bool) {
+            snap.lua_throttle_slow_mods = v;
+        }
+    }
+    if let Some(dev) = val.get("dev") {
+        if let Some(v) = dev.get("hot_reload").and_then(toml::Value::as_bool) {
+            snap.dev_hot_reload = v;
+        }
+    }
+    snap
+}
+
+fn toml_as_f64(v: &toml::Value) -> Option<f64> {
+    v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
+}
+
+fn write_core_setting_atomic(
+    mods_dir: &Path,
+    section: &str,
+    key: &str,
+    value: &Value,
+) -> Result<(), String> {
+    let allowed = matches!(
+        (section, key),
+        (
+            "ui",
+            "ui_scale"
+                | "font_size"
+                | "locale"
+                | "console_enabled"
+                | "explorer_enabled"
+                | "gamepad_menu_chord"
+                | "persist_layout"
+        ) | (
+            "boot",
+            "safe_mode" | "tick_source" | "stage1_fallback_seconds"
+        ) | ("fablex", "recon")
+            | (
+                "lua",
+                "frame_budget_ms" | "slow_mod_ms" | "throttle_slow_mods"
+            )
+            | ("dev", "hot_reload")
+    );
+    if !allowed {
+        return Err(format!(
+            "Unsupported FableExt core setting [{section}] {key}"
+        ));
+    }
+    let toml_val = toml::Value::try_from(value.clone())
+        .map_err(|e| format!("Invalid value for [{section}] {key}: {e}"))?;
+    let cfg_dir = mods_dir.join("_config");
+    fs::create_dir_all(&cfg_dir).map_err(|e| format!("create {}: {e}", cfg_dir.display()))?;
+    let cfg_path = cfg_dir.join("fablex.toml");
+    let mut root: toml::Table = fs::read_to_string(&cfg_path)
+        .ok()
+        .and_then(|raw| toml::from_str::<toml::Table>(&raw).ok())
+        .unwrap_or_default();
+    let table_entry = root
+        .entry(section.to_owned())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    if !table_entry.is_table() {
+        *table_entry = toml::Value::Table(toml::Table::new());
+    }
+    if let Some(tbl) = table_entry.as_table_mut() {
+        tbl.insert(key.to_owned(), toml_val);
+    }
+    let rendered = toml::to_string_pretty(&root).map_err(|e| format!("encode fablex.toml: {e}"))?;
+    let tmp = cfg_dir.join(format!("fablex.toml.{}.tmp", std::process::id()));
+    fs::write(&tmp, rendered.as_bytes()).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    if let Err(err) = fs::rename(&tmp, &cfg_path) {
+        let _ = fs::remove_file(&cfg_path);
+        fs::rename(&tmp, &cfg_path).map_err(|e2| {
+            let _ = fs::remove_file(&tmp);
+            format!("replace {}: {err}; retry: {e2}", cfg_path.display())
+        })?;
+    }
+    Ok(())
 }
 
 impl SettingsBackend for StageSettingsBackend {
@@ -333,6 +486,10 @@ impl SettingsBackend for StageSettingsBackend {
                     codes,
                     has_lua,
                     disabled_next_boot: disabled_next.contains(&item.mod_id),
+                    load_order_index: item.load_order_index,
+                    tier_summary: item.tier_summary.clone(),
+                    trust_level: item.trust_level.clone(),
+                    conflicts: item.conflicts.clone(),
                 }
             })
             .collect()
@@ -343,9 +500,80 @@ impl SettingsBackend for StageSettingsBackend {
     }
 
     fn mod_profiler(&self) -> Option<fablex_settings_menu::ModProfilerSnapshot> {
-        Some(fablex_settings_menu::profiler_snapshot_from_host(
-            &self.script_host,
-        ))
+        let mut snap = fablex_settings_menu::profiler_snapshot_from_host(&self.script_host);
+        snap.startup_phases = self.startup_phases.clone();
+        if let Some(ref timings_map) = self.native_timings {
+            let native_states = self
+                .native_states
+                .as_ref()
+                .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                .unwrap_or_default();
+            let guard = timings_map.lock().unwrap_or_else(|e| e.into_inner());
+            for (mod_id, st) in guard.iter() {
+                let status = match native_states.get(mod_id).copied() {
+                    Some(SupervisorState::Quarantined) => ModStatusKind::Quarantined,
+                    Some(SupervisorState::Suspended { .. }) => ModStatusKind::Suspended,
+                    _ => ModStatusKind::Active,
+                };
+                snap.entries.push(ModProfilerEntry {
+                    mod_id: mod_id.clone(),
+                    kind: ModProfilerKind::Native,
+                    avg_ms: st.avg_ms,
+                    peak_ms: st.peak_ms,
+                    last_ms: st.last_ms,
+                    deferred: 0,
+                    max_tick_wait_frames: 0,
+                    overruns: 0,
+                    throttle_interval: 1,
+                    active_strikes: 0,
+                    suspensions: 0,
+                    status,
+                });
+            }
+            snap.entries.sort_by(|a, b| {
+                b.avg_ms
+                    .partial_cmp(&a.avg_ms)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.mod_id.cmp(&b.mod_id))
+            });
+        }
+        Some(snap)
+    }
+
+    fn has_core_settings_page(&self) -> bool {
+        true
+    }
+
+    fn core_settings(&self) -> Option<CoreSettingsSnapshot> {
+        Some(load_core_settings_snapshot(&self.mods_dir))
+    }
+
+    fn update_core_setting(&self, section: &str, key: &str, value: Value) -> Result<(), String> {
+        write_core_setting_atomic(&self.mods_dir, section, key, &value)?;
+        if section == "lua" {
+            let mut fs = self.script_host.frame_settings();
+            match key {
+                "frame_budget_ms" => {
+                    if let Some(ms) = value.as_f64().filter(|v| v.is_finite() && *v > 0.0) {
+                        fs.budget = std::time::Duration::from_micros((ms * 1000.0).round() as u64);
+                    }
+                }
+                "slow_mod_ms" => {
+                    if let Some(ms) = value.as_f64().filter(|v| v.is_finite() && *v > 0.0) {
+                        fs.slow_mod =
+                            std::time::Duration::from_micros((ms * 1000.0).round() as u64);
+                    }
+                }
+                "throttle_slow_mods" => {
+                    if let Some(b) = value.as_bool() {
+                        fs.throttle_slow_mods = b;
+                    }
+                }
+                _ => {}
+            }
+            self.script_host.set_frame_settings(fs);
+        }
+        Ok(())
     }
 
     fn reload_lua_mod(&self, mod_id: &str) -> Result<(), String> {
@@ -666,6 +894,9 @@ pub fn install_from_config(
     disabled_mods: &BTreeSet<String>,
     native_configs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
     native_states: Option<Arc<Mutex<BTreeMap<String, SupervisorState>>>>,
+    native_timings: Option<Arc<Mutex<BTreeMap<String, NativeTickStats>>>>,
+    startup_phases: Vec<StartupPhaseTiming>,
+    ui_locale: Option<&str>,
     game_build_label: String,
     notices: Arc<NoticeQueue>,
     adapter: Option<Arc<dyn PauseMenuAdapter>>,
@@ -689,6 +920,9 @@ pub fn install_from_config(
         disabled_mods,
         native_configs,
         native_states,
+        native_timings,
+        startup_phases,
+        ui_locale,
         notices,
     ));
     let outcome = match install(bridge.overlay_ui(), backend, &options, adapter) {
@@ -845,12 +1079,29 @@ step = 0.5
             boot_reason: None,
             boot_codes: Vec::new(),
             has_lua: false,
+            load_order_index: Some(1),
+            tier_summary: "Tier 3 Native".to_owned(),
+            trust_level: "native (full access)".to_owned(),
+            conflicts: Vec::new(),
         }];
         let native_configs = Arc::new(Mutex::new(BTreeMap::new()));
         let native_states = Arc::new(Mutex::new(BTreeMap::from([(
             "native_tweaks".to_owned(),
             SupervisorState::Suspended { until_frame: 120 },
         )])));
+        let native_timings = Arc::new(Mutex::new(BTreeMap::from([(
+            "native_tweaks".to_owned(),
+            NativeTickStats {
+                avg_ms: 0.42,
+                peak_ms: 0.90,
+                last_ms: 0.35,
+                calls: 5,
+            },
+        )])));
+        let startup_phases = vec![StartupPhaseTiming {
+            name: "Stage 0: total".to_owned(),
+            duration_ms: 12.5,
+        }];
 
         let backend = StageSettingsBackend::new(
             mods_dir.clone(),
@@ -861,6 +1112,9 @@ step = 0.5
             &BTreeSet::new(),
             Some(Arc::clone(&native_configs)),
             Some(Arc::clone(&native_states)),
+            Some(Arc::clone(&native_timings)),
+            startup_phases,
+            None,
             Arc::new(NoticeQueue::new()),
         );
 
@@ -889,10 +1143,30 @@ step = 0.5
         assert_eq!(seen_events.lock().unwrap()[0]["mod_id"], "native_tweaks");
         assert_eq!(seen_events.lock().unwrap()[0]["key"], "general.multiplier");
 
-        // Native plugin supervisor state is reflected in Mod Status!
+        // Native plugin supervisor state & rich fields reflected in Mod Status!
         let statuses = backend.mod_statuses();
         assert_eq!(statuses[0].status, ModStatusKind::Suspended);
         assert_eq!(statuses[0].codes, vec!["FX-W430"]);
+        assert_eq!(statuses[0].load_order_index, Some(1));
+        assert_eq!(statuses[0].tier_summary, "Tier 3 Native");
+
+        // Native timings and startup phases reflected in Mod Profiler!
+        let prof = backend.mod_profiler().expect("profiler snapshot");
+        assert_eq!(prof.startup_phases.len(), 1);
+        assert_eq!(prof.entries.len(), 1);
+        assert_eq!(prof.entries[0].kind, ModProfilerKind::Native);
+        assert!((prof.entries[0].avg_ms - 0.42).abs() < 1e-6);
+
+        // FableExt Settings editor updates `_config/fablex.toml` atomically & updates live [lua] budget.
+        backend
+            .update_core_setting("lua", "frame_budget_ms", json!(4.5))
+            .expect("update lua budget");
+        let core = backend.core_settings().expect("core settings");
+        assert!((core.lua_frame_budget_ms - 4.5).abs() < 1e-6);
+        assert_eq!(
+            script_host.frame_settings().budget,
+            std::time::Duration::from_micros(4500)
+        );
 
         native_states
             .lock()

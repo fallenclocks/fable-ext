@@ -7,13 +7,33 @@
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 
 use fablex_addrlib::{IdKind, IdTable};
+use serde::Serialize;
 
 use crate::cli::CodegenArgs;
 
-/// Executes `fablex codegen [--out-dir <sdk-types>] [--id-table <fablex-ids.json>] [--check]`.
-pub fn execute(args: &CodegenArgs) -> Result<(), String> {
+#[derive(Debug, Serialize)]
+struct CodegenFileSummary {
+    path: String,
+    bytes: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct CodegenReport {
+    schema: &'static str,
+    mode: &'static str,
+    ok: bool,
+    out_dir: String,
+    id_count: usize,
+    files: Vec<CodegenFileSummary>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    drift: Vec<String>,
+}
+
+/// Executes `fablex codegen [--out-dir <sdk-types>] [--id-table <fablex-ids.json>] [--check] [--json]`.
+pub fn execute(args: &CodegenArgs) -> Result<ExitCode, String> {
     let abi_dir = locate_fablex_abi_dir()?;
     let out_dir = args.out_dir.clone().unwrap_or_else(default_sdk_types_dir);
     let id_table_path = args.id_table.clone().unwrap_or_else(default_id_table_path);
@@ -32,6 +52,33 @@ pub fn execute(args: &CodegenArgs) -> Result<(), String> {
     let ids_h_path = out_dir.join("fablex_ids.h");
     let ids_rs_path = out_dir.join("fablex_ids.rs");
 
+    let file_summaries = vec![
+        CodegenFileSummary {
+            path: header_path.display().to_string(),
+            bytes: header_text.len(),
+        },
+        CodegenFileSummary {
+            path: lua_path.display().to_string(),
+            bytes: lua_stubs.len(),
+        },
+        CodegenFileSummary {
+            path: json_path.display().to_string(),
+            bytes: api_json.len(),
+        },
+        CodegenFileSummary {
+            path: ids_lua_path.display().to_string(),
+            bytes: catalogue.lua.len(),
+        },
+        CodegenFileSummary {
+            path: ids_h_path.display().to_string(),
+            bytes: catalogue.c_header.len(),
+        },
+        CodegenFileSummary {
+            path: ids_rs_path.display().to_string(),
+            bytes: catalogue.rust.len(),
+        },
+    ];
+
     if args.check {
         let mut drift_errors = Vec::new();
         check_file_exact(&header_path, header_text.as_bytes(), &mut drift_errors);
@@ -45,7 +92,29 @@ pub fn execute(args: &CodegenArgs) -> Result<(), String> {
         );
         check_file_exact(&ids_rs_path, catalogue.rust.as_bytes(), &mut drift_errors);
 
-        if !drift_errors.is_empty() {
+        let ok = drift_errors.is_empty();
+        if args.json {
+            let report = CodegenReport {
+                schema: "fablex.codegen/1",
+                mode: "check",
+                ok,
+                out_dir: out_dir.display().to_string(),
+                id_count: id_table.ids.len(),
+                files: file_summaries,
+                drift: drift_errors,
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            return Ok(if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            });
+        }
+
+        if !ok {
             return Err(format!(
                 "codegen drift detected:\n{}",
                 drift_errors.join("\n")
@@ -61,7 +130,7 @@ pub fn execute(args: &CodegenArgs) -> Result<(), String> {
             ids_h_path.display(),
             ids_rs_path.display(),
         );
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     }
 
     fs::create_dir_all(&out_dir)
@@ -77,20 +146,36 @@ pub fn execute(args: &CodegenArgs) -> Result<(), String> {
         fs::write(path, bytes).map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
     }
 
-    println!(
-        "Generated {} ({} bytes), {} ({} bytes), {} ({} bytes) and {} ID catalogue entries ({}, {}, {}).",
-        header_path.display(),
-        header_text.len(),
-        lua_path.display(),
-        lua_stubs.len(),
-        json_path.display(),
-        api_json.len(),
-        id_table.ids.len(),
-        ids_lua_path.display(),
-        ids_h_path.display(),
-        ids_rs_path.display(),
-    );
-    Ok(())
+    if args.json {
+        let report = CodegenReport {
+            schema: "fablex.codegen/1",
+            mode: "generate",
+            ok: true,
+            out_dir: out_dir.display().to_string(),
+            id_count: id_table.ids.len(),
+            files: file_summaries,
+            drift: Vec::new(),
+        };
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!(
+            "Generated {} ({} bytes), {} ({} bytes), {} ({} bytes) and {} ID catalogue entries ({}, {}, {}).",
+            header_path.display(),
+            header_text.len(),
+            lua_path.display(),
+            lua_stubs.len(),
+            json_path.display(),
+            api_json.len(),
+            id_table.ids.len(),
+            ids_lua_path.display(),
+            ids_h_path.display(),
+            ids_rs_path.display(),
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Generated LuaLS, C/C++, and Rust ID catalogue outputs built from an [`IdTable`].

@@ -498,6 +498,131 @@ impl Console {
         }
     }
 
+    /// Loads previously saved console command history from `path` (one command per line).
+    pub fn load_history_file(&mut self, path: &std::path::Path) {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return;
+        };
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && trimmed.len() <= MAX_INPUT_BYTES {
+                self.remember(trimmed);
+            }
+        }
+    }
+
+    /// Atomically saves the current console command history to `path` (one command per line).
+    pub fn save_history_file(&self, path: &std::path::Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut buf = String::new();
+        for line in &self.history {
+            let clean = line.replace(['\r', '\n'], " ");
+            if !clean.trim().is_empty() {
+                buf.push_str(clean.trim());
+                buf.push('\n');
+            }
+        }
+        let tmp = path.with_extension("txt.tmp");
+        if std::fs::write(&tmp, buf.as_bytes()).is_ok() && std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::write(path, buf.as_bytes());
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// Computes a Tab-completion replacement for `input` (commands, `fablex.*` namespaces,
+    /// and loaded `mod_id`s for `reload`/`run`), returning `None` when nothing matches.
+    #[must_use]
+    pub fn complete(&self, input: &str) -> Option<String> {
+        const COMMANDS: &[(&str, bool)] = &[
+            ("actor", true),
+            ("clear", false),
+            ("help", false),
+            ("ids", true),
+            ("inspect", true),
+            ("lua", true),
+            ("mark", true),
+            ("mods", false),
+            ("perf", false),
+            ("reload", true),
+            ("run", true),
+            ("trace", true),
+            ("type", true),
+            ("types", true),
+        ];
+        const LUA_PREFIXES: &[&str] = &[
+            "fablex.act.",
+            "fablex.addr.",
+            "fablex.config.",
+            "fablex.content.",
+            "fablex.contracts.",
+            "fablex.cosave.",
+            "fablex.events.",
+            "fablex.interop.",
+            "fablex.leases.",
+            "fablex.log.",
+            "fablex.morphs.",
+            "fablex.pipelines.",
+            "fablex.quests.",
+            "fablex.spatial.",
+            "fablex.ui.",
+        ];
+
+        let trimmed = input.trim_start();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some((cmd, rest)) = trimmed.split_once(char::is_whitespace) {
+            if matches!(cmd, "reload" | "run") && !rest.trim_start().contains(char::is_whitespace) {
+                let prefix = rest.trim_start();
+                let mut candidates: Vec<String> = self
+                    .host
+                    .loaded_mod_ids()
+                    .into_iter()
+                    .filter(|id| id.starts_with(prefix))
+                    .collect();
+                candidates.sort();
+                let completed = common_completion(&candidates)?;
+                let suffix = if candidates.len() == 1 && cmd == "run" {
+                    " "
+                } else {
+                    ""
+                };
+                return Some(format!("{cmd} {completed}{suffix}"));
+            }
+            return None;
+        }
+
+        if trimmed.starts_with("fablex.") {
+            let candidates: Vec<String> = LUA_PREFIXES
+                .iter()
+                .filter(|p| p.starts_with(trimmed))
+                .map(|s| (*s).to_owned())
+                .collect();
+            return common_completion(&candidates);
+        }
+
+        let matches: Vec<(&str, bool)> = COMMANDS
+            .iter()
+            .copied()
+            .filter(|(c, _)| c.starts_with(trimmed))
+            .collect();
+        if matches.is_empty() {
+            return None;
+        }
+        if matches.len() == 1 {
+            let (name, takes_arg) = matches[0];
+            return Some(if takes_arg {
+                format!("{name} ")
+            } else {
+                name.to_owned()
+            });
+        }
+        let names: Vec<String> = matches.iter().map(|(c, _)| (*c).to_owned()).collect();
+        common_completion(&names)
+    }
+
     fn remember(&mut self, input: &str) {
         self.history_pos = None;
         self.draft.clear();
@@ -1037,6 +1162,24 @@ fn split_word(s: &str) -> (&str, &str) {
         Some((w, rest)) => (w, rest.trim_start()),
         None => (s, ""),
     }
+}
+
+fn common_completion(candidates: &[String]) -> Option<String> {
+    let first = candidates.first()?;
+    let mut prefix = first.as_str();
+    for c in &candidates[1..] {
+        let len = prefix
+            .char_indices()
+            .zip(c.chars())
+            .take_while(|((_, a), b)| a == b)
+            .last()
+            .map_or(0, |((idx, ch), _)| idx + ch.len_utf8());
+        prefix = &prefix[..len];
+        if prefix.is_empty() {
+            return None;
+        }
+    }
+    Some(prefix.to_owned())
 }
 
 /// Human-readable lines for `actor explain` (sections for registries that do not exist yet

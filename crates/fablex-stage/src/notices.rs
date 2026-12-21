@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fablex_bridge_api::{FableUiBridge, OverlayUiRegistry, UiDrawCallback, UiPanelHandle};
 use serde::Serialize;
@@ -18,6 +19,14 @@ pub const MAX_ACTIVE_NOTICES: usize = 8;
 pub const MAX_NOTICE_HISTORY: usize = 64;
 /// Default display duration in frames (~6 seconds at 60 FPS).
 pub const DEFAULT_NOTICE_TTL_FRAMES: u64 = 360;
+/// Default wall-clock display duration in seconds (independent of framerate).
+pub const DEFAULT_NOTICE_TTL_SECS: u64 = 6;
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
 
 /// Severity level of a [`CoreNotice`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -59,8 +68,18 @@ pub struct CoreNotice {
     pub message: String,
     /// Frame number when the notice was created.
     pub frame: u64,
-    /// Frame number after which the notice stops being drawn on the overlay.
+    /// Frame number after which the notice stops being drawn on the overlay (`u64::MAX` when purely wall-clock timed).
     pub expires_at_frame: u64,
+    /// Wall-clock Unix timestamp (ms) when the notice was created.
+    pub created_at_unix_ms: u64,
+    /// Wall-clock Unix timestamp (ms) after which the notice stops being drawn on the overlay.
+    pub expires_at_unix_ms: u64,
+}
+
+impl CoreNotice {
+    fn is_live(&self, frame: u64, now_ms: u64) -> bool {
+        frame <= self.expires_at_frame && now_ms <= self.expires_at_unix_ms
+    }
 }
 
 #[derive(Debug, Default)]
@@ -94,8 +113,9 @@ impl NoticeQueue {
     /// Updates the current frame counter and prunes expired overlay notices.
     pub fn set_frame(&self, frame: u64) {
         self.current_frame.store(frame, Ordering::Release);
+        let now_ms = now_unix_ms();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.active.retain(|n| frame <= n.expires_at_frame);
+        guard.active.retain(|n| n.is_live(frame, now_ms));
     }
 
     /// Returns the most recently reported frame number.
@@ -104,7 +124,7 @@ impl NoticeQueue {
         self.current_frame.load(Ordering::Acquire)
     }
 
-    /// Pushes a notice with [`DEFAULT_NOTICE_TTL_FRAMES`], logging it unconditionally.
+    /// Pushes a notice with [`DEFAULT_NOTICE_TTL_SECS`] wall-clock duration, logging it unconditionally.
     pub fn push(
         &self,
         code: impl Into<String>,
@@ -113,17 +133,18 @@ impl NoticeQueue {
         message: impl Into<String>,
         frame: u64,
     ) -> CoreNotice {
-        self.push_with_ttl(
+        self.push_inner(
             code,
             mod_id,
             severity,
             message,
             frame,
-            DEFAULT_NOTICE_TTL_FRAMES,
+            frame.saturating_add(DEFAULT_NOTICE_TTL_FRAMES),
+            Duration::from_secs(DEFAULT_NOTICE_TTL_SECS),
         )
     }
 
-    /// Pushes a notice with an explicit frame TTL, logging it unconditionally.
+    /// Pushes a notice with an explicit frame TTL (and scaled wall-clock cap), logging it unconditionally.
     pub fn push_with_ttl(
         &self,
         code: impl Into<String>,
@@ -133,7 +154,46 @@ impl NoticeQueue {
         frame: u64,
         ttl_frames: u64,
     ) -> CoreNotice {
+        let ttl_ms = ttl_frames.saturating_mul(1000).div_ceil(60).max(1_000);
+        self.push_inner(
+            code,
+            mod_id,
+            severity,
+            message,
+            frame,
+            frame.saturating_add(ttl_frames.max(1)),
+            Duration::from_millis(ttl_ms),
+        )
+    }
+
+    /// Pushes a notice timed strictly by wall-clock `duration` (framerate-independent, so 30 FPS
+    /// and 240 FPS players see the notice for the same real-world duration).
+    pub fn push_with_duration(
+        &self,
+        code: impl Into<String>,
+        mod_id: Option<String>,
+        severity: NoticeSeverity,
+        message: impl Into<String>,
+        frame: u64,
+        duration: Duration,
+    ) -> CoreNotice {
+        self.push_inner(code, mod_id, severity, message, frame, u64::MAX, duration)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_inner(
+        &self,
+        code: impl Into<String>,
+        mod_id: Option<String>,
+        severity: NoticeSeverity,
+        message: impl Into<String>,
+        frame: u64,
+        expires_at_frame: u64,
+        duration: Duration,
+    ) -> CoreNotice {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let created_at_unix_ms = now_unix_ms();
+        let ttl_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
         let notice = CoreNotice {
             id,
             code: code.into(),
@@ -141,7 +201,9 @@ impl NoticeQueue {
             severity,
             message: message.into(),
             frame,
-            expires_at_frame: frame.saturating_add(ttl_frames.max(1)),
+            expires_at_frame,
+            created_at_unix_ms,
+            expires_at_unix_ms: created_at_unix_ms.saturating_add(ttl_ms),
         };
         match notice.severity {
             NoticeSeverity::Info => {
@@ -184,11 +246,12 @@ impl NoticeQueue {
         notice
     }
 
-    /// Returns all currently active notices at `frame`.
+    /// Returns all currently active notices at `frame` and the current wall-clock time.
     #[must_use]
     pub fn visible_at(&self, frame: u64) -> Vec<CoreNotice> {
+        let now_ms = now_unix_ms();
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.active.retain(|n| frame <= n.expires_at_frame);
+        guard.active.retain(|n| n.is_live(frame, now_ms));
         guard.active.iter().cloned().collect()
     }
 
@@ -223,5 +286,27 @@ impl NoticeQueue {
             }
         });
         overlay.register_panel("fablex.notices", "FableExt Notices", cb)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wall_clock_duration_notices_survive_high_fps_and_expire_by_time() {
+        let q = NoticeQueue::new();
+        q.push_with_duration(
+            "FX-W080",
+            None,
+            NoticeSeverity::Warn,
+            "boot loop guarded",
+            0,
+            Duration::from_millis(60),
+        );
+        // At 240 FPS (frame 1000), the notice is still visible within its wall-clock window.
+        assert_eq!(q.visible_at(1_000).len(), 1);
+        std::thread::sleep(Duration::from_millis(75));
+        assert!(q.visible_at(1_000).is_empty());
     }
 }

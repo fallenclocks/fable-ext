@@ -135,7 +135,9 @@ pub fn execute(args: &MeshArgs) -> Result<ExitCode, String> {
             entry,
             out,
             skeleton_only,
-        } => run_export(file, entry.as_deref(), out, *skeleton_only).map(|()| ExitCode::SUCCESS),
+            json,
+        } => run_export(file, entry.as_deref(), out, *skeleton_only, *json)
+            .map(|()| ExitCode::SUCCESS),
         MeshCommand::Layouts { json } => {
             if *json {
                 let v: Vec<Value> = layout::LAYOUTS
@@ -314,6 +316,7 @@ fn run_export(
     entry: Option<&str>,
     out: &Path,
     skeleton_only: bool,
+    json: bool,
 ) -> Result<(), String> {
     let bytes = read_input(file, entry)?;
     let bundle = GrubBundle::parse(&bytes)
@@ -332,17 +335,35 @@ fn run_export(
     }
     pipeline::write_gltf(&model, out, ExportOptions { skeleton_only })?;
     let bones = model.skeleton.as_ref().map_or(0, |s| s.bones.len());
-    if skeleton_only {
-        println!("Wrote {} ({bones} bones).", out.display());
-    } else {
+    if json {
+        let payload = serde_json::json!({
+            "schema": "fablex.mesh-export/1",
+            "ok": true,
+            "input": file.display().to_string(),
+            "entry": entry,
+            "out": out.display().to_string(),
+            "skeleton_only": skeleton_only,
+            "parts": if skeleton_only { 0 } else { model.meshes.len() },
+            "bones": bones,
+            "morph_targets": if skeleton_only { 0 } else { model.morph_targets.len() },
+        });
         println!(
-            "Wrote {} ({} parts, {bones} bones, {} morph targets).",
-            out.display(),
-            model.meshes.len(),
-            model.morph_targets.len()
+            "{}",
+            serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
         );
+    } else {
+        if skeleton_only {
+            println!("Wrote {} ({bones} bones).", out.display());
+        } else {
+            println!(
+                "Wrote {} ({} parts, {bones} bones, {} morph targets).",
+                out.display(),
+                model.meshes.len(),
+                model.morph_targets.len()
+            );
+        }
+        println!("Keep it on this machine: exported game meshes must not be shared or shipped.");
     }
-    println!("Keep it on this machine: exported game meshes must not be shared or shipped.");
     Ok(())
 }
 

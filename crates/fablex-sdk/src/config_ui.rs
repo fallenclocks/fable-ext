@@ -237,8 +237,74 @@ pub struct ConfigUiDocument {
     /// Optional menu title.
     #[serde(default)]
     pub title: Option<String>,
+    /// Optional BCP-47 base locale for strings written directly in `config.ui.toml` (e.g. `"en"`).
+    #[serde(default)]
+    pub default_locale: Option<String>,
     /// Pages in display order.
     pub pages: Vec<Page>,
+}
+
+/// Optional localized text overrides loaded from `<mod_dir>/locales/<lang>.toml` (`#285`).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ConfigUiLocale {
+    /// Localized document title.
+    pub title: Option<String>,
+    /// Localized page headings/descriptions keyed by `page.id`.
+    pub pages: std::collections::BTreeMap<String, LocalizedGroupText>,
+    /// Localized section headings/descriptions keyed by `"<page_id>.<section_id>"` or `"<section_id>"`.
+    pub sections: std::collections::BTreeMap<String, LocalizedGroupText>,
+    /// Localized setting labels, tooltips, and enum option labels keyed by setting `key`.
+    pub settings: std::collections::BTreeMap<String, LocalizedSettingText>,
+}
+
+/// Localized label and description for a page or section.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct LocalizedGroupText {
+    /// Override heading label.
+    pub label: Option<String>,
+    /// Override description text.
+    pub description: Option<String>,
+}
+
+/// Localized label, tooltip, and enum option labels for a setting.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct LocalizedSettingText {
+    /// Override setting label.
+    pub label: Option<String>,
+    /// Override hover tooltip.
+    pub tooltip: Option<String>,
+    /// Override enum option labels keyed by option `value`.
+    pub options: std::collections::BTreeMap<String, String>,
+}
+
+/// Sanitizes a BCP-47 locale tag (`"fr-FR"`, `"de"`, `"zh_CN"`) and returns candidate file stems
+/// in fallback order (exact tag first, then primary language subtag). Rejects path separators.
+#[must_use]
+pub fn locale_candidates(locale: &str) -> Vec<String> {
+    let trimmed = locale.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 32
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Vec::new();
+    }
+    let normalized = trimmed.replace('_', "-");
+    let mut out = vec![normalized.clone()];
+    let lower = normalized.to_ascii_lowercase();
+    if lower != normalized {
+        out.push(lower.clone());
+    }
+    if let Some((lang, _)) = lower.split_once('-') {
+        if !lang.is_empty() && !out.iter().any(|s| s == lang) {
+            out.push(lang.to_owned());
+        }
+    }
+    out
 }
 
 impl ConfigUiDocument {
@@ -253,6 +319,109 @@ impl ConfigUiDocument {
             .as_deref()
             .map(Self::from_toml_str)
             .transpose()
+    }
+
+    /// Loads `<mod_dir>/config.ui.toml` and overlays `<mod_dir>/locales/<lang>.toml` when `locale`
+    /// is specified and a matching locale file exists.
+    pub fn load_localized(
+        mod_dir: &Path,
+        locale: Option<&str>,
+    ) -> Result<Option<Self>, ConfigUiError> {
+        let Some(mut doc) = Self::load(mod_dir)? else {
+            return Ok(None);
+        };
+        if let Some(lang) = locale.map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = doc.apply_locale_dir(mod_dir, lang);
+        }
+        Ok(Some(doc))
+    }
+
+    /// Applies an already-parsed [`ConfigUiLocale`] overlay in place.
+    pub fn apply_locale(&mut self, locale: &ConfigUiLocale) {
+        if let Some(ref title) = locale.title {
+            if !title.trim().is_empty() {
+                self.title = Some(title.clone());
+            }
+        }
+        for page in &mut self.pages {
+            if let Some(lp) = locale.pages.get(&page.id) {
+                if let Some(ref label) = lp.label {
+                    if !label.trim().is_empty() {
+                        page.label = label.clone();
+                    }
+                }
+                if let Some(ref desc) = lp.description {
+                    if !desc.trim().is_empty() {
+                        page.description = Some(desc.clone());
+                    }
+                }
+            }
+            for section in &mut page.sections {
+                let qualified = format!("{}.{}", page.id, section.id);
+                if let Some(ls) = locale
+                    .sections
+                    .get(&qualified)
+                    .or_else(|| locale.sections.get(&section.id))
+                {
+                    if let Some(ref label) = ls.label {
+                        if !label.trim().is_empty() {
+                            section.label = label.clone();
+                        }
+                    }
+                    if let Some(ref desc) = ls.description {
+                        if !desc.trim().is_empty() {
+                            section.description = Some(desc.clone());
+                        }
+                    }
+                }
+                for setting in &mut section.settings {
+                    if let Some(lset) = locale.settings.get(&setting.key) {
+                        if let Some(ref label) = lset.label {
+                            if !label.trim().is_empty() {
+                                setting.label = label.clone();
+                            }
+                        }
+                        if let Some(ref tip) = lset.tooltip {
+                            if !tip.trim().is_empty() {
+                                setting.tooltip = Some(tip.clone());
+                            }
+                        }
+                        if let SettingKind::Enum { ref mut options } = setting.kind {
+                            for opt in options {
+                                if let Some(lbl) = lset.options.get(&opt.value) {
+                                    if !lbl.trim().is_empty() {
+                                        opt.label = lbl.clone();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Searches `<mod_dir>/locales/` for a translation file matching `locale` (e.g. `fr-FR.toml`
+    /// then `fr.toml`) and applies it in place. Returns `true` when a translation file was applied.
+    pub fn apply_locale_dir(&mut self, mod_dir: &Path, locale: &str) -> bool {
+        let locales_dir = mod_dir.join("locales");
+        if !locales_dir.is_dir() {
+            return false;
+        }
+        for stem in locale_candidates(locale) {
+            let candidate = locales_dir.join(format!("{stem}.toml"));
+            let Ok(bytes) = read_file_bounded(&candidate, MAX_CONFIG_FILE_BYTES) else {
+                continue;
+            };
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            if let Ok(parsed) = toml::from_str::<ConfigUiLocale>(&text) {
+                self.apply_locale(&parsed);
+                return true;
+            }
+        }
+        false
     }
 
     /// Reads the original UI source under the runtime size limit for schema validation.
@@ -877,5 +1046,48 @@ label = "Toggle"
             ConfigUiDocument::load(tmp.path()),
             Err(ConfigUiError::Parse(_))
         ));
+    }
+
+    #[test]
+    fn i18n_locale_overlay_applies_and_rejects_traversal() {
+        assert!(locale_candidates("../etc").is_empty());
+        assert!(locale_candidates("en/fr").is_empty());
+        assert_eq!(locale_candidates("fr_FR"), vec!["fr-FR", "fr-fr", "fr"]);
+
+        let tmp = tempfile::tempdir().expect("tmp");
+        std::fs::write(tmp.path().join(CONFIG_UI_FILE_NAME), SAMPLE).expect("ui");
+        std::fs::create_dir_all(tmp.path().join("locales")).expect("locales");
+        std::fs::write(
+            tmp.path().join("locales/fr.toml"),
+            r#"
+title = "Parametres Economie"
+[pages.main]
+label = "Principal (FR)"
+[sections."main.general"]
+label = "General (FR)"
+[settings."ui.mode"]
+label = "Mode (FR)"
+tooltip = "Choisissez un mode"
+[settings."ui.mode".options]
+a = "Option A (FR)"
+"#,
+        )
+        .expect("fr");
+
+        let localized = ConfigUiDocument::load_localized(tmp.path(), Some("fr-CA"))
+            .expect("ok")
+            .expect("doc");
+        assert_eq!(localized.title.as_deref(), Some("Parametres Economie"));
+        assert_eq!(localized.pages[0].label, "Principal (FR)");
+        assert_eq!(localized.pages[0].sections[0].label, "General (FR)");
+        let mode_setting = localized.setting("ui.mode").expect("ui.mode");
+        assert_eq!(mode_setting.label, "Mode (FR)");
+        assert_eq!(mode_setting.tooltip.as_deref(), Some("Choisissez un mode"));
+        if let SettingKind::Enum { options } = &mode_setting.kind {
+            assert_eq!(options[0].label, "Option A (FR)");
+            assert_eq!(options[1].label, "B");
+        } else {
+            panic!("expected enum");
+        }
     }
 }

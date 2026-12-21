@@ -17,8 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::cli::{LockArgs, LockCommand};
-use crate::commands::check::collect_files_sorted;
-use crate::commands::pack::should_exclude_relative;
+use crate::commands::check::{collect_files_sorted, should_exclude_relative};
 
 /// Schema version tag written into `fablex.lock.json`.
 pub const LOCKFILE_SCHEMA: &str = "fablex.lockfile/1";

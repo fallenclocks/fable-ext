@@ -10,6 +10,7 @@ pub mod multiplexer;
 pub mod overlay_fonts;
 #[cfg(windows)]
 pub mod overlay_imgui;
+pub mod overlay_layout;
 
 /// ImGui allows one context per process: tests that create one hold this lock.
 #[cfg(all(test, windows))]
@@ -27,7 +28,8 @@ pub use build_id::{
     gating_build_string, probe_build_identity, probe_current_process, BuildIdentity,
 };
 pub use config::{
-    detect_safe_mode_from_env_and_args, emit_safe_mode_fx_e310, BridgeConfig, FX_E310_CODE,
+    detect_safe_mode_from_env_and_args, emit_safe_mode_fx_e310, BridgeConfig, OverlayUiConfig,
+    FX_E310_CODE,
 };
 pub use dxgi_classify::{
     classify_dxgi_format, default_colorspace_for_mode, dxgi_colorspaces, dxgi_formats,

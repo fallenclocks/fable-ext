@@ -53,8 +53,8 @@ pub use config_path::{
     changed_leaf_keys, diff_against_defaults, get_dotted, set_dotted, ConfigPathError,
 };
 pub use config_ui::{
-    ConfigUiDocument, ConfigUiError, ConfigUiIssue, ConfigValueError, Setting, SettingKind,
-    CONFIG_UI_FILE_NAME, CONFIG_UI_SCHEMA_VERSION,
+    locale_candidates, ConfigUiDocument, ConfigUiError, ConfigUiIssue, ConfigUiLocale,
+    ConfigValueError, Setting, SettingKind, CONFIG_UI_FILE_NAME, CONFIG_UI_SCHEMA_VERSION,
 };
 pub use cosave::{
     cosave_path_for_save, crc32_ieee, validate_cosave_slug, validate_namespaced_key, ActorCoSave,

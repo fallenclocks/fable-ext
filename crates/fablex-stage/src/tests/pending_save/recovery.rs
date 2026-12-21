@@ -23,8 +23,10 @@ fn boot(mods: &Path, core: &str, mode: &str, config: &str) {
     ).unwrap();
     bootstrap_runtime_with_dir(Some(mods)).unwrap();
     if mode == "off" {
-        // A completed frame distinguishes a clean launch from a boot loop.
-        tick();
+        // Completed healthy frames distinguish a clean launch from a boot loop.
+        for _ in 0..crate::boot_state::BOOT_HEALTHY_FRAMES {
+            tick();
+        }
     }
     let record = crate::boot_state::read_last_boot(mods).unwrap();
     assert_eq!(

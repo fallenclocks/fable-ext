@@ -160,7 +160,7 @@ def test_load_order_rejects_bad_timestamps_generators_and_priorities(
         ("bad-ts-word", make_load_order([valid_mod], generated_at="not-a-timestamp")),
         ("bad-ts-date-only", make_load_order([valid_mod], generated_at="2026-12-09")),
         ("bad-ts-calendar", make_load_order([valid_mod], generated_at="2026-13-45T99:99:99Z")),
-        ("bad-generator", make_load_order([valid_mod], generated_by="vortex")),
+        ("bad-generator", make_load_order([valid_mod], generated_by="unknown-manager")),
         ("negative-priority", make_load_order([{**valid_mod, "priority": -1}])),
         ("string-enabled", make_load_order([{**valid_mod, "enabled": "true"}])),
         ("traversal-mod_id", make_load_order([{**valid_mod, "mod_id": "../bad"}])),
@@ -179,6 +179,8 @@ def test_load_order_rejects_bad_timestamps_generators_and_priorities(
 def test_load_order_empty_mods_array_boundary(load_order_schema: dict[str, Any]) -> None:
     empty = make_load_order([], generated_by="standalone")
     assert_valid(empty, load_order_schema, "empty-load-order")
+    vortex = make_load_order([], generated_by="vortex")
+    assert_valid(vortex, load_order_schema, "vortex-load-order")
 
 
 @pytest.mark.tier2

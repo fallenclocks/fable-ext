@@ -581,6 +581,10 @@ fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summar
                 codes: Vec::new(),
                 has_lua: true,
                 disabled_next_boot: false,
+                load_order_index: Some(1),
+                tier_summary: "Tier 2 Lua".into(),
+                trust_level: "script".into(),
+                conflicts: Vec::new(),
             },
             ModStatusEntry {
                 mod_id: "old_patch_mod".into(),
@@ -591,6 +595,10 @@ fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summar
                 codes: vec!["FX-E304".into()],
                 has_lua: false,
                 disabled_next_boot: false,
+                load_order_index: None,
+                tier_summary: "Tier 3 Native".into(),
+                trust_level: "native (full access)".into(),
+                conflicts: vec!["overrides weapons.bxml".into()],
             },
         ]),
         reloaded: Mutex::new(Vec::new()),
@@ -606,6 +614,9 @@ fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summar
     )));
     assert!(ui.drew("text:[Active]"));
     assert!(ui.drew("text:[Disabled]"));
+    assert!(ui.drew("text_disabled:#1"));
+    assert!(ui.drew("text:Tier 3 Native | trust: native (full access)"));
+    assert!(ui.drew("text:Conflict: overrides weapons.bxml"));
     assert!(
         ui.log
             .iter()
@@ -635,7 +646,8 @@ fn mod_status_page_renders_without_config_ui_and_drives_reload_toggle_and_summar
 #[test]
 fn profiler_page_renders_live_metrics_and_sorts_by_columns() {
     use fablex_settings_menu::{
-        ModProfilerEntry, ModProfilerSnapshot, ModStatusKind, ProfilerSortBy, MOD_PROFILER_ITEM_ID,
+        ModProfilerEntry, ModProfilerKind, ModProfilerSnapshot, ModStatusKind, ProfilerSortBy,
+        StartupPhaseTiming, MOD_PROFILER_ITEM_ID,
     };
 
     struct ProfilerBackend {
@@ -661,9 +673,20 @@ fn profiler_page_renders_live_metrics_and_sorts_by_columns() {
             budget_ms: 2.0,
             slow_mod_ms: 1.0,
             throttling_enabled: true,
+            startup_phases: vec![
+                StartupPhaseTiming {
+                    name: "Stage 0: preflight".into(),
+                    duration_ms: 12.4,
+                },
+                StartupPhaseTiming {
+                    name: "Stage 1: native plugins".into(),
+                    duration_ms: 4.2,
+                },
+            ],
             entries: vec![
                 ModProfilerEntry {
                     mod_id: "fast_mod".into(),
+                    kind: ModProfilerKind::Lua,
                     avg_ms: 0.12,
                     peak_ms: 0.40,
                     last_ms: 0.10,
@@ -677,6 +700,7 @@ fn profiler_page_renders_live_metrics_and_sorts_by_columns() {
                 },
                 ModProfilerEntry {
                     mod_id: "heavy_mod".into(),
+                    kind: ModProfilerKind::Native,
                     avg_ms: 1.45,
                     peak_ms: 2.80,
                     last_ms: 1.50,
@@ -690,6 +714,7 @@ fn profiler_page_renders_live_metrics_and_sorts_by_columns() {
                 },
                 ModProfilerEntry {
                     mod_id: "starved_mod".into(),
+                    kind: ModProfilerKind::Lua,
                     avg_ms: 0.25,
                     peak_ms: 0.60,
                     last_ms: 0.20,
@@ -713,6 +738,12 @@ fn profiler_page_renders_live_metrics_and_sorts_by_columns() {
     assert!(ui.drew(&format!(
         "selectable:Mod Profiler##{MOD_PROFILER_ITEM_ID} (selected)"
     )));
+    assert!(ui
+        .log
+        .iter()
+        .any(|l| l.contains("Stage 0: preflight: 12.4 ms")));
+    assert!(ui.drew("text:[Native]"));
+    assert!(ui.drew("text:[Lua]"));
     // Default sort is AvgMs descending: heavy_mod before starved_mod before fast_mod.
     let pos = |ui: &RecordingUi, id: &str| {
         ui.log
@@ -736,4 +767,75 @@ fn profiler_page_renders_live_metrics_and_sorts_by_columns() {
     menu.draw(&mut ui);
     assert!(pos(&ui, "starved_mod") < pos(&ui, "heavy_mod"));
     assert!(ui.drew("text:[Suspended]"));
+}
+
+#[test]
+fn core_settings_page_and_keybind_clear_and_escape_cancel_work() {
+    use fablex_settings_menu::{CoreSettingsSnapshot, FABLEX_SETTINGS_ITEM_ID};
+
+    struct CoreBackend {
+        updates: Mutex<Vec<(String, String, Value)>>,
+    }
+    impl SettingsBackend for CoreBackend {
+        fn mods(&self) -> Vec<fablex_script::ModSettings> {
+            Vec::new()
+        }
+        fn set(&self, _m: &str, _k: &str, _v: Value) -> Result<Value, String> {
+            Err("unused".into())
+        }
+        fn core_settings(&self) -> Option<CoreSettingsSnapshot> {
+            Some(CoreSettingsSnapshot::default())
+        }
+        fn update_core_setting(
+            &self,
+            section: &str,
+            key: &str,
+            value: Value,
+        ) -> Result<(), String> {
+            self.updates
+                .lock()
+                .unwrap()
+                .push((section.to_owned(), key.to_owned(), value));
+            Ok(())
+        }
+    }
+
+    let backend = Arc::new(CoreBackend {
+        updates: Mutex::new(Vec::new()),
+    });
+    let menu = SettingsMenu::new(Arc::clone(&backend) as Arc<dyn SettingsBackend>);
+    menu.select_mod(FABLEX_SETTINGS_ITEM_ID);
+    let mut ui = RecordingUi::new();
+    ui.toggle_checkbox("Launch-Day Recon Logging##core_recon");
+    menu.draw(&mut ui);
+    assert!(ui.drew(&format!(
+        "selectable:FableExt Settings##{FABLEX_SETTINGS_ITEM_ID} (selected)"
+    )));
+    assert_eq!(
+        *backend.updates.lock().unwrap(),
+        vec![("fablex".to_owned(), "recon".to_owned(), Value::Bool(true))]
+    );
+
+    // Keybind Clear & Escape-cancel without closing the menu.
+    let f = fixture();
+    let mut ui = RecordingUi::new();
+    ui.click("Ctrl+F8##keys.toggle");
+    f.menu.draw(&mut ui);
+    // Next frame: capturing is active, Escape suppression is requested, and Escape cancels capture.
+    ui.log.clear();
+    ui.escape_suppressed = false;
+    ui.press_chord(KeyChord::key(fablex_bridge_api::widgets::vk::ESCAPE));
+    f.menu.draw(&mut ui);
+    assert!(
+        ui.escape_suppressed,
+        "keybind capture must suppress Escape-to-close on the overlay"
+    );
+    // After Escape cancel, Ctrl+F8 stays bound; clicking Clear unbinds it to "None".
+    ui.log.clear();
+    ui.click("Clear##keys.toggle");
+    f.menu.draw(&mut ui);
+    assert_eq!(
+        f.host.mod_config("cheaty").unwrap()["keys"]["toggle"]["key"],
+        "None"
+    );
 }
