@@ -259,6 +259,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.onboarding == 'true'
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -273,6 +275,34 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+
+      - name: Set up MSVC Developer Command Prompt (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure fast linker when available (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link.exe -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = Get-Item "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C linker=lld-link" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link for faster Windows onboarding linking"
+          }
+
+      - name: Configure fast linker when available (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if command -v ld.lld >/dev/null 2>&1; then
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Using ld.lld for faster Linux onboarding linking"
+          fi
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
@@ -291,8 +321,8 @@ jobs:
 
       - name: Build fablex and the mock game (fablex-mock)
         run: |
-          cargo build -p fablex-cli
-          cargo build -p fablex-stage --features mockgame --bin fablex-mock
+          cargo build --locked -p fablex-cli
+          cargo build --locked -p fablex-stage --features mockgame --bin fablex-mock
 
       - name: Check tracked address evidence for every supported build
         if: runner.os == 'Linux'
@@ -300,8 +330,8 @@ jobs:
 
       - name: Mock game tests and Clippy (mockgame feature)
         run: |
-          cargo test -p fablex-stage --features mockgame --lib mockgame
-          cargo clippy -p fablex-stage --features mockgame --all-targets -- -D warnings
+          cargo test --locked -p fablex-stage --features mockgame --lib mockgame
+          cargo clippy --locked -p fablex-stage --features mockgame --all-targets -- -D warnings
 
       - name: Docs gallery page matches examples/gallery.toml
         if: runner.os == 'Linux'
