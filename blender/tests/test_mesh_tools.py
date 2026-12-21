@@ -161,17 +161,13 @@ def test_core_sidecar_materials_and_select_finding_bone_and_shape_key(monkeypatc
 
     mat_rna = _FakeMaterial("CloakMat", rna_path="Media/Materials/Cloak.materialbin")
     mat_custom = _FakeMaterial("BuckleMat", custom_path="Media/Materials/Buckle.materialbin")
-    shape_keys = types.SimpleNamespace(
-        key_blocks=_FakeDictList([_FakeShapeKey("Basis"), _FakeShapeKey("Muscle")])
-    )
+    shape_keys = types.SimpleNamespace(key_blocks=_FakeDictList([_FakeShapeKey("Basis"), _FakeShapeKey("Muscle")]))
     mesh = _FakeObj(
         "HeroBody",
         "MESH",
         data=types.SimpleNamespace(shape_keys=shape_keys),
         materials=[mat_rna, mat_custom],
     )
-
-    findings_list = []
 
     class _FindingsCollection(list):
         def add(self):
@@ -194,7 +190,6 @@ def test_core_sidecar_materials_and_select_finding_bone_and_shape_key(monkeypatc
         findings=_FindingsCollection(),
     )
     scene_objs = _FakeDictList([arm, mesh])
-    view_objs = types.SimpleNamespace(active=None)
     context = types.SimpleNamespace(
         mode="OBJECT",
         scene=types.SimpleNamespace(name="Scene", objects=scene_objs, fablex=settings),

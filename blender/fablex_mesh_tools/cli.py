@@ -233,13 +233,17 @@ def layout_enum_items(raw_layouts: list[dict] | None) -> list[tuple[str, str, st
         ("GAME", "Game layout", "The game's default layout (auto-selected by fablex)"),
     ]
     seen = {"GAME"}
-    source = raw_layouts if raw_layouts else [
-        {
-            "id": "synthetic-v1",
-            "summary": "Test layout: checks the whole pipeline, the game cannot load it",
-            "loads_in_game": False,
-        }
-    ]
+    source = (
+        raw_layouts
+        if raw_layouts
+        else [
+            {
+                "id": "synthetic-v1",
+                "summary": "Test layout: checks the whole pipeline, the game cannot load it",
+                "loads_in_game": False,
+            }
+        ]
+    )
     for entry in source:
         lid = str(entry.get("id", "")).strip()
         if not lid or lid in seen:
