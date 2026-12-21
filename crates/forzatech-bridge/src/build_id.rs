@@ -10,8 +10,9 @@
 //! `_runtime/cache/build_identity.json` keyed by the EXE's path, size and modified time.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use fablex_bridge_api::GameBuildInfo;
@@ -21,8 +22,26 @@ use sha2::{Digest, Sha256};
 /// `VS_FIXEDFILEINFO.dwSignature`.
 const VS_FFI_SIGNATURE: u32 = 0xFEEF_04BD;
 
+/// Maximum resource directory slice read from disk when extracting `VERSIONINFO`.
+const MAX_RSRC_READ_BYTES: usize = 64 * 1024 * 1024;
+
 /// File name of the build identity cache under `_runtime/cache/`.
 pub const BUILD_IDENTITY_CACHE_FILE: &str = "build_identity.json";
+
+#[derive(Debug, Clone)]
+struct ProcessExeMemo {
+    exe_path: PathBuf,
+    stamp: FileStamp,
+    exe_version: Option<String>,
+    sha256: Option<String>,
+}
+
+/// Process-local memo for [`probe_current_process`] keyed by `(exe_path, FileStamp)`.
+///
+/// The running executable does not change between repeated in-process test boots against fresh
+/// temp directories, so memoizing its hash and PE file version avoids reading and SHA-256ing a
+/// ~150-200 MB debug test binary on every test case while preserving on-disk cache semantics.
+static PROCESS_EXE_MEMO: Mutex<Option<ProcessExeMemo>> = Mutex::new(None);
 
 /// Where each part of a probed [`GameBuildInfo`] came from, for logs and crash reports.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +85,14 @@ pub fn gating_build_string(info: &GameBuildInfo) -> Option<String> {
 /// empty, `exe_sha256` `None`).
 #[must_use]
 pub fn probe_build_identity(exe_path: &Path, cache_dir: Option<&Path>) -> BuildIdentity {
+    probe_build_identity_inner(exe_path, cache_dir, false)
+}
+
+fn probe_build_identity_inner(
+    exe_path: &Path,
+    cache_dir: Option<&Path>,
+    allow_process_memo: bool,
+) -> BuildIdentity {
     let mut identity = BuildIdentity {
         info: GameBuildInfo {
             steam_app_id: 0,
@@ -88,11 +115,42 @@ pub fn probe_build_identity(exe_path: &Path, cache_dir: Option<&Path>) -> BuildI
         identity.has_file_version = !hit.exe_version.is_empty();
         identity.hash_from_cache = true;
     } else {
-        if let Ok(Some(v)) = read_file_version_from_path(exe_path) {
+        let memo_hit = if allow_process_memo {
+            stamp.as_ref().and_then(|st| {
+                let guard = PROCESS_EXE_MEMO.lock().unwrap_or_else(|e| e.into_inner());
+                guard
+                    .as_ref()
+                    .filter(|m| m.exe_path == exe_path && &m.stamp == st)
+                    .map(|m| (m.exe_version.clone(), m.sha256.clone()))
+            })
+        } else {
+            None
+        };
+
+        let (exe_version, sha256) = if let Some(hit) = memo_hit {
+            hit
+        } else {
+            let ver = read_file_version_from_path(exe_path).ok().flatten();
+            let sha = sha256_file_hex(exe_path).ok();
+            if allow_process_memo {
+                if let Some(st) = stamp.as_ref() {
+                    let mut guard = PROCESS_EXE_MEMO.lock().unwrap_or_else(|e| e.into_inner());
+                    *guard = Some(ProcessExeMemo {
+                        exe_path: exe_path.to_path_buf(),
+                        stamp: st.clone(),
+                        exe_version: ver.clone(),
+                        sha256: sha.clone(),
+                    });
+                }
+            }
+            (ver, sha)
+        };
+
+        if let Some(v) = exe_version {
             identity.info.exe_version = v;
             identity.has_file_version = true;
         }
-        identity.info.exe_sha256 = sha256_file_hex(exe_path).ok();
+        identity.info.exe_sha256 = sha256;
         if let (Some(dir), Some(stamp), Some(hash)) =
             (cache_dir, stamp.as_ref(), identity.info.exe_sha256.as_ref())
         {
@@ -115,9 +173,37 @@ pub fn probe_build_identity(exe_path: &Path, cache_dir: Option<&Path>) -> BuildI
 #[must_use]
 pub fn probe_current_process(cache_dir: Option<&Path>) -> BuildIdentity {
     match std::env::current_exe() {
-        Ok(exe) => probe_build_identity(&exe, cache_dir),
+        Ok(exe) => probe_build_identity_inner(&exe, cache_dir, true),
         Err(_) => BuildIdentity::default(),
     }
+}
+
+/// Returns the cached lowercase-hex SHA-256 of the current process executable, hashing it at
+/// most once per process while its file stamp is unchanged.
+pub fn current_exe_sha256() -> io::Result<String> {
+    let exe = std::env::current_exe()?;
+    if let Some(st) = file_stamp(&exe) {
+        if let Some(sha) = {
+            let guard = PROCESS_EXE_MEMO.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .as_ref()
+                .filter(|m| m.exe_path == exe && m.stamp == st)
+                .and_then(|m| m.sha256.clone())
+        } {
+            return Ok(sha);
+        }
+        let ver = read_file_version_from_path(&exe).ok().flatten();
+        let sha = sha256_file_hex(&exe)?;
+        let mut guard = PROCESS_EXE_MEMO.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(ProcessExeMemo {
+            exe_path: exe,
+            stamp: st,
+            exe_version: ver,
+            sha256: Some(sha.clone()),
+        });
+        return Ok(sha);
+    }
+    sha256_file_hex(&exe)
 }
 
 /// Lowercase hex SHA-256 of a file, streamed in 1 MiB chunks.
@@ -146,11 +232,130 @@ fn to_hex(bytes: &[u8]) -> String {
 
 /// Reads the PE `VERSIONINFO` file version of `path` as `"major.minor.build.revision"`.
 ///
-/// Only the head of the file is needed in practice, but resources usually sit near the end,
-/// so the whole file is read. Returns `Ok(None)` when there is no version resource.
+/// Short-circuits non-PE files after reading the 64-byte DOS header, and for well-formed
+/// PE32/PE32+ images reads only the resource data directory section rather than scanning the
+/// entire executable. Falls back to scanning the whole file for minimal synthetic `MZ` fixtures.
+/// Returns `Ok(None)` when there is no version resource.
 pub fn read_file_version_from_path(path: &Path) -> io::Result<Option<String>> {
+    let mut file = fs::File::open(path)?;
+    let mut dos = [0u8; 64];
+    let n = read_up_to(&mut file, &mut dos)?;
+    if n < 2 || &dos[..2] != b"MZ" {
+        return Ok(None);
+    }
+    if n == 64 {
+        let pe_off = u64::from(u32::from_le_bytes([
+            dos[0x3c], dos[0x3d], dos[0x3e], dos[0x3f],
+        ]));
+        if let Some(parsed) = try_read_pe_rsrc_version(&mut file, pe_off)? {
+            return Ok(parsed);
+        }
+    }
     let bytes = fs::read(path)?;
     Ok(read_pe_file_version(&bytes))
+}
+
+fn read_up_to(file: &mut fs::File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut total = 0;
+    while total < buf.len() {
+        let n = file.read(&mut buf[total..])?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+/// Attempts to locate and read only the PE resource directory slice.
+///
+/// Returns `Ok(Some(version_opt))` when `file` is a valid PE32/PE32+ header (so `Ok(Some(None))`
+/// definitively means the PE has no `VERSIONINFO`), or `Ok(None)` when `file` does not contain a
+/// full PE header and the caller should fall back to scanning raw bytes.
+fn try_read_pe_rsrc_version(
+    file: &mut fs::File,
+    pe_off: u64,
+) -> io::Result<Option<Option<String>>> {
+    let file_len = file.metadata()?.len();
+    if pe_off < 64 || pe_off.saturating_add(24) > file_len {
+        return Ok(None);
+    }
+    file.seek(SeekFrom::Start(pe_off))?;
+    let mut coff = [0u8; 24];
+    if read_up_to(file, &mut coff)? < 24 || &coff[..4] != b"PE\0\0" {
+        return Ok(None);
+    }
+    let num_sections = usize::from(u16::from_le_bytes([coff[6], coff[7]]));
+    let opt_size = usize::from(u16::from_le_bytes([coff[20], coff[21]]));
+    if num_sections == 0 || num_sections > 256 || opt_size < 120 {
+        return Ok(None);
+    }
+    let opt_end = pe_off.saturating_add(24).saturating_add(opt_size as u64);
+    let sec_bytes_len = num_sections.saturating_mul(40);
+    if opt_end.saturating_add(sec_bytes_len as u64) > file_len {
+        return Ok(None);
+    }
+
+    let mut opt = vec![0u8; opt_size];
+    if read_up_to(file, &mut opt)? < opt_size {
+        return Ok(None);
+    }
+    let magic = u16::from_le_bytes([opt[0], opt[1]]);
+    let dd_off = match magic {
+        0x10b => 96,  // PE32
+        0x20b => 112, // PE32+
+        _ => return Ok(None),
+    };
+    let rsrc_dir_off = dd_off + 2 * 8; // IMAGE_DIRECTORY_ENTRY_RESOURCE = 2
+    if opt.len() < rsrc_dir_off + 8 {
+        return Ok(None);
+    }
+    let rsrc_rva = u32::from_le_bytes([
+        opt[rsrc_dir_off],
+        opt[rsrc_dir_off + 1],
+        opt[rsrc_dir_off + 2],
+        opt[rsrc_dir_off + 3],
+    ]);
+    let rsrc_size = u32::from_le_bytes([
+        opt[rsrc_dir_off + 4],
+        opt[rsrc_dir_off + 5],
+        opt[rsrc_dir_off + 6],
+        opt[rsrc_dir_off + 7],
+    ]);
+    if rsrc_rva == 0 || rsrc_size == 0 {
+        return Ok(Some(None));
+    }
+
+    let mut sections = vec![0u8; sec_bytes_len];
+    if read_up_to(file, &mut sections)? < sec_bytes_len {
+        return Ok(None);
+    }
+    for sec in sections.as_chunks::<40>().0 {
+        let virt_size = u32::from_le_bytes([sec[8], sec[9], sec[10], sec[11]]);
+        let virt_addr = u32::from_le_bytes([sec[12], sec[13], sec[14], sec[15]]);
+        let raw_size = u32::from_le_bytes([sec[16], sec[17], sec[18], sec[19]]);
+        let raw_ptr = u32::from_le_bytes([sec[20], sec[21], sec[22], sec[23]]);
+        let span = virt_size.max(raw_size);
+        if rsrc_rva >= virt_addr && rsrc_rva < virt_addr.saturating_add(span) {
+            let delta = rsrc_rva - virt_addr;
+            if delta >= raw_size {
+                return Ok(Some(None));
+            }
+            let start = u64::from(raw_ptr).saturating_add(u64::from(delta));
+            let avail = (raw_size - delta).min(rsrc_size) as usize;
+            if avail == 0
+                || avail > MAX_RSRC_READ_BYTES
+                || start.saturating_add(avail as u64) > file_len
+            {
+                return Ok(None);
+            }
+            file.seek(SeekFrom::Start(start))?;
+            let mut rsrc = vec![0u8; avail];
+            let got = read_up_to(file, &mut rsrc)?;
+            return Ok(Some(scan_version_info_bytes(&rsrc[..got])));
+        }
+    }
+    Ok(Some(None))
 }
 
 /// Finds `VS_FIXEDFILEINFO` in PE image bytes and formats its file version.
@@ -163,6 +368,10 @@ pub fn read_pe_file_version(bytes: &[u8]) -> Option<String> {
     if bytes.len() < 2 || &bytes[..2] != b"MZ" {
         return None;
     }
+    scan_version_info_bytes(bytes)
+}
+
+fn scan_version_info_bytes(bytes: &[u8]) -> Option<String> {
     let key: Vec<u8> = "VS_VERSION_INFO\0"
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
@@ -548,5 +757,86 @@ mod tests {
         );
         info.steam_build_id = 0;
         assert_eq!(gating_build_string(&info), None);
+    }
+
+    #[test]
+    fn reads_version_from_pe64_rsrc_section_without_full_scan() {
+        // Build a minimal valid PE32+ file with a `.rsrc` section pointed to by DataDirectory[2].
+        let pe_off: usize = 0x80;
+        let opt_size: usize = 240;
+        let sec_off = pe_off + 24 + opt_size;
+        let rsrc_raw_ptr: usize = 0x400;
+        let rsrc_rva: u32 = 0x2000;
+
+        let mut rsrc_payload = Vec::new();
+        rsrc_payload.extend_from_slice(&[0x34, 0x03, 0x34, 0x00, 0x00, 0x00]);
+        rsrc_payload.extend(
+            "VS_VERSION_INFO\0"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        while !rsrc_payload.len().is_multiple_of(4) {
+            rsrc_payload.push(0);
+        }
+        rsrc_payload.extend_from_slice(&VS_FFI_SIGNATURE.to_le_bytes());
+        rsrc_payload.extend_from_slice(&0x0001_0000u32.to_le_bytes());
+        rsrc_payload.extend_from_slice(&((2u32 << 16) | 5).to_le_bytes());
+        rsrc_payload.extend_from_slice(&((77u32 << 16) | 9).to_le_bytes());
+        rsrc_payload.extend_from_slice(&[0u8; 40]);
+
+        let rsrc_size = rsrc_payload.len() as u32;
+        let mut pe = vec![0u8; rsrc_raw_ptr + rsrc_payload.len()];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&(pe_off as u32).to_le_bytes());
+        pe[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+        pe[pe_off + 6..pe_off + 8].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections
+        pe[pe_off + 20..pe_off + 22].copy_from_slice(&(opt_size as u16).to_le_bytes());
+        let opt_off = pe_off + 24;
+        pe[opt_off..opt_off + 2].copy_from_slice(&0x020bu16.to_le_bytes()); // PE32+
+        let rsrc_dd = opt_off + 112 + 2 * 8;
+        pe[rsrc_dd..rsrc_dd + 4].copy_from_slice(&rsrc_rva.to_le_bytes());
+        pe[rsrc_dd + 4..rsrc_dd + 8].copy_from_slice(&rsrc_size.to_le_bytes());
+
+        pe[sec_off..sec_off + 5].copy_from_slice(b".rsrc");
+        pe[sec_off + 8..sec_off + 12].copy_from_slice(&rsrc_size.to_le_bytes());
+        pe[sec_off + 12..sec_off + 16].copy_from_slice(&rsrc_rva.to_le_bytes());
+        pe[sec_off + 16..sec_off + 20].copy_from_slice(&rsrc_size.to_le_bytes());
+        pe[sec_off + 20..sec_off + 24].copy_from_slice(&(rsrc_raw_ptr as u32).to_le_bytes());
+        pe[rsrc_raw_ptr..rsrc_raw_ptr + rsrc_payload.len()].copy_from_slice(&rsrc_payload);
+
+        let dir = tempfile::tempdir().unwrap();
+        let with_rsrc = dir.path().join("with_rsrc.exe");
+        fs::write(&with_rsrc, &pe).unwrap();
+        assert_eq!(
+            read_file_version_from_path(&with_rsrc).unwrap().as_deref(),
+            Some("2.5.77.9")
+        );
+
+        // Zeroing the resource data directory reports None cleanly without full-file fallback.
+        pe[rsrc_dd..rsrc_dd + 8].fill(0);
+        let no_rsrc = dir.path().join("no_rsrc.exe");
+        fs::write(&no_rsrc, &pe).unwrap();
+        assert_eq!(read_file_version_from_path(&no_rsrc).unwrap(), None);
+    }
+
+    #[test]
+    fn probe_current_process_memoizes_and_preserves_disk_cache_flag() {
+        let dir1 = tempfile::tempdir().unwrap();
+        let first = probe_current_process(Some(dir1.path()));
+        assert!(!first.hash_from_cache);
+        let sha = first.info.exe_sha256.clone().unwrap();
+        assert_eq!(sha.len(), 64);
+
+        // Second call against the same cache dir hits on-disk cache.
+        let second = probe_current_process(Some(dir1.path()));
+        assert!(second.hash_from_cache);
+        assert_eq!(second.info.exe_sha256.as_deref(), Some(sha.as_str()));
+
+        // Fresh cache dir uses the in-process memo while still reporting hash_from_cache == false.
+        let dir2 = tempfile::tempdir().unwrap();
+        let third = probe_current_process(Some(dir2.path()));
+        assert!(!third.hash_from_cache);
+        assert_eq!(third.info.exe_sha256.as_deref(), Some(sha.as_str()));
+        assert_eq!(current_exe_sha256().unwrap(), sha);
     }
 }

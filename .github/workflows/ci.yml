@@ -15,8 +15,48 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
 
 jobs:
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.classify.outputs.rust }}
+      windows_runtime: ${{ steps.classify.outputs.windows_runtime }}
+      onboarding: ${{ steps.classify.outputs.onboarding }}
+      blender: ${{ steps.classify.outputs.blender }}
+      e2e: ${{ steps.classify.outputs.e2e }}
+    steps:
+      - name: Checkout path classifier
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci
+
+      - name: Classify changed files
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 scripts/ci/classify_changes.py --pr "$PR_NUMBER"
+          else
+            for key in rust windows_runtime onboarding blender e2e; do
+              echo "${key}=true" >> "$GITHUB_OUTPUT"
+            done
+            echo "Non-PR event ($EVENT): all CI job groups enabled."
+          fi
+
   licenses-and-content:
     name: Dependency Licenses & Repo Content Guard
     runs-on: ubuntu-latest
@@ -59,6 +99,8 @@ jobs:
 
   rust-core:
     name: Rust Workspace (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -75,9 +117,41 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Set up MSVC Developer Command Prompt (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Configure fast linker when available (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link.exe -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = Get-Item "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static -C linker=lld-link" |
+              Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link for faster Windows test linking"
+          }
+
+      - name: Configure fast linker when available (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if command -v ld.lld >/dev/null 2>&1; then
+            echo "RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+            echo "Using ld.lld for faster Linux test linking"
+          fi
+
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
+          key: rust-core
           # PRs restore main's cache but don't spend time writing their own.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -85,15 +159,18 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run workspace unit & integration tests
-        run: cargo test --workspace
+        run: |
+          cargo nextest run --locked --workspace --no-fail-fast
+          cargo test --locked --workspace --doc
 
-      - name: Exercise synthetic Lua delivery and actor bursts
+      - name: Run release-mode Lua delivery and VFS/PatchEngine/solver perf gates
         if: runner.os == 'Linux'
-        run: cargo test --locked --release -p fablex-script --test delivery_workload -- --ignored --nocapture
-
-      - name: Run release-mode VFS, PatchEngine, and solver perf regression gates
-        if: runner.os == 'Linux'
-        run: cargo test --locked --release -p fablex-scene --test perf_gates -- --ignored --nocapture
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          cargo test --locked --release -p fablex-script --test delivery_workload -- --ignored --nocapture
+          cargo test --locked --release -p fablex-scene --test perf_gates -- --ignored --nocapture
 
       - name: Run Clippy with warnings denied
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -179,6 +256,8 @@ jobs:
 
   author-onboarding:
     name: Mod Author Onboarding (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.onboarding == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -233,7 +312,11 @@ jobs:
 
   blender-addon:
     name: Blender Add-on (${{ matrix.os }}, Blender ${{ matrix.blender }})
+    needs: changes
+    if: needs.changes.outputs.blender == 'true'
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -254,8 +337,8 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
-          key: blender
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: blender-cli
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.blender == '5.3' }}
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v7
@@ -288,6 +371,8 @@ jobs:
       - name: Install Blender's runtime libraries (Linux)
         if: runner.os == 'Linux'
         run: |
+          # Avoid transient 403s from the preinstalled Microsoft apt repo unrelated to Ubuntu libs.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update -qq
           sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
 
@@ -325,7 +410,11 @@ jobs:
 
   python-mo2-and-e2e:
     name: Python MO2 Plugin & E2E Tests
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -335,14 +424,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The E2E suite drives cargo (test, doc, tree, build) against the workspace. Without a
-      # cache it compiled every dependency from scratch on each run.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
+          key: e2e-cli
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install Python test & lint tooling
@@ -362,22 +450,30 @@ jobs:
         working-directory: vortex-extension
         run: node --test
 
-      # Keep parallel builds from holding the shared Cargo target lock or competing
-      # with the formats suite's 50 ms timing check.
-      - name: Prebuild workspace tests
-        timeout-minutes: 15
-        run: cargo test --locked --workspace --no-run
+      # Build the CLI binary once before pytest-xdist workers spawn so parallel E2E tests never
+      # contend on Cargo's shared lock. Workspace cargo test/clippy/doc are enforced in parallel
+      # by the required Rust Workspace job, so FABLEX_CI_RUST_VERIFIED=1 avoids running them 2-3x.
+      - name: Prebuild fablex CLI binary
+        timeout-minutes: 10
+        run: cargo build --locked -p fablex-cli --bin fablex
 
-      - name: Run workspace and formats E2E tests serially
+      - name: Run serial E2E tests
         env:
+          FABLEX_BIN: ${{ github.workspace }}/target/debug/fablex
+          FABLEX_CI_RUST_VERIFIED: "1"
           RUST_TEST_THREADS: "1"
         run: pytest -c tests/e2e/pytest.ini -m "not windows_runtime and serial_e2e" --durations=10 tests/e2e
 
       - name: Run remaining Linux-compatible E2E tests
+        env:
+          FABLEX_BIN: ${{ github.workspace }}/target/debug/fablex
+          FABLEX_CI_RUST_VERIFIED: "1"
         run: pytest -c tests/e2e/pytest.ini -m "not windows_runtime and not serial_e2e" -n auto --durations=10 tests/e2e
 
   windows-runtime:
     name: Windows x64 Proxy, Exports & DX12 WARP Host
+    needs: changes
+    if: needs.changes.outputs.windows_runtime == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -392,6 +488,7 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
         with:
+          key: windows-runtime
           # PRs restore main's cache but don't spend time writing their own.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -403,7 +500,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path _ci_stage/FableExtMods/_bin | Out-Null
 
-          cargo build -p fablex-proxy --no-default-features --features proxy-winhttp
+          cargo build -p fablex-proxy -p fablex-proxy-sledgehammer --no-default-features --features proxy-winhttp
+          if ($LASTEXITCODE -ne 0) { throw "winhttp proxy build failed" }
           Copy-Item target/debug/fablex_proxy.dll _ci_stage/winhttp.dll -Force
           $winhttpExports = (dumpbin /exports _ci_stage/winhttp.dll | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for winhttp.dll" }
@@ -412,8 +510,16 @@ jobs:
               throw "Missing expected winhttp.dll export: $sym"
             }
           }
+          $shWinhttp = (dumpbin /exports target/debug/fablex_proxy_sledgehammer.dll | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for the Sledgehammer winhttp.dll" }
+          foreach ($sym in @("WinHttpOpen", "WinHttpConnect", "WinHttpSendRequest", "WinHttpCloseHandle")) {
+            if ($shWinhttp -notmatch "\b$sym\b") {
+              throw "Missing expected export in the Sledgehammer winhttp.dll: $sym"
+            }
+          }
 
-          cargo build -p fablex-proxy
+          cargo build -p fablex-proxy -p fablex-proxy-sledgehammer
+          if ($LASTEXITCODE -ne 0) { throw "version proxy build failed" }
           Copy-Item target/debug/fablex_proxy.dll _ci_stage/version.dll -Force
           $versionExports = (dumpbin /exports _ci_stage/version.dll | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for version.dll" }
@@ -422,17 +528,6 @@ jobs:
               throw "Missing expected version.dll export: $sym"
             }
           }
-
-          # The same proxy on Sledgehammer's shared proxy crate (today's install layout).
-          cargo build -p fablex-proxy-sledgehammer --no-default-features --features proxy-winhttp
-          $shWinhttp = (dumpbin /exports target/debug/fablex_proxy_sledgehammer.dll | Out-String)
-          if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for the Sledgehammer winhttp.dll" }
-          foreach ($sym in @("WinHttpOpen", "WinHttpConnect", "WinHttpSendRequest", "WinHttpCloseHandle")) {
-            if ($shWinhttp -notmatch "\b$sym\b") {
-              throw "Missing expected export in the Sledgehammer winhttp.dll: $sym"
-            }
-          }
-          cargo build -p fablex-proxy-sledgehammer
           Copy-Item target/debug/fablex_proxy_sledgehammer.dll _ci_stage/version_sledgehammer.dll -Force
           $shVersion = (dumpbin /exports _ci_stage/version_sledgehammer.dll | Out-String)
           if ($LASTEXITCODE -ne 0) { throw "dumpbin /exports failed for the Sledgehammer version.dll" }
@@ -448,10 +543,8 @@ jobs:
           FABLEX_REQUIRE_PE_VERSIONINFO: "1"
         run: |
           $ErrorActionPreference = "Stop"
-          cargo build -p fablex-stage
-          cargo build -p dummy-dx12-host
-          cargo build -p faulty-test-plugin
-          cargo build -p addr-hook-test-plugin
+          cargo build -p fablex-stage -p dummy-dx12-host -p faulty-test-plugin -p addr-hook-test-plugin
+          if ($LASTEXITCODE -ne 0) { throw "runtime host/plugin build failed" }
 
           Copy-Item target/debug/fablex_core.dll _ci_stage/FableExtMods/_bin/fablex_core.dll -Force
           Copy-Item target/debug/fablex-crashwatch.exe _ci_stage/FableExtMods/_bin/fablex-crashwatch.exe -Force

@@ -8,7 +8,13 @@ from typing import Any
 
 import pytest
 
-from _helpers import load_toml, run_cargo, run_cargo_tree, strip_rust_comments
+from _helpers import (
+    ci_rust_suite_already_verified,
+    load_toml,
+    run_cargo,
+    run_cargo_tree,
+    strip_rust_comments,
+)
 
 # Host-specific dependencies (e.g. ZIP support on Windows) do not describe the Linux build.
 LINUX_TARGET = "x86_64-unknown-linux-gnu"
@@ -174,11 +180,12 @@ def test_fablex_abi_zero_heavy_deps_and_clippy_clean(repo_root: Path) -> None:
     leaked = abi_pkgs & heavy
     assert not leaked, f"fablex-abi must stay minimal; unexpected normal deps: {sorted(leaked)}"
 
-    clippy = run_cargo(
-        repo_root,
-        ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
-        timeout=300.0,
-    )
-    assert clippy.returncode == 0, (
-        f"cargo clippy --workspace --all-targets -- -D warnings failed:\n{clippy.stderr[-2500:]}"
-    )
+    if not ci_rust_suite_already_verified():
+        clippy = run_cargo(
+            repo_root,
+            ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"],
+            timeout=300.0,
+        )
+        assert clippy.returncode == 0, (
+            f"cargo clippy --workspace --all-targets -- -D warnings failed:\n{clippy.stderr[-2500:]}"
+        )

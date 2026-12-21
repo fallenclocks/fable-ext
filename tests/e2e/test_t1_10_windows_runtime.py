@@ -12,6 +12,7 @@ import pytest
 from _helpers import (
     VERSION_DLL_EXPORTS,
     WINHTTP_CORE_EXPORTS,
+    ci_rust_suite_already_verified,
     find_def_files,
     load_toml,
     parse_def_exports,
@@ -161,15 +162,16 @@ def test_cargo_failure_context_handles_streams_independently() -> None:
 def test_t1_10_03_windows_crates_compile_and_pass_cargo_test_cross_platform(
     repo_root: Path,
 ) -> None:
-    test_res = run_cargo(
-        repo_root,
-        ["test", "-p", "fablex-proxy", "-p", "fablex-stage", "-p", "forzatech-bridge"],
-        timeout=300.0,
-    )
-    assert test_res.returncode == 0, (
-        f"Cross-platform cargo test failed for Windows runtime crates:\n"
-        f"{_cargo_failure_context(test_res.stdout, test_res.stderr)}"
-    )
+    if not ci_rust_suite_already_verified():
+        test_res = run_cargo(
+            repo_root,
+            ["test", "-p", "fablex-proxy", "-p", "fablex-stage", "-p", "forzatech-bridge"],
+            timeout=300.0,
+        )
+        assert test_res.returncode == 0, (
+            f"Cross-platform cargo test failed for Windows runtime crates:\n"
+            f"{_cargo_failure_context(test_res.stdout, test_res.stderr)}"
+        )
 
     winhttp_chk = run_cargo(
         repo_root,

@@ -16,6 +16,7 @@ from _helpers import (
     aggregate_docs_dist_text,
     assert_has_diagnostic,
     assert_no_rust_panic,
+    ci_rust_suite_already_verified,
     discover_repo_fixtures,
     find_def_files,
     find_tool,
@@ -78,13 +79,14 @@ def test_t3_public_sdk_missing_docs_and_workspace_rustdoc_clean(repo_root: Path)
         has_toml = toml_data.get("lints", {}).get("rust", {}).get("missing_docs") == "deny"
         assert deny_re.search(lib_text) or has_toml
 
-    doc_res = run_cargo(
-        repo_root,
-        ["doc", "--workspace", "--no-deps"],
-        env_extra={"RUSTDOCFLAGS": "-D warnings"},
-        timeout=300.0,
-    )
-    assert doc_res.returncode == 0, doc_res.stderr[-2000:]
+    if not ci_rust_suite_already_verified():
+        doc_res = run_cargo(
+            repo_root,
+            ["doc", "--workspace", "--no-deps"],
+            env_extra={"RUSTDOCFLAGS": "-D warnings"},
+            timeout=300.0,
+        )
+        assert doc_res.returncode == 0, doc_res.stderr[-2000:]
 
 
 @pytest.mark.tier3
