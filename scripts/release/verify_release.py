@@ -51,13 +51,14 @@ from check_pe_imports import (
 )
 
 ARCHIVE_RE = re.compile(
-    r"^fable-ext-(?P<tag>v[^/]+?)-(?P<kind>win64-runtime\.zip|win64-sdk-cli\.zip|win64-symbols\.zip|mo2-plugin\.zip|linux-x64-cli\.tar\.gz)$"
+    r"^fable-ext-(?P<tag>v[^/]+?)-(?P<kind>win64-runtime\.zip|win64-sdk-cli\.zip|win64-symbols\.zip|mo2-plugin\.zip|vortex-extension\.zip|linux-x64-cli\.tar\.gz)$"
 )
 KINDS = {
     "win64-runtime.zip": "runtime",
     "win64-sdk-cli.zip": "sdk",
     "win64-symbols.zip": "symbols",
     "mo2-plugin.zip": "mo2",
+    "vortex-extension.zip": "vortex",
     "linux-x64-cli.tar.gz": "linux",
 }
 
@@ -91,6 +92,7 @@ RUNTIME_REQUIRED = (
     "FableExtMods/_config/fablex.example.toml",
     "FableExtMods/Run-FableExt-Doctor.cmd",
     "FableExtMods/Start-FableExt-SafeMode.cmd",
+    "FableExtMods/Create-Support-Bundle.cmd",
     "FableExtMods/SHA256SUMS.txt",
     "FableExtMods/licenses/LICENSE-MPL-2.0",
     "FableExtMods/licenses/LICENSE-MIT",
@@ -130,6 +132,19 @@ SDK_REQUIRED = (
     "THIRD-PARTY-NOTICES.html",
 )
 MO2_REQUIRED = ("fablex/game_fable.py", "fablex/LICENSE-MPL-2.0")
+VORTEX_REQUIRED = (
+    "info.json",
+    "index.js",
+    "lib/check.js",
+    "lib/doctor.js",
+    "lib/installer.js",
+    "lib/load_order.js",
+    "lib/logs.js",
+    "lib/nexus.js",
+    "lib/runner.js",
+    "README.md",
+    "LICENSE",
+)
 LINUX_REQUIRED = (
     "Cargo.toml",
     "LICENSE-MPL-2.0",
@@ -540,6 +555,11 @@ def verify(folder: Path, tag: str | None) -> Report:
                 report.fail(f"{archive.name}: symbols archive contains no .pdb files")
         elif kind == "mo2":
             require(archive.name, files, MO2_REQUIRED, report)
+        elif kind == "vortex":
+            require(archive.name, files, VORTEX_REQUIRED, report)
+            for p in files:
+                if p.lower().endswith((".dll", ".exe")):
+                    report.fail(f"{archive.name}: the Vortex extension must not contain binaries ({p})")
         elif kind == "linux":
             require(archive.name, files, LINUX_REQUIRED, report)
             check_inner_sums(archive.name, files, "SHA256SUMS.txt", "", report)

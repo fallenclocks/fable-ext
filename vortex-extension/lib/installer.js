@@ -126,6 +126,7 @@ function planInstall(files, options = {}) {
   // Case 1: Archive already has `FableExtMods/...` (e.g. FableExt runtime zip or full-root mod archive).
   const hasFableExtRoot = stripped.some((e) => e.rel.toLowerCase().startsWith('fableextmods/'));
   if (hasFableExtRoot) {
+    const hasRootVersionDll = !hasModManifest && stripped.some((e) => e.rel.toLowerCase() === 'version.dll');
     const instructions = [];
     for (const e of stripped) {
       const low = e.rel.toLowerCase();
@@ -142,6 +143,13 @@ function planInstall(files, options = {}) {
         instructions.push(toCopy(e.orig, `${MODS_FOLDER}/${sub}`));
       } else if (!hasModManifest && low === 'version.dll') {
         instructions.push(toCopy(e.orig, 'version.dll'));
+      } else if (!hasModManifest && low === 'winhttp.dll' && !hasRootVersionDll) {
+        // Only install root winhttp.dll when version.dll is NOT also present at root;
+        // placing both proxies next to Fable.exe causes double-loading.
+        instructions.push(toCopy(e.orig, 'winhttp.dll'));
+      } else if (!hasModManifest && low === 'fallback-winhttp/winhttp.dll') {
+        // Keep the fallback proxy staged in fallback-winhttp/ so players can switch manually if needed.
+        instructions.push(toCopy(e.orig, 'fallback-winhttp/winhttp.dll'));
       }
     }
     return instructions;
@@ -153,11 +161,18 @@ function planInstall(files, options = {}) {
     !hasModManifest &&
     stripped.some((e) => FRAMEWORK_DIRS.has(e.rel.split('/')[0].toLowerCase()));
   if (hasFrameworkRoot) {
+    const hasRootVersionDll = stripped.some((e) => e.rel.toLowerCase() === 'version.dll');
     const instructions = [];
     for (const e of stripped) {
       const low = e.rel.toLowerCase();
       if (low === 'version.dll') {
         instructions.push(toCopy(e.orig, 'version.dll'));
+      } else if (low === 'winhttp.dll') {
+        if (!hasRootVersionDll) {
+          instructions.push(toCopy(e.orig, 'winhttp.dll'));
+        }
+      } else if (low === 'fallback-winhttp/winhttp.dll') {
+        instructions.push(toCopy(e.orig, 'fallback-winhttp/winhttp.dll'));
       } else if (!low.startsWith('_runtime/')) {
         instructions.push(toCopy(e.orig, `${MODS_FOLDER}/${e.rel}`));
       }

@@ -48,13 +48,53 @@ pub struct ModStatusEntry {
     pub has_lua: bool,
     /// `true` when `<mods_dir>/_config/disabled_mods.toml` marks this mod disabled for the next launch.
     pub disabled_next_boot: bool,
+    /// 1-based position in the resolved load order, if active in the boot plan.
+    pub load_order_index: Option<usize>,
+    /// Short summary of tiers enabled by this mod (e.g. `"Tier 1+2"`, `"Tier 3 Native"`).
+    pub tier_summary: String,
+    /// Trust/privilege level (`"data"`, `"script"`, `"memory/hooks (native-equivalent)"`, `"native (full access)"`).
+    pub trust_level: String,
+    /// Notable conflicts involving this mod (e.g. VFS overrides, patch conflicts, keybind collisions).
+    pub conflicts: Vec<String>,
 }
 
-/// One row on the pinned F10 **Mod Profiler** view (AUD-08).
+/// Execution runtime kind of a profiler row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ModProfilerKind {
+    /// Lua 5.4 sandboxed script VM.
+    #[default]
+    Lua,
+    /// Tier-3 native DLL plugin `on_tick`.
+    Native,
+}
+
+impl ModProfilerKind {
+    /// Short badge text shown on the Mod Profiler page.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Lua => "Lua",
+            Self::Native => "Native",
+        }
+    }
+}
+
+/// Timing breakdown for one Stage 0 or Stage 1 startup phase (`#291`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartupPhaseTiming {
+    /// Human-readable phase name (e.g. `"Stage 0: preflight"`, `"Stage 1: native plugins"`).
+    pub name: String,
+    /// Elapsed duration in milliseconds.
+    pub duration_ms: f64,
+}
+
+/// One row on the pinned F10 **Mod Profiler** view (AUD-08, `#291`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModProfilerEntry {
     /// Canonical `mod_id`.
     pub mod_id: String,
+    /// Whether this row measures Lua script frames or native plugin `on_tick`.
+    pub kind: ModProfilerKind,
     /// Exponential moving average frame time in milliseconds.
     pub avg_ms: f64,
     /// Worst observed single-frame time in milliseconds.
@@ -86,14 +126,75 @@ pub struct ModProfilerSnapshot {
     pub slow_mod_ms: f64,
     /// Whether slow-mod throttling is currently enabled.
     pub throttling_enabled: bool,
-    /// Per-mod profiler rows.
+    /// Startup phase timing measurements captured during Stage 0 and Stage 1.
+    pub startup_phases: Vec<StartupPhaseTiming>,
+    /// Per-mod profiler rows (both Lua VMs and native plugins).
     pub entries: Vec<ModProfilerEntry>,
+}
+
+/// Snapshot of editable FableExt core settings (`_config/fablex.toml`) shown in the
+/// pinned **FableExt Settings** tab of the F10 menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoreSettingsSnapshot {
+    /// `[ui] ui_scale` (`0.0` = automatic from display DPI, `0.5..=4.0`).
+    pub ui_scale: f64,
+    /// `[ui] font_size` in pixels (`10.0..=36.0`, default `16.0`).
+    pub font_size: f64,
+    /// `[ui] locale` (empty = default/auto, e.g. `"en"`, `"de"`, `"fr"`, `"ja"`).
+    pub locale: String,
+    /// `[ui] console_enabled`.
+    pub console_enabled: bool,
+    /// `[ui] explorer_enabled`.
+    pub explorer_enabled: bool,
+    /// `[ui] gamepad_menu_chord` (e.g. `"LB+RB+Back"`, empty disables).
+    pub gamepad_menu_chord: String,
+    /// `[ui] persist_layout` (`_config/imgui.ini`).
+    pub persist_layout: bool,
+    /// `[boot] safe_mode` (`"off"`, `"no_native"`, `"no_mods"`).
+    pub safe_mode: String,
+    /// `[boot] tick_source` (`"present"`, `"game_update"`).
+    pub tick_source: String,
+    /// `[boot] stage1_fallback_seconds`.
+    pub stage1_fallback_seconds: i64,
+    /// `[fablex] recon`.
+    pub recon: bool,
+    /// `[lua] frame_budget_ms`.
+    pub lua_frame_budget_ms: f64,
+    /// `[lua] slow_mod_ms`.
+    pub lua_slow_mod_ms: f64,
+    /// `[lua] throttle_slow_mods`.
+    pub lua_throttle_slow_mods: bool,
+    /// `[dev] hot_reload`.
+    pub dev_hot_reload: bool,
+}
+
+impl Default for CoreSettingsSnapshot {
+    fn default() -> Self {
+        Self {
+            ui_scale: 0.0,
+            font_size: 16.0,
+            locale: String::new(),
+            console_enabled: true,
+            explorer_enabled: true,
+            gamepad_menu_chord: "LB+RB+Back".to_owned(),
+            persist_layout: true,
+            safe_mode: "off".to_owned(),
+            tick_source: "present".to_owned(),
+            stage1_fallback_seconds: 30,
+            recon: false,
+            lua_frame_budget_ms: 2.0,
+            lua_slow_mod_ms: 1.0,
+            lua_throttle_slow_mods: true,
+            dev_hot_reload: false,
+        }
+    }
 }
 
 /// Source of the mods shown in the menu and sink for the values and actions the player picks.
 ///
 /// Bare [`ScriptHost`] implements the config + profiler subset; `fablex-stage` wraps [`ScriptHost`]
-/// with full boot catalog, Lua reload, `_config/disabled_mods.toml` toggle, and support-summary export.
+/// with full boot catalog, Lua reload, `_config/disabled_mods.toml` toggle, `_config/fablex.toml`
+/// editing, and support-summary export.
 pub trait SettingsBackend: Send + Sync {
     /// Mods with a valid `config.ui.toml`, in load order, with their current values.
     fn mods(&self) -> Vec<ModSettings>;
@@ -121,6 +222,21 @@ pub trait SettingsBackend: Send + Sync {
     /// Live per-mod frame timing and supervisor metrics for **Mod Profiler**.
     fn mod_profiler(&self) -> Option<ModProfilerSnapshot> {
         None
+    }
+
+    /// Whether to pin the **FableExt Settings** tab (`_config/fablex.toml` editor) in the sidebar.
+    fn has_core_settings_page(&self) -> bool {
+        self.core_settings().is_some()
+    }
+
+    /// Current snapshot of `_config/fablex.toml` settings for the **FableExt Settings** page.
+    fn core_settings(&self) -> Option<CoreSettingsSnapshot> {
+        None
+    }
+
+    /// Persists one `[section] key = value` edit into `_config/fablex.toml` (preserving other keys).
+    fn update_core_setting(&self, _section: &str, _key: &str, _value: Value) -> Result<(), String> {
+        Err("FableExt Settings editing is not available in this context.".to_owned())
     }
 
     /// Reloads `mod_id`'s Lua 5.4 VM from disk (`[Reload Lua]`).
@@ -156,6 +272,7 @@ pub fn profiler_snapshot_from_host(host: &ScriptHost) -> ModProfilerSnapshot {
             };
             ModProfilerEntry {
                 mod_id: st.mod_id,
+                kind: ModProfilerKind::Lua,
                 avg_ms: st.avg_ms,
                 peak_ms: st.peak.as_secs_f64() * 1000.0,
                 last_ms: st.last.as_secs_f64() * 1000.0,
@@ -173,6 +290,7 @@ pub fn profiler_snapshot_from_host(host: &ScriptHost) -> ModProfilerSnapshot {
         budget_ms: settings.budget.as_secs_f64() * 1000.0,
         slow_mod_ms: settings.slow_mod.as_secs_f64() * 1000.0,
         throttling_enabled: settings.throttle_slow_mods,
+        startup_phases: Vec::new(),
         entries,
     }
 }

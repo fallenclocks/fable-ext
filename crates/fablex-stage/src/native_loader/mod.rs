@@ -138,6 +138,34 @@ impl std::fmt::Debug for LoadedNativePlugin {
     }
 }
 
+/// Per-mod `on_tick` frame timing stats for Tier 3 native plugins shown in Mod Profiler (`#291`).
+#[derive(Debug, Clone, Default)]
+pub struct NativeTickStats {
+    /// Exponential moving average `on_tick` duration in milliseconds.
+    pub avg_ms: f64,
+    /// Worst observed single `on_tick` call duration in milliseconds.
+    pub peak_ms: f64,
+    /// Most recent `on_tick` call duration in milliseconds.
+    pub last_ms: f64,
+    /// Total `on_tick` invocations measured for this mod.
+    pub calls: u64,
+}
+
+impl NativeTickStats {
+    fn record(&mut self, elapsed_ms: f64) {
+        self.calls = self.calls.saturating_add(1);
+        self.last_ms = elapsed_ms;
+        if elapsed_ms > self.peak_ms {
+            self.peak_ms = elapsed_ms;
+        }
+        if self.calls == 1 {
+            self.avg_ms = elapsed_ms;
+        } else {
+            self.avg_ms = self.avg_ms * 0.9 + elapsed_ms * 0.1;
+        }
+    }
+}
+
 /// Registry managing loaded Tier 3 native plugins and SEH-guarded lifecycle invocations.
 #[derive(Debug, Default)]
 pub struct NativePluginManager {
@@ -148,6 +176,8 @@ pub struct NativePluginManager {
     /// Shared per-mod worst supervisor state snapshot (`Quarantined > Suspended > Running`)
     /// so the F10 Mod Status panel can reflect live native plugin health without locking the runtime.
     shared_states: Arc<Mutex<BTreeMap<String, SupervisorState>>>,
+    /// Shared per-mod native `on_tick` timing stats for the F10 Mod Profiler (`#291`).
+    tick_timings: Arc<Mutex<BTreeMap<String, NativeTickStats>>>,
     frame_counter: AtomicU64,
     notices: Option<Arc<NoticeQueue>>,
 }
@@ -207,6 +237,7 @@ impl NativePluginManager {
             host_api: Some(host_api),
             supervisor_policy: Mutex::new(SupervisorPolicy::default()),
             shared_states: Arc::new(Mutex::new(BTreeMap::new())),
+            tick_timings: Arc::new(Mutex::new(BTreeMap::new())),
             frame_counter: AtomicU64::new(0),
             notices: None,
         }
@@ -224,6 +255,12 @@ impl NativePluginManager {
     #[must_use]
     pub fn supervisor_states_handle(&self) -> Arc<Mutex<BTreeMap<String, SupervisorState>>> {
         Arc::clone(&self.shared_states)
+    }
+
+    /// Returns a shared handle to per-mod native `on_tick` timing stats for Mod Profiler (`#291`).
+    #[must_use]
+    pub fn tick_timings_handle(&self) -> Arc<Mutex<BTreeMap<String, NativeTickStats>>> {
+        Arc::clone(&self.tick_timings)
     }
 
     fn sync_mod_state(&self, mod_id: &str) {
@@ -609,6 +646,7 @@ impl NativePluginManager {
                         arg: 0,
                     },
                 );
+                let started = std::time::Instant::now();
                 let rc = call_tick_guarded(
                     &plugin.mod_id_c,
                     c"on_tick",
@@ -616,6 +654,13 @@ impl NativePluginManager {
                     plugin.vtable.plugin_ctx,
                     dt_seconds,
                 );
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                self.tick_timings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(plugin.mod_id.clone())
+                    .or_default()
+                    .record(elapsed_ms);
                 if rc != FablexStatus::Ok.as_i32() {
                     self.handle_native_fault(plugin, "on_tick", rc, Fault::NativeStatus, frame);
                 }

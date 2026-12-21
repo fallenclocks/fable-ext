@@ -316,6 +316,11 @@ pub(crate) struct HostShared {
     pub off_frame_warned: Mutex<BTreeSet<(String, String)>>,
     /// `(mod_id, id)` pairs that already logged an overlapping Lua hook warning (`#270`).
     pub overlap_hook_warned: Mutex<BTreeSet<(String, String)>>,
+    /// Optional off-frame-thread debounced config override writer (`#290`).
+    pub config_writer: RwLock<Option<Arc<crate::mod_config::ConfigWriteCoalescer>>>,
+    /// Optional active UI locale (`[ui] locale`, e.g. `"fr"`, `"de"`, `"ja"`) applied when
+    /// loading `<mod_dir>/locales/<lang>.toml` overlays (`#285`).
+    pub ui_locale: RwLock<Option<String>>,
 }
 
 impl HostShared {
@@ -376,6 +381,8 @@ impl HostShared {
             hook_costs: Mutex::new(HashMap::new()),
             off_frame_warned: Mutex::new(BTreeSet::new()),
             overlap_hook_warned: Mutex::new(BTreeSet::new()),
+            config_writer: RwLock::new(None),
+            ui_locale: RwLock::new(None),
         }
     }
 

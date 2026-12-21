@@ -177,6 +177,8 @@ struct PendingSaveRecord {
     retired_stat: Option<(u64, std::time::SystemTime)>,
     /// Last observed size and write time for reconciler stability.
     last_stat: Option<(u64, std::time::SystemTime)>,
+    /// In-flight background SHA-256 hash result from the persistent co-save worker thread.
+    pending_hash: Option<std::sync::mpsc::Receiver<Option<SaveHash>>>,
     /// Mod-range items stripped by `PersistenceBridge` before save, to restore after save.
     stripped_mod_items: Vec<fablex_bridge_api::PersistedModItem>,
 }
@@ -273,6 +275,12 @@ pub struct StageRuntime {
     exited: bool,
     /// Core notices queue (supervisor suspensions/resumes/quarantines, toasts; `F-43`).
     notices: Arc<crate::notices::NoticeQueue>,
+    /// Stage 0 and Stage 1 startup phase timings shown in F10 Mod Profiler (`#291`).
+    startup_phases: Vec<fablex_settings_menu::StartupPhaseTiming>,
+    /// Per-mod boot conflict notes (VFS overrides, patch conflicts) shown in F10 Mod Status.
+    boot_conflicts: BTreeMap<String, Vec<String>>,
+    /// Timestamp when Stage 1 began, used alongside `BOOT_HEALTHY_FRAMES` for boot-loop health.
+    stage1_started_at: Option<Instant>,
 }
 
 impl std::fmt::Debug for StageRuntime {
@@ -425,6 +433,10 @@ pub struct FablexUserFlags {
     pub mark_key: Option<String>,
     /// `ui.fallback_fonts` (default `true`) and `ui.fallback_font_path`.
     pub overlay_fonts: forzatech_bridge::config::OverlayFontConfig,
+    /// `ui.ui_scale`, `ui.font_size`, `ui.gamepad_menu_chord`, and `ui.persist_layout`.
+    pub overlay_ui: forzatech_bridge::config::OverlayUiConfig,
+    /// `ui.locale`: optional BCP-47 locale tag overlaid onto mod `config.ui.toml` (`#285`).
+    pub ui_locale: Option<String>,
     /// `core.runtime`: which plumbing this session runs on (`FX-W004` when the setting
     /// could not be followed).
     pub core_runtime: crate::core_runtime::RuntimeSelection,
@@ -446,6 +458,8 @@ impl FablexUserFlags {
         let mut console_enabled = true;
         let mut console_hotkey = None;
         let mut overlay_fonts = forzatech_bridge::config::OverlayFontConfig::default();
+        let mut overlay_ui = forzatech_bridge::config::OverlayUiConfig::default();
+        let mut ui_locale = None;
         let mut explorer_enabled = true;
         let mut explorer_hotkey = None;
         let cfg_path = mods_dir.join("_config").join("fablex.toml");
@@ -491,6 +505,44 @@ impl FablexUserFlags {
                 .and_then(toml::Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(std::path::PathBuf::from);
+            if let Some(scale_val) = ui.and_then(|t| t.get("ui_scale")) {
+                let f = scale_val
+                    .as_float()
+                    .or_else(|| scale_val.as_integer().map(|i| i as f64));
+                if let Some(f) = f {
+                    overlay_ui.ui_scale_percent =
+                        forzatech_bridge::config::OverlayUiConfig::scale_f32_to_percent(f as f32);
+                }
+            }
+            if let Some(font_val) = ui.and_then(|t| t.get("font_size")) {
+                let f = font_val
+                    .as_float()
+                    .or_else(|| font_val.as_integer().map(|i| i as f64));
+                if let Some(f) = f {
+                    overlay_ui.font_size_tenths =
+                        forzatech_bridge::config::OverlayUiConfig::font_size_f32_to_tenths(
+                            f as f32,
+                        );
+                }
+            }
+            if let Some(chord) = ui
+                .and_then(|t| t.get("gamepad_menu_chord"))
+                .and_then(toml::Value::as_str)
+            {
+                overlay_ui.gamepad_menu_chord = chord.trim().to_owned();
+            }
+            if let Some(flag) = ui
+                .and_then(|t| t.get("persist_layout"))
+                .and_then(toml::Value::as_bool)
+            {
+                overlay_ui.persist_layout = flag;
+            }
+            ui_locale = ui
+                .and_then(|t| t.get("locale"))
+                .and_then(toml::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             if let Some(flag) = ui
                 .and_then(|t| t.get("explorer_enabled"))
                 .and_then(toml::Value::as_bool)
@@ -525,6 +577,8 @@ impl FablexUserFlags {
             game_build_override,
             mark_key,
             overlay_fonts,
+            overlay_ui,
+            ui_locale,
             core_runtime,
         }
     }
@@ -757,6 +811,8 @@ pub(crate) fn stage0_armed(
     slot: &mut Option<StageRuntime>,
     armed: ArmedStage0,
 ) -> Result<(), String> {
+    let stage0_started = Instant::now();
+    let mut startup_phases = Vec::new();
     let ArmedStage0 {
         mods_dir,
         boot_cfg,
@@ -800,6 +856,7 @@ pub(crate) fn stage0_armed(
         dx12_hooks_enabled: true,
         mods_dir: Some(mods_dir.clone()),
         overlay_fonts: flags.overlay_fonts.clone(),
+        overlay_ui: flags.overlay_ui.clone(),
         sledgehammer_io: flags
             .core_runtime
             .active
@@ -891,7 +948,18 @@ pub(crate) fn stage0_armed(
             );
             Some(u64::MAX)
         });
+    let mut boot_notice: Option<(&'static str, String)> = None;
     if loop_decision.boot_loop_guarded {
+        let msg = match effective_safe_mode {
+            BootSafeMode::NoMods => format!(
+                "Boot-loop guard escalated to no_mods after {} unfinished starts; zero mods loaded so the game can start cleanly",
+                loop_decision.prior_unfinished_starts
+            ),
+            _ => format!(
+                "Boot-loop guard active: skipping native plugins because the last {} starts did not finish",
+                loop_decision.prior_unfinished_starts
+            ),
+        };
         emit_log(
             &mods_dir,
             cw,
@@ -901,14 +969,21 @@ pub(crate) fn stage0_armed(
                 "component": "fablex-stage",
                 "unfinished_starts": loop_decision.prior_unfinished_starts,
                 "safe_mode": effective_safe_mode.as_str(),
-                "message": format!(
-                    "Boot-loop guard active: skipping native plugins because the last {} starts did not finish",
-                    loop_decision.prior_unfinished_starts
-                ),
+                "message": msg,
             })
             .to_string(),
         );
+        boot_notice = Some(("FX-W080", msg));
     } else if effective_safe_mode != BootSafeMode::Off {
+        let msg = match effective_safe_mode {
+            BootSafeMode::NoMods => {
+                "Boot safe mode active (no_mods): FableExt started with zero mods loaded. Co-save I/O is off. Use a separate game save slot to avoid stale mod data."
+            }
+            BootSafeMode::NoNative => {
+                "Boot safe mode active (no_native): FableExt started without native plugins"
+            }
+            BootSafeMode::Off => "",
+        };
         emit_log(
             &mods_dir,
             cw,
@@ -918,18 +993,11 @@ pub(crate) fn stage0_armed(
                 "component": "fablex-stage",
                 "safe_mode": effective_safe_mode.as_str(),
                 "one_shot": once_safe_mode.is_some(),
-                "message": match effective_safe_mode {
-                    BootSafeMode::NoMods => {
-                        "Boot safe mode active (no_mods): FableExt started with zero mods loaded. Co-save I/O is off. Use a separate game save slot to avoid stale mod data."
-                    }
-                    BootSafeMode::NoNative => {
-                        "Boot safe mode active (no_native): FableExt started without native plugins"
-                    }
-                    BootSafeMode::Off => "",
-                },
+                "message": msg,
             })
             .to_string(),
         );
+        boot_notice = Some(("FX-W081", msg.to_owned()));
     }
 
     // Discovery, manifest/schema checks, load-order solver, VFS + patch dry-run.
@@ -950,6 +1018,8 @@ pub(crate) fn stage0_armed(
     };
     let check_opts_for_stage1 = check_opts.clone();
     let mut installed_save_owners = fablex_scene::solver::DiscoveredOwners::default();
+    let mut boot_conflicts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let preflight_t0 = Instant::now();
     let (
         resolved_mods,
         load_order,
@@ -963,7 +1033,12 @@ pub(crate) fn stage0_armed(
         addressing,
         game_update_notice_msg,
     ) = if effective_safe_mode == BootSafeMode::NoMods {
+        let addr_t0 = Instant::now();
         let (addressing, addr_log) = crate::addressing::boot_for_runtime(&mods_dir, &*bridge);
+        startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
+            name: "Stage 0: addressing".to_owned(),
+            duration_ms: addr_t0.elapsed().as_secs_f64() * 1000.0,
+        });
         for msg in &addr_log {
             emit_log(
                 &mods_dir,
@@ -1014,6 +1089,10 @@ pub(crate) fn stage0_armed(
         let isolated = crate::isolation::check_with_discovery(&mods_dir, &check_opts, |scan| {
             installed_save_owners = scan;
         });
+        startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
+            name: "Stage 0: preflight".to_owned(),
+            duration_ms: preflight_t0.elapsed().as_secs_f64() * 1000.0,
+        });
         if !installed_save_owners.complete {
             emit_log(&mods_dir, cw, &serde_json::json!({
                 "code": "FX-W060", "level": "warn", "component": "fablex-cosave",
@@ -1045,6 +1124,18 @@ pub(crate) fn stage0_armed(
             if unattributed_asset_error(diag) {
                 continue;
             }
+            if diag.mods.len() >= 2
+                || diag.severity == fablex_scene::Severity::Warning
+                || diag.code == ErrorCode::FxE202
+            {
+                let summary = format!("[{}] {}", diag.code.as_str(), diag.what);
+                for mid in &diag.mods {
+                    let list = boot_conflicts.entry(mid.clone()).or_default();
+                    if list.len() < 6 && !list.contains(&summary) {
+                        list.push(summary.clone());
+                    }
+                }
+            }
             emit_log(
                 &mods_dir,
                 cw,
@@ -1070,7 +1161,12 @@ pub(crate) fn stage0_armed(
         // `requires_ids` did not resolve (FX-E304), with their dependents. This runs before any
         // file is mounted, so a disabled mod contributes no VFS override or data patch either:
         // the preflight is re-run with those mods excluded.
+        let addr_t0 = Instant::now();
         let (addressing, addr_log) = crate::addressing::boot_for_runtime(&mods_dir, &*bridge);
+        startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
+            name: "Stage 0: addressing".to_owned(),
+            duration_ms: addr_t0.elapsed().as_secs_f64() * 1000.0,
+        });
         for msg in &addr_log {
             emit_log(
                 &mods_dir,
@@ -1186,6 +1282,7 @@ pub(crate) fn stage0_armed(
     let notices = Arc::new(crate::notices::NoticeQueue::new());
 
     // Patched cache files and VFS overrides must be live before the game opens any file.
+    let vfs_t0 = Instant::now();
     let build_key = identity
         .info
         .exe_sha256
@@ -1209,6 +1306,10 @@ pub(crate) fn stage0_armed(
             report.reverted_steps.len()
         ));
     }
+    startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
+        name: "Stage 0: VFS & cache".to_owned(),
+        duration_ms: vfs_t0.elapsed().as_secs_f64() * 1000.0,
+    });
     // Content problems drop only the record at fault (see isolation), so log them here.
     for diag in content_diags.iter().filter(|d| {
         matches!(
@@ -1239,6 +1340,7 @@ pub(crate) fn stage0_armed(
         register_mod_content(&mods_dir, cw, content_reg, bridge.as_ref());
     crate::addressing::set_active(Some(Arc::clone(&addressing)));
     // Lifecycle hooks (game.world_loaded / save_game / load_game) once their IDs exist.
+    let lifecycle_t0 = Instant::now();
     let lifecycle = crate::lifecycle::bind(&addressing);
     for line in lifecycle.log_lines() {
         emit_log(&mods_dir, cw, &line);
@@ -1295,6 +1397,14 @@ pub(crate) fn stage0_armed(
             }
         }
     }
+    startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
+        name: "Stage 0: lifecycle".to_owned(),
+        duration_ms: lifecycle_t0.elapsed().as_secs_f64() * 1000.0,
+    });
+    startup_phases.push(fablex_settings_menu::StartupPhaseTiming {
+        name: "Stage 0: total".to_owned(),
+        duration_ms: stage0_started.elapsed().as_secs_f64() * 1000.0,
+    });
 
     let selftest_disabled = disabled_codes.clone();
     let rt = StageRuntime {
@@ -1345,15 +1455,40 @@ pub(crate) fn stage0_armed(
         disarmed: false,
         exited: false,
         notices,
+        startup_phases,
+        boot_conflicts,
+        stage1_started_at: None,
     };
+    if let Some((code, msg)) = boot_notice {
+        rt.notices.push_with_duration(
+            code,
+            None,
+            crate::notices::NoticeSeverity::Warn,
+            msg,
+            0,
+            Duration::from_secs(12),
+        );
+    }
     if let Some(msg) = game_update_notice_msg {
-        rt.notices.push_with_ttl(
+        rt.notices.push_with_duration(
             "FX-W070",
             None,
             crate::notices::NoticeSeverity::Warn,
             msg,
             0,
-            crate::notices::DEFAULT_NOTICE_TTL_FRAMES * 2,
+            Duration::from_secs(12),
+        );
+    }
+    if let Some(crash_name) = find_recent_crash_report(&rt.mods_dir, Duration::from_secs(600)) {
+        rt.notices.push_with_duration(
+            "FX-I015",
+            None,
+            crate::notices::NoticeSeverity::Info,
+            format!(
+                "Crash report from last session saved in _runtime/crash_reports/{crash_name} (press F10 for Support Summary)"
+            ),
+            0,
+            Duration::from_secs(12),
         );
     }
     for line in safety_log_lines(&rt.safety, "stage0") {
@@ -1433,10 +1568,36 @@ pub fn boot_stage1() -> Result<(), String> {
     Ok(())
 }
 
+/// Returns the newest `crash_report_*.zip` filename under `<mods_dir>/_runtime/crash_reports/`
+/// modified within `max_age`, if any, so the player sees an in-game notice after a crash.
+fn find_recent_crash_report(mods_dir: &Path, max_age: Duration) -> Option<String> {
+    let dir = mods_dir.join("_runtime").join("crash_reports");
+    let now = std::time::SystemTime::now();
+    fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("crash_report_") || !name.ends_with(".zip") {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().ok()?;
+            let age = now.duration_since(modified).ok()?;
+            (age <= max_age).then_some((modified, name))
+        })
+        .max_by_key(|(t, _)| *t)
+        .map(|(_, name)| name)
+}
+
 pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     if rt.live.is_some() || rt.disarmed {
         return;
     }
+    let stage1_started = Instant::now();
     // Anti-cheat modules and online sessions can appear after Stage 0: check again before
     // any native plugin or Lua VM goes live. On the Sledgehammer path its staged boot has
     // just re-checked (and called `disarm` if it had to).
@@ -1459,6 +1620,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         rt.safety = recheck;
         return;
     }
+    rt.stage1_started_at = Some(stage1_started);
     trigger.clone_into(&mut rt.stage1_trigger);
     rt.log(
         &serde_json::json!({
@@ -1509,6 +1671,8 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         // Always set: `fablex.config.set` and the settings menu create `_config/` on first save.
         config_override_dir: Some(cfg_override_dir.clone()),
     }));
+    script_host.set_ui_locale(rt.flags.ui_locale.clone());
+    script_host.enable_debounced_config_writes(fablex_script::DEFAULT_CONFIG_WRITE_DEBOUNCE);
     script_host.set_addressing(
         crate::addressing::active().map(|a| a as Arc<dyn fablex_addrlib::Addressing>),
     );
@@ -1565,12 +1729,14 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         crate::explorer_window::attach(Arc::clone(&explorer));
         console = console.with_explorer(explorer);
     }
-    crate::console_window::attach(console);
+    let history_path = mods_dir.join("_runtime").join("console_history.txt");
+    crate::console_window::attach_with_history(console, Some(history_path));
     // The self-test listens before any plugin or script loads, so boot-time reports count.
     crate::selftest::attach_event_bus(script_host.event_bus());
 
     // Native plugins load before Lua so a failing plugin disables its dependents before any
     // of their scripts run.
+    let native_t0 = Instant::now();
     let mut merged_configs = BTreeMap::new();
     for resolved in &rt.resolved_mods {
         if let Some(merged) = crate::native_loader::merged_config_toml(
@@ -1701,6 +1867,11 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
             }
         }
     }
+    rt.startup_phases
+        .push(fablex_settings_menu::StartupPhaseTiming {
+            name: "Stage 1: native plugins".to_owned(),
+            duration_ms: native_t0.elapsed().as_secs_f64() * 1000.0,
+        });
 
     // Stage 0 already mounted every enabled mod's data patches and VFS files. If a plugin
     // failure disabled mods here, remount without them so the game never reads half a mod.
@@ -1709,12 +1880,18 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     }
 
     // Tier 2 Lua 5.4 VMs (with per-mod quarantine isolation) for enabled mods.
+    let lua_t0 = Instant::now();
     let lua_mods: Vec<ResolvedMod> = resolved_mods
         .iter()
         .filter(|m| !rt.disabled_mods.contains(&m.mod_id))
         .cloned()
         .collect();
     script_host.load_resolved_mods(&lua_mods, Some(&mut tx));
+    rt.startup_phases
+        .push(fablex_settings_menu::StartupPhaseTiming {
+            name: "Stage 1: Lua VMs".to_owned(),
+            duration_ms: lua_t0.elapsed().as_secs_f64() * 1000.0,
+        });
     let (boot_diags, script_diag_seq) = script_host.diagnostics_since(0);
     for diag in boot_diags {
         rt.log(&script_diagnostic_log_line(&diag));
@@ -1740,6 +1917,7 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
 
     let native_configs = native_plugins.merged_configs_handle();
     let native_states = Some(native_plugins.supervisor_states_handle());
+    let native_timings = Some(native_plugins.tick_timings_handle());
 
     rt.transaction_log = Some(tx);
     rt.live = Some(LiveRuntime {
@@ -1754,6 +1932,12 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         script_log_cursor,
     });
     update_crashwatch_snapshots(rt);
+
+    rt.startup_phases
+        .push(fablex_settings_menu::StartupPhaseTiming {
+            name: "Stage 1: ready".to_owned(),
+            duration_ms: stage1_started.elapsed().as_secs_f64() * 1000.0,
+        });
 
     // Optional mod settings menu (overlay window; native pause-menu adapter once one exists).
     let menu_catalog = build_settings_mod_catalog(rt);
@@ -1771,6 +1955,9 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
         &rt.disabled_mods,
         native_configs,
         native_states,
+        native_timings,
+        rt.startup_phases.clone(),
+        rt.flags.ui_locale.as_deref(),
         build_label,
         Arc::clone(&rt.notices),
         None,
@@ -2040,6 +2227,7 @@ pub(crate) fn process_exit_locked() -> bool {
                 let _ = live
                     .script_host
                     .dispatch_lifecycle_global("on_shutdown", None);
+                live.script_host.flush_config_writes();
             }
             drain_script_logs_and_diagnostics_locked(rt);
             if let Some(ref live) = rt.live {
@@ -2053,6 +2241,13 @@ pub(crate) fn process_exit_locked() -> bool {
                 if !strikes.files.is_empty() {
                     strikes.record_clean_session();
                     let _ = strikes.save(&rt.mods_dir);
+                }
+                if !rt.boot_health_cleared
+                    && rt.boot_loop_guarded
+                    && rt.effective_safe_mode == BootSafeMode::NoMods
+                {
+                    crate::boot_state::mark_boot_healthy(&rt.mods_dir);
+                    rt.boot_health_cleared = true;
                 }
             }
         }
@@ -2258,11 +2453,13 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     // `fablex.jsonl` every tick so post-boot failures reach the log file immediately (#268).
     drain_script_logs_and_diagnostics_locked(rt);
 
-    // One good frame with mods enabled clears the boot-loop guard (`#277`).
-    if !rt.boot_health_cleared
-        && rt.frames_ticked >= 1
-        && rt.effective_safe_mode != BootSafeMode::NoMods
-    {
+    // Require BOOT_HEALTHY_FRAMES (10 frames) or 3s of live Stage 1 ticks before clearing the
+    // boot-loop guard (`#277`), so crashes during early first-frame shader/resource init still trip it.
+    let healthy_enough = rt.frames_ticked >= crate::boot_state::BOOT_HEALTHY_FRAMES
+        || rt
+            .stage1_started_at
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(3));
+    if !rt.boot_health_cleared && healthy_enough && rt.effective_safe_mode != BootSafeMode::NoMods {
         crate::boot_state::mark_boot_healthy(&rt.mods_dir);
         rt.boot_health_cleared = true;
     }
@@ -2675,6 +2872,7 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
                     .script_host
                     .dispatch_lifecycle_global("on_shutdown", None);
             }
+            live.script_host.flush_config_writes();
             let (diags, _) = live.script_host.diagnostics_since(live.script_diag_seq);
             for diag in diags {
                 emit_log(
@@ -2702,6 +2900,12 @@ pub(crate) fn shutdown_runtime_locked() -> FablexStatus {
             if !strikes.files.is_empty() {
                 strikes.record_clean_session();
                 let _ = strikes.save(&rt.mods_dir);
+            }
+            if !rt.boot_health_cleared
+                && rt.boot_loop_guarded
+                && rt.effective_safe_mode == BootSafeMode::NoMods
+            {
+                crate::boot_state::mark_boot_healthy(&rt.mods_dir);
             }
         }
         if rt.flags.recon_enabled && !rt.exited {

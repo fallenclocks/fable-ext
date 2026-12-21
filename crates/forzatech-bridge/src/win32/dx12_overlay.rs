@@ -6,13 +6,14 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Instant;
 
 use fablex_bridge_api::{OverlayUiRegistry, UiDrawContext};
 use imgui::{DrawCmd, DrawIdx, DrawVert, TextureId};
-use windows::core::{s, Interface, PCSTR};
+use windows::core::{s, w, Interface, PCSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
@@ -234,6 +235,8 @@ struct OverlayRenderer {
     last_frame_at: Option<Instant>,
     /// How long `Drop` waits for in-flight work. Zero when giving up on a stuck GPU.
     teardown_wait_ms: u32,
+    /// Effective UI scale factor applied to ImGui style and font atlas.
+    ui_scale: f32,
 }
 
 // SAFETY: `OverlayRenderer` is exclusively accessed under `OVERLAY_STATE` Mutex.
@@ -300,6 +303,8 @@ fn state_lock() -> &'static Mutex<OverlayState> {
 }
 
 static FONT_CONFIG: Mutex<Option<crate::config::OverlayFontConfig>> = Mutex::new(None);
+static UI_CONFIG: Mutex<Option<crate::config::OverlayUiConfig>> = Mutex::new(None);
+static MODS_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Fonts the next renderer merges into its atlas (`[ui] fallback_fonts`, `fallback_font_path`).
 pub(crate) fn set_font_config(cfg: crate::config::OverlayFontConfig) {
@@ -312,6 +317,53 @@ fn font_config() -> crate::config::OverlayFontConfig {
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_default()
+}
+
+/// Scaling, font size, and layout persistence config for the next overlay renderer.
+pub(crate) fn set_ui_config(cfg: crate::config::OverlayUiConfig) {
+    *UI_CONFIG.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
+}
+
+fn ui_config() -> crate::config::OverlayUiConfig {
+    UI_CONFIG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_default()
+}
+
+/// Active `FableExtMods/` directory (for persisting `_config/imgui.ini`).
+pub(crate) fn set_mods_dir(dir: Option<PathBuf>) {
+    *MODS_DIR.lock().unwrap_or_else(|e| e.into_inner()) = dir;
+}
+
+fn mods_dir() -> Option<PathBuf> {
+    MODS_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Queries `GetDpiForWindow(hwnd)` dynamically from `user32.dll`, falling back to `96`.
+fn query_window_dpi(hwnd: HWND) -> u32 {
+    if hwnd.0.is_null() {
+        return crate::overlay_layout::BASE_DPI;
+    }
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
+    let Ok(user32) = (unsafe { GetModuleHandleW(w!("user32.dll")) }) else {
+        return crate::overlay_layout::BASE_DPI;
+    };
+    let Some(proc) = (unsafe { GetProcAddress(user32, s!("GetDpiForWindow")) }) else {
+        return crate::overlay_layout::BASE_DPI;
+    };
+    // SAFETY: `GetDpiForWindow` has signature `UINT WINAPI GetDpiForWindow(HWND)`.
+    let func = unsafe {
+        core::mem::transmute::<unsafe extern "system" fn() -> isize, GetDpiForWindowFn>(proc)
+    };
+    let dpi = unsafe { func(hwnd) };
+    if dpi == 0 {
+        crate::overlay_layout::BASE_DPI
+    } else {
+        dpi
+    }
 }
 
 pub(crate) fn set_overlay_enabled(enabled: bool) {
@@ -598,7 +650,7 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
         .is_none_or(|r| r.device.as_raw() != device.as_raw() || r.swapchain_raw != swapchain_key);
 
     if needs_recreate {
-        match OverlayRenderer::create(device, swapchain_key) {
+        match OverlayRenderer::create(device, swapchain_key, hwnd) {
             Ok(r) => guard.renderer = Some(r),
             Err(e) => {
                 guard.renderer = None;
@@ -702,7 +754,11 @@ pub(crate) fn render_overlay_frame(raw_swapchain: *mut c_void) {
 }
 
 impl OverlayRenderer {
-    fn create(device: ID3D12Device, swapchain_raw: usize) -> windows_core::Result<Self> {
+    fn create(
+        device: ID3D12Device,
+        swapchain_raw: usize,
+        hwnd: HWND,
+    ) -> windows_core::Result<Self> {
         let first_alloc: ID3D12CommandAllocator =
             unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT) }?;
         let cmd_alloc = &first_alloc;
@@ -745,16 +801,34 @@ impl OverlayRenderer {
         let fence: ID3D12Fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }?;
         let fence_event = unsafe { CreateEventW(None, false, false, None) }?;
 
+        let ui_cfg = ui_config();
+        let dpi = query_window_dpi(hwnd);
+        let ui_scale = crate::overlay_layout::resolve_ui_scale(&ui_cfg, dpi);
+        let font_px = crate::overlay_layout::resolve_font_pixels(&ui_cfg, ui_scale);
+
         let mut imgui_ctx = imgui::Context::create();
-        imgui_ctx.set_ini_filename(None);
+        let ini_path = if ui_cfg.persist_layout {
+            mods_dir().and_then(|dir| {
+                let cfg_dir = dir.join("_config");
+                std::fs::create_dir_all(&cfg_dir).ok()?;
+                Some(cfg_dir.join("imgui.ini"))
+            })
+        } else {
+            None
+        };
+        imgui_ctx.set_ini_filename(ini_path);
+        imgui_ctx.io_mut().config_flags |=
+            imgui::ConfigFlags::NAV_ENABLE_KEYBOARD | imgui::ConfigFlags::NAV_ENABLE_GAMEPAD;
+        imgui_ctx.style_mut().scale_all_sizes(ui_scale);
         // Non-Latin text (mod names, settings) needs glyphs the built-in font lacks.
         let font_plan = crate::overlay_fonts::plan_fallback_fonts(&font_config());
-        let font_report = crate::overlay_fonts::build_font_atlas(&mut imgui_ctx, &font_plan);
+        let font_report =
+            crate::overlay_fonts::build_font_atlas_scaled(&mut imgui_ctx, &font_plan, font_px);
         for (path, reason) in &font_report.failed {
             tracing::warn!("overlay font {} not loaded: {reason}", path.display());
         }
         tracing::info!(
-            "overlay fonts: built-in + {} fallback font(s) {:?}",
+            "overlay fonts: dpi={dpi} scale={ui_scale:.2} font_px={font_px:.1} fallback={} {:?}",
             font_report.loaded.len(),
             font_report.loaded
         );
@@ -834,6 +908,7 @@ impl OverlayRenderer {
             window_panics: Vec::new(),
             last_frame_at: None,
             teardown_wait_ms: IDLE_WAIT_MS,
+            ui_scale,
         })
     }
 
@@ -1015,6 +1090,7 @@ impl OverlayRenderer {
         let disp_h = (rect.bottom - rect.top).max(height.max(1) as i32) as f32;
 
         {
+            input::poll_gamepad_for_overlay();
             let now = Instant::now();
             let dt = self
                 .last_frame_at
@@ -1026,27 +1102,32 @@ impl OverlayRenderer {
             io.delta_time = dt;
             crate::overlay_imgui::begin_frame_input(
                 io,
-                capture.keyboard || capture.mouse,
+                capture.keyboard || capture.mouse || capture.gamepad,
                 capture.mouse,
             );
         }
 
         let ui = self.imgui_ctx.new_frame();
         if !commands.is_empty() {
+            let pad = 12.0 * self.ui_scale;
             ui.window("FableExt")
-                .position([12.0, 12.0], imgui::Condition::FirstUseEver)
+                .position([pad, pad], imgui::Condition::FirstUseEver)
                 .build(|| {
                     for title in panel_titles {
                         ui.text(title);
                     }
                     for line in commands {
-                        ui.text(line);
+                        if let Some(rgba) = crate::overlay_layout::notice_line_color(line) {
+                            ui.text_colored(rgba, line);
+                        } else {
+                            ui.text(line);
+                        }
                     }
                 });
         }
         self.windows_drawn = 0;
         if let Some(reg) = registry {
-            let drawn = crate::overlay_imgui::draw_windows(ui, reg);
+            let drawn = crate::overlay_imgui::draw_windows_scaled(ui, reg, self.ui_scale);
             self.windows_drawn = drawn.drawn - drawn.panicked.len();
             self.window_panics = drawn.panicked;
         }

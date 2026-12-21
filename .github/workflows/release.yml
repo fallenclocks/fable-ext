@@ -142,6 +142,7 @@ jobs:
           $runtimeStage = "_stage_win64/runtime"
           $sdkStage = "_stage_win64/sdk-cli"
           $mo2Stage = "_stage_win64/mo2-plugin"
+          $vortexStage = "_stage_win64/vortex-extension"
 
           New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
@@ -162,13 +163,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$runtimeStage/FableExtMods/_bin", "$runtimeStage/FableExtMods/_config", "$runtimeStage/fallback-winhttp" | Out-Null
           New-Item -ItemType Directory -Force -Path $sdkStage | Out-Null
           New-Item -ItemType Directory -Force -Path "$mo2Stage/fablex" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$vortexStage/lib" | Out-Null
 
           # 1. Runtime bundle
           Copy-Item _stage_win64/bin/version.dll "$runtimeStage/version.dll" -Force
           Copy-Item _stage_win64/bin/fablex_core.dll "$runtimeStage/FableExtMods/_bin/fablex_core.dll" -Force
           Copy-Item _stage_win64/bin/fablex-crashwatch.exe "$runtimeStage/FableExtMods/_bin/fablex-crashwatch.exe" -Force
           Copy-Item _stage_win64/bin/winhttp.dll "$runtimeStage/fallback-winhttp/winhttp.dll" -Force
-          # Players get the slim CLI (`check`, `doctor`, `explain` only; MO2 also finds it in _bin).
+          # Players get the slim CLI (`check`, `doctor`, `explain`, `bisect`, `save`, `lock`, `install`, `uninstall`, `update`, `mods`; MO2/Vortex/external managers also find it in _bin).
           Copy-Item _stage_win64/player-bin/fablex.exe "$runtimeStage/FableExtMods/_bin/fablex.exe" -Force
           # The ID table for the current game build, bundled so a fresh install needs one
           # download. It is a separate data file under its own name: the standalone ID-table
@@ -182,6 +184,7 @@ jobs:
           $doctorCmd = "@echo off`r`nrem Doctor creates _config\fablex.toml if missing. Use fablex doctor --read-only to check without changes.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Run-FableExt-Doctor.cmd"), $doctorCmd, [System.Text.UTF8Encoding]::new($false))
           Copy-Item scripts/release/Start-FableExt-SafeMode.cmd "$runtimeStage/FableExtMods/"
+          Copy-Item scripts/release/Create-Support-Bundle.cmd "$runtimeStage/FableExtMods/"
 
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           $fablexExampleToml = @"
@@ -253,9 +256,10 @@ jobs:
           4. Something not working?
              Double-click FableExtMods\Run-FableExt-Doctor.cmd. It checks the install
              (proxy DLL, missing files, game version, mod folders, last start's log and
-             crash reports) and creates _config\fablex.toml if missing. Run
-             "fablex doctor --read-only" to leave files untouched. "fablex explain
-             FX-E304" (any code) explains a code from a log or a mod manager.
+             crash reports) and creates _config\fablex.toml if missing. Double-click
+             FableExtMods\Create-Support-Bundle.cmd to package a privacy-safe support ZIP
+             (crash dumps and local user paths excluded). Run "fablex doctor --read-only"
+             to leave files untouched, or "fablex explain FX-E304" for any error code.
 
           5. Safe-Mode & Recon Mode:
              Run FableExtMods\Start-FableExt-SafeMode.cmd to request the next FableExt
@@ -308,7 +312,14 @@ jobs:
           $mo2Zip = "$distDir/fable-ext-$tag-mo2-plugin.zip"
           Compress-Archive -Path "$mo2Stage/fablex" -DestinationPath $mo2Zip -CompressionLevel Optimal -Force
 
-          # 4. Separate Windows PDB symbols archive for crash dump symbolization (#278)
+          # 4. Vortex extension bundle (ready for Vortex "Install From File")
+          Copy-Item "vortex-extension/info.json", "vortex-extension/index.js", "vortex-extension/README.md", "vortex-extension/LICENSE" "$vortexStage/" -Force
+          Get-ChildItem -Path "vortex-extension/lib" -Filter "*.js" -File | Copy-Item -Destination "$vortexStage/lib/" -Force
+
+          $vortexZip = "$distDir/fable-ext-$tag-vortex-extension.zip"
+          Compress-Archive -Path "$vortexStage/*" -DestinationPath $vortexZip -CompressionLevel Optimal -Force
+
+          # 5. Separate Windows PDB symbols archive for crash dump symbolization (#278)
           $symbolsZip = "$distDir/fable-ext-$tag-win64-symbols.zip"
           Compress-Archive -Path "_stage_win64/symbols/*" -DestinationPath $symbolsZip -CompressionLevel Optimal -Force
 
@@ -336,6 +347,7 @@ jobs:
             "FableExtMods/_bin/fablex-ids.bundled.json",
             "FableExtMods/Run-FableExt-Doctor.cmd",
             "FableExtMods/Start-FableExt-SafeMode.cmd",
+            "FableExtMods/Create-Support-Bundle.cmd",
             "FableExtMods/_config/fablex.example.toml",
             "FableExtMods/SHA256SUMS.txt",
             "FableExtMods/licenses/LICENSE-MPL-2.0",
@@ -390,6 +402,19 @@ jobs:
             "fablex/fablex_mo2_sync.py",
             "fablex/fablex_diagnose.py",
             "fablex/LICENSE-MPL-2.0"
+          )
+          Assert-ZipEntries $vortexZip @(
+            "info.json",
+            "index.js",
+            "lib/check.js",
+            "lib/doctor.js",
+            "lib/installer.js",
+            "lib/load_order.js",
+            "lib/logs.js",
+            "lib/nexus.js",
+            "lib/runner.js",
+            "README.md",
+            "LICENSE"
           )
 
           Get-ChildItem $distDir

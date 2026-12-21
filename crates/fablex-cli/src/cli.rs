@@ -10,12 +10,14 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 #[cfg_attr(
     feature = "full-dev",
     command(
-        about = "Unified FableExt CLI (new, run, dev, check, inspect, pack, texture, patch-gen, bisect, lock, save, doctor, explain, api)"
+        about = "Unified FableExt CLI (new, run, dev, check, inspect, pack, texture, patch-gen, bisect, lock, save, install, uninstall, update, mods, doctor, explain, api)"
     )
 )]
 #[cfg_attr(
     not(feature = "full-dev"),
-    command(about = "FableExt player diagnostic CLI (check, doctor, explain)")
+    command(
+        about = "FableExt player & mod-manager CLI (check, doctor, explain, bisect, lock, save, install, uninstall, update, mods)"
+    )
 )]
 pub struct Cli {
     /// Subcommand to execute.
@@ -72,8 +74,7 @@ pub enum Commands {
     /// discovery, or check an exchange file. Reads the game folder only; prints counts only.
     #[cfg(feature = "full-dev")]
     Observations(ObservationsArgs),
-    /// Inspect, diff, verify, migrate, or manage parked mod data in `<save>.fablex` co-save files.
-    #[cfg(feature = "full-dev")]
+    /// Inspect, diff, verify, back up, restore, recover, migrate, or manage parked mod data in `<save>.fablex` co-save files.
     Save(SaveArgs),
     /// Compile, unpack, inspect, and lint `.dds` <-> ForzaTech `.swatchbin` / `.pb` textures.
     #[cfg(feature = "full-dev")]
@@ -82,11 +83,17 @@ pub enum Commands {
     #[cfg(feature = "full-dev")]
     PatchGen(PatchGenArgs),
     /// Dependency-aware DAG load-order & crash bisector (`start`, `good`, `bad`, `status`, `reset`, `run`).
-    #[cfg(feature = "full-dev")]
     Bisect(BisectArgs),
     /// Export, verify, or diff deterministic cryptographic modpack & bug-repro lockfiles (`fablex.lock.json`).
-    #[cfg(feature = "full-dev")]
     Lock(LockArgs),
+    /// Install a FableExt mod archive (`.zip`) or extracted folder cleanly into `FableExtMods/`.
+    Install(InstallArgs),
+    /// Uninstall a mod from `FableExtMods/` with dependency checks and optional config purge.
+    Uninstall(UninstallArgs),
+    /// Offline inventory and catalog version check for installed mods and the address-library ID table.
+    Update(UpdateArgs),
+    /// List, enable, disable, or reorder mods in `FableExtMods/` (headless mod-manager contract).
+    Mods(ModsArgs),
     /// Sledgehammer Desktop `package-sync-v1` checker: read-only preview that projects a
     /// verified address package onto a baseline ID table and writes a staged candidate JSON.
     #[cfg(feature = "full-dev")]
@@ -96,7 +103,7 @@ pub enum Commands {
 /// Arguments for `fablex save`.
 #[derive(Debug, Clone, Args)]
 pub struct SaveArgs {
-    /// Co-save subcommand (`show`, `diff`, `verify`, `park`).
+    /// Co-save subcommand (`show`, `diff`, `verify`, `park`, `migrate`, `backup`, `restore`, `recover`).
     #[command(subcommand)]
     pub command: SaveCommand,
 }
@@ -162,6 +169,175 @@ pub enum SaveCommand {
         #[arg(long)]
         dry_run: bool,
         /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate and create a timestamped backup of a `.fablex` co-save (and optionally its paired save).
+    Backup {
+        /// Path to `<save>.fablex` (or `<save>` whose `<save>.fablex` sidecar sits beside it).
+        file: PathBuf,
+        /// Output backup path or directory (defaults to `<cosave>.bak.<unix_ts>`).
+        #[arg(short, long, value_name = "PATH")]
+        out: Option<PathBuf>,
+        /// Also back up the paired game save file alongside the co-save backup when present.
+        #[arg(long)]
+        include_save: bool,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Validate a backup `.fablex` file and restore it atomically, preserving any overwritten target as a safety backup.
+    Restore {
+        /// Path to the backup co-save file (e.g. `slot1.fablex.bak.1`).
+        backup: PathBuf,
+        /// Destination `.fablex` path (defaults to stripping `.bak` / `.bak.<N>` from `backup`).
+        #[arg(long, value_name = "PATH")]
+        to: Option<PathBuf>,
+        /// Allow restoring even when the backup's bound save hash differs from the current save file.
+        #[arg(long)]
+        force: bool,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Scan a save directory for damaged co-saves, `.fablex.bak.<N>` rolling backups, orphaned `.pending`, and stale `.tmp` files.
+    Recover {
+        /// Directory containing game saves and `.fablex` sidecar files.
+        save_dir: PathBuf,
+        /// Apply safe recovery steps (quarantine damaged `.fablex` and restore newest valid `.fablex.bak.<N>`, remove stale `.tmp`).
+        #[arg(long)]
+        apply: bool,
+        /// Emit machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Arguments for `fablex install`.
+#[derive(Debug, Clone, Args)]
+pub struct InstallArgs {
+    /// Path to a FableExt mod `.zip` archive or extracted mod folder.
+    pub source: PathBuf,
+    /// Path to `FableExtMods/` (or game folder containing `FableExtMods/`; defaults to current folder).
+    #[arg(long, value_name = "MODS_DIR")]
+    pub mods_dir: Option<PathBuf>,
+    /// Replace an existing installed copy of the same `mod_id` atomically.
+    #[arg(long)]
+    pub force: bool,
+    /// Validate and display the installation plan without writing files.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Emit machine-readable JSON (`fablex.install/1`) on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `fablex uninstall`.
+#[derive(Debug, Clone, Args)]
+pub struct UninstallArgs {
+    /// Lowercase mod identifier to remove from `FableExtMods/`.
+    pub mod_id: String,
+    /// Path to `FableExtMods/` (or game folder containing `FableExtMods/`; defaults to current folder).
+    #[arg(long, value_name = "MODS_DIR")]
+    pub mods_dir: Option<PathBuf>,
+    /// Also delete the user's `_config/<mod_id>.toml` settings file if present.
+    #[arg(long)]
+    pub purge_config: bool,
+    /// Remove even when another enabled mod lists this mod in `dependencies`.
+    #[arg(long)]
+    pub force: bool,
+    /// Emit machine-readable JSON (`fablex.uninstall/1`) on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `fablex update`.
+#[derive(Debug, Clone, Args)]
+pub struct UpdateArgs {
+    /// Path to `FableExtMods/` (or game folder containing `FableExtMods/`; defaults to current folder).
+    #[arg(long, value_name = "MODS_DIR")]
+    pub mods_dir: Option<PathBuf>,
+    /// Optional local JSON catalog file (`{ "id_table_version": N, "mods": { "<id>": { "version": "1.2.0" } } }`) to compare against offline.
+    #[arg(long, value_name = "JSON")]
+    pub catalog: Option<PathBuf>,
+    /// Emit machine-readable JSON (`fablex.update/1`) on stdout.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `fablex mods`.
+#[derive(Debug, Clone, Args)]
+pub struct ModsArgs {
+    /// Mod management subcommand (`list`, `enable`, `disable`, `order`).
+    #[command(subcommand)]
+    pub command: ModsCommand,
+}
+
+/// `fablex mods` subcommands.
+#[derive(Debug, Clone, Subcommand)]
+pub enum ModsCommand {
+    /// List installed mods with load-order index, enabled state, trust level, tiers, and Nexus IDs.
+    List {
+        /// Path to `FableExtMods/` (or game folder containing `FableExtMods/`).
+        #[arg(long, value_name = "MODS_DIR")]
+        mods_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON (`fablex.mods/1`) on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable a previously disabled mod by removing it from `_config/disabled_mods.toml`.
+    Enable {
+        /// Mod identifier to enable.
+        mod_id: String,
+        /// Path to `FableExtMods/` (or game folder containing `FableExtMods/`).
+        #[arg(long, value_name = "MODS_DIR")]
+        mods_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON (`fablex.mods/1`) on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disable a mod on future launches by recording it in `_config/disabled_mods.toml`.
+    Disable {
+        /// Mod identifier to disable.
+        mod_id: String,
+        /// Path to `FableExtMods/` (or game folder containing `FableExtMods/`).
+        #[arg(long, value_name = "MODS_DIR")]
+        mods_dir: Option<PathBuf>,
+        /// Emit machine-readable JSON (`fablex.mods/1`) on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect, set, move, or reset `FableExtMods/fablex_load_order.json`.
+    Order {
+        /// Path to `FableExtMods/` (or game folder containing `FableExtMods/`).
+        #[arg(long, value_name = "MODS_DIR")]
+        mods_dir: Option<PathBuf>,
+        /// Replace the explicit load order with this comma-separated list of `mod_id`s.
+        #[arg(long, value_name = "ID1,ID2,...", conflicts_with_all = ["move_mod", "reset"])]
+        set: Option<String>,
+        /// Move a single `mod_id` relative to another (`--before` or `--after`).
+        #[arg(long = "move", value_name = "MOD_ID", conflicts_with_all = ["set", "reset"])]
+        move_mod: Option<String>,
+        /// With `--move`: place the moved mod immediately before this `mod_id`.
+        #[arg(
+            long,
+            value_name = "MOD_ID",
+            requires = "move_mod",
+            conflicts_with = "after"
+        )]
+        before: Option<String>,
+        /// With `--move`: place the moved mod immediately after this `mod_id`.
+        #[arg(
+            long,
+            value_name = "MOD_ID",
+            requires = "move_mod",
+            conflicts_with = "before"
+        )]
+        after: Option<String>,
+        /// Delete `fablex_load_order.json` to return to automatic topological load order.
+        #[arg(long, conflicts_with_all = ["set", "move_mod"])]
+        reset: bool,
+        /// Emit machine-readable JSON (`fablex.mods/1`) on stdout.
         #[arg(long)]
         json: bool,
     },
@@ -596,6 +772,9 @@ pub struct DevArgs {
     /// How often to look for changes, in milliseconds.
     #[arg(long, default_value_t = 400, value_name = "MS")]
     pub interval_ms: u64,
+    /// Emit machine-readable JSON on stdout (single object for `--once`/`--stop`, NDJSON updates when watching).
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for `fablex explain`.
@@ -677,6 +856,9 @@ pub struct NewArgs {
     /// For Rust mods, use the extracted Windows SDK or a local FableExt checkout.
     #[arg(long, value_name = "SDK_ROOT")]
     pub sdk_path: Option<PathBuf>,
+    /// Emit machine-readable JSON (`fablex.new/1`) on stdout.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for `fablex run`.
@@ -825,6 +1007,9 @@ pub struct PackArgs {
     /// Include valid `fomod/info.xml` and `fomod/ModuleConfig.xml` metadata at archive root.
     #[arg(long)]
     pub fomod: bool,
+    /// Emit machine-readable JSON (`fablex.pack/1`) on stdout.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for `fablex codegen`.
@@ -839,6 +1024,9 @@ pub struct CodegenArgs {
     /// Verify existing files match generated output byte-for-byte without writing.
     #[arg(long)]
     pub check: bool,
+    /// Emit machine-readable JSON (`fablex.codegen/1`) on stdout.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments for `fablex recon`.
@@ -1343,6 +1531,9 @@ pub enum MeshCommand {
         /// Write the skeleton only (bones and rest pose, no meshes).
         #[arg(long)]
         skeleton_only: bool,
+        /// Emit machine-readable JSON (`fablex.mesh-export/1`) on stdout.
+        #[arg(long)]
+        json: bool,
     },
     /// List the byte layouts `fablex mesh build --layout` can write.
     Layouts {

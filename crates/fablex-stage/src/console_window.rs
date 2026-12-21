@@ -55,6 +55,7 @@ struct Snapshot {
 #[derive(Default)]
 struct Shared {
     console: Mutex<Option<Console>>,
+    history_path: Mutex<Option<std::path::PathBuf>>,
     pending: Mutex<Vec<Pending>>,
     snapshot: Mutex<Arc<Snapshot>>,
     gen: AtomicU64,
@@ -134,15 +135,27 @@ pub fn register(registry: &OverlayUiRegistry, hotkey: KeyChord) -> Result<UiWind
 /// Attaches the live console (Stage 1). Lines logged before this point are pulled in on
 /// the first sync.
 pub fn attach(console: Console) {
+    attach_with_history(console, None);
+}
+
+/// Attaches the live console (Stage 1) and loads/persists command history at `history_path`.
+pub fn attach_with_history(mut console: Console, history_path: Option<std::path::PathBuf>) {
+    if let Some(ref path) = history_path {
+        console.load_history_file(path);
+    }
     let s = shared();
+    *lock(&s.history_path) = history_path;
     *lock(&s.console) = Some(console);
     s.gen.fetch_add(1, Ordering::AcqRel);
 }
 
-/// Drops the console (shutdown). The window stays registered and shows the waiting text.
+/// Drops the console (shutdown), flushing persisted command history if configured.
 pub fn detach() {
     let s = shared();
-    *lock(&s.console) = None;
+    let history_path = lock(&s.history_path).take();
+    if let (Some(path), Some(console)) = (history_path, lock(&s.console).take()) {
+        console.save_history_file(&path);
+    }
     lock(&s.pending).clear();
     *lock(&s.snapshot) = Arc::new(Snapshot::default());
 }
@@ -170,11 +183,20 @@ pub fn tick(window_open: bool) {
     let Some(console) = guard.as_mut() else {
         return;
     };
+    let mut submitted_any = false;
     for p in pending {
         match p {
-            Pending::Submit(line) => console.submit(&line),
+            Pending::Submit(line) => {
+                console.submit(&line);
+                submitted_any = true;
+            }
             Pending::SetLevel(l) => console.set_min_level(l),
             Pending::SetFilter(f) => console.set_text_filter(&f),
+        }
+    }
+    if submitted_any {
+        if let Some(ref path) = *lock(&s.history_path) {
+            console.save_history_file(path);
         }
     }
     console.sync();
@@ -214,6 +236,11 @@ fn history(dir: HistoryDirection, current: &str) -> Option<String> {
     }
 }
 
+fn complete(current: &str) -> Option<String> {
+    let guard = shared().console.try_lock().ok()?;
+    guard.as_ref()?.complete(current)
+}
+
 fn draw(ui: &mut dyn WidgetUi, st: &mut UiState) {
     let now = Instant::now();
     if st
@@ -228,9 +255,10 @@ fn draw(ui: &mut dyn WidgetUi, st: &mut UiState) {
     let s = shared();
     let attached = is_attached();
     let snap = Arc::clone(&lock(&s.snapshot));
+    let scale = ui.ui_scale().max(0.5);
 
-    // Toolbar: level, filter, clear, auto-scroll.
-    ui.set_next_item_width(90.0);
+    // Toolbar: level, filter, clear, copy, auto-scroll.
+    ui.set_next_item_width(90.0 * scale);
     let mut level = st.level;
     if ui.combo("##level", &mut level, &LEVEL_NAMES) {
         st.level = level;
@@ -243,7 +271,7 @@ fn draw(ui: &mut dyn WidgetUi, st: &mut UiState) {
         &mut st.filter,
         InputTextOptions {
             hint: Some("filter"),
-            width: Some(180.0),
+            width: Some(180.0 * scale),
             ..InputTextOptions::default()
         },
     );
@@ -255,6 +283,13 @@ fn draw(ui: &mut dyn WidgetUi, st: &mut UiState) {
         lock(&s.pending).push(Pending::Submit("clear".to_owned()));
     }
     ui.same_line();
+    if ui.small_button("Copy") {
+        let skip = snap.lines.len().saturating_sub(MAX_DRAWN_LINES);
+        let text: Vec<&str> = snap.lines[skip..].iter().map(|l| l.text.as_str()).collect();
+        ui.set_clipboard(&text.join("\n"));
+    }
+    ui.tooltip("Copy visible console lines to clipboard");
+    ui.same_line();
     ui.checkbox("Auto-scroll", &mut st.autoscroll);
     if snap.hidden > 0 {
         ui.same_line();
@@ -262,7 +297,7 @@ fn draw(ui: &mut dyn WidgetUi, st: &mut UiState) {
     }
 
     // Log area.
-    let footer = ui.line_height() + 10.0;
+    let footer = ui.line_height() + 10.0 * scale;
     let new_lines = snap.gen != st.seen_gen;
     st.seen_gen = snap.gen;
     let autoscroll = st.autoscroll;
@@ -298,18 +333,20 @@ fn draw(ui: &mut dyn WidgetUi, st: &mut UiState) {
         st.focus_input = false;
     }
     let mut hist = history;
+    let mut comp = complete;
     let res = ui.input_text(
         "##console_input",
         &mut st.input,
         InputTextOptions {
             hint: Some(if attached {
-                "Lua or a command (help)"
+                "Lua or a command (help, Tab to complete)"
             } else {
                 "waiting for scripts to load"
             }),
             enter_returns_true: true,
             width: Some(-1.0),
             history: Some(&mut hist),
+            completion: Some(&mut comp),
             read_only: !attached,
         },
     );

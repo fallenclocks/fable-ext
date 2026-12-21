@@ -113,6 +113,7 @@ struct OverlayPanel {
 /// builds and does not depend on any engine signature.
 pub struct OverlayUiRegistry {
     overlay_enabled: AtomicBool,
+    escape_suppressed: AtomicBool,
     next_panel_id: AtomicU64,
     next_listener_id: AtomicU64,
     panels: RwLock<BTreeMap<UiPanelHandle, OverlayPanel>>,
@@ -127,6 +128,7 @@ impl Default for OverlayUiRegistry {
     fn default() -> Self {
         Self {
             overlay_enabled: AtomicBool::new(true),
+            escape_suppressed: AtomicBool::new(false),
             next_panel_id: AtomicU64::new(1),
             next_listener_id: AtomicU64::new(1),
             panels: RwLock::new(BTreeMap::new()),
@@ -398,6 +400,18 @@ impl OverlayUiRegistry {
             .collect()
     }
 
+    /// Sets whether Escape should pass through to the active window instead of closing it
+    /// (for example while a keybind widget is actively capturing a key).
+    pub fn set_escape_suppressed(&self, suppressed: bool) {
+        self.escape_suppressed.store(suppressed, Ordering::Release);
+    }
+
+    /// Returns whether Escape-to-close is temporarily suppressed by an active window widget.
+    #[must_use]
+    pub fn is_escape_suppressed(&self) -> bool {
+        self.escape_suppressed.load(Ordering::Acquire)
+    }
+
     /// Routes a key press from the input layer. Returns `true` when the key was used
     /// (a window toggled, or Escape closed the newest window) and must not reach the game.
     ///
@@ -408,6 +422,9 @@ impl OverlayUiRegistry {
         }
         let mut table = write_lock(&self.windows);
         if vk_code == vk::ESCAPE && mods.is_empty() {
+            if self.is_escape_suppressed() {
+                return false;
+            }
             let top = table.open_order.last().copied();
             if let Some(top) = top {
                 if table
@@ -678,5 +695,21 @@ mod window_tests {
         assert_eq!(ctx.commands, vec!["FPS: 60"]);
         // Existing `panel_titles()` still lists all registered panels.
         assert_eq!(reg.panel_titles().len(), 2);
+    }
+
+    #[test]
+    fn escape_suppression_keeps_window_open_for_keybind_capture() {
+        let reg = OverlayUiRegistry::default();
+        reg.register_window("fablex", spec("fablex.settings", "F10"), noop())
+            .unwrap();
+        reg.set_window_open("fablex.settings", true).unwrap();
+
+        reg.set_escape_suppressed(true);
+        assert!(!reg.handle_key(vk::ESCAPE, 0, Modifiers::empty()));
+        assert!(reg.is_window_open("fablex.settings"));
+
+        reg.set_escape_suppressed(false);
+        assert!(reg.handle_key(vk::ESCAPE, 0, Modifiers::empty()));
+        assert!(!reg.is_window_open("fablex.settings"));
     }
 }

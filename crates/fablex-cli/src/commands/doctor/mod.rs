@@ -57,6 +57,10 @@ const OTHER_WRAPPERS: &[&str] = &[
     "xinput1_3.dll",
     "xinput1_4.dll",
     "reshade.ini",
+    "optiscaler.dll",
+    "specialk64.dll",
+    "sl.interposer.dll",
+    "nvngx_dlssg.dll",
 ];
 
 /// Folders in `FableExtMods/` that belong to FableExt itself, not to a mod.

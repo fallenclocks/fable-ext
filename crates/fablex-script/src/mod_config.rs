@@ -5,8 +5,11 @@
 //! `ScriptHost::set_mod_config_value`) share one code path, so a value set from either place
 //! is clamped the same way and every listener sees the same event.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use fablex_sdk::{
     changed_leaf_keys, diff_against_defaults, get_dotted, save_user_config_override, set_dotted,
@@ -16,6 +19,154 @@ use serde::Serialize;
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
 use crate::runtime::{HostShared, ModVmHandle};
+
+/// Default debounce window for off-thread `_config/<mod_id>.toml` writes (`#290`).
+pub const DEFAULT_CONFIG_WRITE_DEBOUNCE: Duration = Duration::from_millis(80);
+
+struct CoalescerInner {
+    pending: BTreeMap<String, JsonMap<String, JsonValue>>,
+    deadline: Option<Instant>,
+    flush_waiters: u64,
+    completed_flush: u64,
+    writing: bool,
+    shutdown: bool,
+}
+
+/// Off-frame-thread debounced writer for `<mods_dir>/_config/<mod_id>.toml` (`#290`).
+///
+/// Rapid slider drags or scripted `fablex.config.set()` bursts coalesce into a single atomic
+/// disk write per mod without stalling the render/simulation thread.
+pub(crate) struct ConfigWriteCoalescer {
+    state: Arc<(Mutex<CoalescerInner>, Condvar)>,
+    debounce: Duration,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ConfigWriteCoalescer {
+    pub fn spawn(override_dir: PathBuf, debounce: Duration) -> Self {
+        let state = Arc::new((
+            Mutex::new(CoalescerInner {
+                pending: BTreeMap::new(),
+                deadline: None,
+                flush_waiters: 0,
+                completed_flush: 0,
+                writing: false,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_state = Arc::clone(&state);
+        let handle = std::thread::Builder::new()
+            .name("fablex-cfg-writer".to_owned())
+            .spawn(move || {
+                let (lock, cv) = &*worker_state;
+                loop {
+                    let batch: BTreeMap<String, JsonMap<String, JsonValue>>;
+                    let flush_target: u64;
+                    let exiting: bool;
+                    {
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            let force_flush = guard.flush_waiters > guard.completed_flush;
+                            if guard.shutdown || force_flush {
+                                break;
+                            }
+                            if let Some(deadline) = guard.deadline {
+                                let now = Instant::now();
+                                if now >= deadline {
+                                    break;
+                                }
+                                let wait = deadline.saturating_duration_since(now);
+                                let (g, _) = cv
+                                    .wait_timeout(guard, wait)
+                                    .unwrap_or_else(|e| e.into_inner());
+                                guard = g;
+                            } else {
+                                guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                            }
+                        }
+                        batch = std::mem::take(&mut guard.pending);
+                        guard.deadline = None;
+                        flush_target = guard.flush_waiters;
+                        exiting = guard.shutdown;
+                        if !batch.is_empty() {
+                            guard.writing = true;
+                        }
+                    }
+
+                    for (mod_id, diff) in batch {
+                        if let Err(err) = save_user_config_override(
+                            &override_dir,
+                            &mod_id,
+                            &JsonValue::Object(diff),
+                        ) {
+                            tracing::warn!(
+                                mod_id = %mod_id,
+                                error = %err,
+                                "off-thread config override write failed"
+                            );
+                        }
+                    }
+
+                    {
+                        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.writing = false;
+                        if flush_target > guard.completed_flush && guard.pending.is_empty() {
+                            guard.completed_flush = flush_target;
+                            cv.notify_all();
+                        }
+                        if exiting && guard.pending.is_empty() {
+                            guard.completed_flush = guard.flush_waiters;
+                            cv.notify_all();
+                            break;
+                        }
+                    }
+                }
+            })
+            .ok();
+        Self {
+            state,
+            debounce,
+            worker: Mutex::new(handle),
+        }
+    }
+
+    pub fn enqueue(&self, mod_id: String, diff: JsonMap<String, JsonValue>) {
+        let (lock, cv) = &*self.state;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.pending.insert(mod_id, diff);
+        guard.deadline = Some(Instant::now() + self.debounce);
+        cv.notify_all();
+    }
+
+    pub fn flush(&self) {
+        let (lock, cv) = &*self.state;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.pending.is_empty() && !guard.writing {
+            return;
+        }
+        guard.flush_waiters = guard.flush_waiters.saturating_add(1);
+        let target = guard.flush_waiters;
+        cv.notify_all();
+        while guard.completed_flush < target {
+            guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+impl Drop for ConfigWriteCoalescer {
+    fn drop(&mut self) {
+        {
+            let (lock, cv) = &*self.state;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+            cv.notify_all();
+        }
+        if let Some(handle) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = handle.join();
+        }
+    }
+}
 
 /// Event topic emitted once per changed key, on the shared event bus.
 ///
@@ -93,9 +244,10 @@ pub(crate) struct ModConfigSource {
 }
 
 impl ModConfigSource {
-    /// Reads `config.defaults.toml` and `config.ui.toml`. A missing or broken file leaves
-    /// that part empty: `fablex check` reports broken files to the author.
-    pub fn load(mod_dir: Option<&Path>) -> Self {
+    /// Reads `config.defaults.toml` and `config.ui.toml` (applying `locales/<lang>.toml` when
+    /// `locale` is set). A missing or broken file leaves that part empty: `fablex check` reports
+    /// broken files to the author.
+    pub fn load_with_locale(mod_dir: Option<&Path>, locale: Option<&str>) -> Self {
         let Some(dir) = mod_dir else {
             return Self::default();
         };
@@ -103,7 +255,7 @@ impl ModConfigSource {
             Ok(JsonValue::Object(m)) => m,
             _ => JsonMap::new(),
         };
-        let ui = match ConfigUiDocument::load(dir) {
+        let ui = match ConfigUiDocument::load_localized(dir, locale) {
             Ok(Some(doc)) if doc.validate_structure().is_empty() => Some(Arc::new(doc)),
             Ok(Some(_)) => {
                 tracing::warn!(
@@ -155,21 +307,35 @@ pub(crate) fn apply_config_change(
         }
     };
 
-    let old = {
+    let (old, pending_async_diff) = {
         let mut guard = vm.config.write().unwrap_or_else(|e| e.into_inner());
         let old = set_dotted(&mut guard, key, value.clone())?;
         if old.as_ref() == Some(&value) || (old.is_none() && value.is_null()) {
             return Ok(value);
         }
+        let mut async_diff = None;
         if let Some(ref dir) = shared.config_override_dir {
             let diff = diff_against_defaults(&guard, &vm.config_source.defaults);
-            if let Err(e) = save_user_config_override(dir, &vm.mod_id, &JsonValue::Object(diff)) {
+            let coalescer = shared
+                .config_writer
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if coalescer.is_some() {
+                async_diff = Some((coalescer, diff));
+            } else if let Err(e) =
+                save_user_config_override(dir, &vm.mod_id, &JsonValue::Object(diff))
+            {
                 let _ = set_dotted(&mut guard, key, old.clone().unwrap_or(JsonValue::Null));
                 return Err(ConfigSetError::Save(e.to_string()));
             }
         }
-        old
+        (old, async_diff)
     };
+
+    if let Some((Some(coalescer), diff)) = pending_async_diff {
+        coalescer.enqueue(vm.mod_id.clone(), diff);
+    }
 
     emit_change(
         shared,

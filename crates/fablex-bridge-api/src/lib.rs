@@ -127,7 +127,7 @@ pub use value_pipeline::{
 };
 pub use vpath::VPath;
 pub use widgets::{
-    keybind_conflicts, reserved_key_uses, HistoryDirection, InputTextOptions, InputTextResult,
-    KeyChord, KeyChordError, KeyUse, Modifiers, RecordingUi, UiWindowHandle, WidgetBody, WidgetUi,
-    WindowDrawCallback, WindowSpec, RESERVED_DEFAULT_KEYS,
+    keybind_conflicts, reserved_key_uses, CompletionFn, HistoryDirection, InputTextOptions,
+    InputTextResult, KeyChord, KeyChordError, KeyUse, Modifiers, RecordingUi, UiWindowHandle,
+    WidgetBody, WidgetUi, WindowDrawCallback, WindowSpec, RESERVED_DEFAULT_KEYS,
 };

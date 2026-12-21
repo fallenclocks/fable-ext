@@ -164,13 +164,28 @@ fn looks_like_font(bytes: &[u8]) -> bool {
     )
 }
 
-/// Adds the built-in font plus every font in `plan` (merged) to `ctx`'s atlas. Call before
-/// the atlas texture is built. Files that can't be read are skipped and reported.
+/// Adds the built-in font plus every font in `plan` (merged) to `ctx`'s atlas at the default
+/// [`FONT_SIZE_PIXELS`]. Call before the atlas texture is built. Files that can't be read are
+/// skipped and reported.
 pub fn build_font_atlas(ctx: &mut imgui::Context, plan: &[FallbackFont]) -> FontAtlasReport {
+    build_font_atlas_scaled(ctx, plan, FONT_SIZE_PIXELS)
+}
+
+/// Adds the built-in font (or first loaded Western TrueType font for crisp HiDPI scaling) plus
+/// every font in `plan` (merged) to `ctx`'s atlas at `size_pixels`.
+pub fn build_font_atlas_scaled(
+    ctx: &mut imgui::Context,
+    plan: &[FallbackFont],
+    size_pixels: f32,
+) -> FontAtlasReport {
+    let size_pixels = size_pixels.clamp(
+        crate::overlay_layout::MIN_FONT_PIXELS,
+        crate::overlay_layout::MAX_FONT_PIXELS,
+    );
     let mut report = FontAtlasReport::default();
     let mut sources = vec![FontSource::DefaultFontData {
         config: Some(FontConfig {
-            size_pixels: FONT_SIZE_PIXELS,
+            size_pixels,
             ..FontConfig::default()
         }),
     }];
@@ -180,7 +195,7 @@ pub fn build_font_atlas(ctx: &mut imgui::Context, plan: &[FallbackFont]) -> Font
                 for ranges in font.script.ranges() {
                     sources.push(FontSource::TtfData {
                         data,
-                        size_pixels: FONT_SIZE_PIXELS,
+                        size_pixels,
                         config: Some(FontConfig {
                             glyph_ranges: ranges,
                             // One horizontal sample keeps the CJK atlas small.

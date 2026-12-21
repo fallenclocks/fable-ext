@@ -833,9 +833,16 @@ pub(super) fn check_cosave_sync(save_dir: &Path) -> Option<DoctorCheck> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let lower = save_name.to_ascii_lowercase();
+        let is_rolling_backup = lower.ends_with(".fablex.bak")
+            || lower
+                .rsplit_once(".fablex.bak.")
+                .is_some_and(|(_, suffix)| {
+                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
+                });
         if lower.ends_with(".fablex")
             || lower.ends_with(".fablex.pending")
             || lower.ends_with(".fablex.unread")
+            || is_rolling_backup
             || lower.ends_with(".tmp")
             || lower.ends_with(".corrupt")
         {
@@ -1274,22 +1281,34 @@ pub(super) fn build_boot_status_check(
 }
 
 pub(super) fn check_logs(mods_dir: &Path, proxy_ok: bool) -> DoctorCheck {
-    let log = mods_dir.join("_runtime").join("logs").join("fablex.jsonl");
-    let Some(text) = read_tail(&log, 512 * 1024) else {
-        let mut c = DoctorCheck::new(
-            "logs",
-            if proxy_ok { Status::Warn } else { Status::Info },
-            "FableExt has not written a log yet",
-        )
-        .detail(format!("Expected: {}", rel(mods_dir, &log)));
-        if proxy_ok {
-            c = c
-                .detail("If you have started the game since installing FableExt, it did not load.")
-                .fix("Start the game once (from Steam, or from MO2 / Vortex if you use one), then run the doctor again.")
-                .fix("Steam Deck / Linux: add WINEDLLOVERRIDES=\"version=n,b\" %command% to the game's launch options.")
-                .fix("Check that your antivirus did not block version.dll or fablex_core.dll when the game started.");
-        }
-        return c;
+    let logs_dir = mods_dir.join("_runtime").join("logs");
+    let current_log = logs_dir.join("fablex.jsonl");
+    let prev_log = logs_dir.join("fablex.prev.jsonl");
+    let (log, used_prev, text) = match read_tail(&current_log, 512 * 1024)
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(t) => (current_log, false, t),
+        None => match read_tail(&prev_log, 512 * 1024).filter(|s| !s.trim().is_empty()) {
+            Some(t) => (prev_log, true, t),
+            None => {
+                let mut c = DoctorCheck::new(
+                    "logs",
+                    if proxy_ok { Status::Warn } else { Status::Info },
+                    "FableExt has not written a log yet",
+                )
+                .detail(format!("Expected: {}", rel(mods_dir, &current_log)));
+                if proxy_ok {
+                    c = c
+                        .detail(
+                            "If you have started the game since installing FableExt, it did not load.",
+                        )
+                        .fix("Start the game once (from Steam, or from MO2 / Vortex if you use one), then run the doctor again.")
+                        .fix("Steam Deck / Linux: add WINEDLLOVERRIDES=\"version=n,b\" %command% to the game's launch options.")
+                        .fix("Check that your antivirus did not block version.dll or fablex_core.dll when the game started.");
+                }
+                return c;
+            }
+        },
     };
     let lines: Vec<LogLine> = text
         .lines()
@@ -1354,6 +1373,12 @@ pub(super) fn check_logs(mods_dir: &Path, proxy_ok: bool) -> DoctorCheck {
         ),
     };
     let mut c = DoctorCheck::new("logs", status, title).detail(format!("Got as far as: {stage}."));
+    if used_prev {
+        c = c.detail(format!(
+            "Read from the previous session's rotated log ({}) because fablex.jsonl was missing or empty.",
+            rel(mods_dir, &log)
+        ));
+    }
     for (code, (_, about, count)) in &problems {
         let plain = codes::lookup(code).map_or("unknown code", |h| h.title);
         let times = if *count > 1 {

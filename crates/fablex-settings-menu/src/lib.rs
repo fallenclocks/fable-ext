@@ -27,10 +27,12 @@ use fablex_bridge_api::{
 };
 
 pub use backend::{
-    profiler_snapshot_from_host, ModProfilerEntry, ModProfilerSnapshot, ModStatusEntry,
-    ModStatusKind, SettingsBackend,
+    profiler_snapshot_from_host, CoreSettingsSnapshot, ModProfilerEntry, ModProfilerKind,
+    ModProfilerSnapshot, ModStatusEntry, ModStatusKind, SettingsBackend, StartupPhaseTiming,
 };
-pub use menu::{ProfilerSortBy, SettingsMenu, MOD_PROFILER_ITEM_ID, MOD_STATUS_ITEM_ID};
+pub use menu::{
+    ProfilerSortBy, SettingsMenu, FABLEX_SETTINGS_ITEM_ID, MOD_PROFILER_ITEM_ID, MOD_STATUS_ITEM_ID,
+};
 pub use pause_menu::{
     choose_attachment, PauseMenuAdapter, PauseMenuAttachment, PauseMenuEntry, PauseMenuError,
     PauseMenuMode, PauseMenuSelect,

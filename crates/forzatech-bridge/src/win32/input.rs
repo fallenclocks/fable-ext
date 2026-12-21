@@ -934,3 +934,120 @@ unsafe extern "system" fn xinput_get_state_detour(
     }
     ret
 }
+
+static GAMEPAD_CHORD_DETECTOR: Mutex<crate::overlay_layout::GamepadChordDetector> =
+    Mutex::new(crate::overlay_layout::GamepadChordDetector::new(
+        crate::overlay_layout::DEFAULT_GAMEPAD_MENU_MASK,
+    ));
+
+/// Configures the controller button chord that opens/closes the F10 Mod Settings overlay.
+pub(crate) fn set_gamepad_menu_chord(spec: &str) {
+    let mask = match crate::overlay_layout::parse_gamepad_chord(spec) {
+        Ok(m) => m,
+        Err(err) => {
+            tracing::warn!(error = %err, "invalid ui.gamepad_menu_chord; using default");
+            crate::overlay_layout::DEFAULT_GAMEPAD_MENU_MASK
+        }
+    };
+    GAMEPAD_CHORD_DETECTOR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_mask(mask);
+}
+
+fn resolve_xinput_get_state() -> Option<XInputGetStateFn> {
+    let orig = ORIG_XINPUT_GET_STATE.load(Ordering::Acquire);
+    if orig != 0 {
+        // SAFETY: Trampoline stored by `install_dynamic_xinput_hook`.
+        return Some(unsafe { core::mem::transmute::<usize, XInputGetStateFn>(orig) });
+    }
+    let candidates: [PCWSTR; 3] = [
+        w!("xinput1_4.dll"),
+        w!("xinput1_3.dll"),
+        w!("xinput9_1_0.dll"),
+    ];
+    for dll_name in candidates {
+        // SAFETY: Query already-loaded XInput DLL without loading new modules.
+        let Ok(hmod) = (unsafe { GetModuleHandleW(dll_name) }) else {
+            continue;
+        };
+        if hmod.is_invalid() {
+            continue;
+        }
+        let Some(target) = (unsafe { GetProcAddress(hmod, s!("XInputGetState")) }) else {
+            continue;
+        };
+        // SAFETY: `XInputGetState` has signature `DWORD WINAPI XInputGetState(DWORD, XINPUT_STATE*)`.
+        return Some(unsafe {
+            core::mem::transmute::<unsafe extern "system" fn() -> isize, XInputGetStateFn>(target)
+        });
+    }
+    None
+}
+
+fn normalize_stick(raw: i16) -> f32 {
+    const DEADZONE: f32 = 7849.0;
+    let f = f32::from(raw);
+    if f.abs() < DEADZONE {
+        0.0
+    } else {
+        let sign = f.signum();
+        let norm = ((f.abs() - DEADZONE) / (32767.0 - DEADZONE)).clamp(0.0, 1.0);
+        sign * norm
+    }
+}
+
+fn normalize_trigger(raw: u8) -> f32 {
+    const THRESHOLD: u8 = 30;
+    if raw < THRESHOLD {
+        0.0
+    } else {
+        (f32::from(raw - THRESHOLD) / f32::from(255 - THRESHOLD)).clamp(0.0, 1.0)
+    }
+}
+
+/// Polls connected XInput controllers once per overlay frame to edge-detect the configured
+/// Mod Settings toggle chord and forward gamepad navigation to Dear ImGui while captured.
+pub(crate) fn poll_gamepad_for_overlay() {
+    if !super::dx12_overlay::is_overlay_enabled() {
+        return;
+    }
+    let Some(get_state) = resolve_xinput_get_state() else {
+        return;
+    };
+    let mut combined_buttons = 0u16;
+    let mut active_gamepad: Option<windows::Win32::UI::Input::XboxController::XINPUT_GAMEPAD> =
+        None;
+    for user_index in 0..4u32 {
+        let mut st = XINPUT_STATE::default();
+        // SAFETY: Calling real/trampoline `XInputGetState` with stack buffer.
+        if unsafe { get_state(user_index, &mut st) } == 0 {
+            combined_buttons |= st.Gamepad.wButtons.0;
+            if active_gamepad.is_none() || st.Gamepad.wButtons.0 != 0 {
+                active_gamepad = Some(st.Gamepad);
+            }
+        }
+    }
+    let chord_triggered = GAMEPAD_CHORD_DETECTOR
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .update(combined_buttons);
+    if chord_triggered {
+        if let Some(reg) = registry() {
+            let _ = reg.toggle_window("fablex.settings");
+            let cap = reg.effective_capture();
+            set_capture_state(cap);
+        }
+    }
+    if CAPTURE_GAMEPAD.load(Ordering::Acquire) {
+        if let Some(gp) = active_gamepad {
+            push_input(InputEvent::Gamepad {
+                buttons: gp.wButtons.0,
+                left_x: normalize_stick(gp.sThumbLX),
+                left_y: normalize_stick(gp.sThumbLY),
+                left_trigger: normalize_trigger(gp.bLeftTrigger),
+                right_trigger: normalize_trigger(gp.bRightTrigger),
+            });
+        }
+    }
+}

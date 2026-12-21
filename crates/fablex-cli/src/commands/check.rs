@@ -1227,6 +1227,64 @@ pub fn collect_files_sorted(root: &Path) -> Vec<PathBuf> {
     out
 }
 
+/// Files a packaged, locked, or `fablex dev`-deployed mod leaves out: build output, editor files,
+/// runtime state, and archives.
+pub(crate) fn should_exclude_relative(rel: &Path) -> bool {
+    // Editor and build folders, and coding-assistant notes, that `fablex new` creates at the
+    // top of a mod.
+    if let Some(first) = rel.components().next() {
+        let first = first.as_os_str().to_string_lossy();
+        // A local SDK dependency embeds its absolute path in the root manifest.
+        // Keep identically named files inside runtime data directories.
+        if ["Cargo.toml", "Cargo.lock", ".cargo", "CMakeLists.txt"]
+            .iter()
+            .any(|name| first.eq_ignore_ascii_case(name))
+        {
+            return true;
+        }
+        if matches!(
+            first.as_ref(),
+            ".fablex"
+                | ".vscode"
+                | ".github"
+                | ".gitignore"
+                | ".luarc.json"
+                | "build"
+                | "src"
+                | "include"
+                | "tests"
+                | "AGENTS.md"
+                | "CLAUDE.md"
+        ) {
+            return true;
+        }
+    }
+    for comp in rel.components() {
+        let name = comp.as_os_str().to_string_lossy();
+        if matches!(
+            name.as_ref(),
+            ".git" | "target" | "node_modules" | "__pycache__" | "_runtime" | "_config" | "_bin"
+        ) {
+            return true;
+        }
+    }
+    let Some(file_name) = rel.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if matches!(
+        file_name,
+        ".DS_Store" | "Thumbs.db" | "fablex_load_order.json"
+    ) {
+        return true;
+    }
+    let lower = file_name.to_ascii_lowercase();
+    lower.ends_with(".tmp")
+        || lower.ends_with(".bak")
+        || lower.ends_with(".swp")
+        || lower.ends_with(".zip")
+        || lower.ends_with(".zip.part")
+}
+
 pub(crate) fn print_human_report(report: &CheckReport) {
     if report.load_order.is_empty() {
         println!("Load order: (none)");

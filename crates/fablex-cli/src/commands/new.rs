@@ -181,16 +181,32 @@ pub fn execute(args: &NewArgs) -> Result<(), String> {
         Kind::Cpp => scaffold_cpp(&mod_dir, &names)?,
     }
 
-    println!(
-        "Scaffolded {} mod '{}' at {}",
-        kind.label(),
-        args.mod_id,
-        mod_dir.display()
-    );
-    if let Some(next) = next_commands(&mod_dir, kind) {
-        println!("{next}");
+    let next = next_commands(&mod_dir, kind);
+    if args.json {
+        let payload = serde_json::json!({
+            "schema": "fablex.new/1",
+            "ok": true,
+            "mod_id": args.mod_id,
+            "kind": kind.label(),
+            "path": mod_dir.display().to_string(),
+            "next_commands": next,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+        );
     } else {
-        println!("Open the new project's README for the next steps.");
+        println!(
+            "Scaffolded {} mod '{}' at {}",
+            kind.label(),
+            args.mod_id,
+            mod_dir.display()
+        );
+        if let Some(next) = next {
+            println!("{next}");
+        } else {
+            println!("Open the new project's README for the next steps.");
+        }
     }
     Ok(())
 }

@@ -5,14 +5,18 @@ deployed mod set and shows conflicts, schema errors, missing domains and depende
 cycles inside Vortex. It mirrors the MO2 plugin in `mo2-plugin/fablex_diagnose.py`
 (same CLI invocation, same severity defaults: errors and warnings shown, info hidden).
 
-It is not a game-support extension, and it is **source-only** until a Fable
-game-support extension ships on Vortex (GitHub releases do not publish a
-`fablex-vortex-diagnostics-*.zip` asset yet). It activates only when the active
-game id is `fable` (the constant `FABLE_GAME_ID` in `lib/check.js`; there is a
-TODO to align it with the real Fable game-support extension's id once one exists).
+It activates when the active game id is `fable` (the constant `FABLE_GAME_ID` in
+`lib/check.js`; aligned with the Fable game-support extension's id once published).
+GitHub releases ship a ready-to-install `fable-ext-<tag>-vortex-extension.zip` archive.
 
 ## What it does
 
+- Zero-step archive installer (`lib/installer.js`) normalizing `<mod_id>/manifest.json`,
+  wrapper folders, root `manifest.json` zips, and the FableExt runtime archive (staging
+  `version.dll` and `fallback-winhttp/winhttp.dll` safely without ever placing two proxies
+  at the game root or allowing mod archives to touch framework binaries).
+- Automatic `FableExtMods/fablex_load_order.json` synchronization (`lib/load_order.js`)
+  after every deploy (`did-deploy`) plus an on-demand "Sync FableExt Load Order" button.
 - Health check (`registerTest`) when Fable becomes the active game, with a short
   summary and per-mod details in the long description.
 - After every deploy (`did-deploy`), re-runs the check and raises a notification
@@ -22,7 +26,8 @@ TODO to align it with the real Fable game-support extension's id once one exists
   folder and reports install problems (proxy DLL, runtime files, game version vs ID
   table, mod folder layout, deployed files that are gone, last start's log, crash
   reports). Helpers are in `lib/doctor.js`.
-- A "Run FableExt doctor" button in the Mods page toolbar shows the full report.
+- A "Run FableExt doctor" button and a zero-CLI "View FableExt Log" button in the Mods
+  page toolbar.
 
 ## Locating the fablex CLI
 

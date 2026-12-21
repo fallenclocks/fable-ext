@@ -28,14 +28,121 @@ pub(super) fn parse_hex_sha256(hex: Option<&str>) -> [u8; 32] {
     out
 }
 
-/// Computes a save file's SHA-256 digest on a dedicated worker thread so large saves never
-/// block or blow the caller's stack.
+struct CoSaveHashJob {
+    path: PathBuf,
+    reply: std::sync::mpsc::Sender<Option<SaveHash>>,
+}
+
+/// Persistent background worker thread handling save-file SHA-256 hashing so live frame ticks
+/// never spawn an OS thread per save or block indefinitely on large retail saves (`#294`, `#342`).
+struct CoSaveWorker {
+    tx: Mutex<std::sync::mpsc::Sender<CoSaveHashJob>>,
+}
+
+impl CoSaveWorker {
+    fn global() -> &'static Self {
+        static WORKER: OnceLock<CoSaveWorker> = OnceLock::new();
+        WORKER.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<CoSaveHashJob>();
+            let _ = std::thread::Builder::new()
+                .name("fablex-cosave-worker".to_owned())
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        let hash = hash_file_sha256(&job.path).ok();
+                        let _ = job.reply.send(hash);
+                    }
+                });
+            Self { tx: Mutex::new(tx) }
+        })
+    }
+
+    fn submit_hash(&self, path: PathBuf) -> std::sync::mpsc::Receiver<Option<SaveHash>> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        let sent = self
+            .tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send(CoSaveHashJob {
+                path: path.clone(),
+                reply: reply_tx.clone(),
+            })
+            .is_ok();
+        if !sent {
+            let _ = reply_tx.send(hash_file_sha256(&path).ok());
+        }
+        reply_rx
+    }
+}
+
+/// Submits a save-file SHA-256 job to the persistent co-save worker thread without blocking.
+pub(super) fn submit_hash_on_worker(path: PathBuf) -> std::sync::mpsc::Receiver<Option<SaveHash>> {
+    CoSaveWorker::global().submit_hash(path)
+}
+
+/// Computes a save file's SHA-256 digest on the persistent co-save worker thread so large saves
+/// never blow the caller's stack or spawn a fresh OS thread per save.
 pub(super) fn hash_file_on_worker(path: PathBuf) -> Option<SaveHash> {
-    std::thread::Builder::new()
-        .name("fablex-cosave-hash".to_owned())
-        .spawn(move || hash_file_sha256(&path).ok())
-        .ok()
-        .and_then(|handle| handle.join().ok().flatten())
+    submit_hash_on_worker(path).recv().ok().flatten()
+}
+
+/// Derives `<sidecar>.bak.<index>` (for example `slot1.fablex.bak.1`).
+pub(super) fn rolling_backup_path(sidecar: &Path, index: usize) -> PathBuf {
+    let mut os = sidecar.as_os_str().to_os_string();
+    os.push(format!(".bak.{index}"));
+    PathBuf::from(os)
+}
+
+/// Rotates up to `backup_count` rolling `.fablex.bak.1..N` backups before overwriting a valid
+/// `.fablex` sidecar. Best-effort: leaves `sidecar` intact and logs a warning if rotation fails.
+pub(super) fn rotate_cosave_backups(sidecar: &Path, backup_count: usize) {
+    if backup_count == 0 {
+        return;
+    }
+    let Ok(meta) = fs::symlink_metadata(sidecar) else {
+        return;
+    };
+    if !meta.is_file() || CoSaveStore::read_header_from_file(sidecar).is_err() {
+        return;
+    }
+    let oldest = rolling_backup_path(sidecar, backup_count);
+    let _ = fs::remove_file(&oldest);
+    for idx in (1..backup_count).rev() {
+        let src = rolling_backup_path(sidecar, idx);
+        let dst = rolling_backup_path(sidecar, idx + 1);
+        if fs::symlink_metadata(&src).is_ok_and(|m| m.is_file()) {
+            let _ = fs::rename(&src, &dst);
+        }
+    }
+    let newest = rolling_backup_path(sidecar, 1);
+    let _ = fs::remove_file(&newest);
+    if fs::hard_link(sidecar, &newest).is_err() {
+        if let Err(err) = fs::copy(sidecar, &newest) {
+            warn!(
+                code = "FX-W060",
+                path = %newest.display(),
+                "Could not rotate rolling co-save backup: {err}"
+            );
+        }
+    }
+}
+
+/// Surfaces a co-save warning or error (`FX-E403`, `FX-W036`, `FX-E409`) as a wall-clock
+/// overlay notice so players see save-safety alerts immediately in-game.
+pub(super) fn push_cosave_notice(
+    rt: &StageRuntime,
+    code: &str,
+    mod_id: Option<String>,
+    severity: crate::notices::NoticeSeverity,
+    message: impl Into<String>,
+) {
+    rt.notices.push_with_duration(
+        code,
+        mod_id,
+        severity,
+        message,
+        rt.frames_ticked,
+        Duration::from_secs(10),
+    );
 }
 
 pub(super) fn file_stat_key(path: &Path) -> Option<(u64, std::time::SystemTime)> {
@@ -217,6 +324,13 @@ pub(super) fn preserve_before_write(rt: &mut StageRuntime, path: &Path) -> Resul
             })
             .to_string(),
         );
+        push_cosave_notice(
+            rt,
+            "FX-E403",
+            None,
+            crate::notices::NoticeSeverity::Error,
+            message.clone(),
+        );
         return Err(message);
     }
     rt.recovery_backups.remove(&key);
@@ -274,6 +388,7 @@ impl PendingSaveRecord {
             sidecar_path,
             replaces: hdr.replaces,
             last_stat: None,
+            pending_hash: None,
             stripped_mod_items: Vec::new(),
         })
     }
@@ -465,6 +580,7 @@ pub(super) fn discover_pending_cosaves_in_dir(rt: &mut StageRuntime, save_dir: &
                     sidecar_path,
                     replaces: hdr.replaces,
                     last_stat: None,
+                    pending_hash: None,
                     stripped_mod_items: Vec::new(),
                 });
         }
@@ -473,7 +589,9 @@ pub(super) fn discover_pending_cosaves_in_dir(rt: &mut StageRuntime, save_dir: &
 
 /// Reconciles tracked `.fablex.pending` co-saves whose target game save has settled on disk.
 /// When `assume_settled` is `true` (boot reconciliation), binds or discards on the first look;
-/// during live ticks it waits for two identical `(len, mtime)` observations before hashing.
+/// during live ticks it waits for two identical `(len, mtime)` observations and computes the
+/// SHA-256 digest off-frame on the persistent [`CoSaveWorker`] thread (bounded to a short slice
+/// per frame so large retail saves never stall `Present`).
 pub(super) fn reconcile_pending_cosaves_locked(
     rt: &mut StageRuntime,
     assume_settled: bool,
@@ -516,6 +634,7 @@ pub(super) fn reconcile_pending_cosaves_locked(
                 (Some(prev), Some(curr)) if prev == curr => true,
                 (_, curr) => {
                     rec.last_stat = curr;
+                    rec.pending_hash = None;
                     false
                 }
             }
@@ -524,26 +643,61 @@ pub(super) fn reconcile_pending_cosaves_locked(
             rt.pending_saves.insert(key, rec);
             continue;
         }
+        // Compute the settled file's SHA-256 on the persistent worker thread without blocking
+        // the frame thread indefinitely on large saves (`#294`, `#342`).
+        let precomputed_hash: Option<Option<SaveHash>> = if assume_settled {
+            rec.pending_hash.take().and_then(|rx| rx.recv().ok())
+        } else if let Some(rx) = rec.pending_hash.take() {
+            match rx.try_recv() {
+                Ok(hash) => Some(hash),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    rec.pending_hash = Some(rx);
+                    rt.pending_saves.insert(key, rec);
+                    continue;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            }
+        } else {
+            let rx = submit_hash_on_worker(rec.save_path.clone());
+            match rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(hash) => Some(hash),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    rec.pending_hash = Some(rx);
+                    rt.pending_saves.insert(key, rec);
+                    continue;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+            }
+        };
         // A before-save capture and a Level 0 capture both still owe their
         // callbacks, whether a notification or the stable poll arrives first.
         if rec.is_live(rt) {
             let save_path = rec.save_path.clone();
             rt.pending_saves.insert(key, rec);
-            if game_saved_locked(rt, &save_path).is_ok() {
+            if game_saved_locked_with_hash(rt, &save_path, precomputed_hash).is_ok() {
                 reconciled += 1;
             }
             continue;
         }
-        match finish_pending_snapshot(rt, rec) {
+        match finish_pending_snapshot_with_hash(rt, rec, precomputed_hash) {
             Ok(true) => reconciled += 1,
             Ok(false) => {}
-            Err(e) => rt.log(
-                &serde_json::json!({
-                    "code": "FX-E403", "level": "error", "component": "fablex-cosave",
-                    "message": e, "path": key.to_string_lossy(),
-                })
-                .to_string(),
-            ),
+            Err(e) => {
+                rt.log(
+                    &serde_json::json!({
+                        "code": "FX-E403", "level": "error", "component": "fablex-cosave",
+                        "message": e, "path": key.to_string_lossy(),
+                    })
+                    .to_string(),
+                );
+                push_cosave_notice(
+                    rt,
+                    "FX-E403",
+                    None,
+                    crate::notices::NoticeSeverity::Error,
+                    e,
+                );
+            }
         }
     }
     reconciled
@@ -555,7 +709,15 @@ pub(super) fn finish_pending_snapshot(
     rt: &mut StageRuntime,
     rec: PendingSaveRecord,
 ) -> Result<bool, String> {
-    let now_hash = hash_file_on_worker(rec.save_path.clone());
+    finish_pending_snapshot_with_hash(rt, rec, None)
+}
+
+pub(super) fn finish_pending_snapshot_with_hash(
+    rt: &mut StageRuntime,
+    rec: PendingSaveRecord,
+    precomputed_hash: Option<Option<SaveHash>>,
+) -> Result<bool, String> {
+    let now_hash = precomputed_hash.unwrap_or_else(|| hash_file_on_worker(rec.save_path.clone()));
     let key = save_key(&rec.save_path);
     if rec.generation.is_none() && rt.pre_recovery(&rec.pending_header) {
         record_skipped_save(rt, &rec.save_path, key, now_hash);
@@ -925,6 +1087,7 @@ pub(super) fn game_saving_locked_with_replaces(
             sidecar_path: sidecar,
             replaces,
             last_stat: None,
+            pending_hash: None,
             stripped_mod_items,
         },
     );
@@ -964,6 +1127,14 @@ pub(super) fn game_saved_locked(
     rt: &mut StageRuntime,
     save_path: &Path,
 ) -> Result<PathBuf, String> {
+    game_saved_locked_with_hash(rt, save_path, None)
+}
+
+pub(super) fn game_saved_locked_with_hash(
+    rt: &mut StageRuntime,
+    save_path: &Path,
+    precomputed_hash: Option<Option<SaveHash>>,
+) -> Result<PathBuf, String> {
     if rt.live.is_none() {
         return Err("Stage 1 did not complete".into());
     }
@@ -975,7 +1146,7 @@ pub(super) fn game_saved_locked(
     }
     let pending_record = match rt.pending_saves.remove(&key) {
         Some(rec) if !rec.is_live(rt) => {
-            finish_pending_snapshot(rt, rec)?;
+            finish_pending_snapshot_with_hash(rt, rec, precomputed_hash)?;
             return Ok(sidecar);
         }
         Some(mut rec) => {
@@ -985,12 +1156,12 @@ pub(super) fn game_saved_locked(
         None => None,
     };
 
-    // Hash the game's save file on a worker thread before deciding whether to bind, discard,
-    // or wait (Rule 4 / `pairing::finalize`).
-    let now_hash = if save_path.is_file() {
-        hash_file_on_worker(save_path.to_path_buf())
-    } else {
-        None
+    // Hash the game's save file on the persistent worker thread before deciding whether to bind,
+    // discard, or wait (Rule 4 / `pairing::finalize`).
+    let now_hash = match precomputed_hash {
+        Some(h) => h,
+        None if save_path.is_file() => hash_file_on_worker(save_path.to_path_buf()),
+        None => None,
     };
     let rejected = if pending_record.is_none() {
         rejected_generation(rt, save_path, now_hash)
@@ -1193,6 +1364,7 @@ pub(super) fn game_saved_locked(
             );
             store.set_content_ids(&rows);
         }
+        rotate_cosave_backups(&sidecar, rt.boot_cfg.cosave_backup_count);
         let save_res = store.save_to_file(&sidecar);
         if save_res.is_ok() {
             store.clear_journal();
@@ -1258,13 +1430,23 @@ pub(super) fn game_saved_locked(
             "message": "Co-save written",
             "path": sidecar.to_string_lossy(),
         }),
-        Err(err) => serde_json::json!({
-            "code": "FX-E403",
-            "level": "error",
-            "component": "fablex-cosave",
-            "message": format!("Co-save write failed: {err}"),
-            "path": sidecar.to_string_lossy(),
-        }),
+        Err(err) => {
+            let msg = format!("Co-save write failed: {err}");
+            push_cosave_notice(
+                rt,
+                "FX-E403",
+                None,
+                crate::notices::NoticeSeverity::Error,
+                msg.clone(),
+            );
+            serde_json::json!({
+                "code": "FX-E403",
+                "level": "error",
+                "component": "fablex-cosave",
+                "message": msg,
+                "path": sidecar.to_string_lossy(),
+            })
+        }
     };
     rt.log(&line.to_string());
     crate::runtime_log::flush_active();
@@ -1333,11 +1515,23 @@ pub(super) fn decide_pairing(
                     _ => "fablex.corrupt",
                 };
                 rt.recovery_backups.insert(path_key(&sidecar), extension);
-                rt.log(&serde_json::json!({
-                    "code": "FX-E403", "level": "error", "component": "fablex-cosave",
-                    "message": format!("Cannot validate destination. Pending co-save left unbound: {err}"),
-                    "path": sidecar.to_string_lossy(),
-                }).to_string());
+                let msg =
+                    format!("Cannot validate destination. Pending co-save left unbound: {err}");
+                rt.log(
+                    &serde_json::json!({
+                        "code": "FX-E403", "level": "error", "component": "fablex-cosave",
+                        "message": msg,
+                        "path": sidecar.to_string_lossy(),
+                    })
+                    .to_string(),
+                );
+                push_cosave_notice(
+                    rt,
+                    "FX-E403",
+                    None,
+                    crate::notices::NoticeSeverity::Error,
+                    msg,
+                );
                 return decide(None);
             }
         }
@@ -1399,6 +1593,9 @@ pub(super) fn bind_preserved(
     let quarantining =
         rt.recovery_backups.get(&path_key(&record.sidecar_path)) == Some(&"fablex.corrupt");
     preserve_before_write(rt, &record.sidecar_path)?;
+    if !quarantining {
+        rotate_cosave_backups(&record.sidecar_path, rt.boot_cfg.cosave_backup_count);
+    }
     pairing::bind_pending_file_checked(
         &record.pending_path,
         &record.sidecar_path,
@@ -1813,6 +2010,29 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
         }
     }
     rt.log(&line.to_string());
+    if let Some(code) = line.get("code").and_then(serde_json::Value::as_str) {
+        let msg = line
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Co-save alert");
+        match code {
+            "FX-E403" => push_cosave_notice(
+                rt,
+                "FX-E403",
+                None,
+                crate::notices::NoticeSeverity::Error,
+                msg,
+            ),
+            "FX-W036" => push_cosave_notice(
+                rt,
+                "FX-W036",
+                None,
+                crate::notices::NoticeSeverity::Warn,
+                msg,
+            ),
+            _ => {}
+        }
+    }
     let mut store = store;
     if had_cosave {
         // A failed read, sibling repair or intentionally empty load never
@@ -1852,6 +2072,10 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
     let mut save_disabled = BTreeSet::new();
     for dg in &downgrades {
         save_disabled.insert(dg.mod_id.clone());
+        let msg = format!(
+            "Save contains co-save schema v{} for mod '{}', which is newer than installed schema v{}; disabled for this save and kept its data parked",
+            dg.saved_schema, dg.mod_id, dg.installed_schema
+        );
         rt.log(
             &serde_json::json!({
                 "code": "FX-E409",
@@ -1860,12 +2084,16 @@ pub(super) fn game_loaded_locked(rt: &mut StageRuntime, path: Option<&Path>) -> 
                 "mod_id": dg.mod_id,
                 "saved_schema": dg.saved_schema,
                 "installed_schema": dg.installed_schema,
-                "message": format!(
-                    "Save contains co-save schema v{} for mod '{}', which is newer than installed schema v{}; disabled for this save and kept its data parked",
-                    dg.saved_schema, dg.mod_id, dg.installed_schema
-                ),
+                "message": msg,
             })
             .to_string(),
+        );
+        push_cosave_notice(
+            rt,
+            "FX-E409",
+            Some(dg.mod_id.clone()),
+            crate::notices::NoticeSeverity::Error,
+            msg,
         );
     }
     rt.cosave_disabled_mods = save_disabled.clone();
@@ -2032,6 +2260,15 @@ pub(super) fn capture_level0_writes(rt: &mut StageRuntime, ambiguous: bool) -> B
                     })
                     .to_string(),
                 );
+                if !lifecycle_error {
+                    push_cosave_notice(
+                        rt,
+                        "FX-E403",
+                        None,
+                        crate::notices::NoticeSeverity::Error,
+                        message,
+                    );
+                }
             }
         }
     }

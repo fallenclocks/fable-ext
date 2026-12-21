@@ -1891,6 +1891,9 @@ mod tests {
         write_mod_with_schema(3);
         let _ = shutdown_runtime();
         bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        for _ in 0..crate::boot_state::BOOT_HEALTHY_FRAMES {
+            tick_runtime(0.016);
+        }
         let host = active_script_host().unwrap();
         host.exec_in_mod(
             "quest_mod",
@@ -1906,6 +1909,9 @@ mod tests {
         // 2. Downgrade mod to schema version 2 and load the v3 save.
         write_mod_with_schema(2);
         bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        for _ in 0..crate::boot_state::BOOT_HEALTHY_FRAMES {
+            tick_runtime(0.016);
+        }
         let host = active_script_host().unwrap();
         notify_game_loaded(&save).unwrap();
         assert!(
@@ -1974,6 +1980,9 @@ mod tests {
         // 3. Upgrade back to schema version 3: mod re-enables and reads its preserved data!
         write_mod_with_schema(3);
         bootstrap_runtime_with_dir(Some(&mods_dir)).unwrap();
+        for _ in 0..crate::boot_state::BOOT_HEALTHY_FRAMES {
+            tick_runtime(0.016);
+        }
         let host = active_script_host().unwrap();
         notify_game_loaded(&save).unwrap();
         assert!(!host.save_disabled_mods().contains("quest_mod"));
@@ -2485,7 +2494,7 @@ mod tests {
             let state_before = crate::boot_state::read_boot_state(&mods_dir).unwrap();
             assert_eq!(state_before.unfinished_starts, 2);
 
-            // Start 3: boot-loop guard activates, skips the broken native plugin, reaches frame 1.
+            // Start 3: boot-loop guard activates (`no_native`), skips the broken native plugin.
             boot_stage0(Some(&mods_dir)).unwrap();
             forzatech_bridge::frame::on_present();
             assert_eq!(boot_stage(), BootStage::Running);
@@ -2502,7 +2511,30 @@ mod tests {
                 "Lua mod must still load under no_native guard: {log}"
             );
 
-            // Reaching frame 1 cleared the boot-loop guard.
+            // One single frame is not enough yet (requires BOOT_HEALTHY_FRAMES).
+            let state_mid = crate::boot_state::read_boot_state(&mods_dir).unwrap();
+            assert_eq!(state_mid.unfinished_starts, 3);
+
+            // If it dies after 1 frame, Start 4 escalates to `no_mods` rescue mode.
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            forzatech_bridge::frame::on_present();
+            let last_escalated = crate::boot_state::read_last_boot(&mods_dir).unwrap();
+            assert!(last_escalated.boot_loop_guarded);
+            assert_eq!(last_escalated.safe_mode, "no_mods");
+            assert_eq!(last_escalated.boot_loop_unfinished_starts, 3);
+            let _ = shutdown_runtime();
+
+            // Clean shutdown after a guarded `no_mods` rescue clears the counter; verify
+            // reaching BOOT_HEALTHY_FRAMES in a normal/no_native session clears the guard.
+            boot_stage0(Some(&mods_dir)).unwrap();
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            let _ = shutdown_runtime();
+            boot_stage0(Some(&mods_dir)).unwrap();
+            for _ in 0..crate::boot_state::BOOT_HEALTHY_FRAMES {
+                forzatech_bridge::frame::on_present();
+            }
             let state_after = crate::boot_state::read_boot_state(&mods_dir).unwrap();
             assert_eq!(state_after.unfinished_starts, 0);
             assert!(!state_after.guard_active);

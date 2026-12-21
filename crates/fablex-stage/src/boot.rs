@@ -208,6 +208,8 @@ pub struct BootConfig {
     pub cosave_actor_limits: fablex_sdk::ActorLimits,
     /// Combined global and actor record bytes per mod.
     pub cosave_mod_total_limit: usize,
+    /// `cosave.backup_count`: number of rolling `.fablex.bak.N` backups kept per save slot (default `3`, `0` disables).
+    pub cosave_backup_count: usize,
     /// `[pipelines.winners]`: player-pinned winning `mod_id` per seam (e.g. `"economy.price" => "better_shops"`).
     pub pipeline_winners: BTreeMap<String, String>,
     /// `[supervisor]`: mod fault supervision policy.
@@ -215,6 +217,9 @@ pub struct BootConfig {
     /// `[vfs] strict_format_check` (default `false`): refuse recognized ForzaTech containers with newer version bytes / TFIT-encrypted `.slt` instead of mounting with warning.
     pub vfs_strict_format_check: bool,
 }
+
+/// Default rolling `.fablex.bak.N` backup count per save slot.
+pub const DEFAULT_COSAVE_BACKUP_COUNT: usize = 3;
 
 /// Default for [`BootConfig::lua_frame_budget_us`] (2 ms).
 pub const DEFAULT_LUA_FRAME_BUDGET_US: u64 = 2_000;
@@ -254,6 +259,7 @@ impl Default for BootConfig {
             cosave_on_unpaired: UnpairedPolicy::Warn,
             cosave_actor_limits: fablex_sdk::ActorLimits::default(),
             cosave_mod_total_limit: fablex_sdk::MAX_COSAVE_FILE_BYTES,
+            cosave_backup_count: DEFAULT_COSAVE_BACKUP_COUNT,
             pipeline_winners: BTreeMap::new(),
             supervisor: SupervisorConfig::default(),
             vfs_strict_format_check: false,
@@ -374,6 +380,9 @@ impl BootConfig {
             }
             if let Some(mib) = positive("mod_actor_limit_mib").filter(|n| *n > 0) {
                 cfg.cosave_actor_limits.bytes_per_mod = (mib.min(64) * 1024 * 1024) as usize;
+            }
+            if let Some(count) = positive("backup_count") {
+                cfg.cosave_backup_count = count.min(10) as usize;
             }
         }
         if let Some(winners) = val

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use fablex_bridge_api::widgets::key_name;
+use fablex_bridge_api::widgets::{key_name, vk};
 use fablex_bridge_api::{reserved_key_uses, KeyChord, KeyUse, WidgetUi};
 use fablex_script::ModSettings;
 use fablex_sdk::config_ui::{Page, Setting, SettingKind};
@@ -12,7 +12,8 @@ use fablex_sdk::{get_dotted, Modifiers};
 use serde_json::{Number, Value};
 
 use crate::backend::{
-    ModProfilerEntry, ModProfilerSnapshot, ModStatusEntry, ModStatusKind, SettingsBackend,
+    CoreSettingsSnapshot, ModProfilerEntry, ModProfilerSnapshot, ModStatusEntry, ModStatusKind,
+    SettingsBackend,
 };
 
 /// Synthetic sidebar selection ID representing the pinned **Mod Status** page.
@@ -20,6 +21,9 @@ pub const MOD_STATUS_ITEM_ID: &str = "__fablex_mod_status__";
 
 /// Synthetic sidebar selection ID representing the pinned live **Mod Profiler** page (AUD-08).
 pub const MOD_PROFILER_ITEM_ID: &str = "__fablex_mod_profiler__";
+
+/// Synthetic sidebar selection ID representing the pinned **FableExt Settings** page (`_config/fablex.toml`).
+pub const FABLEX_SETTINGS_ITEM_ID: &str = "__fablex_core_settings__";
 
 /// Sort column for the live **Mod Profiler** overlay view.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -95,7 +99,8 @@ const fn status_severity(status: ModStatusKind) -> u8 {
 const YELLOW: [f32; 4] = [1.0, 0.85, 0.3, 1.0];
 const RED: [f32; 4] = [1.0, 0.45, 0.4, 1.0];
 const GREEN: [f32; 4] = [0.55, 0.9, 0.55, 1.0];
-/// Space kept right of each control for the "Reset" button and the restart marker.
+const CYAN: [f32; 4] = [0.55, 0.85, 1.0, 1.0];
+/// Base space kept right of each control for the "Reset" button and the restart marker (scaled by `ui.ui_scale()`).
 const ROW_TAIL: f32 = -140.0;
 
 /// An edit in progress (slider being dragged, text being typed): shown instead of the
@@ -176,7 +181,7 @@ impl SettingsMenu {
     }
 
     /// Selects the mod shown on the right (for deep links such as "open my mod's page",
-    /// [`MOD_STATUS_ITEM_ID`] for Mod Status, or [`MOD_PROFILER_ITEM_ID`] for Mod Profiler).
+    /// [`MOD_STATUS_ITEM_ID`], [`MOD_PROFILER_ITEM_ID`], or [`FABLEX_SETTINGS_ITEM_ID`]).
     pub fn select_mod(&self, mod_id: &str) {
         self.lock().selected = Some(mod_id.to_owned());
     }
@@ -205,6 +210,7 @@ impl SettingsMenu {
         let mods = self.backend.mods();
         let has_status_page = self.backend.has_status_page();
         let has_profiler_page = self.backend.has_profiler_page();
+        let has_core_settings = self.backend.has_core_settings_page();
         let statuses = if has_status_page {
             self.backend.mod_statuses()
         } else {
@@ -215,7 +221,7 @@ impl SettingsMenu {
         let st = &mut *guard;
         st.key_uses = current_key_uses(&mods);
 
-        if !has_status_page && !has_profiler_page && mods.is_empty() {
+        if !has_status_page && !has_profiler_page && !has_core_settings && mods.is_empty() {
             ui.text_wrapped(
                 "No installed mod has settings yet. A mod gets a page here by shipping a config.ui.toml file.",
             );
@@ -238,8 +244,14 @@ impl SettingsMenu {
                 .selected
                 .as_deref()
                 .is_some_and(|id| id == MOD_PROFILER_ITEM_ID);
+        let core_selected = has_core_settings
+            && st
+                .selected
+                .as_deref()
+                .is_some_and(|id| id == FABLEX_SETTINGS_ITEM_ID);
         let selected_visible = status_selected
             || profiler_selected
+            || core_selected
             || st
                 .selected
                 .as_ref()
@@ -251,13 +263,16 @@ impl SettingsMenu {
                 Some(first.mod_id.clone())
             } else if has_profiler_page {
                 Some(MOD_PROFILER_ITEM_ID.to_owned())
+            } else if has_core_settings {
+                Some(FABLEX_SETTINGS_ITEM_ID.to_owned())
             } else {
                 None
             };
         }
 
+        let scale = ui.ui_scale().max(0.5);
         let avail = ui.content_region_avail();
-        let list_w = (avail[0] * 0.28).clamp(160.0, 320.0);
+        let list_w = (avail[0] * 0.28).clamp(160.0 * scale, 320.0 * scale);
         ui.child("mods", [list_w, 0.0], true, &mut |ui| {
             ui.set_next_item_width(-1.0);
             ui.input_text(
@@ -289,10 +304,23 @@ impl SettingsMenu {
                     st.status = None;
                 }
             }
-            if (has_status_page || has_profiler_page) && !mods.is_empty() {
+            if has_core_settings {
+                let is_sel = st.selected.as_deref() == Some(FABLEX_SETTINGS_ITEM_ID);
+                if ui.selectable(
+                    &format!("FableExt Settings##{FABLEX_SETTINGS_ITEM_ID}"),
+                    is_sel,
+                ) && !is_sel
+                {
+                    st.selected = Some(FABLEX_SETTINGS_ITEM_ID.to_owned());
+                    st.drafts.clear();
+                    st.capturing = None;
+                    st.status = None;
+                }
+            }
+            if (has_status_page || has_profiler_page || has_core_settings) && !mods.is_empty() {
                 ui.separator();
             }
-            if visible.is_empty() && !has_status_page && !has_profiler_page {
+            if visible.is_empty() && !has_status_page && !has_profiler_page && !has_core_settings {
                 ui.text_disabled("Nothing matches.");
             }
             for m in &visible {
@@ -316,6 +344,12 @@ impl SettingsMenu {
                 draw_profiler_page(ui, snapshot.as_ref(), &filter, st);
                 return;
             }
+            if has_core_settings && st.selected.as_deref() == Some(FABLEX_SETTINGS_ITEM_ID) {
+                if let Some(cfg) = backend.core_settings() {
+                    draw_core_settings_page(ui, &cfg, st, backend);
+                }
+                return;
+            }
             let Some(m) = visible
                 .iter()
                 .find(|m| st.selected.as_deref() == Some(m.mod_id.as_str()))
@@ -332,7 +366,297 @@ fn contains(hay: &str, needle: &str) -> bool {
 }
 
 fn profiler_matches(entry: &ModProfilerEntry, filter: &str) -> bool {
-    contains(&entry.mod_id, filter) || contains(entry.status.label(), filter)
+    contains(&entry.mod_id, filter)
+        || contains(entry.status.label(), filter)
+        || contains(entry.kind.label(), filter)
+}
+
+fn draw_core_settings_page(
+    ui: &mut dyn WidgetUi,
+    cfg: &CoreSettingsSnapshot,
+    st: &mut MenuState,
+    backend: &dyn SettingsBackend,
+) {
+    let tail = ROW_TAIL * ui.ui_scale().max(0.5);
+    ui.text("FableExt Settings");
+    ui.same_line();
+    ui.text_disabled("FableExtMods/_config/fablex.toml");
+    if st.restart_needed.contains(FABLEX_SETTINGS_ITEM_ID) {
+        ui.text_colored(
+            YELLOW,
+            "Some FableExt changes take effect after you restart the game.",
+        );
+    }
+    if let Some(status) = &st.status {
+        ui.text_colored(if status.error { RED } else { GREEN }, &status.text);
+    }
+    ui.separator();
+
+    let mut save_core = |section: &str, key: &str, value: Value, restart: bool| match backend
+        .update_core_setting(section, key, value)
+    {
+        Ok(()) => {
+            if restart {
+                st.restart_needed.insert(FABLEX_SETTINGS_ITEM_ID.to_owned());
+            }
+            st.status = Some(Status {
+                text: format!("Saved [{section}] {key}."),
+                error: false,
+            });
+        }
+        Err(err) => {
+            st.status = Some(Status {
+                text: format!("Could not save [{section}] {key}: {err}"),
+                error: true,
+            });
+        }
+    };
+
+    if ui.collapsing_header("Overlay & Input##core_ui", true) {
+        let scale_id: SettingId = (FABLEX_SETTINGS_ITEM_ID.to_owned(), "ui.ui_scale".to_owned());
+        let mut ui_scale = match st.drafts.get(&scale_id) {
+            Some(Draft::Float(v)) => *v,
+            _ => cfg.ui_scale,
+        };
+        ui.set_next_item_width(tail);
+        if ui.slider_float(
+            "UI Scale (0 = Auto DPI)##core_ui_scale",
+            &mut ui_scale,
+            0.0,
+            3.0,
+        ) {
+            st.drafts.insert(scale_id.clone(), Draft::Float(ui_scale));
+        }
+        if ui.is_item_deactivated_after_edit() {
+            st.drafts.remove(&scale_id);
+            if let Some(n) = Number::from_f64((ui_scale * 100.0).round() / 100.0) {
+                save_core("ui", "ui_scale", Value::Number(n), true);
+            }
+        }
+        ui.same_line();
+        ui.text_disabled("(restart)");
+
+        let font_id: SettingId = (
+            FABLEX_SETTINGS_ITEM_ID.to_owned(),
+            "ui.font_size".to_owned(),
+        );
+        let mut font_size = match st.drafts.get(&font_id) {
+            Some(Draft::Float(v)) => *v,
+            _ => cfg.font_size,
+        };
+        ui.set_next_item_width(tail);
+        if ui.slider_float("Font Size (px)##core_font_size", &mut font_size, 10.0, 32.0) {
+            st.drafts.insert(font_id.clone(), Draft::Float(font_size));
+        }
+        if ui.is_item_deactivated_after_edit() {
+            st.drafts.remove(&font_id);
+            if let Some(n) = Number::from_f64((font_size * 10.0).round() / 10.0) {
+                save_core("ui", "font_size", Value::Number(n), true);
+            }
+        }
+        ui.same_line();
+        ui.text_disabled("(restart)");
+
+        let mut console_enabled = cfg.console_enabled;
+        if ui.checkbox("Enable In-Game Console##core_console", &mut console_enabled) {
+            save_core("ui", "console_enabled", Value::Bool(console_enabled), true);
+        }
+        let mut explorer_enabled = cfg.explorer_enabled;
+        if ui.checkbox(
+            "Enable Object Explorer##core_explorer",
+            &mut explorer_enabled,
+        ) {
+            save_core(
+                "ui",
+                "explorer_enabled",
+                Value::Bool(explorer_enabled),
+                true,
+            );
+        }
+        let mut persist_layout = cfg.persist_layout;
+        if ui.checkbox(
+            "Remember Overlay Window Positions##core_persist_layout",
+            &mut persist_layout,
+        ) {
+            save_core("ui", "persist_layout", Value::Bool(persist_layout), true);
+        }
+
+        let chord_id: SettingId = (
+            FABLEX_SETTINGS_ITEM_ID.to_owned(),
+            "ui.gamepad_menu_chord".to_owned(),
+        );
+        let mut chord = match st.drafts.get(&chord_id) {
+            Some(Draft::Text(t)) => t.clone(),
+            _ => cfg.gamepad_menu_chord.clone(),
+        };
+        ui.set_next_item_width(tail);
+        let chord_res = ui.input_text(
+            "Gamepad Menu Chord##core_gamepad_chord",
+            &mut chord,
+            fablex_bridge_api::InputTextOptions {
+                hint: Some("LB+RB+Back (blank disables)"),
+                enter_returns_true: true,
+                ..Default::default()
+            },
+        );
+        if chord_res.submitted || ui.is_item_deactivated_after_edit() {
+            st.drafts.remove(&chord_id);
+            save_core("ui", "gamepad_menu_chord", Value::String(chord), true);
+        } else if chord_res.changed {
+            st.drafts.insert(chord_id, Draft::Text(chord));
+        }
+
+        let locale_id: SettingId = (FABLEX_SETTINGS_ITEM_ID.to_owned(), "ui.locale".to_owned());
+        let mut locale = match st.drafts.get(&locale_id) {
+            Some(Draft::Text(t)) => t.clone(),
+            _ => cfg.locale.clone(),
+        };
+        ui.set_next_item_width(tail);
+        let locale_res = ui.input_text(
+            "Mod Menu Locale##core_locale",
+            &mut locale,
+            fablex_bridge_api::InputTextOptions {
+                hint: Some("auto (e.g. en, de, fr, ja)"),
+                enter_returns_true: true,
+                ..Default::default()
+            },
+        );
+        if locale_res.submitted || ui.is_item_deactivated_after_edit() {
+            st.drafts.remove(&locale_id);
+            save_core("ui", "locale", Value::String(locale), true);
+        } else if locale_res.changed {
+            st.drafts.insert(locale_id, Draft::Text(locale));
+        }
+        ui.spacing();
+    }
+
+    if ui.collapsing_header("Boot & Diagnostics##core_boot", true) {
+        let safe_modes = ["off", "no_native", "no_mods"];
+        let mut sm_idx = safe_modes
+            .iter()
+            .position(|&s| s == cfg.safe_mode)
+            .unwrap_or(0);
+        ui.set_next_item_width(tail);
+        if ui.combo("Boot Safe Mode##core_safe_mode", &mut sm_idx, &safe_modes) {
+            save_core(
+                "boot",
+                "safe_mode",
+                Value::String(safe_modes[sm_idx].to_owned()),
+                true,
+            );
+        }
+
+        let tick_sources = ["present", "game_update"];
+        let mut ts_idx = tick_sources
+            .iter()
+            .position(|&s| s == cfg.tick_source)
+            .unwrap_or(0);
+        ui.set_next_item_width(tail);
+        if ui.combo(
+            "Frame Tick Source##core_tick_source",
+            &mut ts_idx,
+            &tick_sources,
+        ) {
+            save_core(
+                "boot",
+                "tick_source",
+                Value::String(tick_sources[ts_idx].to_owned()),
+                true,
+            );
+        }
+
+        let fb_id: SettingId = (
+            FABLEX_SETTINGS_ITEM_ID.to_owned(),
+            "boot.stage1_fallback_seconds".to_owned(),
+        );
+        let mut fallback = match st.drafts.get(&fb_id) {
+            Some(Draft::Int(v)) => *v,
+            _ => cfg.stage1_fallback_seconds,
+        };
+        ui.set_next_item_width(tail);
+        if ui.slider_int(
+            "Stage 1 Fallback (s)##core_fallback_s",
+            &mut fallback,
+            0,
+            120,
+        ) {
+            st.drafts.insert(fb_id.clone(), Draft::Int(fallback));
+        }
+        if ui.is_item_deactivated_after_edit() {
+            st.drafts.remove(&fb_id);
+            save_core(
+                "boot",
+                "stage1_fallback_seconds",
+                Value::from(fallback),
+                true,
+            );
+        }
+
+        let mut recon = cfg.recon;
+        if ui.checkbox("Launch-Day Recon Logging##core_recon", &mut recon) {
+            save_core("fablex", "recon", Value::Bool(recon), true);
+        }
+        let mut hot_reload = cfg.dev_hot_reload;
+        if ui.checkbox("Developer Hot Reload##core_hot_reload", &mut hot_reload) {
+            save_core("dev", "hot_reload", Value::Bool(hot_reload), true);
+        }
+        ui.spacing();
+    }
+
+    if ui.collapsing_header("Lua Frame Budget##core_lua", true) {
+        let budget_id: SettingId = (
+            FABLEX_SETTINGS_ITEM_ID.to_owned(),
+            "lua.frame_budget_ms".to_owned(),
+        );
+        let mut budget_ms = match st.drafts.get(&budget_id) {
+            Some(Draft::Float(v)) => *v,
+            _ => cfg.lua_frame_budget_ms,
+        };
+        ui.set_next_item_width(tail);
+        if ui.slider_float(
+            "Frame Budget (ms, 0 = off)##core_lua_budget",
+            &mut budget_ms,
+            0.0,
+            20.0,
+        ) {
+            st.drafts.insert(budget_id.clone(), Draft::Float(budget_ms));
+        }
+        if ui.is_item_deactivated_after_edit() {
+            st.drafts.remove(&budget_id);
+            if let Some(n) = Number::from_f64((budget_ms * 10.0).round() / 10.0) {
+                save_core("lua", "frame_budget_ms", Value::Number(n), false);
+            }
+        }
+
+        let slow_id: SettingId = (
+            FABLEX_SETTINGS_ITEM_ID.to_owned(),
+            "lua.slow_mod_ms".to_owned(),
+        );
+        let mut slow_ms = match st.drafts.get(&slow_id) {
+            Some(Draft::Float(v)) => *v,
+            _ => cfg.lua_slow_mod_ms,
+        };
+        ui.set_next_item_width(tail);
+        if ui.slider_float(
+            "Slow-Mod Threshold (ms)##core_lua_slow",
+            &mut slow_ms,
+            0.1,
+            20.0,
+        ) {
+            st.drafts.insert(slow_id.clone(), Draft::Float(slow_ms));
+        }
+        if ui.is_item_deactivated_after_edit() {
+            st.drafts.remove(&slow_id);
+            if let Some(n) = Number::from_f64((slow_ms * 10.0).round() / 10.0) {
+                save_core("lua", "slow_mod_ms", Value::Number(n), false);
+            }
+        }
+
+        let mut throttle = cfg.lua_throttle_slow_mods;
+        if ui.checkbox("Throttle Slow Lua Mods##core_lua_throttle", &mut throttle) {
+            save_core("lua", "throttle_slow_mods", Value::Bool(throttle), false);
+        }
+    }
 }
 
 fn draw_profiler_page(
@@ -353,6 +677,15 @@ fn draw_profiler_page(
         snap.slow_mod_ms,
         if snap.throttling_enabled { "on" } else { "off" }
     ));
+
+    if !snap.startup_phases.is_empty()
+        && ui.collapsing_header("Startup Timings##prof_startup", true)
+    {
+        for phase in &snap.startup_phases {
+            ui.text_disabled(&format!("  {}: {:.1} ms", phase.name, phase.duration_ms));
+        }
+        ui.separator();
+    }
 
     // Sort controls bar
     ui.text_disabled("Sort:");
@@ -391,7 +724,7 @@ fn draw_profiler_page(
     ui.separator();
 
     if snap.entries.is_empty() {
-        ui.text_wrapped("No Lua mod has executed per-frame work yet.");
+        ui.text_wrapped("No Lua or native mod has executed per-frame work yet.");
         return;
     }
 
@@ -454,6 +787,8 @@ fn draw_profiler_page(
         };
         ui.text_colored(color, &format!("[{}]", row.status.label()));
         ui.same_line();
+        ui.text_colored(CYAN, &format!("[{}]", row.kind.label()));
+        ui.same_line();
         ui.text(&format!(
             "{}  avg {:5.2} ms | peak {:5.2} ms | def {} | wait {}f | strikes {}/{}s{}",
             row.mod_id,
@@ -472,8 +807,11 @@ fn status_matches(entry: &ModStatusEntry, filter: &str) -> bool {
     contains(&entry.name, filter)
         || contains(&entry.mod_id, filter)
         || contains(entry.status.label(), filter)
+        || contains(&entry.tier_summary, filter)
+        || contains(&entry.trust_level, filter)
         || entry.reason.as_deref().is_some_and(|r| contains(r, filter))
         || entry.codes.iter().any(|c| contains(c, filter))
+        || entry.conflicts.iter().any(|c| contains(c, filter))
 }
 
 fn draw_status_page(
@@ -549,6 +887,10 @@ fn draw_status_page(
                 ModStatusKind::Disabled | ModStatusKind::Suspended => YELLOW,
                 ModStatusKind::Quarantined => RED,
             };
+            if let Some(order) = entry.load_order_index {
+                ui.text_disabled(&format!("#{order}"));
+                ui.same_line();
+            }
             ui.text_colored(color, &format!("[{}]", entry.status.label()));
             ui.same_line();
             ui.text(&entry.name);
@@ -608,6 +950,30 @@ fn draw_status_page(
                         });
                     }
                 }
+            }
+
+            if !entry.tier_summary.is_empty() || !entry.trust_level.is_empty() {
+                let mut meta = String::new();
+                if !entry.tier_summary.is_empty() {
+                    meta.push_str(&entry.tier_summary);
+                }
+                if !entry.trust_level.is_empty() {
+                    if !meta.is_empty() {
+                        meta.push_str(" | trust: ");
+                    } else {
+                        meta.push_str("trust: ");
+                    }
+                    meta.push_str(&entry.trust_level);
+                }
+                if entry.trust_level.contains("native") {
+                    ui.text_colored(YELLOW, &meta);
+                } else {
+                    ui.text_disabled(&meta);
+                }
+            }
+
+            for conflict in &entry.conflicts {
+                ui.text_colored(YELLOW, &format!("Conflict: {conflict}"));
             }
 
             if let Some(reason) = entry.reason.as_deref().filter(|r| !r.is_empty()) {
@@ -790,6 +1156,7 @@ fn draw_setting(
     st: &mut MenuState,
     backend: &dyn SettingsBackend,
 ) {
+    let tail = ROW_TAIL * ui.ui_scale().max(0.5);
     let id: SettingId = (m.mod_id.clone(), s.key.clone());
     let current = get_dotted(&m.values, &s.key)
         .cloned()
@@ -809,7 +1176,7 @@ fn draw_setting(
                 Some(Draft::Int(d)) => *d,
                 _ => current.as_i64().unwrap_or(*min),
             };
-            ui.set_next_item_width(ROW_TAIL);
+            ui.set_next_item_width(tail);
             if ui.slider_int(&label, &mut v, *min, *max) {
                 st.drafts.insert(id.clone(), Draft::Int(v));
             }
@@ -823,7 +1190,7 @@ fn draw_setting(
                 Some(Draft::Float(d)) => *d,
                 _ => current.as_f64().unwrap_or(*min),
             };
-            ui.set_next_item_width(ROW_TAIL);
+            ui.set_next_item_width(tail);
             if ui.slider_float(&label, &mut v, *min, *max) {
                 st.drafts.insert(id.clone(), Draft::Float(v));
             }
@@ -838,7 +1205,7 @@ fn draw_setting(
                 .position(|o| current.as_str() == Some(o.value.as_str()))
                 .unwrap_or(0);
             let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
-            ui.set_next_item_width(ROW_TAIL);
+            ui.set_next_item_width(tail);
             if ui.combo(&label, &mut idx, &labels) {
                 if let Some(o) = options.get(idx) {
                     commit = Some(Value::String(o.value.clone()));
@@ -850,7 +1217,7 @@ fn draw_setting(
                 Some(Draft::Text(t)) => t.clone(),
                 _ => current.as_str().unwrap_or_default().to_owned(),
             };
-            ui.set_next_item_width(ROW_TAIL);
+            ui.set_next_item_width(tail);
             let res = ui.input_text(
                 &label,
                 &mut buf,
@@ -871,31 +1238,45 @@ fn draw_setting(
             ui.text(&s.label);
             ui.same_line();
             if st.capturing.as_ref() == Some(&id) {
+                ui.suppress_close_on_escape();
                 ui.button(&format!("Press a key...##{}", s.key));
+                ui.tooltip("Press a key combination, or Esc to cancel.");
                 if let Some(chord) = ui.capture_key_chord() {
                     st.capturing = None;
-                    commit = chord_to_value(chord);
-                    let others = others_using(&st.key_uses, chord, &m.mod_id, &s.key);
-                    if commit.is_some() && !others.is_empty() {
-                        st.conflict_note = Some(format!(
-                            "{chord} is also used by {}. Both will react to it.",
-                            others.join(", ")
-                        ));
-                    }
-                    if commit.is_none() {
-                        st.status = Some(Status {
-                            text: format!("{chord} cannot be used as a key binding."),
-                            error: true,
-                        });
+                    if chord == KeyChord::key(vk::ESCAPE) {
+                        st.status = None;
+                    } else {
+                        commit = chord_to_value(chord);
+                        let others = others_using(&st.key_uses, chord, &m.mod_id, &s.key);
+                        if commit.is_some() && !others.is_empty() {
+                            st.conflict_note = Some(format!(
+                                "{chord} is also used by {}. Both will react to it.",
+                                others.join(", ")
+                            ));
+                        }
+                        if commit.is_none() {
+                            st.status = Some(Status {
+                                text: format!("{chord} cannot be used as a key binding."),
+                                error: true,
+                            });
+                        }
                     }
                 }
                 ui.same_line();
                 if ui.small_button(&format!("Cancel##{}", s.key)) {
                     st.capturing = None;
                 }
-            } else if ui.button(&format!("{}##{}", keybind_display(&current), s.key)) {
-                st.capturing = Some(id.clone());
-                st.status = None;
+            } else {
+                if ui.button(&format!("{}##{}", keybind_display(&current), s.key)) {
+                    st.capturing = Some(id.clone());
+                    st.status = None;
+                }
+                if value_to_chord(&current).is_some() {
+                    ui.same_line();
+                    if ui.small_button(&format!("Clear##{}", s.key)) {
+                        commit = Some(serde_json::json!({ "key": "None", "modifiers": [] }));
+                    }
+                }
             }
             if let Some(others) = value_to_chord(&current)
                 .map(|chord| others_using(&st.key_uses, chord, &m.mod_id, &s.key))
@@ -963,10 +1344,15 @@ pub fn chord_to_value(chord: KeyChord) -> Option<Value> {
     Some(serde_json::json!({ "key": key, "modifiers": mods }))
 }
 
-/// "Ctrl+Shift+F8" for a keybind value; "(not set)" when it has no key.
+/// "Ctrl+Shift+F8" for a keybind value; "(not set)" when it has no key or is `"None"`.
 #[must_use]
 pub fn keybind_display(value: &Value) -> String {
-    let Some(key) = value.get("key").and_then(Value::as_str) else {
+    let Some(key) = value
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("none"))
+    else {
         return "(not set)".to_owned();
     };
     let mods: Modifiers = value
@@ -992,7 +1378,11 @@ pub fn keybind_display(value: &Value) -> String {
 /// The chord a `{ key, modifiers }` keybind value names, if it parses.
 #[must_use]
 pub fn value_to_chord(value: &Value) -> Option<KeyChord> {
-    let key = value.get("key").and_then(Value::as_str)?;
+    let key = value
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|k| !k.is_empty() && !k.eq_ignore_ascii_case("none"))?;
     let mods: Modifiers = value
         .get("modifiers")
         .cloned()

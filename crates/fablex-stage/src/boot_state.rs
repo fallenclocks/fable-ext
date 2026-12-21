@@ -32,6 +32,12 @@ pub const BOOT_STATE_SCHEMA: &str = "fablex.boot-state/1";
 /// Consecutive unfinished starts before the boot-loop guard automatically skips native plugins.
 pub const BOOT_LOOP_THRESHOLD: u32 = 2;
 
+/// Consecutive unfinished starts before the boot-loop guard escalates to skipping all mods (`no_mods`).
+pub const BOOT_LOOP_NO_MODS_THRESHOLD: u32 = 3;
+
+/// Healthy frames required in Stage 1 before clearing `boot_state.json`.
+pub const BOOT_HEALTHY_FRAMES: u64 = 10;
+
 /// Summary of the most recent completed Stage 1 boot (`_runtime/logs/last_boot.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastBootRecord {
@@ -297,7 +303,14 @@ pub fn begin_boot_attempt(mods_dir: &Path, manual_safe_mode: BootSafeMode) -> Bo
     }
 
     let prior = existing.unfinished_starts;
-    let guarded = prior >= BOOT_LOOP_THRESHOLD;
+    let effective_safe_mode = if prior >= BOOT_LOOP_NO_MODS_THRESHOLD {
+        BootSafeMode::NoMods
+    } else if prior >= BOOT_LOOP_THRESHOLD {
+        BootSafeMode::NoNative
+    } else {
+        BootSafeMode::Off
+    };
+    let guarded = effective_safe_mode != BootSafeMode::Off;
     let updated = BootLoopState {
         schema: BOOT_STATE_SCHEMA.to_owned(),
         unfinished_starts: prior.saturating_add(1),
@@ -307,11 +320,7 @@ pub fn begin_boot_attempt(mods_dir: &Path, manual_safe_mode: BootSafeMode) -> Bo
     let _ = write_json_atomic(&path, &updated);
 
     BootLoopDecision {
-        effective_safe_mode: if guarded {
-            BootSafeMode::NoNative
-        } else {
-            BootSafeMode::Off
-        },
+        effective_safe_mode,
         boot_loop_guarded: guarded,
         prior_unfinished_starts: prior,
     }
@@ -506,13 +515,19 @@ mod tests {
         assert!(d3.boot_loop_guarded);
         assert_eq!(d3.prior_unfinished_starts, 2);
 
-        // Start 3 finishes frame 1 cleanly -> guard clears.
+        // Start 4 (if Start 3 also failed under NoNative): escalates to NoMods!
+        let d_escalated = begin_boot_attempt(mods_dir, BootSafeMode::Off);
+        assert_eq!(d_escalated.effective_safe_mode, BootSafeMode::NoMods);
+        assert!(d_escalated.boot_loop_guarded);
+        assert_eq!(d_escalated.prior_unfinished_starts, 3);
+
+        // Clean healthy run clears the guard.
         mark_boot_healthy(mods_dir);
         let state = read_boot_state(mods_dir).unwrap();
         assert_eq!(state.unfinished_starts, 0);
         assert!(!state.guard_active);
 
-        // Start 4: normal launch again!
+        // Start 5: normal launch again!
         let d4 = begin_boot_attempt(mods_dir, BootSafeMode::Off);
         assert_eq!(d4.effective_safe_mode, BootSafeMode::Off);
         assert!(!d4.boot_loop_guarded);

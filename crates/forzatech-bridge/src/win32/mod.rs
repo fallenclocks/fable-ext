@@ -38,6 +38,9 @@ impl WindowsRuntime {
         }
         dx12_overlay::set_overlay_enabled(config.overlay_enabled);
         dx12_overlay::set_font_config(config.overlay_fonts.clone());
+        dx12_overlay::set_ui_config(config.overlay_ui.clone());
+        dx12_overlay::set_mods_dir(config.mods_dir.clone());
+        input::set_gamepad_menu_chord(&config.overlay_ui.gamepad_menu_chord);
         input::set_ui_registry(ui);
         dx12_overlay::set_ui_registry(ui);
         let weak_ui = Arc::downgrade(ui);

@@ -725,12 +725,17 @@ fn read_memory(_addr: u64, _out: &mut [u8]) -> bool {
     false
 }
 
-/// Exclude sidecars (including quarantine and recovery copies) and temporary writes.
+/// Exclude sidecars (including quarantine, rolling `.fablex.bak.N`, and recovery copies) and temporary writes.
 pub(crate) fn is_game_save_name(path: &Path) -> bool {
     path.file_name().is_some_and(|name| {
         let name = name.to_string_lossy().to_ascii_lowercase();
+        let trimmed_digits = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        if trimmed_digits.len() < name.len() && trimmed_digits.ends_with(".fablex.bak.") {
+            return false;
+        }
         ![
             ".fablex",
+            ".fablex.bak",
             ".fablex.pending",
             ".fablex.unread",
             ".fablex.pending.unread",

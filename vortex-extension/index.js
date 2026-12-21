@@ -8,6 +8,7 @@ const { actions, selectors, util } = require('vortex-api');
 const check = require('./lib/check');
 const doctor = require('./lib/doctor');
 const installer = require('./lib/installer');
+const loadOrder = require('./lib/load_order');
 const logs = require('./lib/logs');
 const nexus = require('./lib/nexus');
 const { runCheck, runDoctor } = require('./lib/runner');
@@ -60,6 +61,27 @@ function main(context) {
     const discovery = util.getSafe(state, ['settings', 'gameMode', 'discovered', gameId], undefined);
     if (!discovery || !discovery.path) return null;
     return { gameId, gameDir: discovery.path, modsDir: path.join(discovery.path, MODS_FOLDER) };
+  };
+
+  const syncOrderFor = (api) => {
+    const state = api.getState();
+    const info = gameInfo(state);
+    if (!info) return null;
+    const mods = util.getSafe(state, ['persistent', 'mods', info.gameId], {});
+    const profile = typeof selectors.activeProfile === 'function' ? selectors.activeProfile(state) : null;
+    const modState = (profile && profile.modState) || {};
+    const stagingPath = typeof selectors.installPathForGame === 'function'
+      ? selectors.installPathForGame(state, info.gameId)
+      : '';
+    return loadOrder.syncLoadOrder({
+      mods,
+      modState,
+      stagingPath,
+      modsDir: info.modsDir,
+      gameRoot: info.gameDir,
+      profile: (profile && (profile.name || profile.id)) || '',
+      fsLike: fs,
+    });
   };
 
   const run = async (api) => {
@@ -129,6 +151,28 @@ function main(context) {
     context.api.showDialog('info', 'FableExt Runtime Log', { text: `${res.source}\n\n${res.text}` }, [{ label: 'Close' }]);
   }, () => check.isFableGame(selectors.activeGameId(context.api.getState())));
 
+  // On-demand load order synchronization into FableExtMods/fablex_load_order.json.
+  context.registerAction('mod-icons', 303, 'sort-none', {}, 'Sync FableExt Load Order', () => {
+    try {
+      const res = syncOrderFor(context.api);
+      if (!res) {
+        context.api.sendNotification({ type: 'info', message: 'Select Fable as the active game to sync FableExt load order.', displayMS: 4000 });
+        return;
+      }
+      context.api.sendNotification({
+        type: 'success',
+        message: `Synced FableExt load order (${res.order.length} mod(s))`,
+        displayMS: 3000,
+      });
+    } catch (err) {
+      context.api.sendNotification({
+        type: 'error',
+        message: `Failed to sync FableExt load order: ${err.message || err}`,
+        displayMS: 5000,
+      });
+    }
+  }, () => check.isFableGame(selectors.activeGameId(context.api.getState())));
+
   // On-demand action in the Mods page toolbar.
   context.registerAction('mod-icons', 300, 'refresh', {}, 'Check FableExt conflicts', async () => {
     const res = await run(context.api);
@@ -188,9 +232,11 @@ function main(context) {
     });
     context.api.events.on('mod-enabled', () => ratingCache.clear());
     context.api.events.on('did-install-mod', () => ratingCache.clear());
-    // After every deploy: re-run and notify. did-deploy args: (profileId, newDeployment).
+    // After every deploy: sync fablex_load_order.json, then re-run checks and notify.
+    // did-deploy args: (profileId, newDeployment).
     context.api.onAsync('did-deploy', async () => {
       ratingCache.clear();
+      try { syncOrderFor(context.api); } catch (_) { /* non-fatal */ }
       const res = await run(context.api);
       if (res) notify(context.api);
     });
