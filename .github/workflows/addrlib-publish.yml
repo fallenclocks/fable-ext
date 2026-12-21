@@ -102,7 +102,7 @@ jobs:
 
       - name: Attest ID table build provenance
         if: steps.table.outputs.builds != '0'
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             _ids/fablex-ids.json
