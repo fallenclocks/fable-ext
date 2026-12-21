@@ -13,7 +13,8 @@ Download the archives for your platform from the [GitHub Releases](https://githu
 
 | Archive | Contents & Target Location |
 | :--- | :--- |
-| `fable-ext-<tag>-win64-runtime.zip` | Runtime shim (`version.dll`), `FableExtMods/_bin/` (`fablex_core.dll`, `fablex-crashwatch.exe`, and the slim player `fablex.exe` with `check`, `doctor`, and `explain` only), the bundled ID table (`fablex-ids.bundled.json`), `FableExtMods/Run-FableExt-Doctor.cmd`, `FableExtMods/Start-FableExt-SafeMode.cmd`, `FableExtMods/_config/fablex.example.toml` (never `fablex.toml`, so updating keeps your settings; FableExt creates `fablex.toml` on first launch), `FableExtMods/SHA256SUMS.txt`, `fallback-winhttp/winhttp.dll`, and `INSTALL.txt`. Check [proxy selection](#proxy-dll-selection-versiondll-vs-winhttpdll) before extracting into `<SteamGameRoot>/`. |
+| `fable-ext-<tag>-win64-runtime.zip` | Main player runtime (**DLLs & config/data only — no `.exe` or `.cmd` files**): proxy shim (`version.dll`), `FableExtMods/_bin/` (`fablex_core.dll` with built-in in-process crash reporting and the bundled ID table `fablex-ids.bundled.json`), `FableExtMods/_config/fablex.example.toml` (never `fablex.toml`, so updating keeps your settings; FableExt creates `fablex.toml` on first launch), `FableExtMods/SHA256SUMS.txt`, `fallback-winhttp/winhttp.dll`, and `INSTALL.txt`. Check [proxy selection](#proxy-dll-selection-versiondll-vs-winhttpdll) before extracting into `<SteamGameRoot>/`. |
+| `fable-ext-<tag>-win64-diagnostics.zip` | Optional diagnostics & crash watcher add-on (extracts under `FableExtMods/` with zero file conflicts with the runtime): `FableExtMods/_bin/fablex-crashwatch.exe` (upgrades crash reports to include full out-of-process `crash.dmp` minidumps), the slim player `FableExtMods/_bin/fablex.exe` CLI (`check`, `conflicts`, `doctor`, `explain`, `bisect`, `save`, `lock`, `install`, `uninstall`, `update`, `mods`), `Run-FableExt-Doctor.cmd`, `Start-FableExt-SafeMode.cmd`, `Create-Support-Bundle.cmd`, `DIAGNOSTICS.txt`, and `SHA256SUMS-diagnostics.txt`. |
 | `fable-ext-<tag>-win64-sdk-cli.zip` | Full developer Windows `fablex.exe` CLI (all authoring commands: `new`, `run`, `dev`, `pack`, `bisect`, `lock`, `save`, etc.), `fablex-mock.exe` (the mock game `fablex run` starts), `sdk-types/` (`fablex_sdk.h`, the C++ wrapper `fablex.hpp`, `fablex_api.lua`, `fablex_api.json`, and the ID catalogues `fablex_ids.lua`, `.h`, `.rs`), `schemas/`, examples, optional `Add-To-Path.ps1`, and a local Rust workspace with `fablex-sdk`, `fablex-abi` and `fablex-bridge-api`. Extract the whole archive and follow the `README.md` in its root. Point `fablex new demo --lang rust --sdk-path <folder>` at the extracted folder. Cargo may download dependencies on first use. |
 | `fable-ext-<tag>-mo2-plugin.zip` | `fablex/` Mod Organizer 2 plugin suite (`game_fable.py`, `fablex_mo2_sync.py`, `fablex_diagnose.py`). Extract into your MO2 `plugins/` directory. |
 | `fable-ext-<tag>-win64-symbols.zip` | Debug symbols (`.pdb`) for every shipped DLL and EXE. Players never need it. Maintainers use it to read the function names in a `crash.dmp`. |
@@ -22,7 +23,7 @@ Download the archives for your platform from the [GitHub Releases](https://githu
 
 ### Verifying Checksums (`SHA256SUMS.txt`)
 
-FableExt binaries are not code-signed. Every release publishes a `SHA256SUMS.txt` next to the archives, and each archive carries hashes for the DLLs and EXEs inside it. See [Verifying Downloads](/getting-started/verifying-downloads/) for how to check them and what to do if Windows Defender holds a new DLL.
+FableExt binaries are not code-signed. Every release publishes a `SHA256SUMS.txt` next to the archives, and each archive carries hashes for the DLLs and EXEs inside it (`FableExtMods/SHA256SUMS.txt` for the runtime and `FableExtMods/SHA256SUMS-diagnostics.txt` for the optional diagnostics add-on). See [Verifying Downloads](/getting-started/verifying-downloads/) for how to check them and what to do if Windows Defender holds a new DLL.
 
 ## Game Directory Layout
 
@@ -30,26 +31,28 @@ Once installed, your Steam game folder looks like this (co-save `.fablex` files 
 
 ```text
 <SteamGameRoot>/
-├── FableExtMods/                   # Mod Organizer 2 dataDirectory (USVFS root)
-│   ├── <mod_id>/                   # Individual mod folders (manifest.json, assets/, patches/, scripts/, plugins/)
+├── FableExtMods/                         # Mod Organizer 2 dataDirectory (USVFS root)
+│   ├── <mod_id>/                         # Individual mod folders (manifest.json, assets/, patches/, scripts/, plugins/)
 │   ├── _bin/
-│   │   ├── fablex_core.dll         # fablex-stage orchestrator loaded post-loader-lock
-│   │   ├── fablex-crashwatch.exe   # Out-of-process minidump & crash bundle writer
-│   │   ├── fablex.exe              # Slim player CLI (`check`, `doctor`, `explain` only)
-│   │   └── fablex-ids.bundled.json # Bundled ID table (overridden by a newer fablex-ids.json)
-│   ├── Run-FableExt-Doctor.cmd     # Double-click to check the install
-│   ├── Start-FableExt-SafeMode.cmd # Double-click to start the next launch with no mods
-│   ├── SHA256SUMS.txt              # Hashes of every DLL and EXE in the runtime zip
+│   │   ├── fablex_core.dll               # fablex-stage orchestrator (includes built-in in-process crash reporting)
+│   │   ├── fablex-ids.bundled.json       # Bundled ID table (overridden by a newer fablex-ids.json)
+│   │   ├── fablex-crashwatch.exe         # Optional (from win64-diagnostics.zip): out-of-process crash.dmp watcher
+│   │   └── fablex.exe                    # Optional (from win64-diagnostics.zip): slim player CLI
+│   ├── SHA256SUMS.txt                    # Hashes of every DLL in the runtime zip
+│   ├── Run-FableExt-Doctor.cmd           # Optional (from win64-diagnostics.zip): double-click health check
+│   ├── Start-FableExt-SafeMode.cmd       # Optional (from win64-diagnostics.zip): one-shot mod-free start
+│   ├── Create-Support-Bundle.cmd         # Optional (from win64-diagnostics.zip): privacy-safe support ZIP
+│   ├── SHA256SUMS-diagnostics.txt        # Optional (from win64-diagnostics.zip): hashes of diagnostics EXEs
 │   ├── _config/
-│   │   ├── fablex.toml             # Runtime settings, created on first launch if missing
-│   │   ├── fablex.example.toml     # Fresh defaults for reference (updates replace this one)
-│   │   └── <mod_id>.toml           # Mutable user overrides (routes cleanly into MO2 Overwrite/)
+│   │   ├── fablex.toml                   # Runtime settings, created on first launch if missing
+│   │   ├── fablex.example.toml           # Fresh defaults for reference (updates replace this one)
+│   │   └── <mod_id>.toml                 # Mutable user overrides (routes cleanly into MO2 Overwrite/)
 │   ├── _runtime/
-│   │   ├── cache/                  # Patched documents built at boot (unused ones age out)
-│   │   ├── logs/                   # fablex.jsonl (+ fablex.prev.jsonl), proxy_boot.txt, last_boot.json, recon files
-│   │   └── crash_reports/          # Self-contained crash_report_<timestamp>.zip bundles
-│   └── fablex_load_order.json      # Generated by MO2 plugin or CLI
-└── version.dll                     # Thin fablex-proxy shim (or winhttp.dll fallback)
+│   │   ├── cache/                        # Patched documents built at boot (unused ones age out)
+│   │   ├── logs/                         # fablex.jsonl (+ fablex.prev.jsonl), proxy_boot.txt, last_boot.json, recon files
+│   │   └── crash_reports/                # Self-contained crash_report_<timestamp>.zip bundles
+│   └── fablex_load_order.json            # Generated by MO2 plugin or CLI
+└── version.dll                           # Thin fablex-proxy shim (or winhttp.dll fallback)
 ```
 
 ## Proxy DLL Selection (`version.dll` vs `winhttp.dll`)

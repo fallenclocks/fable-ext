@@ -483,7 +483,6 @@ def _runtime_proxy(archive: Path) -> bytes:
             "version.dll",
             "fableextmods/sha256sums.txt",
             "fableextmods/_bin/fablex_core.dll",
-            "fableextmods/_bin/fablex.exe",
             "fableextmods/_bin/fablex-ids.bundled.json",
         ):
             member = files.get(name)

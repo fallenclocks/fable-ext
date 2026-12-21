@@ -209,6 +209,28 @@ fn missing_core_dll_fails() {
 }
 
 #[test]
+fn missing_optional_crashwatch_is_ok_with_inprocess_note() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    fs::remove_file(game.join("FableExtMods/_bin/fablex-crashwatch.exe")).unwrap();
+    let r = doctor(&game);
+    let c = check(&r, "core_files");
+    assert_eq!(c.status, Status::Ok);
+    assert!(text(c).contains("built-in in-process crash reporting"));
+}
+
+#[test]
+fn empty_crashwatch_warns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    write(&game.join("FableExtMods/_bin/fablex-crashwatch.exe"), b"");
+    let r = doctor(&game);
+    let c = check(&r, "core_files");
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(c).contains("0 bytes"));
+}
+
+#[test]
 fn mismatched_release_hash_warns() {
     let tmp = tempfile::tempdir().unwrap();
     let game = healthy_install(tmp.path());
@@ -222,6 +244,32 @@ fn mismatched_release_hash_warns() {
     let c = check(&r, "release_hashes");
     assert_eq!(c.status, Status::Warn);
     assert!(text(c).contains("version.dll") && !text(c).contains("fablex_core.dll"));
+}
+
+#[test]
+fn diagnostics_release_hashes_are_verified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let good_core = sha(b"MZ core");
+    let good_proxy = sha(b"MZ ... fablex_core.dll ... FABLEX_PROXY_BOOT");
+    let runtime_sums =
+        format!("{good_core}  FableExtMods/_bin/fablex_core.dll\n{good_proxy}  version.dll\n");
+    write(
+        &game.join("FableExtMods/SHA256SUMS.txt"),
+        runtime_sums.as_bytes(),
+    );
+    let diag_sums = format!(
+        "{}  FableExtMods/_bin/fablex-crashwatch.exe\n",
+        "0".repeat(64)
+    );
+    write(
+        &game.join("FableExtMods/SHA256SUMS-diagnostics.txt"),
+        diag_sums.as_bytes(),
+    );
+    let r = doctor(&game);
+    let c = check(&r, "release_hashes");
+    assert_eq!(c.status, Status::Warn);
+    assert!(text(c).contains("fablex-crashwatch.exe"));
 }
 
 #[test]

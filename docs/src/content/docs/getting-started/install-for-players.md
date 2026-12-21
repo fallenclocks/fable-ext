@@ -63,9 +63,9 @@ WINEDLLOVERRIDES="version=n,b" %command%
 
 ## Check that it works
 
-- Double-click `FableExtMods\Run-FableExt-Doctor.cmd`. It checks the install and says what to fix. By default it creates `FableExtMods/_config/fablex.toml` if missing and preserves your edits. Run `fablex doctor --read-only` to check without writing files.
-- Or start the game once and look in `FableExtMods\_runtime\logs\`: a new log file appears after the game starts.
-- **Mod Organizer 2:** the `FableExtMods` folder is inside MO2's mods folder, not the game folder. With the MO2 plugin installed, problems show in MO2's **Problems** list. Otherwise open the FableExt runtime mod's folder in MO2 (right-click it, **Open in Explorer**) and run the `.cmd` from its `FableExtMods` folder. Logs and crash reports land in MO2's **Overwrite** after you start the game from MO2.
+- Start the game once and look in `FableExtMods\_runtime\logs\`: a new `fablex.jsonl` log file appears after the game starts. Drop it onto [Read a log](/getting-started/read-a-log/) for an instant plain-English health check.
+- **Mod Organizer 2:** the `FableExtMods` folder is inside MO2's mods folder, not the game folder. With the MO2 plugin installed, problems show in MO2's **Problems** list. Logs and crash reports land in MO2's **Overwrite** after you start the game from MO2.
+- **Optional Diagnostics & Crash Watcher (`fable-ext-<version>-win64-diagnostics.zip` from [GitHub releases](https://github.com/fallenclocks/fable-ext/releases)):** if you want `FableExtMods\Run-FableExt-Doctor.cmd` (local CLI checks) or full out-of-process `crash.dmp` minidumps, install that optional add-on alongside the runtime — it has zero file conflicts.
 - Then start a mod that needs FableExt. If it loads, you're done.
 
 ## Checking the download (optional)
@@ -78,10 +78,10 @@ FableExt isn't code-signed. Every release lists SHA-256 hashes so you can check 
 | :--- | :--- |
 | Windows Defender removes `version.dll` | [Verify the runtime ZIP](/getting-started/verifying-downloads/) against the release page's `SHA256SUMS.txt`. For the DLL itself, use the `version.dll` entry in `FableExtMods/SHA256SUMS.txt` inside that verified ZIP. Keep the file quarantined if you cannot verify it. |
 | Mods say an ID is missing after a game update | Install the new ID table for your game build, or the newest FableExt. See [When Fable updates](/getting-started/game-updates/). |
-| The game crashes on start | After two starts that crash before the game shows a picture, FableExt skips native plugins on the third start by itself. To start once with no mods at all, double-click `FableExtMods\Start-FableExt-SafeMode.cmd`; the start after that loads your mods again. If the game still crashes, move the FableExt proxy out of the game folder to play without FableExt. Then run the doctor and [report the crash](https://github.com/fallenclocks/fable-ext/issues/new/choose) with the newest `crash_report_*.zip` from `FableExtMods\_runtime\crash_reports\`. Delete `crash.dmp` from the zip before you post it publicly ([why](/getting-started/faq/#what-is-in-a-crash-report)). |
+| The game crashes on start | After two starts that crash before the game shows a picture, FableExt skips native plugins on the third start by itself. To start once with no mods at all, create an empty file named `safe_mode_once` in `FableExtMods\_config\` (or double-click `FableExtMods\Start-FableExt-SafeMode.cmd` if you installed the optional Diagnostics add-on); the start after that loads your mods again. If the game still crashes, move the FableExt proxy out of the game folder to play without FableExt, then [report the crash](https://github.com/fallenclocks/fable-ext/issues/new/choose) with the newest `crash_report_*.zip` from `FableExtMods\_runtime\crash_reports\`. Built-in in-process reports have no `crash.dmp` and are safe to share directly; if you installed the optional Crash Watcher add-on, delete `crash.dmp` from the zip before posting it publicly ([why](/getting-started/faq/#what-is-in-a-crash-report)). |
 | The log or doctor shows `FX-E502` | You have the Microsoft Store or Game Pass version, which isn't supported. |
 | You want FableExt off for a while | Create an empty file named `DISABLE_FABLEX` in `FableExtMods\_config\`. Delete it to turn FableExt back on. |
-| Anything else | [Troubleshooting](/getting-started/troubleshooting/) lists every code the doctor can show, and [Getting help](/getting-started/help/) says where to ask. |
+| Anything else | [Troubleshooting](/getting-started/troubleshooting/) lists every code the log or doctor can show, and [Getting help](/getting-started/help/) says where to ask. |
 
 ## Uninstall
 

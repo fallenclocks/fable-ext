@@ -39,12 +39,15 @@ Only install native mods (and mods with game memory access) from authors you tru
 
 When the game crashes, FableExt writes `FableExtMods/_runtime/crash_reports/crash_report_<time>.zip`. Nothing is uploaded: the file stays on your PC until you choose to share it.
 
+By default, the DLL-only player runtime uses `fablex_core.dll`'s **built-in in-process crash reporter**, which writes the text and JSON diagnostics below **without** a `crash.dmp` memory dump. If you install the optional **Diagnostics & Crash Watcher** add-on (`fablex-crashwatch.exe`), crash reports automatically upgrade to include `crash.dmp` and causal/boot snapshots.
+
 | File | What it holds |
 | :--- | :--- |
-| `crash.dmp` | A Windows minidump: the call stacks and registers of the game's threads, the list of loaded DLLs with their full paths, and the memory of those stacks. |
-| `attribution.json` | Which mod was running when the game crashed, and the error code. |
-| `causal.json` | The error, the DLL it happened in, and which mods (if any) had just been called, most likely first. |
-| `last_boot.json`, `proxy_boot.txt` | How the last game start went: FableExt version, game build, which mods loaded or were turned off, and whether `version.dll` could load FableExt. |
+| `SUMMARY.txt` | Plain-English summary: blamed mod, fault reason, faulting `module+0xOFFSET` and stack trace (in-process) or ranked causal suspects (out-of-process), and recent log lines. |
+| `crash.dmp` *(optional Crash Watcher only)* | A Windows minidump: the call stacks and registers of the game's threads, the list of loaded DLLs with their full paths, and the memory of those stacks. |
+| `attribution.json` | Which mod was running when the game crashed, the error code, and whether capture was `in_process` or out-of-process. |
+| `causal.json` *(optional Crash Watcher only)* | The error, the DLL it happened in, and which mods (if any) had just been called, most likely first. |
+| `last_boot.json`, `proxy_boot.txt` *(optional Crash Watcher only)* | How the last game start went: FableExt version, game build, which mods loaded or were turned off, and whether `version.dll` could load FableExt. |
 | `load_order.json`, `mod_graph.json` | Your installed mods, their versions and dependencies. |
 | `domains.json` | Which game features were available. |
 | `environment.json` | Game build, FableExt version and commit, ABI version, whether the overlay and recon were on, and the path of your `FableExtMods` folder. |
@@ -52,8 +55,8 @@ When the game crashes, FableExt writes `FableExtMods/_runtime/crash_reports/cras
 
 Things to know before you share one:
 
-- **Paths can show your Windows user name**, for example `C:\Users\<name>\...` in DLL paths, the mods folder or log lines.
-- **`crash.dmp` contains bits of the game's memory.** It can include whatever the game had in memory, such as your character's name or text on screen.
-- If you would rather not share that, delete `crash.dmp` from the zip. The other files still say which mod crashed, which is enough for most reports.
+- **Paths can show your Windows user name**, for example `C:\Users\<name>\...` in the mods folder path (`environment.json`) or log lines (built-in in-process stack traces strip DLL paths to basenames only).
+- **If `crash.dmp` is present (optional Crash Watcher), it contains bits of the game's memory.** It can include whatever the game had in memory, such as your character's name or text on screen.
+- Built-in in-process crash zips have no `crash.dmp` and can be shared directly. If your zip includes `crash.dmp`, delete `crash.dmp` before posting it publicly — the other files still say which mod crashed, which is enough for most reports.
 
 Share crash reports with the mod's author or in a FableExt issue. Don't post `crash.dmp` publicly unless you are fine with the above.

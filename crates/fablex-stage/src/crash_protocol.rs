@@ -1019,12 +1019,13 @@ pub(crate) mod win_host {
 
     /// Exception codes that end the process unless someone recovers: NTSTATUS errors and
     /// C++ exceptions. Informational codes (debug strings, thread names) are not crashes.
-    fn is_fatal_code(code: u32) -> bool {
+    pub(crate) fn is_fatal_code(code: u32) -> bool {
         const MSVC_CPP_EXCEPTION: u32 = 0xE06D_7363;
         code >= 0xC000_0000 || code == MSVC_CPP_EXCEPTION
     }
 
-    /// Signals the watcher and waits for the dump, at most once per crash. Allocation-free.
+    /// Signals the watcher and waits for the dump, or falls back to the built-in
+    /// allocation-free in-process crash reporter when no external watcher is running.
     fn capture_dump(shm: &CrashSharedMemory) {
         if DUMP_TAKEN.swap(1, Ordering::AcqRel) != 0 {
             return;
@@ -1041,6 +1042,8 @@ pub(crate) mod win_host {
                 let _ = SetEvent(HANDLE(trig_raw as *mut c_void));
             }
             wait_for_dump(shm, done_raw);
+        } else {
+            crate::inprocess_crash::win_inproc::capture_from_fablex_shm(shm);
         }
     }
 
@@ -1051,7 +1054,10 @@ pub(crate) mod win_host {
         if let Some(shm) = active_shm() {
             // SAFETY: No preconditions.
             let tid = unsafe { GetCurrentThreadId() };
-            shm.clear_attribution_for_thread(tid);
+            if shm.clear_attribution_for_thread(tid) {
+                DUMP_TAKEN.store(0, Ordering::Release);
+                crate::inprocess_crash::win_inproc::rearm_after_recovery();
+            }
         }
     }
 
@@ -1187,7 +1193,7 @@ pub(crate) mod win_host {
                     shm.watcher_state
                         .store(WATCHER_STATE_DEAD, Ordering::Release);
                     shm.push_log_line(
-                        r#"{"code":"FX-W406","msg":"fablex-crashwatch.exe not found or failed to start; crash dumps disabled"}"#,
+                        r#"{"code":"FX-W406","msg":"fablex-crashwatch.exe not found; built-in in-process crash reporting active (no crash.dmp)"}"#,
                     );
                 }
             }
@@ -1451,10 +1457,11 @@ pub(crate) mod win_host {
         // game called UnhandledExceptionFilter from its own handler), re-arm for the next crash.
         FILTER_ENTERED.store(0, Ordering::Release);
         DUMP_TAKEN.store(0, Ordering::Release);
+        crate::inprocess_crash::win_inproc::rearm_after_recovery();
         result
     }
 
-    fn locate_crashwatch_exe() -> Option<PathBuf> {
+    pub(crate) fn locate_crashwatch_exe() -> Option<PathBuf> {
         let mut hmod = HMODULE::default();
         // SAFETY: Querying our own module by an address inside it, without changing refcount.
         if unsafe {

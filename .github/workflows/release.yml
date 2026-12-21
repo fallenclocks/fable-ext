@@ -148,6 +148,7 @@ jobs:
 
           $distDir = "_dist"
           $runtimeStage = "_stage_win64/runtime"
+          $diagnosticsStage = "_stage_win64/diagnostics"
           $sdkStage = "_stage_win64/sdk-cli"
           $mo2Stage = "_stage_win64/mo2-plugin"
           $vortexStage = "_stage_win64/vortex-extension"
@@ -169,17 +170,17 @@ jobs:
             [System.IO.File]::WriteAllText((Join-Path $base $OutFile), (($lines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
           }
           New-Item -ItemType Directory -Force -Path "$runtimeStage/FableExtMods/_bin", "$runtimeStage/FableExtMods/_config", "$runtimeStage/fallback-winhttp" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$diagnosticsStage/FableExtMods/_bin", "$diagnosticsStage/FableExtMods/licenses-diagnostics" | Out-Null
           New-Item -ItemType Directory -Force -Path $sdkStage | Out-Null
           New-Item -ItemType Directory -Force -Path "$mo2Stage/fablex" | Out-Null
           New-Item -ItemType Directory -Force -Path "$vortexStage/lib" | Out-Null
 
-          # 1. Runtime bundle
+          # 1. Runtime bundle (DLLs + data only: no .exe or .cmd files so Nexus Mods never
+          #    quarantines player runtime updates; fablex_core.dll includes built-in in-process
+          #    crash reporting, and the optional diagnostics archive adds crash.dmp + doctor).
           Copy-Item _stage_win64/bin/version.dll "$runtimeStage/version.dll" -Force
           Copy-Item _stage_win64/bin/fablex_core.dll "$runtimeStage/FableExtMods/_bin/fablex_core.dll" -Force
-          Copy-Item _stage_win64/bin/fablex-crashwatch.exe "$runtimeStage/FableExtMods/_bin/fablex-crashwatch.exe" -Force
           Copy-Item _stage_win64/bin/winhttp.dll "$runtimeStage/fallback-winhttp/winhttp.dll" -Force
-          # Players get the slim CLI (`check`, `doctor`, `explain`, `bisect`, `save`, `lock`, `install`, `uninstall`, `update`, `mods`; MO2/Vortex/external managers also find it in _bin).
-          Copy-Item _stage_win64/player-bin/fablex.exe "$runtimeStage/FableExtMods/_bin/fablex.exe" -Force
           # The ID table for the current game build, bundled so a fresh install needs one
           # download. It is a separate data file under its own name: the standalone ID-table
           # download (_bin/fablex-ids.json, addrlib-publish.yml) overrides it when newer, with
@@ -189,10 +190,6 @@ jobs:
           Copy-Item data/addrlib/fablex-ids.json "$runtimeStage/FableExtMods/_bin/fablex-ids.bundled.json" -Force
           & _stage_win64/bin/fablex.exe addrlib verify-release --table "$runtimeStage/FableExtMods/_bin/fablex-ids.bundled.json" --canaries data/addrlib/canary --evidence data/addrlib/evidence
           if ($LASTEXITCODE -ne 0) { throw "Bundled address release evidence failed" }
-          $doctorCmd = "@echo off`r`nrem Doctor creates _config\fablex.toml if missing. Use fablex doctor --read-only to check without changes.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
-          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$runtimeStage/FableExtMods").Path "Run-FableExt-Doctor.cmd"), $doctorCmd, [System.Text.UTF8Encoding]::new($false))
-          Copy-Item scripts/release/Start-FableExt-SafeMode.cmd "$runtimeStage/FableExtMods/"
-          Copy-Item scripts/release/Create-Support-Bundle.cmd "$runtimeStage/FableExtMods/"
 
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           $fablexExampleToml = @"
@@ -215,7 +212,7 @@ jobs:
           $buildNote = if (!$table.ids.Count -or !$table.builds.Count) {
             "PREVIEW ONLY. The ID table is empty. No game build is supported by this package."
           } else {
-            "Run FableExt Doctor to check whether this ID table covers your game build."
+            "Check FableExtMods\_runtime\logs\fablex.jsonl (or https://fablex.dev/getting-started/read-a-log/) to confirm your game build is covered."
           }
           $installTxt = @"
           FableExt ($tag) - Windows x64 Runtime Installation
@@ -233,13 +230,13 @@ jobs:
              (the folder containing Fable.exe), so you have:
                <GameRoot>\version.dll
                <GameRoot>\FableExtMods\_bin\fablex_core.dll
-               <GameRoot>\FableExtMods\_bin\fablex-crashwatch.exe
                <GameRoot>\FableExtMods\_bin\fablex-ids.bundled.json
                <GameRoot>\FableExtMods\_config\fablex.example.toml
 
-             On first launch (or when you run Run-FableExt-Doctor.cmd), FableExt creates
-             FableExtMods\_config\fablex.toml from the defaults if it does not exist yet.
-             Updating FableExt never overwrites your fablex.toml or mods.
+             This runtime archive contains DLLs and config/data only (no .exe or .cmd files).
+             On first launch, FableExt creates FableExtMods\_config\fablex.toml from the
+             defaults if it does not exist yet. Updating FableExt never overwrites your
+             fablex.toml or mods.
 
              After a game update, check for a matching ID table. Extract the new table
              (fablex-ids-<game build>.zip) the same way. FableExt uses the newer table.
@@ -256,27 +253,32 @@ jobs:
 
           3. Verifying the files:
              FableExt binaries are not code-signed. FableExtMods\SHA256SUMS.txt lists the
-             SHA-256 hash of every DLL and EXE in this archive; the release page lists the
+             SHA-256 hash of every DLL in this archive; the release page lists the
              hash of the archive itself. Windows Defender may hold a new DLL for a few
              seconds on first launch while it runs a cloud check. See "Verifying downloads"
              in the FableExt docs.
 
-          4. Something not working?
-             Double-click FableExtMods\Run-FableExt-Doctor.cmd. It checks the install
-             (proxy DLL, missing files, game version, mod folders, last start's log and
-             crash reports) and creates _config\fablex.toml if missing. Double-click
-             FableExtMods\Create-Support-Bundle.cmd to package a privacy-safe support ZIP
-             (crash dumps and local user paths excluded). Run "fablex doctor --read-only"
-             to leave files untouched, or "fablex explain FX-E304" for any error code.
+          4. Crashes & troubleshooting:
+             FableExt's built-in in-process crash handler automatically writes a privacy-safe
+             FableExtMods\_runtime\crash_reports\crash_report_<timestamp>.zip naming the
+             blamed mod, stack trace, and recent logs (no crash.dmp memory dump).
+             Drop FableExtMods\_runtime\logs\fablex.jsonl or a crash_report_*.zip onto
+             https://fablex.dev/getting-started/read-a-log/ for an instant plain-English summary.
+
+             Optional Diagnostics & Crash Watcher add-on (fable-ext-$tag-win64-diagnostics.zip
+             from GitHub Releases): install it on top of this runtime if you want full
+             out-of-process crash.dmp minidumps (fablex-crashwatch.exe), fablex doctor,
+             or double-click helper scripts (Run-FableExt-Doctor.cmd, Start-FableExt-SafeMode.cmd,
+             Create-Support-Bundle.cmd). It has zero file conflicts with this archive.
 
           5. Safe-Mode & Recon Mode:
-             Run FableExtMods\Start-FableExt-SafeMode.cmd to request the next FableExt
-             start without mods. Before loading a save, look for this launch's FX-W081 entry
-             for no_mods in FableExtMods\_runtime\logs\fablex.jsonl.
-             If the request fails, check write permissions and look for an existing
-             FableExtMods\_config\safe_mode_once request. Keep that request intact.
-             Back up saves and co-saves together. Use a separate save slot during
-             recovery because existing co-saves retain their old mod data.
+             After two crashed starts, FableExt skips native plugins on the third start by
+             itself. To request the next start with no mods at all (without the optional
+             diagnostics add-on), create an empty file named:
+               FableExtMods\_config\safe_mode_once
+             Before loading a save, look for this launch's FX-W081 entry for no_mods in
+             FableExtMods\_runtime\logs\fablex.jsonl. Back up saves and co-saves together
+             and use a separate save slot during recovery.
 
              Edit FableExtMods\_config\fablex.toml:
                - The DX12 overlay is off by default. Set [ui] overlay_enabled = true to try it.
@@ -300,6 +302,47 @@ jobs:
           $runtimeZip = "$distDir/fable-ext-$tag-win64-runtime.zip"
           python scripts/release/deterministic_zip.py $runtimeZip $runtimeStage
           if ($LASTEXITCODE -ne 0) { throw "deterministic_zip failed for $runtimeZip" }
+
+          # 1b. Optional Diagnostics & Crash Watcher bundle (non-overlapping add-on with EXEs & CMD helpers)
+          Copy-Item _stage_win64/bin/fablex-crashwatch.exe "$diagnosticsStage/FableExtMods/_bin/fablex-crashwatch.exe" -Force
+          # Slim player CLI (`check`, `conflicts`, `doctor`, `explain`, `bisect`, `save`, `lock`, `install`, `uninstall`, `update`, `mods`; MO2/Vortex/external managers also find it in _bin).
+          Copy-Item _stage_win64/player-bin/fablex.exe "$diagnosticsStage/FableExtMods/_bin/fablex.exe" -Force
+          $doctorCmd = "@echo off`r`nrem Doctor creates _config\fablex.toml if missing. Use fablex doctor --read-only to check without changes.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$diagnosticsStage/FableExtMods").Path "Run-FableExt-Doctor.cmd"), $doctorCmd, $utf8NoBom)
+          Copy-Item scripts/release/Start-FableExt-SafeMode.cmd "$diagnosticsStage/FableExtMods/"
+          Copy-Item scripts/release/Create-Support-Bundle.cmd "$diagnosticsStage/FableExtMods/"
+          Copy-Item $licenseFiles "$diagnosticsStage/FableExtMods/licenses-diagnostics/" -Force
+
+          $diagTxt = @"
+          FableExt ($tag) - Optional Diagnostics & Crash Watcher Add-on
+          =============================================================
+
+          This optional add-on installs cleanly alongside FableExt's main runtime
+          (fable-ext-$tag-win64-runtime.zip) with zero file conflicts. Players do not
+          need it to run mods: fablex_core.dll already includes built-in in-process
+          crash reporting.
+
+          What this archive adds under FableExtMods\:
+            - _bin\fablex-crashwatch.exe: out-of-process crash watcher that automatically
+              upgrades crash reports to include full Windows minidumps (crash.dmp) and
+              causal breadcrumbs.
+            - _bin\fablex.exe: slim player CLI (doctor, check, conflicts, explain, bisect,
+              save, lock, mods).
+            - Run-FableExt-Doctor.cmd: double-click to run installation health checks.
+            - Start-FableExt-SafeMode.cmd: double-click to request a one-shot mod-free start.
+            - Create-Support-Bundle.cmd: double-click to build a privacy-safe support ZIP.
+
+          Install:
+            Extract into your Fable game root (or install as an ordinary optional mod in
+            Mod Organizer 2 / Vortex). Verify binaries against
+            FableExtMods\SHA256SUMS-diagnostics.txt from the game root.
+          "@
+          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$diagnosticsStage/FableExtMods").Path "DIAGNOSTICS.txt"), $diagTxt + "`n", $utf8NoBom)
+          Write-BinarySums $diagnosticsStage "FableExtMods/SHA256SUMS-diagnostics.txt"
+
+          $diagnosticsZip = "$distDir/fable-ext-$tag-win64-diagnostics.zip"
+          python scripts/release/deterministic_zip.py $diagnosticsZip $diagnosticsStage
+          if ($LASTEXITCODE -ne 0) { throw "deterministic_zip failed for $diagnosticsZip" }
 
           # 2. SDK & CLI bundle
           Copy-Item _stage_win64/bin/fablex.exe "$sdkStage/fablex.exe" -Force
@@ -355,12 +398,7 @@ jobs:
           Assert-ZipEntries $runtimeZip @(
             "version.dll",
             "FableExtMods/_bin/fablex_core.dll",
-            "FableExtMods/_bin/fablex-crashwatch.exe",
-            "FableExtMods/_bin/fablex.exe",
             "FableExtMods/_bin/fablex-ids.bundled.json",
-            "FableExtMods/Run-FableExt-Doctor.cmd",
-            "FableExtMods/Start-FableExt-SafeMode.cmd",
-            "FableExtMods/Create-Support-Bundle.cmd",
             "FableExtMods/_config/fablex.example.toml",
             "FableExtMods/SHA256SUMS.txt",
             "FableExtMods/licenses/LICENSE-MPL-2.0",
@@ -368,6 +406,18 @@ jobs:
             "FableExtMods/licenses/vendored-c-libraries.txt",
             "fallback-winhttp/winhttp.dll",
             "INSTALL.txt"
+          )
+          Assert-ZipEntries $diagnosticsZip @(
+            "FableExtMods/_bin/fablex-crashwatch.exe",
+            "FableExtMods/_bin/fablex.exe",
+            "FableExtMods/Run-FableExt-Doctor.cmd",
+            "FableExtMods/Start-FableExt-SafeMode.cmd",
+            "FableExtMods/Create-Support-Bundle.cmd",
+            "FableExtMods/DIAGNOSTICS.txt",
+            "FableExtMods/SHA256SUMS-diagnostics.txt",
+            "FableExtMods/licenses-diagnostics/LICENSE-MPL-2.0",
+            "FableExtMods/licenses-diagnostics/THIRD-PARTY-NOTICES.html",
+            "FableExtMods/licenses-diagnostics/vendored-c-libraries.txt"
           )
           Assert-ZipEntries $sdkZip @(
             "Cargo.toml",

@@ -833,15 +833,24 @@ fn check_core_files(game_dir: &Path, mods_dir: &Path) -> DoctorCheck {
             c
         }
     };
-    if size(&watch).is_none() {
-        c.status = c.status.max(Status::Warn);
-        if c.status == Status::Warn {
-            c.title =
-                "fablex-crashwatch.exe is missing, so crashes will not be reported".to_owned();
+    match size(&watch) {
+        Some(0) => {
+            c.status = c.status.max(Status::Warn);
+            if c.status == Status::Warn {
+                c.title =
+                    "fablex-crashwatch.exe is empty (0 bytes); falling back to built-in crash reports"
+                        .to_owned();
+            }
+            c = c
+                .detail("FableExtMods/_bin/fablex-crashwatch.exe is 0 bytes (antivirus may have emptied it).")
+                .fix("Re-extract the optional Diagnostics & Crash Watcher zip, or delete the empty file to use built-in in-process crash reports.");
         }
-        c = c
-            .detail("FableExtMods/_bin/fablex-crashwatch.exe is missing.")
-            .fix("Extract it from the runtime zip again; if it keeps vanishing, allow it in your antivirus.");
+        Some(_) => {}
+        None => {
+            c = c.detail(
+                "Optional out-of-process crash watcher (fablex-crashwatch.exe) is not installed; built-in in-process crash reporting is active.",
+            );
+        }
     }
     c
 }
@@ -880,8 +889,12 @@ fn sha256_file(path: &Path) -> Option<String> {
 }
 
 fn check_release_hashes(game_dir: &Path, mods_dir: &Path) -> Option<DoctorCheck> {
-    let text = fs::read_to_string(mods_dir.join("SHA256SUMS.txt")).ok()?;
-    let sums = parse_sums(&text);
+    let mut sums = Vec::new();
+    for file_name in ["SHA256SUMS.txt", "SHA256SUMS-diagnostics.txt"] {
+        if let Ok(text) = fs::read_to_string(mods_dir.join(file_name)) {
+            sums.extend(parse_sums(&text));
+        }
+    }
     if sums.is_empty() {
         return None;
     }
@@ -926,7 +939,7 @@ fn check_release_hashes(game_dir: &Path, mods_dir: &Path) -> Option<DoctorCheck>
         )
         .detail(format!("Changed: {}", changed.join(", ")))
         .detail("Usually files from two different FableExt versions got mixed, or an antivirus changed a file.")
-        .fix("Extract the same runtime zip again over the game folder, replacing all files."),
+        .fix("Extract the same runtime (or diagnostics) zip again over the game folder, replacing all files."),
     )
 }
 

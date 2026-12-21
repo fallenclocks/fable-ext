@@ -15,6 +15,7 @@ pub mod crashwatch_session;
 pub mod explorer_window;
 pub mod flight_recorder;
 pub mod hot_reload;
+pub mod inprocess_crash;
 pub mod isolation;
 pub mod lifecycle;
 pub mod memory;

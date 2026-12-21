@@ -18,14 +18,15 @@ FableExt separates recoverable scripting faults from non-recoverable native hard
 
 Inline engine detours (MinHook on the `fablex` runtime, `sledgehammer-hook` with `[core] runtime = "sledgehammer"`) are installed **once** at startup and dispatch through lock-free `arc-swap::ArcSwap` callback chains. Hot-reload, quarantine, and transactional boot rollback (`FX-E407`) atomically swap the dispatch slice—never unpatching live machine code or calling `FreeLibrary` on active threads.
 
-## 3. Tier 3 C SEH Attribution & Out-of-Process Crash Bundles (`FX-E405`)
+## 3. Tier 3 C SEH Attribution & Crash Bundles (`FX-E405`)
 
 Every FFI call from `fablex-stage` into a Tier 3 DLL executes through a compact C `__try` / `__except` shim:
 
 - Logical errors (`FablexStatus::Err*`) are logged cleanly (`FX-E406`) without crashing the game.
-- Hardware exceptions (`STATUS_ACCESS_VIOLATION`, etc.) record the active `mod_id` and callback site into thread-local storage with **zero heap allocations**, signal `fablex-crashwatch.exe`, and return `EXCEPTION_CONTINUE_SEARCH` so corrupted process state fails fast instead of corrupting saves.
+- Hardware exceptions (`STATUS_ACCESS_VIOLATION`, etc.) record the active `mod_id` and callback site into shared memory with **zero heap allocations**, trigger crash capture, and return `EXCEPTION_CONTINUE_SEARCH` so corrupted process state fails fast instead of corrupting saves.
 - Both runtimes also write per-thread **breadcrumbs** (every crossing between the game, the core and a mod: pipelines, file overrides, gameplay writes, Lua and native calls, actuators) into a lock-free shared-memory arena.
-- `fablex-crashwatch.exe` reads a pre-allocated lock-free 250-event shared-memory log ring buffer and the breadcrumb arena, captures a minidump via `MiniDumpWriteDump` (`ClientPointers = TRUE`), and packs `FableExtMods/_runtime/crash_reports/crash_report_<timestamp>.zip` containing:
+- **Built-in in-process crash handler (always present in `fablex_core.dll`, no `.exe` required):** when the optional `fablex-crashwatch.exe` is not installed (such as in the DLL-only player runtime), `fablex_core.dll` writes a standard uncompressed `FableExtMods/_runtime/crash_reports/crash_report_<timestamp>.zip` directly from the exception filter using pre-allocated buffers and raw Win32 file I/O (zero heap allocations, zero locks). It contains `SUMMARY.txt` (blamed mod, faulting `module+0xOFFSET`, stack trace, recent logs), `attribution.json` (`capture_mode: "in_process"`), `load_order.json`, `mod_graph.json`, `domains.json`, `environment.json`, and `recent_logs.jsonl` — with no `crash.dmp` memory dump, so it is safe to share directly.
+- **Optional out-of-process crash watcher (`fablex-crashwatch.exe` from `win64-diagnostics.zip`):** when present next to `fablex_core.dll`, both runtimes automatically upgrade to out-of-process capture. `fablex-crashwatch.exe` reads the pre-allocated lock-free 250-event shared-memory log ring buffer and breadcrumb arena, captures a minidump via `MiniDumpWriteDump` (`ClientPointers = TRUE`), and packs `FableExtMods/_runtime/crash_reports/crash_report_<timestamp>.zip` containing:
   - `crash.dmp`
   - `attribution.json` (naming the attributed `mod_id` and `FX-E405`)
   - `causal.json` (`fablex.causal-summary/1`: the exception, the faulting module, and suspect mods ranked by how closely their breadcrumbs lead to the crash, with a plain note when no mod was near it)
@@ -33,6 +34,6 @@ Every FFI call from `fablex-stage` into a Tier 3 DLL executes through a compact 
   - `load_order.json`, `mod_graph.json`, `domains.json`, `environment.json`
   - `recent_logs.jsonl` (last 250 structured log events)
 
-  With `[core] runtime = "sledgehammer"`, Sledgehammer's crash watcher packs the bundle and calls FableExt's hook first, so the zip holds the same `causal.json`. The MO2 plugin's diagnose view reads both runtimes' `attribution.json` formats.
+  With `[core] runtime = "sledgehammer"`, Sledgehammer's crash watcher packs the bundle and calls FableExt's hook first (or triggers the same allocation-free in-process fallback when `fablex-crashwatch.exe` is absent). The MO2 plugin's diagnose view, `fablex doctor`, and the web log reader handle both runtimes' and both capture modes' `crash_report_*.zip` bundles seamlessly.
 
-  `crash.dmp` holds parts of the game's memory. See [What is in a crash report?](/getting-started/faq/#what-is-in-a-crash-report) for what players should know before sharing it.
+  When `crash.dmp` is present (out-of-process mode), it holds parts of the game's memory. See [What is in a crash report?](/getting-started/faq/#what-is-in-a-crash-report) for what players should know before sharing it.

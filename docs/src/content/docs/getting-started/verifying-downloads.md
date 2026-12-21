@@ -10,7 +10,8 @@ FableExt binaries are **not code-signed**. That is normal for game script extend
 | File | Covers | Where |
 | :--- | :--- | :--- |
 | `SHA256SUMS.txt` | Every release archive (`.zip`, `.tar.gz`) | On the [GitHub Releases](https://github.com/fallenclocks/fable-ext/releases) page, next to the archives |
-| `FableExtMods/SHA256SUMS.txt` | Every DLL and EXE in the runtime archive, with paths relative to the game root | Inside `fable-ext-<tag>-win64-runtime.zip` |
+| `FableExtMods/SHA256SUMS.txt` | Every DLL in the runtime archive, with paths relative to the game root | Inside `fable-ext-<tag>-win64-runtime.zip` |
+| `FableExtMods/SHA256SUMS-diagnostics.txt` | `fablex-crashwatch.exe` and `fablex.exe` (slim player CLI) | Inside `fable-ext-<tag>-win64-diagnostics.zip` |
 | `SHA256SUMS.txt` | `fablex.exe` / `fablex` | Inside the SDK & CLI archives |
 
 All files use the standard `sha256sum` format: `<64 hex characters>  <path>`.

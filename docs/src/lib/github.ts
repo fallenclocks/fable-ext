@@ -130,10 +130,13 @@ function formatSize(bytes: number): string {
 
 /** What a release asset is, in player terms. */
 export function describeAsset(name: string): string {
-  if (name.endsWith('-win64-runtime.zip')) return 'FableExt for players (Windows)';
+  if (name.endsWith('-win64-runtime.zip')) return 'FableExt for players (Windows — DLLs & data only)';
+  if (name.endsWith('-win64-diagnostics.zip')) return 'Optional diagnostics & crash watcher (Windows — fablex.exe doctor, crashwatch minidumps, helper scripts)';
   if (name.endsWith('-mo2-plugin.zip')) return 'Mod Organizer 2 plugin';
+  if (name.endsWith('-vortex-extension.zip')) return 'Vortex diagnostics extension';
   if (name.endsWith('-win64-sdk-cli.zip')) return 'SDK & fablex CLI for mod authors (Windows)';
   if (name.endsWith('-linux-x64-cli.tar.gz')) return 'fablex CLI for mod authors (Linux)';
+  if (name.endsWith('-win64-symbols.zip')) return 'Windows debug symbols (.pdb) for crash dump analysis';
   if (/^fablex-ids-.*\.zip$/.test(name)) return 'ID table update: optional, overrides the one included with FableExt';
   if (name === 'SHA256SUMS.txt') return 'Checksums of every file above';
   return '';
