@@ -10,6 +10,7 @@ const { isFableGame } = require('./check');
 
 const MODS_FOLDER = 'FableExtMods';
 const MOD_ID_RE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
+const WINDOWS_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 const FRAMEWORK_DIRS = new Set(['_bin', '_config']);
 
 function normalizeRelPath(raw) {
@@ -21,6 +22,23 @@ function normalizeRelPath(raw) {
 
 function isFileEntry(rel) {
   return Boolean(rel) && !rel.endsWith('/');
+}
+
+function isSafeRelPath(rel) {
+  if (!isFileEntry(rel) || rel.includes('\0') || /^[a-z]:/i.test(rel)) {
+    return false;
+  }
+  const segments = rel.split('/');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..' || WINDOWS_RESERVED_RE.test(seg)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidModId(id) {
+  return typeof id === 'string' && MOD_ID_RE.test(id) && !WINDOWS_RESERVED_RE.test(id);
 }
 
 function hasFomodConfig(normFiles) {
@@ -37,13 +55,14 @@ function sanitizeModId(raw) {
     .replace(/[^a-z0-9_-]+/g, '_')
     .replace(/^[^a-z0-9]+/, '')
     .slice(0, 64);
-  if (MOD_ID_RE.test(cleaned)) return cleaned;
-  return cleaned.length === 1 ? `${cleaned}0` : 'dropped_mod';
+  if (isValidModId(cleaned)) return cleaned;
+  if (cleaned.length === 1) return `${cleaned}0`;
+  return 'dropped_mod';
 }
 
 function detectSupported(files, gameId) {
   if (!isFableGame(gameId)) return { supported: false, requiredFiles: [] };
-  const norm = (Array.isArray(files) ? files : []).map(normalizeRelPath).filter(isFileEntry);
+  const norm = (Array.isArray(files) ? files : []).map(normalizeRelPath).filter(isSafeRelPath);
   if (!norm.length || hasFomodConfig(norm)) {
     return { supported: false, requiredFiles: [] };
   }
@@ -71,7 +90,7 @@ function planInstall(files, options = {}) {
   const rawList = Array.isArray(files) ? files : [];
   const entries = rawList
     .map((orig) => ({ orig: String(orig), norm: normalizeRelPath(orig) }))
-    .filter((e) => isFileEntry(e.norm));
+    .filter((e) => isSafeRelPath(e.norm));
 
   if (!entries.length) return [];
 
@@ -93,10 +112,16 @@ function planInstall(files, options = {}) {
     }
   }
 
-  const stripped = entries.map((e) => ({
-    orig: e.orig,
-    rel: prefix && e.norm.startsWith(prefix) ? e.norm.slice(prefix.length) : e.norm,
-  }));
+  const stripped = entries
+    .map((e) => ({
+      orig: e.orig,
+      rel: prefix && e.norm.startsWith(prefix) ? e.norm.slice(prefix.length) : e.norm,
+    }))
+    .filter((e) => isSafeRelPath(e.rel));
+
+  const hasModManifest = stripped.some(
+    (e) => path.posix.basename(e.rel).toLowerCase() === 'manifest.json',
+  );
 
   // Case 1: Archive already has `FableExtMods/...` (e.g. FableExt runtime zip or full-root mod archive).
   const hasFableExtRoot = stripped.some((e) => e.rel.toLowerCase().startsWith('fableextmods/'));
@@ -106,10 +131,16 @@ function planInstall(files, options = {}) {
       const low = e.rel.toLowerCase();
       if (low.startsWith('fableextmods/')) {
         const sub = e.rel.slice('fableextmods/'.length);
-        if (sub && !sub.toLowerCase().startsWith('_runtime/')) {
-          instructions.push(toCopy(e.orig, `${MODS_FOLDER}/${sub}`));
+        const subTop = sub.split('/')[0].toLowerCase();
+        if (!sub || subTop === '_runtime') {
+          continue;
         }
-      } else if (low === 'version.dll') {
+        // Mod archives must never overwrite framework runtime binaries or user configs.
+        if (hasModManifest && FRAMEWORK_DIRS.has(subTop)) {
+          continue;
+        }
+        instructions.push(toCopy(e.orig, `${MODS_FOLDER}/${sub}`));
+      } else if (!hasModManifest && low === 'version.dll') {
         instructions.push(toCopy(e.orig, 'version.dll'));
       }
     }
@@ -117,7 +148,10 @@ function planInstall(files, options = {}) {
   }
 
   // Case 2: Framework-only archive (`_bin/...`, `_config/...`) without `FableExtMods/` prefix.
-  const hasFrameworkRoot = stripped.some((e) => FRAMEWORK_DIRS.has(e.rel.split('/')[0].toLowerCase()));
+  // Never match archives that also ship a mod `manifest.json`.
+  const hasFrameworkRoot =
+    !hasModManifest &&
+    stripped.some((e) => FRAMEWORK_DIRS.has(e.rel.split('/')[0].toLowerCase()));
   if (hasFrameworkRoot) {
     const instructions = [];
     for (const e of stripped) {
@@ -135,7 +169,7 @@ function planInstall(files, options = {}) {
   const modRoots = new Set();
   for (const e of stripped) {
     const parts = e.rel.split('/');
-    if (parts.length === 2 && parts[1].toLowerCase() === 'manifest.json' && MOD_ID_RE.test(parts[0])) {
+    if (parts.length === 2 && parts[1].toLowerCase() === 'manifest.json' && isValidModId(parts[0])) {
       modRoots.add(parts[0]);
     }
   }
@@ -145,8 +179,6 @@ function planInstall(files, options = {}) {
       const top = e.rel.split('/')[0];
       if (modRoots.has(top)) {
         instructions.push(toCopy(e.orig, `${MODS_FOLDER}/${e.rel}`));
-      } else if (e.rel.toLowerCase() === 'version.dll') {
-        instructions.push(toCopy(e.orig, 'version.dll'));
       }
     }
     return instructions;
@@ -159,7 +191,7 @@ function planInstall(files, options = {}) {
     if (typeof options.manifestJsonText === 'string' && options.manifestJsonText.trim()) {
       try {
         const parsed = JSON.parse(options.manifestJsonText);
-        if (parsed && typeof parsed.mod_id === 'string' && MOD_ID_RE.test(parsed.mod_id)) {
+        if (parsed && isValidModId(parsed.mod_id)) {
           modId = parsed.mod_id;
         }
       } catch (_) {
@@ -178,7 +210,10 @@ function planInstall(files, options = {}) {
 module.exports = {
   MODS_FOLDER,
   MOD_ID_RE,
+  WINDOWS_RESERVED_RE,
   normalizeRelPath,
+  isSafeRelPath,
+  isValidModId,
   sanitizeModId,
   detectSupported,
   planInstall,

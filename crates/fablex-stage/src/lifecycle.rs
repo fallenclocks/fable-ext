@@ -23,10 +23,10 @@
 //! file in `[lifecycle] save_dir`. An unidentified load detaches the previous store
 //! and pauses new co-save writes until a load identifies the file (`FX-W060`).
 //!
-//! The detours forward eight integer/pointer arguments (four registers and four stack
-//! slots) and an integer return. A lifecycle ID must therefore name a function that
-//! takes no floating-point arguments and returns nothing or an integer/pointer: the
-//! same rule as script hooks, documented with the IDs.
+//! On Windows x86_64, the detours capture and forward eight integer/pointer arguments (four
+//! registers and four stack slots), `xmm0..xmm3` floating-point arguments, and both `rax` and
+//! `xmm0` return values through a `RawCallFrame` thunk — so `game.update(World*, float dt)` and
+//! float-returning lifecycle targets never lose floating-point registers.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -212,34 +212,54 @@ fn ensure_sledgehammer_after_save_subscriber() {
     });
 }
 
+#[cfg(any(test, not(all(windows, target_arch = "x86_64"))))]
 type Fn8 = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
 
-#[allow(clippy::too_many_arguments)]
-fn forward(kind: LifecycleKind, args: [u64; 8]) -> u64 {
+fn call_original_frame(original: usize, frame: &mut fablex_addrlib::RawCallFrame) {
+    if original == 0 {
+        frame.ret_int = 0;
+        frame.ret_float = 0;
+        return;
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        #[allow(unsafe_code)]
+        // SAFETY: `original` is the backend trampoline for the hooked function and `frame`
+        // holds the captured integer, stack, and XMM0..XMM3 registers for this call.
+        unsafe {
+            crate::addressing::call_original_with_frame(original, frame as *mut _);
+        }
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        #[allow(unsafe_code)]
+        // SAFETY: `original` is the backend trampoline; non-Win64 targets only run synthetic tests.
+        let f: Fn8 = unsafe { core::mem::transmute::<usize, Fn8>(original) };
+        frame.ret_int = f(
+            frame.ints[0],
+            frame.ints[1],
+            frame.ints[2],
+            frame.ints[3],
+            frame.ints[4],
+            frame.ints[5],
+            frame.ints[6],
+            frame.ints[7],
+        );
+    }
+}
+
+fn forward_frame(kind: LifecycleKind, frame: &mut fablex_addrlib::RawCallFrame) {
     // Read the path before the call: the caller owns the string, but the callee may
     // reuse the buffer it was given.
     let path_arg = PATH_ARGS.lock().unwrap_or_else(|e| e.into_inner())[kind.index()];
-    let path = path_arg.and_then(|p| read_path(args[usize::from(p.index)], p.encoding));
+    let path = path_arg.and_then(|p| read_path(frame.ints[usize::from(p.index)], p.encoding));
 
-    let call_original = || {
-        let original = ORIGINALS[kind.index()].load(Ordering::Acquire);
-        if original == 0 {
-            0
-        } else {
-            #[allow(unsafe_code)]
-            // SAFETY: `original` is the trampoline the hook backend returned for this
-            // target; lifecycle IDs are documented to take integer/pointer arguments only.
-            let f: Fn8 = unsafe { core::mem::transmute::<usize, Fn8>(original) };
-            f(
-                args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7],
-            )
-        }
-    };
+    let original = ORIGINALS[kind.index()].load(Ordering::Acquire);
 
     if kind != LifecycleKind::Saved {
-        let result = call_original();
+        call_original_frame(original, frame);
         push_event(LifecycleEvent { kind, path });
-        return result;
+        return;
     }
 
     let success_rule = *SAVE_SUCCESS_RETURN
@@ -257,7 +277,8 @@ fn forward(kind: LifecycleKind, args: [u64; 8]) -> u64 {
             sledgehammer_io::save::SaveKind::Unknown,
             slot_str.as_deref(),
         );
-        let result = call_original();
+        call_original_frame(original, frame);
+        let result = frame.ret_int;
         let succeeded = success_rule.is_none_or(|rule| rule.is_success(result));
         if let Some(guard) = sh_guard {
             PENDING_SH_SAVE.with(|cell| {
@@ -279,10 +300,11 @@ fn forward(kind: LifecycleKind, args: [u64; 8]) -> u64 {
         if let Some(guard) = fb_guard {
             guard.finish(succeeded);
         }
-        return result;
+        return;
     }
 
-    let result = call_original();
+    call_original_frame(original, frame);
+    let result = frame.ret_int;
     let succeeded = success_rule.is_none_or(|rule| rule.is_success(result));
     if let Some(guard) = fb_guard {
         guard.finish(succeeded);
@@ -295,29 +317,11 @@ fn forward(kind: LifecycleKind, args: [u64; 8]) -> u64 {
             raw_return: result,
         });
     }
-    result
 }
 
-#[allow(clippy::too_many_arguments)]
-extern "C" fn detour_game_update(
-    a: u64,
-    b: u64,
-    c: u64,
-    d: u64,
-    e: u64,
-    f: u64,
-    g: u64,
-    h: u64,
-) -> u64 {
+fn dispatch_game_update_frame(frame: &mut fablex_addrlib::RawCallFrame) {
     let original = GAME_UPDATE_ORIGINAL.load(Ordering::Acquire);
-    let result = if original == 0 {
-        0
-    } else {
-        #[allow(unsafe_code)]
-        // SAFETY: `original` is the backend trampoline for `game.update`.
-        let func: Fn8 = unsafe { core::mem::transmute::<usize, Fn8>(original) };
-        func(a, b, c, d, e, f, g, h)
-    };
+    call_original_frame(original, frame);
     let dt = {
         let mut last = GAME_UPDATE_LAST.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -335,7 +339,134 @@ extern "C" fn detour_game_update(
     if let Some(cb) = cb {
         cb(dt);
     }
-    result
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(unsafe_code)]
+extern "C" fn fablex_lifecycle_dispatch(
+    kind_index: usize,
+    frame: *mut fablex_addrlib::RawCallFrame,
+) {
+    let Some(frame) = (unsafe { frame.as_mut() }) else {
+        return;
+    };
+    match kind_index {
+        0 => forward_frame(LifecycleKind::WorldLoaded, frame),
+        1 => forward_frame(LifecycleKind::Saved, frame),
+        2 => forward_frame(LifecycleKind::Loaded, frame),
+        3 => dispatch_game_update_frame(frame),
+        _ => {}
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(unsafe_code)]
+mod win64_detours {
+    use core::arch::global_asm;
+    use fablex_addrlib::RawCallFrame;
+
+    const _: () = assert!(core::mem::size_of::<RawCallFrame>() == 0x70);
+    const _: () = assert!(core::mem::offset_of!(RawCallFrame, ints) == 0x00);
+    const _: () = assert!(core::mem::offset_of!(RawCallFrame, floats) == 0x40);
+    const _: () = assert!(core::mem::offset_of!(RawCallFrame, ret_int) == 0x60);
+    const _: () = assert!(core::mem::offset_of!(RawCallFrame, ret_float) == 0x68);
+
+    extern "C" {
+        pub(super) fn fablex_lifecycle_world_entry();
+        pub(super) fn fablex_lifecycle_save_entry();
+        pub(super) fn fablex_lifecycle_load_entry();
+        pub(super) fn fablex_lifecycle_game_update_entry();
+    }
+
+    global_asm!(
+        ".globl fablex_lifecycle_common_entry",
+        ".seh_proc fablex_lifecycle_common_entry",
+        "fablex_lifecycle_common_entry:",
+        "    sub rsp, 0x98",
+        "    .seh_stackalloc 0x98",
+        "    .seh_endprologue",
+        "    mov qword ptr [rsp + 0x20], rcx",
+        "    mov qword ptr [rsp + 0x28], rdx",
+        "    mov qword ptr [rsp + 0x30], r8",
+        "    mov qword ptr [rsp + 0x38], r9",
+        "    mov rax, qword ptr [rsp + 0xC0]",
+        "    mov qword ptr [rsp + 0x40], rax",
+        "    mov rax, qword ptr [rsp + 0xC8]",
+        "    mov qword ptr [rsp + 0x48], rax",
+        "    mov rax, qword ptr [rsp + 0xD0]",
+        "    mov qword ptr [rsp + 0x50], rax",
+        "    mov rax, qword ptr [rsp + 0xD8]",
+        "    mov qword ptr [rsp + 0x58], rax",
+        "    movq qword ptr [rsp + 0x60], xmm0",
+        "    movq qword ptr [rsp + 0x68], xmm1",
+        "    movq qword ptr [rsp + 0x70], xmm2",
+        "    movq qword ptr [rsp + 0x78], xmm3",
+        "    xor eax, eax",
+        "    mov qword ptr [rsp + 0x80], rax",
+        "    mov qword ptr [rsp + 0x88], rax",
+        "    mov rcx, r10",
+        "    lea rdx, [rsp + 0x20]",
+        "    call {dispatch}",
+        "    mov rax, qword ptr [rsp + 0x80]",
+        "    movq xmm0, qword ptr [rsp + 0x88]",
+        "    add rsp, 0x98",
+        "    ret",
+        ".seh_endproc",
+        "",
+        ".globl fablex_lifecycle_world_entry",
+        "fablex_lifecycle_world_entry:",
+        "    mov r10d, 0",
+        "    jmp fablex_lifecycle_common_entry",
+        "",
+        ".globl fablex_lifecycle_save_entry",
+        "fablex_lifecycle_save_entry:",
+        "    mov r10d, 1",
+        "    jmp fablex_lifecycle_common_entry",
+        "",
+        ".globl fablex_lifecycle_load_entry",
+        "fablex_lifecycle_load_entry:",
+        "    mov r10d, 2",
+        "    jmp fablex_lifecycle_common_entry",
+        "",
+        ".globl fablex_lifecycle_game_update_entry",
+        "fablex_lifecycle_game_update_entry:",
+        "    mov r10d, 3",
+        "    jmp fablex_lifecycle_common_entry",
+        dispatch = sym super::fablex_lifecycle_dispatch,
+    );
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[allow(clippy::too_many_arguments)]
+extern "C" fn detour_game_update(
+    a: u64,
+    b: u64,
+    c: u64,
+    d: u64,
+    e: u64,
+    f: u64,
+    g: u64,
+    h: u64,
+) -> u64 {
+    let mut frame = fablex_addrlib::RawCallFrame {
+        ints: [a, b, c, d, e, f, g, h],
+        floats: [0; 4],
+        ret_int: 0,
+        ret_float: 0,
+    };
+    dispatch_game_update_frame(&mut frame);
+    frame.ret_int
+}
+
+fn detour_game_update_addr() -> usize {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        win64_detours::fablex_lifecycle_game_update_entry as *const () as usize
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        detour_game_update as *const () as usize
+    }
 }
 
 /// Hooks `game.update` as the frame tick source when `[boot] tick_source = "game_update"` (`#271`).
@@ -351,11 +482,7 @@ pub fn bind_game_update(
     }
     let target = host.resolve_id(ID_GAME_UPDATE)?;
     let (_handle, original) = host
-        .hook_native(
-            LIFECYCLE_OWNER,
-            target,
-            detour_game_update as *const () as usize,
-        )
+        .hook_native(LIFECYCLE_OWNER, target, detour_game_update_addr())
         .map_err(|e| e.to_string())?;
     GAME_UPDATE_ORIGINAL.store(original, Ordering::Release);
     *GAME_UPDATE_LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -373,24 +500,67 @@ pub fn clear_game_update() {
     *GAME_UPDATE_LAST.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
+#[cfg(not(all(windows, target_arch = "x86_64")))]
 #[allow(clippy::too_many_arguments)]
 extern "C" fn detour_world(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> u64 {
-    forward(LifecycleKind::WorldLoaded, [a, b, c, d, e, f, g, h])
-}
-#[allow(clippy::too_many_arguments)]
-extern "C" fn detour_save(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> u64 {
-    forward(LifecycleKind::Saved, [a, b, c, d, e, f, g, h])
-}
-#[allow(clippy::too_many_arguments)]
-extern "C" fn detour_load(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> u64 {
-    forward(LifecycleKind::Loaded, [a, b, c, d, e, f, g, h])
+    let mut frame = fablex_addrlib::RawCallFrame {
+        ints: [a, b, c, d, e, f, g, h],
+        floats: [0; 4],
+        ret_int: 0,
+        ret_float: 0,
+    };
+    forward_frame(LifecycleKind::WorldLoaded, &mut frame);
+    frame.ret_int
 }
 
-const fn detour_for(kind: LifecycleKind) -> Fn8 {
-    match kind {
-        LifecycleKind::WorldLoaded => detour_world,
-        LifecycleKind::Saved => detour_save,
-        LifecycleKind::Loaded => detour_load,
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[allow(clippy::too_many_arguments)]
+extern "C" fn detour_save(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> u64 {
+    let mut frame = fablex_addrlib::RawCallFrame {
+        ints: [a, b, c, d, e, f, g, h],
+        floats: [0; 4],
+        ret_int: 0,
+        ret_float: 0,
+    };
+    forward_frame(LifecycleKind::Saved, &mut frame);
+    frame.ret_int
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[allow(clippy::too_many_arguments)]
+extern "C" fn detour_load(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64) -> u64 {
+    let mut frame = fablex_addrlib::RawCallFrame {
+        ints: [a, b, c, d, e, f, g, h],
+        floats: [0; 4],
+        ret_int: 0,
+        ret_float: 0,
+    };
+    forward_frame(LifecycleKind::Loaded, &mut frame);
+    frame.ret_int
+}
+
+fn detour_for(kind: LifecycleKind) -> usize {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        match kind {
+            LifecycleKind::WorldLoaded => {
+                win64_detours::fablex_lifecycle_world_entry as *const () as usize
+            }
+            LifecycleKind::Saved => {
+                win64_detours::fablex_lifecycle_save_entry as *const () as usize
+            }
+            LifecycleKind::Loaded => {
+                win64_detours::fablex_lifecycle_load_entry as *const () as usize
+            }
+        }
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    {
+        match kind {
+            LifecycleKind::WorldLoaded => detour_world as *const () as usize,
+            LifecycleKind::Saved => detour_save as *const () as usize,
+            LifecycleKind::Loaded => detour_load as *const () as usize,
+        }
     }
 }
 
@@ -470,7 +640,7 @@ pub fn bind(host: &AddressingHost) -> BindReport {
             }
         };
         PATH_ARGS.lock().unwrap_or_else(|e| e.into_inner())[kind.index()] = host.path_arg(id);
-        match host.hook_native(LIFECYCLE_OWNER, target, detour_for(kind) as usize) {
+        match host.hook_native(LIFECYCLE_OWNER, target, detour_for(kind)) {
             Ok((_handle, original)) => {
                 ORIGINALS[kind.index()].store(original, Ordering::Release);
                 report.bound.push(id);
@@ -695,6 +865,13 @@ mod tests {
         assert!(drain_events().is_empty());
     }
 
+    #[allow(unsafe_code)]
+    fn call_save_detour_for_test() -> u64 {
+        let f: Fn8 =
+            unsafe { core::mem::transmute::<usize, Fn8>(detour_for(LifecycleKind::Saved)) };
+        f(0, 0, 0, 0, 0, 0, 0, 0)
+    }
+
     #[test]
     fn save_detour_fires_before_original_then_after_on_save_boundary() {
         use std::sync::{Arc, Mutex as StdMutex};
@@ -740,7 +917,7 @@ mod tests {
 
         let prev = ORIGINALS[LifecycleKind::Saved.index()]
             .swap(fake_save as *const () as usize, Ordering::AcqRel);
-        let ret = detour_save(0, 0, 0, 0, 0, 0, 0, 0);
+        let ret = call_save_detour_for_test();
         ORIGINALS[LifecycleKind::Saved.index()].store(prev, Ordering::Release);
         bus.unregister_before_save(h_before);
         bus.unregister_after_save(h_after);
@@ -806,7 +983,7 @@ mod tests {
 
         let prev_orig = ORIGINALS[LifecycleKind::Saved.index()]
             .swap(save_returns_zero as *const () as usize, Ordering::AcqRel);
-        assert_eq!(detour_save(0, 0, 0, 0, 0, 0, 0, 0), 0);
+        assert_eq!(call_save_detour_for_test(), 0);
         assert!(
             drain_events().is_empty(),
             "failed save must not queue a Saved event"
@@ -815,7 +992,7 @@ mod tests {
 
         ORIGINALS[LifecycleKind::Saved.index()]
             .store(save_returns_one as *const () as usize, Ordering::Release);
-        assert_eq!(detour_save(0, 0, 0, 0, 0, 0, 0, 0), 1);
+        assert_eq!(call_save_detour_for_test(), 1);
         let ok_events = drain_events();
         assert_eq!(ok_events.len(), 1);
         assert_eq!(ok_events[0].kind, LifecycleKind::Saved);
@@ -827,5 +1004,84 @@ mod tests {
         crate::core_runtime::set_active(prev_rt);
 
         assert_eq!(*SH_AFTER.lock().unwrap(), vec![false, true]);
+    }
+
+    #[test]
+    fn game_update_frame_forwards_original_and_fires_callback() {
+        use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+
+        let _lock = SAVE_DETOUR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        static TICK_SEEN: AtomicU32 = AtomicU32::new(0);
+
+        extern "C" fn fake_update(
+            a: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+            _: u64,
+        ) -> u64 {
+            a.wrapping_add(7)
+        }
+
+        TICK_SEEN.store(0, AtomicOrdering::Release);
+        let prev_orig =
+            GAME_UPDATE_ORIGINAL.swap(fake_update as *const () as usize, Ordering::AcqRel);
+        *GAME_UPDATE_CALLBACK
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(|dt| {
+            assert!(dt >= 0.0);
+            TICK_SEEN.fetch_add(1, AtomicOrdering::AcqRel);
+        }));
+
+        let mut frame = fablex_addrlib::RawCallFrame {
+            ints: [100, 0, 0, 0, 0, 0, 0, 0],
+            floats: [f32::to_bits(0.016) as u64, 0, 0, 0],
+            ret_int: 0,
+            ret_float: 0,
+        };
+        dispatch_game_update_frame(&mut frame);
+
+        clear_game_update();
+        GAME_UPDATE_ORIGINAL.store(prev_orig, Ordering::Release);
+
+        assert_eq!(frame.ret_int, 107);
+        assert_eq!(TICK_SEEN.load(AtomicOrdering::Acquire), 1);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    #[allow(unsafe_code)]
+    fn win64_game_update_detour_preserves_xmm_args_and_float_return() {
+        let _lock = SAVE_DETOUR_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        extern "C" fn fake_float_update(world_ptr: usize, dt: f32, scale: f64) -> f64 {
+            (world_ptr as f64) + f64::from(dt) * scale
+        }
+
+        let prev_orig =
+            GAME_UPDATE_ORIGINAL.swap(fake_float_update as *const () as usize, Ordering::AcqRel);
+        *GAME_UPDATE_CALLBACK
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(|_| {}));
+
+        type FloatUpdateFn = extern "C" fn(usize, f32, f64) -> f64;
+        let entry: FloatUpdateFn =
+            unsafe { core::mem::transmute::<usize, FloatUpdateFn>(detour_game_update_addr()) };
+        let res = entry(10, 0.25_f32, 4.0_f64);
+
+        clear_game_update();
+        GAME_UPDATE_ORIGINAL.store(prev_orig, Ordering::Release);
+
+        assert!(
+            (res - 11.0).abs() < 1e-6,
+            "XMM args/return clobbered: {res}"
+        );
     }
 }

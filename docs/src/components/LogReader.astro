@@ -6,12 +6,12 @@ import catalog from '../data/fx-codes.json';
 <div class="log-reader not-content">
   <label class="drop" data-drop>
     <input type="file" accept=".jsonl,.log,.txt,.json,.zip" data-file hidden />
-    <strong>Drop <code>fablex.jsonl</code> or a <code>crash_report_*.zip</code> here</strong>
+    <strong>Drop <code>fablex.jsonl</code>, <code>crash_report_*.zip</code>, or <code>fablex_bug_bundle_*.zip</code> here</strong>
     <span>or click to pick a file. It stays on your computer.</span>
   </label>
   <details>
     <summary>Or paste log text</summary>
-    <textarea data-paste rows="6" placeholder="Paste lines from fablex.jsonl, or a log someone posted"></textarea>
+    <textarea data-paste rows="6" placeholder="Paste lines from fablex.jsonl, fablex.log, or a log someone posted"></textarea>
     <button type="button" data-read>Read pasted text</button>
   </details>
   <div data-out aria-live="polite"></div>
@@ -19,7 +19,7 @@ import catalog from '../data/fx-codes.json';
 </div>
 
 <script>
-  import { summarizeFile, summarizeText } from '../lib/log-reader.mjs';
+  import { formatPlainSummary, summarizeFile, summarizeText } from '../lib/log-reader.mjs';
 
   type Summary = Awaited<ReturnType<typeof summarizeFile>>;
 
@@ -52,12 +52,29 @@ import catalog from '../data/fx-codes.json';
 
   function render(s: Summary, name: string) {
     out.replaceChildren();
-    const head = el('h3', s.source === 'crash' ? `Crash report: ${name}` : `Log: ${name}`);
-    out.append(head);
+    const label =
+      s.source === 'crash'
+        ? `Crash report: ${name}`
+        : s.source === 'bundle'
+          ? `Support bundle: ${name}`
+          : `Log: ${name}`;
+    out.append(el('h3', label));
     if (s.source === 'empty') {
-      out.append(el('p', 'No FableExt log lines found in this file. Pick FableExtMods/_runtime/logs/fablex.jsonl, or a crash_report_*.zip from FableExtMods/_runtime/crash_reports.'));
+      out.append(el('p', 'No FableExt log lines found in this file. Pick FableExtMods/_runtime/logs/fablex.jsonl, a crash_report_*.zip, or a fablex_bug_bundle_*.zip from fablex doctor --bundle.'));
       return;
     }
+
+    const copyBtn = el('button', 'Copy plain-text summary') as HTMLButtonElement;
+    copyBtn.type = 'button';
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(formatPlainSummary(s));
+        copyBtn.textContent = 'Copied summary';
+      } catch {
+        copyBtn.textContent = 'Copy failed';
+      }
+    });
+    out.append(copyBtn);
 
     const facts = el('dl');
     const fact = (k: string, v: string) => facts.append(el('dt', k), el('dd', v));
@@ -74,10 +91,45 @@ import catalog from '../data/fx-codes.json';
       out.append(p);
     } else if (s.crash) {
       const p = el('p', '', 'verdict bad');
-      p.append('The game crashed inside ', code(s.crash.mod_id || 'an unknown mod'), ` (${s.crash.callback_site}, ${s.crash.exception_code}). Disable that mod and tell its author; send them this zip.`);
+      const detail = [s.crash.callback_site, s.crash.exception_code].filter(Boolean).join(', ');
+      p.append(
+        'The game crashed inside ',
+        code(s.crash.mod_id || 'an unknown mod'),
+        detail ? ` (${detail}). ` : '. ',
+        'Disable that mod and report it to its author. ',
+        s.hasCrashDump
+          ? 'Privacy note: delete crash.dmp from the zip before posting it publicly, or share a bundle from fablex doctor --bundle instead.'
+          : 'Share the copied summary or a fablex doctor --bundle zip (which excludes crash.dmp).',
+      );
       out.append(p);
-    } else if (s.problems.length === 0) {
+    } else if (s.problems.length === 0 && (!s.doctorChecks || s.doctorChecks.length === 0)) {
       out.append(el('p', 'No errors or warnings in the last game start. If something still looks wrong in game, the problem is probably inside one mod: ask on its Nexus page.', 'verdict ok'));
+    }
+
+    if (s.causalSuspects && s.causalSuspects.length > 0) {
+      out.append(el('h4', 'Ranked crash suspects (causal.json)'));
+      const ol = el('ol');
+      for (const sus of s.causalSuspects.slice(0, 5)) {
+        const li = el('li');
+        li.append(code(sus.mod_id), ` (score ${sus.score})`);
+        if (sus.reasons.length) li.append(` — ${sus.reasons.join('; ')}`);
+        ol.append(li);
+      }
+      out.append(ol);
+    }
+
+    if (s.doctorChecks && s.doctorChecks.length > 0) {
+      out.append(el('h4', `Doctor findings (${s.doctorChecks.length})`));
+      for (const c of s.doctorChecks) {
+        const box = el('section', undefined, `problem ${c.status === 'fail' ? 'error' : 'warn'}`);
+        box.append(el('h5', `[${c.status.toUpperCase()}] ${c.title}`));
+        if (c.fix.length) {
+          const ol = el('ol');
+          for (const step of c.fix) ol.append(rich('li', step));
+          box.append(ol);
+        }
+        out.append(box);
+      }
     }
 
     if (s.disabledMods.length > 0) {
@@ -98,7 +150,7 @@ import catalog from '../data/fx-codes.json';
         const box = el('section', undefined, `problem ${p.level}`);
         const title = el('h5');
         const link = el('a') as HTMLAnchorElement;
-        link.href = '/getting-started/troubleshooting/';
+        link.href = `/getting-started/troubleshooting/#${p.code.toLowerCase()}`;
         link.append(code(p.code));
         title.append(link, ' ', p.help ? p.help.title : 'Code not in this version of the catalog');
         if (p.count > 1) title.append(` (×${p.count})`);

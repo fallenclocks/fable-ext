@@ -121,12 +121,13 @@ class Host {
     });
   }
 
-  /// A top-level `key = value` from config_toml(), as written (strings without quotes).
-  /// Enough for flat settings; parse config_toml() yourself for tables and arrays.
+  /// A scalar `key = value` from config_toml(), as written (strings without quotes).
+  /// Supports both top-level keys (`"greeting"`) and dotted table keys (`"general.enabled"`
+  /// under `[general]`). Parse config_toml() yourself for arrays or inline tables.
   std::optional<std::string> config_value(std::string_view key) const {
     const auto text = config_toml();
     if (!text) return std::nullopt;
-    return detail_find_top_level(*text, key);
+    return detail_find_key(*text, key);
   }
 
   long long config_int(std::string_view key, long long fallback) const {
@@ -315,6 +316,20 @@ class Host {
   // Implementation detail, public only so it can be tested.
   static std::optional<std::string> detail_find_top_level(std::string_view text,
                                                           std::string_view key) {
+    return detail_find_key(text, key);
+  }
+
+  // Finds either a top-level `key = value` or a dotted `section.key` inside `[section]`.
+  static std::optional<std::string> detail_find_key(std::string_view text,
+                                                    std::string_view key) {
+    std::string_view want_section;
+    std::string_view want_leaf = key;
+    const size_t dot = key.rfind('.');
+    if (dot != std::string_view::npos) {
+      want_section = key.substr(0, dot);
+      want_leaf = key.substr(dot + 1);
+    }
+    std::string_view current_section;
     size_t pos = 0;
     while (pos <= text.size()) {
       size_t eol = text.find('\n', pos);
@@ -322,9 +337,20 @@ class Host {
       std::string_view line = trim(text.substr(pos, eol - pos));
       pos = eol + 1;
       if (line.empty() || line.front() == '#') continue;
-      if (line.front() == '[') break;  // a [table]: top-level keys are over
+      if (line.front() == '[') {
+        if (line.size() >= 2 && line[1] == '[') {
+          // Array of tables (`[[...]]`): not a plain scalar section.
+          current_section = "\x01";
+          continue;
+        }
+        const size_t close = line.find(']');
+        if (close == std::string_view::npos) continue;
+        current_section = trim(line.substr(1, close - 1));
+        continue;
+      }
+      if (current_section != want_section) continue;
       const size_t eq = line.find('=');
-      if (eq == std::string_view::npos || trim(line.substr(0, eq)) != key) continue;
+      if (eq == std::string_view::npos || trim(line.substr(0, eq)) != want_leaf) continue;
       std::string_view value = trim(line.substr(eq + 1));
       if (!value.empty() && (value.front() == '"' || value.front() == '\'')) {
         const char q = value.front();

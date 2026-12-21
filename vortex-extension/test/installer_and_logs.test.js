@@ -88,7 +88,68 @@ test('pure-JS log reader and runCheck fallback surface FX diagnostics without fa
     assert.strictEqual(res.diagnostics.length, 1);
     assert.strictEqual(res.diagnostics[0].code, 'FX-E304');
     assert.deepStrictEqual(res.diagnostics[0].mods, ['old_combat']);
+
+    // last_boot.json lives under _runtime/logs/last_boot.json (not _runtime/last_boot.json)
+    // and encodes disabled_mods as a map `{ mod_id: [codes...] }`.
+    fs.writeFileSync(
+      path.join(logsDir, 'last_boot.json'),
+      JSON.stringify({
+        schema: 'fablex.last-boot/1',
+        fablex_version: '0.1.0',
+        disabled_mods: { broken_dep: ['FX-E102'] },
+      }),
+      'utf8',
+    );
+    const bootRes = logs.diagnosticsFromRuntimeLogs({ modsDir: tmp });
+    assert.strictEqual(bootRes.foundRuntimeLogs, true);
+    assert.ok(
+      bootRes.diagnostics.some((d) => d.code === 'FX-E102' && d.mods.includes('broken_dep')),
+      `expected FX-E102 from last_boot.json, got ${JSON.stringify(bootRes.diagnostics)}`,
+    );
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('planInstall blocks path traversal, reserved Windows names, and mod archives overwriting version.dll or _bin', () => {
+  const norm = (insts) => insts.map((i) => ({
+    src: i.source.replace(/\\/g, '/'),
+    dst: i.destination.replace(/\\/g, '/'),
+  }));
+
+  // Case 3 mod archive must NOT be able to drop version.dll or traverse out of FableExtMods.
+  assert.deepStrictEqual(
+    norm(installer.planInstall([
+      'evil_mod/manifest.json',
+      'evil_mod/scripts/init.lua',
+      'version.dll',
+      '../outside.dll',
+      'evil_mod/../../escape.dll',
+      'C:/Windows/win.ini',
+      'evil_mod/nul.txt',
+    ])),
+    [
+      { src: 'evil_mod/manifest.json', dst: 'FableExtMods/evil_mod/manifest.json' },
+      { src: 'evil_mod/scripts/init.lua', dst: 'FableExtMods/evil_mod/scripts/init.lua' },
+    ],
+  );
+
+  // Case 1 mod archive with FableExtMods/ prefix must NOT overwrite _bin, _config, or version.dll.
+  assert.deepStrictEqual(
+    norm(installer.planInstall([
+      'version.dll',
+      'FableExtMods/sneaky_mod/manifest.json',
+      'FableExtMods/_bin/fablex_core.dll',
+      'FableExtMods/_config/fablex.toml',
+    ])),
+    [
+      { src: 'FableExtMods/sneaky_mod/manifest.json', dst: 'FableExtMods/sneaky_mod/manifest.json' },
+    ],
+  );
+
+  // Reserved Windows device names are rejected as mod IDs and sanitized safely.
+  assert.strictEqual(installer.isValidModId('con'), false);
+  assert.strictEqual(installer.isValidModId('com1'), false);
+  assert.strictEqual(installer.sanitizeModId('con'), 'dropped_mod');
+  assert.deepStrictEqual(installer.planInstall(['con/manifest.json']), []);
 });

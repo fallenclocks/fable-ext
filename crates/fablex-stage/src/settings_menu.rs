@@ -2,23 +2,33 @@
 //! wiring the pinned **Mod Status** view to live Lua/supervisor status, `[Reload Lua]`,
 //! `_config/disabled_mods.toml` persistence, and `_runtime/logs/support_summary.txt` export.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use fablex_script::{ConfigChangeSource, ModSettings, ModVmStatus, ScriptHost};
+use fablex_scene::ResolvedMod;
+use fablex_script::{
+    ConfigChangeSource, ModSettings, ModVmStatus, ScriptHost, SupervisorState, CONFIG_CHANGED_TOPIC,
+};
+use fablex_sdk::{
+    diff_against_defaults, get_dotted, load_mod_config, save_user_config_override, set_dotted,
+    ConfigUiDocument, ConfigValueError,
+};
 use fablex_settings_menu::{
     install, InstalledMenu, MenuOptions, ModStatusEntry, ModStatusKind, PauseMenuAdapter,
     SettingsBackend,
 };
 use forzatech_bridge::ForzaTechBridge;
-use serde_json::Value;
+use serde_json::{json, Map as JsonMap, Value};
 
 use crate::boot::{load_user_disabled_mods, set_user_mod_disabled};
 use crate::notices::{NoticeQueue, NoticeSeverity};
 
 static INSTALLED: Mutex<Option<InstalledMenu>> = Mutex::new(None);
+
+/// Placeholder replacing scrubbed local user profile directories in `support_summary.txt`.
+const REDACTED_PROFILE: &str = "<USER_PROFILE>";
 
 /// Static boot-time record for one discovered mod (active or disabled) fed into **Mod Status**.
 #[derive(Debug, Clone)]
@@ -39,32 +49,107 @@ pub struct ModCatalogEntry {
     pub has_lua: bool,
 }
 
+/// Live settings entry for a non-Lua (Tier 1 data/patch or Tier 3 native) mod with `config.ui.toml`.
+struct NonLuaModConfig {
+    mod_id: String,
+    name: String,
+    load_order_index: usize,
+    ui: Arc<ConfigUiDocument>,
+    defaults: JsonMap<String, Value>,
+    values: Mutex<JsonMap<String, Value>>,
+}
+
 /// Live `SettingsBackend` backing the in-game F10 settings menu.
 struct StageSettingsBackend {
     mods_dir: PathBuf,
     game_build_label: String,
     script_host: Arc<ScriptHost>,
     catalog: Vec<ModCatalogEntry>,
+    load_order_index: BTreeMap<String, usize>,
+    non_lua_configs: BTreeMap<String, NonLuaModConfig>,
+    native_configs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
+    native_states: Option<Arc<Mutex<BTreeMap<String, SupervisorState>>>>,
     user_disabled: Mutex<BTreeSet<String>>,
     notices: Arc<NoticeQueue>,
 }
 
 impl StageSettingsBackend {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         mods_dir: PathBuf,
         game_build_label: String,
         script_host: Arc<ScriptHost>,
         catalog: Vec<ModCatalogEntry>,
+        resolved_mods: &[ResolvedMod],
+        disabled_mods: &BTreeSet<String>,
+        native_configs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
+        native_states: Option<Arc<Mutex<BTreeMap<String, SupervisorState>>>>,
         notices: Arc<NoticeQueue>,
     ) -> Self {
         let initial_disabled = load_user_disabled_mods(&mods_dir);
+        let override_dir = mods_dir.join("_config");
+        let loaded_lua: BTreeSet<String> = script_host.loaded_mod_ids().into_iter().collect();
+        let mut load_order_index = BTreeMap::new();
+        let mut non_lua_configs = BTreeMap::new();
+
+        for (idx, m) in resolved_mods.iter().enumerate() {
+            load_order_index.insert(m.mod_id.clone(), idx);
+            if disabled_mods.contains(&m.mod_id) || loaded_lua.contains(&m.mod_id) {
+                continue;
+            }
+            let Some(mod_dir) = m.mod_dir.as_deref() else {
+                continue;
+            };
+            let ui = match ConfigUiDocument::load(mod_dir) {
+                Ok(Some(doc)) if doc.validate_structure().is_empty() => Arc::new(doc),
+                _ => continue,
+            };
+            let defaults = match ConfigUiDocument::load_defaults(mod_dir) {
+                Ok(Value::Object(map)) => map,
+                _ => JsonMap::new(),
+            };
+            let values = match load_mod_config::<Value>(mod_dir, &override_dir, &m.mod_id) {
+                Ok(Value::Object(map)) => map,
+                _ => defaults.clone(),
+            };
+            non_lua_configs.insert(
+                m.mod_id.clone(),
+                NonLuaModConfig {
+                    mod_id: m.mod_id.clone(),
+                    name: m.manifest.name.clone(),
+                    load_order_index: idx,
+                    ui,
+                    defaults,
+                    values: Mutex::new(values),
+                },
+            );
+        }
+
         Self {
             mods_dir,
             game_build_label,
             script_host,
             catalog,
+            load_order_index,
+            non_lua_configs,
+            native_configs,
+            native_states,
             user_disabled: Mutex::new(initial_disabled),
             notices,
+        }
+    }
+
+    fn sync_native_config_toml(&self, mod_id: &str, values: &JsonMap<String, Value>) {
+        let Some(ref shared) = self.native_configs else {
+            return;
+        };
+        if let Ok(toml_val) = toml::Value::try_from(Value::Object(values.clone())) {
+            if let Ok(rendered) = toml::to_string(&toml_val) {
+                shared
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(mod_id.to_owned(), rendered);
+            }
         }
     }
 
@@ -83,13 +168,94 @@ impl StageSettingsBackend {
 
 impl SettingsBackend for StageSettingsBackend {
     fn mods(&self) -> Vec<ModSettings> {
-        self.script_host.mods_with_settings()
+        let mut combined: Vec<(usize, ModSettings)> = self
+            .script_host
+            .mods_with_settings()
+            .into_iter()
+            .map(|m| {
+                let order = self
+                    .load_order_index
+                    .get(&m.mod_id)
+                    .copied()
+                    .unwrap_or(usize::MAX);
+                (order, m)
+            })
+            .collect();
+
+        for cfg in self.non_lua_configs.values() {
+            let values = cfg.values.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            combined.push((
+                cfg.load_order_index,
+                ModSettings {
+                    mod_id: cfg.mod_id.clone(),
+                    name: cfg.name.clone(),
+                    ui: Arc::clone(&cfg.ui),
+                    defaults: cfg.defaults.clone(),
+                    values,
+                },
+            ));
+        }
+
+        combined.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.mod_id.cmp(&b.1.mod_id)));
+        combined.into_iter().map(|(_, m)| m).collect()
     }
 
     fn set(&self, mod_id: &str, key: &str, value: Value) -> Result<Value, String> {
-        self.script_host
-            .set_mod_config_value(mod_id, key, value, ConfigChangeSource::Menu)
-            .map_err(|e| e.to_string())
+        if self.script_host.mod_config(mod_id).is_some() {
+            let stored = self
+                .script_host
+                .set_mod_config_value(mod_id, key, value, ConfigChangeSource::Menu)
+                .map_err(|e| e.to_string())?;
+            if let Some(full) = self.script_host.mod_config(mod_id) {
+                self.sync_native_config_toml(mod_id, &full);
+            }
+            return Ok(stored);
+        }
+
+        let Some(cfg) = self.non_lua_configs.get(mod_id) else {
+            return Err(format!("no loaded mod '{mod_id}'"));
+        };
+        let coerced = if value.is_null() {
+            get_dotted(&cfg.defaults, key)
+                .cloned()
+                .unwrap_or(Value::Null)
+        } else {
+            match cfg.ui.coerce_user_value(key, &value) {
+                Ok(v) => v,
+                Err(ConfigValueError::UnknownKey(_)) => value,
+                Err(err) => return Err(format!("invalid value for '{key}': {err}")),
+            }
+        };
+
+        let override_dir = self.mods_dir.join("_config");
+        let (old, snapshot) = {
+            let mut guard = cfg.values.lock().unwrap_or_else(|e| e.into_inner());
+            let old = set_dotted(&mut guard, key, coerced.clone()).map_err(|e| e.to_string())?;
+            if old.as_ref() == Some(&coerced) || (old.is_none() && coerced.is_null()) {
+                return Ok(coerced);
+            }
+            let diff = diff_against_defaults(&guard, &cfg.defaults);
+            if let Err(err) = save_user_config_override(&override_dir, mod_id, &Value::Object(diff))
+            {
+                let _ = set_dotted(&mut guard, key, old.clone().unwrap_or(Value::Null));
+                return Err(format!("config save failed: {err}"));
+            }
+            (old, guard.clone())
+        };
+
+        self.sync_native_config_toml(mod_id, &snapshot);
+        let payload = json!({
+            "mod_id": mod_id,
+            "key": key,
+            "value": coerced,
+            "old_value": old.unwrap_or(Value::Null),
+            "source": ConfigChangeSource::Menu.as_str(),
+        });
+        let _ = self
+            .script_host
+            .event_bus()
+            .emit(CONFIG_CHANGED_TOPIC, &payload);
+        Ok(coerced)
     }
 
     fn has_status_page(&self) -> bool {
@@ -103,6 +269,11 @@ impl SettingsBackend for StageSettingsBackend {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let loaded_lua: BTreeSet<String> = self.script_host.loaded_mod_ids().into_iter().collect();
+        let native_states = self
+            .native_states
+            .as_ref()
+            .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .unwrap_or_default();
 
         self.catalog
             .iter()
@@ -115,8 +286,10 @@ impl SettingsBackend for StageSettingsBackend {
                         item.boot_codes.clone(),
                     )
                 } else {
-                    match self.script_host.mod_status(&item.mod_id) {
-                        Some(ModVmStatus::Quarantined) => {
+                    let lua_state = self.script_host.mod_status(&item.mod_id);
+                    let native_state = native_states.get(&item.mod_id).copied();
+                    match (lua_state, native_state) {
+                        (Some(ModVmStatus::Quarantined), _) => {
                             let (why, c) = self.latest_script_fault(&item.mod_id);
                             (
                                 ModStatusKind::Quarantined,
@@ -130,14 +303,25 @@ impl SettingsBackend for StageSettingsBackend {
                                 },
                             )
                         }
-                        Some(ModVmStatus::Suspended) => (
+                        (_, Some(SupervisorState::Quarantined)) => (
+                            ModStatusKind::Quarantined,
+                            Some("Quarantined after native plugin fault".to_owned()),
+                            vec!["FX-E401".to_owned()],
+                        ),
+                        (Some(ModVmStatus::Suspended), _) => (
                             ModStatusKind::Suspended,
                             Some("Temporarily suspended after repeated frame faults".to_owned()),
                             vec!["FX-W430".to_owned()],
                         ),
-                        Some(ModVmStatus::Active) | None => {
-                            (ModStatusKind::Active, None, Vec::new())
-                        }
+                        (_, Some(SupervisorState::Suspended { .. })) => (
+                            ModStatusKind::Suspended,
+                            Some(
+                                "Temporarily suspended after repeated native plugin faults"
+                                    .to_owned(),
+                            ),
+                            vec!["FX-W430".to_owned()],
+                        ),
+                        _ => (ModStatusKind::Active, None, Vec::new()),
                     }
                 };
                 ModStatusEntry {
@@ -223,7 +407,144 @@ impl SettingsBackend for StageSettingsBackend {
     }
 }
 
-/// Writes a plain-text support summary to `<mods_dir>/_runtime/logs/support_summary.txt`.
+/// Scrubs OS user profile directories (`USERPROFILE`, `HOME`, `<drive>:\Users\<name>`,
+/// `/home/<name>`, `/Users/<name>`) before writing `support_summary.txt`.
+#[must_use]
+pub(crate) fn redact_user_paths(input: &str) -> String {
+    let mut out = input.to_owned();
+    for var in ["USERPROFILE", "HOME"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim_end_matches(['\\', '/']);
+            if trimmed.len() >= 4 {
+                out = replace_ascii_case_insensitive(&out, trimmed, REDACTED_PROFILE);
+                let fwd = trimmed.replace('\\', "/");
+                out = replace_ascii_case_insensitive(&out, &fwd, REDACTED_PROFILE);
+                let escaped = trimmed.replace('\\', "\\\\");
+                out = replace_ascii_case_insensitive(&out, &escaped, REDACTED_PROFILE);
+            }
+        }
+    }
+    out = scrub_windows_user_paths(&out);
+    scrub_unix_home_paths(&out)
+}
+
+fn is_path_terminator(b: u8) -> bool {
+    matches!(
+        b,
+        b'\\'
+            | b'/'
+            | b'"'
+            | b'\''
+            | b' '
+            | b'\t'
+            | b'\r'
+            | b'\n'
+            | b','
+            | b';'
+            | b':'
+            | b')'
+            | b'}'
+            | b']'
+    )
+}
+
+fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return haystack.to_owned();
+    }
+    let hay = haystack.as_bytes();
+    let ndl = needle.as_bytes();
+    let mut out = String::with_capacity(haystack.len());
+    let mut i = 0;
+    while i < hay.len() {
+        if i + ndl.len() <= hay.len() && hay[i..i + ndl.len()].eq_ignore_ascii_case(ndl) {
+            out.push_str(replacement);
+            i += ndl.len();
+        } else {
+            let ch = haystack[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn match_sep(bytes: &[u8], pos: usize) -> Option<usize> {
+    if pos + 2 <= bytes.len() && &bytes[pos..pos + 2] == b"\\\\" {
+        Some(2)
+    } else if pos < bytes.len() && (bytes[pos] == b'\\' || bytes[pos] == b'/') {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+fn scrub_windows_user_paths(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if i + 9 < bytes.len() && bytes[i].is_ascii_alphabetic() && bytes[i + 1] == b':' {
+            if let Some(sep1) = match_sep(bytes, i + 2) {
+                let u_start = i + 2 + sep1;
+                if u_start + 5 <= bytes.len()
+                    && bytes[u_start..u_start + 5].eq_ignore_ascii_case(b"Users")
+                {
+                    if let Some(sep2) = match_sep(bytes, u_start + 5) {
+                        let name_start = u_start + 5 + sep2;
+                        let mut end = name_start;
+                        while end < bytes.len() && !is_path_terminator(bytes[end]) {
+                            end += 1;
+                        }
+                        if end > name_start {
+                            out.push_str(REDACTED_PROFILE);
+                            i = end;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn scrub_unix_home_paths(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let prefix_len = if bytes[i..].starts_with(b"/home/") {
+            Some(6)
+        } else if bytes[i..].starts_with(b"/Users/") {
+            Some(7)
+        } else {
+            None
+        };
+        if let Some(plen) = prefix_len {
+            let name_start = i + plen;
+            let mut end = name_start;
+            while end < bytes.len() && !is_path_terminator(bytes[end]) {
+                end += 1;
+            }
+            if end > name_start {
+                out.push_str(REDACTED_PROFILE);
+                i = end;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Writes a plain-text support summary to `<mods_dir>/_runtime/logs/support_summary.txt`
+/// with local user profile paths scrubbed.
 pub fn write_support_summary(
     mods_dir: &Path,
     game_build_label: &str,
@@ -242,7 +563,10 @@ pub fn write_support_summary(
             .unwrap_or("unknown")
     ));
     out.push_str(&format!("Game Build: {game_build_label}\n"));
-    out.push_str(&format!("Mods Folder: {}\n\n", mods_dir.display()));
+    out.push_str(&format!(
+        "Mods Folder: {}\n\n",
+        redact_user_paths(&mods_dir.display().to_string())
+    ));
     out.push_str(&format!("Mods ({} discovered):\n", statuses.len()));
     if statuses.is_empty() {
         out.push_str("  (none)\n");
@@ -262,7 +586,7 @@ pub fn write_support_summary(
                         s.mod_id,
                         s.version,
                         next_tag,
-                        reason,
+                        redact_user_paths(reason),
                         s.codes.join(", ")
                     ));
                 }
@@ -274,7 +598,7 @@ pub fn write_support_summary(
                         s.mod_id,
                         s.version,
                         next_tag,
-                        reason
+                        redact_user_paths(reason)
                     ));
                 }
                 (None, _) => {
@@ -298,7 +622,7 @@ pub fn write_support_summary(
             out.push_str("\nRecent Log Lines (fablex.log):\n");
             for line in tail.into_iter().rev() {
                 out.push_str("  ");
-                out.push_str(line);
+                out.push_str(&redact_user_paths(line));
                 out.push('\n');
             }
         }
@@ -338,6 +662,10 @@ pub fn install_from_config(
     bridge: &ForzaTechBridge,
     script_host: &Arc<ScriptHost>,
     catalog: Vec<ModCatalogEntry>,
+    resolved_mods: &[ResolvedMod],
+    disabled_mods: &BTreeSet<String>,
+    native_configs: Option<Arc<Mutex<BTreeMap<String, String>>>>,
+    native_states: Option<Arc<Mutex<BTreeMap<String, SupervisorState>>>>,
     game_build_label: String,
     notices: Arc<NoticeQueue>,
     adapter: Option<Arc<dyn PauseMenuAdapter>>,
@@ -357,6 +685,10 @@ pub fn install_from_config(
         game_build_label,
         Arc::clone(script_host),
         catalog,
+        resolved_mods,
+        disabled_mods,
+        native_configs,
+        native_states,
         notices,
     ));
     let outcome = match install(bridge.overlay_ui(), backend, &options, adapter) {
@@ -378,4 +710,196 @@ pub fn install_from_config(
 /// Removes the menu (runtime shutdown).
 pub fn uninstall() {
     INSTALLED.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fablex_bridge_api::{EngineBridge, MockEngineBridge};
+    use fablex_scene::ModManifest;
+    use fablex_script::ScriptHostOptions;
+    use fablex_sdk::CoSaveStore;
+
+    #[test]
+    fn redact_user_paths_scrubs_windows_and_unix_profiles() {
+        assert_eq!(
+            redact_user_paths(r"C:\Users\Alice\Games\Fable\FableExtMods"),
+            "<USER_PROFILE>\\Games\\Fable\\FableExtMods"
+        );
+        assert_eq!(
+            redact_user_paths("/home/alice/.local/share/FableExtMods"),
+            "<USER_PROFILE>/.local/share/FableExtMods"
+        );
+        assert_eq!(
+            redact_user_paths("/Users/bob/Library/FableExtMods"),
+            "<USER_PROFILE>/Library/FableExtMods"
+        );
+    }
+
+    #[test]
+    fn write_support_summary_redacts_mods_folder_and_recent_log_lines() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let fake_mods = tmp.path().join("Users").join("FableExtMods");
+        let logs = fake_mods.join("_runtime").join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(
+            logs.join(crate::runtime_log::CURRENT_TEXT_LOG_FILE),
+            "[INFO] Loaded C:\\Users\\SecretPlayer\\Fable\\FableExtMods\\hero\n\
+             [WARN] Fallback /home/secretuser/mods/foo\n",
+        )
+        .unwrap();
+
+        let rel = write_support_summary(&fake_mods, "1.0.0", &[]).expect("write summary");
+        assert_eq!(rel, "_runtime/logs/support_summary.txt");
+        let text = fs::read_to_string(logs.join("support_summary.txt")).unwrap();
+        assert!(
+            !text.contains("SecretPlayer"),
+            "summary leaked Windows user:\n{text}"
+        );
+        assert!(
+            !text.contains("secretuser"),
+            "summary leaked Unix user:\n{text}"
+        );
+        assert!(text.contains(REDACTED_PROFILE));
+    }
+
+    #[test]
+    fn stage_settings_backend_exposes_non_lua_configs_and_native_supervisor_status() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mods_dir = tmp.path().join("FableExtMods");
+        let native_dir = mods_dir.join("native_tweaks");
+        fs::create_dir_all(&native_dir).unwrap();
+        fs::write(
+            native_dir.join("config.defaults.toml"),
+            "[general]\nenabled = true\nmultiplier = 1.5\n",
+        )
+        .unwrap();
+        fs::write(
+            native_dir.join("config.ui.toml"),
+            r#"schema_version = 1
+
+[[pages]]
+id = "main"
+label = "Main"
+
+[[pages.sections]]
+id = "general"
+label = "General"
+
+[[pages.sections.settings]]
+type = "bool"
+key = "general.enabled"
+label = "Enabled"
+
+[[pages.sections.settings]]
+type = "float"
+key = "general.multiplier"
+label = "Multiplier"
+min = 0.5
+max = 3.0
+step = 0.5
+"#,
+        )
+        .unwrap();
+
+        let bridge = Arc::new(MockEngineBridge::new());
+        let script_host = Arc::new(ScriptHost::new(ScriptHostOptions {
+            engine_bridge: bridge as Arc<dyn EngineBridge>,
+            multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: Arc::new(Mutex::new(CoSaveStore::new())),
+            config_override_dir: Some(mods_dir.join("_config")),
+        }));
+
+        let seen_events = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen_clone = Arc::clone(&seen_events);
+        let _ = script_host.event_bus().subscribe(
+            "observer",
+            CONFIG_CHANGED_TOPIC,
+            Arc::new(move |_, payload| {
+                seen_clone.lock().unwrap().push(payload.clone());
+            }),
+        );
+
+        let manifest: ModManifest = serde_json::from_str(
+            r#"{
+              "schema_version": 1,
+              "mod_id": "native_tweaks",
+              "name": "Native Tweaks",
+              "version": "1.0.0"
+            }"#,
+        )
+        .unwrap();
+        let resolved = vec![ResolvedMod {
+            mod_id: "native_tweaks".to_owned(),
+            priority: 0,
+            manifest,
+            mod_dir: Some(native_dir.clone()),
+            real_path: None,
+            source_mod_name: None,
+        }];
+        let catalog = vec![ModCatalogEntry {
+            mod_id: "native_tweaks".to_owned(),
+            name: "Native Tweaks".to_owned(),
+            version: "1.0.0".to_owned(),
+            boot_disabled: false,
+            boot_reason: None,
+            boot_codes: Vec::new(),
+            has_lua: false,
+        }];
+        let native_configs = Arc::new(Mutex::new(BTreeMap::new()));
+        let native_states = Arc::new(Mutex::new(BTreeMap::from([(
+            "native_tweaks".to_owned(),
+            SupervisorState::Suspended { until_frame: 120 },
+        )])));
+
+        let backend = StageSettingsBackend::new(
+            mods_dir.clone(),
+            "1.0.0".to_owned(),
+            Arc::clone(&script_host),
+            catalog,
+            &resolved,
+            &BTreeSet::new(),
+            Some(Arc::clone(&native_configs)),
+            Some(Arc::clone(&native_states)),
+            Arc::new(NoticeQueue::new()),
+        );
+
+        // Non-Lua Tier 1/3 mod appears in settings list!
+        let mods = backend.mods();
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0].mod_id, "native_tweaks");
+
+        // Setting a clamped value persists `_config/native_tweaks.toml`, updates live native TOML,
+        // and emits `config.changed` on the shared event bus.
+        let stored = backend
+            .set("native_tweaks", "general.multiplier", json!(99.0))
+            .expect("set clamped multiplier");
+        assert_eq!(stored, json!(3.0));
+        let override_text =
+            fs::read_to_string(mods_dir.join("_config").join("native_tweaks.toml")).unwrap();
+        assert!(override_text.contains("multiplier = 3.0"));
+        let live_toml = native_configs
+            .lock()
+            .unwrap()
+            .get("native_tweaks")
+            .cloned()
+            .expect("native_configs updated");
+        assert!(live_toml.contains("multiplier = 3.0"));
+        assert_eq!(seen_events.lock().unwrap().len(), 1);
+        assert_eq!(seen_events.lock().unwrap()[0]["mod_id"], "native_tweaks");
+        assert_eq!(seen_events.lock().unwrap()[0]["key"], "general.multiplier");
+
+        // Native plugin supervisor state is reflected in Mod Status!
+        let statuses = backend.mod_statuses();
+        assert_eq!(statuses[0].status, ModStatusKind::Suspended);
+        assert_eq!(statuses[0].codes, vec!["FX-W430"]);
+
+        native_states
+            .lock()
+            .unwrap()
+            .insert("native_tweaks".to_owned(), SupervisorState::Quarantined);
+        let statuses = backend.mod_statuses();
+        assert_eq!(statuses[0].status, ModStatusKind::Quarantined);
+        assert_eq!(statuses[0].codes, vec!["FX-E401"]);
+    }
 }

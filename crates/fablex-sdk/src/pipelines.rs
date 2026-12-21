@@ -15,6 +15,7 @@ use fablex_abi::{
 };
 
 use crate::error::SdkError;
+use crate::ffi::{retain_callback, OwnedCallback};
 use crate::host::HostApi;
 
 /// Value pipeline phase (`0..=5`, matching the native ABI).
@@ -206,6 +207,9 @@ impl HostApi<'_> {
             )
         };
         if status == FablexStatus::Ok {
+            // SAFETY: `boxed` originated from `Box::into_raw` and is freed when the plugin unloads.
+            let owned = unsafe { OwnedCallback::from_raw_box(boxed) };
+            retain_callback(self.cleanup_sink(), owned);
             Ok(NativePipelineHandle(handle))
         } else {
             // Registration failed: reclaim the boxed closure so it does not leak.
@@ -332,5 +336,157 @@ impl HostApi<'_> {
         } else {
             Err(status_err("pipeline_remove", status))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use fablex_abi::{FablexHostApi, FablexPipelineCallbackFn, FablexStatus, FablexStr};
+
+    use super::*;
+
+    struct DropCounter(Arc<AtomicUsize>);
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn ok_register(
+        _ctx: *mut c_void,
+        _mod_id: FablexStr,
+        _seam: FablexStr,
+        _phase: u32,
+        _priority: i32,
+        _flags: u32,
+        _cb: FablexPipelineCallbackFn,
+        _ud: *mut c_void,
+        out_handle: *mut u64,
+    ) -> FablexStatus {
+        if !out_handle.is_null() {
+            unsafe { *out_handle = 7 };
+        }
+        FablexStatus::Ok
+    }
+
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn noop_log(
+        _: *mut c_void,
+        _: FablexStr,
+        _: fablex_abi::FablexLogLevel,
+        _: FablexStr,
+    ) -> FablexStatus {
+        FablexStatus::Ok
+    }
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn noop_emit(
+        _: *mut c_void,
+        _: FablexStr,
+        _: FablexStr,
+        _: FablexStr,
+    ) -> FablexStatus {
+        FablexStatus::Ok
+    }
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn noop_sub(
+        _: *mut c_void,
+        _: FablexStr,
+        _: FablexStr,
+        _: fablex_abi::FablexEventCallbackFn,
+        _: *mut c_void,
+        _: *mut fablex_abi::FablexCallbackHandle,
+    ) -> FablexStatus {
+        FablexStatus::Ok
+    }
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn noop_cosave_get(
+        _: *mut c_void,
+        _: FablexStr,
+        _: FablexStr,
+        _: *mut u8,
+        _: usize,
+        _: *mut usize,
+    ) -> FablexStatus {
+        FablexStatus::ErrNotFound
+    }
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn noop_cosave_set(
+        _: *mut c_void,
+        _: FablexStr,
+        _: FablexStr,
+        _: fablex_abi::FablexBytes,
+    ) -> FablexStatus {
+        FablexStatus::Ok
+    }
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn noop_cosave_del(
+        _: *mut c_void,
+        _: FablexStr,
+        _: FablexStr,
+    ) -> FablexStatus {
+        FablexStatus::Ok
+    }
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn noop_cfg(
+        _: *mut c_void,
+        _: FablexStr,
+        _: *mut u8,
+        _: usize,
+        _: *mut usize,
+    ) -> FablexStatus {
+        FablexStatus::ErrNotFound
+    }
+    #[allow(unsafe_code)]
+    unsafe extern "C" fn noop_domain(_: *mut c_void, _: u32, _: u32) -> *const c_void {
+        core::ptr::null()
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn pipeline_register_retains_and_drops_closure_via_cleanup_sink() {
+        let mut raw = FablexHostApi::empty();
+        raw.log = Some(noop_log);
+        raw.emit_event = Some(noop_emit);
+        raw.subscribe_event = Some(noop_sub);
+        raw.cosave_get = Some(noop_cosave_get);
+        raw.cosave_set = Some(noop_cosave_set);
+        raw.cosave_delete = Some(noop_cosave_del);
+        raw.get_config_toml = Some(noop_cfg);
+        raw.query_domain = Some(noop_domain);
+        raw.pipeline_register = Some(ok_register);
+        let drops = Arc::new(AtomicUsize::new(0));
+        let cleanup: Mutex<Vec<OwnedCallback>> = Mutex::new(Vec::new());
+
+        {
+            let api = unsafe { HostApi::from_raw(&raw) }
+                .expect("valid host")
+                .with_mod_id("test_mod")
+                .expect("valid mod_id")
+                .with_cleanup_sink(&cleanup);
+            let tracker = DropCounter(Arc::clone(&drops));
+            let handle = api
+                .pipeline_register(
+                    "economy.price",
+                    PipelinePhase::Additive,
+                    0,
+                    false,
+                    move |_eval| {
+                        let _keep = &tracker;
+                        PipelineDecision::Value(1.0)
+                    },
+                )
+                .expect("register succeeds");
+            assert_eq!(handle, NativePipelineHandle(7));
+            assert_eq!(drops.load(Ordering::Acquire), 0);
+        }
+
+        // Still alive until cleanup drains (simulating plugin unload).
+        assert_eq!(drops.load(Ordering::Acquire), 0);
+        drop(cleanup);
+        assert_eq!(drops.load(Ordering::Acquire), 1);
     }
 }

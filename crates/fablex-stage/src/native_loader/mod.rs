@@ -59,8 +59,8 @@ pub struct NativeHostContext {
     pub event_bus: Arc<EventBus>,
     /// Shared isolated co-save store.
     pub cosave: Arc<Mutex<CoSaveStore>>,
-    /// Per-mod merged TOML configuration strings keyed by `mod_id`.
-    pub merged_configs: Mutex<BTreeMap<String, String>>,
+    /// Per-mod merged TOML configuration strings keyed by `mod_id` (shared with the settings menu).
+    pub merged_configs: Arc<Mutex<BTreeMap<String, String>>>,
     /// Domain availability flags matching `[Character, Ui, Economy, NpcSocial, Combat, World]`.
     pub domain_available: [bool; 6],
     /// Interop registry and capability flags shared with the Lua script host.
@@ -145,6 +145,9 @@ pub struct NativePluginManager {
     host_ctx: Option<Box<NativeHostContext>>,
     host_api: Option<Box<FablexHostApi>>,
     supervisor_policy: Mutex<SupervisorPolicy>,
+    /// Shared per-mod worst supervisor state snapshot (`Quarantined > Suspended > Running`)
+    /// so the F10 Mod Status panel can reflect live native plugin health without locking the runtime.
+    shared_states: Arc<Mutex<BTreeMap<String, SupervisorState>>>,
     frame_counter: AtomicU64,
     notices: Option<Arc<NoticeQueue>>,
 }
@@ -203,8 +206,57 @@ impl NativePluginManager {
             host_ctx: Some(ctx_box),
             host_api: Some(host_api),
             supervisor_policy: Mutex::new(SupervisorPolicy::default()),
+            shared_states: Arc::new(Mutex::new(BTreeMap::new())),
             frame_counter: AtomicU64::new(0),
             notices: None,
+        }
+    }
+
+    /// Returns a shared handle to the live per-mod merged TOML config map exposed to plugins.
+    #[must_use]
+    pub fn merged_configs_handle(&self) -> Option<Arc<Mutex<BTreeMap<String, String>>>> {
+        self.host_ctx
+            .as_ref()
+            .map(|ctx| Arc::clone(&ctx.merged_configs))
+    }
+
+    /// Returns a shared handle to per-mod native plugin supervisor states for the settings menu.
+    #[must_use]
+    pub fn supervisor_states_handle(&self) -> Arc<Mutex<BTreeMap<String, SupervisorState>>> {
+        Arc::clone(&self.shared_states)
+    }
+
+    fn sync_mod_state(&self, mod_id: &str) {
+        let mut worst: Option<SupervisorState> = None;
+        for p in &self.plugins {
+            if p.mod_id != mod_id {
+                continue;
+            }
+            let st = p
+                .supervisor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .state();
+            worst = Some(match (worst, st) {
+                (Some(SupervisorState::Quarantined), _) | (_, SupervisorState::Quarantined) => {
+                    SupervisorState::Quarantined
+                }
+                (
+                    Some(SupervisorState::Suspended { until_frame: a }),
+                    SupervisorState::Suspended { until_frame: b },
+                ) => SupervisorState::Suspended {
+                    until_frame: a.max(b),
+                },
+                (Some(s @ SupervisorState::Suspended { .. }), _)
+                | (_, s @ SupervisorState::Suspended { .. }) => s,
+                _ => SupervisorState::Running,
+            });
+        }
+        let mut states = self.shared_states.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(st) = worst {
+            states.insert(mod_id.to_owned(), st);
+        } else {
+            states.remove(mod_id);
         }
     }
 
@@ -267,6 +319,7 @@ impl NativePluginManager {
             supervisor: Mutex::new(Supervisor::new(policy)),
             library: None,
         });
+        self.sync_mod_state(mod_id);
     }
 
     /// Loads and initializes a Tier 3 plugin DLL attributed to `mod_id`.
@@ -301,6 +354,7 @@ impl NativePluginManager {
                     supervisor: Mutex::new(Supervisor::new(policy)),
                     library: Some(lib),
                 });
+                self.sync_mod_state(mod_id);
                 Ok(())
             }
             Err(err) => {
@@ -505,6 +559,7 @@ impl NativePluginManager {
                 sup.on_frame(frame) == SupervisorAction::Resume
             };
             if resumed {
+                self.sync_mod_state(&plugin.mod_id);
                 fablex_bridge_api::breadcrumbs::record_point(
                     fablex_bridge_api::breadcrumbs::Boundary::Supervisor,
                     fablex_bridge_api::breadcrumbs::Mark {
@@ -599,6 +654,7 @@ impl NativePluginManager {
                 );
             }
             SupervisorAction::Suspend { until_frame } => {
+                self.sync_mod_state(&plugin.mod_id);
                 fablex_bridge_api::breadcrumbs::record_point(
                     fablex_bridge_api::breadcrumbs::Boundary::Supervisor,
                     fablex_bridge_api::breadcrumbs::Mark {
@@ -634,6 +690,7 @@ impl NativePluginManager {
                 }
             }
             SupervisorAction::Quarantine { cause } => {
+                self.sync_mod_state(&plugin.mod_id);
                 fablex_bridge_api::breadcrumbs::record_point(
                     fablex_bridge_api::breadcrumbs::Boundary::Supervisor,
                     fablex_bridge_api::breadcrumbs::Mark {
@@ -673,7 +730,9 @@ impl NativePluginManager {
     pub fn unload_all(&mut self) {
         self.bind_current_thread();
         while let Some(plugin) = self.plugins.pop() {
+            let mod_id = plugin.mod_id.clone();
             self.unload_one(plugin);
+            self.sync_mod_state(&mod_id);
         }
     }
 
@@ -688,6 +747,7 @@ impl NativePluginManager {
                 self.unload_one(plugin);
             }
         }
+        self.sync_mod_state(mod_id);
     }
 
     fn unload_one(&self, mut plugin: LoadedNativePlugin) {
@@ -856,9 +916,8 @@ fn format_plugin_load_error(
     msg
 }
 
-/// What FableExt's C guard returns for a missing callback; Sledgehammer's guards take a
-/// function, so the loader returns the same value itself.
-#[cfg(windows)]
+/// Status returned across all platforms when a guarded callback pointer is missing (`None`),
+/// matching FableExt's Windows C SEH guard (`seh_guard.c`).
 const NULL_CALLBACK_STATUS: i32 = -1;
 
 /// Native plugin calls go through Sledgehammer's SEH guard (`sh_seh_*`) on
@@ -904,7 +963,7 @@ fn call_ptr1_guarded(
         match func {
             Some(f) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { f(ctx) }))
                 .unwrap_or(FablexStatus::ErrInternal.as_i32()),
-            None => FablexStatus::Ok.as_i32(),
+            None => NULL_CALLBACK_STATUS,
         }
     }
 }
@@ -947,7 +1006,7 @@ fn call_ptr2_guarded(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { f(arg0, arg1) }))
                     .unwrap_or(FablexStatus::ErrInternal.as_i32())
             }
-            None => FablexStatus::Ok.as_i32(),
+            None => NULL_CALLBACK_STATUS,
         }
     }
 }
@@ -978,7 +1037,7 @@ fn call_tick_guarded(
                 f(ctx, dt_seconds)
             }))
             .unwrap_or(FablexStatus::ErrInternal.as_i32()),
-            None => FablexStatus::Ok.as_i32(),
+            None => NULL_CALLBACK_STATUS,
         }
     }
 }

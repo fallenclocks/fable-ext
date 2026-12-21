@@ -42,7 +42,7 @@ mod interop_tests {
         let mgr = NativePluginManager::new(NativeHostContext {
             event_bus: Arc::new(EventBus::new()),
             cosave: Arc::new(Mutex::new(CoSaveStore::new())),
-            merged_configs: Mutex::new(Default::default()),
+            merged_configs: Arc::new(Mutex::new(Default::default())),
             domain_available: [false; 6],
             interop: Arc::clone(&interop),
             leases: Arc::new(fablex_bridge_api::LeaseService::new()),
@@ -449,7 +449,7 @@ mod config_merge_tests {
         let mut mgr = NativePluginManager::new(NativeHostContext {
             event_bus: Arc::new(EventBus::new()),
             cosave: Arc::new(Mutex::new(CoSaveStore::new())),
-            merged_configs: Mutex::new(BTreeMap::new()),
+            merged_configs: Arc::new(Mutex::new(BTreeMap::new())),
             domain_available: [false; 6],
             interop: Arc::new(InteropRegistry::new()),
             leases: Arc::new(LeaseService::new()),
@@ -459,6 +459,7 @@ mod config_merge_tests {
             pipeline_state: crate::native_pipelines::NativePipelineState::default(),
             actuator: None,
         });
+        let shared_states = mgr.supervisor_states_handle();
         mgr.set_notices(Arc::clone(&notices));
         mgr.set_supervisor_policy(SupervisorPolicy {
             window_frames: 600,
@@ -472,6 +473,10 @@ mod config_merge_tests {
         vtable.on_tick = Some(failing_tick);
         TICK_CALLS.store(0, Ordering::Release);
         mgr.register_in_memory_plugin_for_tests("bad_native", vtable);
+        assert_eq!(
+            shared_states.lock().unwrap().get("bad_native").copied(),
+            Some(SupervisorState::Running)
+        );
 
         // Frames 1..=3: 3 strikes -> Suspended until frame 5.
         for f in 1..=3 {
@@ -480,6 +485,10 @@ mod config_merge_tests {
         assert_eq!(TICK_CALLS.load(Ordering::Acquire), 3);
         assert_eq!(
             mgr.plugin_supervisor_state("bad_native"),
+            Some(SupervisorState::Suspended { until_frame: 5 })
+        );
+        assert_eq!(
+            shared_states.lock().unwrap().get("bad_native").copied(),
             Some(SupervisorState::Suspended { until_frame: 5 })
         );
 
@@ -494,6 +503,10 @@ mod config_merge_tests {
         assert_eq!(TICK_CALLS.load(Ordering::Acquire), 6);
         assert_eq!(
             mgr.plugin_supervisor_state("bad_native"),
+            Some(SupervisorState::Quarantined)
+        );
+        assert_eq!(
+            shared_states.lock().unwrap().get("bad_native").copied(),
             Some(SupervisorState::Quarantined)
         );
         // Detour must be gone from AddressingHost and subsequent ticks must never call it again.
@@ -547,7 +560,7 @@ mod config_merge_tests {
         let mgr = NativePluginManager::new(NativeHostContext {
             event_bus: Arc::clone(script_host.event_bus()),
             cosave: Arc::clone(&cosave),
-            merged_configs: Mutex::new(BTreeMap::new()),
+            merged_configs: Arc::new(Mutex::new(BTreeMap::new())),
             domain_available: [false; 6],
             interop: Arc::clone(script_host.interop()),
             leases: Arc::new(LeaseService::new()),
@@ -690,6 +703,29 @@ mod config_merge_tests {
     }
 
     #[test]
+    fn guarded_calls_return_null_callback_status_when_callback_is_none() {
+        let mod_id = std::ffi::CString::new("test_mod").unwrap();
+        assert_eq!(
+            super::call_ptr1_guarded(&mod_id, c"on_world_ready", None, std::ptr::null_mut()),
+            super::NULL_CALLBACK_STATUS
+        );
+        assert_eq!(
+            super::call_ptr2_guarded(
+                &mod_id,
+                c"on_register",
+                None,
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            ),
+            super::NULL_CALLBACK_STATUS
+        );
+        assert_eq!(
+            super::call_tick_guarded(&mod_id, c"on_tick", None, std::ptr::null_mut(), 0.016),
+            super::NULL_CALLBACK_STATUS
+        );
+    }
+
+    #[test]
     #[allow(unsafe_code)]
     fn host_api_catches_panics_and_enforces_frame_thread_affinity() {
         use fablex_abi::{FablexHostApi, FablexLogLevel, FablexStatus, FablexStr};
@@ -707,7 +743,7 @@ mod config_merge_tests {
         let mgr = NativePluginManager::new(NativeHostContext {
             event_bus: Arc::new(EventBus::new()),
             cosave: Arc::new(Mutex::new(CoSaveStore::new())),
-            merged_configs: Mutex::new(configs),
+            merged_configs: Arc::new(Mutex::new(configs)),
             domain_available: [false; 6],
             interop: Arc::new(InteropRegistry::new()),
             leases: Arc::new(LeaseService::new()),

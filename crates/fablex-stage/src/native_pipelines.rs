@@ -433,7 +433,7 @@ mod tests {
         let mgr = NativePluginManager::new(NativeHostContext {
             event_bus: Arc::new(EventBus::new()),
             cosave: Arc::new(Mutex::new(CoSaveStore::new())),
-            merged_configs: Mutex::new(Default::default()),
+            merged_configs: Arc::new(Mutex::new(Default::default())),
             domain_available: [false; 6],
             interop: Arc::new(InteropRegistry::new()),
             leases: Arc::new(fablex_bridge_api::LeaseService::new()),

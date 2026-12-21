@@ -948,7 +948,7 @@ fn run_with_mods(
     let mut natives = NativePluginManager::new(NativeHostContext {
         event_bus: Arc::clone(host.event_bus()),
         cosave: Arc::clone(&cosave),
-        merged_configs: Mutex::new(merged_configs),
+        merged_configs: Arc::new(Mutex::new(merged_configs)),
         domain_available,
         interop: Arc::clone(host.interop()),
         leases: Arc::clone(host.leases()),

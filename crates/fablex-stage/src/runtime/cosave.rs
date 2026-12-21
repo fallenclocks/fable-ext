@@ -144,6 +144,46 @@ pub(super) fn link_backup(path: &Path, backup: &Path) -> std::io::Result<()> {
     fs::hard_link(path, backup)
 }
 
+/// Fallback when hard links are unavailable (FAT32, exFAT, or cloud-synced folders):
+/// copies `path` into a newly created `backup` using `create_new` so an existing recovery
+/// file is never overwritten.
+pub(super) fn copy_backup_file(path: &Path, backup: &Path) -> std::io::Result<()> {
+    use std::io::{Read, Write};
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(std::io::Error::other("expected a regular co-save file"));
+    }
+    let mut src = fs::File::open(path)?;
+    let mut dst = fs::File::create_new(backup)?;
+    let mut buf = [0_u8; 8192];
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        dst.write_all(&buf[..n])?;
+    }
+    dst.sync_all()?;
+    Ok(())
+}
+
+/// Creates a backup via hard link when supported, falling back to an exclusive `create_new`
+/// copy when the filesystem rejects links without ever overwriting an existing backup.
+pub(super) fn link_or_copy_backup(path: &Path, backup: &Path) -> std::io::Result<()> {
+    match link_backup(path, backup) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(err),
+        Err(err) => {
+            if !matches!(
+                fs::symlink_metadata(backup),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            ) {
+                return Err(err);
+            }
+            copy_backup_file(path, backup)
+        }
+    }
+}
+
 pub(super) fn preserve_before_write(rt: &mut StageRuntime, path: &Path) -> Result<(), String> {
     let resolved =
         resolved_entry(path).map_err(|e| format!("Cannot identify co-save destination: {e}"))?;
@@ -159,7 +199,7 @@ pub(super) fn preserve_before_write(rt: &mut StageRuntime, path: &Path) -> Resul
         return Ok(());
     };
     let backup = path.with_extension(extension);
-    let result = link_backup(path, &backup).and_then(|()| {
+    let result = link_or_copy_backup(path, &backup).and_then(|()| {
         if extension == "fablex.corrupt" {
             fs::remove_file(path)?;
         }
@@ -647,7 +687,7 @@ pub(super) fn protect_recovery_sidecar(
         "recovery-{:08x}-{:08x}.fablex.unread",
         header.header_crc32, header.body_crc32
     ));
-    match fs::hard_link(path, &backup) {
+    match link_or_copy_backup(path, &backup) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists
             && fs::symlink_metadata(&backup).is_ok_and(|m| m.is_file())
@@ -2207,4 +2247,25 @@ pub(super) fn selected_cosave_disappearing_before_body_read_is_not_a_successful_
         load_cosave_with_retry(&path),
         Err(CoSaveError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound
     ));
+}
+
+#[test]
+pub(super) fn link_or_copy_backup_falls_back_to_copy_without_overwriting_existing() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("slot.fablex");
+    let backup = dir.path().join("slot.fablex.unread");
+    fs::write(&src, b"original-cosave-bytes").unwrap();
+
+    // Simulate a filesystem where hard_link returns Unsupported (FAT32/exFAT/sync folder).
+    FAIL_NEXT_BACKUP_LINK.set(true);
+    link_or_copy_backup(&src, &backup).expect("copy fallback should succeed");
+    assert!(!FAIL_NEXT_BACKUP_LINK.get());
+    assert_eq!(fs::read(&backup).unwrap(), b"original-cosave-bytes");
+
+    // Must never overwrite an existing backup even when hard_link is unsupported.
+    fs::write(&src, b"newer-bytes").unwrap();
+    FAIL_NEXT_BACKUP_LINK.set(true);
+    let err = link_or_copy_backup(&src, &backup).expect_err("existing backup must not be replaced");
+    assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+    assert_eq!(fs::read(&backup).unwrap(), b"original-cosave-bytes");
 }

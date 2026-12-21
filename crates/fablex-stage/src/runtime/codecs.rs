@@ -26,6 +26,19 @@ impl DataCodec for BxmlDataCodec {
     }
 }
 
+pub(super) struct StrDataCodec;
+
+impl DataCodec for StrDataCodec {
+    fn extension(&self) -> &'static str {
+        "str"
+    }
+
+    fn encode(&self, vpath: &VPath, doc: &DataDocument) -> Result<Vec<u8>, String> {
+        fablex_bxml::encode_str_table_utf8(doc)
+            .map_err(|e| format!("serialize patched doc '{vpath}' as .str: {e}"))
+    }
+}
+
 /// Extension-keyed registry of [`DataCodec`] implementations.
 pub struct DataCodecRegistry {
     by_ext: BTreeMap<String, Box<dyn DataCodec>>,
@@ -45,6 +58,7 @@ impl Default for DataCodecRegistry {
             by_ext: BTreeMap::new(),
         };
         reg.register(Box::new(BxmlDataCodec));
+        reg.register(Box::new(StrDataCodec));
         reg
     }
 }
@@ -137,6 +151,12 @@ pub(super) fn build_settings_mod_catalog(
     out
 }
 
+struct PendingMountLayer {
+    mod_id: String,
+    vpath: VPath,
+    source: OverrideSource,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn materialize_cache_and_vfs(
     mods_dir: &Path,
@@ -153,10 +173,19 @@ pub(super) fn materialize_cache_and_vfs(
     fs::create_dir_all(&cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
 
     let mut content_cache = crate::content_cache::ContentCache::open_for_boot(&cache_dir);
+    let codec_registry = DataCodecRegistry::default();
     // The scene has replaced only the winning authored source. Cache the exact encoded
     // bytes (including container metadata) before the normal breaker and validation pass.
-    let mut active_layers: Vec<_> = vfs.active_overrides().into_iter().cloned().collect();
-    let mut mounts = Vec::with_capacity(active_layers.len());
+    let mut active_layers: Vec<PendingMountLayer> = vfs
+        .active_overrides()
+        .into_iter()
+        .map(|l| PendingMountLayer {
+            mod_id: l.mod_id.clone(),
+            vpath: l.vpath.clone(),
+            source: l.source.clone(),
+        })
+        .collect();
+    let mut seen_vpaths: BTreeSet<VPath> = active_layers.iter().map(|l| l.vpath.clone()).collect();
     for layer in &mut active_layers {
         let OverrideSource::InMemory {
             bytes,
@@ -185,6 +214,40 @@ pub(super) fn materialize_cache_and_vfs(
         )?;
         layer.source = OverrideSource::FilePath(path);
     }
+
+    // Serialize any patched document that does not already have an authored VFS layer via
+    // `DataCodecRegistry` (supports `.bxml` and `.str`, plus future retail formats).
+    for (vpath, doc) in patched_docs {
+        if !seen_vpaths.insert(vpath.clone()) {
+            continue;
+        }
+        let encoded = codec_registry.encode(vpath, doc)?;
+        let vpath_str = vpath.as_str();
+        let key = crate::content_cache::compute_cache_key(
+            crate::content_cache::CachedKind::AuthoredDoc,
+            vpath_str,
+            &[(
+                vpath_str.to_owned(),
+                crate::content_cache::blake3_hex(&encoded),
+            )],
+            load_order,
+            env!("CARGO_PKG_VERSION"),
+            build_identity,
+        );
+        let (_, path, _) = content_cache.get_or_build(
+            &key,
+            vpath_str,
+            crate::content_cache::CachedKind::AuthoredDoc,
+            || Ok(encoded.clone()),
+        )?;
+        active_layers.push(PendingMountLayer {
+            mod_id: "fablex.patch".to_owned(),
+            vpath: vpath.clone(),
+            source: OverrideSource::FilePath(path),
+        });
+    }
+
+    let mut mounts = Vec::with_capacity(active_layers.len());
 
     // Digest all VFS override sources through the metadata-backed memo (warm boot reads
     // file metadata only) and evaluate the F-72 asset breaker before mounting.
@@ -455,5 +518,40 @@ pub(super) fn append_runtime_log(mods_dir: &Path, json_line: &str) {
 pub(super) fn warn_if_needed(json_line: &str) {
     if json_line.contains(FX_E310_CODE) {
         warn!("{json_line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fablex_scene::data_doc::{DataNode, TypedValue};
+
+    #[test]
+    fn default_codec_registry_encodes_str_tables() {
+        let reg = DataCodecRegistry::default();
+        let mut entry = DataNode::new("String");
+        entry.attributes.insert(
+            "id".to_owned(),
+            TypedValue::String("ui.greeting".to_owned()),
+        );
+        entry
+            .attributes
+            .insert("text".to_owned(), TypedValue::String("Welcome".to_owned()));
+        let mut root = DataNode::new("Strings");
+        root.children.push(entry);
+        let doc = DataDocument::new(root);
+
+        let vpath = VPath::new("text/en.str").unwrap();
+        let bytes = reg.encode(&vpath, &doc).expect("encode .str");
+        let decoded = fablex_bxml::decode_str_table_bytes(&bytes).expect("parse FSTR");
+        assert_eq!(decoded.root.children.len(), 1);
+        assert_eq!(
+            decoded.root.children[0].attributes.get("id"),
+            Some(&TypedValue::String("ui.greeting".to_owned()))
+        );
+        assert_eq!(
+            decoded.root.children[0].attributes.get("text"),
+            Some(&TypedValue::String("Welcome".to_owned()))
+        );
     }
 }

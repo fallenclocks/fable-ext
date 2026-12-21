@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { deflateRawSync } from 'node:zlib';
-import { parseLines, summarizeFile, summarizeText } from '../src/lib/log-reader.mjs';
+import { formatPlainSummary, parseLines, summarizeFile, summarizeText } from '../src/lib/log-reader.mjs';
 
 const catalog = JSON.parse(readFileSync(new URL('../src/data/fx-codes.json', import.meta.url), 'utf8'));
 const line = (o) => JSON.stringify(o);
@@ -141,4 +141,67 @@ test('reads log bytes that are not a zip', async () => {
   const s = await summarizeFile(new TextEncoder().encode(session.join('\n')), catalog);
   assert.equal(s.source, 'log');
   assert.equal(s.fablexVersion, '0.1.0');
+});
+
+test('reads Sledgehammer attribution fields, causal.json suspects, and crash.dmp warning', async () => {
+  const bytes = zip({
+    'crash.dmp': 'MDMP',
+    'SUMMARY.txt': 'Faulting mod: combat_overhaul\n',
+    'attribution.json': JSON.stringify({
+      status: 'guarded',
+      owner: 'combat_overhaul',
+      site: 'on_tick',
+      exception_code: '0xC0000005',
+    }),
+    'causal.json': JSON.stringify({
+      schema: 'fablex.causal-summary/1',
+      suspects: [
+        { mod_id: 'combat_overhaul', link: 'guarded', confidence: 'high', boundary: 'native_callback', site: 'on_tick' },
+        { mod_id: 'weapon_mesh', link: 'recent', confidence: 'medium', boundary: 'vfs_serve', site: 'meshes/sword.mesh' },
+      ],
+    }),
+  });
+  const s = await summarizeFile(bytes, catalog);
+  assert.equal(s.source, 'crash');
+  assert.equal(s.hasCrashDump, true);
+  assert.equal(s.crash.mod_id, 'combat_overhaul');
+  assert.equal(s.crash.callback_site, 'on_tick');
+  assert.equal(s.causalSuspects.length, 2);
+  assert.equal(s.causalSuspects[0].mod_id, 'combat_overhaul');
+  assert.match(s.summaryText, /combat_overhaul/);
+
+  const plain = formatPlainSummary(s);
+  assert.match(plain, /combat_overhaul/);
+  assert.match(plain, /FX-E405/);
+});
+
+test('reads a fablex doctor bug bundle zip with doctor.json and latest_crash', async () => {
+  const bytes = zip({
+    'doctor.json': JSON.stringify({
+      schema_version: 1,
+      ok: false,
+      checks: [
+        { id: 'proxy', status: 'fail', title: 'version.dll missing', fix: ['Copy version.dll'], codes: ['FX-E302'] },
+        { id: 'mods', status: 'ok', title: 'Mods folder found' },
+      ],
+    }),
+    'fablex.jsonl': [
+      line({ code: 'FX-I001', level: 'info', fablex_version: '0.1.0' }),
+      line({ code: 'FX-W411', level: 'warn', mod_id: 'heavy_ai', message: 'slow tick' }),
+    ].join('\n'),
+    'last_boot.json': JSON.stringify({ runtime: 'sledgehammer', safe_mode: 'none', fablex_version: '0.1.0' }),
+    'latest_crash/causal.json': JSON.stringify({
+      suspects: [{ mod_id: 'heavy_ai', link: 'in_flight', confidence: 'high', boundary: 'lua_tick', site: 'on_tick' }],
+    }),
+  });
+  const s = await summarizeFile(bytes, catalog);
+  assert.equal(s.source, 'bundle');
+  assert.equal(s.hasCrashDump, false);
+  assert.equal(s.fablexVersion, '0.1.0');
+  assert.equal(s.doctorChecks.length, 1);
+  assert.equal(s.doctorChecks[0].id, 'proxy');
+  assert.equal(s.doctorChecks[0].status, 'fail');
+  assert.equal(s.causalSuspects.length, 1);
+  assert.equal(s.causalSuspects[0].mod_id, 'heavy_ai');
+  assert.ok(s.problems.some((p) => p.code === 'FX-W411'));
 });
