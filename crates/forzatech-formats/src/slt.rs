@@ -1,6 +1,6 @@
 //! Zero-`unsafe` SQLite 3 `.slt` schema inspector and clean TFIT-encryption detector.
 //!
-//! Uses `rusqlite` `0.43` (`bundled`, `serialize`, `limits`, `hooks`) with strict read-only and
+//! Uses `rusqlite` `0.44` (`bundled`, `serialize`, `limits`, `hooks`) with strict read-only and
 //! defensive SQLite flags (`SQLITE_DBCONFIG_DEFENSIVE`, `TRUSTED_SCHEMA = false`,
 //! `ENABLE_TRIGGER = false`, `ENABLE_VIEW = false`, `PRAGMA cell_size_check = ON`,
 //! `PRAGMA query_only = ON`), a pure-Rust `sqlite3.c`-aligned Page-1 `sqlite_schema` B-tree &

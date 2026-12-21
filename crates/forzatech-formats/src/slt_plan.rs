@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::types::{ToSqlOutput, ValueRef};
+use rusqlite::types::{Assign, ValueRef};
 use rusqlite::{params_from_iter, Connection, ToSql};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -45,11 +45,11 @@ pub enum SltSqlParam {
 }
 
 impl ToSql for SltSqlParam {
-    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+    fn to_sql(&self, a: Assign<'_>) -> rusqlite::Result<()> {
         match self {
-            Self::Int(v) => v.to_sql(),
-            Self::Float(v) => v.to_sql(),
-            Self::Text(s) => s.to_sql(),
+            Self::Int(v) => v.to_sql(a),
+            Self::Float(v) => v.to_sql(a),
+            Self::Text(s) => s.to_sql(a),
         }
     }
 }
