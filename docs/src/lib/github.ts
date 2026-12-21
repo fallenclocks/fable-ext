@@ -208,8 +208,15 @@ export function renderDownload(data: GithubData | null): string {
         tableZip.sha256 ? `<br><span class="fx-muted">SHA-256 <code class="fx-hash">${esc(tableZip.sha256)}</code></span>` : ''
       }</p>`
     : '<p>The download includes the ID table; no separate ID table update has been published yet.</p>';
-  return `<p><strong>Latest: ${esc(latest.name)}</strong>, released ${esc(formatDate(latest.publishedAt))}.</p>
-<p class="fx-actions">${nexus} ${direct}</p>${hash}${ids}`;
+  const badge = latest.prerelease ? ' <span class="fx-badge">pre-release</span>' : '';
+  const heading = latest.prerelease
+    ? `<strong>Latest pre-release: ${esc(latest.name)}</strong>${badge}`
+    : `<strong>Latest: ${esc(latest.name)}</strong>`;
+  const prereleaseNote = latest.prerelease
+    ? '<p class="fx-muted">Pre-release build for testing and mod authors — not a final game-ready release yet.</p>'
+    : '';
+  return `<p>${heading}, released ${esc(formatDate(latest.publishedAt))}.</p>
+${prereleaseNote}<p class="fx-actions">${nexus} ${direct}</p>${hash}${ids}`;
 }
 
 /** Patch-day and ID table part of the status page. */
@@ -239,10 +246,11 @@ export function renderLiveStatus(data: GithubData | null): string {
       ? `<p>Latest ID table: <a href="${esc(table.url)}">${esc(table.name)}</a>, published ${esc(formatDate(table.publishedAt))}.</p>`
       : '<p>No ID table has been published yet.</p>',
   );
-  const rel = data.releases[0];
+  const rel = data.releases.find((r) => !r.prerelease) ?? data.releases[0];
+  const relBadge = rel?.prerelease ? ' <span class="fx-badge">pre-release</span>' : '';
   parts.push(
     rel
-      ? `<p>Latest FableExt: <a href="/releases/#${esc(rel.tag)}">${esc(rel.name)}</a>, released ${esc(formatDate(rel.publishedAt))}.</p>`
+      ? `<p>Latest FableExt: <a href="/releases/#${esc(rel.tag)}">${esc(rel.name)}</a>${relBadge}, released ${esc(formatDate(rel.publishedAt))}.</p>`
       : '<p>FableExt has no release yet.</p>',
   );
   return parts.join('\n');
