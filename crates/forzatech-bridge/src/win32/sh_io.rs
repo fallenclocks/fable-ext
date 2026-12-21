@@ -78,7 +78,7 @@ pub(crate) fn install_once(
             Dx12Hooks::Full => Some(ShDx12Hooks::Full),
         };
         if let Some(mode) = mode {
-            register_overlay_events();
+            register_overlay_events(Arc::clone(&recon));
             if mode == ShDx12Hooks::Full {
                 input::install_dynamic_xinput_hook();
                 input::install_user32_input_hooks();
@@ -141,9 +141,13 @@ fn install_swapchain_hooks(
     mode: Option<ShDx12Hooks>,
     recon: &ReconLogger,
 ) {
-    // With DX12 hooks off there is no Present to drive anything; the bridge runs that way
-    // only for passive recon and tests, which install no hooks at all.
     let Some(mode) = mode else {
+        // Keep ExitProcess parity with `hooks::install_hooks_once` even when DX12 hooks are
+        // disabled (`dx12_hooks_enabled = false`), so pending saves and logs still flush on exit.
+        super::hooks::install_exit_process_hook_standalone();
+        recon.record_dxgi(
+            "sledgehammer-io swapchain hooks disabled (Dx12Hooks::None); installed standalone ExitProcess hook",
+        );
         return;
     };
     let config = SwapchainHookConfig {
@@ -171,21 +175,35 @@ fn install_swapchain_hooks(
 }
 
 /// Sends Sledgehammer's swapchain events to the overlay handlers FableExt's own detours
-/// call.
-fn register_overlay_events() {
+/// call, and logs DXGI swapchain recon entries when recon mode is enabled.
+fn register_overlay_events(recon: Arc<ReconLogger>) {
     swapchain::swapchain_events().register(
         OVERLAY_PRIORITY,
-        Arc::new(|event: &SwapchainEvent| match *event {
+        Arc::new(move |event: &SwapchainEvent| match *event {
             SwapchainEvent::Created {
-                queue, swapchain, ..
-            } => dx12_overlay::observe_swapchain_created(
-                queue as *mut c_void,
-                swapchain as *mut c_void,
-            ),
+                queue,
+                swapchain,
+                format,
+            } => {
+                if recon.is_enabled() {
+                    recon.record_dxgi(format!(
+                        "swapchain created (sledgehammer-io) sc=0x{swapchain:X} queue=0x{queue:X} format={format}"
+                    ));
+                }
+                dx12_overlay::observe_swapchain_created(
+                    queue as *mut c_void,
+                    swapchain as *mut c_void,
+                );
+            }
             SwapchainEvent::Present { swapchain } => {
                 dx12_overlay::render_overlay_frame(swapchain as *mut c_void);
             }
             SwapchainEvent::BeforeResize { swapchain, format } => {
+                if recon.is_enabled() {
+                    recon.record_dxgi(format!(
+                        "swapchain resize (sledgehammer-io) sc=0x{swapchain:X} format={format}"
+                    ));
+                }
                 dx12_overlay::before_resize_buffers(
                     swapchain as *mut c_void,
                     DXGI_FORMAT(format as i32),
@@ -197,10 +215,17 @@ fn register_overlay_events() {
             SwapchainEvent::ColorSpace {
                 swapchain,
                 color_space,
-            } => dx12_overlay::on_set_color_space1(
-                swapchain as *mut c_void,
-                DXGI_COLOR_SPACE_TYPE(color_space),
-            ),
+            } => {
+                if recon.is_enabled() {
+                    recon.record_dxgi(format!(
+                        "swapchain color space (sledgehammer-io) sc=0x{swapchain:X} color_space={color_space}"
+                    ));
+                }
+                dx12_overlay::on_set_color_space1(
+                    swapchain as *mut c_void,
+                    DXGI_COLOR_SPACE_TYPE(color_space),
+                );
+            }
         }),
     );
 }

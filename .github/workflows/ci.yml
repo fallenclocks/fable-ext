@@ -24,10 +24,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Check dependency licenses and sources (cargo-deny)
+      - name: Check dependency advisories, licenses, bans and sources (cargo-deny)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: check licenses bans sources
+          command: check advisories licenses bans sources
 
       - name: Guard against game binaries and archives in git
         shell: bash
@@ -90,6 +90,10 @@ jobs:
       - name: Exercise synthetic Lua delivery and actor bursts
         if: runner.os == 'Linux'
         run: cargo test --locked --release -p fablex-script --test delivery_workload -- --ignored --nocapture
+
+      - name: Run release-mode VFS, PatchEngine, and solver perf regression gates
+        if: runner.os == 'Linux'
+        run: cargo test --locked --release -p fablex-scene --test perf_gates -- --ignored --nocapture
 
       - name: Run Clippy with warnings denied
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -393,6 +397,8 @@ jobs:
 
       - name: Build proxy variants and inspect DLL exports via dumpbin
         shell: pwsh
+        env:
+          FABLEX_REQUIRE_PE_VERSIONINFO: "1"
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path _ci_stage/FableExtMods/_bin | Out-Null
@@ -438,6 +444,8 @@ jobs:
 
       - name: Build fablex-stage, dummy-dx12-host & faulty-test-plugin
         shell: pwsh
+        env:
+          FABLEX_REQUIRE_PE_VERSIONINFO: "1"
         run: |
           $ErrorActionPreference = "Stop"
           cargo build -p fablex-stage
@@ -449,15 +457,16 @@ jobs:
           Copy-Item target/debug/fablex-crashwatch.exe _ci_stage/FableExtMods/_bin/fablex-crashwatch.exe -Force
           Copy-Item target/debug/dummy-dx12-host.exe _ci_stage/dummy-dx12-host.exe -Force
 
-      - name: Guard against dynamic Visual C++ runtime imports (#275)
+      - name: Guard against dynamic Visual C++ runtime imports (#275) and check PE VERSIONINFO
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          python scripts/release/check_pe_imports.py `
+          python scripts/release/check_pe_imports.py --require-versioninfo `
             _ci_stage/version.dll _ci_stage/winhttp.dll _ci_stage/version_sledgehammer.dll `
-            _ci_stage/FableExtMods/_bin/fablex_core.dll _ci_stage/FableExtMods/_bin/fablex-crashwatch.exe `
-            _ci_stage/dummy-dx12-host.exe
-          if ($LASTEXITCODE -ne 0) { throw "Dynamic VC++ runtime import guard failed" }
+            _ci_stage/FableExtMods/_bin/fablex_core.dll _ci_stage/FableExtMods/_bin/fablex-crashwatch.exe
+          if ($LASTEXITCODE -ne 0) { throw "Dynamic VC++ runtime / VERSIONINFO guard failed" }
+          python scripts/release/check_pe_imports.py _ci_stage/dummy-dx12-host.exe
+          if ($LASTEXITCODE -ne 0) { throw "Dynamic VC++ runtime import guard failed for dummy-dx12-host" }
 
       - name: Run WARP dummy-dx12-host scenarios (hdr-resize, hot-reload, safe-mode, seh-crash)
         shell: pwsh
@@ -496,6 +505,41 @@ jobs:
                 }
               }
             }
+          }
+
+          # Fallback winhttp.dll proxy boot and export forwarding (no version.dll in game root).
+          $winhttpRun = Join-Path $stageRoot "run_winhttp-proxy"
+          $winhttpMods = Join-Path $winhttpRun "FableExtMods"
+          New-Item -ItemType Directory -Force -Path "$winhttpMods/_bin", "$winhttpMods/_config", "$winhttpMods/_runtime/crash_reports", "$winhttpMods/_runtime/logs" | Out-Null
+          Copy-Item "$stageRoot/dummy-dx12-host.exe" "$winhttpRun/dummy-dx12-host.exe" -Force
+          Copy-Item "$stageRoot/winhttp.dll" "$winhttpRun/winhttp.dll" -Force
+          Copy-Item "$stageRoot/FableExtMods/_bin/*" "$winhttpMods/_bin/" -Force
+          Push-Location $winhttpRun
+          try {
+            & "$winhttpRun/dummy-dx12-host.exe" --mode hdr-resize --probe-winhttp --mods-dir $winhttpMods
+            if ($LASTEXITCODE -ne 0) {
+              throw "dummy-dx12-host --probe-winhttp failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Pop-Location
+          }
+
+          # Adjacent chain-loading: version.dll forwards through version_chain.dll before System32.
+          $chainRun = Join-Path $stageRoot "run_version-chain"
+          $chainMods = Join-Path $chainRun "FableExtMods"
+          New-Item -ItemType Directory -Force -Path "$chainMods/_bin", "$chainMods/_config", "$chainMods/_runtime/crash_reports", "$chainMods/_runtime/logs" | Out-Null
+          Copy-Item "$stageRoot/dummy-dx12-host.exe" "$chainRun/dummy-dx12-host.exe" -Force
+          Copy-Item "$stageRoot/version.dll" "$chainRun/version.dll" -Force
+          Copy-Item "$env:SystemRoot/System32/version.dll" "$chainRun/version_chain.dll" -Force
+          Copy-Item "$stageRoot/FableExtMods/_bin/*" "$chainMods/_bin/" -Force
+          Push-Location $chainRun
+          try {
+            & "$chainRun/dummy-dx12-host.exe" --mode hdr-resize --expect-module version_chain.dll --mods-dir $chainMods
+            if ($LASTEXITCODE -ne 0) {
+              throw "dummy-dx12-host version_chain.dll forwarding test failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Pop-Location
           }
 
           # Proxy fallback path: no IAT hooks (as for a game with hidden imports), so the

@@ -38,6 +38,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -45,9 +47,11 @@ jobs:
         with:
           save-if: false
 
-      - name: Validate and describe the table
+      - name: Validate, sign (if key configured), and describe the table
         id: table
         shell: bash
+        env:
+          ADDRLIB_SIGNING_KEY: ${{ secrets.ADDRLIB_ED25519_PRIVATE_KEY_PEM }}
         run: |
           set -euo pipefail
           cargo build -q --locked -p fablex-cli
@@ -63,6 +67,23 @@ jobs:
           table=_ids/fablex-ids.json
           "$fx" addrlib verify-release --table "$table" --canaries data/addrlib/canary --evidence data/addrlib/evidence
           "$fx" addrlib manifest --table "$table" --out _ids/supported-builds.json
+
+          mkdir -p _pkg/FableExtMods/_bin
+          cp "$table" _pkg/FableExtMods/_bin/fablex-ids.json
+          sum_files=(fablex-ids.json supported-builds.json)
+          if [[ -n "${ADDRLIB_SIGNING_KEY:-}" ]]; then
+            key_file="$(mktemp)"
+            trap 'rm -f "$key_file"' EXIT
+            printf '%s\n' "$ADDRLIB_SIGNING_KEY" > "$key_file"
+            chmod 600 "$key_file"
+            openssl pkeyutl -sign -rawin -inkey "$key_file" -in "$table" | base64 -w 0 > _ids/fablex-ids.json.sig
+            printf '\n' >> _ids/fablex-ids.json.sig
+            pub_hex=$(openssl pkey -in "$key_file" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
+            "$fx" addrlib verify-sig --table "$table" --sig _ids/fablex-ids.json.sig --pubkey "$pub_hex"
+            cp _ids/fablex-ids.json.sig _pkg/FableExtMods/_bin/fablex-ids.json.sig
+            sum_files+=(fablex-ids.json.sig)
+          fi
+
           # Mod-manager and hand-install package for Nexus (#35): extracts into the game
           # folder (or installs as an MO2/Vortex mod) as FableExtMods/_bin/fablex-ids.json.
           # Named by the newest game build it covers, so players can match it to their game.
@@ -72,13 +93,20 @@ jobs:
           fi
           build=$(printf '%s' "$build" | tr -c 'A-Za-z0-9._-' '_')
           pkg="fablex-ids-${build}.zip"
-          mkdir -p _pkg/FableExtMods/_bin
-          cp "$table" _pkg/FableExtMods/_bin/fablex-ids.json
-          (cd _pkg && zip -q -X -r "../_ids/$pkg" FableExtMods)
+          python3 scripts/release/deterministic_zip.py "_ids/$pkg" _pkg
           unzip -l "_ids/$pkg"
           echo "package=$pkg" >> "$GITHUB_OUTPUT"
-          (cd _ids && sha256sum fablex-ids.json supported-builds.json "$pkg" > SHA256SUMS.txt)
+          sum_files+=("$pkg")
+          (cd _ids && sha256sum "${sum_files[@]}" > SHA256SUMS.txt)
           cat _ids/SHA256SUMS.txt
+
+      - name: Attest ID table build provenance
+        if: steps.table.outputs.builds != '0'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            _ids/fablex-ids.json
+            _ids/*.zip
 
       - name: Publish the release
         if: steps.table.outputs.builds != '0'
@@ -100,7 +128,7 @@ jobs:
             echo "| --: | :-- | --: | :-- |"
             jq -r '.builds | sort_by(.steam_build_id // 0) | reverse | .[] | "| \(.steam_build_id // "unknown") | \(.exe_version) | \(.ids_resolved)/\(.ids_total) | `\(.exe_sha256[0:12])` |"' _ids/supported-builds.json
             echo
-            echo "Check the download against \`SHA256SUMS.txt\`."
+            echo "Check the download against \`SHA256SUMS.txt\` (and \`fablex-ids.json.sig\` when present)."
           } > notes.md
           gh release create "$TAG" _ids/* --title "ID table ${TAG#ids-}" --notes-file notes.md --latest=false --target "$GITHUB_SHA"
           cat notes.md >> "$GITHUB_STEP_SUMMARY"

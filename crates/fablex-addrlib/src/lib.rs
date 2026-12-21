@@ -42,6 +42,7 @@ pub mod patch;
 #[cfg(feature = "patch-tools")]
 pub mod regen;
 pub mod resolver;
+pub mod signature;
 pub mod table;
 pub mod testing;
 
@@ -86,6 +87,11 @@ pub use resolver::{
 pub use rtti::{enumerate_classes, RttiClass, RttiVtable};
 pub use rva::Rva;
 pub use sig::{RipOperand, Signature, MAX_FIELD_OFFSET};
+pub use signature::{
+    configured_trusted_keys, key_fingerprint, parse_ed25519_pubkey_hex, parse_signature_file,
+    signature_path_for, verify_ed25519, verify_table_signature, verify_table_signature_with_path,
+    SignatureStatus, BUILTIN_TRUSTED_PUBLIC_KEYS, SIGNATURE_FILE_SUFFIX, TRUSTED_PUBLIC_KEYS_ENV,
+};
 pub use table::{
     BuildEntry, FieldSpec, FunctionPrototype, IdEntry, IdKind, IdTable, IdTier, ParamType, PathArg,
     PathEncoding, ReturnType, SuccessReturn, TableReadReport, ID_TABLE_FORMAT,

@@ -13,6 +13,11 @@
 //!   watcher that could not start is `FX-W406`, as on the `fablex` path.
 //! - Snapshots keep their file names: `load_order.json`, `mod_graph.json`,
 //!   `domains.json` and `environment.json`.
+//! - Causal breadcrumbs (`causal.json`, `fablex.causal-summary/1`) are attached identically
+//!   on both runtimes: `WinBreadcrumbSession::start_for_current_pid()` creates the
+//!   PID-keyed mapping (`default_pid_mapping_name(pid)`), which `fablex-crashwatch.exe`
+//!   opens on the Sledgehammer path via `attach_causal_to_sledgehammer_bundle()` without
+//!   needing an extra CLI flag in `sledgehammer_seh::crashwatch::Config`.
 //!
 //! One difference shows in the report: Sledgehammer's `attribution.json` names the
 //! faulting mod in `owner` where FableExt's writes `mod_id`. `fablex doctor` reads both.

@@ -1,16 +1,21 @@
-//! Embeds the git commit hash (`FABLEX_GIT_SHA`, `#278`) and optional release tag
-//! (`FABLEX_RELEASE_TAG`, `#282`) into `fablex-cli`.
+//! Embeds the git commit hash (`FABLEX_GIT_SHA`, `#278`), optional release tag
+//! (`FABLEX_RELEASE_TAG`, `#282`), and Windows PE `VERSIONINFO` metadata into `fablex-cli`.
+
+use std::env;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=FABLEX_GIT_SHA");
     println!("cargo:rerun-if-env-changed=FABLEX_RELEASE_TAG");
     println!("cargo:rerun-if-env-changed=RELEASE_TAG");
+    println!("cargo:rerun-if-env-changed=FABLEX_REQUIRE_PE_VERSIONINFO");
 
-    let git_sha = std::env::var("FABLEX_GIT_SHA")
+    let git_sha = env::var("FABLEX_GIT_SHA")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
-            std::process::Command::new("git")
+            Command::new("git")
                 .args(["rev-parse", "--short=12", "HEAD"])
                 .output()
                 .ok()
@@ -24,11 +29,11 @@ fn main() {
 
     // Stamp a release tag only when built for an actual release tag (e.g. `v0.1.0`),
     // never for local dev builds or `v0.0.0-snapshot` dry-run packages (#282).
-    let raw_tag = std::env::var("FABLEX_RELEASE_TAG")
+    let raw_tag = env::var("FABLEX_RELEASE_TAG")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
-            std::env::var("RELEASE_TAG")
+            env::var("RELEASE_TAG")
                 .ok()
                 .filter(|s| !s.trim().is_empty())
         });
@@ -37,4 +42,113 @@ fn main() {
         .filter(|t| t.starts_with('v') && !t.contains("snapshot"))
         .unwrap_or_default();
     println!("cargo:rustc-env=FABLEX_RELEASE_TAG={release_tag}");
+
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_os == "windows" && target_env == "msvc" {
+        let desc = if env::var_os("CARGO_FEATURE_FULL_DEV").is_some() {
+            "FableExt Developer & Modding CLI"
+        } else {
+            "FableExt Player & Diagnostic CLI"
+        };
+        if let Some(res) = compile_versioninfo("fablex_cli", "fablex.exe", desc, false) {
+            println!("cargo:rustc-link-arg-bin=fablex={}", res.display());
+        }
+    }
+}
+
+fn find_rc_tool() -> Option<PathBuf> {
+    for candidate in ["rc.exe", "llvm-rc.exe", "llvm-rc"] {
+        if Command::new(candidate).arg("/?").output().is_ok() {
+            return Some(PathBuf::from(candidate));
+        }
+    }
+    let kits_bin = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
+    if let Ok(entries) = std::fs::read_dir(kits_bin) {
+        let mut versions: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.join("x64").join("rc.exe").is_file())
+            .collect();
+        versions.sort();
+        if let Some(latest) = versions.pop() {
+            return Some(latest.join("x64").join("rc.exe"));
+        }
+    }
+    None
+}
+
+fn compile_versioninfo(
+    stem: &str,
+    original_filename: &str,
+    description: &str,
+    is_dll: bool,
+) -> Option<PathBuf> {
+    let required = env::var("FABLEX_REQUIRE_PE_VERSIONINFO").as_deref() == Ok("1");
+    let Some(rc_tool) = find_rc_tool() else {
+        if required {
+            panic!("FABLEX_REQUIRE_PE_VERSIONINFO=1 but rc.exe / llvm-rc was not found");
+        }
+        return None;
+    };
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR must exist"));
+    let major = env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".to_owned());
+    let minor = env::var("CARGO_PKG_VERSION_MINOR").unwrap_or_else(|_| "1".to_owned());
+    let patch = env::var("CARGO_PKG_VERSION_PATCH").unwrap_or_else(|_| "0".to_owned());
+    let ver_str =
+        env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| format!("{major}.{minor}.{patch}"));
+    let file_type = if is_dll { "0x2L" } else { "0x1L" };
+
+    let rc_content = format!(
+        "1 VERSIONINFO\r\n\
+         FILEVERSION {major},{minor},{patch},0\r\n\
+         PRODUCTVERSION {major},{minor},{patch},0\r\n\
+         FILEFLAGSMASK 0x3fL\r\n\
+         FILEFLAGS 0x0L\r\n\
+         FILEOS 0x40004L\r\n\
+         FILETYPE {file_type}\r\n\
+         FILESUBTYPE 0x0L\r\n\
+         BEGIN\r\n\
+             BLOCK \"StringFileInfo\"\r\n\
+             BEGIN\r\n\
+                 BLOCK \"040904b0\"\r\n\
+                 BEGIN\r\n\
+                     VALUE \"CompanyName\", \"FableExt contributors\"\r\n\
+                     VALUE \"FileDescription\", \"{description}\"\r\n\
+                     VALUE \"FileVersion\", \"{ver_str}\"\r\n\
+                     VALUE \"InternalName\", \"{original_filename}\"\r\n\
+                     VALUE \"LegalCopyright\", \"Copyright (c) 2026 FableExt contributors (MPL-2.0)\"\r\n\
+                     VALUE \"OriginalFilename\", \"{original_filename}\"\r\n\
+                     VALUE \"ProductName\", \"FableExt\"\r\n\
+                     VALUE \"ProductVersion\", \"{ver_str}\"\r\n\
+                 END\r\n\
+             END\r\n\
+             BLOCK \"VarFileInfo\"\r\n\
+             BEGIN\r\n\
+                 VALUE \"Translation\", 0x0409, 1200\r\n\
+             END\r\n\
+         END\r\n"
+    );
+    let rc_path = out_dir.join(format!("{stem}_versioninfo.rc"));
+    let res_path = out_dir.join(format!("{stem}_versioninfo.res"));
+    std::fs::write(&rc_path, rc_content).expect("failed to write .rc versioninfo");
+
+    let status = Command::new(&rc_tool)
+        .arg("/nologo")
+        .arg("/fo")
+        .arg(&res_path)
+        .arg(&rc_path)
+        .status();
+    match status {
+        Ok(s) if s.success() && res_path.is_file() => Some(res_path),
+        other => {
+            if required {
+                panic!(
+                    "FABLEX_REQUIRE_PE_VERSIONINFO=1 and {} failed compiling {}: {other:?}",
+                    rc_tool.display(),
+                    rc_path.display()
+                );
+            }
+            None
+        }
+    }
 }

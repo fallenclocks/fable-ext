@@ -64,8 +64,12 @@ jobs:
 
       - name: Build release proxy variants & verify exports via dumpbin
         shell: pwsh
+        env:
+          FABLEX_REQUIRE_PE_VERSIONINFO: "1"
         run: |
           $ErrorActionPreference = "Stop"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
+          $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$($PWD.Path)=/fable-ext --remap-path-prefix=$cargoHome=/cargo"
           New-Item -ItemType Directory -Force -Path _stage_win64/bin, _stage_win64/symbols/version, _stage_win64/symbols/fallback-winhttp | Out-Null
 
           cargo build --release --locked -p fablex-proxy --no-default-features --features proxy-winhttp
@@ -94,8 +98,12 @@ jobs:
 
       - name: Build release runtime & CLI binaries
         shell: pwsh
+        env:
+          FABLEX_REQUIRE_PE_VERSIONINFO: "1"
         run: |
           $ErrorActionPreference = "Stop"
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME ".cargo" }
+          $env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$($PWD.Path)=/fable-ext --remap-path-prefix=$cargoHome=/cargo"
           cargo build --release --locked -p fablex-stage
           if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-stage failed" }
           cargo build --release --locked -p fablex-cli
@@ -120,14 +128,14 @@ jobs:
           Copy-Item target/release/fablex.exe _stage_win64/bin/fablex.exe -Force
           Copy-Item target/release/fablex.pdb _stage_win64/symbols/fablex.pdb -Force
 
-          # Guard: no dynamic VC++ runtime imports (#275) and every shipped binary has a matching PDB (#278).
-          python scripts/release/check_pe_imports.py --require-pdb --pdb-dir _stage_win64/symbols `
+          # Guard: no dynamic VC++ runtime imports (#275), embedded PE VERSIONINFO, and every shipped binary has a matching PDB (#278).
+          python scripts/release/check_pe_imports.py --require-pdb --require-versioninfo --pdb-dir _stage_win64/symbols `
             _stage_win64/bin/version.dll _stage_win64/bin/winhttp.dll _stage_win64/bin/fablex_core.dll `
             _stage_win64/bin/fablex-crashwatch.exe _stage_win64/bin/fablex.exe _stage_win64/bin/fablex-mock.exe
-          if ($LASTEXITCODE -ne 0) { throw "PE import / PDB guard failed" }
-          python scripts/release/check_pe_imports.py --require-pdb --pdb-dir _stage_win64/symbols/player-cli `
+          if ($LASTEXITCODE -ne 0) { throw "PE import / VERSIONINFO / PDB guard failed" }
+          python scripts/release/check_pe_imports.py --require-pdb --require-versioninfo --pdb-dir _stage_win64/symbols/player-cli `
             _stage_win64/player-bin/fablex.exe
-          if ($LASTEXITCODE -ne 0) { throw "PE import / PDB guard failed for player fablex.exe" }
+          if ($LASTEXITCODE -ne 0) { throw "PE import / VERSIONINFO / PDB guard failed for player fablex.exe" }
 
       - name: Package Windows x64 release archives
         shell: pwsh
@@ -290,7 +298,8 @@ jobs:
           Write-BinarySums $runtimeStage "FableExtMods/SHA256SUMS.txt"
 
           $runtimeZip = "$distDir/fable-ext-$tag-win64-runtime.zip"
-          Compress-Archive -Path "$runtimeStage/*" -DestinationPath $runtimeZip -CompressionLevel Optimal -Force
+          python scripts/release/deterministic_zip.py $runtimeZip $runtimeStage
+          if ($LASTEXITCODE -ne 0) { throw "deterministic_zip failed for $runtimeZip" }
 
           # 2. SDK & CLI bundle
           Copy-Item _stage_win64/bin/fablex.exe "$sdkStage/fablex.exe" -Force
@@ -303,25 +312,29 @@ jobs:
           Write-BinarySums $sdkStage "SHA256SUMS.txt"
 
           $sdkZip = "$distDir/fable-ext-$tag-win64-sdk-cli.zip"
-          Compress-Archive -Path "$sdkStage/*" -DestinationPath $sdkZip -CompressionLevel Optimal -Force
+          python scripts/release/deterministic_zip.py $sdkZip $sdkStage
+          if ($LASTEXITCODE -ne 0) { throw "deterministic_zip failed for $sdkZip" }
 
           # 3. Mod Organizer 2 plugin bundle
           Get-ChildItem -Path "mo2-plugin" -Filter "*.py" -File | Copy-Item -Destination "$mo2Stage/fablex/" -Force
           Copy-Item $licenseFiles "$mo2Stage/fablex/" -Force
 
           $mo2Zip = "$distDir/fable-ext-$tag-mo2-plugin.zip"
-          Compress-Archive -Path "$mo2Stage/fablex" -DestinationPath $mo2Zip -CompressionLevel Optimal -Force
+          python scripts/release/deterministic_zip.py $mo2Zip "$mo2Stage/fablex" --prefix fablex
+          if ($LASTEXITCODE -ne 0) { throw "deterministic_zip failed for $mo2Zip" }
 
           # 4. Vortex extension bundle (ready for Vortex "Install From File")
           Copy-Item "vortex-extension/info.json", "vortex-extension/index.js", "vortex-extension/README.md", "vortex-extension/LICENSE" "$vortexStage/" -Force
           Get-ChildItem -Path "vortex-extension/lib" -Filter "*.js" -File | Copy-Item -Destination "$vortexStage/lib/" -Force
 
           $vortexZip = "$distDir/fable-ext-$tag-vortex-extension.zip"
-          Compress-Archive -Path "$vortexStage/*" -DestinationPath $vortexZip -CompressionLevel Optimal -Force
+          python scripts/release/deterministic_zip.py $vortexZip $vortexStage
+          if ($LASTEXITCODE -ne 0) { throw "deterministic_zip failed for $vortexZip" }
 
           # 5. Separate Windows PDB symbols archive for crash dump symbolization (#278)
           $symbolsZip = "$distDir/fable-ext-$tag-win64-symbols.zip"
-          Compress-Archive -Path "_stage_win64/symbols/*" -DestinationPath $symbolsZip -CompressionLevel Optimal -Force
+          python scripts/release/deterministic_zip.py $symbolsZip "_stage_win64/symbols"
+          if ($LASTEXITCODE -ne 0) { throw "deterministic_zip failed for $symbolsZip" }
 
           # Verify expected archive contents
           Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -445,7 +458,11 @@ jobs:
           tool: cargo-about
 
       - name: Build release CLI, mock host & verify SDK codegen sync
+        shell: bash
         run: |
+          set -euo pipefail
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          export RUSTFLAGS="--remap-path-prefix=${PWD}=/fable-ext --remap-path-prefix=${cargo_home}=/cargo"
           cargo run --release --locked -p fablex-cli -- codegen --check
           cargo build --release --locked -p fablex-stage --features mockgame --bin fablex-mock --target-dir target/mockgame
 
@@ -474,8 +491,11 @@ jobs:
           (cd "$stage_dir" && sha256sum fablex fablex-mock > SHA256SUMS.txt)
 
           tarball="_dist/fable-ext-${tag}-linux-x64-cli.tar.gz"
-          tar -C "$stage_dir" -czf "$tarball" .
+          tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner -C "$stage_dir" -cf - . | gzip -n -9 > "$tarball"
           tar -tzf "$tarball"
+
+          # Generate deterministic CycloneDX 1.5 SBOM from locked workspace metadata.
+          python3 scripts/release/generate_sbom.py --tag "$tag" --out "_dist/fable-ext-${tag}-sbom.cdx.json"
 
           # Extracted Linux SDK smoke test outside the checkout (AUD-10, AUD-11).
           smoke_dir="$(mktemp -d)"
@@ -502,8 +522,7 @@ jobs:
           ver=$(python3 -c "import tomllib,sys; print(tomllib.load(open(sys.argv[1],'rb'))['version'])" "$src/blender_manifest.toml")
           [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad add-on version '$ver'" >&2; exit 1; }
           out="$PWD/_dist/fablex_mesh_tools-${ver}.zip"
-          (cd "$src" && find . -type f ! -path '*/__pycache__/*' ! -name '*.zip' ! -name '*.pyc' | sed 's#^\./##' | sort | zip -q -X "$out" -@)
-          (cd blender && zip -q -X "$out" LICENSE)
+          python3 scripts/release/deterministic_zip.py "$out" "$src" --extra-file "blender/LICENSE:LICENSE"
           unzip -l "$out"
 
       - name: Upload Linux x64 CLI bundle
@@ -512,6 +531,7 @@ jobs:
           name: fable-ext-linux-cli-bundle
           path: |
             _dist/*.tar.gz
+            _dist/*.cdx.json
             _dist/fablex_mesh_tools-*.zip
           if-no-files-found: error
 
@@ -523,6 +543,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -550,6 +572,15 @@ jobs:
           set -euo pipefail
           python3 scripts/release/verify_release.py dist --tag "$RELEASE_TAG" | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.cdx.json
+
       - name: Upload SHA256SUMS.txt artifact
         uses: actions/upload-artifact@v7
         with:
@@ -573,6 +604,6 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            notes="FableExt binaries are not code-signed (like SKSE, RED4ext and Cyber Engine Tweaks). Check your downloads against \`SHA256SUMS.txt\` before installing: https://fablex.dev/getting-started/verifying-downloads/"
+            notes="FableExt binaries are not code-signed (like SKSE, RED4ext and Cyber Engine Tweaks). Check your downloads against \`SHA256SUMS.txt\` (and GitHub build provenance attestations) before installing: https://fablex.dev/getting-started/verifying-downloads/"
             gh release create "$TAG" dist/* --notes "$notes" --generate-notes --title "FableExt $TAG" "${prerelease_flag[@]}"
           fi

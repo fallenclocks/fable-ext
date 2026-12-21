@@ -1,0 +1,46 @@
+[package]
+name = "fablex-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+license = "MPL-2.0"
+description = "cargo-fuzz targets for FableExt binary parsers, co-save codec, and patch engine"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+forzatech-formats = { path = "../crates/forzatech-formats" }
+fablex-sdk = { path = "../crates/fablex-sdk" }
+fablex-scene = { path = "../crates/fablex-scene" }
+
+[[bin]]
+name = "formats_inspect"
+path = "fuzz_targets/formats_inspect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bxml_parse"
+path = "fuzz_targets/bxml_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cosave_decode"
+path = "fuzz_targets/cosave_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "patch_eval"
+path = "fuzz_targets/patch_eval.rs"
+test = false
+doc = false
+bench = false

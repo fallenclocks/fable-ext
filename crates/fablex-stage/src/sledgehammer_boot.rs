@@ -55,10 +55,42 @@ const BOOT_PATH_ENV: &str = "FABLEX_PROXY_BOOT";
 /// The staged boot of this process, once `[core] runtime = "sledgehammer"` has booted.
 static BOOT: Mutex<Option<Arc<StagedBoot<FablexFramework>>>> = Mutex::new(None);
 
-/// Set while the `ExitProcess` hook drives `StagedBoot::shutdown()` so `FablexFramework::shutdown`
-/// runs the lightweight process-exit path (`#272`: flush saves/logs, no unhooking or DLL unload)
-/// instead of full in-process teardown.
+/// Set while the `ExitProcess` hook drives `StagedBoot::on_process_exit()` so
+/// `FablexFramework::shutdown` runs the lightweight process-exit path (`#272`: flush
+/// saves/logs, no unhooking or DLL unload) instead of full in-process teardown.
 static PROCESS_EXITING: AtomicBool = AtomicBool::new(false);
+
+/// Set across `boot.stage1()` when `TickSource::GameUpdate` triggers Stage 1 so the
+/// `FX-I003` log records `"game_update"` (matching the `fablex` runtime) instead of
+/// `"explicit"`.
+static STAGE1_GAME_UPDATE_TRIGGER: AtomicBool = AtomicBool::new(false);
+
+/// RAII guard that sets a process-wide boolean flag for the current scope and always
+/// clears it on drop (including unwind).
+struct AtomicFlagGuard(&'static AtomicBool);
+
+impl AtomicFlagGuard {
+    fn enter(flag: &'static AtomicBool) -> Self {
+        flag.store(true, Ordering::Release);
+        Self(flag)
+    }
+}
+
+impl Drop for AtomicFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Resolves the Stage 1 trigger label logged in `FX-I003`, honouring the `GameUpdate`
+/// override when Stage 1 was triggered by `TickSource::GameUpdate`.
+fn resolve_stage1_trigger_label(trigger: Stage1Trigger) -> &'static str {
+    if STAGE1_GAME_UPDATE_TRIGGER.swap(false, Ordering::AcqRel) {
+        crate::boot::TickSource::GameUpdate.as_str()
+    } else {
+        trigger.id()
+    }
+}
 
 fn boot_slot() -> MutexGuard<'static, Option<Arc<StagedBoot<FablexFramework>>>> {
     BOOT.lock().unwrap_or_else(|e| e.into_inner())
@@ -116,12 +148,13 @@ pub(crate) fn stage0(mods_dir: PathBuf) -> Result<(), String> {
     })));
     let weak_exit = Arc::downgrade(&boot);
     frame::set_exit_callback(Some(Arc::new(move || {
-        // #272: transition StagedBoot to NotBooted and run process_exit_locked (apply queued
-        // saves, dispatch on_shutdown, flush logs/co-saves, skip unhooking and plugin unloading).
+        // #272: transition StagedBoot to NotBooted using its bounded ExitProcess lock wait
+        // (`on_process_exit`, max 2 s) so a stalled frame thread cannot deadlock process exit,
+        // then run `process_exit_locked` (apply queued saves, dispatch on_shutdown, flush
+        // logs/co-saves, skip unhooking and plugin unloading).
         if let Some(boot) = weak_exit.upgrade() {
-            PROCESS_EXITING.store(true, Ordering::Release);
-            boot.shutdown();
-            PROCESS_EXITING.store(false, Ordering::Release);
+            let _guard = AtomicFlagGuard::enter(&PROCESS_EXITING);
+            boot.on_process_exit();
         } else {
             let _ = runtime::process_exit_locked();
         }
@@ -147,6 +180,7 @@ pub(crate) fn on_source_tick(source: crate::boot::TickSource, dt_seconds: f32) -
         }
         crate::boot::TickSource::GameUpdate => {
             if boot.stage() == BootStage::Stage0 {
+                let _guard = AtomicFlagGuard::enter(&STAGE1_GAME_UPDATE_TRIGGER);
                 let _ = boot.stage1();
             }
             let _ = boot.tick(dt_seconds);
@@ -359,7 +393,7 @@ impl Framework for FablexFramework {
     fn stage1(&mut self, trigger: Stage1Trigger) {
         let mut slot = runtime::lock_runtime();
         if let Some(rt) = slot.as_mut() {
-            runtime::boot_stage1_locked(rt, trigger.id());
+            runtime::boot_stage1_locked(rt, resolve_stage1_trigger_label(trigger));
         }
     }
 
@@ -529,5 +563,37 @@ mod tests {
         assert!(p.policy.recon_enabled);
         assert!(p.policy.allow_store_build);
         assert_eq!(p.read_kill_switch(), Some(ShKillSwitch::Config));
+    }
+
+    #[test]
+    fn game_update_trigger_override_maps_to_game_update_and_resets() {
+        assert_eq!(
+            resolve_stage1_trigger_label(Stage1Trigger::Present),
+            "present"
+        );
+        assert_eq!(
+            resolve_stage1_trigger_label(Stage1Trigger::Explicit),
+            "explicit"
+        );
+        {
+            let _guard = AtomicFlagGuard::enter(&STAGE1_GAME_UPDATE_TRIGGER);
+            assert_eq!(
+                resolve_stage1_trigger_label(Stage1Trigger::Explicit),
+                "game_update"
+            );
+            // Consumed once; subsequent calls fall back to the raw trigger id.
+            assert_eq!(
+                resolve_stage1_trigger_label(Stage1Trigger::Explicit),
+                "explicit"
+            );
+        }
+        assert!(!STAGE1_GAME_UPDATE_TRIGGER.load(Ordering::Acquire));
+
+        // Guard resets even if stage1 never consumed the flag (e.g., gate refused or panic).
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = AtomicFlagGuard::enter(&STAGE1_GAME_UPDATE_TRIGGER);
+            panic!("simulated stage1 failure");
+        });
+        assert!(!STAGE1_GAME_UPDATE_TRIGGER.load(Ordering::Acquire));
     }
 }

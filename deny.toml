@@ -1,9 +1,16 @@
-# cargo-deny configuration: run `cargo deny check licenses bans sources`.
-# CI fails if a dependency uses a license that is not listed here, so a
-# copyleft or unknown license can't slip into the release binaries.
+# cargo-deny configuration: run `cargo deny check advisories licenses bans sources`.
+# CI fails on RustSec vulnerability advisories, unapproved licenses, or unknown sources
+# so compromised or copyleft dependencies cannot slip into the release binaries.
 
 [graph]
 all-features = true
+
+[advisories]
+# All RustSec vulnerability advisories fail CI automatically.
+unmaintained = "workspace"
+unsound = "workspace"
+yanked = "warn"
+ignore = []
 
 [licenses]
 # Licenses compatible with shipping FableExt under MPL-2.0 (core) and MIT (SDK).

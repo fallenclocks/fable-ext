@@ -25,8 +25,10 @@ of FableExt keep their licenses.
 
 MPL-2.0 (LICENSE-MPL-2.0): everything else, including the runtime
 (version.dll / winhttp.dll proxy, fablex_core.dll, crash watcher), the
-address library, script host, asset staging, the fablex CLI and the
-Mod Organizer 2 plugin.
+internal bridge traits (`crates/fablex-bridge-api/`, which is only used
+for in-workspace and mock-host testing — mods link against the MIT
+`fablex-abi` and `fablex-sdk` crates instead), the address library,
+script host, asset staging, the fablex CLI and the Mod Organizer 2 plugin.
 
 What the MPL-2.0 means in practice:
   - Mods that load into FableExt, call its API or use the SDK are separate

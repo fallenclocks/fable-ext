@@ -81,13 +81,40 @@ pub(super) fn check_id_table(
         source.label()
     );
     let mut extra_details = vec![using];
-    // Parts of a table from a newer FableExt that this build left out.
+    let mut extra_fixes = Vec::new();
+    let mut invalid_sig = false;
+    // Parts of a table from a newer FableExt that this build left out, plus Ed25519 signature state.
     if let Some(chosen) = selection.chosen() {
+        match &chosen.signature {
+            fablex_addrlib::SignatureStatus::Verified { key_fingerprint } => {
+                extra_details.push(format!(
+                    "_bin/{}: Ed25519 signature verified (trusted key {key_fingerprint}).",
+                    source.file_name()
+                ));
+            }
+            fablex_addrlib::SignatureStatus::Invalid(reason) => {
+                invalid_sig = true;
+                extra_details.push(format!(
+                    "_bin/{}: detached Ed25519 signature check FAILED ({reason}).",
+                    source.file_name()
+                ));
+                extra_fixes.push(format!(
+                    "Re-download _bin/{} and its .sig file from the official FableExt release and verify SHA256SUMS.txt.",
+                    source.file_name()
+                ));
+            }
+            fablex_addrlib::SignatureStatus::UnverifiedNoTrustedKeys => {
+                extra_details.push(format!(
+                    "_bin/{}: detached .sig file present (no pinned release public keys configured in this build).",
+                    source.file_name()
+                ));
+            }
+            fablex_addrlib::SignatureStatus::Unsigned => {}
+        }
         for line in chosen.notes.log_lines() {
             extra_details.push(format!("_bin/{}: {line}", source.file_name()));
         }
     }
-    let mut extra_fixes = Vec::new();
     for (cand, older) in selection.superseded() {
         if cand.source == TableSource::Standalone {
             extra_details.push(format!(
@@ -115,7 +142,9 @@ pub(super) fn check_id_table(
         for f in &extra_fixes {
             c = c.fix(f.clone());
         }
-        if damaged && c.status == Status::Ok {
+        if invalid_sig {
+            c.status = Status::Fail;
+        } else if damaged && c.status == Status::Ok {
             c.status = Status::Warn;
         }
         c

@@ -1298,6 +1298,21 @@ pub enum AddrlibCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Verify a detached Ed25519 signature sidecar (`<table_path>.sig`) for an ID table.
+    VerifySig {
+        /// Path to `fablex-ids.json` (or `fablex-ids.bundled.json`).
+        #[arg(long)]
+        table: PathBuf,
+        /// Optional path to the detached `.sig` file (defaults to `<table_path>.sig`).
+        #[arg(long)]
+        sig: Option<PathBuf>,
+        /// Optional 64-hex Ed25519 public key to verify against (in addition to configured keys).
+        #[arg(long)]
+        pubkey: Option<String>,
+        /// Emit JSON verification output.
+        #[arg(long)]
+        json: bool,
+    },
     /// Write a local-only ID table for a stand-in test game (for the in-game
     /// self-test): its entry point as `selftest.entry_by_offset` (stored offset) and
     /// `selftest.entry_by_signature` (signature scan). The table holds a short byte

@@ -209,11 +209,46 @@ def pdb_file_signature(data: bytes) -> PdbSignature | None:
     return PdbSignature(guid=guid, age=age)
 
 
+def pe64_has_version_info(data: bytes) -> bool:
+    """Return ``True`` when the PE32+ image embeds an ``RT_VERSION`` (type 16) resource."""
+    layout = _parse_pe64_layout(data)
+    if layout is None:
+        return False
+    opt_off, num_rva, sections = layout
+    if num_rva <= 2:
+        return False
+    dd_off = opt_off + 112 + 2 * 8  # DataDirectory[2] = Resource Table
+    if dd_off + 8 > len(data):
+        return False
+    rsrc_rva, rsrc_size = struct.unpack_from("<II", data, dd_off)
+    if rsrc_rva == 0 or rsrc_size < 16:
+        return False
+    rsrc_off = _rva_to_offset(rsrc_rva, sections)
+    if rsrc_off is None or rsrc_off + 16 > len(data):
+        return False
+    num_named, num_id = struct.unpack_from("<HH", data, rsrc_off + 12)
+    # ID entries immediately follow named entries in IMAGE_RESOURCE_DIRECTORY.
+    entry_start = rsrc_off + 16 + num_named * 8
+    for i in range(num_id):
+        off = entry_start + i * 8
+        if off + 8 > len(data):
+            break
+        res_id, _data_off = struct.unpack_from("<II", data, off)
+        if res_id == 16:  # RT_VERSION
+            return True
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("paths", nargs="+", type=Path, help="PE64 binaries (.dll/.exe) to inspect")
     ap.add_argument("--require-pdb", action="store_true", help="Also require a matching adjacent or --pdb-dir .pdb")
     ap.add_argument("--pdb-dir", type=Path, help="Directory to search for matching .pdb files")
+    ap.add_argument(
+        "--require-versioninfo",
+        action="store_true",
+        help="Require an embedded Win32 RT_VERSION (VERSIONINFO) resource in each PE64 binary",
+    )
     args = ap.parse_args(argv)
 
     pdb_index: dict[bytes, tuple[Path, PdbSignature]] = {}
@@ -247,6 +282,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             imports = pe64_imports(data)
             print(f"ok    {path.name}: {len(imports)} DLL import(s), no dynamic VC++ runtime")
+        if args.require_versioninfo:
+            if pe64_has_version_info(data):
+                print(f"ok    {path.name}: embedded PE RT_VERSION metadata present")
+            else:
+                print(f"FAIL  {path}: missing embedded Win32 VERSIONINFO resource (RT_VERSION)", file=sys.stderr)
+                failures += 1
         if args.require_pdb:
             pe_sig = pe64_pdb_signature(data)
             if pe_sig is None:
