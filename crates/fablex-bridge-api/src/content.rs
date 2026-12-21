@@ -290,7 +290,7 @@ mod mock_content {
     use crate::error::{BridgeError, BridgeResult};
     use crate::gameplay::InMemoryGameplayBridge;
 
-    /// Recording [`ContentBridge`] for tests and the mock game. It also makes the attached
+    /// Recording [`super::ContentBridge`] for tests and the mock game. It also makes the attached
     /// [`InMemoryGameplayBridge`] (if any) know the new IDs, so `fablex.inventory.add_item` works
     /// on them.
     #[derive(Debug, Default)]
@@ -306,7 +306,7 @@ mod mock_content {
             Self::default()
         }
 
-        /// Makes [`ContentBridge::register_items`] refuse `id` (to test partial failure).
+        /// Makes [`super::ContentBridge::register_items`] refuse `id` (to test partial failure).
         pub fn refuse(&self, id: &str) {
             self.refuse
                 .write()
