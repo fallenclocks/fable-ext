@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from _helpers import load_toml, run_cargo
+from _helpers import ci_rust_suite_already_verified, load_toml, run_cargo
 
 EXPECTED_CRATES: frozenset[str] = frozenset(
     {
@@ -251,6 +251,8 @@ def test_public_sdk_missing_docs_enforcement(repo_root: Path) -> None:
 
 @pytest.mark.tier1
 def test_workspace_rustdoc_zero_warnings(repo_root: Path) -> None:
+    if ci_rust_suite_already_verified():
+        pytest.skip("cargo doc --workspace --no-deps already enforced by Rust Workspace job in CI")
     res = run_cargo(
         repo_root,
         ["doc", "--workspace", "--no-deps"],

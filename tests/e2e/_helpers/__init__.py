@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from _helpers.cli_runner import (
     CmdResult,
+    ci_rust_suite_already_verified,
     compile_c_probe,
     find_tool,
     get_cargo_metadata,
@@ -146,6 +147,7 @@ __all__ = [
     "assert_valid_schema",
     "build_file_tree",
     "build_synthetic_pe64_dll",
+    "ci_rust_suite_already_verified",
     "collect_local_refs",
     "compile_c_probe",
     "discover_repo_fixtures",

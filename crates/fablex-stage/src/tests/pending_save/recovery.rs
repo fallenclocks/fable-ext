@@ -21,6 +21,9 @@ fn boot(mods: &Path, core: &str, mode: &str, config: &str) {
         mods.join("_config/fablex.toml"),
         format!("[core]\nruntime = '{core}'\n[boot]\nstage1_fallback_seconds = 0\nsafe_mode = '{safe_mode}'\n[lifecycle]\nsave_dir = '{}'\n{config}\n",saves.display()),
     ).unwrap();
+    let _ = forzatech_bridge::build_id::probe_current_process(Some(
+        &mods.join("_runtime").join("cache"),
+    ));
     bootstrap_runtime_with_dir(Some(mods)).unwrap();
     if mode == "off" {
         // Completed healthy frames distinguish a clean launch from a boot loop.

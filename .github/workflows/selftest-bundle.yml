@@ -24,6 +24,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   changes:
@@ -87,19 +88,22 @@ jobs:
 
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@v2
+        with:
+          key: selftest-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build release binaries
         shell: pwsh
+        env:
+          # Self-test bundles use parallel codegen without thin-LTO so PR and main runs share
+          # the same warm dependency cache; tagged release artifacts in release.yml keep full LTO.
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         run: |
           $ErrorActionPreference = "Stop"
-          cargo build --release --locked -p fablex-proxy
-          if ($LASTEXITCODE -ne 0) { throw "fablex-proxy build failed" }
-          Copy-Item target/release/fablex_proxy.dll target/release/version.dll -Force
-          # Sledgehammer's proxy for the `[core] runtime = "sledgehammer"` runs (the gate).
-          cargo build --release --locked -p fablex-proxy-sledgehammer
-          if ($LASTEXITCODE -ne 0) { throw "fablex-proxy-sledgehammer build failed" }
-          cargo build --release --locked -p fablex-stage -p fablex-cli -p fablex-selftest-native -p dummy-dx12-host
+          cargo build --release --locked -p fablex-proxy -p fablex-proxy-sledgehammer -p fablex-stage -p fablex-cli -p fablex-selftest-native -p dummy-dx12-host
           if ($LASTEXITCODE -ne 0) { throw "release build failed" }
+          Copy-Item target/release/fablex_proxy.dll target/release/version.dll -Force
 
       - name: Verify static VC runtime imports & matching PDBs (#275, #278)
         shell: pwsh

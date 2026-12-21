@@ -491,7 +491,9 @@ impl VfsOverrideTable {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
-            .unwrap_or_else(|| std::env::temp_dir().join("fablex_vfs_cache"));
+            .unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("fablex_vfs_cache_{}", std::process::id()))
+            });
         fs::create_dir_all(&base_dir).map_err(|e| BridgeError::MountFailed {
             vpath: key.to_string(),
             reason: format!("failed creating VFS cache dir {}: {e}", base_dir.display()),

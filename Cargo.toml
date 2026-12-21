@@ -107,9 +107,15 @@ unused_workspace_dependencies = "allow"
 [profile.dev]
 panic = "unwind"
 
-# The build-identity probe SHA-256s the running executable. Under tests that executable is a
-# ~130 MB debug test binary, and unoptimised sha2 spends ~3 s per runtime boot hashing it.
-# Optimising only the hashing crates keeps debug builds debuggable and cuts that to well under 0.1 s.
+# Drop full DWARF/PDB debuginfo from third-party dependencies in dev/test builds.
+# Keeps workspace crates debuggable locally while shrinking test binaries, MSVC link times,
+# and CI Rust caches dramatically.
+[profile.dev.package."*"]
+debug = 0
+
+# The build-identity probe SHA-256s and scans the running executable. Under tests that binary
+# is large, and unoptimised hashing/scanning spends ~2-3 s per runtime boot. Optimising the
+# hashing crates and sledgehammer-rt keeps debug builds fast and cuts boot probes to <0.05 s.
 [profile.dev.package.sha2]
 opt-level = 3
 
@@ -118,6 +124,9 @@ opt-level = 3
 
 [profile.dev.package.block-buffer]
 opt-level = 3
+
+[profile.dev.package.sledgehammer-rt]
+opt-level = 2
 
 [profile.dev-fast]
 inherits = "release"

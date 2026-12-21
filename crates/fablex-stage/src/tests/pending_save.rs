@@ -105,6 +105,9 @@ fn run_cases(core: &'static str, cases: &[fn(Fixture)]) {
         );
         let _ = shutdown_runtime();
         let _ = crate::lifecycle::drain_events();
+        let _ = forzatech_bridge::build_id::probe_current_process(Some(
+            &mods.join("_runtime").join("cache"),
+        ));
         bootstrap_runtime_with_dir(Some(&mods)).unwrap();
         assert_running_core(core);
         let inventory = Arc::new(Inventory::default());
@@ -270,6 +273,9 @@ fn check_disabled_save_owners(core: &str) {
     let inventory = Arc::new(Inventory::default());
     let boot = || {
         let _ = shutdown_runtime();
+        let _ = forzatech_bridge::build_id::probe_current_process(Some(
+            &mods.join("_runtime").join("cache"),
+        ));
         bootstrap_runtime_with_dir(Some(&mods)).unwrap();
         assert_running_core(core);
         runtime::lock_runtime().as_mut().unwrap().test_persistence = Some(inventory.clone());
@@ -429,6 +435,9 @@ fn loose_root_manifest_cannot_expire_a_hidden_disabled_owner() {
                     fs::rename(&nested, mods.join("loose")).unwrap();
                 }
                 let _ = shutdown_runtime();
+                let _ = forzatech_bridge::build_id::probe_current_process(Some(
+                    &mods.join("_runtime").join("cache"),
+                ));
                 bootstrap_runtime_with_dir(Some(&mods)).unwrap();
                 assert_running_core(core);
                 notify_game_loaded(&save).unwrap();
@@ -489,6 +498,9 @@ fn incomplete_discovery_defers_only_inactive_owner_cleanup() {
                     fs::remove_dir(&manifest).unwrap();
                 }
                 let _ = shutdown_runtime();
+                let _ = forzatech_bridge::build_id::probe_current_process(Some(
+                    &mods.join("_runtime").join("cache"),
+                ));
                 bootstrap_runtime_with_dir(Some(&mods)).unwrap();
                 assert_running_core(core);
                 notify_game_loaded(&save).unwrap();

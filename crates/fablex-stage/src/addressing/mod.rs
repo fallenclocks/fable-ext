@@ -1387,7 +1387,7 @@ pub fn boot_for_runtime(
     // The EXE hash selects stored offsets and the scan cache. Fill it in here when
     // the bridge does not report one, so neither is skipped in the real game.
     if image.is_some() && build.exe_sha256.is_none() {
-        match std::env::current_exe().and_then(|exe| file_sha256(&exe)) {
+        match forzatech_bridge::build_id::current_exe_sha256() {
             Ok(sha) => build.exe_sha256 = Some(sha),
             Err(e) => hash_log = Some(format!("could not hash the game EXE: {e}")),
         }
