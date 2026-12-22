@@ -37,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::AddrlibError;
+use crate::gameplay::GameplayBindings;
 use crate::sig::{Signature, MAX_FIELD_OFFSET};
 use fablex_bridge_api::ValueType;
 use sledgehammer_scan::{Anchor, AnchorTable, Rva};
@@ -60,12 +61,13 @@ pub const ID_TABLE_READER_LEVEL: u32 = 2;
 // its signatures, one of which may be the disputed road.
 
 /// Keys of the table object this build knows.
-const TABLE_KEYS: [&str; 6] = [
+const TABLE_KEYS: [&str; 7] = [
     "format",
     "game",
     "table_version",
     "ids",
     "builds",
+    "gameplay",
     "min_reader",
 ];
 /// Keys of one ID this build knows.
@@ -320,6 +322,9 @@ pub struct IdTable {
     /// Known builds keyed by lowercase hex SHA-256 of the game EXE.
     #[serde(default)]
     pub builds: BTreeMap<String, BuildEntry>,
+    /// How the gameplay functions (`fablex.player`, `fablex.inventory`, ...) use the IDs.
+    #[serde(default, skip_serializing_if = "GameplayBindings::is_empty")]
+    pub gameplay: GameplayBindings,
 }
 
 /// What [`IdTable::from_json`] deserializes: the top-level `min_reader` marker and the
@@ -336,6 +341,8 @@ struct RawTable {
     ids: BTreeMap<String, IdEntry>,
     #[serde(default)]
     builds: BTreeMap<String, BuildEntry>,
+    #[serde(default)]
+    gameplay: GameplayBindings,
 }
 
 /// What [`IdTable::from_json_tolerant`] left out of a table it accepted.
@@ -354,6 +361,8 @@ pub struct TableReadReport {
     pub skipped_builds: BTreeMap<String, String>,
     /// Stored offsets left out, by build: `<id>: <reason>`.
     pub dropped_offsets: BTreeMap<String, Vec<String>>,
+    /// Gameplay recipes left out, by key (`functions.player.set_health`), with the reason.
+    pub skipped_gameplay: BTreeMap<String, String>,
     /// Keys this build does not know and ignored (`<key>`, `ids.*.<key>`, `builds.*.<key>`).
     pub ignored_keys: BTreeSet<String>,
 }
@@ -366,6 +375,7 @@ impl TableReadReport {
             && self.dropped_signatures.is_empty()
             && self.skipped_builds.is_empty()
             && self.dropped_offsets.is_empty()
+            && self.skipped_gameplay.is_empty()
             && self.ignored_keys.is_empty()
     }
 
@@ -405,6 +415,13 @@ impl TableReadReport {
             out.push(format!(
                 "stored offsets were left out for {} build(s)",
                 self.dropped_offsets.len()
+            ));
+        }
+        if !self.skipped_gameplay.is_empty() {
+            out.push(format!(
+                "{} gameplay recipe(s) could not be used and are off: {}",
+                self.skipped_gameplay.len(),
+                named(self.skipped_gameplay.keys())
             ));
         }
         if !self.ignored_keys.is_empty() {
@@ -452,6 +469,7 @@ impl IdTable {
             table_version: 1,
             ids: BTreeMap::new(),
             builds: BTreeMap::new(),
+            gameplay: GameplayBindings::default(),
         }
     }
 
@@ -477,6 +495,7 @@ impl IdTable {
             table_version,
             ids,
             builds,
+            gameplay,
         } = raw;
         let table = Self {
             format,
@@ -484,6 +503,7 @@ impl IdTable {
             table_version,
             ids,
             builds,
+            gameplay,
         };
         table.validate()?;
         Ok(table)
@@ -508,7 +528,9 @@ impl IdTable {
     ///   `min_reader` is above this build's level;
     /// - an ID whose signatures were all left out stays usable on the builds that store
     ///   an offset for it, and is left out when no build does;
-    /// - a stored offset is left out when its ID is unknown or its value cannot be read.
+    /// - a stored offset is left out when its ID is unknown or its value cannot be read;
+    /// - a gameplay recipe is left out when it cannot be read, breaks a rule, or uses an ID
+    ///   or a recipe that was left out.
     ///
     /// Never write a table read this way back to disk: what it left out would be lost.
     pub fn from_json_tolerant(text: &str) -> Result<(Self, TableReadReport), AddrlibError> {
@@ -610,12 +632,23 @@ impl IdTable {
             build.held.retain(|id| ids.contains_key(id));
         }
 
+        // Read last: a recipe that uses an ID left out above has to go too.
+        let gameplay = match root.get("gameplay") {
+            None | Some(Value::Null) => GameplayBindings::default(),
+            Some(block) => {
+                let (gameplay, skipped) = GameplayBindings::from_value_tolerant(block, &ids);
+                report.skipped_gameplay = skipped;
+                gameplay
+            }
+        };
+
         let table = Self {
             format: ID_TABLE_FORMAT,
             game,
             table_version,
             ids,
             builds,
+            gameplay,
         };
         table.validate_rules(true)?;
         Ok((table, report))
@@ -765,6 +798,9 @@ impl IdTable {
                     ));
                 }
             }
+        }
+        if let Err(why) = self.gameplay.validate(&self.ids) {
+            return bad(why);
         }
         Ok(())
     }

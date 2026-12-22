@@ -89,6 +89,31 @@ local handle = fablex.addr.hook("player.get_health", function(args, original) en
 fablex.addr.unhook(handle)
 ```
 
+## `fablex.addr.call`
+
+```text
+fablex.addr.call(id, ...) -> ok: boolean, result_or_error: any
+```
+
+Calls the game function behind `id` with arguments that match its `prototype` (at most 8). Returns true and the result (nil for a `void` function), or false and an error when the call was not made. Arguments are checked and never rounded; a `ptr` takes an address or nil. Hooks on the function run too. An `int` result is the full 64-bit register, so a 32-bit -1 arrives as 4294967295. The game runs whatever it is given: a stale address or a call at the wrong moment crashes it. Call from a frame or event callback, and read addresses again each time.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `id` | `string` |  |
+| `...` | `any` |  |
+
+**Returns:** `boolean` ok, `any` result_or_error
+
+**Errors:** Raises an error for an ID that is not in the mod's `requires_ids`, or inside a pipeline step that must not change the game. Returns false and an error for an ID that did not resolve, has no `prototype`, or got the wrong arguments.
+
+```lua
+local player = fablex.addr.deref("world.player_singleton")
+if player and player ~= 0 then
+  local ok, err = fablex.addr.call("player.apply_damage", player, 10.0)
+  if not ok then fablex.log.warn(err) end
+end
+```
+
 ## `fablex.addr.field`
 
 ```text

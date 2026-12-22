@@ -185,6 +185,36 @@ pub(crate) unsafe fn call_original_with_frame(
     unsafe { x64_thunk::fablex_call_original_with_frame(original, frame) }
 }
 
+/// Runs the game function at `target` with `frame`, naming `caller` if it crashes.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[allow(unsafe_code)]
+fn call_game_function(caller: &str, target: usize, frame: &mut RawCallFrame) -> Result<(), String> {
+    let caller = std::ffi::CString::new(caller).map_err(|e| e.to_string())?;
+    let status =
+        crate::native_loader::call_closure_seh_guarded(&caller, c"game_function_call", || {
+            // SAFETY: `target` is inside the game's code (`validate_target`), `frame` lives
+            // for the call and was filled from the ID's prototype. That the prototype
+            // matches the real function is the table's promise; nothing here can check it.
+            unsafe { x64_thunk::fablex_call_original_with_frame(target, frame) };
+            0
+        });
+    if status == 0 {
+        Ok(())
+    } else {
+        Err("the call did not finish".to_owned())
+    }
+}
+
+/// There is no game code to run on other platforms.
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn call_game_function(
+    _caller: &str,
+    _target: usize,
+    _frame: &mut RawCallFrame,
+) -> Result<(), String> {
+    Err("this platform has no game code".to_owned())
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[allow(unsafe_code)]
 mod x64_thunk {
@@ -1067,6 +1097,43 @@ impl Addressing for AddressingHost {
 
     fn prototype(&self, id: &str) -> Option<FunctionPrototype> {
         self.prototypes.get(id).cloned()
+    }
+
+    fn call_function(
+        &self,
+        caller: &str,
+        id: &str,
+        args: &[HookArgValue],
+    ) -> Result<HookArgValue, String> {
+        let target = self.resolve_id(id)?;
+        let proto = self.prototypes.get(id).ok_or_else(|| {
+            format!("cannot call '{id}': the ID has no `prototype` in the address table")
+        })?;
+        fablex_addrlib::check_call_args(id, proto, args)?;
+        self.validate_target(target).map_err(|e| e.to_string())?;
+        // FableExt's own lifecycle hooks sit on these (save, load, world loaded, tick), and
+        // running one from a mod would fake a game event.
+        let lifecycle = {
+            let state = self.hooks.lock().unwrap_or_else(|e| e.into_inner());
+            state
+                .native_by_target
+                .get(&target)
+                .and_then(|h| state.by_handle.get(h))
+                .is_some_and(|r| r.mod_id == crate::lifecycle::LIFECYCLE_OWNER)
+        };
+        if lifecycle {
+            return Err(format!(
+                "cannot call '{id}': FableExt uses this function for its own events"
+            ));
+        }
+        // No lock is held from here on: the function may be hooked, and a hook may call
+        // back into this host.
+        let _nested = fablex_addrlib::NestedCall::enter(id)?;
+        let mut frame = RawCallFrame::default();
+        frame.encode_args(proto, args);
+        call_game_function(caller, target as usize, &mut frame)
+            .map_err(|why| format!("cannot call '{id}': {why}"))?;
+        Ok(frame.decode_return(proto))
     }
 
     fn hook_native(

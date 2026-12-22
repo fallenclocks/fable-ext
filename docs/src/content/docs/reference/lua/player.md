@@ -12,10 +12,14 @@ The player character, for cheat and balance mods. Call `is_available()` first: u
 ## `fablex.player.is_available`
 
 ```text
-fablex.player.is_available() -> boolean
+fablex.player.is_available(name?) -> boolean
 ```
 
-Whether gameplay functions are mapped for the running game build.
+Whether the running game build has any of these functions, or the one called `name` (such as `"set_health"`). A build can have some and not others.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `name` | `string` | optional |
 
 **Returns:** `boolean`
 
@@ -24,6 +28,7 @@ if not fablex.player.is_available() then
   fablex.log.warn("cheats are not available on this game build yet")
   return
 end
+if fablex.player.is_available("set_god_mode") then fablex.player.set_god_mode(true) end
 ```
 
 ## `fablex.player.get_health`

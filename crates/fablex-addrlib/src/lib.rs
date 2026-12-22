@@ -34,6 +34,7 @@
 
 pub mod error;
 pub mod explore;
+pub mod gameplay;
 pub mod host;
 pub mod installed;
 pub mod mockworld;
@@ -66,9 +67,13 @@ pub const CRATE_NAME: &str = "fablex-addrlib";
 
 pub use error::{AddrlibError, SigError};
 pub use explore::{mock_explorer, Catalog, CatalogExplorer};
+pub use gameplay::{
+    CallArg, CallRecipe, FieldRecipe, GameplayBindings, GameplayIdBinding, GameplayRecipe, RawId,
+    TableGameplay, GAMEPLAY_CALLER,
+};
 pub use host::{
-    read_field, write_field, Addressing, FieldRef, HookArgValue, HookError, RawCallFrame,
-    ScriptHookInstall, ScriptedHookFn,
+    check_call_args, read_field, write_field, Addressing, FieldRef, HookArgValue, HookError,
+    NestedCall, RawCallFrame, ScriptHookInstall, ScriptedHookFn, MAX_NESTED_CALLS,
 };
 pub use installed::{
     select_installed_table, TableCandidate, TableSelection, TableSource, BUNDLED_ID_TABLE_FILE,

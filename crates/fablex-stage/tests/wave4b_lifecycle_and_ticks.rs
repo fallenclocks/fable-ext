@@ -252,6 +252,7 @@ fn run_single_save_case(with_save_dir: bool) {
         table_version: 1,
         ids,
         builds: BTreeMap::new(),
+        gameplay: Default::default(),
     };
     let mut resolved = BTreeMap::new();
     resolved.insert(

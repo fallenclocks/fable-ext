@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use fablex_bridge_api::{
     BridgeError, BridgeResult, BytePattern, CallbackFn, CallbackHandle, EngineBridge,
-    FableRpgBridge, FableUiBridge, GameBuildInfo, HookContext, HookControl, HookPoint,
-    OverlayUiRegistry, OverrideHandle, OverrideSource, VPath,
+    FableRpgBridge, FableUiBridge, GameBuildInfo, GameplayBridge, HookContext, HookControl,
+    HookPoint, OverlayUiRegistry, OverrideHandle, OverrideSource, VPath,
 };
 
 use crate::config::{emit_safe_mode_fx_e310, BridgeConfig};
@@ -18,6 +18,15 @@ use crate::vfs::VfsOverrideTable;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 use crate::win32::WindowsRuntime;
+
+/// The gameplay functions given to [`ForzaTechBridge::install_gameplay`].
+struct InstalledGameplay(Box<dyn GameplayBridge>);
+
+impl std::fmt::Debug for InstalledGameplay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("InstalledGameplay")
+    }
+}
 
 /// Live ForzaTech runtime bridge implementing [`EngineBridge`] and [`FableRpgBridge`].
 ///
@@ -29,7 +38,8 @@ use crate::win32::WindowsRuntime;
 ///
 /// This bridge never wraps `MockEngineBridge`. Game-side RPG domains (character, economy,
 /// combat, ...) report unavailable until they are implemented and verified against a real
-/// build; only the host-owned overlay UI registry is exposed.
+/// build; only the host-owned overlay UI registry is exposed. Gameplay functions are
+/// available when the ID table has recipes for them ([`ForzaTechBridge::install_gameplay`]).
 #[derive(Debug)]
 pub struct ForzaTechBridge {
     config: BridgeConfig,
@@ -40,6 +50,8 @@ pub struct ForzaTechBridge {
     recon: Arc<ReconLogger>,
     multiplexers: Mutex<HashMap<HookPoint, Arc<HookMultiplexer<CallbackFn>>>>,
     next_callback_id: AtomicU64,
+    /// Set once per bridge, when the ID table has gameplay recipes that work on this build.
+    gameplay: std::sync::OnceLock<InstalledGameplay>,
     #[cfg(all(windows, target_arch = "x86_64"))]
     win32: Option<WindowsRuntime>,
 }
@@ -84,9 +96,17 @@ impl ForzaTechBridge {
             recon,
             multiplexers: Mutex::new(HashMap::new()),
             next_callback_id: AtomicU64::new(1),
+            gameplay: std::sync::OnceLock::new(),
             #[cfg(all(windows, target_arch = "x86_64"))]
             win32,
         }
+    }
+
+    /// Installs the gameplay functions this build has, so [`EngineBridge::query_gameplay`]
+    /// returns them. They come from the ID table, which is read after the bridge exists.
+    /// Returns `false`, changing nothing, when they were already installed.
+    pub fn install_gameplay(&self, gameplay: Box<dyn GameplayBridge>) -> bool {
+        self.gameplay.set(InstalledGameplay(gameplay)).is_ok()
     }
 
     /// Returns the active [`BridgeConfig`].
@@ -295,6 +315,10 @@ impl EngineBridge for ForzaTechBridge {
             kind: "CallbackHandle",
             handle: handle.raw(),
         })
+    }
+
+    fn query_gameplay(&self) -> Option<&dyn GameplayBridge> {
+        self.gameplay.get().map(|g| g.0.as_ref())
     }
 
     fn query_rpg_domain(&self) -> Option<&dyn FableRpgBridge> {

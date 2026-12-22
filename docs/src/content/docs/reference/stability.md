@@ -58,7 +58,7 @@ Nothing is deprecated today.
 
 FableExt does not change shape because of a game patch. Instead, availability changes:
 
-- **Gameplay functions report unavailable.** `fablex.player.is_available()` (and the same on `inventory` and `stats`) returns `false` when the game code it needs could not be found on the new build, until a new ID table covers it. The functions still exist and still take the same arguments; call `is_available()` first and do nothing when it is `false`.
+- **Gameplay functions report unavailable.** `fablex.player.is_available()` (and the same on `inventory` and `stats`) returns `false` when the game code it needs could not be found on the new build, until a new ID table covers it. A build can lose some functions and keep others: `is_available("set_health")` asks for one. The functions still exist and still take the same arguments; call `is_available()` first and do nothing when it is `false`.
 - **Only mods that need a missing ID are paused.** A mod that lists an ID in `requires_ids` that does not resolve on the new build is disabled with `FX-E304`. Every other mod keeps loading. See [Address Library](/reference/address-library/).
 - **The fix is a new ID table, not a new mod.** Most patches only need a refreshed ID table. Mods do not need to be rebuilt for a game patch (a FableExt update that drops the plugin's ABI version from its supported range is different: see `FX-E108` above).
 

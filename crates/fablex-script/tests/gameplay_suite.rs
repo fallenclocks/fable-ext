@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use fablex_bridge_api::{
     BridgeError, BridgeResult, BytePattern, CallbackFn, CallbackHandle, EngineBridge,
-    FableRpgBridge, GameBuildInfo, GameplayBridge, HookPoint, InMemoryGameplayBridge,
+    FableRpgBridge, GameBuildInfo, GameplayBridge, GameplayOp, HookPoint, InMemoryGameplayBridge,
     MockEngineBridge, OverrideHandle, OverrideSource, VPath,
 };
 use fablex_scene::ErrorCode;
@@ -552,6 +552,9 @@ fn unmapped<T>(feature: &'static str) -> BridgeResult<T> {
 }
 
 impl GameplayBridge for PlayerOnlyGameplay {
+    fn supports(&self, op: GameplayOp) -> bool {
+        op.as_str().starts_with("player.") && !op.as_str().ends_with("god_mode")
+    }
     fn player_health(&self) -> BridgeResult<f64> {
         match self.health {
             HealthAccess::InMemory => self.state.player_health(),
@@ -1000,4 +1003,31 @@ fn reload_replaces_a_mods_cheats_instead_of_stacking_them() {
         bridge.mock_gameplay().unwrap().damage_multiplier().unwrap(),
         2.0
     );
+}
+
+#[test]
+fn is_available_answers_for_one_function() {
+    let host = read_only_host(Some(50.0));
+    host.load_inline_mod("cheats", "scripts/main.lua", "", None, None)
+        .unwrap();
+    let out = eval(
+        &host,
+        r#"return {
+            fablex.player.is_available(), fablex.player.is_available("set_health"),
+            fablex.player.is_available("set_god_mode"), fablex.inventory.is_available(),
+            fablex.inventory.is_available("add_item"), fablex.stats.is_available("get"),
+        }"#,
+    );
+    assert_eq!(out, json!([true, true, false, false, false, false]));
+    let err = lua_error(&host, r#"fablex.player.is_available("fly")"#);
+    assert!(
+        err.contains("unknown function 'fly'") && err.contains("set_health"),
+        "{err}"
+    );
+
+    // Every name the bridge API knows is a function mods can really call.
+    for op in GameplayOp::ALL {
+        let kind = eval(&host, &format!("return type(fablex.{})", op.as_str()));
+        assert_eq!(kind, json!("function"), "{}", op.as_str());
+    }
 }

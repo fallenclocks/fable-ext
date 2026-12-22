@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use fablex_abi::{FABLEX_ABI_MAJOR, FABLEX_ABI_MINOR};
 use fablex_addrlib::{
-    Addressing, FunctionPrototype, HookArgValue, HookError, ParamType, ReturnType,
-    ScriptHookInstall, ScriptedHookFn,
+    check_call_args, Addressing, FunctionPrototype, HookArgValue, HookError, NestedCall, ParamType,
+    ReturnType, ScriptHookInstall, ScriptedHookFn, MAX_NESTED_CALLS,
 };
 use fablex_scene::{ModManifest, ResolvedMod};
 use fablex_script::{FrameEvent, FrameSettings, ScriptHost};
@@ -122,6 +122,27 @@ impl Addressing for FakeAddressing {
 
     fn build_info(&self) -> serde_json::Value {
         json!({ "steam_build_id": 42, "table_version": 3, "known_build": true })
+    }
+
+    /// Runs the hooks on the function, as the real call does.
+    fn call_function(
+        &self,
+        caller: &str,
+        id: &str,
+        args: &[HookArgValue],
+    ) -> Result<HookArgValue, String> {
+        check_call_args(id, &self.prototype(id).unwrap(), args)?;
+        if id == "player.get_health" && args[1] == HookArgValue::Int(-1) {
+            return Err(format!("{caller} was refused"));
+        }
+        let _nested = NestedCall::enter(id)?;
+        Ok(self.call(self.resolve_id(id)?, args, &|a| match a {
+            [_, HookArgValue::F32(v)] => HookArgValue::F64(f64::from(*v) * 2.0),
+            [_, HookArgValue::Int(a), HookArgValue::Int(b), HookArgValue::Int(c)] => {
+                HookArgValue::Int(a + b * 10 + c * 100)
+            }
+            other => panic!("unexpected {other:?}"),
+        }))
     }
 
     fn hook_native(&self, _: &str, _: u64, _: usize) -> Result<(u64, usize), HookError> {
@@ -677,4 +698,93 @@ fn retired_owner_address_hook_cannot_charge_replacement() {
         .frame_stats()
         .iter()
         .any(|s| s.mod_id == "probe" && s.hook_calls == 1));
+}
+
+#[test]
+fn lua_calls_a_game_function_through_its_hooks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = Arc::new(FakeAddressing::default());
+    let host = ScriptHost::with_mock_bridge();
+    host.set_addressing(Some(fake.clone() as Arc<dyn Addressing>));
+    let m = script_mod(
+        tmp.path(),
+        "caller",
+        &[
+            "player.get_health",
+            "player.apply_float_damage",
+            "player.no_proto",
+            "player.too_many_args",
+            "player.gone",
+        ],
+        r#"
+            local call = fablex.addr.call
+            ints = { call("player.get_health", 0x5000, 1, 2.0, 3) }
+            floats = { call("player.apply_float_damage", nil, 4) }
+            errors = {}
+            for _, args in ipairs({
+                { "player.get_health", 1, 2, 3 },             -- one missing
+                { "player.get_health", 1, 2, 3, 4, 5 },       -- one too many
+                { "player.get_health", 1, 2.5, 3, 4 },        -- would lose the fraction
+                { "player.get_health", 1, true, 3, 4 },       -- wrong type
+                { "player.get_health", 1.5, 2, 3, 4 },        -- not an address
+                { "player.get_health", 1, -1, 3, 4 },         -- the game side says no
+                { "player.no_proto" },
+                { "player.too_many_args", 1, 2, 3, 4, 5, 6, 7, 8, 9 },
+            }) do
+                local ok, err = call(table.unpack(args))
+                errors[#errors + 1] = tostring(ok) .. ": " .. tostring(err)
+            end
+            undeclared_ok, undeclared = pcall(call, "player.apply_damage", 1, 2, 3, 4)
+            -- A hook on the function sees calls too, and may call it again.
+            fablex.addr.hook("player.get_health", function(args, original)
+                if args[2] == 7 then
+                    local _, inner = call("player.get_health", 0, 1, 0, 0)
+                    return original() + inner
+                end
+                return original() + 1000
+            end)
+            hooked = { call("player.get_health", 0, 7, 0, 0) }
+            -- A hook that always calls the function it hooks is stopped, not the game.
+            depth = 0
+            fablex.addr.hook("player.apply_float_damage", function(args, original)
+                depth = depth + 1
+                local ok, err = call("player.apply_float_damage", 0, 1)
+                if not ok then stopped = err end
+                return original()
+            end)
+            looped = { call("player.apply_float_damage", 0, 1) }
+            looped_again = { call("player.apply_float_damage", 0, 1) }
+        "#,
+    );
+    host.load_resolved_mods(&[m], None);
+    let get = |expr: &str| host.eval_json_in_mod("caller", "t", expr).unwrap();
+    assert_eq!(get("return ints"), json!([true, 321]));
+    assert_eq!(get("return floats"), json!([true, 8.0]));
+    assert_eq!(get("return hooked"), json!([true, 7 + 1001]));
+    assert_eq!(get("return undeclared_ok"), json!(false));
+    assert_eq!(get("return looped"), json!([true, 2.0]));
+    assert_eq!(get("return looped_again"), json!([true, 2.0]));
+    assert_eq!(get("return depth"), json!(2 * MAX_NESTED_CALLS));
+    assert!(get("return stopped")
+        .as_str()
+        .unwrap()
+        .contains("inside each other"));
+    let errors = get("return errors");
+    for (got, want) in errors.as_array().unwrap().iter().zip([
+        "argument 4 of 'player.get_health' must be a whole number, not nil",
+        "takes 4 argument(s), got 5",
+        "argument 2 of 'player.get_health' must be a whole number, not 2.5",
+        "argument 2 of 'player.get_health' must be a whole number, not boolean",
+        "argument 1 of 'player.get_health' must be an address or nil",
+        "caller was refused",
+        "no `prototype`",
+        "at most 8",
+    ]) {
+        let got = got.as_str().unwrap();
+        assert!(
+            got.starts_with("false: ") && got.contains(want),
+            "{got}\nwant {want}"
+        );
+    }
+    assert_eq!(errors.as_array().unwrap().len(), 8);
 }

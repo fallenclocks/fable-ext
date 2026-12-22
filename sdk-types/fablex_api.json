@@ -1613,6 +1613,38 @@
       ]
     },
     {
+      "path": "fablex.addr.call",
+      "signature": "fablex.addr.call(id, ...)",
+      "description": "Calls the game function behind `id` with arguments that match its `prototype` (at most 8). Returns true and the result (nil for a `void` function), or false and an error when the call was not made. Arguments are checked and never rounded; a `ptr` takes an address or nil. Hooks on the function run too. An `int` result is the full 64-bit register, so a 32-bit -1 arrives as 4294967295. The game runs whatever it is given: a stale address or a call at the wrong moment crashes it. Call from a frame or event callback, and read addresses again each time.",
+      "stability": "preview",
+      "params": [
+        {
+          "name": "id",
+          "type": "string",
+          "optional": false,
+          "description": ""
+        },
+        {
+          "name": "...",
+          "type": "any",
+          "optional": false,
+          "description": ""
+        }
+      ],
+      "returns": [
+        {
+          "type": "boolean",
+          "name": "ok",
+          "description": ""
+        },
+        {
+          "type": "any",
+          "name": "result_or_error",
+          "description": ""
+        }
+      ]
+    },
+    {
       "path": "fablex.addr.field",
       "signature": "fablex.addr.field(id)",
       "description": "Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches: never hard-code them.",
@@ -2277,10 +2309,17 @@
     },
     {
       "path": "fablex.player.is_available",
-      "signature": "fablex.player.is_available()",
-      "description": "Whether gameplay functions are mapped for the running game build.",
+      "signature": "fablex.player.is_available(name)",
+      "description": "Whether the running game build has any of these functions, or the one called `name` (such as `\"set_health\"`). A build can have some and not others.",
       "stability": "preview",
-      "params": [],
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
       "returns": [
         {
           "type": "boolean",
@@ -2413,10 +2452,17 @@
     },
     {
       "path": "fablex.inventory.is_available",
-      "signature": "fablex.inventory.is_available()",
-      "description": "Whether gameplay functions are mapped for the running game build.",
+      "signature": "fablex.inventory.is_available(name)",
+      "description": "Whether the running game build has any of these functions, or the one called `name` (such as `\"add_item\"`). A build can have some and not others.",
       "stability": "preview",
-      "params": [],
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
       "returns": [
         {
           "type": "boolean",
@@ -2516,10 +2562,17 @@
     },
     {
       "path": "fablex.stats.is_available",
-      "signature": "fablex.stats.is_available()",
-      "description": "Whether gameplay functions are mapped for the running game build.",
+      "signature": "fablex.stats.is_available(name)",
+      "description": "Whether the running game build has any of these functions, or the one called `name` (such as `\"set\"`). A build can have some and not others.",
       "stability": "preview",
-      "params": [],
+      "params": [
+        {
+          "name": "name",
+          "type": "string",
+          "optional": true,
+          "description": ""
+        }
+      ],
       "returns": [
         {
           "type": "boolean",

@@ -194,6 +194,13 @@ mod win_host {
         }
     }
 
+    /// Gives this EXE a function that only returns 1, which `fablex addrlib standin-table`
+    /// looks for and the self-test calls from Lua.
+    #[inline(never)]
+    extern "C" fn returns_one() -> i32 {
+        1
+    }
+
     fn call_targets() -> (u64, u64, f32, i64, f64) {
         let health: extern "C" fn(u64, u64, u64, u64) -> u64 =
             std::hint::black_box(addr_targets::get_health);
@@ -796,6 +803,21 @@ mod win_host {
                         "expected hooked targets (1000, 25, 34.0, 864321, 25.5), got {hooked:?}. Log:\n{log_raw}"
                     ));
                 }
+                // `fablex.addr.call` and a gameplay recipe, called from Lua. Both run the
+                // game function through its hooks, so these are the hooked results. The
+                // recipe's sum is (7,0,0,0,0+1,0+2).
+                let called = "ci_addr_call 864321 34 25.5 refused recipe 210007 false";
+                let mut call_log = String::new();
+                for _ in 0..50 {
+                    call_log = fs::read_to_string(&log_path).unwrap_or_default();
+                    if call_log.contains("ci_addr_call") {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if !call_log.contains(called) {
+                    return Err(format!("expected '{called}' in the log:\n{call_log}"));
+                }
                 // #271: Calling a Lua-hooked function from a worker thread passes straight
                 // through to the original (100) without deadlocking against the frame thread.
                 let worker_health = std::thread::spawn(|| {
@@ -829,6 +851,8 @@ mod win_host {
                 }
             }
             HostMode::SelfTest => {
+                // Keeps the function in the EXE.
+                std::hint::black_box(returns_one as extern "C" fn() -> i32);
                 // The in-game self-test runner: the mods folder (test mods, plan, config)
                 // is staged by CI. Present until the runner writes "done"; CI checks results.
                 let results = args.mods_dir.join("_runtime/selftest/results.jsonl");
@@ -1000,6 +1024,17 @@ fn prepare_addrlib_mods(
                 "signatures": [{ "kind": "pattern", "pattern": "0F 1F 80 58 4C 42 05 E9" }]
             }
         },
+        // `fablex.inventory.get_count` as a call to `sum_six`, with the item's number first.
+        "gameplay": {
+            "functions": {
+                "inventory.get_count": {
+                    "kind": "call",
+                    "function": "dummy.sum_six",
+                    "args": ["item", { "int": 0 }, { "int": 0 }, { "int": 0 }, { "int": 0 }, { "int": 0 }]
+                }
+            },
+            "items": { "fable:ci_item": { "kind": "id", "raw": 7 } }
+        },
         "builds": {}
     });
     write(
@@ -1051,6 +1086,24 @@ fn prepare_addrlib_mods(
             "  return original() + 0.5\n",
             "end)\n",
             "fablex.log.info('ci_addr_lua hooked targets')\n",
+            // Calls from Lua into the same functions. They go through the hooks above, so
+            // the results are the hooked ones; `apply_damage` is hooked by the native mod.
+            "local function call(id, ...)\n",
+            "  local ok, out = fablex.addr.call(id, ...)\n",
+            "  return ok and string.format('%g', out) or 'refused'\n",
+            "end\n",
+            "local done = false\n",
+            "function on_tick()\n",
+            "  if done then return end\n",
+            "  done = true\n",
+            "  fablex.log.info('ci_addr_call '\n",
+            "    .. call('dummy.sum_six', 1, 2, 3, 4, 5, 6)\n",
+            "    .. ' ' .. call('dummy.damage_f32', 0x1005, 50.0)\n",
+            "    .. ' ' .. call('dummy.scale_f64', 10, 2.5)\n",
+            "    .. ' ' .. call('dummy.sum_six', 1, 2.5, 3, 4, 5, 6)\n",
+            "    .. ' recipe ' .. fablex.inventory.get_count('fable:ci_item')\n",
+            "    .. ' ' .. tostring(fablex.inventory.is_available('add_item')))\n",
+            "end\n",
         ),
     )?;
     write(

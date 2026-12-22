@@ -11,7 +11,7 @@ The self-test verifies what FableExt claims inside a real game process: boot, th
 | :--- | :--- | :--- |
 | Runner | `fablex-stage/src/selftest.rs` | Runs inside the shipped `fablex_core.dll`, driven by the runtime tick. Turned on only by `[selftest] enabled = true` in `_config/fablex.toml`. |
 | Test mods | `tests/selftest/mods/` | A Lua mod, a native Tier 3 plugin, a mod that requires a missing address-library ID, and a deliberately broken mod. They report on the `fablex.selftest.result` event topic. |
-| Stand-in ID table | `fablex addrlib standin-table` | Made on the tester's PC from the game EXE: the entry point as one stored-offset ID and one signature-only ID. Never committed. |
+| Stand-in ID table | `fablex addrlib standin-table` | Made on the tester's PC from the game EXE: the entry point as one stored-offset ID and one signature-only ID, plus a function that only returns 1 for the Lua call check. Never committed. |
 | Orchestrator | `scripts/selftest/selftest.ps1` | Checks the PC, installs a scratch copy next to the game EXE, launches, watches, closes, retries once after a crash, removes everything and writes the report. |
 | Game profiles | `scripts/selftest/games/<game>.psd1` | Everything game-specific: EXE path, Steam app ID, launch arguments, other mod tools to refuse, the Game Pass package, crash reporter behavior and watchdog timeouts. `cyberpunk` is confirmed; `fable` holds `TODO` values for day one (see the [Fable Day-One Checklist](/architecture/fable-day-one/)); `rdr2` and `fh6` are the other Sledgehammer gate games, with `TODO` values for their first run. `tests/selftest/profiles.ps1` checks them in CI. |
 | Bundle | `Self-test bundle` workflow | Builds the binaries and test mods into a downloadable zip after running the same self-test in the WARP dummy DX12 host. Runs on every push to `main`, on manual runs, and on pull requests that change an in-game test path (`.github/ingame-test/required-paths.txt`) or the bundle's own scripts and test mods; other pull requests skip it. |
@@ -67,6 +67,7 @@ The Sledgehammer gate runs the self-test and the overlay check in Cyberpunk 2077
 | `boot.stage0`, `boot.build_identity`, `boot.broken_mod_isolated` | PASS | Expected PASS | Expected PASS | Expected PASS |
 | `boot.safety_armed` | PASS | Expected PASS (Story Mode; the gate does not know Rockstar's online anti-cheat, so the run stays offline) | Arms, because the gate does not recognise Playground's anti-cheat. The firewall rule is the real gate | Expected PASS |
 | `addr.*`, `lua.addr`, `native.resolve_unknown`, `native.resolve_id` | PASS | Expected PASS (stand-in table made from the EXE) | Expected PASS (stand-in table) | Stand-in until the Fable ID table exists |
+| `lua.addr_call` | PASS, or SKIP if the EXE has no function that only returns 1 | Same | Same | Same |
 | `native.hook_roundtrip`, `native.hook_outside_exe_refused` | PASS | Expected PASS. Risk: RDR2's code protection may notice a hook on its entry point | Expected PASS. Risk: FH6's anti-tamper may notice it | Expected PASS |
 | `frame.*` | PASS | Expected PASS on DirectX 12 only (the profile refuses Vulkan) | Expected PASS | Expected PASS |
 | `mods.*`, `hotreload.lua`, `lua.*` (but `lua.addr`), `native.handshake`, `native.build_info`, `native.tick`, canaries | PASS (canaries FAIL) | Expected PASS | Expected PASS | Expected PASS |
