@@ -19,6 +19,8 @@ FableExt is before 1.0. Only the latest release gets security fixes; please upda
 
 ## What counts
 
+[What FableExt protects against](https://fablex.dev/architecture/threat-model/) lists each safety promise with the test behind it, what FableExt trusts without checking, and the known gaps.
+
 In scope, for example:
 
 - A Lua mod that escapes the sandbox: reads or writes files outside its own folder and `_config`, runs programs, loads native code, or reaches the network. Files, programs, DLL loading and the network stay closed to every Lua mod.
