@@ -7,7 +7,7 @@ FableExt is a requirement for other mods. It doesn't change the game by itself: 
 
 You need one download from the Nexus page (or [GitHub releases](https://github.com/fallenclocks/fable-ext/releases)): the **FableExt runtime** (`fable-ext-<version>-win64-runtime.zip`). It includes the ID table, the small data file that tells FableExt where things are in your version of the game. With Mod Organizer 2 you also need the **MO2 plugin**, a second small download.
 
-After a game update, a new **ID table** (`fablex-ids-<game build>.zip`) is usually published within a day or two, before the next FableExt release. It's an optional, separate file: install it the same way as FableExt and it overrides the table that came with FableExt. You don't need to remove anything; FableExt always uses the newer table. See [When Fable updates](/getting-started/game-updates/).
+After a game update, a new **ID table** (`fablex-ids-<game build>.zip`) may be published before the next FableExt release. It's an optional, separate file: install it the same way as FableExt and it overrides the table that came with FableExt. You don't need to remove anything; FableExt always uses the newer table. See [When Fable updates](/getting-started/game-updates/).
 
 ## Before you start
 

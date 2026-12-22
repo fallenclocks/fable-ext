@@ -11,7 +11,7 @@ Please report privately, not in a public issue, discussion or Nexus comment:
 
 Only the maintainers see the report. Include what an attacker can do, the FableExt version (`fablex --version`, or the release tag), and steps or a small mod that shows the problem. Please do not attach game files.
 
-We aim to reply within 7 days and to ship a fix, or a clear plan, within 30 days. We will credit you in the release notes unless you would rather stay anonymous. Please give us a chance to release a fix before you publish details.
+We aim to reply within 7 days. We will credit you in the release notes unless you would rather stay anonymous. Please give us a chance to release a fix before you publish details.
 
 ## Supported versions
 
