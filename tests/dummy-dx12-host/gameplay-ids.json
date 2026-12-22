@@ -3,6 +3,24 @@
   "game": "fable",
   "table_version": 1,
   "ids": {
+    "selftest.returns_one": {
+      "kind": "function",
+      "prototype": {
+        "args": [
+          "int",
+          "int",
+          "int",
+          "int"
+        ],
+        "return": "int"
+      },
+      "signatures": [
+        {
+          "kind": "pattern",
+          "pattern": "0F 1F 80 58 4C 42 0C E9"
+        }
+      ]
+    },
     "dummy.hero_get_health": {
       "kind": "function",
       "prototype": {

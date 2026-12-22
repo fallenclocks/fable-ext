@@ -297,6 +297,19 @@ mod win_host {
             }
         }
 
+        #[unsafe(naked)]
+        pub extern "C" fn returns_one() -> i64 {
+            core::arch::naked_asm!(
+                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x0C",
+                "jmp {body}",
+                body = sym returns_one_body,
+            )
+        }
+
+        extern "C" fn returns_one_body() -> i64 {
+            1
+        }
+
         /// Keeps the functions in the EXE.
         pub fn keep() {
             std::hint::black_box([
@@ -306,6 +319,7 @@ mod win_host {
                 count_item as *const () as usize,
                 add_item as *const () as usize,
                 remove_item as *const () as usize,
+                returns_one as *const () as usize,
             ]);
         }
     }

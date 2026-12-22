@@ -6,6 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use fablex_addrlib::{
+    check_call_args, Addressing, FunctionPrototype, HookArgValue, HookError, NestedCall, ParamType,
+    ReturnType, ScriptHookInstall, ScriptedHookFn,
+};
 use fablex_bridge_api::{
     BridgeResult, BytePattern, CallbackFn, CallbackHandle, EngineBridge, FableRpgBridge,
     GameBuildInfo, GameplayBridge, GameplayOp, HookPoint, InMemoryGameplayBridge, MockEngineBridge,
@@ -18,6 +22,8 @@ use fablex_core::bench::{
 use fablex_scene::{ModManifest, ResolvedMod};
 use fablex_script::{ModVmStatus, ScriptHost, ScriptHostOptions};
 
+/// The function `bench_hooks` calls and hooks. It takes four integers and returns 1.
+const RETURNS_ONE: &str = "selftest.returns_one";
 const GOLD: &str = "fable:gold";
 
 fn bench_dir() -> PathBuf {
@@ -43,6 +49,13 @@ enum Fault {
     WriteLostNextFrame,
     IdUnresolved,
     FileNotOpened,
+    CallResultWrong,
+    PrototypeWrong,
+    HookNotCalled,
+    UnhookIgnored,
+    HookOrderReversed,
+    OnlyFirstHookCalled,
+    HookErrorLosesResult,
 }
 
 impl Fault {
@@ -57,6 +70,13 @@ impl Fault {
             "write_lost_next_frame" => Self::WriteLostNextFrame,
             "id_unresolved" => Self::IdUnresolved,
             "file_not_opened" => Self::FileNotOpened,
+            "call_result_wrong" => Self::CallResultWrong,
+            "prototype_wrong" => Self::PrototypeWrong,
+            "hook_not_called" => Self::HookNotCalled,
+            "unhook_ignored" => Self::UnhookIgnored,
+            "hook_order_reversed" => Self::HookOrderReversed,
+            "only_first_hook_called" => Self::OnlyFirstHookCalled,
+            "hook_error_loses_result" => Self::HookErrorLosesResult,
             other => panic!("the catalogue names an unknown broken version '{other}'"),
         }
     }
@@ -195,6 +215,119 @@ impl GameplayBridge for FaultyGameplay {
     }
 }
 
+struct Hook {
+    handle: u64,
+    mod_id: String,
+    load_order: usize,
+    run: ScriptedHookFn,
+}
+
+/// Address library with the one function [`RETURNS_ONE`] and one [`Fault`].
+struct FaultyFunctions {
+    fault: Fault,
+    mapped: bool,
+    hooks: Mutex<Vec<Hook>>,
+    installed: Mutex<u64>,
+}
+
+impl FaultyFunctions {
+    fn run(&self, hooks: &[ScriptedHookFn], args: &[HookArgValue]) -> HookArgValue {
+        let Some((first, rest)) = hooks.split_first() else {
+            return HookArgValue::Int(if self.fault == Fault::CallResultWrong {
+                0
+            } else {
+                1
+            });
+        };
+        let result = first(args, &|args| self.run(rest, args));
+        // In these tests a hook that works never leaves the result at 1.
+        if self.fault == Fault::HookErrorLosesResult && result == HookArgValue::Int(1) {
+            return HookArgValue::Int(0);
+        }
+        result
+    }
+}
+
+impl Addressing for FaultyFunctions {
+    fn resolve_id(&self, id: &str) -> Result<u64, String> {
+        if self.mapped && id == RETURNS_ONE {
+            Ok(0x1000)
+        } else {
+            Err(format!("'{id}' is not in the table"))
+        }
+    }
+    fn prototype(&self, _id: &str) -> Option<FunctionPrototype> {
+        let ty = if self.fault == Fault::PrototypeWrong {
+            ParamType::F64
+        } else {
+            ParamType::Int
+        };
+        Some(FunctionPrototype::new(vec![ty; 4], ReturnType::Int))
+    }
+    fn build_info(&self) -> serde_json::Value {
+        serde_json::json!({ "known_build": self.mapped })
+    }
+    fn call_function(
+        &self,
+        _caller: &str,
+        id: &str,
+        args: &[HookArgValue],
+    ) -> Result<HookArgValue, String> {
+        check_call_args(id, &self.prototype(id).unwrap(), args)?;
+        let _nested = NestedCall::enter(id)?;
+        let mut hooks: Vec<ScriptedHookFn> = Vec::new();
+        for hook in self.hooks.lock().unwrap().iter() {
+            hooks.push(Arc::clone(&hook.run));
+        }
+        match self.fault {
+            Fault::HookNotCalled => hooks.clear(),
+            Fault::HookOrderReversed => hooks.reverse(),
+            Fault::OnlyFirstHookCalled => hooks.truncate(1),
+            _ => {}
+        }
+        Ok(self.run(&hooks, args))
+    }
+    fn hook_native(&self, _: &str, _: u64, _: usize) -> Result<(u64, usize), HookError> {
+        unreachable!("test mods are Lua")
+    }
+    fn hook_scripted(
+        &self,
+        mod_id: &str,
+        _target: u64,
+        load_order: usize,
+        _proto: FunctionPrototype,
+        run: ScriptedHookFn,
+    ) -> Result<ScriptHookInstall, HookError> {
+        let mut installed = self.installed.lock().unwrap();
+        *installed += 1;
+        let handle = *installed;
+        let mut hooks = self.hooks.lock().unwrap();
+        hooks.push(Hook {
+            handle,
+            mod_id: mod_id.to_owned(),
+            load_order,
+            run,
+        });
+        hooks.sort_by_key(|h| (h.load_order, h.handle));
+        Ok(ScriptHookInstall {
+            handle,
+            existing_owners: Vec::new(),
+        })
+    }
+    fn unhook(&self, mod_id: &str, handle: u64) -> Result<(), HookError> {
+        if self.fault != Fault::UnhookIgnored {
+            self.hooks
+                .lock()
+                .unwrap()
+                .retain(|h| h.handle != handle || h.mod_id != mod_id);
+        }
+        Ok(())
+    }
+    fn unhook_all(&self, mod_id: &str) {
+        self.hooks.lock().unwrap().retain(|h| h.mod_id != mod_id);
+    }
+}
+
 struct FaultyGame {
     inner: MockEngineBridge,
     gameplay: FaultyGameplay,
@@ -291,6 +424,11 @@ fn mapped_build(fault: Fault) -> BuildFacts {
 
 /// Runs the whole list in a mock game with `fault`.
 fn run(fault: Fault, mapped: bool, options: Options) -> Run {
+    run_in(fault, mapped, true, options)
+}
+
+/// Same, with or without a loaded save.
+fn run_in(fault: Fault, mapped: bool, world: bool, options: Options) -> Run {
     let game = Arc::new(FaultyGame {
         inner: MockEngineBridge::new(),
         gameplay: FaultyGameplay::new(fault, mapped),
@@ -301,6 +439,13 @@ fn run(fault: Fault, mapped: bool, options: Options) -> Run {
         cosave: Arc::new(Mutex::new(fablex_sdk::CoSaveStore::new())),
         config_override_dir: None,
     });
+    let functions = Arc::new(FaultyFunctions {
+        fault,
+        mapped,
+        hooks: Mutex::default(),
+        installed: Mutex::default(),
+    });
+    host.set_addressing(Some(Arc::clone(&functions) as Arc<dyn Addressing>));
     host.load_resolved_mods(&test_mods(), None);
     let inbox = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&inbox);
@@ -331,10 +476,10 @@ fn run(fault: Fault, mapped: bool, options: Options) -> Run {
             &Tick {
                 frame,
                 presented: frame,
-                world_ready: frame > 10,
+                world_ready: world && frame > 10,
                 files_served: mapped.then_some((usize::from(fault != Fault::FileNotOpened), 1)),
                 supports: &|op| game.gameplay.supports(op),
-                id_resolved: &|_| mapped,
+                id_resolved: &|id| functions.resolve_id(id).is_ok(),
                 knows_item: &|item| game.gameplay.known_item_ids().iter().any(|i| i == item),
                 mod_active: &|id| host.mod_status(id) == Some(ModVmStatus::Active),
             },
@@ -346,6 +491,10 @@ fn run(fault: Fault, mapped: bool, options: Options) -> Run {
                 .unwrap();
         }
         if runner.is_done() {
+            assert!(
+                fault == Fault::UnhookIgnored || functions.hooks.lock().unwrap().is_empty(),
+                "a hook was left installed with {fault:?}"
+            );
             return Run {
                 runner,
                 before,
@@ -414,6 +563,27 @@ fn unmapped_game_reports_not_mapped_without_errors() {
 }
 
 #[test]
+fn checks_that_need_no_save_run_at_the_main_menu() {
+    let options = Options {
+        world_ready_seconds: 60,
+        ..throwaway()
+    };
+    let run = run_in(Fault::None, true, false, options);
+    for check in catalogue()
+        .checks
+        .iter()
+        .filter(|c| c.mod_id != RUNTIME_MOD)
+    {
+        let wanted = if check.needs_world {
+            Outcome::Skip
+        } else {
+            Outcome::Pass
+        };
+        assert_eq!(run.outcomes()[&check.id], wanted, "{}", check.id);
+    }
+}
+
+#[test]
 fn checks_that_change_the_save_need_a_throwaway_save() {
     let run = run(Fault::None, true, Options::default());
     for check in catalogue().checks.iter().filter(|c| c.changes_save) {
@@ -433,9 +603,16 @@ fn every_check_belongs_to_a_test_mod_and_every_mod_to_a_check() {
             check.id
         );
     }
+    let helpers: Vec<&String> = list.checks.iter().flat_map(|c| &c.with_mods).collect();
+    for helper in &helpers {
+        assert!(mods.iter().any(|m| m.mod_id == **helper), "no {helper}");
+    }
     let helper = fs::read_to_string(bench_dir().join("bench_vitals/scripts/bench.lua")).unwrap();
     // The orchestrator fills `bench_files`; the runtime checks it.
-    for m in mods.iter().filter(|m| m.mod_id != FILES_MOD_ID) {
+    let judges = mods
+        .iter()
+        .filter(|m| m.mod_id != FILES_MOD_ID && !helpers.contains(&&m.mod_id));
+    for m in judges {
         assert!(
             list.checks.iter().any(|c| c.mod_id == m.mod_id),
             "{} has no check",

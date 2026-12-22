@@ -4,9 +4,12 @@
 # mod           test mod that runs the check, or "runtime"
 # needs         gameplay functions the check calls; without them it is NOT_MAPPED, not a pass
 # needs_items   items the build must know
+# needs_world   false when the check also works at the main menu
 # changes_save  writes to the game, so it only runs on a throwaway save
 # automatic     false when a person has to look (MANUAL)
 # canary        check ID it stands for in the report `fablex addrlib verify-release` reads
+# with_mods     other test mods the check works with; it fails when one is not running
+# runs          run it this often instead of three times
 # caught_by     broken mock games that must fail the check; every automatic check needs one
 schema = 1
 
@@ -59,3 +62,57 @@ needs_items = ["fable:gold"]
 changes_save = true
 canary = "gold.adjust_round_trip"
 caught_by = ["writes_ignored", "off_by_one", "applied_twice", "write_lost_next_frame"]
+
+[[check]]
+id = "hooks.call"
+system = "hooks"
+title = "A game function called from Lua returns its real result"
+level = "read"
+mod = "bench_hooks"
+needs_ids = ["selftest.returns_one"]
+needs_world = false
+caught_by = ["call_result_wrong"]
+
+[[check]]
+id = "hooks.wrong_args_refused"
+system = "hooks"
+title = "A call with wrong arguments is refused"
+level = "effect"
+mod = "bench_hooks"
+needs_ids = ["selftest.returns_one"]
+needs_world = false
+caught_by = ["prototype_wrong"]
+
+[[check]]
+id = "hooks.hook_and_unhook"
+system = "hooks"
+title = "A hook changes the result, and unhooking restores it"
+level = "effect"
+mod = "bench_hooks"
+needs_ids = ["selftest.returns_one"]
+needs_world = false
+caught_by = ["hook_not_called", "unhook_ignored"]
+
+[[check]]
+id = "hooks.two_mods_in_order"
+system = "hooks"
+title = "Two mods hook one function and run in load order"
+level = "together"
+mod = "bench_hooks"
+needs_ids = ["selftest.returns_one"]
+needs_world = false
+with_mods = ["bench_hooks_guest"]
+caught_by = ["hook_not_called", "hook_order_reversed", "only_first_hook_called"]
+
+[[check]]
+id = "hooks.error_contained"
+system = "hooks"
+title = "A hook that raises an error does not change the result or stop other mods"
+level = "together"
+mod = "bench_hooks"
+needs_ids = ["selftest.returns_one"]
+needs_world = false
+with_mods = ["bench_hooks_guest"]
+# One error per run: a mod that keeps raising errors is suspended, as it should be.
+runs = 1
+caught_by = ["hook_error_loses_result", "only_first_hook_called"]

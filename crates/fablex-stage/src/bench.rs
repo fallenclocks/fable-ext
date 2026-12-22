@@ -150,6 +150,16 @@ pub struct Check {
     /// Items it needs, such as `fable:gold`.
     #[serde(default)]
     pub needs_items: Vec<String>,
+    /// Other test mods it works with.
+    #[serde(default)]
+    pub with_mods: Vec<String>,
+    /// Times it runs, instead of [`Options::repeat`].
+    #[serde(default)]
+    pub runs: Option<u32>,
+    /// `false` when it also works at the main menu, or in a game whose saves FableExt
+    /// cannot see.
+    #[serde(default = "yes")]
+    pub needs_world: bool,
     /// `false` when a person has to look.
     #[serde(default = "yes")]
     pub automatic: bool,
@@ -210,8 +220,8 @@ impl Catalogue {
                     "'{id}' needs '{op}', which is no gameplay function"
                 ));
             }
-            if c.frames == 0 {
-                return Err(format!("'{id}' has no frames to run in"));
+            if c.frames == 0 || c.runs == Some(0) {
+                return Err(format!("'{id}' has no frames or no runs to run in"));
             }
             if c.automatic && c.caught_by.is_empty() {
                 return Err(format!(
@@ -509,7 +519,13 @@ impl BenchRunner {
 
     fn finish_attempt(&mut self, frame: u64) {
         self.next_at = frame + SETTLE_FRAMES;
-        let repeat = self.options.repeat.max(1);
+        let Some(index) = self.running.as_ref().map(|r| r.index) else {
+            return;
+        };
+        let repeat = self.checks[index]
+            .runs
+            .unwrap_or(self.options.repeat)
+            .max(1);
         let Some(run) = self.running.take_if(|r| r.passes + r.fails >= repeat) else {
             return;
         };
@@ -556,11 +572,12 @@ impl BenchRunner {
                 "changes the save, and no throwaway save was given".to_owned(),
             ));
         }
-        if check.mod_id != RUNTIME_MOD && !(tick.mod_active)(&check.mod_id) {
-            return Some((
-                Outcome::Fail,
-                format!("test mod {} is not running", check.mod_id),
-            ));
+        let idle = std::iter::once(&check.mod_id)
+            .filter(|m| *m != RUNTIME_MOD)
+            .chain(&check.with_mods)
+            .find(|m| !(tick.mod_active)(m));
+        if let Some(m) = idle {
+            return Some((Outcome::Fail, format!("test mod {m} is not running")));
         }
         None
     }
@@ -623,7 +640,7 @@ impl BenchRunner {
             self.world_at.is_none() && elapsed_ms >= self.options.world_ready_seconds * 1000;
         if gave_up {
             for check in self.checks.clone() {
-                if check.mod_id != RUNTIME_MOD {
+                if check.mod_id != RUNTIME_MOD && check.needs_world {
                     self.settle(&check.id, Outcome::Skip, "no save was loaded", frame);
                 }
             }
@@ -643,7 +660,6 @@ impl BenchRunner {
     }
 
     fn step_mod_check(&mut self, tick: &Tick<'_>) -> Option<RunRequest> {
-        self.world_at?;
         let frame = tick.frame;
         if let Some(run) = self.running.as_mut() {
             // `attempt` runs until its answer is counted.
@@ -667,10 +683,11 @@ impl BenchRunner {
             return None;
         }
         if self.running.is_none() {
-            let index = self
-                .checks
-                .iter()
-                .position(|c| c.mod_id != RUNTIME_MOD && !self.results.contains_key(&c.id))?;
+            let index = self.checks.iter().position(|c| {
+                c.mod_id != RUNTIME_MOD
+                    && (!c.needs_world || self.world_at.is_some())
+                    && !self.results.contains_key(&c.id)
+            })?;
             let id = self.checks[index].id.clone();
             self.mark_started(&id, frame);
             self.running = Some(Running {
