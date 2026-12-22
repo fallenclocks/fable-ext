@@ -1183,11 +1183,12 @@ fn main() {
         let _ = &prepare_hot_reload_lua_mods;
         let _ = &prepare_addrlib_mods;
         println!(
-            "dummy-dx12-host ({:?}, mods_dir={}, probe_winhttp={}, expect_module={:?}) requires Windows x64 + DX12 WARP",
+            "dummy-dx12-host ({:?}, mods_dir={}, probe_winhttp={}, expect_module={:?}, refuse_module={:?}) requires Windows x64 + DX12 WARP",
             args.mode,
             args.mods_dir.display(),
             args.probe_winhttp,
-            args.expect_module
+            args.expect_module,
+            args.refuse_module
         );
     }
 }
