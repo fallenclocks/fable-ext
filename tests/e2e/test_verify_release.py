@@ -174,6 +174,7 @@ def diagnostics_files() -> dict[str, bytes]:
     files = {
         "FableExtMods/_bin/fablex-crashwatch.exe": fake_pe(salt=b"cw", pdb_guid=_guid("cw"), pdb_name="fablex_crashwatch.pdb"),
         "FableExtMods/_bin/fablex.exe": fake_pe(salt=b"pcli", pdb_guid=_guid("player-cli"), pdb_name="fablex.pdb"),
+        "FableExtMods/FableExt Mods.exe": fake_pe(salt=b"app", pdb_guid=_guid("app"), pdb_name="fablex_mods.pdb"),
         "FableExtMods/Run-FableExt-Doctor.cmd": b"@echo off",
         "FableExtMods/Start-FableExt-SafeMode.cmd": b"@echo off",
         "FableExtMods/Create-Support-Bundle.cmd": b"@echo off",
@@ -222,6 +223,7 @@ def symbols_files() -> dict[str, bytes]:
         "fallback-winhttp/fablex_proxy_sledgehammer.pdb": fake_pdb7(_guid("winhttp")),
         "fablex_core.pdb": fake_pdb7(_guid("core")),
         "fablex_crashwatch.pdb": fake_pdb7(_guid("cw")),
+        "fablex_mods.pdb": fake_pdb7(_guid("app")),
         "player-cli/fablex.pdb": fake_pdb7(_guid("player-cli")),
         "fablex.pdb": fake_pdb7(_guid("cli")),
         "fablex_mock.pdb": fake_pdb7(_guid("mock")),

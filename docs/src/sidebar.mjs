@@ -10,6 +10,7 @@ export const sidebar = [
       { label: 'Status', slug: 'status' },
       { label: 'Download & releases', slug: 'releases' },
       { label: 'Install FableExt', slug: 'getting-started/install-for-players' },
+      { label: 'Install mods without a mod manager', slug: 'getting-started/install-mods-without-a-manager' },
       { label: 'Coming from Skyrim or Cyberpunk?', slug: 'getting-started/coming-from-other-games' },
       { label: 'Troubleshooting', slug: 'getting-started/troubleshooting' },
       { label: 'Read a log', slug: 'getting-started/read-a-log' },

@@ -3,7 +3,7 @@ title: Workspace Crate DAG
 description: Strict acyclic dependency graph separating cross-platform core crates from Windows x64 / DirectX 12 runtime crates.
 ---
 
-FableExt enforces a strict directed acyclic graph (DAG) across its 15 workspace crates plus four test fixtures (`tests/dummy-dx12-host` and its `faulty-plugin` and `hook-plugin`, and the self-test's `native-plugin`), verified in CI via `cargo tree` and `workspace_layers` checks. The shared [Sledgehammer](https://github.com/fallenclocks/sledgehammer) crates come in as git dependencies pinned to one revision (`SLEDGEHAMMER_REV`).
+FableExt enforces a strict directed acyclic graph (DAG) across its 16 workspace crates plus four test fixtures (`tests/dummy-dx12-host` and its `faulty-plugin` and `hook-plugin`, and the self-test's `native-plugin`), verified in CI via `cargo tree` and `workspace_layers` checks. The shared [Sledgehammer](https://github.com/fallenclocks/sledgehammer) crates come in as git dependencies pinned to one revision (`SLEDGEHAMMER_REV`).
 
 ## Architectural Separation Rules
 
@@ -34,3 +34,4 @@ FableExt enforces a strict directed acyclic graph (DAG) across its 15 workspace 
 | **T7** | `fablex-settings-menu` | `fablex-sdk`, `fablex-bridge-api`, `fablex-script` | Cross-platform (zero `unsafe`); optional, only `fablex-stage` depends on it |
 | **T7** | `fablex-cli` | `fablex-abi`, `fablex-sdk`, `forzatech-formats`, `fablex-bridge-api`, `fablex-addrlib`, `fablex-scene`, `fablex-character`, `fablex-script`, `fablex-bxml`, `sledgehammer-scan` | Cross-platform (zero `unsafe`) |
 | **T8** | `fablex-stage` | `fablex-abi`, `fablex-sdk`, `fablex-bridge-api`, `fablex-addrlib`, `fablex-scene`, `fablex-script`, `forzatech-bridge`, `fablex-bxml`, `fablex-settings-menu`, `sledgehammer-hook`, `sledgehammer-io`, `sledgehammer-seh`, `sledgehammer-gate`, `sledgehammer-rt` | Windows x64 (`cfg(windows)`). Also builds two binaries: `fablex-crashwatch` (the out-of-process crash watcher that writes crash bundles) and `fablex-mock` (the mock game behind `fablex run`, `mockgame` feature). |
+| **T8** | `fablex-mods-app` | `fablex-cli`, `fablex-scene` | Windows x64 (`cfg(windows)`). The FableExt Mods desktop app; its window toolkit (`egui`) stays out of every other crate. |

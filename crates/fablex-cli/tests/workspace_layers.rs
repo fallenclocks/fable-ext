@@ -197,6 +197,11 @@ fn strict_workspace_crate_dag_is_acyclic_and_matches_contract() {
                 "fablex-settings-menu",
             ]),
         ),
+        // The desktop app: a leaf, so its window toolkit never reaches another crate.
+        (
+            "fablex-mods-app",
+            BTreeSet::from(["fablex-cli", "fablex-scene"]),
+        ),
     ]);
 
     let all_crates: BTreeSet<&str> = allowed.keys().copied().collect();

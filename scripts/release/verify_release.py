@@ -118,6 +118,7 @@ BUNDLED_TABLE = "FableExtMods/_bin/fablex-ids.bundled.json"
 DIAGNOSTICS_REQUIRED = (
     "FableExtMods/_bin/fablex-crashwatch.exe",
     "FableExtMods/_bin/fablex.exe",
+    "FableExtMods/FableExt Mods.exe",
     "FableExtMods/Run-FableExt-Doctor.cmd",
     "FableExtMods/Start-FableExt-SafeMode.cmd",
     "FableExtMods/Create-Support-Bundle.cmd",

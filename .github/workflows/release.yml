@@ -114,6 +114,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path _stage_win64/player-bin, _stage_win64/symbols/player-cli | Out-Null
           Copy-Item target/player-cli/release/fablex.exe _stage_win64/player-bin/fablex.exe -Force
           Copy-Item target/player-cli/release/fablex.pdb _stage_win64/symbols/player-cli/fablex.pdb -Force
+          # The FableExt Mods app, in the same target dir: it uses the same slim fablex-cli.
+          cargo build --release --locked -p fablex-mods-app --target-dir target/player-cli
+          if ($LASTEXITCODE -ne 0) { throw "cargo build fablex-mods-app failed" }
+          Copy-Item target/player-cli/release/fablex-mods.exe "_stage_win64/player-bin/FableExt Mods.exe" -Force
+          Copy-Item target/player-cli/release/fablex_mods.pdb _stage_win64/symbols/fablex_mods.pdb -Force
           # The mock game (`fablex run`) enables the mock engine bridge. Its own target dir keeps
           # that feature out of the fablex_core.dll shipped to players.
           cargo build --release --locked -p fablex-stage --features mockgame --bin fablex-mock --target-dir target/mockgame
@@ -136,6 +141,9 @@ jobs:
           python scripts/release/check_pe_imports.py --require-pdb --require-versioninfo --pdb-dir _stage_win64/symbols/player-cli `
             _stage_win64/player-bin/fablex.exe
           if ($LASTEXITCODE -ne 0) { throw "PE import / VERSIONINFO / PDB guard failed for player fablex.exe" }
+          python scripts/release/check_pe_imports.py --require-pdb --require-versioninfo --pdb-dir _stage_win64/symbols `
+            "_stage_win64/player-bin/FableExt Mods.exe"
+          if ($LASTEXITCODE -ne 0) { throw "PE import / VERSIONINFO / PDB guard failed for FableExt Mods.exe" }
 
       - name: Package Windows x64 release archives
         shell: pwsh
@@ -307,6 +315,7 @@ jobs:
           Copy-Item _stage_win64/bin/fablex-crashwatch.exe "$diagnosticsStage/FableExtMods/_bin/fablex-crashwatch.exe" -Force
           # Slim player CLI (`check`, `conflicts`, `doctor`, `explain`, `bisect`, `save`, `lock`, `install`, `uninstall`, `update`, `mods`; MO2/Vortex/external managers also find it in _bin).
           Copy-Item _stage_win64/player-bin/fablex.exe "$diagnosticsStage/FableExtMods/_bin/fablex.exe" -Force
+          Copy-Item "_stage_win64/player-bin/FableExt Mods.exe" "$diagnosticsStage/FableExtMods/FableExt Mods.exe" -Force
           $doctorCmd = "@echo off`r`nrem Doctor creates _config\fablex.toml if missing. Use fablex doctor --read-only to check without changes.`r`n`"%~dp0_bin\fablex.exe`" doctor`r`necho.`r`npause`r`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path "$diagnosticsStage/FableExtMods").Path "Run-FableExt-Doctor.cmd"), $doctorCmd, $utf8NoBom)
           Copy-Item scripts/release/Start-FableExt-SafeMode.cmd "$diagnosticsStage/FableExtMods/"
@@ -328,6 +337,8 @@ jobs:
               causal breadcrumbs.
             - _bin\fablex.exe: slim player CLI (doctor, check, conflicts, explain, bisect,
               save, lock, mods).
+            - FableExt Mods.exe: install, switch and remove mods without a mod manager.
+              Don't use it to install mods if you use Mod Organizer 2 or Vortex.
             - Run-FableExt-Doctor.cmd: double-click to run installation health checks.
             - Start-FableExt-SafeMode.cmd: double-click to request a one-shot mod-free start.
             - Create-Support-Bundle.cmd: double-click to build a privacy-safe support ZIP.
@@ -410,6 +421,7 @@ jobs:
           Assert-ZipEntries $diagnosticsZip @(
             "FableExtMods/_bin/fablex-crashwatch.exe",
             "FableExtMods/_bin/fablex.exe",
+            "FableExtMods/FableExt Mods.exe",
             "FableExtMods/Run-FableExt-Doctor.cmd",
             "FableExtMods/Start-FableExt-SafeMode.cmd",
             "FableExtMods/Create-Support-Bundle.cmd",

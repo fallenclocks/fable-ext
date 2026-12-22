@@ -12,6 +12,7 @@ pub mod cli;
 pub mod codes;
 pub mod commands;
 pub mod mesh;
+pub mod mod_library;
 pub mod schemas;
 
 use std::process::ExitCode;

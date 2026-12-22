@@ -44,6 +44,10 @@ updates:
       windows-rs:
         applies-to: version-updates
         patterns: ["windows", "windows-*"]
+      # The desktop app's window toolkit: egui and the wgpu version it is built against.
+      egui:
+        applies-to: version-updates
+        patterns: ["egui", "egui_kittest", "eframe", "wgpu"]
       cargo-minor-patch:
         applies-to: version-updates
         update-types: [minor, patch]
