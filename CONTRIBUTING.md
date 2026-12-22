@@ -98,10 +98,10 @@ own symbols artifact) containing the line-table PDBs for every shipped DLL and E
 
 ## Distributing the SDK crates (release runbook)
 
-For `v0.1.0`, `fablex-abi`, `fablex-sdk`, and `fablex-bridge-api` are distributed through the
+`fablex-abi`, `fablex-sdk`, and `fablex-bridge-api` are distributed only through the
 GitHub release tag (`fablex new --lang rust` pins `git = "https://github.com/fallenclocks/fable-ext", tag = "v..."`)
 and the standalone `win64-sdk-cli.zip` / `linux-x64-cli.tar.gz` archives (`--sdk-path`), not
-crates.io. Do not add local `readme` paths to SDK crate manifests without also updating
+crates.io (#282). Do not add local `readme` paths to SDK crate manifests without also updating
 `scripts/release/stage_rust_sdk.py` and `scripts/release/verify_release.py`.
 
 Verify the staged standalone SDK workspace before tagging by running the **FableExt Release**

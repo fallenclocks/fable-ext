@@ -54,7 +54,7 @@ The release workflow is rehearsed end to end before the day, so Feb 18 only adds
 
 On Feb 18 the final tag `v0.1.0` goes on the last candidate's commit plus only the day-one changes: the Steam AppID (#38) and the overlay default that the Fable overlay check decides. The `[core] runtime` default (`sledgehammer`) is confirmed or turned back before this, at the Sledgehammer go or no-go (#237, Jan 25), so it is already in the candidates.
 
-For `v0.1.0`, `fablex-abi`, `fablex-sdk`, and `fablex-bridge-api` ship via the GitHub release tag (used by `fablex new --lang rust`) and the standalone SDK archives (`--sdk-path`), so no crates.io publish step is required on release day.
+`fablex-abi`, `fablex-sdk`, and `fablex-bridge-api` ship via the GitHub release tag (used by `fablex new --lang rust`) and the standalone SDK archives (`--sdk-path`), not on crates.io (#282), so release day has no publish step for them.
 
 ## On the day
 
