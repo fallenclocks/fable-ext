@@ -17,7 +17,7 @@ The proxy, `fablex-proxy-sledgehammer` (`version.dll` or `winhttp.dll`), never c
 
 The proxy is built on Sledgehammer's shared proxy crate. FableExt's own older proxy, `fablex-proxy`, has the same layout and switches; it is built for CI and the self-test bundle but does not ship. Which proxy is installed is independent of `[core] runtime`: both load the same core DLL, and the core picks the runtime.
 
-For developers, the Sledgehammer proxy can also load extra DLLs listed in `sledgehammer-companions.txt` next to the game EXE, or in the `SLEDGEHAMMER_COMPANION_CORES` environment variable, for example Sledgehammer's recorder. Without either, it loads only `fablex_core.dll`. These DLLs are outside FableExt's safety gate and mod checks, so mods must never ship that file.
+The proxy loads `fablex_core.dll` and, if there is one, an adjacent `version_chain.dll` or `winhttp_chain.dll`. Sledgehammer's shared proxy can also load extra development DLLs listed in `sledgehammer-companions.txt` or the `SLEDGEHAMMER_COMPANION_CORES` environment variable, but those would skip FableExt's safety gate and mod checks. FableExt's proxy is built with that list switched off (`companion_cores: false`), so it ignores both. To run Sledgehammer's recorder beside FableExt, build your own proxy with `CONFIG.with_companion_cores(true)` in `crates/fablex-proxy-sledgehammer/src/lib.rs`, and don't share that build.
 
 ## 2. Hook Layering Above MO2 USVFS & DirectStorage
 
