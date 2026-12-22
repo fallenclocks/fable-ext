@@ -8,7 +8,7 @@ This recipe builds a small Tier 2 Lua mod, `friendly_hero`, that can give the pl
 :::caution[Item and stat IDs are placeholders]
 The ID tables behind `fablex.inventory` and `fablex.stats` are **placeholders** until the real game build has been mapped. Names such as `fable:gold`, `fable:health_potion` or `fable:strength` are generic stand-ins that exist so scripts and tests have something to refer to. A name only survives if the real game has a matching concept; others will be dropped and raise an unknown-ID error. Do not hard-code an ID and assume it exists. Ask the running build what it knows with `fablex.inventory.known_items()` and `fablex.stats.known_stats()`.
 
-Today the real game bridge reports **unavailable**: `is_available()` returns `false` on every real build and every other gameplay call raises an error. The API is documented here so you can write and test mods now (the console and the test bridge exercise it); it does nothing in the live game until the engine functions are mapped.
+Today the real game bridge reports **unavailable**: `is_available()` returns `false` on every real build and every other gameplay call raises an error. The API is documented here so you can write and test mods now (the console and the test bridge exercise it); it does nothing in the live game until the ID table has [recipes](/reference/address-library/#gameplay-recipes) for it.
 :::
 
 ## 1. Scaffold the mod
@@ -86,7 +86,7 @@ With the overlay on, the optional [settings menu](/reference/settings-menu/) (F1
 
 ## 4. The script
 
-Always guard gameplay calls with `is_available()`. The three tables exist on every build, but on an unmapped build their functions raise errors.
+Always guard gameplay calls with `is_available()`. The three tables exist on every build, but on an unmapped build their functions raise errors. A build can also have some functions and not others: `is_available("set_god_mode")` answers for one. Even a mapped function raises an error while no save is loaded.
 
 ```lua
 ---@type FablexApi
@@ -102,8 +102,12 @@ local function apply_cheats()
   local god = fablex.config.get("cheats.god_mode", false) == true
   local mult = fablex.config.get("cheats.damage_multiplier", 1.0)
 
-  fablex.player.set_god_mode(god)
-  fablex.player.set_damage_multiplier(mult)  -- 0 to 1000, 1 is normal
+  if fablex.player.is_available("set_god_mode") then
+    fablex.player.set_god_mode(god)
+  end
+  if fablex.player.is_available("set_damage_multiplier") then
+    fablex.player.set_damage_multiplier(mult)  -- 0 to 1000, 1 is normal
+  end
 
   fablex.log.info(string.format("god_mode=%s damage x%.2f", tostring(god), mult))
 end

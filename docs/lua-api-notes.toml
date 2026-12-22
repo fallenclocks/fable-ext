@@ -433,6 +433,7 @@ if not fablex.player.is_available() then
   fablex.log.warn("cheats are not available on this game build yet")
   return
 end
+if fablex.player.is_available("set_god_mode") then fablex.player.set_god_mode(true) end
 '''
 
 ["fablex.player.get_health"]
@@ -721,6 +722,17 @@ example = '''
 fablex.addr.hook("player.get_health", function(args, original)
   return math.max(original(), 999)
 end)
+'''
+
+["fablex.addr.call"]
+errors = "Raises an error for an ID that is not in the mod's `requires_ids`, or inside a pipeline step that must not change the game. Returns false and an error for an ID that did not resolve, has no `prototype`, or got the wrong arguments."
+run = false
+example = '''
+local player = fablex.addr.deref("world.player_singleton")
+if player and player ~= 0 then
+  local ok, err = fablex.addr.call("player.apply_damage", player, 10.0)
+  if not ok then fablex.log.warn(err) end
+end
 '''
 
 ["fablex.addr.unhook"]

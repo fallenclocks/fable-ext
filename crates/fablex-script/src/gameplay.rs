@@ -19,7 +19,9 @@ use fablex_bridge_api::gameplay::{
     validate_max_health, validate_stat_value, GameplayBridge, MAX_DAMAGE_MULTIPLIER,
     MAX_ITEM_COUNT_PER_CALL,
 };
-use fablex_bridge_api::{ensure_not_in_pure_phase, BridgeError, BridgeResult, ValuePipeline};
+use fablex_bridge_api::{
+    ensure_not_in_pure_phase, BridgeError, BridgeResult, GameplayOp, ValuePipeline,
+};
 use mlua::{Error as LuaError, FromLuaMulti, IntoLuaMulti, Lua, Result as LuaResult, Table, Value};
 
 use crate::runtime::{HostShared, ModVmHandle};
@@ -45,6 +47,14 @@ pub(crate) struct GameplayArbiter {
     god_mode: BTreeSet<String>,
 }
 
+type Arbiter = std::sync::Mutex<GameplayArbiter>;
+
+/// Never held across a bridge call: the bridge may run a game function, a mod may have
+/// hooked it, and that hook may change the same setting.
+fn lock(arbiter: &Arbiter) -> std::sync::MutexGuard<'_, GameplayArbiter> {
+    arbiter.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl GameplayArbiter {
     fn effective_damage(damage: &ValuePipeline) -> f64 {
         damage.resolve(1.0).clamp(0.0, MAX_DAMAGE_MULTIPLIER)
@@ -53,48 +63,76 @@ impl GameplayArbiter {
     /// Records `mod_id`'s multiplier and applies the combined value to `bridge`.
     /// Nothing changes if the bridge refuses.
     pub(crate) fn set_damage_multiplier(
-        &mut self,
+        arbiter: &Arbiter,
         bridge: &dyn GameplayBridge,
         mod_id: &str,
         multiplier: f64,
     ) -> BridgeResult<()> {
-        let mut next = self.damage.clone();
+        let mut next = lock(arbiter).damage.clone();
         next.set_multiply(mod_id, Some(multiplier))?;
-        bridge.set_damage_multiplier(Self::effective_damage(&next))?;
-        self.damage = next;
+        let applied = Self::effective_damage(&next);
+        bridge.set_damage_multiplier(applied)?;
+        // Only this mod's share is recorded, so a change made by a hook during the call
+        // is kept. Then the game's value is stale and is set once more.
+        let combined = {
+            let mut now = lock(arbiter);
+            now.damage.set_multiply(mod_id, Some(multiplier))?;
+            Self::effective_damage(&now.damage)
+        };
+        if combined.to_bits() != applied.to_bits() {
+            bridge.set_damage_multiplier(combined)?;
+        }
         Ok(())
     }
 
     /// Records whether `mod_id` wants god mode and applies "any mod holds it".
     pub(crate) fn set_god_mode(
-        &mut self,
+        arbiter: &Arbiter,
         bridge: &dyn GameplayBridge,
         mod_id: &str,
         enabled: bool,
     ) -> BridgeResult<()> {
-        let mut next = self.god_mode.clone();
-        if enabled {
-            next.insert(mod_id.to_owned());
-        } else {
-            next.remove(mod_id);
+        let record = |holders: &mut BTreeSet<String>| {
+            if enabled {
+                holders.insert(mod_id.to_owned());
+            } else {
+                holders.remove(mod_id);
+            }
+            !holders.is_empty()
+        };
+        let mut next = lock(arbiter).god_mode.clone();
+        let applied = record(&mut next);
+        bridge.set_god_mode(applied)?;
+        let combined = record(&mut lock(arbiter).god_mode);
+        if combined != applied {
+            bridge.set_god_mode(combined)?;
         }
-        bridge.set_god_mode(!next.is_empty())?;
-        self.god_mode = next;
         Ok(())
     }
 
     /// Drops everything `mod_id` holds and re-applies the rest to `bridge`, if any.
-    pub(crate) fn release_mod(&mut self, bridge: Option<&dyn GameplayBridge>, mod_id: &str) {
-        let had_damage = self.damage.remove_owner(mod_id);
-        let had_god = self.god_mode.remove(mod_id);
+    pub(crate) fn release_mod(
+        arbiter: &Arbiter,
+        bridge: Option<&dyn GameplayBridge>,
+        mod_id: &str,
+    ) {
+        let (damage, god_mode) = {
+            let mut now = lock(arbiter);
+            let had_damage = now.damage.remove_owner(mod_id);
+            let had_god = now.god_mode.remove(mod_id);
+            (
+                had_damage.then(|| Self::effective_damage(&now.damage)),
+                had_god.then(|| !now.god_mode.is_empty()),
+            )
+        };
         let Some(bridge) = bridge else { return };
-        if had_damage {
-            if let Err(e) = bridge.set_damage_multiplier(Self::effective_damage(&self.damage)) {
+        if let Some(damage) = damage {
+            if let Err(e) = bridge.set_damage_multiplier(damage) {
                 tracing::warn!(mod_id, error = %e, "could not restore damage multiplier after mod release");
             }
         }
-        if had_god {
-            if let Err(e) = bridge.set_god_mode(!self.god_mode.is_empty()) {
+        if let Some(god_mode) = god_mode {
+            if let Err(e) = bridge.set_god_mode(god_mode) {
                 tracing::warn!(mod_id, error = %e, "could not restore god mode after mod release");
             }
         }
@@ -103,10 +141,11 @@ impl GameplayArbiter {
 
 /// Releases `mod_id`'s standing cheat settings (called when its VM is torn down).
 pub(crate) fn release_mod(host: &HostShared, mod_id: &str) {
-    host.gameplay_arbiter
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .release_mod(host.engine_bridge.query_gameplay(), mod_id);
+    GameplayArbiter::release_mod(
+        &host.gameplay_arbiter,
+        host.engine_bridge.query_gameplay(),
+        mod_id,
+    );
 }
 
 fn number_arg(func: &str, param: &str, value: &Value) -> LuaResult<f64> {
@@ -254,12 +293,46 @@ where
     )
 }
 
-fn new_table(lua: &Lua, host: &Arc<HostShared>) -> LuaResult<Table> {
+/// `is_available([name])` of `fablex.<area>`: whether the build has that function, or any
+/// function of the area.
+fn new_table(lua: &Lua, host: &Arc<HostShared>, area: &'static str) -> LuaResult<Table> {
     let tbl = lua.create_table()?;
     let host = Arc::clone(host);
     tbl.raw_set(
         "is_available",
-        lua.create_function(move |_, ()| Ok(host.engine_bridge.query_gameplay().is_some()))?,
+        lua.create_function(move |_, name: Option<String>| {
+            let in_area = |op: &GameplayOp| {
+                op.as_str()
+                    .strip_prefix(area)
+                    .is_some_and(|rest| rest.starts_with('.'))
+            };
+            let wanted = match &name {
+                None => None,
+                Some(name) => Some(GameplayOp::from_name(&format!("{area}.{name}")).ok_or_else(
+                    || {
+                        let known: Vec<&str> = GameplayOp::ALL
+                            .iter()
+                            .filter(|op| in_area(op))
+                            .filter_map(|op| op.as_str().split_once('.').map(|(_, n)| n))
+                            .collect();
+                        fail(
+                            &format!("fablex.{area}.is_available"),
+                            format!("unknown function '{name}' (expected {})", known.join(", ")),
+                        )
+                    },
+                )?),
+            };
+            Ok(host.engine_bridge.query_gameplay().is_some_and(|g| {
+                wanted.map_or_else(
+                    || {
+                        GameplayOp::ALL
+                            .iter()
+                            .any(|op| in_area(op) && g.supports(*op))
+                    },
+                    |op| g.supports(op),
+                )
+            }))
+        })?,
     )?;
     Ok(tbl)
 }
@@ -278,7 +351,7 @@ fn build_player_table(
     vm: &Arc<ModVmHandle>,
 ) -> LuaResult<Table> {
     let mod_id = vm.mod_id.as_str();
-    let tbl = new_table(lua, host)?;
+    let tbl = new_table(lua, host, "player")?;
 
     const GET_HEALTH: &str = "fablex.player.get_health";
     bind(lua, &tbl, host, GET_HEALTH, |_, g, ()| {
@@ -314,11 +387,7 @@ fn build_player_table(
     bind_mut(lua, &tbl, host, vm, SET_DMG, move |_, g, v: Value| {
         let mult = number_arg(SET_DMG, "multiplier", &v)?;
         let mult = validate_damage_multiplier(mult).map_err(bridge_err(SET_DMG))?;
-        arb_host
-            .gameplay_arbiter
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_damage_multiplier(g, &owner, mult)
+        GameplayArbiter::set_damage_multiplier(&arb_host.gameplay_arbiter, g, &owner, mult)
             .map_err(bridge_err(SET_DMG))
     })?;
 
@@ -336,11 +405,7 @@ fn build_player_table(
                 format!("'enabled' must be a boolean (got {})", v.type_name()),
             ));
         };
-        arb_host
-            .gameplay_arbiter
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_god_mode(g, &owner, enabled)
+        GameplayArbiter::set_god_mode(&arb_host.gameplay_arbiter, g, &owner, enabled)
             .map_err(bridge_err(SET_GOD))
     })?;
 
@@ -352,7 +417,7 @@ fn build_inventory_table(
     host: &Arc<HostShared>,
     vm: &Arc<ModVmHandle>,
 ) -> LuaResult<Table> {
-    let tbl = new_table(lua, host)?;
+    let tbl = new_table(lua, host, "inventory")?;
 
     const ADD: &str = "fablex.inventory.add_item";
     let add_host = Arc::clone(host);
@@ -440,7 +505,7 @@ fn build_inventory_table(
 }
 
 fn build_stats_table(lua: &Lua, host: &Arc<HostShared>, vm: &Arc<ModVmHandle>) -> LuaResult<Table> {
-    let tbl = new_table(lua, host)?;
+    let tbl = new_table(lua, host, "stats")?;
 
     const GET: &str = "fablex.stats.get";
     bind(lua, &tbl, host, GET, |_, g, id: Value| {
@@ -572,9 +637,11 @@ pub(crate) const GAMEPLAY_LUALS_STUBS: &str = r#"
 ---@class FablexPlayer
 local FablexPlayer = {}
 
----Whether gameplay functions are mapped for the running game build.
+---Whether the running game build has any of these functions, or the one called `name`
+---(such as `"set_health"`). A build can have some and not others.
+---@param name? string
 ---@return boolean
-function FablexPlayer.is_available() end
+function FablexPlayer.is_available(name) end
 
 ---The player's current health.
 ---@return number health
@@ -615,9 +682,11 @@ function FablexPlayer.set_god_mode(enabled) end
 ---@class FablexInventory
 local FablexInventory = {}
 
----Whether gameplay functions are mapped for the running game build.
+---Whether the running game build has any of these functions, or the one called `name`
+---(such as `"add_item"`). A build can have some and not others.
+---@param name? string
 ---@return boolean
-function FablexInventory.is_available() end
+function FablexInventory.is_available(name) end
 
 ---Adds items to the player's inventory (count 1 to 9999, default 1).
 ---@param item_id string
@@ -643,9 +712,11 @@ function FablexInventory.known_items() end
 ---@class FablexStats
 local FablexStats = {}
 
----Whether gameplay functions are mapped for the running game build.
+---Whether the running game build has any of these functions, or the one called `name`
+---(such as `"set"`). A build can have some and not others.
+---@param name? string
 ---@return boolean
-function FablexStats.is_available() end
+function FablexStats.is_available(name) end
 
 ---Reads a player stat.
 ---@param stat_id string
@@ -701,3 +772,99 @@ fablex.inventory = FablexInventory
 fablex.stats = FablexStats
 fablex.world = FablexWorld
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fablex_bridge_api::InMemoryGameplayBridge;
+
+    /// A bridge whose setters run a game function that some mod has hooked: the first call
+    /// makes the hook change the same setting, as a Lua hook could.
+    struct Reentrant<'a> {
+        inner: InMemoryGameplayBridge,
+        arbiter: &'a Arbiter,
+        armed: std::sync::atomic::AtomicBool,
+    }
+
+    impl Reentrant<'_> {
+        fn fire(&self) -> bool {
+            self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl GameplayBridge for Reentrant<'_> {
+        fn set_damage_multiplier(&self, multiplier: f64) -> BridgeResult<()> {
+            if self.fire() {
+                GameplayArbiter::set_damage_multiplier(self.arbiter, self, "hook", 3.0)?;
+            }
+            self.inner.set_damage_multiplier(multiplier)
+        }
+        fn set_god_mode(&self, enabled: bool) -> BridgeResult<()> {
+            if self.fire() {
+                GameplayArbiter::set_god_mode(self.arbiter, self, "hook", true)?;
+            }
+            self.inner.set_god_mode(enabled)
+        }
+        fn damage_multiplier(&self) -> BridgeResult<f64> {
+            self.inner.damage_multiplier()
+        }
+        fn god_mode(&self) -> BridgeResult<bool> {
+            self.inner.god_mode()
+        }
+        fn player_health(&self) -> BridgeResult<f64> {
+            self.inner.player_health()
+        }
+        fn set_player_health(&self, health: f64) -> BridgeResult<f64> {
+            self.inner.set_player_health(health)
+        }
+        fn player_max_health(&self) -> BridgeResult<f64> {
+            self.inner.player_max_health()
+        }
+        fn set_player_max_health(&self, max_health: f64) -> BridgeResult<()> {
+            self.inner.set_player_max_health(max_health)
+        }
+        fn add_item(&self, item_id: &str, count: u32) -> BridgeResult<u32> {
+            self.inner.add_item(item_id, count)
+        }
+        fn remove_item(&self, item_id: &str, count: u32) -> BridgeResult<u32> {
+            self.inner.remove_item(item_id, count)
+        }
+        fn item_count(&self, item_id: &str) -> BridgeResult<u32> {
+            self.inner.item_count(item_id)
+        }
+        fn known_item_ids(&self) -> Vec<String> {
+            self.inner.known_item_ids()
+        }
+        fn stat(&self, stat_id: &str) -> BridgeResult<f64> {
+            self.inner.stat(stat_id)
+        }
+        fn set_stat(&self, stat_id: &str, value: f64) -> BridgeResult<()> {
+            self.inner.set_stat(stat_id, value)
+        }
+        fn known_stat_ids(&self) -> Vec<String> {
+            self.inner.known_stat_ids()
+        }
+    }
+
+    #[test]
+    fn a_hook_that_changes_the_same_setting_neither_deadlocks_nor_is_lost() {
+        let arbiter = Arbiter::default();
+        let bridge = Reentrant {
+            inner: InMemoryGameplayBridge::new(),
+            arbiter: &arbiter,
+            armed: true.into(),
+        };
+        GameplayArbiter::set_damage_multiplier(&arbiter, &bridge, "caller", 2.0).unwrap();
+        assert_eq!(bridge.damage_multiplier().unwrap(), 6.0);
+
+        bridge
+            .armed
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        GameplayArbiter::set_god_mode(&arbiter, &bridge, "caller", false).unwrap();
+        assert!(bridge.god_mode().unwrap(), "the hook asked for god mode");
+
+        GameplayArbiter::release_mod(&arbiter, Some(&bridge), "hook");
+        assert_eq!(bridge.damage_multiplier().unwrap(), 2.0);
+        assert!(!bridge.god_mode().unwrap());
+    }
+}

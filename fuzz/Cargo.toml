@@ -14,6 +14,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 forzatech-formats = { path = "../crates/forzatech-formats" }
+fablex-addrlib = { path = "../crates/fablex-addrlib" }
 fablex-sdk = { path = "../crates/fablex-sdk" }
 fablex-scene = { path = "../crates/fablex-scene" }
 
@@ -41,6 +42,13 @@ bench = false
 [[bin]]
 name = "patch_eval"
 path = "fuzz_targets/patch_eval.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "id_table"
+path = "fuzz_targets/id_table.rs"
 test = false
 doc = false
 bench = false

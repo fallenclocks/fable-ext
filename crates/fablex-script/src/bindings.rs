@@ -1919,6 +1919,39 @@ fn lua_to_hook_param(
     }
 }
 
+/// Converts an argument of `fablex.addr.call`. Unlike a hook's override, nothing is guessed
+/// or cut short: a wrong argument to a game function is a crash later on.
+fn lua_to_call_arg(
+    v: &Value,
+    ty: fablex_addrlib::ParamType,
+) -> Result<fablex_addrlib::HookArgValue, String> {
+    use fablex_addrlib::{HookArgValue, ParamType};
+    let whole = |n: f64| (n.fract() == 0.0 && n.abs() < 9.0e15).then_some(n as i64);
+    match (ty, v) {
+        (ParamType::Ptr, Value::Nil) => Ok(HookArgValue::Ptr(0)),
+        (ParamType::Ptr, Value::Integer(i)) => Ok(HookArgValue::Ptr(*i as u64)),
+        (ParamType::Int, Value::Integer(i)) => Ok(HookArgValue::Int(*i)),
+        (ParamType::Int, Value::Number(n)) => whole(*n)
+            .map(HookArgValue::Int)
+            .ok_or_else(|| format!("must be a whole number, not {n}")),
+        (ParamType::F32, Value::Number(n)) => Ok(HookArgValue::F32(*n as f32)),
+        (ParamType::F32, Value::Integer(i)) => Ok(HookArgValue::F32(*i as f32)),
+        (ParamType::F64, Value::Number(n)) => Ok(HookArgValue::F64(*n)),
+        (ParamType::F64, Value::Integer(i)) => Ok(HookArgValue::F64(*i as f64)),
+        (ParamType::Bool, Value::Boolean(b)) => Ok(HookArgValue::Bool(*b)),
+        _ => Err(format!(
+            "must be {}, not {}",
+            match ty {
+                ParamType::Ptr => "an address or nil",
+                ParamType::Int => "a whole number",
+                ParamType::F32 | ParamType::F64 => "a number",
+                ParamType::Bool => "a boolean",
+            },
+            v.type_name()
+        )),
+    }
+}
+
 fn lua_to_hook_return(
     v: &Value,
     ty: fablex_addrlib::ReturnType,
@@ -2082,6 +2115,60 @@ fn build_addr_table(vm: &Arc<ModVmHandle>, host: &Arc<HostShared>) -> LuaResult<
                 }
             }
             Ok(install.handle)
+        })?,
+    )?;
+
+    let weak_vm = Arc::downgrade(vm);
+    let host_c = Arc::clone(host);
+    let mod_ix =
+        u16::try_from(vm.load_order_index).unwrap_or(fablex_bridge_api::breadcrumbs::MOD_CORE);
+    tbl.raw_set(
+        "call",
+        lua.create_function(move |_, (id, args): (String, mlua::Variadic<Value>)| {
+            use fablex_bridge_api::breadcrumbs;
+            let Some(vm_ref) = weak_vm.upgrade() else {
+                return Err(LuaError::RuntimeError("mod VM unloaded".to_owned()));
+            };
+            ensure_not_in_pure_phase("fablex.addr.call").map_err(LuaError::RuntimeError)?;
+            declared_id(&vm_ref, &id)?;
+            let addressing = addressing_of(&host_c)?;
+            let failed = |why: String| Ok((false, Value::String(vm_ref.lua.create_string(why)?)));
+            if let Err(why) = addressing.resolve_id(&id) {
+                return failed(why);
+            }
+            let Some(proto) = addressing.prototype(&id) else {
+                return failed(format!(
+                    "cannot call '{id}' from Lua: the ID has no `prototype` in the address table"
+                ));
+            };
+            if args.len() > proto.args.len() {
+                return failed(format!(
+                    "'{id}' takes {} argument(s), got {}",
+                    proto.args.len(),
+                    args.len()
+                ));
+            }
+            let mut values = Vec::with_capacity(proto.args.len());
+            for (i, ty) in proto.args.iter().enumerate() {
+                match lua_to_call_arg(args.get(i).unwrap_or(&Value::Nil), *ty) {
+                    Ok(v) => values.push(v),
+                    Err(why) => return failed(format!("argument {} of '{id}' {why}", i + 1)),
+                }
+            }
+            let _crumb = breadcrumbs::CrumbGuard::enter_global(
+                breadcrumbs::Boundary::Actuator,
+                breadcrumbs::Mark {
+                    mod_ix,
+                    site: breadcrumbs::intern_site(&id),
+                    frame: breadcrumbs::current_frame(),
+                    t_us: breadcrumbs::now_us(),
+                    arg: 0,
+                },
+            );
+            match addressing.call_function(&vm_ref.mod_id, &id, &values) {
+                Ok(v) => Ok((true, hook_arg_to_lua(v))),
+                Err(why) => failed(why),
+            }
         })?,
     )?;
 

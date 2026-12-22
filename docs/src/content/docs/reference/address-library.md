@@ -51,6 +51,24 @@ Script hooks require the function ID to declare a `prototype` in `fablex-ids.jso
 
 On Windows x64, script hooks run through a dynamic W^X stub pool (no fixed 32-hook limit) and a register- and stack-preserving trampoline that carries integer registers, `xmm0`–`xmm3` floating-point registers, stack arguments 5–8, and integer/float return values according to `prototype`. Multiple Lua mods may hook the same function: callbacks chain in load order (with one overlap warning naming the mods), callback time is always counted toward each mod's frame cost, and calls arriving off FableExt's frame thread pass straight through to the original without touching the Lua VM so worker threads cannot race or deadlock against frame ticks. If a hook callback errors, the mod's fault supervisor suspends or quarantines it (`FX-E401`), its hooks are removed, and the game's original function runs.
 
+#### Call a game function
+
+`fablex.addr.call(id, ...)` runs the function behind an ID. It needs the same things as a hook: the ID in `requires_ids`, and a `prototype` with at most 8 arguments.
+
+```lua
+local player = fablex.addr.deref("world.player_singleton")
+if player and player ~= 0 then
+  local ok, result = fablex.addr.call("player.apply_damage", player, 10.0)
+  if not ok then fablex.log.warn(result) end
+end
+```
+
+It returns `true` and the function's result (`nil` for `void`), or `false` and the reason when the call was not made. The number and types of the arguments must match the prototype exactly: `2.5` for an `int` is refused, not rounded. A `ptr` takes an address or `nil`. Hooks on the function run, your own included, and at most 16 calls can run inside each other. An `int` result is the whole 64-bit register, so a function that returns a 32-bit `-1` gives `4294967295`.
+
+:::caution[The game trusts you]
+FableExt checks the types, not the meaning. A stale address, or a call at a moment the game does not expect, crashes the game. Read addresses again each time instead of keeping them, check them for `0`, and call from a tick or an event. The functions behind the [lifecycle IDs](#lifecycle-ids) cannot be called.
+:::
+
 ### Native plugins (C ABI / Rust SDK)
 
 `FablexHostApi` exposes `resolve_id`, `get_build_info`, `hook_install` and `hook_remove` (appended after `query_domain`; check `struct_size`). With the Rust SDK:
@@ -230,6 +248,48 @@ A field ID looks like this. Its stored per-build value is the offset, not an RVA
 ```
 
 `owner` is a decorated RTTI name or a readable one for types without RTTI. `type` is one of `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`, `bool`, `ptr`. To propose the signature, find an instruction that reads the field in a disassembler or the [explorer](/reference/explorer/), then run `fablex addrlib find --exe <game.exe> --rva <instruction RVA> --field <offset> --emit-id character.health --owner game::Character --type f32 --into candidates.json`. The regeneration job re-finds the offset on every new build like any other ID.
+
+## Gameplay recipes
+
+`fablex.player`, `fablex.inventory`, `fablex.stats` and the game clock get their game side from the ID table. The optional `gameplay` block says how each function uses the mapped IDs, so a new table can turn them on without a new FableExt build.
+
+```json nocheck
+"gameplay": {
+  "functions": {
+    "player.get_health": { "kind": "field", "object": ["world.player_singleton"], "field": "character.health" },
+    "inventory.get_count": {
+      "kind": "call",
+      "function": "inventory.count_item",
+      "args": [{ "object": ["world.player_singleton", "player.inventory"] }, "item"]
+    }
+  },
+  "items": {
+    "fable:gold": { "kind": "field", "object": ["world.player_singleton"], "field": "player.gold" },
+    "fable:health_potion": { "kind": "id", "raw": 4102 }
+  }
+}
+```
+
+`functions` is keyed by the Lua name without `fablex.`: `player.get_health`, `player.set_health`, `player.get_max_health`, `player.set_max_health`, `player.get_damage_multiplier`, `player.set_damage_multiplier`, `player.get_god_mode`, `player.set_god_mode`, `inventory.get_count`, `inventory.add_item`, `inventory.remove_item`, `stats.get`, `stats.set` and `world.game_time_hours`. A recipe is one of two kinds:
+
+| Kind | Does | Keys |
+| :-- | :-- | :-- |
+| `field` | Reads or writes one field | `object`, `field`, and `divide` when the game stores another unit (`3600` for a clock kept in seconds) |
+| `call` | Calls one function | `function`, and `args`, one per argument of its `prototype` |
+
+- **`object`** is the way to the object. It starts at a `data` ID that holds a pointer, or at a `function` ID that takes nothing and returns one. Each further ID is a `ptr` field to follow. The path is walked again on every call.
+- **`args`** entries are `"value"`, `"item"`, `"stat"`, `"count"`, `{ "object": [...] }`, `{ "int": 0 }` or `{ "bool": true }`.
+- **`items` and `stats`** name what mods can use. `id` gives the game's own number, passed as `"item"` or `"stat"` to the `call` recipes. `field` is for a single amount kept in a field, such as gold, and needs no function.
+
+Some functions need another one: `player.set_health` needs `player.get_max_health`, `player.set_max_health` needs `player.get_health` and `player.set_health`, and `inventory.add_item` and `inventory.remove_item` need `inventory.get_count`.
+
+Each recipe is on or off by itself. The tools refuse a table with a recipe that breaks a rule. The game leaves that recipe out, along with any whose IDs did not resolve on the running build, and the log says why. Mods ask with `fablex.player.is_available("set_health")`.
+
+What recipes cannot do yet: change something from inside a game function (scaling damage as it is dealt, for example), or need more than one call. A setting such as god mode is written once, so a game that builds a new player object after a load may forget it.
+
+:::caution[Nobody checks a recipe's meaning]
+A recipe with the right types and the wrong function passes every check here. Try each one in the game before it ships, as you would a [prototype](#lua-fablexaddr).
+:::
 
 ## Lifecycle IDs
 

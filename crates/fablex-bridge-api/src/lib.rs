@@ -82,7 +82,7 @@ pub use explorer::{
 };
 pub use fablex_abi::FablexDomainId;
 pub use gameplay::{
-    GameplayBridge, GameplayIdEntry, GameplayIdKind, InMemoryGameplayBridge, TimeSkip,
+    GameplayBridge, GameplayIdEntry, GameplayIdKind, GameplayOp, InMemoryGameplayBridge, TimeSkip,
     TimeSkipReason, PLACEHOLDER_ITEM_IDS, PLACEHOLDER_STAT_IDS,
 };
 pub use leases::{

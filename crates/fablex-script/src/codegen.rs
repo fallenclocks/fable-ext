@@ -662,6 +662,19 @@ pub(crate) fn generate_luals_stubs_unmarked() -> String {
          ---@param handle integer\n\
          ---@return boolean removed\n\
          function FablexAddr.unhook(handle) end\n\n\
+         ---Calls the game function behind `id` with arguments that match its `prototype`\n\
+         ---(at most 8). Returns true and the result (nil for a `void` function), or false and\n\
+         ---an error when the call was not made. Arguments are checked and never rounded; a `ptr`\n\
+         ---takes an address or nil. Hooks on the function run too. An `int` result is the full\n\
+         ---64-bit register, so a 32-bit -1 arrives as 4294967295.\n\
+         ---\n\
+         ---The game runs whatever it is given: a stale address or a call at the wrong moment\n\
+         ---crashes it. Call from a frame or event callback, and read addresses again each time.\n\
+         ---@param id string\n\
+         ---@param ... any\n\
+         ---@return boolean ok\n\
+         ---@return any result_or_error\n\
+         function FablexAddr.call(id, ...) end\n\n\
          ---Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this\n\
          ---game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches:\n\
          ---never hard-code them.\n\

@@ -1349,6 +1349,20 @@ pub(crate) fn stage0_armed(
     let (content, content_ledger) =
         register_mod_content(&mods_dir, cw, content_reg, bridge.as_ref());
     crate::addressing::set_active(Some(Arc::clone(&addressing)));
+    // Gameplay functions the ID table has recipes for (`fablex.player`, `fablex.inventory`).
+    for line in install_table_gameplay(&bridge, &addressing) {
+        emit_log(
+            &mods_dir,
+            cw,
+            &serde_json::json!({
+                "code": "FX-I030",
+                "level": "info",
+                "component": "fablex-addrlib",
+                "message": line,
+            })
+            .to_string(),
+        );
+    }
     // Lifecycle hooks (game.world_loaded / save_game / load_game) once their IDs exist.
     let lifecycle_t0 = Instant::now();
     let lifecycle = crate::lifecycle::bind(&addressing);
@@ -1548,6 +1562,41 @@ pub(crate) fn safety_log_lines(verdict: &SafetyVerdict, stage: &str) -> Vec<Stri
             .to_string()
         })
         .collect()
+}
+
+/// Gives `bridge` the gameplay functions the ID table has recipes for on this build.
+/// Returns the log lines saying which are on and why others are off.
+fn install_table_gameplay(
+    bridge: &ForzaTechBridge,
+    addressing: &Arc<crate::addressing::AddressingHost>,
+) -> Vec<String> {
+    use fablex_bridge_api::{GameplayBridge, GameplayOp};
+    let Some(table) = addressing.table().filter(|t| !t.gameplay.is_empty()) else {
+        return Vec::new();
+    };
+    let addr: Arc<dyn fablex_addrlib::Addressing> = Arc::clone(addressing) as _;
+    let (gameplay, off) = fablex_addrlib::TableGameplay::new(&addr, table.gameplay.clone());
+    let on: Vec<&str> = GameplayOp::ALL
+        .into_iter()
+        .filter(|op| gameplay.as_ref().is_some_and(|g| g.supports(*op)))
+        .map(GameplayOp::as_str)
+        .collect();
+    let mut lines = vec![format!(
+        "gameplay functions on for this build: {}",
+        if on.is_empty() {
+            "none".to_owned()
+        } else {
+            on.join(", ")
+        }
+    )];
+    lines.extend(
+        off.iter()
+            .map(|(recipe, why)| format!("gameplay recipe '{recipe}' is off: {why}")),
+    );
+    if let Some(gameplay) = gameplay {
+        bridge.install_gameplay(Box::new(gameplay));
+    }
+    lines
 }
 
 /// Passive recon for a refused launch (`FX-E502` with `fablex.recon = true`): a bridge
@@ -3444,4 +3493,98 @@ fn reconcile_content_ids(rt: &mut StageRuntime, saved: &BTreeMap<String, u32>) -
         }
     }
     lines
+}
+
+#[cfg(test)]
+mod table_gameplay_tests {
+    use super::*;
+    use crate::addressing::{platform_backend, AddressingHost};
+    use fablex_addrlib::{MockWorld, PeImage, ResolveOptions};
+
+    fn addressing(table: fablex_addrlib::IdTable) -> (Arc<MockWorld>, Arc<AddressingHost>) {
+        let world = Arc::new(MockWorld::new(0x40, 0x28));
+        let mapped = world.image_mapped();
+        let image = PeImage::from_mapped(&mapped, world.load_base()).unwrap();
+        let resolution =
+            fablex_addrlib::resolve(&table, "mock", &image, &ResolveOptions::default());
+        let host = AddressingHost::from_parts(
+            Some(resolution),
+            world.load_base(),
+            fablex_bridge_api::GameBuildInfo::default(),
+            platform_backend(),
+        )
+        .with_table(table)
+        .with_memory(Arc::clone(&world) as Arc<dyn fablex_bridge_api::MemoryAccess>);
+        (world, Arc::new(host))
+    }
+
+    /// The whole point of recipes: the bridge used in the real game has no gameplay code,
+    /// and a table alone makes the Lua functions work.
+    #[test]
+    fn a_table_alone_turns_on_lua_gameplay_functions() {
+        let (_world, addressing) = addressing(MockWorld::table());
+        let bridge = Arc::new(ForzaTechBridge::new(BridgeConfig::default()));
+        assert!(bridge.query_gameplay().is_none());
+        let lines = install_table_gameplay(&bridge, &addressing);
+        assert!(lines[0].contains("player.set_health"), "{lines:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+
+        let host = ScriptHost::new(ScriptHostOptions {
+            engine_bridge: Arc::clone(&bridge) as Arc<dyn EngineBridge>,
+            multiplexer: Arc::new(fablex_scene::CallbackMultiplexer::new()),
+            cosave: Arc::new(Mutex::new(CoSaveStore::new())),
+            config_override_dir: None,
+        });
+        host.load_inline_mod("cheats", "scripts/main.lua", "", None, None)
+            .unwrap();
+        let out = host
+            .exec_in_mod(
+                "cheats",
+                "t.lua",
+                r#"
+                local p, i = fablex.player, fablex.inventory
+                assert(p.is_available("set_health") and not p.is_available("set_god_mode"))
+                assert(i.is_available() and not fablex.stats.is_available())
+                p.set_max_health(500)
+                return { p.set_health(900), p.get_health(), i.add_item("fable:gold", 50),
+                         i.remove_item("fable:gold", 9999), i.known_items()[1] }
+                "#,
+            )
+            .unwrap();
+        assert_eq!(
+            out,
+            serde_json::json!([500.0, 500.0, 300, 300, "fable:gold"])
+        );
+        // The values are in the game's memory, not in a copy.
+        let health = fablex_addrlib::read_field(
+            addressing.as_ref(),
+            fablex_addrlib::mockworld::PLAYER_ADDRESS,
+            "character.health",
+        );
+        assert_eq!(health, Ok(fablex_bridge_api::FieldValue::Float(500.0)));
+    }
+
+    #[test]
+    fn a_table_without_recipes_changes_nothing() {
+        let mut table = MockWorld::table();
+        table.gameplay = Default::default();
+        let (_world, addressing) = addressing(table);
+        let bridge = ForzaTechBridge::new(BridgeConfig::default());
+        assert!(install_table_gameplay(&bridge, &addressing).is_empty());
+        assert!(bridge.query_gameplay().is_none());
+    }
+
+    #[test]
+    fn calls_are_checked_before_any_code_runs() {
+        use fablex_addrlib::{Addressing, HookArgValue};
+        let (_world, host) = addressing(MockWorld::table());
+        let call = |id: &str, args: &[HookArgValue]| host.call_function("m", id, args);
+        let why = |r: Result<HookArgValue, String>| r.unwrap_err();
+        assert!(why(call("nope.nope", &[])).contains("not defined"));
+        assert!(why(call("character.health", &[])).contains("field offset"));
+        assert!(why(call("world.player_singleton", &[])).contains("no `prototype`"));
+        assert!(why(call("character.apply_damage", &[])).contains("takes 2"));
+        let swapped = [HookArgValue::F32(1.0), HookArgValue::Ptr(1)];
+        assert!(why(call("character.apply_damage", &swapped)).contains("argument 1"));
+    }
 }

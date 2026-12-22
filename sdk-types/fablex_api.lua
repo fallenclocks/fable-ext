@@ -703,6 +703,21 @@ function FablexAddr.hook(id, callback) end
 ---@return boolean removed
 function FablexAddr.unhook(handle) end
 
+---Calls the game function behind `id` with arguments that match its `prototype`
+---(at most 8). Returns true and the result (nil for a `void` function), or false and
+---an error when the call was not made. Arguments are checked and never rounded; a `ptr`
+---takes an address or nil. Hooks on the function run too. An `int` result is the full
+---64-bit register, so a 32-bit -1 arrives as 4294967295.
+---
+---The game runs whatever it is given: a stale address or a call at the wrong moment
+---crashes it. Call from a frame or event callback, and read addresses again each time.
+--- Stability: Preview until verified in game (see stability policy).
+---@param id string
+---@param ... any
+---@return boolean ok
+---@return any result_or_error
+function FablexAddr.call(id, ...) end
+
 ---Resolves a `field_offset` ID (e.g. `character.health`) to its byte offset on this
 ---game build and its type (`f32`, `i32`, `ptr`, ...). Offsets move between patches:
 ---never hard-code them.
@@ -1046,10 +1061,12 @@ on_tick = nil
 ---@class FablexPlayer
 local FablexPlayer = {}
 
----Whether gameplay functions are mapped for the running game build.
+---Whether the running game build has any of these functions, or the one called `name`
+---(such as `"set_health"`). A build can have some and not others.
 --- Stability: Preview until verified in game (see stability policy).
+---@param name? string
 ---@return boolean
-function FablexPlayer.is_available() end
+function FablexPlayer.is_available(name) end
 
 ---The player's current health.
 --- Stability: Preview until verified in game (see stability policy).
@@ -1098,10 +1115,12 @@ function FablexPlayer.set_god_mode(enabled) end
 ---@class FablexInventory
 local FablexInventory = {}
 
----Whether gameplay functions are mapped for the running game build.
+---Whether the running game build has any of these functions, or the one called `name`
+---(such as `"add_item"`). A build can have some and not others.
 --- Stability: Preview until verified in game (see stability policy).
+---@param name? string
 ---@return boolean
-function FablexInventory.is_available() end
+function FablexInventory.is_available(name) end
 
 ---Adds items to the player's inventory (count 1 to 9999, default 1).
 --- Stability: Preview until verified in game (see stability policy).
@@ -1131,10 +1150,12 @@ function FablexInventory.known_items() end
 ---@class FablexStats
 local FablexStats = {}
 
----Whether gameplay functions are mapped for the running game build.
+---Whether the running game build has any of these functions, or the one called `name`
+---(such as `"set"`). A build can have some and not others.
 --- Stability: Preview until verified in game (see stability policy).
+---@param name? string
 ---@return boolean
-function FablexStats.is_available() end
+function FablexStats.is_available(name) end
 
 ---Reads a player stat.
 --- Stability: Preview until verified in game (see stability policy).

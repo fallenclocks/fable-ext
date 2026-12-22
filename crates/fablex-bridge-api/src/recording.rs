@@ -518,6 +518,10 @@ impl<B: EngineBridge + ?Sized> EngineBridge for RecordingBridge<B> {
 }
 
 impl<B: EngineBridge + ?Sized> GameplayBridge for RecordingBridge<B> {
+    fn supports(&self, op: crate::gameplay::GameplayOp) -> bool {
+        self.inner.query_gameplay().is_some_and(|g| g.supports(op))
+    }
+
     fn player_health(&self) -> BridgeResult<f64> {
         let gp = self.inner.query_gameplay().ok_or_else(gp_unavail)?;
         let res = gp.player_health();

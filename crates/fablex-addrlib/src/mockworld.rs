@@ -315,6 +315,11 @@ impl MockWorld {
                 }]
             })
         };
+        let player_field = |field: &str| {
+            serde_json::json!({
+                "kind": "field", "object": ["world.player_singleton"], "field": field
+            })
+        };
         let json = serde_json::json!({
             "format": 1,
             "game": "fable-mock",
@@ -323,6 +328,7 @@ impl MockWorld {
                 "character.apply_damage": {
                     "kind": "function",
                     "description": "Applies damage to a character (mock)",
+                    "prototype": { "args": ["ptr", "f32"], "return": "void" },
                     "signatures": [
                         { "kind": "vtable_slot", "type_name": CHARACTER, "slot": 2 },
                         { "kind": "string_ref", "string": "ApplyDamage", "offset": -8 }
@@ -342,6 +348,15 @@ impl MockWorld {
                 "player.gold": field(PLAYER, "i32", "40 57 48 83 EC 20 8B 81 ?? ?? ?? ??", 6, 2, 4),
                 "player.inventory": field(PLAYER, "ptr", "40 56 48 83 EC 20 48 8B 81 ?? ?? ?? ??", 6, 3, 4),
                 "inventory.count": field(INVENTORY, "u32", "40 55 48 83 EC 20 8B 41 ??", 6, 2, 1),
+            },
+            "gameplay": {
+                "functions": {
+                    "player.get_health": player_field("character.health"),
+                    "player.set_health": player_field("character.health"),
+                    "player.get_max_health": player_field("character.max_health"),
+                    "player.set_max_health": player_field("character.max_health")
+                },
+                "items": { "fable:gold": player_field("player.gold") }
             },
         });
         IdTable::from_json(&json.to_string()).expect("mock table is valid")
@@ -398,6 +413,8 @@ impl MemoryAccess for MockWorld {
 
 /// [`crate::Addressing`] over a [`MockWorld`]: IDs resolve against the mock image, field
 /// accessors read and write the mock heap, and hooks are refused (there is no code to run).
+/// `character.apply_damage` is the one function that can be called: it lowers the health of
+/// the character it is given.
 #[derive(Debug)]
 pub struct MockAddressing {
     world: std::sync::Arc<MockWorld>,
@@ -491,6 +508,35 @@ impl crate::Addressing for MockAddressing {
 
     fn prototype(&self, id: &str) -> Option<crate::FunctionPrototype> {
         self.table.ids.get(id).and_then(|e| e.prototype.clone())
+    }
+
+    fn call_function(
+        &self,
+        _caller: &str,
+        id: &str,
+        args: &[crate::HookArgValue],
+    ) -> Result<crate::HookArgValue, String> {
+        self.resolve_id(id)?;
+        let proto = self
+            .prototype(id)
+            .ok_or_else(|| format!("cannot call '{id}': the ID has no `prototype`"))?;
+        crate::check_call_args(id, &proto, args)?;
+        match (id, args) {
+            (
+                "character.apply_damage",
+                [crate::HookArgValue::Ptr(character), crate::HookArgValue::F32(damage)],
+            ) => {
+                let health = match crate::read_field(self, *character, "character.health")? {
+                    fablex_bridge_api::FieldValue::Float(f) => f,
+                    other => return Err(format!("mock health is {other}")),
+                };
+                let left =
+                    fablex_bridge_api::FieldValue::Float((health - f64::from(*damage)).max(0.0));
+                crate::write_field(self, *character, "character.health", left)?;
+                Ok(crate::HookArgValue::Void)
+            }
+            _ => Err(format!("the mock game has no code for '{id}'")),
+        }
     }
 
     fn hook_native(

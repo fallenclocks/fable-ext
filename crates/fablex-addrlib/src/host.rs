@@ -41,6 +41,92 @@ impl HookArgValue {
             Self::Bool(b) => b as u64,
         }
     }
+
+    /// `true` when this value can be passed as `ty` without converting it.
+    #[must_use]
+    pub const fn is_a(self, ty: ParamType) -> bool {
+        matches!(
+            (self, ty),
+            (Self::Ptr(_), ParamType::Ptr)
+                | (Self::Int(_), ParamType::Int)
+                | (Self::F32(_), ParamType::F32)
+                | (Self::F64(_), ParamType::F64)
+                | (Self::Bool(_), ParamType::Bool)
+        )
+    }
+}
+
+/// Checks `args` against `proto` before a call into the game: the same count, at most
+/// [`MAX_SCRIPT_HOOK_ARGS`], and exactly the declared types.
+pub fn check_call_args(
+    id: &str,
+    proto: &FunctionPrototype,
+    args: &[HookArgValue],
+) -> Result<(), String> {
+    if proto.args.len() > MAX_SCRIPT_HOOK_ARGS {
+        return Err(format!(
+            "'{id}' takes {} arguments; at most {MAX_SCRIPT_HOOK_ARGS} can be passed (use a Tier 3 native plugin)",
+            proto.args.len()
+        ));
+    }
+    if proto.args.len() != args.len() {
+        return Err(format!(
+            "'{id}' takes {} argument(s), got {}",
+            proto.args.len(),
+            args.len()
+        ));
+    }
+    match args
+        .iter()
+        .zip(&proto.args)
+        .position(|(a, ty)| !a.is_a(*ty))
+    {
+        None => Ok(()),
+        Some(i) => Err(format!(
+            "argument {} of '{id}' must be {:?}, got {:?}",
+            i + 1,
+            proto.args[i],
+            args[i]
+        )),
+    }
+}
+
+/// How deep calls into the game may nest: a hook that calls the function it hooks would
+/// otherwise run until the game's stack is gone.
+pub const MAX_NESTED_CALLS: u32 = 16;
+
+thread_local! {
+    static CALL_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// One running [`Addressing::call_function`] on this thread. Dropping it ends the call.
+#[derive(Debug)]
+pub struct NestedCall {
+    /// Counts for the thread that made it, so it has to stay there.
+    _not_send: std::marker::PhantomData<*const ()>,
+}
+
+impl NestedCall {
+    /// Starts a call, or refuses the one that would exceed [`MAX_NESTED_CALLS`].
+    pub fn enter(id: &str) -> Result<Self, String> {
+        CALL_DEPTH.with(|depth| {
+            if depth.get() >= MAX_NESTED_CALLS {
+                return Err(format!(
+                    "cannot call '{id}': {MAX_NESTED_CALLS} calls are already running inside each other (does a hook call the function it hooks?)"
+                ));
+            }
+            depth.set(depth.get() + 1);
+            Ok(Self {
+                _not_send: std::marker::PhantomData,
+            })
+        })
+    }
+}
+
+impl Drop for NestedCall {
+    fn drop(&mut self) {
+        CALL_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
 }
 
 /// Register- and stack-preserving call frame exchanged with the Windows x64 script hook thunk
@@ -268,6 +354,19 @@ pub trait Addressing: Send + Sync {
     /// Returns the declared [`FunctionPrototype`] for `id`, if the ID table defines one (`#269`).
     fn prototype(&self, _id: &str) -> Option<FunctionPrototype> {
         None
+    }
+
+    /// Calls the function behind `id` with `args`, which must match its prototype exactly
+    /// ([`check_call_args`]). `caller` is the mod (or part of FableExt) named if the game
+    /// function crashes. Hooks on the function run, as for any other call. Call this on
+    /// the frame thread only.
+    fn call_function(
+        &self,
+        _caller: &str,
+        id: &str,
+        _args: &[HookArgValue],
+    ) -> Result<HookArgValue, String> {
+        Err(format!("cannot call '{id}': this runtime has no game code"))
     }
 
     /// Installs a native detour on `target` for `mod_id`. Returns

@@ -35,8 +35,8 @@
 //!
 //! [`crate::EngineBridge::query_gameplay`] returns `None` until an implementation
 //! backed by mapped engine functions exists. An implementation may also be partly
-//! mapped, in which case individual methods return
-//! [`BridgeError::GameplayUnavailable`].
+//! mapped, in which case [`GameplayBridge::supports`] is `false` for the missing
+//! [`GameplayOp`]s and their methods return [`BridgeError::GameplayUnavailable`].
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -250,6 +250,90 @@ pub fn validate_item_count(count: u32) -> BridgeResult<u32> {
     Ok(count)
 }
 
+/// One gameplay function a build can have mapped on its own.
+///
+/// The names are the Lua names without the `fablex.` prefix, and the keys of the ID
+/// table's `gameplay.functions` block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum GameplayOp {
+    /// `player.get_health`
+    GetHealth,
+    /// `player.set_health`
+    SetHealth,
+    /// `player.get_max_health`
+    GetMaxHealth,
+    /// `player.set_max_health`
+    SetMaxHealth,
+    /// `player.get_damage_multiplier`
+    GetDamageMultiplier,
+    /// `player.set_damage_multiplier`
+    SetDamageMultiplier,
+    /// `player.get_god_mode`
+    GetGodMode,
+    /// `player.set_god_mode`
+    SetGodMode,
+    /// `inventory.get_count`
+    GetItemCount,
+    /// `inventory.add_item`
+    AddItem,
+    /// `inventory.remove_item`
+    RemoveItem,
+    /// `stats.get`
+    GetStat,
+    /// `stats.set`
+    SetStat,
+    /// `world.game_time_hours`
+    GameTimeHours,
+}
+
+impl GameplayOp {
+    /// Every function, in declaration order.
+    pub const ALL: [Self; 14] = [
+        Self::GetHealth,
+        Self::SetHealth,
+        Self::GetMaxHealth,
+        Self::SetMaxHealth,
+        Self::GetDamageMultiplier,
+        Self::SetDamageMultiplier,
+        Self::GetGodMode,
+        Self::SetGodMode,
+        Self::GetItemCount,
+        Self::AddItem,
+        Self::RemoveItem,
+        Self::GetStat,
+        Self::SetStat,
+        Self::GameTimeHours,
+    ];
+
+    /// The `<table>.<function>` name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GetHealth => "player.get_health",
+            Self::SetHealth => "player.set_health",
+            Self::GetMaxHealth => "player.get_max_health",
+            Self::SetMaxHealth => "player.set_max_health",
+            Self::GetDamageMultiplier => "player.get_damage_multiplier",
+            Self::SetDamageMultiplier => "player.set_damage_multiplier",
+            Self::GetGodMode => "player.get_god_mode",
+            Self::SetGodMode => "player.set_god_mode",
+            Self::GetItemCount => "inventory.get_count",
+            Self::AddItem => "inventory.add_item",
+            Self::RemoveItem => "inventory.remove_item",
+            Self::GetStat => "stats.get",
+            Self::SetStat => "stats.set",
+            Self::GameTimeHours => "world.game_time_hours",
+        }
+    }
+
+    /// The function called `name` (see [`Self::as_str`]), if there is one.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|op| op.as_str() == name)
+    }
+}
+
 /// Narrow gameplay contract behind the `fablex.player`, `fablex.inventory` and
 /// `fablex.stats` Lua tables.
 ///
@@ -263,6 +347,14 @@ pub fn validate_item_count(count: u32) -> BridgeResult<u32> {
 /// whose engine function is not mapped on the active build returns
 /// [`BridgeError::GameplayUnavailable`].
 pub trait GameplayBridge: Send + Sync {
+    /// Whether `op` is mapped on the running build.
+    ///
+    /// The default says yes to everything, for bridges that implement every method.
+    /// `true` does not promise that a call succeeds: the player may not be loaded yet.
+    fn supports(&self, _op: GameplayOp) -> bool {
+        true
+    }
+
     /// Returns the player's current health.
     fn player_health(&self) -> BridgeResult<f64>;
 

@@ -12,10 +12,14 @@ The player's stats, named like items (`fable:strength`). Call `is_available()` f
 ## `fablex.stats.is_available`
 
 ```text
-fablex.stats.is_available() -> boolean
+fablex.stats.is_available(name?) -> boolean
 ```
 
-Whether gameplay functions are mapped for the running game build.
+Whether the running game build has any of these functions, or the one called `name` (such as `"set"`). A build can have some and not others.
+
+| Argument | Type | Notes |
+| :--- | :--- | :--- |
+| `name` | `string` | optional |
 
 **Returns:** `boolean`
 
