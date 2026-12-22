@@ -7,6 +7,10 @@
 //! `FABLEX_PROXY_FORCE_FALLBACK` and `_selftest/force_fallback` switches. Mod managers,
 //! installers and docs see no difference.
 //!
+//! Sledgehammer's extra DLL list (`sledgehammer-companions.txt`,
+//! `SLEDGEHAMMER_COMPANION_CORES`) is switched off here: those DLLs would load without
+//! passing FableExt's safety gate or mod checks.
+//!
 //! This is the proxy that ships. `fablex-proxy`, FableExt's own, is still built and tested
 //! in CI and goes into the self-test bundle for comparison runs. Which proxy is installed is independent of `[core] runtime`: both load the same core
 //! DLL, and the core decides which runtime it boots on.
@@ -44,5 +48,10 @@ mod tests {
         assert_eq!(CONFIG.boot_path_env, "FABLEX_PROXY_BOOT");
         assert_eq!(CONFIG.force_fallback_env, "FABLEX_PROXY_FORCE_FALLBACK");
         assert_eq!(CONFIG.variant, VARIANT);
+    }
+
+    #[test]
+    fn shipped_proxy_ignores_the_extra_dll_list() {
+        const { assert!(!CONFIG.companion_cores) };
     }
 }

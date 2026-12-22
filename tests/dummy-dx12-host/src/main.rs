@@ -32,6 +32,7 @@ struct CliArgs {
     mods_dir: std::path::PathBuf,
     probe_winhttp: bool,
     expect_module: Option<String>,
+    refuse_module: Option<String>,
 }
 
 fn parse_cli_args() -> Result<CliArgs, String> {
@@ -39,6 +40,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
     let mut mods_dir: Option<std::path::PathBuf> = None;
     let mut probe_winhttp = false;
     let mut expect_module: Option<String> = None;
+    let mut refuse_module: Option<String> = None;
 
     let mut iter = std::env::args().skip(1);
     while let Some(flag) = iter.next() {
@@ -59,6 +61,9 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         } else if flag == "--expect-module" {
             let val = iter.next().ok_or("missing value for --expect-module")?;
             expect_module = Some(val);
+        } else if flag == "--refuse-module" {
+            let val = iter.next().ok_or("missing value for --refuse-module")?;
+            refuse_module = Some(val);
         } else {
             return Err(format!("unknown CLI flag '{flag}'"));
         }
@@ -78,6 +83,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         mods_dir: resolved_mods,
         probe_winhttp,
         expect_module,
+        refuse_module,
     })
 }
 
@@ -645,6 +651,19 @@ mod win_host {
             println!("dummy-dx12-host: verified loaded module '{expected_mod}'");
         }
 
+        if let Some(ref refused_mod) = args.refuse_module {
+            let wide: Vec<u16> = OsStr::new(refused_mod)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            if unsafe { GetModuleHandleW(PCWSTR::from_raw(wide.as_ptr())) }.is_ok() {
+                return Err(format!(
+                    "module '{refused_mod}' must not be loaded, but it is"
+                ));
+            }
+            println!("dummy-dx12-host: verified module '{refused_mod}' is not loaded");
+        }
+
         let boot_path = std::env::var("FABLEX_PROXY_BOOT").unwrap_or_default();
         println!("dummy-dx12-host: proxy boot path = '{boot_path}'");
         let expected_ok = if forced_fallback {
@@ -1164,11 +1183,12 @@ fn main() {
         let _ = &prepare_hot_reload_lua_mods;
         let _ = &prepare_addrlib_mods;
         println!(
-            "dummy-dx12-host ({:?}, mods_dir={}, probe_winhttp={}, expect_module={:?}) requires Windows x64 + DX12 WARP",
+            "dummy-dx12-host ({:?}, mods_dir={}, probe_winhttp={}, expect_module={:?}, refuse_module={:?}) requires Windows x64 + DX12 WARP",
             args.mode,
             args.mods_dir.display(),
             args.probe_winhttp,
-            args.expect_module
+            args.expect_module,
+            args.refuse_module
         );
     }
 }
