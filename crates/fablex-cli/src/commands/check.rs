@@ -1245,7 +1245,6 @@ pub(crate) fn should_exclude_relative(rel: &Path) -> bool {
         if matches!(
             first.as_ref(),
             ".fablex"
-                | crate::mod_library::INSTALL_MARKER_FILE
                 | ".vscode"
                 | ".github"
                 | ".gitignore"

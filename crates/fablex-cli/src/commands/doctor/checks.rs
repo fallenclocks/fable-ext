@@ -529,7 +529,7 @@ pub(super) fn check_mod_manager(
         c.title =
             "No mod manager deployment found (mods installed by hand, or none yet)".to_owned();
         c = c
-            .fix("Vortex or Mod Organizer 2 is the easiest way to install and remove mods safely. Without one, use FableExt Mods.exe from the optional diagnostics download.");
+            .fix("Vortex or Mod Organizer 2 is the easiest way to install and remove mods safely.");
     }
     for w in what {
         c = c.detail(w);

@@ -407,22 +407,6 @@ fablex test [<path>] [--filter <substring>] [--config-dir <dir>] [--allow-empty]
 
 Each test file runs in an isolated mock `ScriptHost` with the mod's lifecycle booted (`on_init`, `on_world_pre_init`, `on_world_ready`). Test scripts use `test(name, fn)`, `assert_eq`, `assert_ne`, `assert_true`, `assert_false`, `assert_near`, `assert_contains`, `assert_throws`, and `fablex_test` helpers (`tick`, `emit`, `trigger_keybind`, `set_config`, `logs`). `--json` emits `fablex.test/1`.
 
-## Installing mods
-
-Installs, switches and removes mods without a mod manager. The [FableExt Mods app](/getting-started/install-mods-without-a-manager/) does the same in a window, with the same code.
-
-```bash
-fablex install <zip or folder> [--mods-dir <path>] [--force] [--dry-run] [--json]
-fablex uninstall <mod_id> [--mods-dir <path>] [--purge-config] [--force] [--json]
-fablex update [--mods-dir <path>] [--catalog <json>] [--json]
-fablex mods list|enable <mod_id>|disable <mod_id>|order [--mods-dir <path>] [--json]
-```
-
-- `install` unpacks and checks the mod first and only then puts it in place. `--force` replaces an installed copy. Close the game first: the command does not check that.
-- Installed mods get a `.fablex-install.json` file. Its presence tells the app that it may replace or remove the mod. `uninstall` also removes mods without it.
-- `enable` and `disable` edit `_config/disabled_mods.toml`, the same list as the in-game F10 page. Changes apply at the next game start.
-- `update` compares versions with a catalog file you give it. Nothing is downloaded.
-
 ## `fablex conflicts`
 
 Analyze a `FableExtMods/` directory for declared `manifest.conflicts`, VFS asset override collisions, exclusive-path clashes, multi-mod patch overlaps (conflicting vs. composable), strong `pipeline_overrides` collisions, and default keybind collisions:

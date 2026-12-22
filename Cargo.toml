@@ -15,7 +15,6 @@ members = [
     "crates/fablex-stage",
     "crates/fablex-bxml",
     "crates/fablex-cli",
-    "crates/fablex-mods-app",
     "crates/fablex-settings-menu",
     "tests/dummy-dx12-host",
     "tests/dummy-dx12-host/faulty-plugin",
@@ -80,11 +79,6 @@ windows = "0.62"
 windows-core = "0.62"
 imgui = "0.12"
 minhook = "0.9"
-# The FableExt Mods desktop app. No default features: they bring bundled fonts and OpenGL.
-eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "wgpu_no_default_features"] }
-egui = { version = "0.38.1", default-features = false }
-wgpu = { version = "30.0", default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] }
-egui_kittest = { version = "0.38.1", default-features = false }
 
 # Sledgehammer, the shared runtime behind the `[core] runtime` switch, pinned to an exact
 # revision. Bump the rev here and `SLEDGEHAMMER_REV` in

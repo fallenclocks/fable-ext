@@ -46,7 +46,6 @@ Vortex needs Fable support before it can manage the game. That support is a Vort
 
 1. Extract the **runtime zip** into the game folder. `version.dll` must end up next to the game's EXE, and a `FableExtMods` folder appears beside it.
 2. Launch Fable.
-3. To install other mods, use the small [FableExt Mods app](/getting-started/install-mods-without-a-manager/). You don't have to unpack them yourself.
 
 **Updating FableExt (by hand):** close the game and move your verified old FableExt proxy to a backup folder. Extract the new runtime ZIP, replacing only known FableExt files. Stop if asked to overwrite a proxy. Your settings (`FableExtMods\_config\fablex.toml`) and mods are kept: the runtime zip ships `fablex.example.toml` instead of `fablex.toml`, and `fablex.toml` is only created on first launch (or by `Run-FableExt-Doctor.cmd`) when missing.
 
