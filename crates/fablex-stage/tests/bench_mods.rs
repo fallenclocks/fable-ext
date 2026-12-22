@@ -56,6 +56,14 @@ enum Fault {
     HookOrderReversed,
     OnlyFirstHookCalled,
     HookErrorLosesResult,
+    HealthPassesMax,
+    MultiplierWholeNumbers,
+    OverspendAccepted,
+    UnknownItemAccepted,
+    StatNotANumber,
+    StatsLinked,
+    ClockRunsBackwards,
+    ClockNotANumber,
 }
 
 impl Fault {
@@ -77,9 +85,28 @@ impl Fault {
             "hook_order_reversed" => Self::HookOrderReversed,
             "only_first_hook_called" => Self::OnlyFirstHookCalled,
             "hook_error_loses_result" => Self::HookErrorLosesResult,
+            "health_passes_max" => Self::HealthPassesMax,
+            "multiplier_whole_numbers" => Self::MultiplierWholeNumbers,
+            "overspend_accepted" => Self::OverspendAccepted,
+            "unknown_item_accepted" => Self::UnknownItemAccepted,
+            "stat_not_a_number" => Self::StatNotANumber,
+            "stats_linked" => Self::StatsLinked,
+            "clock_runs_backwards" => Self::ClockRunsBackwards,
+            "clock_not_a_number" => Self::ClockNotANumber,
             other => panic!("the catalogue names an unknown broken version '{other}'"),
         }
     }
+}
+
+/// Everything a check may change.
+#[derive(Debug, Clone, PartialEq)]
+struct Snapshot {
+    health: f64,
+    max_health: f64,
+    damage: f64,
+    god_mode: bool,
+    items: Vec<(String, u32)>,
+    stats: Vec<(String, f64)>,
 }
 
 /// The mock game's gameplay surface with one [`Fault`].
@@ -88,40 +115,69 @@ struct FaultyGameplay {
     fault: Fault,
     mapped: bool,
     writes: Mutex<u32>,
-    /// Health and gold before this frame's writes.
-    undo: Mutex<Option<(f64, u32)>>,
+    /// The values before this frame's writes.
+    undo: Mutex<Option<Snapshot>>,
+    /// Health while [`Fault::HealthPassesMax`] keeps it above max health.
+    too_healthy: Mutex<Option<f64>>,
 }
 
 impl FaultyGameplay {
     fn new(fault: Fault, mapped: bool) -> Self {
         let state = InMemoryGameplayBridge::new();
         state.add_item(GOLD, 25).unwrap();
+        for (id, value) in state.known_stat_ids().iter().zip(3..) {
+            state.set_stat(id, f64::from(value)).unwrap();
+        }
         Self {
             state,
             fault,
             mapped,
             writes: Mutex::new(0),
             undo: Mutex::new(None),
+            too_healthy: Mutex::new(None),
         }
     }
 
-    fn values(&self) -> (f64, u32) {
-        (
-            self.state.player_health().unwrap(),
-            self.state.item_count(GOLD).unwrap(),
-        )
+    fn values(&self) -> Snapshot {
+        let s = &self.state;
+        Snapshot {
+            health: s.player_health().unwrap(),
+            max_health: s.player_max_health().unwrap(),
+            damage: s.damage_multiplier().unwrap(),
+            god_mode: s.god_mode().unwrap(),
+            items: s
+                .known_item_ids()
+                .into_iter()
+                .map(|id| (id.clone(), s.item_count(&id).unwrap()))
+                .collect(),
+            stats: s
+                .known_stat_ids()
+                .into_iter()
+                .map(|id| (id.clone(), s.stat(&id).unwrap()))
+                .collect(),
+        }
     }
 
     fn next_frame(&self) {
-        let Some((health, gold)) = self.undo.lock().unwrap().take() else {
+        self.state.advance_game_time(0.001).unwrap();
+        let Some(old) = self.undo.lock().unwrap().take() else {
             return;
         };
-        self.state.set_player_health(health).unwrap();
-        let now = self.state.item_count(GOLD).unwrap();
-        if now > gold {
-            self.state.remove_item(GOLD, now - gold).unwrap();
-        } else if now < gold {
-            self.state.add_item(GOLD, gold - now).unwrap();
+        let s = &self.state;
+        s.set_player_max_health(old.max_health).unwrap();
+        s.set_player_health(old.health).unwrap();
+        s.set_damage_multiplier(old.damage).unwrap();
+        s.set_god_mode(old.god_mode).unwrap();
+        for (id, count) in old.items {
+            let now = s.item_count(&id).unwrap();
+            if now > count {
+                s.remove_item(&id, now - count).unwrap();
+            } else if now < count {
+                s.add_item(&id, count - now).unwrap();
+            }
+        }
+        for (id, value) in old.stats {
+            s.set_stat(&id, value).unwrap();
         }
     }
 
@@ -147,6 +203,11 @@ impl FaultyGameplay {
             _ => count,
         }
     }
+
+    /// What is stored when `value` is written.
+    fn stored(&self, value: f64) -> f64 {
+        value + f64::from(u8::from(self.fault == Fault::OffByOne))
+    }
 }
 
 impl GameplayBridge for FaultyGameplay {
@@ -158,35 +219,60 @@ impl GameplayBridge for FaultyGameplay {
             Fault::HealthNotANumber => Ok(f64::NAN),
             Fault::HealthZero => Ok(0.0),
             Fault::HealthAboveMax => Ok(self.state.player_max_health()? * 40.0),
-            _ => self.state.player_health(),
+            _ => match *self.too_healthy.lock().unwrap() {
+                Some(health) => Ok(health),
+                None => self.state.player_health(),
+            },
         }
     }
     fn set_player_health(&self, health: f64) -> BridgeResult<f64> {
         if !self.accept_write() {
             return Ok(health);
         }
-        let off = f64::from(u8::from(self.fault == Fault::OffByOne));
-        self.state.set_player_health(health + off)
+        if self.fault == Fault::HealthPassesMax {
+            let above = health > self.state.player_max_health()?;
+            *self.too_healthy.lock().unwrap() = above.then_some(health);
+        }
+        self.state.set_player_health(self.stored(health))
     }
     fn player_max_health(&self) -> BridgeResult<f64> {
         self.state.player_max_health()
     }
     fn set_player_max_health(&self, max_health: f64) -> BridgeResult<()> {
-        self.state.set_player_max_health(max_health)
+        if !self.accept_write() {
+            return Ok(());
+        }
+        self.state.set_player_max_health(self.stored(max_health))
     }
     fn damage_multiplier(&self) -> BridgeResult<f64> {
         self.state.damage_multiplier()
     }
     fn set_damage_multiplier(&self, multiplier: f64) -> BridgeResult<()> {
-        self.state.set_damage_multiplier(multiplier)
+        if !self.accept_write() {
+            return Ok(());
+        }
+        let stored = if self.fault == Fault::MultiplierWholeNumbers {
+            multiplier.trunc()
+        } else {
+            self.stored(multiplier)
+        };
+        self.state.set_damage_multiplier(stored)
     }
     fn god_mode(&self) -> BridgeResult<bool> {
         self.state.god_mode()
     }
     fn set_god_mode(&self, enabled: bool) -> BridgeResult<()> {
+        if !self.accept_write() {
+            return Ok(());
+        }
         self.state.set_god_mode(enabled)
     }
     fn add_item(&self, item_id: &str, count: u32) -> BridgeResult<u32> {
+        if !self.known_item_ids().iter().any(|id| id == item_id)
+            && self.fault == Fault::UnknownItemAccepted
+        {
+            return Ok(count);
+        }
         if !self.accept_write() {
             return Ok(self.state.item_count(item_id)? + count);
         }
@@ -196,7 +282,13 @@ impl GameplayBridge for FaultyGameplay {
         if !self.accept_write() {
             return Ok(self.state.item_count(item_id)?.saturating_sub(count));
         }
-        self.state.remove_item(item_id, count)
+        let removed = self.state.remove_item(item_id, count)?;
+        // As if the hero now owed the rest.
+        Ok(if self.fault == Fault::OverspendAccepted {
+            count
+        } else {
+            removed
+        })
     }
     fn item_count(&self, item_id: &str) -> BridgeResult<u32> {
         self.state.item_count(item_id)
@@ -205,13 +297,32 @@ impl GameplayBridge for FaultyGameplay {
         self.state.known_item_ids()
     }
     fn stat(&self, stat_id: &str) -> BridgeResult<f64> {
+        if self.fault == Fault::StatNotANumber {
+            return Ok(f64::NAN);
+        }
         self.state.stat(stat_id)
     }
     fn set_stat(&self, stat_id: &str, value: f64) -> BridgeResult<()> {
-        self.state.set_stat(stat_id, value)
+        if !self.accept_write() {
+            return Ok(());
+        }
+        if self.fault == Fault::StatsLinked {
+            for id in self.known_stat_ids() {
+                self.state.set_stat(&id, value)?;
+            }
+        }
+        self.state.set_stat(stat_id, self.stored(value))
     }
     fn known_stat_ids(&self) -> Vec<String> {
         self.state.known_stat_ids()
+    }
+    fn game_time_hours(&self) -> BridgeResult<f64> {
+        let hours = self.state.game_time_hours()?;
+        Ok(match self.fault {
+            Fault::ClockRunsBackwards => 1000.0 - hours,
+            Fault::ClockNotANumber => f64::NAN,
+            _ => hours,
+        })
     }
 }
 
@@ -395,8 +506,8 @@ fn test_mods() -> Vec<ResolvedMod> {
 
 struct Run {
     runner: BenchRunner,
-    before: (f64, u32),
-    after: (f64, u32),
+    before: Snapshot,
+    after: Snapshot,
 }
 
 impl Run {
@@ -572,7 +683,7 @@ fn checks_that_need_no_save_run_at_the_main_menu() {
     for check in catalogue()
         .checks
         .iter()
-        .filter(|c| c.mod_id != RUNTIME_MOD)
+        .filter(|c| c.automatic && c.mod_id != RUNTIME_MOD)
     {
         let wanted = if check.needs_world {
             Outcome::Skip

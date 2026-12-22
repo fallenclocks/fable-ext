@@ -116,3 +116,158 @@ with_mods = ["bench_hooks_guest"]
 # One error per run: a mod that keeps raising errors is suspended, as it should be.
 runs = 1
 caught_by = ["hook_error_loses_result", "only_first_hook_called"]
+
+[[check]]
+id = "health.at_one"
+system = "health"
+title = "Health can go down to 1"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_health", "player.set_health"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one"]
+
+[[check]]
+id = "health.stops_at_max"
+system = "health"
+title = "Health set above max health stops at max health"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_health", "player.set_health", "player.get_max_health"]
+changes_save = true
+caught_by = ["health_passes_max"]
+
+[[check]]
+id = "max_health.round_trip"
+system = "max_health"
+title = "Higher max health reads back and leaves health alone"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_health", "player.get_max_health", "player.set_max_health"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one", "write_lost_next_frame"]
+
+[[check]]
+id = "god_mode.round_trip"
+system = "god_mode"
+title = "God mode turns on and off"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_god_mode", "player.set_god_mode"]
+changes_save = true
+caught_by = ["writes_ignored", "write_lost_next_frame"]
+
+[[check]]
+id = "damage.round_trip"
+system = "damage"
+title = "Damage multipliers 0, 0.5 and 2 read back"
+level = "round_trip"
+mod = "bench_vitals"
+needs = ["player.get_damage_multiplier", "player.set_damage_multiplier"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one", "multiplier_whole_numbers", "write_lost_next_frame"]
+
+[[check]]
+id = "gold.spend_more_than_owned"
+system = "gold"
+title = "Spending more gold than owned leaves zero, not a debt"
+level = "round_trip"
+mod = "bench_items"
+needs = ["inventory.get_count", "inventory.add_item", "inventory.remove_item"]
+needs_items = ["fable:gold"]
+changes_save = true
+caught_by = ["writes_ignored", "overspend_accepted"]
+
+[[check]]
+id = "items.one_and_stack"
+system = "items"
+title = "One item and a stack of five arrive and can be taken back"
+level = "round_trip"
+mod = "bench_items"
+needs = ["inventory.get_count", "inventory.add_item", "inventory.remove_item"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one", "applied_twice", "write_lost_next_frame"]
+
+[[check]]
+id = "items.unknown_refused"
+system = "items"
+title = "An item that does not exist is refused"
+level = "read"
+mod = "bench_items"
+needs = ["inventory.get_count", "inventory.add_item"]
+needs_items = ["fable:gold"]
+changes_save = true
+caught_by = ["unknown_item_accepted"]
+
+[[check]]
+id = "stats.read_all"
+system = "stats"
+title = "Every known stat is a sensible number"
+level = "read"
+mod = "bench_stats"
+needs = ["stats.get"]
+caught_by = ["stat_not_a_number"]
+
+[[check]]
+id = "stats.round_trip"
+system = "stats"
+title = "Every stat can go up by one and back without changing another"
+level = "round_trip"
+mod = "bench_stats"
+needs = ["stats.get", "stats.set"]
+changes_save = true
+caught_by = ["writes_ignored", "off_by_one", "stats_linked", "write_lost_next_frame"]
+
+[[check]]
+id = "clock.moves_forward"
+system = "clock"
+title = "The clock only moves forward"
+level = "read"
+mod = "bench_clock"
+needs = ["world.game_time_hours"]
+caught_by = ["clock_runs_backwards", "clock_not_a_number"]
+
+[[check]]
+id = "god_mode.hit_does_nothing"
+system = "god_mode"
+title = "Look: an enemy hit takes no health in god mode, and a scripted death still works"
+level = "effect"
+mod = "bench_vitals"
+needs = ["player.set_god_mode"]
+automatic = false
+
+[[check]]
+id = "damage.hits_are_scaled"
+system = "damage"
+title = "Look: hits do no damage at 0 and twice the damage at 2"
+level = "effect"
+mod = "bench_vitals"
+needs = ["player.set_damage_multiplier"]
+automatic = false
+
+[[check]]
+id = "items.shown_and_usable"
+system = "items"
+title = "Look: an added item shows in the inventory and can be equipped"
+level = "effect"
+mod = "bench_items"
+needs = ["inventory.add_item"]
+automatic = false
+
+[[check]]
+id = "stats.menu_agrees"
+system = "stats"
+title = "Look: the menu shows the stats FableExt reads"
+level = "effect"
+mod = "bench_stats"
+needs = ["stats.get"]
+automatic = false
+
+[[check]]
+id = "clock.agrees_with_sky"
+system = "clock"
+title = "Look: the time matches the sky, and one sleep sends one time-skip event"
+level = "effect"
+mod = "bench_clock"
+needs = ["world.game_time_hours"]
+automatic = false
