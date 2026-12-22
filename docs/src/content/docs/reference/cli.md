@@ -334,6 +334,7 @@ fablex doctor [--game-dir <path>] [--mods-dir <path>] [--exe <name>] [--mod-mana
   "mods_dir": "C:/Games/Fable/FableExtMods",
   "game_exe": "C:/Games/Fable/Fable.exe",
   "game_version": "1.0.0.0",
+  "install": { "exe": "verified", "platform": "steam", "build": "listed" },
   "summary": { "fail": 1, "warn": 0, "info": 1, "ok": 11 },
   "checks": [
     {
@@ -347,6 +348,12 @@ fablex doctor [--game-dir <path>] [--mods-dir <path>] [--exe <name>] [--mod-mana
   ]
 }
 ```
+
+`install` says what the doctor knows about the game itself, apart from the counts:
+
+- `exe`: `verified` (the ID table lists this exact file), `likely` (picked by name, or named with `--exe` or `boot.allowed_exes`), `unconfirmed` (a guess; `other_candidates` lists the rest), `not_a_program` or `missing`
+- `platform`: `steam`, `store` or `unknown`
+- `build`: `listed`, `unlisted` or `not_checked`
 
 `status` is `ok`, `info`, `warn` or `fail`. `details`, `fix` and `codes` are left out when empty. Check `id`s are stable: `game_dir`, `store_build`, `proxy`, `core_files`, `release_hashes`, `config`, `id_table`, `anti_cheat`, `other_wrappers`, `mod_layout`, `mod_manager`, `mods`, `logs`, `crash_reports`, `proton`.
 
