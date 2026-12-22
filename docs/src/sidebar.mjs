@@ -98,6 +98,7 @@ export const sidebar = [
       {
         label: 'Policies',
         items: [
+          { label: 'Performance budget', slug: 'reference/performance-budget' },
           { label: 'Stability & Deprecation Policy', slug: 'reference/stability' },
           { label: 'Licensing', slug: 'reference/licensing' },
           { label: 'Code Signing Policy', slug: 'reference/code-signing-policy' },

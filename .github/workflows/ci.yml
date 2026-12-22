@@ -163,7 +163,7 @@ jobs:
           cargo nextest run --locked --workspace --no-fail-fast
           cargo test --locked --workspace --doc
 
-      - name: Run release-mode Lua delivery and VFS/PatchEngine/solver perf gates
+      - name: Run release-mode Lua delivery, VFS/PatchEngine/solver and frame cost perf gates
         if: runner.os == 'Linux'
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
@@ -171,6 +171,7 @@ jobs:
         run: |
           cargo test --locked --release -p fablex-script --test delivery_workload -- --ignored --nocapture
           cargo test --locked --release -p fablex-scene --test perf_gates -- --ignored --nocapture
+          cargo test --locked --release -p fablex-stage --test frame_cost -- --ignored --nocapture
 
       - name: Run Clippy with warnings denied
         run: cargo clippy --workspace --all-targets -- -D warnings
