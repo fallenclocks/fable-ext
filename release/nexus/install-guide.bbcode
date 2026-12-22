@@ -1,7 +1,7 @@
 [size=5][b]Install FableExt[/b][/size]
 FableExt is a requirement for other mods. Install it once, then install the mods that need it. The same guide, kept up to date, is at [url=https://fablex.dev/getting-started/install-for-players/]fablex.dev[/url].
 
-You need one download from the Files tab: the [b]FableExt runtime[/b] ([font=Courier New]fable-ext-<version>-win64-runtime.zip[/font]). It includes the ID table, the small data file that tells FableExt where things are in your version of the game.
+You need one download from the Files tab: the [b]FableExt runtime[/b] ([font=Courier New]fable-ext-<version>-win64-runtime.zip[/font]). It includes the ID table, the small data file that tells FableExt where things are in your version of the game. With Mod Organizer 2 you also need the [b]MO2 plugin[/b], a second small download.
 
 After a game update, a new [b]ID table[/b] ([font=Courier New]fablex-ids-<game build>.zip[/font]) is usually posted here within a day or two. It's optional: install it the same way as FableExt and it overrides the included table. You don't need to remove anything; FableExt always uses the newer table.
 
@@ -10,12 +10,13 @@ After a game update, a new [b]ID table[/b] ([font=Courier New]fablex-ids-<game b
 [*]You need the [b]Steam[/b] version of Fable on Windows. The Microsoft Store and Game Pass versions are not supported; FableExt detects them and stays off ([font=Courier New]FX-E502[/font]).
 [*]FableExt is for single player only. It can't detect online sessions yet, so don't use it online.
 [*]Find your game folder: in Steam, right-click Fable, then [b]Manage > Browse local files[/b]. It's the folder with the game's EXE in it.
+[*]On Windows 11, check [b]Windows Security > App & browser control > Smart App Control settings[/b]. When Smart App Control is on, Windows can block FableExt, and there is no way to allow a single app. Read [url=https://fablex.dev/getting-started/verifying-downloads/#smart-app-control-windows-11]Smart App Control[/url] before you install.
 [*]Check for [font=Courier New]version.dll[/font] and [font=Courier New]winhttp.dll[/font] next to the EXE first. For updates, compare the installed proxy's SHA-256 against [font=Courier New]FableExtMods/SHA256SUMS.txt[/font] inside your verified [b]previous[/b] runtime ZIP. Leave unfamiliar or modified DLLs in place and resolve conflicts before continuing.
 [/list]
 
 [size=4][b]Option A: Mod Organizer 2 (recommended)[/b][/size]
 [list=1]
-[*]Optional: extract the [b]MO2 plugin[/b] zip into MO2's [font=Courier New]plugins[/font] folder and restart MO2.
+[*]Extract the [b]MO2 plugin[/b] zip into MO2's [font=Courier New]plugins[/font] folder and restart MO2. MO2 doesn't know Fable without it, so you can't do step 2.
 [*]Create a Fable instance in MO2.
 [*]Verify the runtime ZIP, then install it in MO2 with [b]Install a new mod from an archive[/b] and enable it.
 [*]If [font=Courier New]version.dll[/font] or [font=Courier New]winhttp.dll[/font] is already next to the game's EXE, stop. Setup never replaces either file.
@@ -53,6 +54,7 @@ Launch Fable once and look in [font=Courier New]FableExtMods\_runtime\logs\[/fon
 [size=4][b]If something goes wrong[/b][/size]
 [list]
 [*][b]Windows Defender removes version.dll:[/b] verify the runtime ZIP against [font=Courier New]SHA256SUMS.txt[/font] on the release page, then verify [font=Courier New]version.dll[/font] against [font=Courier New]FableExtMods/SHA256SUMS.txt[/font] inside that ZIP. Keep the file quarantined if you cannot verify it. See [url=https://fablex.dev/getting-started/verifying-downloads/]Verifying downloads[/url].
+[*][b]Windows says it blocked an app or a file:[/b] [url=https://fablex.dev/getting-started/verifying-downloads/#smart-app-control-windows-11]Smart App Control[/url] is probably on.
 [*][b]Mods say an ID is missing after a game update:[/b] install the new Address Library update for your game build, or the newest FableExt.
 [*][b]The game crashes on start:[/b] after two crashed starts, FableExt skips native plugins on the third start by itself. To start once with no mods, create an empty file named [font=Courier New]safe_mode_once[/font] in [font=Courier New]FableExtMods\_config\[/font] (or double-click [font=Courier New]FableExtMods\Start-FableExt-SafeMode.cmd[/font] if you installed the optional Diagnostics add-on). Back up saves and co-saves together and use a separate save slot during recovery. If it still crashes, move the verified FableExt proxy out of the game folder to play without FableExt, then [url=https://github.com/fallenclocks/fable-ext/issues/new/choose]report it[/url] with the newest [font=Courier New]crash_report_*.zip[/font] (built-in in-process reports have no [font=Courier New]crash.dmp[/font] and are safe to share; if you installed the optional Crash Watcher add-on, delete [font=Courier New]crash.dmp[/font] from the zip first).
 [*][b]FX-E502 in the log:[/b] you have the Store or Game Pass version, which isn't supported.

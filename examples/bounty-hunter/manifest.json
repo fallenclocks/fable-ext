@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "mod_id": "bounty-hunter",
+  "name": "Bounty Hunter",
+  "version": "1.0.0",
+  "author": "FableExt Contributors",
+  "description": "Uses the Bounty Board library: posts a bounty and reads it back.",
+  "license": "MIT",
+  "dependencies": {
+    "bounty-board": "^1.0"
+  },
+  "requires_interfaces": {
+    "bounty-board/bounties": "^1.0"
+  },
+  "tiers": {
+    "scripts": [
+      "scripts/init.lua"
+    ]
+  }
+}

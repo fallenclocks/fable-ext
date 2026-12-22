@@ -7,7 +7,7 @@ FableExt is a requirement for other mods. It doesn't change the game by itself. 
 [*]Built for the [b]Steam[/b] version of Fable on Windows. Steam Deck and Linux are untested.
 [*][b]Does not work[/b] with the Microsoft Store or Game Pass version. FableExt detects it and stays off.
 [*][b]Single player only.[/b] Don't use it online.
-[*]You need [b]one file[/b] from the Files tab: the [b]FableExt runtime[/b] (DLLs and data only — no [font=Courier New].exe[/font] files). It includes the ID table for the current game version and built-in crash reporting.
+[*]You need [b]one file[/b] from the Files tab (plus the MO2 plugin if you use Mod Organizer 2): the [b]FableExt runtime[/b] (DLLs and data only — no [font=Courier New].exe[/font] files). It includes the ID table for the current game version and built-in crash reporting.
 [*]Install with Mod Organizer 2, Vortex, or by hand. [b]Read the install guide first:[/b] [url=https://fablex.dev/getting-started/install-for-players/]Install FableExt[/url].
 [*]After a game update, check [url=https://fablex.dev/getting-started/game-updates/]When Fable updates[/url]. Usually you only need the small [b]Address Library update[/b] file in Optional Files here, not a new FableExt.
 [*]Something wrong? Drop [font=Courier New]FableExtMods\_runtime\logs\fablex.jsonl[/font] or a [font=Courier New]crash_report_*.zip[/font] onto [url=https://fablex.dev/getting-started/read-a-log/]Read a log[/url] for an instant plain-English check (or install the optional Diagnostics & Crash Watcher add-on from GitHub Releases for [font=Courier New]Run-FableExt-Doctor.cmd[/font]).
@@ -25,13 +25,14 @@ FableExt is a requirement for other mods. It doesn't change the game by itself. 
 [*][b]Fault isolation:[/b] a mod that keeps hitting errors is paused, then switched off for the session. The game and the other mods keep running.
 [*][b]Crash reports[/b] that name the mod most likely at fault (with a plain-English [font=Courier New]SUMMARY.txt[/font]), written automatically by the built-in in-process crash handler (or with full out-of-process [font=Courier New]crash.dmp[/font] minidumps via the optional Diagnostics & Crash Watcher add-on), plus conflict reports in MO2.
 [*][b]SDK and docs:[/b] [font=Courier New]fablex new[/font] scaffolds a mod in Lua, Rust or C++ (using the full developer CLI in the SDK archive on [url=https://github.com/fallenclocks/fable-ext/releases]GitHub Releases[/url]). Full docs at [url=https://fablex.dev]fablex.dev[/url].
+[*][b]Thinking of building a loader or a shared library?[/b] Read [url=https://fablex.dev/cookbook/expose-a-framework-api/#before-you-build-a-loader]Before you build a loader[/url] first: a library can be a normal FableExt mod that other mods call.
 [/list]
 
 [size=4][b]Files on this page[/b][/size]
 [list]
 [*][b]FableExt runtime[/b] (Main): the only file players need. Goes into the game folder. Contains DLLs and config/data only (no [font=Courier New].exe[/font] or [font=Courier New].cmd[/font] files), including the current game version's ID table and built-in crash reporting.
 [*][b]Address Library update[/b] (Optional): only needed after a game update, until the next FableExt release. Overrides the table included with FableExt with zero file conflicts.
-[*][b]MO2 plugin[/b] (Optional): adds Fable support and conflict checks to Mod Organizer 2.
+[*][b]MO2 plugin[/b]: needed if you use Mod Organizer 2, which doesn't know Fable without it. Also adds conflict checks.
 [*][b]Blender add-on[/b] (Optional, for mesh authors): exports and builds meshes with the FableExt CLI from Blender 4.5 or newer. Players never need it. Licensed GPL-3.0-or-later, as Blender requires.
 [*][b]Diagnostics & Crash Watcher / Mod Author SDK[/b] ([url=https://github.com/fallenclocks/fable-ext/releases]GitHub Releases[/url]): optional [font=Courier New].exe[/font] tools ([font=Courier New]fablex-crashwatch.exe[/font] for out-of-process [font=Courier New]crash.dmp[/font] minidumps, [font=Courier New]fablex.exe[/font] doctor/CLI, helper scripts, and the full developer SDK) are hosted on GitHub Releases so runtime updates are never delayed by executable quarantine.
 [/list]

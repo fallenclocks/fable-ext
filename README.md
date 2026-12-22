@@ -46,6 +46,10 @@ FableExt strictly separates cross-platform core logic from Windows x64 / DirectX
 2. **Tier 2 (Sandboxed Lua 5.4 Scripts):** Isolated per-mod Lua 5.4 VMs (`scripts/*.lua`) with deterministic memory/instruction quotas, inter-mod typed events, hot-reload, and LuaLS autocomplete via `sdk-types/fablex_api.lua`.
 3. **Tier 3 (Native C ABI Plugins):** Versioned `#[repr(C)]` DLL plugins (`plugins/*.dll`) compiled against `sdk-types/fablex_sdk.h` or `fablex-sdk`, isolated behind fail-fast SEH attribution and out-of-process crash bundling.
 
+### Before you build a loader
+
+If your mod is a library for other mods, it can be a normal FableExt mod that they call by name. It doesn't need its own proxy DLL, overlay hook or save file. Read [Before you build a loader](https://fablex.dev/cookbook/expose-a-framework-api/#before-you-build-a-loader) first.
+
 ## Locked Contracts & Tooling
 
 - **JSON Schemas (Draft 2020-12):** `schemas/manifest.schema.json`, `schemas/patch.schema.json`, and `schemas/load_order.schema.json`.

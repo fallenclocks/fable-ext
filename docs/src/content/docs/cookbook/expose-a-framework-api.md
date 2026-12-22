@@ -7,6 +7,22 @@ A framework mod (a body framework, a quest library, a settings hub) usually want
 
 Only JSON crosses between mods. Each mod keeps its own Lua VM and its own memory, so a crash or a slow handler in one framework never corrupts another.
 
+## Before you build a loader
+
+Some games ended up with several core mods that each ship their own loader, log and version, because each one solved a need the others didn't. Players then have to install all of them and find out which one broke. If FableExt is missing something you need, [open an issue](https://github.com/fallenclocks/fable-ext/issues) before you write a loader. A library that other mods use can be a normal FableExt mod.
+
+### What a library mod should not ship
+
+| Don't ship | Why | Use instead |
+| :--- | :--- | :--- |
+| Your own proxy DLL (`version.dll`, `winhttp.dll`, `dxgi.dll`) | Only one can sit next to the game, so yours and FableExt's can't both load. `fablex install` refuses such a package. | A [native plugin](/cookbook/tier3-native-plugins/) in `plugins/`. FableExt loads it and names it in crash reports. |
+| Your own overlay or `Present` hook | Two overlays that hook the same call fight over input, HDR and frame generation, and crash on resize. | Lua windows with [`fablex.ui`](/reference/lua/ui/), and a [settings page](/reference/settings-schema/) from `config.ui.toml`. |
+| Your own game hooks at fixed addresses | They break with each patch, and two mods can patch the same bytes. | [Address library IDs and hooks](/reference/address-library/), which several mods can share. |
+| Your own save file | It isn't tied to the player's save slot, so loading an older save leaves it out of step. | The [co-save](/reference/lua/cosave/), which is saved, loaded and backed up with the slot. |
+| Your own way to call between mods (shared memory, global tables, exported DLL functions) | Nothing checks versions, and a crash can't be traced to a mod. | The interfaces on this page. |
+
+[Bounty Board](https://github.com/fallenclocks/fable-ext/tree/main/examples/bounty-board) and [Bounty Hunter](https://github.com/fallenclocks/fable-ext/tree/main/examples/bounty-hunter) are a complete library mod and a mod that uses it. Run both with `fablex run examples/bounty-board examples/bounty-hunter`.
+
 ## Names and versions
 
 An interface is named `<provider mod id>/<name>`, for example `body_core/bodies`. The provider declares each name and its version in the manifest, and every consumer declares what it needs:

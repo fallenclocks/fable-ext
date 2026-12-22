@@ -22,7 +22,7 @@ Keep the Nexus Mods **Files** tab free of `.exe` and `.cmd` files so Nexus's aut
 | :--- | :--- | :--- |
 | FableExt runtime | Main | `fable-ext-v<version>-win64-runtime.zip` (DLLs + config/data only — no `.exe` or `.cmd` files). Bundles the ID table as `FableExtMods/_bin/fablex-ids.bundled.json` and built-in in-process crash reporting inside `fablex_core.dll`, so it is the **only** file players need. |
 | Address Library update (game build `<build>`) | Optional (Update after a game patch) | `fablex-ids-<build>.zip` from the `ids-v<n>` release (#35). JSON-only (zero binaries). Installs `_bin/fablex-ids.json`, overriding the bundled table with zero conflicts. Tables are cumulative, so keep one Optional File slot and replace/archive old versions on each patch. |
-| MO2 plugin | Optional | `fable-ext-v<version>-mo2-plugin.zip` (Python only). |
+| MO2 plugin (needed for Mod Organizer 2) | Optional | `fable-ext-v<version>-mo2-plugin.zip` (Python only). MO2 can't create a Fable instance without it. |
 | Blender add-on (mod authors) | Optional / Misc | `fablex_mesh_tools-<add-on version>.zip` (Python only, GPL-3.0-or-later, versioned with Blender). Re-upload only when its version changes. |
 
 **Hosted on GitHub Releases (linked from Description, not uploaded to Nexus to avoid `.exe` quarantine):**
