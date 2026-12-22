@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/patch_report.schema.json",
+  "$id": "https://fablex.dev/schemas/patch_report.schema.json",
   "title": "FableExt patch-day report",
   "description": "Output of `fablex addrlib patch --report-json`: the result of regenerating the ID table for a new game build, checking every ID and repairing broken ones. It holds ID names, RVAs, scores, counts, short evidence in words and the signatures proposed for the ID table, so it is safe to paste into a pull request or an AI chat. Evidence and attempts never quote game strings or bytes; signatures carry the same short patterns and strings the ID table holds.",
   "type": "object",

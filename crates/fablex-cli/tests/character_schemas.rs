@@ -19,7 +19,7 @@ fn exclusions_ok(v: &Value) -> bool {
 
 fn good_bodies() -> Value {
     json!({
-        "$schema": "https://fable-ext.dev/schemas/character_bodies.schema.json",
+        "$schema": "https://fablex.dev/schemas/character_bodies.schema.json",
         "families": [{
             "id": "basebody:standard",
             "bones": ["pelvis", "spine_01"],

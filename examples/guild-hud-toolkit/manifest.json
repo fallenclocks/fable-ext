@@ -5,7 +5,7 @@
   "name": "Guild HUD Toolkit",
   "version": "1.0.0",
   "author": "FableExt Contributors",
-  "description": "Flagship example demonstrating config-driven patches, color & visible_when settings UI, rich fablex.ui widgets, fablex.input keybinds, offline fablex test unit tests, and declarative fomod.toml packaging.",
+  "description": "A settings-driven overlay window: a data patch players can tune, a settings page with a color picker, tabs and text boxes, a keybind, unit tests and an installer with optional parts.",
   "license": "MIT OR Apache-2.0",
   "keybinds": [
     {

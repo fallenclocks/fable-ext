@@ -6,7 +6,7 @@ description: Stable named IDs instead of raw addresses, the versioned ID table, 
 Mods never ship raw addresses or their own signature scanner or hook library. They name a **stable ID** such as `player.apply_damage`, and FableExt turns it into an address on whatever game build is running. When a patch moves code, only the ID table changes; mods keep working.
 
 :::caution[Pre-release]
-Fable is not out yet. The resolver, hook registry and regeneration pipeline are tested against synthetic PE images and the dummy DX12 host. The real ID table is built after the game ships.
+Fable is not out yet. The resolver, hook registry and regeneration pipeline are tested against made-up game files, a small DirectX 12 test program and Cyberpunk 2077. The real ID table is built after the game ships.
 :::
 
 The scanning, resolution, discovery and patch-day repair underneath come from [Sledgehammer](https://github.com/fallenclocks/sledgehammer) (`sledgehammer-scan` and `sledgehammer-discover`), which can be tried on any game today. The ID table, its format and the FX codes below are FableExt's.
@@ -336,7 +336,7 @@ fablex addrlib regen --table fablex-ids.json --exe "<game>/Fable.exe" \
 
 `regen` rescans every ID, diffs against the last known build and reports each ID as unchanged, moved, added or **broken** (exit code 2 when any ID is broken). The `Address library regeneration` workflow runs this only on a self-hosted runner that has the game installed. It reads the local Steam app manifest (no Steam credentials), reads the EXE in place, and opens a pull request that changes only the ID table (or updates the one already open for that build). Set the `ADDRLIB_PR_TOKEN` secret to a token with contents and pull-request write access so CI runs on those pull requests; with the default token GitHub does not start other workflows. A GitHub-hosted dry run exercises the same pipeline on a synthetic sample game.
 
-On the runner, the workflow now runs `scripts/patchday/patch-day.ps1`, which uses `fablex addrlib patch`: `regen` plus checks and repairs. It marks IDs whose signatures still match but now land somewhere suspicious, re-finds broken IDs by comparing the new build with the previous one, and applies the repairs it is sure about. Publishing also requires [review evidence for every supported build](#review-every-supported-build). The whole flow, from the Steam update to a released table, is in the [Patch-Day Runbook](/architecture/patch-day-runbook/).
+On the self-hosted runner, the workflow runs `scripts/patchday/patch-day.ps1`, which uses `fablex addrlib patch`: `regen` plus checks and repairs. It marks IDs whose signatures still match but now land somewhere suspicious, re-finds broken IDs by comparing the new build with the previous one, and applies the repairs it is sure about. Publishing also requires [review evidence for every supported build](#review-every-supported-build). The whole flow, from the Steam update to a released table, is in the [Patch-Day Runbook](/architecture/patch-day-runbook/).
 
 ## One build of your plugin, many game builds
 

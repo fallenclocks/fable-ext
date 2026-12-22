@@ -83,4 +83,32 @@ FableExt strictly **forbids brittle positional selectors** like `Items/Weapon[3]
 - `expect_matches` (default `1`) and `on_missing` (`"error" | "warn" | "skip"`, default `"error"`): Zero matches trigger `FX-E214` unless `expect_matches: 0` or `on_missing` is `"warn"`/`"skip"`.
 - `allow_multi_match` (default `false`): Matching more than one node emits `FX-E215` unless `"allow_multi_match": true` is explicitly set for bulk edits.
 - `value_type` (`i32 | f32 | bool | vec3 | string | hash`): Enforces strict binary type coercion (`FX-E202` on mismatch).
-- `when`: Conditional guards supporting `mod_loaded`, `mod_not_loaded`, `build_gte`, `attr_equals`, `all`, `any`, and `not`.
+- `when`: Conditional guards supporting `mod_loaded`, `mod_not_loaded`, `build_gte`, `config`, `attr_equals`, `all`, `any`, and `not`.
+
+### Let players tune a patch
+
+A patch can read your mod's own settings, so players change a number in the settings menu instead of editing the patch:
+
+```json
+{
+  "schema_version": 1,
+  "target": "Media/Data/Economy.bxml",
+  "operations": [
+    {
+      "op": "multiply",
+      "path": "Economy/Bounty[@id='guild']/@reward",
+      "value": 1.5,
+      "value_from_config": "bounties.multiplier",
+      "value_type": "f32",
+      "when": {
+        "config": { "key": "bounties.enabled", "equals": true }
+      }
+    }
+  ]
+}
+```
+
+- `value_from_config` is a dotted key in `config.defaults.toml` that the player can override in `_config/<mod_id>.toml`. It works with `set`, `set_if_default`, `add` and `multiply`. `value` is used when the key is missing.
+- `when.config` takes a `key` and either `equals` or `not_equals`. With neither, it passes when the setting is "on".
+
+The `guild-hud-toolkit` mod in the [example gallery](/examples/gallery/) uses both.

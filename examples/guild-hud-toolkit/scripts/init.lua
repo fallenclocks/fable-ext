@@ -1,4 +1,4 @@
--- Guild HUD Toolkit: flagship FableExt mod example.
+-- Guild HUD Toolkit: a larger example mod.
 -- Demonstrates rich fablex.ui widgets, fablex.input keybinds, co-save state, and config reads.
 
 local hud_window = nil

@@ -36,7 +36,7 @@ label = "Enabled"
 
 ## Setting types
 
-Every setting has `type`, `key`, `label`, and optionally `tooltip` and `requires_restart` (default `false`).
+Every setting has `type`, `key`, `label`, and optionally `tooltip`, `requires_restart` (default `false`) and [`visible_when`](#show-a-setting-only-when-it-matters).
 
 | `type` | Extra fields | Stored value |
 | :--- | :--- | :--- |
@@ -45,6 +45,7 @@ Every setting has `type`, `key`, `label`, and optionally `tooltip` and `requires
 | `float` | `min`, `max` (required), `step` (positive; omit for continuous) | number within range |
 | `enum` | `options`: 1 to 64 entries of `{ value, label }` | one of the option `value` strings |
 | `string` | `max_length` (1 to 4096, default 256, in characters) | string |
+| `color` | `alpha` (default `true`: the player can also set transparency) | `"#RRGGBB"`, `"#RRGGBBAA"`, or an array of 3 or 4 numbers from 0 to 1 |
 | `keybind` | none | table such as `{ key = "F8", modifiers = ["ctrl"] }`, matching manifest keybind fields |
 
 Enum example:
@@ -60,9 +61,23 @@ options = [
 ]
 ```
 
+## Show a setting only when it matters
+
+`visible_when` hides a setting or a whole section until another setting has the right value:
+
+```toml nocheck
+[[pages.sections.settings]]
+type = "color"
+key = "hud.color"
+label = "HUD color"
+visible_when = { key = "hud.enabled", equals = true }
+```
+
+Use `equals` or `not_equals`. With neither, the setting shows when the other value is "on": true, not zero and not empty. Hiding a setting does not change its value.
+
 ## Consistency rules
 
 - `FX-E113`: invalid TOML, a violation of the JSON Schema, or an internal inconsistency such as duplicate ids or keys, or bounds where `min` is above `max`.
 - `FX-E114`: a setting whose key is missing from `config.defaults.toml`, whose default has the wrong type, falls outside the declared bounds, or is not one of the declared enum options. One diagnostic is emitted per offending setting. `config.defaults.toml` must itself be readable.
 
-Working examples: `examples/hero-morph-unlocker/config.ui.toml` and `examples/bxml-economy-rebalance/config.ui.toml`. A full walkthrough is in [Write a cheat mod](/cookbook/write-a-cheat-mod/).
+Working examples: `examples/hero-morph-unlocker/config.ui.toml`, `examples/bxml-economy-rebalance/config.ui.toml`, and `examples/guild-hud-toolkit/config.ui.toml` (colors and `visible_when`). A full walkthrough is in [Write a cheat mod](/cookbook/write-a-cheat-mod/).

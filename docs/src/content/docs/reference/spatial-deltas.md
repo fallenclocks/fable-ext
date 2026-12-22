@@ -1,18 +1,19 @@
 ---
 title: "Spatial Deltas (Draft)"
-description: Draft specification for region-scoped world object additions, hides, and moves (`fablex.spatial-delta/1`).
+description: Draft file format for adding, hiding and moving world objects per region (`fablex.spatial-delta/1`), and what works today.
 ---
 
 :::caution[Draft specification]
-This document describes a post-launch file format (`fablex.spatial-delta/1`). **No runtime reads spatial delta files yet.** The schema and merge rules are published now so future world-editing support builds cleanly on FableExt's content ID and save-isolation contracts without a breaking change.
+`fablex.spatial-delta/1` is a draft and may change. FableExt loads, checks and combines spatial delta files, but **nothing changes in the game world yet**: the functions that place, hide and move objects can only be mapped once the game is out.
 :::
 
 ## Overview
 
-A spatial delta declares per-region world changes that apply dynamically when a region loads and vanish automatically if the mod is removed. Nothing is compiled into static world data or written into the game's own save file.
+A spatial delta lists changes to one region of the world. They are designed to apply when the region loads and to disappear when the mod is removed. Nothing is compiled into static world data or written into the game's own save file.
 
 - **Schema file:** [`spatial_delta.schema.json`](/schemas/spatial_delta.schema.json)
 - **Schema ID:** `fablex.spatial-delta/1`
+- **Location in mod:** `<mod_id>/world/*.json`. `fablex check` validates every file and reports overlapping moves. `fablex run` lists the regions it combined.
 
 ## Merge rules
 
@@ -21,13 +22,13 @@ When multiple mods target the same region, FableExt composes their deltas determ
 1. **Adds always combine.** Every mod declares added objects in its own `<mod_id>:<name>` namespace, so additions from different mods never collide or overwrite one another.
 2. **Hides are idempotent.** Two mods hiding the same base-game object produce one hide with no conflict.
 3. **Moves follow the phased override law.** Two mods moving the same target object are an override conflict: higher `priority` wins (flagged as shadowed), equal priority breaks ties by load order (later mod wins, flagged as a tie), matching the value law used by patches and runtime pipelines.
-4. **Uninstall safety.** Because deltas apply at region stream-in and never bake into world archives or vanilla saves, removing a mod cleanly removes its added objects and restores hidden or moved vanilla objects on the next load.
+4. **Uninstall safety.** Deltas are never written into world archives or the game's own saves, so removing a mod removes its added objects and puts hidden or moved objects back on the next load.
 
 ## Example
 
 ```json
 {
-  "$schema": "https://fable-ext.dev/schemas/spatial_delta.schema.json",
+  "$schema": "https://fablex.dev/schemas/spatial_delta.schema.json",
   "schema": "fablex.spatial-delta/1",
   "region": "fable:bowerstone_market",
   "add": [

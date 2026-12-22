@@ -62,13 +62,13 @@ fablex recon ./FableExtMods --json
 Does Fable.exe import version.dll (directly or delay-loaded) and boot fablex_core.dll cleanly?
   ├── YES ──▶ Keep primary `version.dll` proxy.
   └── NO  ──▶ Does Fable.exe import `winhttp.dll`?
-                ├── YES ──▶ Swap to `fablex-proxy` built with `--features proxy-winhttp` as `winhttp.dll`.
+                ├── YES ──▶ Use `fallback-winhttp/winhttp.dll` from the runtime zip instead of `version.dll`.
                 └── NO  ──▶ Inspect `recon_report.json` `modules` for transitive `version.dll` / `winhttp.dll`
                             loaders, and verify `FableExtMods/_bin/fablex_core.dll` path resolution.
 ```
 
 - **Did the proxy run at all?** `FableExtMods/_runtime/logs/proxy_boot.txt` says which DLL path `version.dll` tried, the Windows error if `fablex_core.dll` would not load, and whether `fablex_bootstrap` ran; `last_boot.json` says how far the core got. `fablex doctor` reads both and explains the error codes. If the proxy never wrote `proxy_boot.txt`, the game did not load it: go to the `winhttp.dll` branch.
-- **Third-party DLL coexistence:** Never replace `dxgi.dll` or `dinput8.dll`. If another mod or wrapper ships its own `version.dll` (or `winhttp.dll`), leave it alone unless you verify its origin and its author supports chaining. Back it up and check the destination is empty before renaming it to `version_chain.dll` (or `winhttp_chain.dll`) next to `Fable.exe` so `fablex-proxy` chains to it automatically.
+- **Third-party DLL coexistence:** Never replace `dxgi.dll` or `dinput8.dll`. If another mod or wrapper ships its own `version.dll` (or `winhttp.dll`), leave it alone unless you verify its origin and its author supports chaining. Back it up and check the destination is empty before renaming it to `version_chain.dll` (or `winhttp_chain.dll`) next to `Fable.exe` so the proxy chains to it automatically.
 - **Steam restart guard:** If `steam_api_detected = true` and `Fable.exe` relaunches outside Mod Organizer 2's USVFS, verify `steam_appid.txt` and the [one-time proxy installation](/getting-started/install-for-players/) (see [MO2 & Nexus Packaging](/getting-started/mo2-and-nexus/)).
 
 ### Decision Tree B: VFS Hook Strategy (`recommended_vfs_strategy`)
@@ -100,12 +100,13 @@ Inspect `streamline_detected`, `dxgi_events`, and `triage.overlay_warnings` in `
 - **NVIDIA Streamline (`sl.interposer.dll`):** Confirm `CreateSwapChainForHwnd` captures the wrapped swapchain early without flickering or breaking DLSS/FSR Frame Generation.
 - **HDR10 (`R10G10B10A2_UNORM`) / scRGB (`R16G16B16A16_FLOAT`):** Toggle HDR and resize/Alt-Tab once in-game to verify backbuffer RTV release before `ResizeBuffers` / `ResizeBuffers1`.
 - **Overlay is off by default.** To verify it on Day 1, set `overlay_enabled = true`, then check that recon logs show `overlay queue bound` (the swapchain's creation queue) and `swapchain vtable hooked from game swapchain`, with AMD and with frame generation on and off. If anything conflicts, turn it back off (`FX-E310`) while keeping Tier 1/2/3 mods active:
-- **Late boot.** If the runtime arrives after the game created its swapchain (fallback thread or the 5 s safety net), recon logs `late boot: no swapchain creation observed; Present hooked from a probe swapchain`. Present still runs our frame work, but the overlay stays off for that swapchain because its creation queue is unknown. If you see this on the real game, record which boot path was used (`FABLEX_PROXY_BOOT`).
 
   ```toml
   [ui]
   overlay_enabled = false
   ```
+
+- **Late boot.** If the runtime arrives after the game created its swapchain (fallback thread or the 5 s safety net), recon logs `late boot: no swapchain creation observed; Present hooked from a probe swapchain`. Present still runs our frame work, but the overlay stays off for that swapchain because its creation queue is unknown. If you see this on the real game, record which boot path was used (`FABLEX_PROXY_BOOT`).
 
 See [FX-E* Error Code Catalog](/reference/error-codes/) and [Fault Isolation & SEH Crash Bundles](/architecture/fault-isolation-and-seh/) if any runtime fault or SEH bundle (`_runtime/crash_reports/crash_report_<timestamp>.zip`) appears.
 

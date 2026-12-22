@@ -1,9 +1,9 @@
 ---
 title: JSON Schemas
-description: Locked Draft 2020-12 JSON Schema contracts for mod manifests, declarative patches, MO2/standalone load order, and per-mod settings descriptions.
+description: The JSON Schemas for every file a mod ships or FableExt writes, with where each file lives and what it holds.
 ---
 
-FableExt locks four **JSON Schema Draft 2020-12** input contracts and three output contracts in `schemas/` (served directly from `/schemas/` on this site and verified in CI by `schema_parity` tests).
+Every JSON or TOML file that a mod ships, and most reports that FableExt writes, has a **JSON Schema (Draft 2020-12)** in `schemas/`. This site serves them from `/schemas/`, and CI checks that they match the code. Sections 1 to 14 are in use. Sections 15 and 16 are drafts and may change.
 
 ## Virtual paths
 
@@ -16,7 +16,8 @@ When FableExt reads a mod's folder it never follows links or junctions, and a sc
 - **Schema file:** [`manifest.schema.json`](/schemas/manifest.schema.json)
 - **Location in mod:** `<mod_id>/manifest.json`
 - **Required fields:** `schema_version` (`1`), `mod_id` (`^[a-z0-9][a-z0-9_-]{1,63}$`), `name`, `version` (strict SemVer 2.0.0).
-- **Optional fields:** `abi_version` (required only for mods shipping native plugins in `tiers.plugins`; checked against the host's supported ABI range with `FX-E108`), `requires_fablex` (SemVer range matched against the running FableExt version in a lenient pre-pass before strict validation; emits `FX-E116` "update FableExt" if too old, while unrecognized fields at runtime emit `FX-E117`), `author`, `description`, `license`, `homepage`, `nexus_mod_id` (your Nexus page's number; mod managers use it for [update alerts](/getting-started/mo2-and-nexus/#update-alerts-set-nexus_mod_id)), `game_build_range`, `dependencies`, `optional_dependencies`, `load_after`, `required_domains` (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`), `requires_ids` (address-library IDs, see [Address Library](/reference/address-library/)), `exclusive_paths`, `tiers` (`assets`, `patches`, `scripts`, `plugins`), `lua_limits` (`max_memory_bytes`, `max_instructions_per_call`, `max_instructions_per_tick`, `max_run_ms`), `keybinds`, `content_rating` (`general` or `mature`, see below), `provides` and `requires_interfaces` (see [Expose an API from your framework](/cookbook/expose-a-framework-api/)), `required_capabilities` (see [capability flags](/reference/abi-sdk-lua/#capability-flags)), `pipeline_overrides` (value pipeline seams where the mod may set a base value, see [`fablex.pipeline`](/reference/lua/pipeline/)), `contracts` (`provides` and `uses`, see [Shared contracts](/reference/contracts/)), and `cosave` (`schema`: the version of the mod's co-save data, see [Co-saves](/reference/runtime-config/#co-saves)).
+- **Optional fields:** `abi_version` (required only for mods shipping native plugins in `tiers.plugins`; checked against the host's supported ABI range with `FX-E108`), `requires_fablex` (SemVer range matched against the running FableExt version in a lenient pre-pass before strict validation; emits `FX-E116` "update FableExt" if too old, while unrecognized fields at runtime emit `FX-E117`), `author`, `description`, `license`, `homepage`, `nexus_mod_id` (your Nexus page's number; mod managers use it for [update alerts](/getting-started/mo2-and-nexus/#update-alerts-set-nexus_mod_id)), `game_build_range`, `dependencies`, `optional_dependencies`, `conflicts` (mod ID to SemVer range; both mods enabled at once is `FX-E102`), `load_after`, `load_before`, `required_domains` (`character`, `ui`, `economy`, `npc_social`, `combat`, `world`), `requires_ids` (address-library IDs, see [Address Library](/reference/address-library/)), `exclusive_paths`, `tiers` (`assets`, `patches`, `scripts`, `plugins`), `lua_limits` (`max_memory_bytes`, `max_instructions_per_call`, `max_instructions_per_tick`, `max_run_ms`), `keybinds`, `content_rating` (`general` or `mature`, see below), `provides` and `requires_interfaces` (see [Expose an API from your framework](/cookbook/expose-a-framework-api/)), `required_capabilities` (see [capability flags](/reference/abi-sdk-lua/#capability-flags)), `pipeline_overrides` (value pipeline seams where the mod may set a base value, see [`fablex.pipeline`](/reference/lua/pipeline/)), `contracts` (`provides` and `uses`, see [Shared contracts](/reference/contracts/)), and `cosave` (`schema`: the version of the mod's co-save data, see [Co-saves](/reference/runtime-config/#co-saves), and `migrations`, below).
+- **`cosave.migrations`:** steps that upgrade data saved by an older version of your mod, each `{ from, to, ops }` with an optional `description`. The operations are `rename_key`, `copy_key`, `delete_key`, `set_default`, `set_value` and `transform_number`, plus field edits; the schema lists them all. They run when an older save loads. Try them first with [`fablex save migrate --dry-run`](/reference/cli/#fablex-save).
 - **`content_rating`:** `"general"` (the default when absent) or `"mature"`. It is information only: mod managers show it so a collection or profile can see which mods are mature-rated, and `fablex check` reports it. FableExt makes no decision from it and does not filter, hide or block anything, and it does not replace the adult-content tag a mod page needs on its host.
 
 ## 2. Declarative Data Patch (`patch.schema.json`)
@@ -25,7 +26,7 @@ When FableExt reads a mod's folder it never follows links or junctions, and a sc
 - **Location in mod:** `<mod_id>/patches/*.patch.json`
 - **Required fields:** `schema_version` (`1`), `target` (normalized relative VPath), `operations` (non-empty array).
 - **Keyed-path invariant:** Every `path` must use attribute-keyed predicates (`Items/Weapon[@id='sword_iron']/@base_damage`) and **strictly rejects positional `[N]` indexing** (`FX-E201`).
-- **Operation algebra:** `set`, `add`, `multiply`, `clamp`, `append`, `prepend`, `insert_before`, `insert_after`, `upsert`, `merge_attrs`, `remove`, with `value_type` (`i32`, `f32`, `bool`, `vec3`, `string`, `hash`), `expect_matches`, `allow_multi_match`, `on_missing`, `exclusive`, and recursive `when` guards (`mod_loaded`, `mod_not_loaded`, `build_gte`, `attr_equals`, `all`, `any`, `not`).
+- **Operations:** `set`, `set_if_default`, `add`, `multiply`, `clamp`, `append`, `prepend`, `insert_before`, `insert_after`, `upsert`, `merge_attrs`, `remove`, with `value_type` (`i32`, `f32`, `bool`, `vec3`, `string`, `hash`), `expect_matches`, `allow_multi_match`, `on_missing`, `exclusive`, `value_from_config`, and `when` guards that can be nested (`mod_loaded`, `mod_not_loaded`, `build_gte`, `config`, `attr_equals`, `all`, `any`, `not`).
 
 ## 3. Load Order IPC (`load_order.schema.json`)
 
@@ -38,7 +39,7 @@ When FableExt reads a mod's folder it never follows links or junctions, and a sc
 
 - **Schema file:** [`config_ui.schema.json`](/schemas/config_ui.schema.json)
 - **Location in mod:** `<mod_id>/config.ui.toml` (optional; TOML validated as JSON)
-- **Required fields:** `schema_version` (`1`), `pages` (each with `sections`, each with typed `settings` of type `bool`, `int`, `float`, `enum`, `string` or `keybind`).
+- **Required fields:** `schema_version` (`1`), `pages` (each with `sections`, each with typed `settings` of type `bool`, `int`, `float`, `enum`, `string`, `color` or `keybind`).
 - Violations emit `FX-E113`; disagreement with `config.defaults.toml` emits `FX-E114`. The in-game [mod settings menu](/reference/settings-menu/) renders it. Full guide: [Settings description schema](/reference/settings-schema/).
 
 ## 5. Mesh info report (`mesh_info.schema.json`)
@@ -101,15 +102,17 @@ When FableExt reads a mod's folder it never follows links or junctions, and a sc
 - **Location in mod:** `<mod_id>/character/morphs.json`
 - **Fields:** `channels` (`id` in the mod's own namespace, `min`, `max`, `default`, `description`). Any mod may write its own value to a declared channel; values are summed with the default and the body package's `shape_defaults`, then clamped. Errors emit `FX-E601`; writing to an undeclared channel is `FX-E602`. Full guide: [Smooth body morphing](/cookbook/smooth-body-morphing/).
 
-## 15. Spatial deltas — DRAFT (`spatial_delta.schema.json`)
+## 15. Spatial deltas, draft (`spatial_delta.schema.json`)
 
 - **Schema file:** [`spatial_delta.schema.json`](/schemas/spatial_delta.schema.json)
-- **Status:** Draft specification (`fablex.spatial-delta/1`). No runtime reads it yet.
-- **Fields:** `schema`, `region`, `add`, `hide`, `move`. Adds combine, hides are idempotent, and moves follow the phased override law. See [Spatial Deltas (Draft)](/reference/spatial-deltas/).
+- **Location in mod:** `<mod_id>/world/*.json`
+- **Status:** Draft (`fablex.spatial-delta/1`). Files are checked, loaded and combined, but not applied to the game world yet.
+- **Fields:** `schema`, `region`, `add`, `hide`, `move`. Adds combine, hides are idempotent, and two moves of the same object are settled by priority, then load order. See [Spatial Deltas (Draft)](/reference/spatial-deltas/).
 
-## 16. Quest graphs — DRAFT (`quest_graph.schema.json`)
+## 16. Quest graphs, draft (`quest_graph.schema.json`)
 
 - **Schema file:** [`quest_graph.schema.json`](/schemas/quest_graph.schema.json)
-- **Status:** Draft specification (`fablex.quest-graph/1`). No runtime reads it yet.
-- **Fields:** `schema`, `id`, `initial_state`, `attach`, `states`. Attachments compose additively, state lives in the co-save, and effects call validated actuators. See [Quest Graphs (Draft)](/reference/quest-graphs/).
+- **Location in mod:** `<mod_id>/quests/*.json`
+- **Status:** Draft (`fablex.quest-graph/1`). Graphs run when a mod sends them events. Attachments to the game's own quests do nothing yet.
+- **Fields:** `schema`, `id`, `initial_state`, `attach`, `states`. Attachments compose additively, state lives in the co-save, and effects are the same actions as `fablex.act`. See [Quest Graphs (Draft)](/reference/quest-graphs/).
 

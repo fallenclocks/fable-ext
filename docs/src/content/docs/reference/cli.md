@@ -1,9 +1,9 @@
 ---
 title: CLI Reference (fablex)
-description: Command reference for fablex new, run, dev, check, inspect, mesh, pack, codegen, recon, addrlib, explore, doctor, explain and api.
+description: Every fablex command, with its options and examples. Covers making, checking and packaging mods, managing installed mods, save files, and the maintainer tools.
 ---
 
-The `fablex` executable (`crates/fablex-cli`) is the cross-platform developer and CI tool for FableExt.
+The `fablex` executable (`crates/fablex-cli`) is the command-line tool for FableExt, on Windows and Linux. The [optional diagnostics download](/getting-started/installation/#pre-built-release-archives) for players has a smaller version with only `check`, `conflicts`, `doctor`, `explain`, `bisect`, `save`, `lock`, `install`, `uninstall`, `update` and `mods`. Run `fablex <command> --help` for every option.
 
 ## `fablex new`
 
@@ -43,6 +43,7 @@ fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame 
 - `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A plugin that fails to load or a script that stops on an error also fails the run, which makes `fablex run` a one-line CI test for a mod.
 - `--json` prints one JSON report on stdout when the session ends (`passed`, `errors`, `missing_expectations`, `loaded`, `plugins`, `frames` and every log line) and sends the progress lines to stderr. It does not go with `--watch`.
 - `fablex run` starts `fablex-mock`, which ships next to `fablex` in the SDK download. From a source checkout, build it with `cargo build -p fablex-stage --features mockgame --bin fablex-mock` (or set `FABLEX_MOCK` to its path).
+- `--profile` prints each mod's time per frame and memory use at the end. `--enforce-budget` applies the real frame limits and fails the run if a mod goes over them.
 
 ## `fablex dev`
 
@@ -175,12 +176,40 @@ fablex mesh sample <dir>
 - `layouts`: lists the byte layouts `build` can write. Only the `synthetic-v1` test layout exists until the game's format is mapped.
 - `sample`: writes a made-up practice character to try the pipeline with no game files.
 
+## `fablex texture`
+
+Convert textures between `.dds` and ForzaTech's `.swatchbin` / `.pb`, and check them:
+
+```bash
+fablex texture info   <file> [--entry <path in zip>] [--json]
+fablex texture pack   <input.dds> [-o <out>] [--srgb | --linear] [--container <layout>] [--guid <uuid>] [--strict] [--json]
+fablex texture unpack <input.swatchbin> [-o <out.dds>] [--entry <path in zip>] [--json]
+fablex texture check  <file, mod or mods folder> [--strict] [--json]
+```
+
+- `pack` writes `<input>.swatchbin` by default. Use `--linear` for normal and mask maps, and `--srgb` for color textures whose `.dds` does not say so.
+- `--container` is `grub-pc` (default), `grub-durango` or `direct-txcb`. Which one Fable uses is not known yet.
+- `check` looks for sizes DirectX 12 refuses, incomplete mip chains and normal maps saved as sRGB. `--strict` makes warnings fail too.
+
+## `fablex patch-gen`
+
+Edit a copy of a game table and let `fablex` write the [patch](/cookbook/tier1-patches-and-assets/) for you:
+
+```bash
+fablex patch-gen <base.bxml> <edited.bxml> --target Media/Data/Items.bxml -o patches/items.patch.json
+```
+
+- Both files can be `.bxml`, `.str` or a JSON data document. Without `-o` the patch is printed.
+- `--numeric set|add|multiply` chooses how changed numbers are written (default `set`). `add` and `multiply` combine with other mods' changes; `set` overrides them.
+- `--weak` writes `set_if_default`, `--prefer-upsert` writes `upsert` for new entries, and `--exclusive` marks the patch as exclusive.
+- It refuses edits that only change the order of entries.
+
 ## `fablex pack`
 
 Preflight-check a mod and package it into a Nexus-ready `.zip` archive:
 
 ```bash
-fablex pack <mod_dir> [--out <zip_path>] [--fomod]
+fablex pack <mod_dir> [--out <zip_path>] [--fomod] [--json]
 ```
 
 Both ZIP formats and `fablex dev` omit `Cargo.toml`, `Cargo.lock` and the entire `.cargo/` directory at the mod root, ignoring ASCII case. This keeps local `--sdk-path` dependencies out of the package. Files with those names under runtime data directories still ship, as do source files and licenses. Copy your release DLL into `plugins/` before packing.
@@ -190,6 +219,43 @@ Both `check` and `pack` validate settings, including `config.defaults.toml` with
 For a Windows native starter, build with `cargo build --release` or `cmake --build build --config Release` after configuring CMake. Copy the DLL from `target/release/` or the CMake release output to the path in `tiers.plugins`. Pack both formats, extract each into a fresh folder, then run `fablex run <extracted-mod-folder> --frames 10` and check the greeting. CI repeats this for Lua, Rust and C++ with `python scripts/onboarding/check_examples.py --scaffolds`. Unix CI stages a host library for the mock only. Build the Windows DLL for players.
 
 Passing `--fomod` generates standard `fomod/info.xml` and `fomod/ModuleConfig.xml` metadata compatible with Mod Organizer 2 and Vortex.
+
+### An installer with choices (`fomod.toml`)
+
+Put a `fomod.toml` in your mod folder to let players pick optional parts. `fablex pack` turns it into the FOMOD files, so you don't write XML and don't need `--fomod`:
+
+```toml nocheck
+[info]
+name = "Guild HUD"                # also: author, version, website, description, image
+
+[[required_files]]                # always installed
+source = "manifest.json"
+[[required_files]]
+source = "scripts"
+
+[[steps]]
+name = "Optional modules"
+
+[[steps.groups]]
+name = "Bounty rewards"
+type = "SelectExactlyOne"
+
+[[steps.groups.options]]
+name = "Higher rewards"
+description = "Raises guild bounty rewards."
+type = "Recommended"
+files = [{ source = "patches/guild_bounties.patch.json" }]
+flags = { bounty_patch = "on" }
+
+[[steps.groups.options]]
+name = "Leave rewards alone"
+```
+
+- A file entry has `source` (relative to the mod folder), and optionally `destination` (relative to `FableExtMods/`, default `<mod_id>/<source>`), `priority` and `is_folder`.
+- `[[conditional_files]]` installs `files` only `when` the flags match, and `visible_when` on a step hides the step until they do.
+- List every file the mod needs under `required_files`, including `manifest.json`.
+
+`examples/guild-hud-toolkit/fomod.toml` is a complete one.
 
 ## `fablex codegen`
 
@@ -260,6 +326,7 @@ fablex observations check <exchange.json> [--json]
 
 ```bash
 fablex addrlib validate <table> [--exe <game.exe>]
+fablex addrlib verify-sig --table <table> [--sig <file>] [--pubkey <hex>] [--json]
 fablex addrlib readiness --table <table> [--exe <game.exe> [--report <canary.json>]] [--json]
 fablex addrlib scan  --table <table> --exe <game.exe> [--json]
 fablex addrlib regen --table <table> --exe <game.exe> --steam-build-id <id> [--exe-version <v>] [--write] [--report-md <file>] [--report-json <file>]
@@ -383,19 +450,27 @@ autocomplete, and a test checks it against the functions that really exist at ru
 
 ## `fablex save`
 
-Look inside the `.fablex` co-save files that FableExt keeps next to each game save. Every command reads the file only, except `park --drop`.
+Look inside the `.fablex` co-save files that FableExt keeps next to each game save. `show`, `diff`, `verify` and `park --list` only read. The others write files.
 
 ```bash
 fablex save show   <save>.fablex [--json]                  # header, pairing and what each mod stores
 fablex save diff   <older>.fablex <newer>.fablex [--journal] [--json]
 fablex save verify <save>.fablex [--save <save>] [--json]
 fablex save park   <save>.fablex [--list | --drop <mod_id>] [--json]
+fablex save migrate <save>.fablex --mods <mods_dir> [--dry-run] [--json]
+fablex save backup  <save>.fablex [-o <path>] [--include-save] [--json]
+fablex save restore <backup> [--to <path>] [--force] [--json]
+fablex save recover <save_dir> [--apply] [--json]
 ```
 
 - `show` prints the format version, the save it is paired with, and each mod's keys and sizes.
 - `diff` lists the keys each mod changed between two co-saves. With `--journal`, or when the older file is missing, it shows the change journal stored in the newer file instead.
 - `verify` checks the co-save's checksums and, with `--save`, that it belongs to that game save (the SHA-256 pairing). It exits `1` if either check fails.
 - `park` lists data kept for mods that are no longer installed (see [Co-saves](/reference/runtime-config/#co-saves)). `--drop <mod_id>` deletes that mod's parked data and rewrites the file, so copy the file first if you may want it back.
+- `migrate` runs the [`cosave.migrations`](/reference/schemas/#1-mod-manifest-manifestschemajson) steps of the installed mods on the file. `--dry-run` shows the result without writing.
+- `backup` checks the co-save and copies it to `<save>.fablex.bak.<time>`. `--include-save` copies the game save too.
+- `restore` puts a backup back and keeps the file it replaces. It refuses a backup made for a different game save unless you pass `--force`.
+- `recover` looks through a save folder for damaged co-saves and leftover files. It only reports, unless you pass `--apply`: then it sets damaged files aside, restores the newest good backup and removes leftover temporary files.
 
 ## `fablex test`
 
@@ -416,6 +491,76 @@ fablex conflicts [<mods_dir>] [--load-order <path>] [--mod <mod_id>] [--fail-on-
 ```
 
 Compiles in both the developer and player/mod-manager CLI builds (`--no-default-features`). `--json` emits `fablex.conflicts/1`.
+
+## `fablex install` and `fablex uninstall`
+
+Add or remove a mod without a mod manager:
+
+```bash
+fablex install <mod.zip or folder> [--mods-dir <dir>] [--force] [--dry-run] [--json]
+fablex uninstall <mod_id> [--mods-dir <dir>] [--purge-config] [--force] [--json]
+```
+
+- `install` checks the mod first. `--force` replaces a copy that is already installed, and `--dry-run` only shows the plan.
+- `uninstall` refuses if another enabled mod needs this one, unless you pass `--force`. Your settings for the mod stay in `_config/` unless you pass `--purge-config`.
+- `--mods-dir` is `FableExtMods/` or the game folder. The default is the current folder. If you use Mod Organizer 2 or Vortex, install and remove mods there instead.
+
+## `fablex mods`
+
+List mods, turn them on or off, and change their order:
+
+```bash
+fablex mods list [--mods-dir <dir>] [--json]
+fablex mods enable <mod_id>
+fablex mods disable <mod_id>
+fablex mods order [--set <id1,id2,...> | --move <mod_id> (--before | --after) <mod_id> | --reset]
+```
+
+`disable` writes to `_config/disabled_mods.toml` and takes effect at the next game start. `order` edits `fablex_load_order.json`; `--reset` deletes it, which returns to the automatic order.
+
+## `fablex update`
+
+List the versions of your installed mods and ID table:
+
+```bash
+fablex update [--mods-dir <dir>] [--catalog <file.json>] [--json]
+```
+
+It never goes online and downloads nothing. With `--catalog`, it compares them with a local file of newest versions: `{ "id_table_version": 12, "mods": { "my_mod": { "version": "1.2.0" } } }`.
+
+## `fablex bisect`
+
+Find the mod that causes a crash or bug by testing half of the mods at a time. It keeps mods together with the mods they need.
+
+```bash
+fablex bisect start [<mods_dir>]     # then start the game and test
+fablex bisect good                   # the problem did not happen
+fablex bisect bad                    # the problem happened
+fablex bisect status
+fablex bisect reset [--disable-culprit]
+```
+
+The first test runs with every mod on, to confirm the problem is there. After each answer, `fablex` switches mods off through `_config/disabled_mods.toml` for the next test. `reset` puts your mods back as they were; `--disable-culprit` leaves the mod it found switched off.
+
+To let a script do the testing:
+
+```bash
+fablex bisect run <mods_dir> --cmd "<command>" [--from-telemetry] [--max-steps 32] [--keep-state] [--json]
+```
+
+The command's exit code is the answer: `0` is good, `125` stops, anything else is bad. It can read `FABLEX_MODS_DIR` and `FABLEX_BISECT_ACTIVE_MODS`. `--from-telemetry` also counts a failed start, a new crash report or a fatal log line as bad.
+
+## `fablex lock`
+
+Record exactly which mods and files a setup has, to share a mod list or check that two PCs match:
+
+```bash
+fablex lock export <mods_dir> [-o <file>] [--game-build <version>] [--include-files] [--json]
+fablex lock verify <mods_dir> [--lock <file>] [--json]
+fablex lock diff <a> <b> [--json]
+```
+
+`export` writes `fablex.lock.json` with a hash for each mod. `verify` exits `1` if anything differs. `diff` compares two lockfiles or mods folders.
 
 ## `fablex sync-sdk`
 

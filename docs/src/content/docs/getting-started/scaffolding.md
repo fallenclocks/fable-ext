@@ -1,9 +1,9 @@
 ---
 title: Scaffolding with fablex new
-description: Create, validate, inspect, and package a FableExt mod using the unified fablex CLI toolchain.
+description: Create, check, inspect and package a FableExt mod with the fablex command-line tool.
 ---
 
-The `fablex` CLI (`fablex-cli`) provides an end-to-end local development workflow that runs cross-platform on both Windows and Linux without requiring the live game executable.
+The `fablex` command-line tool creates, checks and packages mods on Windows and Linux. Before you publish, test your mod in the game too, for example with [`fablex dev`](/reference/cli/#fablex-dev).
 
 ## 1. Scaffold a New Mod
 
