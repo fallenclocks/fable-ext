@@ -105,6 +105,9 @@ pub struct MockOptions {
     pub profile: bool,
     /// Enforce real frame budgets/throttling and fail if any mod overruns or exceeds slow-mod budget.
     pub enforce_budget: bool,
+    /// Leave out the RPG domains, gameplay functions, actuators and actors, as in a game build
+    /// whose functions FableExt has not mapped yet. Not with recording, replay or canary runs.
+    pub no_gameplay: bool,
 }
 
 impl Default for MockOptions {
@@ -128,6 +131,7 @@ impl Default for MockOptions {
             exe_sha256: None,
             profile: false,
             enforce_budget: false,
+            no_gameplay: false,
         }
     }
 }
@@ -698,6 +702,17 @@ fn mock_fixture() -> Arc<MockEngineBridge> {
     mb
 }
 
+/// The bridge of a game build whose functions are not mapped: files, events, timers, config and
+/// co-saves work, everything that reaches into the game is unavailable.
+fn unmapped_fixture() -> Arc<MockEngineBridge> {
+    Arc::new(
+        MockEngineBridge::new()
+            .with_rpg_bridge_available(false)
+            .with_mock_content()
+            .with_cosave_isolation(),
+    )
+}
+
 fn run_with_mods(
     options: &MockOptions,
     mut mods: Vec<ResolvedMod>,
@@ -771,6 +786,16 @@ fn run_with_mods(
         report.errors.push(msg.into());
         return report;
     }
+    if options.no_gameplay
+        && (loaded_repro.is_some()
+            || options.record_repro.is_some()
+            || options.canary_out.is_some())
+    {
+        let msg = "A session without gameplay cannot be recorded, replayed or used as canary evidence. Run it separately.";
+        eprintln!("  error  {msg}");
+        report.errors.push(msg.into());
+        return report;
+    }
     let mut mock_replay = None;
     let mut replay_content = None;
     let mock_bridge: Option<Arc<MockEngineBridge>>;
@@ -817,7 +842,11 @@ fn run_with_mods(
         recording_sink = None;
         recording_bridge = None;
     } else {
-        let mb = mock_fixture();
+        let mb = if options.no_gameplay {
+            unmapped_fixture()
+        } else {
+            mock_fixture()
+        };
         if options.record_repro.is_some() {
             let sink = Arc::new(fablex_bridge_api::MemoryRecordSink::new());
             let rec = Arc::new(fablex_bridge_api::RecordingBridge::new(
@@ -1055,10 +1084,17 @@ fn run_with_mods(
             "mock fixture replay"
         } else if replay_bridge.is_some() {
             "recorded bridge replay"
+        } else if options.no_gameplay {
+            "mock bridge without gameplay, like a game build that is not mapped yet"
         } else {
             "mock bridge with every domain and gameplay enabled"
         }
     );
+    if replay_bridge.is_none() && !options.no_gameplay {
+        say!(
+            "  note   gameplay calls change made-up values here; a game build may not have them yet (--no-gameplay shows that)"
+        );
+    }
     for m in &mods {
         say!("  load   {} {}", m.mod_id, m.manifest.version);
         report.loaded.push(m.mod_id.clone());
@@ -1798,6 +1834,27 @@ mod tests {
             .find(|l| l.message == "potions=3")
             .unwrap();
         assert_eq!(ready.frame, 1, "world ready fires on frame 1 by default");
+    }
+
+    #[test]
+    fn tutorial_mod_warns_and_changes_nothing_without_gameplay() {
+        let example =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/first-lua-mod");
+        let mapped = run(&opts(vec![example.clone()], &["God mode on, damage x2.0"]));
+        assert!(mapped.passed(), "{mapped:?}");
+
+        let warning = "Gameplay functions are not mapped for this game build yet";
+        let mut o = opts(vec![example], &["Hero Boost loaded", warning]);
+        o.no_gameplay = true;
+        o.frames = 400; // past the five-second timer, which must stay quiet too
+        let report = run(&o);
+        assert!(report.passed(), "{report:?}");
+        assert_eq!(report.logs.len(), 2, "{:?}", report.logs);
+        assert_eq!(report.logs[1].level, "warn");
+
+        o.canary_out = Some(PathBuf::from("never-written.json"));
+        assert!(!run(&o).passed());
+        assert!(!Path::new("never-written.json").exists());
     }
 
     #[test]

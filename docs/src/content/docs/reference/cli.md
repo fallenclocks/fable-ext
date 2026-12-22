@@ -32,14 +32,15 @@ Quick-check mods in a headless mock game. It runs on any OS and needs no game fi
 fablex run [<mod_or_mods_dir>...] [--watch] [--frames <n>] [--world-ready-frame <n>]
            [--expect <text>]... [--config-dir <dir>] [--id-table <path>]
            [--seed <u64>] [--repro <file>] [--record-repro <file>] [--permute <n>]
-           [--canary-out <file> [--exe-sha256 <hex>]] [--verbose] [--json]
+           [--canary-out <file> [--exe-sha256 <hex>]] [--no-gameplay] [--verbose] [--json]
 ```
 
 - Each input is a mod folder (with `manifest.json`) or a mods folder holding several; the default is the current folder. Several mods run together, so cross-mod events work.
 - The mock engine has every RPG domain and the gameplay functions (`fablex.player`, `fablex.inventory`, `fablex.stats`) enabled, backed by in-memory state. Native plugins see no RPG domains yet, as in the game.
+- `--no-gameplay` leaves all of that out, like a game build FableExt has not mapped yet: `is_available()` returns `false` and gameplay calls fail. Use it to check what your mod does then. It does not go with `--repro`, `--record-repro` or `--canary-out`.
 - The mock clock starts at 08:00 on day 1 and runs one in-game minute per real second. Thirty frames after `on_world_ready` the mock player sleeps 8 hours, so `fablex.world.on_time_skipped` handlers run in every session. Lua windows (`fablex.ui.create_window`) are registered and listed with their hotkeys, but not drawn.
 - A session runs `on_init`, `on_world_pre_init`, then `--frames` frames (default 120 at 60 FPS) with `on_world_ready` on frame `--world-ready-frame` (default 1), then `on_shutdown`. Every `fablex.log` line and native log line is printed with its frame number.
-- `--watch` keeps running at about 60 FPS and hot-reloads a mod when you save a `.lua` file under `scripts/`, its `config.defaults.toml`, or its file in `_config/`. A file with a syntax error is reported with its line and the previous version keeps running.
+- `--watch` keeps running at about 60 FPS and hot-reloads a mod when you save a `.lua` file under `scripts/`, its `config.defaults.toml`, or its file in `_config/`. If an entry script has a syntax error, its line is reported and the previous version keeps running. If the new version loads but then stops on an error, none of the mod's scripts run until you save a fix. The `reload` line says which of the two happened.
 - `--expect` fails the run (exit `1`) unless some log line contains the text; repeat it for several lines. A plugin that fails to load or a script that stops on an error also fails the run, which makes `fablex run` a one-line CI test for a mod.
 - `--json` prints one JSON report on stdout when the session ends (`passed`, `errors`, `missing_expectations`, `loaded`, `plugins`, `frames` and every log line) and sends the progress lines to stderr. It does not go with `--watch`.
 - `fablex run` starts `fablex-mock`, which ships next to `fablex` in the SDK download. From a source checkout, build it with `cargo build -p fablex-stage --features mockgame --bin fablex-mock` (or set `FABLEX_MOCK` to its path).

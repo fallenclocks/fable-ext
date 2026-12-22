@@ -107,7 +107,7 @@ pub fn format_plain_log_line(json_line: &str) -> String {
                 if ok {
                     "Hot-reloaded Lua scripts".to_owned()
                 } else {
-                    "Lua hot-reload failed; previous version kept running".to_owned()
+                    "Lua hot-reload failed".to_owned()
                 }
             })
         })

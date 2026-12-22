@@ -2467,6 +2467,7 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
                 "mod_id": ev.mod_id,
                 "kind": format!("{:?}", ev.kind),
                 "reloaded": ev.ok,
+                "running": ev.running.as_str(),
                 "message": msg,
             })
             .to_string();

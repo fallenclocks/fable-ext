@@ -68,6 +68,9 @@ struct Args {
     /// Enforce real frame budgets/throttling and fail if any mod overruns or exceeds slow-mod budget.
     #[arg(long)]
     enforce_budget: bool,
+    /// Run without gameplay functions, like a game build FableExt has not mapped yet.
+    #[arg(long, conflicts_with_all = ["repro", "record_repro", "canary_out"])]
+    no_gameplay: bool,
 }
 
 fn main() -> ExitCode {
@@ -95,6 +98,7 @@ fn main() -> ExitCode {
         exe_sha256: args.exe_sha256,
         profile: args.profile,
         enforce_budget: args.enforce_budget,
+        no_gameplay: args.no_gameplay,
         ..MockOptions::default()
     });
     if args.json {

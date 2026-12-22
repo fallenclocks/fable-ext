@@ -926,6 +926,9 @@ pub struct RunArgs {
     /// Enforce real frame budgets/throttling and fail if any mod overruns or exceeds slow-mod budget.
     #[arg(long)]
     pub enforce_budget: bool,
+    /// Run without gameplay functions, like a game build FableExt has not mapped yet.
+    #[arg(long, conflicts_with_all = ["repro", "record_repro", "canary_out"])]
+    pub no_gameplay: bool,
 }
 
 /// Arguments for `fablex test`.
