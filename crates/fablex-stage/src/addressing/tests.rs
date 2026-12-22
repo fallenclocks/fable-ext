@@ -629,6 +629,124 @@ fn boot_resolves_from_table_and_filters_required_ids() {
     ));
 }
 
+/// A game with 40 functions, a vtable and unwind entries, loaded at `base`.
+fn relocatable_game(base: u64, encrypted: bool) -> Vec<u8> {
+    use fablex_addrlib::testing::{section_rva, Blob, PeBuilder, SCN_CODE, SCN_RDATA};
+    let mut text = Blob::code(section_rva(0), 0x1000);
+    let mut rdata = Blob::data(section_rva(1), 0x1000);
+    let mut pdata = Blob::data(section_rva(2), 40 * 12);
+    rdata.put(0x800, &[1, 0, 0, 0]);
+    for i in 0..40u8 {
+        let at = usize::from(i) * 0x40;
+        let begin = text.put(at, &[0x48, 0x83, 0xEC, 0x28, 0xB0, i, 0xC3]);
+        let entry = usize::from(i) * 12;
+        pdata.put_u32(entry, begin);
+        pdata.put_u32(entry + 4, begin + 0x20);
+        pdata.put_u32(entry + 8, rdata.rva + 0x800);
+    }
+    let vtable = rdata.put_rtti_vtable(0x100, base, ".?AVPlayer@@", &[text.rva, text.rva + 0x40]);
+    text.put_lea_rcx(0x10, vtable);
+    if encrypted {
+        for (i, b) in text.bytes.iter_mut().enumerate() {
+            *b ^= (i as u8).wrapping_mul(37) ^ 0xA7;
+        }
+    }
+    let (dir, size) = (pdata.rva, pdata.bytes.len() as u32);
+    PeBuilder::new()
+        .image_base(base)
+        .section(".text", SCN_CODE, text.bytes)
+        .section(".rdata", SCN_RDATA, rdata.bytes)
+        .section(".pdata", SCN_RDATA, pdata.bytes)
+        .data_directory(3, dir, size)
+        .build_mapped()
+}
+
+const RELOCATABLE_TABLE: &str = r#"{ "format": 1, "game": "fable", "table_version": 1, "ids": {
+    "player.vtable": { "kind": "vtable", "signatures": [
+        { "kind": "pattern", "pattern": "48 83 EC 28 B0 00 C3 ?? ?? ?? ?? ?? ?? ?? ?? ?? 48 8D 0D",
+          "offset": 16, "rip": { "disp_at": 3, "insn_len": 7 } } ] },
+    "player.jump": { "kind": "function", "signatures": [
+        { "kind": "pattern", "pattern": "48 83 EC 28 B0 05 C3" } ] }
+} }"#;
+
+fn boot_relocatable(mods: &Path, base: u64, encrypted: bool) -> (AddressingHost, Vec<String>) {
+    let mapped = relocatable_game(base, encrypted);
+    AddressingHost::boot(
+        AddressingBoot {
+            mods_dir: mods,
+            build: GameBuildInfo {
+                exe_sha256: Some("cd".repeat(32)),
+                ..GameBuildInfo::default()
+            },
+            image: Some((&mapped, base)),
+        },
+        Box::new(UnsupportedBackend),
+    )
+}
+
+/// `#390`: a vtable ID keeps working when Windows loads the game somewhere else, and a start
+/// that met encrypted code does not affect the next one.
+#[test]
+fn addresses_survive_a_new_load_address_and_a_start_with_encrypted_code() {
+    use fablex_addrlib::testing::section_rva;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("_bin")).unwrap();
+    std::fs::write(dir.path().join(ID_TABLE_RELATIVE_PATH), RELOCATABLE_TABLE).unwrap();
+    let (first, second) = (0x7FF6_1000_0000, 0x7FF7_2000_0000);
+
+    let (host, log) = boot_relocatable(dir.path(), first, true);
+    assert!(log.iter().any(|l| l.contains("still encrypted")), "{log:?}");
+    let why = host.resolve_id("player.jump").unwrap_err();
+    assert!(why.contains("not readable at start-up"), "{why}");
+
+    for base in [first, first, second, second] {
+        let (host, log) = boot_relocatable(dir.path(), base, false);
+        let vtable = host.resolve_id("player.vtable");
+        assert_eq!(
+            vtable.map(|a| a - base),
+            Ok(u64::from(section_rva(1)) + 0x168),
+            "{log:?}"
+        );
+        assert_eq!(
+            host.resolve_id("player.jump").map(|a| a - base),
+            Ok(u64::from(section_rva(0)) + 0x140),
+            "{log:?}"
+        );
+    }
+}
+
+#[test]
+fn start_up_waits_a_limited_time_for_readable_code() {
+    let base = DEFAULT_IMAGE_BASE;
+    let run = |unreadable_copies: u32| {
+        let (mut copies, mut waited) = (0, Duration::ZERO);
+        let (image, log) = copy_readable_image(
+            || {
+                copies += 1;
+                Some((relocatable_game(base, copies <= unreadable_copies), base))
+            },
+            |d| waited += d,
+        );
+        (image, log, waited)
+    };
+    let (image, log, waited) = run(0);
+    assert_eq!(image, Some((relocatable_game(base, false), base)));
+    assert_eq!((log, waited), (None, Duration::ZERO));
+
+    let (image, log, waited) = run(2);
+    assert_eq!(image, Some((relocatable_game(base, false), base)));
+    assert!(log.unwrap().contains("it is now readable"));
+    assert_eq!(waited, CODE_WAIT * 2);
+
+    let (_, log, waited) = run(u32::MAX);
+    assert!(log.unwrap().contains("still not readable"));
+    assert_eq!(waited, CODE_WAIT * CODE_WAITS);
+
+    // No image (not on Windows): nothing to wait for.
+    let (image, log) = copy_readable_image(|| None, |_| panic!("must not wait"));
+    assert_eq!((image, log), (None, None));
+}
+
 #[test]
 fn boot_uses_bundled_table_and_a_newer_standalone_overrides_it() {
     let dir = tempfile::tempdir().unwrap();

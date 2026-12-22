@@ -70,12 +70,15 @@ pub fn resolve(
 /// - On the first launch for a given `(exe_sha256, table_fingerprint)` (or when
 ///   `options.ignore_cache` is true), performs the full agreement check using a single batched
 ///   sweep across up to `max_threads` scoped threads, and writes a sibling verified snapshot
-///   (`_runtime/addrlib/<sha256>.verified.json`) holding each resolved RVA and a 16-byte image
-///   sample.
+///   (`_runtime/addrlib/<sha256>.verified.json`) holding each resolved RVA and, for functions,
+///   the first 16 bytes. A run that resolved nothing or read encrypted code writes nothing.
 /// - On repeat launches for the same EXE and table fingerprint, performs **zero full sweeps**
 ///   (`stats.total_full_passes() == 0`): each ID is validated in O(1) via `kind.check`
-///   (including `.pdata` function-start verification) and byte comparison against the snapshot.
-///   Any byte mismatch fails that ID instead of serving a stale address.
+///   (including `.pdata` function-start verification) and, for functions, byte comparison
+///   against the snapshot.
+/// - An ID that failed last time, or whose function bytes changed, is searched for again. All
+///   of them share one sweep. Changed bytes are accepted only when a signature still finds the
+///   same function.
 pub fn resolve_with_policy(
     table: &IdTable,
     exe_sha256: &str,

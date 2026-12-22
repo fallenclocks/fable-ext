@@ -299,7 +299,8 @@ fn build_many_two_sig_ids(
 /// `#289`: 50 and 200 two-signature IDs on a listed build:
 /// - First launch runs the full agreement check in a single batched pass.
 /// - Repeat launch with `VerifiedOnce` performs **zero full passes** and resolves identical RVAs.
-/// - Mutating a byte at a resolved address between launches fails that ID on the next launch.
+/// - Mutating a byte at a resolved address between launches starts a new search for that ID. It
+///   resolves only while a signature still finds it (`#390`).
 /// - Changing the table fingerprint triggers one full check, then zero full passes again.
 #[test]
 fn issue289_verified_once_zero_full_passes_byte_mutation_and_fingerprint_change() {
@@ -358,14 +359,15 @@ fn issue289_verified_once_zero_full_passes_byte_mutation_and_fingerprint_change(
             "count={count}: first={first_ms}ms second={second_ms}ms"
         );
 
-        // Mutate 1 byte at bench.fn_0000 inside the image -> constant-time check catches it!
+        // Mutate 1 byte at bench.fn_0000: the check notices and searches again. The start
+        // pattern no longer matches, and the string reference still finds the function.
         let mut mutated_bytes = bytes.clone();
         let target_rva = expected["bench.fn_0000"];
         let sec = img.section_for(u64::from(target_rva.0)).unwrap();
         let file_off = (sec.raw_offset + (target_rva.0 - sec.virtual_address)) as usize;
         mutated_bytes[file_off] ^= 0xFF;
         let mutated_img = PeImage::from_file_bytes(&mutated_bytes).unwrap();
-        let (res_mut, _) = resolve_with_policy(
+        let (res_mut, stats_mut) = resolve_with_policy(
             &table,
             SHA_SYNTH,
             &mutated_img,
@@ -373,10 +375,12 @@ fn issue289_verified_once_zero_full_passes_byte_mutation_and_fingerprint_change(
             ResolvePolicy::VerifiedOnce,
             4,
         );
-        assert!(
-            res_mut.rva("bench.fn_0000").is_none(),
-            "byte mutation at verified RVA must fail that ID"
-        );
+        assert_eq!(res_mut.rva("bench.fn_0000"), Some(target_rva));
+        assert!(matches!(
+            res_mut.resolved["bench.fn_0000"].source,
+            fablex_addrlib::ResolvedSource::Scan { .. }
+        ));
+        assert_eq!(stats_mut.full_code_passes, 1, "{stats_mut:?}");
 
         // Changing the table fingerprint triggers one full check, then 0 full passes after!
         table.ids.insert(

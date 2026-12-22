@@ -35,13 +35,9 @@ impl From<sledgehammer_scan::Error> for AddrlibError {
 }
 
 /// Adds the FX code to a resolver attempt from Sledgehammer: `FX-E302` when a signature
-/// matched nothing, `FX-E303` when it matched more than once. Cached failures are
-/// left as they are.
+/// matched nothing, `FX-E303` when it matched more than once.
 #[must_use]
 pub fn with_fx_code(attempt: String) -> String {
-    if attempt.starts_with("cached failure") {
-        return attempt;
-    }
     let code = if attempt.contains(" is ambiguous (") {
         "FX-E303"
     } else if attempt.ends_with(" not found") || attempt.contains("not a function start") {
