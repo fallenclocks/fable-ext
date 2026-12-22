@@ -76,7 +76,10 @@ impl ForzaTechBridge {
         ));
 
         if config.overlay_safe_mode {
-            emit_safe_mode_fx_e310(config.mods_dir.as_deref(), "ui.overlay_enabled is false");
+            emit_safe_mode_fx_e310(
+                config.mods_dir.as_deref(),
+                "safe mode, ui.overlay_enabled = false, or the last starts did not finish",
+            );
         }
 
         let ui = Arc::new(OverlayUiRegistry::default());

@@ -52,7 +52,7 @@ The release workflow is rehearsed end to end before the day, so Feb 18 only adds
 7. **Upload the candidate to Nexus Mods before launch**, on an unpublished page, as soon as Nexus has a Fable page or agrees on another place for it (#36). Nexus scans every upload and can hold a new DLL for a manual review. That should happen now, not on Feb 18. Note how long the scan took.
 8. Fix anything found on `main` and tag `rc.2`. Candidates are never deleted, so links in the Nexus thread keep working.
 
-On Feb 18 the final tag `v0.1.0` goes on the last candidate's commit plus only the day-one changes: the Steam AppID (#38) and the overlay default that the Fable overlay check decides. The `[core] runtime` default (`sledgehammer`) is confirmed or turned back before this, at the Sledgehammer go or no-go (#237, Jan 25), so it is already in the candidates.
+On Feb 18 the final tag `v0.1.0` goes on the last candidate's commit plus only the day-one changes: the Steam AppID (#38) and, only if the overlay check on Fable fails, turning the overlay off by default. The `[core] runtime` default (`sledgehammer`) is confirmed or turned back before this, at the Sledgehammer go or no-go (#237, Jan 25), so it is already in the candidates.
 
 `fablex-abi`, `fablex-sdk`, and `fablex-bridge-api` ship via the GitHub release tag (used by `fablex new --lang rust`) and the standalone SDK archives (`--sdk-path`), not on crates.io (#282), so release day has no publish step for them.
 

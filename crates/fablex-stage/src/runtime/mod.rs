@@ -234,6 +234,10 @@ pub struct StageRuntime {
     current_save: Option<PathBuf>,
     /// An unidentified load detached the shared store. Boot without a prior load is still writable.
     awaiting_save_path: bool,
+    /// The player has been told that saves are paused, for the current pause.
+    pause_noticed: AtomicBool,
+    /// Notice ID of the newest save warning that the overlay has not drawn, or `0`.
+    undrawn_save_warning: AtomicU64,
     /// The last load gave no path, so the files the game reads tell which save it is.
     save_found_by_reading: bool,
     /// Per-world item IDs the bridge could not restore. Absence in live state is
@@ -351,10 +355,19 @@ impl StageRuntime {
     }
 
     fn inventory_error(&mut self, error: impl std::fmt::Display) -> String {
-        self.inventory_untrusted = true;
+        let already_paused = std::mem::replace(&mut self.inventory_untrusted, true);
         let message = format!(
             "Inventory isolation failed: {error}. Co-save writes paused until a successful reload."
         );
+        if !already_paused {
+            push_cosave_notice(
+                self,
+                "FX-W060",
+                None,
+                crate::notices::NoticeSeverity::Warn,
+                "The data of your mods is not being saved, because the items they added could not be kept apart. Load a save to resume.",
+            );
+        }
         self.log(
             &serde_json::json!({
                 "code": "FX-W060", "level": "warn", "component": "fablex-lifecycle",
@@ -497,11 +510,10 @@ fn emit_log(mods_dir: &Path, cw: Option<&CrashWatch>, line: &str) {
 /// User-level `_config/fablex.toml` flags parsed during bootstrap.
 #[derive(Debug, Clone, Default)]
 pub struct FablexUserFlags {
-    /// `ui.overlay_enabled`. Defaults to `false` until the overlay is verified on real
-    /// hardware; safe mode forces it off.
+    /// `ui.overlay_enabled` (default `true`). Safe mode and the last step of the boot-loop
+    /// guard force it off.
     pub overlay_enabled: bool,
-    /// Overlay was turned off on purpose (safe mode or explicit `overlay_enabled = false`):
-    /// logs `FX-E310`. Off-by-default alone does not.
+    /// Why [`Self::overlay_enabled`] is `false`: always on purpose, so it logs `FX-E310`.
     pub overlay_safe_mode: bool,
     /// `fablex.recon` (defaults to `false`).
     pub recon_enabled: bool,
@@ -536,8 +548,7 @@ impl FablexUserFlags {
     #[must_use]
     pub fn load(mods_dir: &Path) -> Self {
         let safe_mode = detect_safe_mode_from_env_and_args();
-        let mut overlay_enabled = false;
-        let mut overlay_explicitly_off = false;
+        let mut overlay_enabled = true;
         let mut recon_enabled = std::env::var("FABLEX_RECON")
             .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
             .unwrap_or(false);
@@ -557,13 +568,9 @@ impl FablexUserFlags {
             .and_then(|raw| toml::from_str::<toml::Value>(&raw).ok());
         let core_runtime = crate::core_runtime::RuntimeSelection::from_config(parsed.as_ref());
         if let Some(val) = parsed {
-            if let Some(flag) = val
-                .get("ui")
-                .and_then(|t| t.get("overlay_enabled"))
-                .and_then(toml::Value::as_bool)
-            {
-                overlay_enabled = flag;
-                overlay_explicitly_off = !flag;
+            if let Some(value) = val.get("ui").and_then(|t| t.get("overlay_enabled")) {
+                // `"false"` or `0` is a player who wants it off, although it is not valid.
+                overlay_enabled = value.as_bool().unwrap_or(false);
             }
             if let Some(flag) = val
                 .get("fablex")
@@ -657,7 +664,7 @@ impl FablexUserFlags {
 
         Self {
             overlay_enabled: overlay_enabled && !safe_mode,
-            overlay_safe_mode: safe_mode || overlay_explicitly_off,
+            overlay_safe_mode: safe_mode || !overlay_enabled,
             recon_enabled,
             console_enabled,
             console_hotkey,
@@ -942,7 +949,18 @@ pub(crate) fn stage0_armed(
         );
     }
 
-    let flags = FablexUserFlags::load(&mods_dir);
+    // Boot safe mode (`[boot] safe_mode` or one-shot `_config/safe_mode_once`) and the
+    // automatic boot-loop guard (`_runtime/boot_state.json`, `#277`).
+    let once_safe_mode = crate::boot::consume_safe_mode_once(&mods_dir);
+    let manual_safe_mode = once_safe_mode.unwrap_or(boot_cfg.safe_mode);
+    let loop_decision = crate::boot_state::begin_boot_attempt(&mods_dir, manual_safe_mode);
+    let effective_safe_mode = loop_decision.effective_safe_mode;
+    let mut flags = FablexUserFlags::load(&mods_dir);
+    if loop_decision.boot_loop_guarded && effective_safe_mode == BootSafeMode::NoMods {
+        // Without native plugins the game did not start either, so the overlay may be the cause.
+        flags.overlay_enabled = false;
+        flags.overlay_safe_mode = true;
+    }
     // Hooks, native plugin guards and crashwatch read the runtime from here on.
     crate::core_runtime::set_active(flags.core_runtime.active);
     let identity = identity
@@ -1005,8 +1023,6 @@ pub(crate) fn stage0_armed(
         );
     }
     emit_log(&mods_dir, cw, &build_identity_log_line(&identity));
-    // FX-E310 only when the overlay was turned off on purpose (safe mode or explicit
-    // `overlay_enabled = false`); off-by-default alone does not log it.
     if flags.overlay_safe_mode {
         emit_log(
             &mods_dir,
@@ -1015,7 +1031,7 @@ pub(crate) fn stage0_armed(
                 "code": FX_E310_CODE,
                 "level": "warn",
                 "component": "fablex-stage",
-                "message": "Safe mode active: DX12 ImGui overlay disabled"
+                "message": "The overlay is off: safe mode, `ui.overlay_enabled = false`, or the last starts did not finish"
             })
             .to_string(),
         );
@@ -1028,12 +1044,6 @@ pub(crate) fn stage0_armed(
         register_explorer_window(&mods_dir, cw, &bridge, &flags);
     }
 
-    // Boot safe mode (`[boot] safe_mode` or one-shot `_config/safe_mode_once`) and the
-    // automatic boot-loop guard (`_runtime/boot_state.json`, `#277`).
-    let once_safe_mode = crate::boot::consume_safe_mode_once(&mods_dir);
-    let manual_safe_mode = once_safe_mode.unwrap_or(boot_cfg.safe_mode);
-    let loop_decision = crate::boot_state::begin_boot_attempt(&mods_dir, manual_safe_mode);
-    let effective_safe_mode = loop_decision.effective_safe_mode;
     let recovery_boundary = crate::boot_state::recovery_boundary(&mods_dir, effective_safe_mode)
         .unwrap_or_else(|err| {
             emit_log(
@@ -1049,6 +1059,24 @@ pub(crate) fn stage0_armed(
             );
             Some(u64::MAX)
         });
+    let unshown = crate::player_message::take_unshown_save_warnings(&mods_dir);
+    if !unshown.is_empty() {
+        for warning in &unshown {
+            // `fablex doctor` reads the log of the last start only.
+            emit_log(
+                &mods_dir,
+                cw,
+                &serde_json::json!({
+                    "code": warning.code,
+                    "level": "warn",
+                    "component": "fablex-cosave",
+                    "message": format!("Not shown in an earlier session: {}", warning.message),
+                })
+                .to_string(),
+            );
+        }
+        crate::player_message::queue(crate::player_message::save_warnings_text(&unshown));
+    }
     let mut boot_notice: Option<(&'static str, String)> = None;
     if loop_decision.boot_loop_guarded {
         let msg = match effective_safe_mode {
@@ -1074,6 +1102,11 @@ pub(crate) fn stage0_armed(
             })
             .to_string(),
         );
+        if effective_safe_mode == BootSafeMode::NoMods {
+            crate::player_message::queue(crate::player_message::started_without_mods_text(
+                loop_decision.prior_unfinished_starts,
+            ));
+        }
         boot_notice = Some(("FX-W080", msg));
     } else if effective_safe_mode != BootSafeMode::Off {
         let msg = match effective_safe_mode {
@@ -1554,6 +1587,8 @@ pub(crate) fn stage0_armed(
         lifecycle,
         current_save: None,
         awaiting_save_path: false,
+        pause_noticed: AtomicBool::new(false),
+        undrawn_save_warning: AtomicU64::new(0),
         save_found_by_reading: false,
         unrestored_items: BTreeSet::new(),
         inventory_untrusted: false,
@@ -1846,10 +1881,12 @@ pub(crate) fn boot_stage1_locked(rt: &mut StageRuntime, trigger: &str) {
     // `fablex.ui` windows for Lua mods; without the overlay they stay inert objects.
     if rt.flags.overlay_enabled {
         script_host.set_overlay_ui(Some(Arc::clone(rt.bridge.overlay_ui())));
-        let _ = crate::notices::NoticeQueue::register_overlay_panel(
+        if let Err(err) = crate::notices::NoticeQueue::register_overlay_panel(
             Arc::clone(&rt.notices),
             rt.bridge.overlay_ui(),
-        );
+        ) {
+            warn!("the overlay cannot show FableExt's notices: {err}");
+        }
     }
     script_host.set_content(Some(Arc::new(rt.content.without_mods(&rt.disabled_mods))));
     // Register declared `manifest.keybinds` on the overlay registry so conflict lists and UI see them.
@@ -2614,6 +2651,7 @@ pub(crate) fn tick_locked(rt: &mut StageRuntime, dt_seconds: f32) {
     if !rt.pending_saves.is_empty() {
         reconcile_pending_cosaves_locked(rt, false);
     }
+    cosave::forget_drawn_save_warnings(rt);
     let Some(live) = rt.live.as_mut() else {
         return;
     };
@@ -3446,7 +3484,13 @@ fn catch_c_i32<F: FnOnce() -> i32>(f: F) -> i32 {
 #[no_mangle]
 pub extern "C" fn fablex_bootstrap() -> i32 {
     catch_c_i32(|| match boot_stage0(None) {
-        Ok(()) => FablexStatus::Ok.as_i32(),
+        Ok(()) => {
+            // Nobody is there to close a message during the self-test.
+            if !crate::selftest::is_active() {
+                crate::player_message::show_waiting();
+            }
+            FablexStatus::Ok.as_i32()
+        }
         Err(err) => {
             error!("{err}");
             FablexStatus::ErrInternal.as_i32()

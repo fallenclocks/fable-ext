@@ -6,7 +6,7 @@ description: The optional in-game settings menu that turns each mod's config.ui.
 FableExt ships an optional in-game **Mod Settings** menu, in the spirit of Skyrim's MCM. Every installed mod that has a [`config.ui.toml`](/reference/settings-schema/) gets a page with the toggles, sliders, drop-downs, text fields and key bindings it describes. Players change values in game; the mod is told right away and can apply them without a restart.
 
 :::note[What exists today]
-- The menu is an **overlay window**, opened with **F10**. It needs the overlay, which is still off by default (`[ui] overlay_enabled = true` in `fablex.toml`), and it draws through the same interactive window system as the [console](/reference/console/).
+- The menu is an **overlay window**, opened with **F10**. It is part of the overlay, so it is not there with `[ui] overlay_enabled = false` in `fablex.toml`, and it draws through the same interactive window system as the [console](/reference/console/).
 - An entry inside the game's **own pause menu** cannot be built until the game is out, because it needs the game's menu functions in the address library. The plan and the interface it will use are in [Pause menu integration](/architecture/pause-menu-integration/). Until then the hotkey is the way in.
 - Native (C ABI) plugins are not listed yet: the menu covers mods whose config is loaded by the script runtime. Native plugins read their values at load time, so a change made by hand applies on the next start.
 :::

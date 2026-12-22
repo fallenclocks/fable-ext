@@ -21,9 +21,9 @@ pub const DEFAULT_FABLEX_TOML: &str = "\
 # may change. Remove the # to choose for yourself.
 
 [ui]
-# The DX12 overlay (F10 menu, console, warnings) is off by default until it has been verified
-# on real hardware. Set to true to try it, or to false to keep it off whatever the default is.
-# overlay_enabled = true
+# The DX12 overlay (F10 menu, console, warnings). Remove the # to keep it off, for example if
+# the game crashes or draws wrong with it. Mods run without it.
+# overlay_enabled = false
 
 [fablex]
 # Set to true for Launch-Day Recon Mode (logs modules, PE imports, file/DirectStorage paths, DXGI swapchain).

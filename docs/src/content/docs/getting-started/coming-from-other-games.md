@@ -11,7 +11,7 @@ If you have modded Skyrim or Cyberpunk 2077, most of FableExt will feel familiar
 | :--- | :--- |
 | SKSE / RED4ext: the base that other mods require | The FableExt runtime (`version.dll` plus the `FableExtMods` folder). See [Install FableExt](/getting-started/install-for-players/). |
 | Address Library for SKSE Plugins | The **ID table**. Unlike Address Library it comes inside the FableExt download, so there is nothing extra to install. After a game patch a new table is posted on its own (`fablex-ids-<game build>.zip`) and overrides the included one; you don't need new mods. See [When Fable updates](/getting-started/game-updates/). |
-| MCM (SkyUI) / Native Settings UI | The [mod settings menu](/reference/settings-menu/) (F10). It is built into FableExt, and it needs the overlay turned on. |
+| MCM (SkyUI) / Native Settings UI | The [mod settings menu](/reference/settings-menu/) (F10). It is built into FableExt. |
 | Cyber Engine Tweaks' console and overlay | The [in-game console](/reference/console/) and [overlay windows](/reference/overlay-windows/). |
 | BodySlide build, Nemesis or FNIS run | Nothing to run. FableExt loads replacement files and bodies while the game runs, so there is no rebuild step after you add or remove a mod. |
 | Mod Organizer 2 and Vortex | The same managers. FableExt adds conflict checks and the [doctor](/getting-started/troubleshooting/). |

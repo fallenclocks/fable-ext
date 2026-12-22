@@ -32,6 +32,7 @@ pub mod native_morphs;
 pub mod native_pipelines;
 pub mod notices;
 pub mod originals;
+mod player_message;
 pub mod runtime;
 pub mod runtime_log;
 pub mod safety_gate;
@@ -324,7 +325,7 @@ mod tests {
 
     /// `#393`: the file a first start creates must not count as the player's own choice.
     #[test]
-    fn first_start_leaves_the_overlay_on_its_default() {
+    fn first_start_turns_the_overlay_on() {
         let _runtime_guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let handle = std::thread::Builder::new()
             .name("stage_first_start".to_string())
@@ -342,11 +343,30 @@ mod tests {
                     let log =
                         fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
                     assert!(!log.contains("FX-E310"), "{log}");
+                    assert!(log.contains("FX-I050"), "no console window: {log}");
                     shutdown_runtime();
                 }
             })
             .expect("spawn first start test thread");
         handle.join().expect("first start test thread panicked");
+    }
+
+    #[test]
+    fn only_the_player_or_safe_mode_turns_the_overlay_off() {
+        for (config, on) in [
+            ("", true),
+            ("[ui]\nui_scale = 1.0\n", true),
+            ("[ui]\noverlay_enabled = true\n", true),
+            ("[ui]\noverlay_enabled = false\n", false),
+            ("[ui]\noverlay_enabled = \"false\"\n", false),
+        ] {
+            let tmp = tempdir().unwrap();
+            fs::create_dir_all(tmp.path().join("_config")).unwrap();
+            fs::write(tmp.path().join("_config/fablex.toml"), config).unwrap();
+            let flags = FablexUserFlags::load(tmp.path());
+            assert_eq!(flags.overlay_enabled, on, "{config}");
+            assert_eq!(flags.overlay_safe_mode, !on, "{config}");
+        }
     }
 
     #[test]
@@ -2857,6 +2877,7 @@ mod tests {
             assert!(last.boot_loop_guarded);
             assert_eq!(last.safe_mode, "no_native");
             assert_eq!(last.boot_loop_unfinished_starts, 2);
+            assert_eq!(crate::player_message::take_waiting(), [""; 0]);
 
             let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
             assert!(log.contains("FX-W080"), "missing FX-W080: {log}");
@@ -2877,6 +2898,16 @@ mod tests {
             assert!(last_escalated.boot_loop_guarded);
             assert_eq!(last_escalated.safe_mode, "no_mods");
             assert_eq!(last_escalated.boot_loop_unfinished_starts, 3);
+            // `#393`: the overlay may be what stops the game, so it stays off too, and the
+            // player reads about it in a Windows message.
+            let log = fs::read_to_string(mods_dir.join("_runtime/logs/fablex.jsonl")).unwrap();
+            assert!(log.contains("FX-E310"), "{log}");
+            assert!(!log.contains("FX-I050"), "{log}");
+            let messages = crate::player_message::take_waiting();
+            assert!(
+                matches!(messages.as_slice(), [m] if m.contains("without your mods")),
+                "{messages:?}"
+            );
             let _ = shutdown_runtime();
 
             // Clean shutdown after a guarded `no_mods` rescue clears the counter; verify

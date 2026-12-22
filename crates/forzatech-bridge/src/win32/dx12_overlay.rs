@@ -1109,21 +1109,7 @@ impl OverlayRenderer {
 
         let ui = self.imgui_ctx.new_frame();
         if !commands.is_empty() {
-            let pad = 12.0 * self.ui_scale;
-            ui.window("FableExt")
-                .position([pad, pad], imgui::Condition::FirstUseEver)
-                .build(|| {
-                    for title in panel_titles {
-                        ui.text(title);
-                    }
-                    for line in commands {
-                        if let Some(rgba) = crate::overlay_layout::notice_line_color(line) {
-                            ui.text_colored(rgba, line);
-                        } else {
-                            ui.text(line);
-                        }
-                    }
-                });
+            crate::overlay_imgui::draw_panels(ui, panel_titles, commands, self.ui_scale);
         }
         self.windows_drawn = 0;
         if let Some(reg) = registry {

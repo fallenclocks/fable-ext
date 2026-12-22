@@ -61,7 +61,7 @@ safe_mode = "off"
 tick_source = "auto"
 
 [ui]
-overlay_enabled = false   # the default; a line that says false keeps it off for good and logs FX-E310
+overlay_enabled = true    # the default; false turns off the F10 menu, console and warnings (FX-E310)
 console_enabled = true    # the in-game console window (needs the overlay)
 console_hotkey = "Grave"  # key that opens it: "F1", "Insert", "Ctrl+Shift+K", "~" ...
 explorer_enabled = true   # the game object explorer window (needs the overlay)

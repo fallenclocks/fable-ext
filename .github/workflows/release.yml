@@ -200,9 +200,9 @@ jobs:
           # may change. Remove the # to choose for yourself.
 
           [ui]
-          # The DX12 overlay (F10 menu, console, warnings) is off by default until it has been verified
-          # on real hardware. Set to true to try it, or to false to keep it off whatever the default is.
-          # overlay_enabled = true
+          # The DX12 overlay (F10 menu, console, warnings). Remove the # to keep it off, for example if
+          # the game crashes or draws wrong with it. Mods run without it.
+          # overlay_enabled = false
 
           [fablex]
           # Set to true for Launch-Day Recon Mode (logs modules, PE imports, file/DirectStorage paths, DXGI swapchain).
@@ -275,7 +275,8 @@ jobs:
 
           5. Safe-Mode & Recon Mode:
              After two crashed starts, FableExt skips native plugins on the third start by
-             itself. To request the next start with no mods at all (without the optional
+             itself. If that crashes too, the next one runs without mods and without the
+             overlay. To request the next start with no mods at all (without the optional
              diagnostics add-on), create an empty file named:
                FableExtMods\_config\safe_mode_once
              Before loading a save, look for this launch's FX-W081 entry for no_mods in
@@ -283,7 +284,8 @@ jobs:
              and use a separate save slot during recovery.
 
              Edit FableExtMods\_config\fablex.toml:
-               - The DX12 overlay is off by default. Set [ui] overlay_enabled = true to try it.
+               - The in-game overlay (F10 menu, console, warnings) is on. Set
+                 [ui] overlay_enabled = false to turn it off.
                - Set [fablex] recon = true to enable Launch-Day Recon Mode logging to
                  FableExtMods\_runtime\logs\recon.log and recon_report.json.
 

@@ -34,6 +34,6 @@ Paste the `SHA256SUMS.txt` lines for each uploaded file into its Nexus file desc
 ## Before publishing
 
 - Remove any feature from the "For mod authors" list that doesn't work on the release build, especially mesh and texture replacement (#21, #23).
-- The console and the settings menu need the overlay. If `[ui] overlay_enabled` still ships `false` (the overlay check on Fable didn't pass), change those two lines to say they are opt-in.
+- The console and the settings menu need the overlay, which is on by default. If the overlay check on Fable fails and the default is turned off for the release, change those two lines to say they are opt-in.
 - Screenshots: a banner at launch; real shots on release day (console, settings menu, MO2 check, a starter mod working).
 - Keep personal names out of the page. It is published from the FallenClocks account and signed "The FableExt maintainers".
