@@ -78,7 +78,8 @@ pause_menu = "auto"       # "auto" | "overlay" | "off"; see reference/settings-m
 
 [safety]
 kill_switch = false       # true = FX-E501, fable-ext stays off (also: an empty
-                          # _config/DISABLE_FABLEX file, or FABLEX_DISABLE=1)
+                          # _config/DISABLE_FABLEX file, or FABLEX_DISABLE=1).
+                          # true still counts when another line in this file is broken
 allow_store_build = false # Store/Game Pass builds are refused (FX-E502). Not supported: setting this to true is for maintainers' tests only
 
 [lua]

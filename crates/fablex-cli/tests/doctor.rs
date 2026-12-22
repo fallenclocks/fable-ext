@@ -283,6 +283,27 @@ fn kill_switch_file_fails_with_code() {
 }
 
 #[test]
+fn config_kill_switch_is_reported_like_the_runtime_reads_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = healthy_install(tmp.path());
+    let config = game.join("FableExtMods/_config/fablex.toml");
+    for text in [
+        "[safety]\nkill_switch = true\nallow_store_build = \"yes\"\n",
+        "[ui]\noverlay_enabled = tru\n[safety]\nkill_switch = true\n",
+    ] {
+        write(&config, text.as_bytes());
+        let c = check(&doctor(&game), "config").clone();
+        assert_eq!(c.status, Status::Fail, "{text}");
+        assert_eq!(c.codes, vec!["FX-E501".to_owned()], "{text}");
+    }
+    write(&config, b"[safety]\nkill_switch = \"true\"\n");
+    let c = check(&doctor(&game), "config").clone();
+    assert_eq!(c.status, Status::Warn);
+    assert!(c.codes.is_empty());
+    assert!(text(&c).contains("does not switch FableExt off"));
+}
+
+#[test]
 fn allowed_exes_that_skips_the_game_fails() {
     let tmp = tempfile::tempdir().unwrap();
     let game = healthy_install(tmp.path());

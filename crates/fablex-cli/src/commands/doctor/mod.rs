@@ -11,6 +11,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fablex_scene::safety_config::{read_config_text, SafetySwitches};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -951,7 +952,7 @@ struct RuntimeConfig {
     exists: bool,
     parse_error: Option<String>,
     allowed_exes: Option<Vec<String>>,
-    kill_switch: bool,
+    safety: SafetySwitches,
     selftest: bool,
     /// `[lifecycle] save_dir`, `%VAR%` expanded.
     save_dir: Option<PathBuf>,
@@ -959,11 +960,14 @@ struct RuntimeConfig {
 
 impl RuntimeConfig {
     fn load(mods_dir: &Path) -> Self {
-        let Ok(raw) = fs::read_to_string(mods_dir.join("_config").join("fablex.toml")) else {
+        if !mods_dir.join("_config").join("fablex.toml").is_file() {
             return Self::default();
-        };
+        }
+        // The kill switch is read the way the runtime reads it, so both always agree.
+        let raw = read_config_text(mods_dir);
         let mut cfg = Self {
             exists: true,
+            safety: SafetySwitches::from_toml_str(&raw),
             ..Self::default()
         };
         match toml::from_str::<toml::Value>(&raw) {
@@ -978,11 +982,6 @@ impl RuntimeConfig {
                             .filter_map(|x| x.as_str().map(str::to_owned))
                             .collect()
                     });
-                cfg.kill_switch = v
-                    .get("safety")
-                    .and_then(|s| s.get("kill_switch"))
-                    .and_then(toml::Value::as_bool)
-                    .unwrap_or(false);
                 cfg.selftest = v
                     .get("selftest")
                     .and_then(|s| s.get("enabled"))
@@ -1022,26 +1021,32 @@ fn check_config(
     }
     if let Some(err) = &cfg.parse_error {
         c.status = Status::Warn;
-        c.title = "_config/fablex.toml has a typo, so FableExt ignores all of it".to_owned();
+        c.title = "_config/fablex.toml has a typo, so FableExt ignores its settings".to_owned();
         c = c
             .detail(err.clone())
             .fix("Fix the line above, or delete the file to go back to the defaults.");
     }
+    if cfg.safety.kill_switch_invalid {
+        c.status = Status::Warn;
+        c = c
+            .detail("kill_switch under [safety] is not true or false, so it does not switch FableExt off.")
+            .fix("Write kill_switch = true (off) or kill_switch = false (on), without quotes.");
+    }
     let disable_file = mods_dir.join("_config").join("DISABLE_FABLEX");
-    if cfg.kill_switch || disable_file.exists() {
+    if cfg.safety.kill_switch || disable_file.exists() {
         c.status = Status::Fail;
         c.title = "FableExt is switched off by its kill switch".to_owned();
         if disable_file.exists() {
             c = c.fix("Delete FableExtMods\\_config\\DISABLE_FABLEX.");
         }
-        if cfg.kill_switch {
+        if cfg.safety.kill_switch {
             c = c.fix(
                 "Set kill_switch = false under [safety] in FableExtMods\\_config\\fablex.toml.",
             );
         }
         c = c.code("FX-E501");
     }
-    if std::env::var("FABLEX_DISABLE").is_ok_and(|v| v.trim() == "1") {
+    if std::env::var("FABLEX_DISABLE").is_ok_and(|v| v == "1") {
         c.status = Status::Fail;
         c.title = "FableExt is switched off by the FABLEX_DISABLE environment variable".to_owned();
         c = c
