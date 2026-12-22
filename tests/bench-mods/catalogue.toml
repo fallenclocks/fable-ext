@@ -284,3 +284,11 @@ changes_save = true
 runs = 1
 frames = 2000
 caught_by = ["mod_data_not_rolled_back", "mod_data_lost_on_load"]
+
+[[check]]
+id = "load.frame_cost"
+system = "load"
+title = "FableExt with all test mods loaded fits in its frame budget"
+level = "read"
+mod = "runtime"
+caught_by = ["tick_too_slow"]

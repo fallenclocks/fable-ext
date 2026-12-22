@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use fablex_addrlib::{
     check_call_args, Addressing, FunctionPrototype, HookArgValue, HookError, NestedCall, ParamType,
@@ -16,8 +17,8 @@ use fablex_bridge_api::{
     OverrideHandle, OverrideSource, TimeSkipReason, VPath,
 };
 use fablex_core::bench::{
-    Answer, BenchRunner, BuildFacts, Catalogue, Options, Outcome, Tick, FILES_MOD_ID, RESULT_TOPIC,
-    RUNTIME_MOD, RUN_TOPIC,
+    Answer, BenchRunner, BuildFacts, Catalogue, Options, Outcome, Tick, CHECK_FRAME_COST,
+    FILES_MOD_ID, RESULT_TOPIC, RUNTIME_MOD, RUN_TOPIC,
 };
 use fablex_scene::{ModManifest, ResolvedMod};
 use fablex_script::{ModVmStatus, ScriptHost, ScriptHostOptions};
@@ -49,6 +50,7 @@ enum Fault {
     WriteLostNextFrame,
     IdUnresolved,
     FileNotOpened,
+    TickTooSlow,
     CallResultWrong,
     PrototypeWrong,
     HookNotCalled,
@@ -81,6 +83,7 @@ impl Fault {
             "applied_twice" => Self::AppliedTwice,
             "write_lost_next_frame" => Self::WriteLostNextFrame,
             "id_unresolved" => Self::IdUnresolved,
+            "tick_too_slow" => Self::TickTooSlow,
             "file_not_opened" => Self::FileNotOpened,
             "call_result_wrong" => Self::CallResultWrong,
             "prototype_wrong" => Self::PrototypeWrong,
@@ -652,6 +655,8 @@ fn run_in(fault: Fault, mapped: bool, world: bool, options: Options) -> Run {
             &Tick {
                 frame,
                 presented: frame,
+                tick_cost: Duration::from_millis(if fault == Fault::TickTooSlow { 3 } else { 1 }),
+                lua_cost: Duration::from_micros(400),
                 world_ready: world && frame > 10,
                 files_served: mapped.then_some((usize::from(fault != Fault::FileNotOpened), 1)),
                 supports: &|op| game.gameplay.supports(op),
@@ -659,7 +664,7 @@ fn run_in(fault: Fault, mapped: bool, world: bool, options: Options) -> Run {
                 knows_item: &|item| game.gameplay.known_item_ids().iter().any(|i| i == item),
                 mod_active: &|id| host.mod_status(id) == Some(ModVmStatus::Active),
             },
-            frame * 16,
+            Duration::from_millis(frame * 16),
         );
         if let Some(request) = request {
             if request.id == "saves.data_follows_save" && fault != Fault::NobodySaves {
@@ -736,7 +741,13 @@ fn mixed_results_are_unstable_not_a_pass() {
 fn unmapped_game_reports_not_mapped_without_errors() {
     let run = run(Fault::None, false, throwaway());
     for (id, outcome) in run.outcomes() {
-        assert_eq!(outcome, Outcome::NotMapped, "{id}");
+        // FableExt's own cost needs nothing from the game.
+        let expected = if id == CHECK_FRAME_COST {
+            Outcome::Pass
+        } else {
+            Outcome::NotMapped
+        };
+        assert_eq!(outcome, expected, "{id}");
     }
     assert_eq!(run.runner.canary_report()["passed"], false);
 }

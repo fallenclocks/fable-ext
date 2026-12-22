@@ -50,6 +50,12 @@ The run folder gets two reports. They hold check names, results, counts and Fabl
 | `bench_clock` | The clock only moves forward. |
 | `bench_saves` | After a load, mod data is the data of that save. FableExt cannot make the game save or load yet, so save and load a few times when this check starts. It is `SKIP` if nobody does. |
 
+FableExt itself checks two more things: that every ID resolves, and what it costs per frame. For the cost it waits until the other checks are done, then measures 600 quiet frames with all test mods loaded. `frame_cost` in the report holds the median and 99th percentile for:
+
+- `fablex`: all of FableExt's work in its tick. The check fails if the median is above 2 ms, the default [`frame_budget_ms`](/reference/runtime-config/). Drawing the overlay is not included.
+- `lua`: the part spent in the mods. The difference between the two is what FableExt costs without mods.
+- `frame`: from one frame to the next. It depends on the scene, the PC and the frame limit, so it is never judged.
+
 Changing the resolution, minimising, HDR, upscaling and frame generation with a window open are part of the [overlay check](/architecture/in-game-self-test/).
 
 ## Add a check

@@ -1064,6 +1064,7 @@ function Get-BenchCompareRow([string]$fablex, [string]$report, [string]$history)
     $detail = if (@($c.regressions).Count -gt 0) { "stopped working: $(@($c.regressions) -join '; ')" }
     elseif ($null -eq (Get-Prop $c 'baseline_build')) { 'no earlier good run to compare with' }
     else { "nothing stopped working; newly passing: $(@($c.progress).Count), not checked this time: $(@($c.not_checked).Count)" }
+    if (Get-Prop $c 'frame_cost') { $detail += "; FableExt's cost per frame: $($c.frame_cost)" }
     if ($c.saved) { $detail += '; saved as the last good run' }
     return New-Row 'gameplay' 'bench.compare' ($(if (@($c.regressions).Count -gt 0) { 'FAIL' } else { 'PASS' })) $detail
 }
