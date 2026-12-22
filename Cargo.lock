@@ -454,6 +454,9 @@ name = "dummy-dx12-host"
 version = "0.1.0"
 dependencies = [
  "fablex-abi",
+ "fablex-bxml",
+ "fablex-formats",
+ "fablex-scene",
  "serde",
  "serde_json",
  "tempfile",

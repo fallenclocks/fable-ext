@@ -13,11 +13,14 @@ path = "src/main.rs"
 
 [dependencies]
 fablex-abi.workspace = true
+fablex-bxml.workspace = true
+fablex-formats.workspace = true
+fablex-scene.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
-zip.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -32,6 +35,7 @@ windows = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }

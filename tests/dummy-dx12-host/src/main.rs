@@ -1,5 +1,25 @@
 //! Headless WARP DX12 + `version.dll` proxy + HDR resize + Lua hot-reload + SEH crash CI harness.
 
+/// A function that starts with a 7-byte no-op holding `$mark`, so that one short
+/// pattern in an ID table finds it in any build of this EXE.
+#[cfg(windows)]
+macro_rules! marked {
+    ($name:ident, $mark:literal, ($($arg:ident: $ty:ty),*) $(-> $ret:ty)?, $body:block) => {
+        #[unsafe(naked)]
+        #[allow(unused_variables)]
+        pub extern "C" fn $name($($arg: $ty),*) $(-> $ret)? {
+            extern "C" fn body($($arg: $ty),*) $(-> $ret)? $body
+            core::arch::naked_asm!(
+                concat!(".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, ", $mark),
+                "jmp {body}",
+                body = sym body,
+            )
+        }
+    };
+}
+
+mod real_game;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HostMode {
     HdrResize,
@@ -8,6 +28,7 @@ enum HostMode {
     SehCrash,
     AddrlibHook,
     SelfTest,
+    StartUp,
 }
 
 impl HostMode {
@@ -19,8 +40,9 @@ impl HostMode {
             "seh-crash" => Ok(Self::SehCrash),
             "addrlib-hook" => Ok(Self::AddrlibHook),
             "selftest" => Ok(Self::SelfTest),
+            "start-up" => Ok(Self::StartUp),
             other => Err(format!(
-                "unknown --mode '{other}' (expected hdr-resize, hot-reload, safe-mode, seh-crash, addrlib-hook, or selftest)"
+                "unknown --mode '{other}' (expected hdr-resize, hot-reload, safe-mode, seh-crash, addrlib-hook, selftest, or start-up)"
             )),
         }
     }
@@ -37,6 +59,8 @@ struct CliArgs {
     refuse_module: Option<String>,
     /// `--mode selftest`: hash this EXE's own code all the time, as anti-tamper would.
     hash_code: bool,
+    /// `--mode start-up`: parts to leave out.
+    without: Vec<real_game::Part>,
 }
 
 fn parse_cli_args() -> Result<CliArgs, String> {
@@ -47,6 +71,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
     let mut open_file: Option<String> = None;
     let mut refuse_module: Option<String> = None;
     let mut hash_code = false;
+    let mut without = Vec::new();
 
     let mut iter = std::env::args().skip(1);
     while let Some(flag) = iter.next() {
@@ -71,6 +96,9 @@ fn parse_cli_args() -> Result<CliArgs, String> {
             open_file = Some(iter.next().ok_or("missing value for --open-file")?);
         } else if flag == "--hash-code" {
             hash_code = true;
+        } else if flag == "--without" {
+            let val = iter.next().ok_or("missing value for --without")?;
+            without.push(real_game::Part::parse(&val)?);
         } else if flag == "--refuse-module" {
             let val = iter.next().ok_or("missing value for --refuse-module")?;
             refuse_module = Some(val);
@@ -88,7 +116,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
 
     Ok(CliArgs {
         mode: mode.ok_or(
-            "missing required --mode <hdr-resize|hot-reload|safe-mode|seh-crash|addrlib-hook>",
+            "missing required --mode <hdr-resize|hot-reload|safe-mode|seh-crash|addrlib-hook|selftest|start-up>",
         )?,
         mods_dir: resolved_mods,
         probe_winhttp,
@@ -96,6 +124,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
         open_file,
         refuse_module,
         hash_code,
+        without,
     })
 }
 
@@ -109,7 +138,7 @@ mod win_host {
     use std::time::Duration;
 
     use windows::core::{s, w, IUnknown, Interface, PCWSTR};
-    use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{E_NOTIMPL, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
     use windows::Win32::Graphics::Direct3D12::{
         D3D12CreateDevice, ID3D12CommandAllocator, ID3D12CommandList, ID3D12CommandQueue,
@@ -124,10 +153,9 @@ mod win_host {
         DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
     };
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory2, IDXGIFactory4, IDXGIOutput,
-        IDXGISwapChain1, IDXGISwapChain3, DXGI_PRESENT, DXGI_SCALING_STRETCH,
-        DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-        DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        CreateDXGIFactory1, IDXGIFactory2, IDXGIFactory4, IDXGIOutput, IDXGISwapChain1,
+        IDXGISwapChain3, DXGI_PRESENT, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+        DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
     };
     use windows::Win32::System::Diagnostics::Debug::{
         SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
@@ -139,7 +167,7 @@ mod win_host {
         WINDOW_EX_STYLE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
     };
 
-    use super::{CliArgs, HostMode};
+    use super::{real_game, CliArgs, HostMode};
 
     /// Reads this EXE's `.text` section over and over, like a game that checks its own code.
     fn hash_own_code() {
@@ -265,23 +293,6 @@ mod win_host {
             STATS.get(usize::try_from(stat).ok()?.checked_sub(1)?)
         }
 
-        /// A function that starts with a 7-byte no-op holding `$mark`, so that one short
-        /// pattern in `gameplay-ids.json` finds it in any build of this EXE.
-        macro_rules! marked {
-            ($name:ident, $mark:literal, ($($arg:ident: $ty:ty),*) $(-> $ret:ty)?, $body:block) => {
-                #[unsafe(naked)]
-                #[allow(unused_variables)]
-                pub extern "C" fn $name($($arg: $ty),*) $(-> $ret)? {
-                    extern "C" fn body($($arg: $ty),*) $(-> $ret)? $body
-                    core::arch::naked_asm!(
-                        concat!(".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, ", $mark),
-                        "jmp {body}",
-                        body = sym body,
-                    )
-                }
-            };
-        }
-
         marked!(get_health, "0x06", () -> f32, {
         f32::from_bits(HEALTH.load(Relaxed))
         });
@@ -388,11 +399,11 @@ mod win_host {
         fn GetFileVersionInfoSizeW(lptstrfilename: *const u16, lpdwhandle: *mut u32) -> u32;
     }
 
-    struct CoreApi {
+    pub struct CoreApi {
         is_bootstrapped: unsafe extern "C" fn() -> i32,
-        bootstrap: unsafe extern "C" fn() -> i32,
+        pub bootstrap: unsafe extern "C" fn() -> i32,
         tick: unsafe extern "C" fn(f32) -> i32,
-        shutdown: unsafe extern "C" fn() -> i32,
+        pub shutdown: unsafe extern "C" fn() -> i32,
         boot_stage: unsafe extern "C" fn() -> i32,
         frames_ticked: unsafe extern "C" fn() -> u64,
     }
@@ -457,7 +468,7 @@ mod win_host {
         })
     }
 
-    struct WarpDx12Harness {
+    pub struct WarpDx12Harness {
         hwnd: HWND,
         class_name: PCWSTR,
         hinstance: HINSTANCE,
@@ -507,11 +518,14 @@ mod win_host {
 
             let factory4: IDXGIFactory4 = unsafe { CreateDXGIFactory1() }
                 .map_err(|e| format!("CreateDXGIFactory1 failed: {e}"))?;
-            let warp: IDXGIAdapter = unsafe { factory4.EnumWarpAdapter() }
-                .map_err(|e| format!("EnumWarpAdapter failed: {e}"))?;
+            // Wine has no WARP. There the default adapter runs this host.
+            let warp: Option<IUnknown> = match unsafe { factory4.EnumWarpAdapter() } {
+                Err(e) if e.code() == E_NOTIMPL => None,
+                other => Some(other.map_err(|e| format!("EnumWarpAdapter failed: {e}"))?),
+            };
 
             let mut device_opt: Option<ID3D12Device> = None;
-            unsafe { D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_11_0, &mut device_opt) }
+            unsafe { D3D12CreateDevice(warp.as_ref(), D3D_FEATURE_LEVEL_11_0, &mut device_opt) }
                 .map_err(|e| format!("D3D12CreateDevice(WARP) failed: {e}"))?;
             let device = device_opt.ok_or("D3D12CreateDevice returned null device")?;
 
@@ -619,7 +633,7 @@ mod win_host {
             })
         }
 
-        fn submit_both_queues_and_present(&mut self, frames: usize) -> Result<(), String> {
+        pub fn submit_both_queues_and_present(&mut self, frames: usize) -> Result<(), String> {
             for _ in 0..frames {
                 unsafe {
                     self.copy_alloc
@@ -1071,6 +1085,11 @@ mod win_host {
                     ));
                 }
             }
+            HostMode::StartUp => {
+                let folders = real_game::Folders::new(&args.mods_dir)?;
+                let parts = real_game::Part::all_but(&args.without);
+                real_game::play::run(folders, parts, &core, &mut dx12)?;
+            }
             HostMode::SehCrash => {
                 // The faulty plugin's on_tick runs from the Present hook and must fault there.
                 dx12.submit_both_queues_and_present(2)?;
@@ -1364,7 +1383,7 @@ fn main() {
             args.expect_module,
             args.refuse_module
         );
-        let _ = (&args.open_file, args.hash_code);
+        let _ = (&args.open_file, args.hash_code, &args.without);
     }
 }
 
@@ -1374,7 +1393,7 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn parses_all_four_cli_modes() {
+    fn parses_all_cli_modes() {
         assert_eq!(HostMode::parse("hdr-resize").unwrap(), HostMode::HdrResize);
         assert_eq!(HostMode::parse("hot-reload").unwrap(), HostMode::HotReload);
         assert_eq!(HostMode::parse("safe-mode").unwrap(), HostMode::SafeMode);
@@ -1384,6 +1403,7 @@ mod tests {
             HostMode::AddrlibHook
         );
         assert_eq!(HostMode::parse("selftest").unwrap(), HostMode::SelfTest);
+        assert_eq!(HostMode::parse("start-up").unwrap(), HostMode::StartUp);
         assert!(HostMode::parse("invalid").is_err());
     }
 
