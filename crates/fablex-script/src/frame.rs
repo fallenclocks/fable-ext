@@ -10,7 +10,8 @@
 //!   passes it, the remaining mods wait for the next frame, which starts with them. A
 //!   deferred mod's next `on_tick` gets the summed `dt`, so game time stays right.
 //! * **Per-mod instruction cap** (`lua_limits.max_instructions_per_tick`, default 100,000).
-//!   Going over stops that mod's work for the frame (`FX-W410`). Each overrun is a strike
+//!   A `fablex.task` that reaches it pauses and continues next frame. Any other work is
+//!   stopped for the frame (`FX-W410`). Each overrun is a strike
 //!   for the mod's [`Supervisor`]: three close together suspend it (`FX-W430`), and
 //!   repeated suspensions quarantine it (`FX-E402`).
 //! * **Throttling** ([`FrameSettings::slow_mod`], default 1 ms). A mod whose average frame
@@ -426,6 +427,8 @@ pub struct ModFrameStats {
     pub timers: usize,
     /// Live `fablex.task` coroutines.
     pub tasks: usize,
+    /// Frames in which the mod's tasks reached the per-tick instruction limit and were paused.
+    pub task_pauses: u64,
     /// Total `fablex.addr.hook` callback invocations attributed to this mod (`#270`).
     pub hook_calls: u64,
     /// Cumulative wall time spent inside this mod's `fablex.addr.hook` callbacks (`#270`).

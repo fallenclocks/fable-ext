@@ -44,7 +44,8 @@ You can mix languages: a native plugin and a Lua mod talk to each other through
 ## The tools
 
 Every tutorial uses two programs from the **SDK download**
-(`fable-ext-<version>-win64-sdk-cli.zip` on the GitHub releases page):
+on the GitHub releases page (`fable-ext-<version>-win64-sdk-cli.zip`, or
+`fable-ext-<version>-linux-x64-cli.tar.gz` on Linux):
 
 - `fablex` makes, checks and packages mods.
 - `fablex-mock` is the mock game that `fablex run` starts. It loads your mod against a
@@ -66,7 +67,7 @@ cargo build -p fablex-stage --features mockgame --bin fablex-mock
     [body mesh replacement](/cookbook/replace-a-body-mesh/).
   </Card>
   <Card title="Stuck?" icon="warning">
-    Every error FableExt reports has an `FX-E` code; look it up in the
+    Every problem FableExt reports has a code that starts with `FX-`; look it up in the
     [error catalog](/reference/error-codes/) for the cause and the fix.
   </Card>
 </CardGrid>

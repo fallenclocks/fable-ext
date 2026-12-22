@@ -212,96 +212,95 @@ mod win_host {
     mod hero {
         use std::sync::atomic::{AtomicI64, AtomicU32, Ordering::Relaxed};
 
-        const GOLD_ITEM: i64 = 1;
-        const MAX_HEALTH: f32 = 120.0;
-        static HEALTH_BITS: AtomicU32 = AtomicU32::new(MAX_HEALTH.to_bits());
-        static GOLD: AtomicI64 = AtomicI64::new(250);
+        /// Items and stats are numbered from 1.
+        static ITEMS: [AtomicI64; 2] = [AtomicI64::new(250), AtomicI64::new(3)];
+        static STATS: [AtomicU32; 2] = [
+            AtomicU32::new(12.0f32.to_bits()),
+            AtomicU32::new(7.0f32.to_bits()),
+        ];
+        static HEALTH: AtomicU32 = AtomicU32::new(120.0f32.to_bits());
+        static MAX_HEALTH: AtomicU32 = AtomicU32::new(120.0f32.to_bits());
+        static DAMAGE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+        static GOD_MODE: AtomicI64 = AtomicI64::new(0);
+        /// The clock moves a second each time it is read.
+        static CLOCK_READS: AtomicU32 = AtomicU32::new(0);
 
-        #[unsafe(naked)]
-        pub extern "C" fn get_health() -> f32 {
-            core::arch::naked_asm!(
-                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x06",
-                "jmp {body}",
-                body = sym get_health_body,
-            )
+        fn held(item: i64) -> Option<&'static AtomicI64> {
+            ITEMS.get(usize::try_from(item).ok()?.checked_sub(1)?)
         }
 
-        extern "C" fn get_health_body() -> f32 {
-            f32::from_bits(HEALTH_BITS.load(Relaxed))
+        fn stat_bits(stat: i64) -> Option<&'static AtomicU32> {
+            STATS.get(usize::try_from(stat).ok()?.checked_sub(1)?)
         }
 
-        #[unsafe(naked)]
-        pub extern "C" fn get_max_health() -> f32 {
-            core::arch::naked_asm!(
-                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x07",
-                "jmp {body}",
-                body = sym get_max_health_body,
-            )
+        /// A function that starts with a 7-byte no-op holding `$mark`, so that one short
+        /// pattern in `gameplay-ids.json` finds it in any build of this EXE.
+        macro_rules! marked {
+            ($name:ident, $mark:literal, ($($arg:ident: $ty:ty),*) $(-> $ret:ty)?, $body:block) => {
+                #[unsafe(naked)]
+                #[allow(unused_variables)]
+                pub extern "C" fn $name($($arg: $ty),*) $(-> $ret)? {
+                    extern "C" fn body($($arg: $ty),*) $(-> $ret)? $body
+                    core::arch::naked_asm!(
+                        concat!(".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, ", $mark),
+                        "jmp {body}",
+                        body = sym body,
+                    )
+                }
+            };
         }
 
-        extern "C" fn get_max_health_body() -> f32 {
-            MAX_HEALTH
+        marked!(get_health, "0x06", () -> f32, {
+        f32::from_bits(HEALTH.load(Relaxed))
+        });
+        marked!(get_max_health, "0x07", () -> f32, {
+        f32::from_bits(MAX_HEALTH.load(Relaxed))
+        });
+        marked!(set_health, "0x08", (value: f32), {
+        HEALTH.store(value.to_bits(), Relaxed);
+        });
+        marked!(count_item, "0x09", (item: i64) -> i64, {
+        held(item).map_or(0, |count| count.load(Relaxed))
+        });
+        marked!(add_item, "0x0A", (item: i64, count: i64), {
+        if let Some(held) = held(item) {
+        held.fetch_add(count, Relaxed);
         }
-
-        #[unsafe(naked)]
-        pub extern "C" fn set_health(_value: f32) {
-            core::arch::naked_asm!(
-                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x08",
-                "jmp {body}",
-                body = sym set_health_body,
-            )
+        });
+        marked!(remove_item, "0x0B", (item: i64, count: i64), {
+        if let Some(held) = held(item) {
+        held.fetch_sub(count, Relaxed);
         }
-
-        extern "C" fn set_health_body(value: f32) {
-            HEALTH_BITS.store(value.to_bits(), Relaxed);
+        });
+        marked!(returns_one, "0x0C", () -> i64, {
+        1
+        });
+        marked!(set_max_health, "0x0D", (value: f32), {
+        MAX_HEALTH.store(value.to_bits(), Relaxed);
+        });
+        marked!(get_god_mode, "0x0E", () -> i64, {
+        GOD_MODE.load(Relaxed)
+        });
+        marked!(set_god_mode, "0x0F", (on: i64), {
+        GOD_MODE.store(on, Relaxed);
+        });
+        marked!(get_damage, "0x10", () -> f32, {
+        f32::from_bits(DAMAGE.load(Relaxed))
+        });
+        marked!(set_damage, "0x11", (value: f32), {
+        DAMAGE.store(value.to_bits(), Relaxed);
+        });
+        marked!(get_stat, "0x12", (stat: i64) -> f32, {
+        stat_bits(stat).map_or(0.0, |bits| f32::from_bits(bits.load(Relaxed)))
+        });
+        marked!(set_stat, "0x13", (stat: i64, value: f32), {
+        if let Some(bits) = stat_bits(stat) {
+        bits.store(value.to_bits(), Relaxed);
         }
-
-        #[unsafe(naked)]
-        pub extern "C" fn count_item(_item: i64) -> i64 {
-            core::arch::naked_asm!(
-                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x09",
-                "jmp {body}",
-                body = sym count_item_body,
-            )
-        }
-
-        extern "C" fn count_item_body(item: i64) -> i64 {
-            if item == GOLD_ITEM {
-                GOLD.load(Relaxed)
-            } else {
-                0
-            }
-        }
-
-        #[unsafe(naked)]
-        pub extern "C" fn add_item(_item: i64, _count: i64) {
-            core::arch::naked_asm!(
-                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x0A",
-                "jmp {body}",
-                body = sym add_item_body,
-            )
-        }
-
-        extern "C" fn add_item_body(item: i64, count: i64) {
-            if item == GOLD_ITEM {
-                GOLD.fetch_add(count, Relaxed);
-            }
-        }
-
-        #[unsafe(naked)]
-        pub extern "C" fn remove_item(_item: i64, _count: i64) {
-            core::arch::naked_asm!(
-                ".byte 0x0F, 0x1F, 0x80, 0x58, 0x4C, 0x42, 0x0B",
-                "jmp {body}",
-                body = sym remove_item_body,
-            )
-        }
-
-        extern "C" fn remove_item_body(item: i64, count: i64) {
-            if item == GOLD_ITEM {
-                GOLD.fetch_sub(count, Relaxed);
-            }
-        }
+        });
+        marked!(clock_hours, "0x14", () -> f64, {
+        8.0 + f64::from(CLOCK_READS.fetch_add(1, Relaxed)) / 3600.0
+        });
 
         /// Keeps the functions in the EXE.
         pub fn keep() {
@@ -312,6 +311,15 @@ mod win_host {
                 count_item as *const () as usize,
                 add_item as *const () as usize,
                 remove_item as *const () as usize,
+                returns_one as *const () as usize,
+                set_max_health as *const () as usize,
+                get_god_mode as *const () as usize,
+                set_god_mode as *const () as usize,
+                get_damage as *const () as usize,
+                set_damage as *const () as usize,
+                get_stat as *const () as usize,
+                set_stat as *const () as usize,
+                clock_hours as *const () as usize,
             ]);
         }
     }

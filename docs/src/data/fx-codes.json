@@ -513,7 +513,7 @@
     "player_steps": [
       "Do not delete FableExtMods/_runtime/content_ids.json; it keeps new items stable between saves.",
       "If you moved saves from another PC, copy that PC's content_ids.json too.",
-      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+      "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/"
     ],
     "author_fix": "",
     "audience": "player"
@@ -582,7 +582,7 @@
     "player_steps": [
       "Install the newest ID table for your game version (a separate download on FableExt's Nexus page), or update FableExt.",
       "If you just updated the game, a new ID table may not be out yet. See https://fablex.dev/getting-started/game-updates/",
-      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+      "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/"
     ],
     "author_fix": "Nothing to do in your mod; the address library is updated centrally.",
     "audience": "player"
@@ -593,7 +593,7 @@
     "meaning": "FableExt refuses to guess, so it did not use that piece of game code. Mods that need it may be switched off.",
     "player_steps": [
       "Update FableExt to the latest release.",
-      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+      "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/"
     ],
     "author_fix": "",
     "audience": "player"
@@ -639,7 +639,7 @@
       "Update your graphics driver and undo any GPU overclock.",
       "Turn off other overlays (ReShade, RivaTuner, Discord, frame generation tools) and try again.",
       "Turn off the FableExt overlay: `overlay_enabled = false` under `[ui]` in FableExtMods/_config/fablex.toml.",
-      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+      "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/"
     ],
     "author_fix": "",
     "audience": "player"
@@ -675,7 +675,7 @@
     "player_steps": [
       "Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.",
       "Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.",
-      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+      "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/"
     ],
     "author_fix": "",
     "audience": "player"
@@ -700,7 +700,7 @@
       "Send the crash_report_*.zip from FableExtMods/_runtime/crash_reports/ to that mod's author.",
       "Check the mod's Nexus page for an update."
     ],
-    "author_fix": "Open `crash.dmp` from the bundle in a debugger; `attribution.json` names the callback that faulted.",
+    "author_fix": "Read `SUMMARY.txt` and `attribution.json` in the crash report: they name the callback that faulted. With the optional crash watcher installed, the report also has a `crash.dmp` to open in a debugger.",
     "audience": "author"
   },
   {
@@ -732,7 +732,7 @@
     "player_steps": [
       "Restart the game.",
       "If it keeps happening, set `runtime = \"fablex\"` under `[core]` in FableExtMods/_config/fablex.toml to use FableExt's own runtime instead.",
-      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+      "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/"
     ],
     "author_fix": "",
     "audience": "player"
@@ -776,7 +776,7 @@
     "meaning": "FableExt is single-player only and never runs next to anti-cheat.",
     "player_steps": [
       "Start the game in offline / single-player mode without anti-cheat.",
-      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+      "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/"
     ],
     "author_fix": "",
     "audience": "player"
@@ -1086,7 +1086,7 @@
     "meaning": "Scripts will not run. This usually means another overlay or graphics wrapper got in the way, or the game is not using DirectX 12.",
     "player_steps": [
       "Turn off other overlays and graphics wrappers (ReShade, dxgi.dll / d3d12.dll mods) and try again.",
-      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+      "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/"
     ],
     "author_fix": "",
     "audience": "player"
@@ -1127,7 +1127,7 @@
     "meaning": "FableExt could not verify a recovery marker or pending co-save, hook a save or load function, identify the save file, or capture mod data before another world loaded. An unknown load path pauses new mod saves until a load identifies the file. A failed inventory operation pauses new saves until a successful reload. An incomplete mod scan only defers cleanup of inactive owners. Repair the mod folder layout, permissions or links and restart to resume cleanup.",
     "player_steps": [
       "For recovery or pending file warnings, use another slot and follow https://fablex.dev/getting-started/troubleshooting/#protect-saves-during-recovery",
-      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+      "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/"
     ],
     "author_fix": "",
     "audience": "status"
@@ -1232,7 +1232,7 @@
     "player_steps": [
       "If your game stutters, try disabling the mod named in the message."
     ],
-    "author_fix": "Spread per-frame work with `fablex.task`.",
+    "author_fix": "Move the long loop into `fablex.task`. A task is paused at the limit and continues in the next frame.",
     "audience": "author"
   },
   {

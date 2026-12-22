@@ -1,10 +1,10 @@
 ---
 title: "Quest Graphs (Draft)"
-description: Draft specification for thin-hook quest state machines (`fablex.quest-graph/1`).
+description: Draft file format for small mod-owned quest state machines (`fablex.quest-graph/1`), and what works today.
 ---
 
 :::caution[Draft specification]
-This document describes a post-launch file format (`fablex.quest-graph/1`). **No runtime reads quest graph files yet.** The schema and merge rules are published now so future thin-hook quest mods build cleanly on FableExt's co-save versioning and actuator door without a breaking change.
+`fablex.quest-graph/1` is a draft and may change. FableExt loads quest graphs and runs them when your mod sends them events. **Attachments to the game's own quests do nothing yet**, because the quest functions they need are not mapped.
 :::
 
 ## Overview
@@ -13,18 +13,40 @@ A quest graph attaches to named points of base-game quests (a stage entered, an 
 
 - **Schema file:** [`quest_graph.schema.json`](/schemas/quest_graph.schema.json)
 - **Schema ID:** `fablex.quest-graph/1`
+- **Location in mod:** `<mod_id>/quests/*.json`. `fablex check` validates every file, and the game, `fablex run` and `fablex test` load them.
+
+## Drive a graph from Lua
+
+Emit `fablex.quest.event` with the graph's ID and an event name. FableExt takes the matching transition, saves the new state, runs the effects, and then emits `fablex.quest.transition`:
+
+```lua
+function on_world_ready()
+  fablex.events.on("fablex.quest.transition", function(step)
+    if step.graph_id == "oakvale_armory:forge_commission" then
+      fablex.log.info("commission is now " .. step.current_state)
+    end
+  end)
+
+  fablex.events.emit("fablex.quest.event", {
+    graph_id = "oakvale_armory:forge_commission",
+    event = "market_reached",
+  })
+end
+```
+
+The transition event has `graph_id`, `mod_id`, `previous_state` (`nil` the first time), `current_state` and `completed`. An effect whose game action is not available on the running build is skipped, and the state still changes.
 
 ## Composition and save rules
 
-1. **Additive attachment.** Multiple mods may attach separate quest graphs to the same base-game quest stage, objective, or dialogue line without overwriting the base quest asset.
-2. **Co-save owned state.** A graph's active state and mod-owned flags (`<mod_id>:<flag>`) live exclusively in the mod's co-save namespace, respecting co-save schema versions and parking if the mod is uninstalled.
-3. **Effects go through the actuator door.** Every `on_enter` and transition `effects` entry invokes a named actuator (`AdjustGold`, `SpawnItem`, `SetWorldFlag`, `ShowToast`, etc.), inheriting capability gating, validation, save-persistence classification, and crash breadcrumbs automatically.
+1. **Additive attachment.** Several mods may attach separate quest graphs to the same base-game quest stage, objective, or dialogue line without overwriting the base quest asset.
+2. **Co-save owned state.** A graph's active state and mod-owned flags (`<mod_id>:<flag>`) live only in the mod's co-save data. They follow the same version and parking rules as the rest of it, so nothing is lost if the mod is uninstalled and put back.
+3. **Effects are game actions.** Every `on_enter` and transition `effects` entry runs one of the actions behind [`fablex.act`](/reference/contracts/) (`AdjustGold`, `SpawnItem`, `SetWorldFlag`, `ShowToast` and so on), with the same checks. The new state is saved before the effects run, so an effect never runs twice.
 
 ## Example
 
 ```json
 {
-  "$schema": "https://fable-ext.dev/schemas/quest_graph.schema.json",
+  "$schema": "https://fablex.dev/schemas/quest_graph.schema.json",
   "schema": "fablex.quest-graph/1",
   "id": "oakvale_armory:forge_commission",
   "initial_state": "unstarted",
@@ -51,7 +73,7 @@ A quest graph attaches to named points of base-game quests (a stage entered, an 
           "effects": [
             {
               "actuator": "ShowToast",
-              "args": { "text": "The armorer in Bowerstone has work for you." }
+              "args": { "message": "The armorer in Bowerstone has work for you." }
             }
           ]
         }

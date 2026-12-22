@@ -39,6 +39,9 @@ pub struct CodeHelp {
 
 const REPORT: &str = "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.";
 
+/// Closing step for problems in FableExt itself rather than in one mod.
+const REPORT_FABLEXT: &str = "If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/";
+
 macro_rules! help {
     ($code:literal, $aud:ident, $title:literal, $meaning:literal, [$($step:expr),* $(,)?], $author:literal) => {
         CodeHelp {
@@ -270,7 +273,7 @@ pub const CATALOG: &[CodeHelp] = &[
     help!("FX-W245", Player, "A save knows a new item by a different number",
         "This save was made on another PC, or before FableExt's list of new items was reset, and one item number does not match. That item may be missing or show as something else in this save.",
         ["Do not delete FableExtMods/_runtime/content_ids.json; it keeps new items stable between saves.",
-         "If you moved saves from another PC, copy that PC's content_ids.json too.", REPORT],
+         "If you moved saves from another PC, copy that PC's content_ids.json too.", REPORT_FABLEXT],
         ""),
     help!("FX-E246", Author, "A new item could not be created in the game",
         "The game refused a new item, or the item it copies does not exist in this game version. That item (and items that copy it) are missing; the rest of the mod works.",
@@ -303,11 +306,11 @@ pub const CATALOG: &[CodeHelp] = &[
         "The game was probably updated and some game code moved. Mods that use that code are switched off; the rest keep working.",
         ["Install the newest ID table for your game version (a separate download on FableExt's Nexus page), or update FableExt.",
          "If you just updated the game, a new ID table may not be out yet. See https://fablex.dev/getting-started/game-updates/",
-         REPORT],
+         REPORT_FABLEXT],
         "Nothing to do in your mod; the address library is updated centrally."),
     help!("FX-E303", Player, "FableExt found more than one possible match for a piece of game code",
         "FableExt refuses to guess, so it did not use that piece of game code. Mods that need it may be switched off.",
-        ["Update FableExt to the latest release.", REPORT],
+        ["Update FableExt to the latest release.", REPORT_FABLEXT],
         ""),
     help!("FX-E304", Player, "A mod was switched off because your game version is not supported yet",
         "The mod needs a piece of game code that FableExt has not found on your game version yet. Only that mod is off; the others keep loading.",
@@ -329,7 +332,7 @@ pub const CATALOG: &[CodeHelp] = &[
         ["Update your graphics driver and undo any GPU overclock.",
          "Turn off other overlays (ReShade, RivaTuner, Discord, frame generation tools) and try again.",
          "Turn off the FableExt overlay: `overlay_enabled = false` under `[ui]` in FableExtMods/_config/fablex.toml.",
-         REPORT],
+         REPORT_FABLEXT],
         ""),
     // FX-E4xx: scripts, native plugins, saves.
     help!("FX-E401", Author, "A Lua mod hit an error",
@@ -344,7 +347,7 @@ pub const CATALOG: &[CodeHelp] = &[
         "Mods keep their own data in a `.fablex` file next to each game save. A failed read can start mods with empty data. A failed backup or write can leave the previous co-save in place.",
         ["Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.",
          "Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.",
-         REPORT],
+         REPORT_FABLEXT],
         ""),
     help!("FX-E404", Author, "A Lua mod uses an old FableExt function",
         "The mod calls a function that has a newer replacement. It still works; this is a note for the mod's author.",
@@ -355,7 +358,7 @@ pub const CATALOG: &[CodeHelp] = &[
         ["Disable the mod named in the crash report.",
          "Send the crash_report_*.zip from FableExtMods/_runtime/crash_reports/ to that mod's author.",
          "Check the mod's Nexus page for an update."],
-        "Open `crash.dmp` from the bundle in a debugger; `attribution.json` names the callback that faulted."),
+        "Read `SUMMARY.txt` and `attribution.json` in the crash report: they name the callback that faulted. With the optional crash watcher installed, the report also has a `crash.dmp` to open in a debugger."),
     help!("FX-E406", Author, "A mod's DLL reported an error, or a DLL it needs is missing",
         "A native (DLL) mod reported that something went wrong, and the game keeps running. `fablex check` and `fablex doctor` use the same code when a mod's DLL needs another DLL that is not installed: that mod's DLL then fails to load.",
         ["Check the mod's Nexus page for an update, or for another file it says to install.", REPORT],
@@ -368,7 +371,7 @@ pub const CATALOG: &[CodeHelp] = &[
         "Something inside FableExt itself failed while the game started or ran, so FableExt switched off for this session. No mods run until you restart the game.",
         ["Restart the game.",
          "If it keeps happening, set `runtime = \"fablex\"` under `[core]` in FableExtMods/_config/fablex.toml to use FableExt's own runtime instead.",
-         REPORT],
+         REPORT_FABLEXT],
         ""),
     help!("FX-E409", Player, "A save holds newer mod data than the installed version of that mod",
         "This save was written by a newer version of the named mod (`cosave.schema` is higher than the version currently installed). FableExt disabled that mod for this save and kept its saved data parked and untouched.",
@@ -388,7 +391,7 @@ pub const CATALOG: &[CodeHelp] = &[
         ""),
     help!("FX-E503", Player, "Anti-cheat is running, so FableExt switched itself off",
         "FableExt is single-player only and never runs next to anti-cheat.",
-        ["Start the game in offline / single-player mode without anti-cheat.", REPORT],
+        ["Start the game in offline / single-player mode without anti-cheat.", REPORT_FABLEXT],
         ""),
     help!("FX-W503", Status, "Anti-cheat files are installed but not running",
         "The game ships anti-cheat files, but they were not loaded this session, so FableExt runs normally and keeps checking.",
@@ -491,7 +494,7 @@ pub const CATALOG: &[CodeHelp] = &[
         "Mods that only support certain game versions cannot be checked, so they all load.", [], ""),
     help!("FX-W003", Player, "FableExt never saw the game draw a frame",
         "Scripts will not run. This usually means another overlay or graphics wrapper got in the way, or the game is not using DirectX 12.",
-        ["Turn off other overlays and graphics wrappers (ReShade, dxgi.dll / d3d12.dll mods) and try again.", REPORT],
+        ["Turn off other overlays and graphics wrappers (ReShade, dxgi.dll / d3d12.dll mods) and try again.", REPORT_FABLEXT],
         ""),
     help!("FX-W004", Status, "The runtime setting was not used",
         "`[core] runtime` in FableExtMods/_config/fablex.toml has a value that isn't \"fablex\" or \"sledgehammer\". FableExt runs on the default (\"sledgehammer\"), and mods work as usual.",
@@ -508,7 +511,7 @@ pub const CATALOG: &[CodeHelp] = &[
     help!("FX-W060", Status, "FableExt could not safely handle mod save data",
         "FableExt could not verify a recovery marker or pending co-save, hook a save or load function, identify the save file, or capture mod data before another world loaded. An unknown load path pauses new mod saves until a load identifies the file. A failed inventory operation pauses new saves until a successful reload. An incomplete mod scan only defers cleanup of inactive owners. Repair the mod folder layout, permissions or links and restart to resume cleanup.",
         ["For recovery or pending file warnings, use another slot and follow https://fablex.dev/getting-started/troubleshooting/#protect-saves-during-recovery",
-         REPORT],
+         REPORT_FABLEXT],
         ""),
     help!("FX-W070", Player, "The game was updated and FableExt's ID table has not caught up",
         "Fable updated itself to a version this FableExt release does not list yet. FableExt searched for the game code it needs; mods that need code it could not find are switched off, and the rest keep working.",
@@ -553,7 +556,7 @@ pub const CATALOG: &[CodeHelp] = &[
     help!("FX-W410", Author, "A Lua mod took too long in one frame",
         "That frame's work for the mod was cut short. The mod keeps running; three of these close together pause it for a while (FX-W430), and if it keeps happening it is turned off (FX-E402).",
         ["If your game stutters, try disabling the mod named in the message."],
-        "Spread per-frame work with `fablex.task`."),
+        "Move the long loop into `fablex.task`. A task is paused at the limit and continues in the next frame."),
     help!("FX-W411", Author, "A Lua mod is slow, so it runs less often",
         "To keep your frame rate up, FableExt now runs this mod every 2nd, 4th or 8th frame.",
         ["Nothing to do unless the mod misbehaves; then disable it or report it."],

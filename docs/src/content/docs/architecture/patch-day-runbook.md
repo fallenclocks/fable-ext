@@ -12,7 +12,7 @@ Steam updates the game
   -> maintainer: in-game self-test, review, merge
   -> "Address library publish" workflow: release ids-v<N> (fablex-ids.json,
      supported-builds.json, SHA256SUMS.txt)
-  -> players: download the new table (fablex update, #118, when it lands)
+  -> players: install the new table from Nexus or the GitHub release
 ```
 
 Nothing reaches players without the maintainer's merge. No game file ever enters the repository, a CI artifact or a log: the EXEs are read in place, and the previous build's EXE is kept in a local folder outside the repository.

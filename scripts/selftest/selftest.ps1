@@ -1064,6 +1064,7 @@ function Get-BenchCompareRow([string]$fablex, [string]$report, [string]$history)
     $detail = if (@($c.regressions).Count -gt 0) { "stopped working: $(@($c.regressions) -join '; ')" }
     elseif ($null -eq (Get-Prop $c 'baseline_build')) { 'no earlier good run to compare with' }
     else { "nothing stopped working; newly passing: $(@($c.progress).Count), not checked this time: $(@($c.not_checked).Count)" }
+    if (Get-Prop $c 'frame_cost') { $detail += "; FableExt's cost per frame: $($c.frame_cost)" }
     if ($c.saved) { $detail += '; saved as the last good run' }
     return New-Row 'gameplay' 'bench.compare' ($(if (@($c.regressions).Count -gt 0) { 'FAIL' } else { 'PASS' })) $detail
 }
@@ -1163,6 +1164,10 @@ function Invoke-OverlayQuestions($ctx) {
         @('console.history', 'Press the Up arrow. Does help come back in the input line?'),
         @('console.mouse', 'Move the mouse and scroll over the console. Is there a cursor, does the log scroll, and does the camera stay still?'),
         @('console.fg_on', 'Turn frame generation ON and open the console again. Is it visible and steady, and does typing still work?'),
+        @('display.resize', 'Keep the console open. Change the resolution in the game settings, then change it back. Is the console still visible, sharp and usable each time?'),
+        @('display.minimise', 'Keep the console open. Minimise the game (Win+Down or Win+D), wait a few seconds and restore it. Do the game and the console come back normally?'),
+        @('display.hdr', 'Keep the console open and switch HDR on in the game (s if your screen has no HDR). Are the console colours normal, not washed out or glaring?'),
+        @('display.upscaling', 'Keep the console open and switch upscaling (DLSS, FSR or XeSS) on, then off. Is the console still steady and sharp?'),
         @('console.closes', 'Press Escape. Does the console close, and do keyboard, mouse and camera work normally again (no stuck keys)?')
     )
     # Asked only when the game has frame generation.

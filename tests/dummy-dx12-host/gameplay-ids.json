@@ -90,6 +90,139 @@
           "pattern": "0F 1F 80 58 4C 42 0B E9"
         }
       ]
+    },
+    "selftest.returns_one": {
+      "kind": "function",
+      "prototype": {
+        "args": [
+          "int",
+          "int",
+          "int",
+          "int"
+        ],
+        "return": "int"
+      },
+      "signatures": [
+        {
+          "kind": "pattern",
+          "pattern": "0F 1F 80 58 4C 42 0C E9"
+        }
+      ]
+    },
+    "dummy.hero_set_max_health": {
+      "kind": "function",
+      "prototype": {
+        "args": [
+          "f32"
+        ],
+        "return": "void"
+      },
+      "signatures": [
+        {
+          "kind": "pattern",
+          "pattern": "0F 1F 80 58 4C 42 0D E9"
+        }
+      ]
+    },
+    "dummy.hero_get_god_mode": {
+      "kind": "function",
+      "prototype": {
+        "args": [],
+        "return": "int"
+      },
+      "signatures": [
+        {
+          "kind": "pattern",
+          "pattern": "0F 1F 80 58 4C 42 0E E9"
+        }
+      ]
+    },
+    "dummy.hero_set_god_mode": {
+      "kind": "function",
+      "prototype": {
+        "args": [
+          "int"
+        ],
+        "return": "void"
+      },
+      "signatures": [
+        {
+          "kind": "pattern",
+          "pattern": "0F 1F 80 58 4C 42 0F E9"
+        }
+      ]
+    },
+    "dummy.hero_get_damage": {
+      "kind": "function",
+      "prototype": {
+        "args": [],
+        "return": "f32"
+      },
+      "signatures": [
+        {
+          "kind": "pattern",
+          "pattern": "0F 1F 80 58 4C 42 10 E9"
+        }
+      ]
+    },
+    "dummy.hero_set_damage": {
+      "kind": "function",
+      "prototype": {
+        "args": [
+          "f32"
+        ],
+        "return": "void"
+      },
+      "signatures": [
+        {
+          "kind": "pattern",
+          "pattern": "0F 1F 80 58 4C 42 11 E9"
+        }
+      ]
+    },
+    "dummy.hero_get_stat": {
+      "kind": "function",
+      "prototype": {
+        "args": [
+          "int"
+        ],
+        "return": "f32"
+      },
+      "signatures": [
+        {
+          "kind": "pattern",
+          "pattern": "0F 1F 80 58 4C 42 12 E9"
+        }
+      ]
+    },
+    "dummy.hero_set_stat": {
+      "kind": "function",
+      "prototype": {
+        "args": [
+          "int",
+          "f32"
+        ],
+        "return": "void"
+      },
+      "signatures": [
+        {
+          "kind": "pattern",
+          "pattern": "0F 1F 80 58 4C 42 13 E9"
+        }
+      ]
+    },
+    "dummy.hero_clock_hours": {
+      "kind": "function",
+      "prototype": {
+        "args": [],
+        "return": "f64"
+      },
+      "signatures": [
+        {
+          "kind": "pattern",
+          "pattern": "0F 1F 80 58 4C 42 14 E9"
+        }
+      ]
     }
   },
   "gameplay": {
@@ -99,14 +232,45 @@
         "function": "dummy.hero_get_health",
         "args": []
       },
+      "player.set_health": {
+        "kind": "call",
+        "function": "dummy.hero_set_health",
+        "args": [
+          "value"
+        ]
+      },
       "player.get_max_health": {
         "kind": "call",
         "function": "dummy.hero_get_max_health",
         "args": []
       },
-      "player.set_health": {
+      "player.set_max_health": {
         "kind": "call",
-        "function": "dummy.hero_set_health",
+        "function": "dummy.hero_set_max_health",
+        "args": [
+          "value"
+        ]
+      },
+      "player.get_damage_multiplier": {
+        "kind": "call",
+        "function": "dummy.hero_get_damage",
+        "args": []
+      },
+      "player.set_damage_multiplier": {
+        "kind": "call",
+        "function": "dummy.hero_set_damage",
+        "args": [
+          "value"
+        ]
+      },
+      "player.get_god_mode": {
+        "kind": "call",
+        "function": "dummy.hero_get_god_mode",
+        "args": []
+      },
+      "player.set_god_mode": {
+        "kind": "call",
+        "function": "dummy.hero_set_god_mode",
         "args": [
           "value"
         ]
@@ -133,12 +297,46 @@
           "item",
           "count"
         ]
+      },
+      "stats.get": {
+        "kind": "call",
+        "function": "dummy.hero_get_stat",
+        "args": [
+          "stat"
+        ]
+      },
+      "stats.set": {
+        "kind": "call",
+        "function": "dummy.hero_set_stat",
+        "args": [
+          "stat",
+          "value"
+        ]
+      },
+      "world.game_time_hours": {
+        "kind": "call",
+        "function": "dummy.hero_clock_hours",
+        "args": []
       }
     },
     "items": {
       "fable:gold": {
         "kind": "id",
         "raw": 1
+      },
+      "fable:health_potion": {
+        "kind": "id",
+        "raw": 2
+      }
+    },
+    "stats": {
+      "fable:strength": {
+        "kind": "id",
+        "raw": 1
+      },
+      "fable:will": {
+        "kind": "id",
+        "raw": 2
       }
     }
   },

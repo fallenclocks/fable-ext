@@ -9,7 +9,7 @@ description: "Lua API reference for fablex: timers, tasks and lifecycle."
 
 Functions directly on the `fablex` global, and the lifecycle functions your script can define. `fablex` is a global in every script; there is nothing to `require`.
 
-**Threading (`#271`):** All lifecycle globals (`on_init`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_reload`, `on_save`, `on_load`, `on_shutdown`), event handlers, timers, tasks, and UI callbacks run on the **frame thread** — do not rely on which OS thread that is (today it is DX12 `Present`, and may switch to a `game.update` hook once verified in game). A mod's callbacks run one at a time, and a mod must not keep a raw game pointer from one callback to the next. Function hook callbacks installed with `fablex.addr.hook` execute on the caller's thread when that thread is the frame thread; calls arriving off the frame thread pass straight through to the original game function so they can never race the Lua VM or deadlock against a tick.
+**Threading:** All lifecycle globals (`on_init`, `on_world_pre_init`, `on_world_ready`, `on_tick`, `on_reload`, `on_save`, `on_load`, `on_shutdown`), event handlers, timers, tasks, and UI callbacks run on the **frame thread** — do not rely on which OS thread that is (today it is DX12 `Present`, and may switch to a `game.update` hook once verified in game). A mod's callbacks run one at a time, and a mod must not keep a raw game pointer from one callback to the next. Function hook callbacks installed with `fablex.addr.hook` execute on the caller's thread when that thread is the frame thread; calls arriving off the frame thread pass straight through to the original game function so they can never race the Lua VM or deadlock against a tick.
 
 **Writes take effect at the next commit point.** Today that is at once; later it may be the end of the frame. A function that changes game state reports whether the change was accepted, and a mod must not rely on reading its own write back inside the same callback.
 
@@ -116,7 +116,7 @@ end, "session")
 fablex.task(fn, scope?) -> id: integer
 ```
 
-Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one.
+Starts `fn` as a frame task: a coroutine resumed once per frame, from the next frame on. Inside it, `fablex.yield()` waits for the next frame and `fablex.wait(s)` for `s` seconds, so heavy work can be spread across frames instead of stalling one. A task that uses up the mod's instructions for a frame is paused and continues next frame. That can happen between any two instructions, and the mod's other callbacks may run in between.
 
 | Argument | Type | Notes |
 | :--- | :--- | :--- |
@@ -125,7 +125,7 @@ Starts `fn` as a frame task: a coroutine resumed once per frame, from the next f
 
 **Returns:** `integer` id (pass to `fablex.cancel`)
 
-**Errors:** Raises an error for an invalid scope or too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`).
+**Errors:** Raises an error for an invalid scope or too many pending timers and tasks. An error inside the task is reported like any other script error (`FX-E401`). A task that runs too long inside `pcall`, a `table.sort` comparator or a coroutine of its own cannot be paused, so it is stopped (`FX-W410`).
 
 ```lua
 fablex.task(function()

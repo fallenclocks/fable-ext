@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/mesh_sidecar.schema.json",
+  "$id": "https://fablex.dev/schemas/mesh_sidecar.schema.json",
   "title": "FableExt mesh sidecar",
   "description": "`<mesh>.fablex.json` next to a glTF file: what `fablex mesh build` needs that glTF has no place for. Paths are relative to this file. The Blender add-on writes it on export.",
   "type": "object",

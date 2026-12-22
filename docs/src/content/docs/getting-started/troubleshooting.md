@@ -484,7 +484,7 @@ This save was made on another PC, or before FableExt's list of new items was res
 
 1. Do not delete FableExtMods/_runtime/content_ids.json; it keeps new items stable between saves.
 2. If you moved saves from another PC, copy that PC's content_ids.json too.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
 
 ### `FX-E246`: A new item could not be created in the game
 
@@ -531,7 +531,7 @@ The game was probably updated and some game code moved. Mods that use that code 
 
 1. Install the newest ID table for your game version (a separate download on FableExt's Nexus page), or update FableExt.
 2. If you just updated the game, a new ID table may not be out yet. See https://fablex.dev/getting-started/game-updates/
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
 
 *For the mod's author:* Nothing to do in your mod; the address library is updated centrally.
 
@@ -540,7 +540,7 @@ The game was probably updated and some game code moved. Mods that use that code 
 FableExt refuses to guess, so it did not use that piece of game code. Mods that need it may be switched off.
 
 1. Update FableExt to the latest release.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
 
 ### `FX-E304`: A mod was switched off because your game version is not supported yet
 
@@ -572,7 +572,7 @@ Windows reported that the GPU was removed or reset. This is usually a driver, ov
 1. Update your graphics driver and undo any GPU overclock.
 2. Turn off other overlays (ReShade, RivaTuner, Discord, frame generation tools) and try again.
 3. Turn off the FableExt overlay: `overlay_enabled = false` under `[ui]` in FableExtMods/_config/fablex.toml.
-4. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+4. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
 
 ### `FX-E401`: A Lua mod hit an error
 
@@ -600,7 +600,7 @@ Mods keep their own data in a `.fablex` file next to each game save. A failed re
 
 1. Check that your disk has free space and that the save folder is not read-only or blocked by antivirus or cloud sync.
 2. Move any existing `.fablex.corrupt` or `.fablex.unread` backup to a safe place before retrying. After archiving a blocked `.fablex.corrupt` backup, reload the affected slot so FableExt can move the corrupt file aside. FableExt skips writes if it cannot create a new backup. Check that the save folder supports hard links.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
 
 ### `FX-E404`: A Lua mod uses an old FableExt function
 
@@ -619,7 +619,7 @@ A native (DLL) mod crashed. FableExt wrote a crash report that names the mod.
 2. Send the crash_report_*.zip from FableExtMods/_runtime/crash_reports/ to that mod's author.
 3. Check the mod's Nexus page for an update.
 
-*For the mod's author:* Open `crash.dmp` from the bundle in a debugger; `attribution.json` names the callback that faulted.
+*For the mod's author:* Read `SUMMARY.txt` and `attribution.json` in the crash report: they name the callback that faulted. With the optional crash watcher installed, the report also has a `crash.dmp` to open in a debugger.
 
 ### `FX-E406`: A mod's DLL reported an error, or a DLL it needs is missing
 
@@ -645,7 +645,7 @@ Something inside FableExt itself failed while the game started or ran, so FableE
 
 1. Restart the game.
 2. If it keeps happening, set `runtime = "fablex"` under `[core]` in FableExtMods/_config/fablex.toml to use FableExt's own runtime instead.
-3. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+3. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
 
 ### `FX-E409`: A save holds newer mod data than the installed version of that mod
 
@@ -675,7 +675,7 @@ FableExt only supports the Steam version of Fable. Store and Game Pass installs 
 FableExt is single-player only and never runs next to anti-cheat.
 
 1. Start the game in offline / single-player mode without anti-cheat.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
 
 ### `FX-W503`: Anti-cheat files are installed but not running
 
@@ -865,7 +865,7 @@ Mods that only support certain game versions cannot be checked, so they all load
 Scripts will not run. This usually means another overlay or graphics wrapper got in the way, or the game is not using DirectX 12.
 
 1. Turn off other overlays and graphics wrappers (ReShade, dxgi.dll / d3d12.dll mods) and try again.
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
 
 ### `FX-W004`: The runtime setting was not used
 
@@ -890,7 +890,7 @@ The key in `ui.explorer_hotkey` is not valid or is already used, so the default 
 FableExt could not verify a recovery marker or pending co-save, hook a save or load function, identify the save file, or capture mod data before another world loaded. An unknown load path pauses new mod saves until a load identifies the file. A failed inventory operation pauses new saves until a successful reload. An incomplete mod scan only defers cleanup of inactive owners. Repair the mod folder layout, permissions or links and restart to resume cleanup.
 
 1. For recovery or pending file warnings, use another slot and follow https://fablex.dev/getting-started/troubleshooting/#protect-saves-during-recovery
-2. If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page.
+2. If that does not help, run `fablex doctor` and report the problem to FableExt with its output: https://fablex.dev/getting-started/help/
 
 ### `FX-W070`: The game was updated and FableExt's ID table has not caught up
 
@@ -967,7 +967,7 @@ That frame's work for the mod was cut short. The mod keeps running; three of the
 
 1. If your game stutters, try disabling the mod named in the message.
 
-*For the mod's author:* Spread per-frame work with `fablex.task`.
+*For the mod's author:* Move the long loop into `fablex.task`. A task is paused at the limit and continues in the next frame.
 
 ### `FX-W411`: A Lua mod is slow, so it runs less often
 

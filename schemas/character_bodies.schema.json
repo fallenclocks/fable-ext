@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://fable-ext.dev/schemas/character_bodies.schema.json",
+  "$id": "https://fablex.dev/schemas/character_bodies.schema.json",
   "title": "FableExt body packages",
   "description": "`character/bodies.json` in a mod: body families, body packages, which outfits fit which families, and distribution rules. IDs are `<mod_id>:<name>` in the mod's own namespace; file paths are relative to the mod folder.",
   "type": "object",

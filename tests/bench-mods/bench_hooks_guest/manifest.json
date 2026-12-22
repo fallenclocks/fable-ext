@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_hooks_guest",
+  "name": "FableExt Bench: second mod on one function",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: hooks the same function as bench_hooks, on request. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "requires_ids": [
+    "selftest.returns_one"
+  ],
+  "load_after": [
+    "bench_hooks"
+  ],
+  "tiers": {
+    "scripts": [
+      "scripts/main.lua"
+    ]
+  }
+}

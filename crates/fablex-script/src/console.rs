@@ -1026,7 +1026,7 @@ impl Console {
     }
 
     fn print_lua_perf(&mut self, stats: Vec<crate::frame::ModFrameStats>) {
-        self.out("mod                       avg ms   last ms   peak ms   runs  late  over  every  timers  tasks   hooks");
+        self.out("mod                       avg ms   last ms   peak ms   runs  late  over  every  timers  tasks  pauses   hooks");
         for st in stats {
             let hook_col = if st.hook_calls > 0 {
                 format!(
@@ -1038,7 +1038,7 @@ impl Console {
                 "-".to_owned()
             };
             self.out(&format!(
-                "{:<24} {:>7.3} {:>9.3} {:>9.3} {:>6} {:>5} {:>5} {:>6} {:>7} {:>6}  {}",
+                "{:<24} {:>7.3} {:>9.3} {:>9.3} {:>6} {:>5} {:>5} {:>6} {:>7} {:>6} {:>7}  {}",
                 st.mod_id,
                 st.avg_ms,
                 st.last.as_secs_f64() * 1000.0,
@@ -1049,6 +1049,7 @@ impl Console {
                 st.interval,
                 st.timers,
                 st.tasks,
+                st.task_pauses,
                 hook_col
             ));
             if st.tick_calls + st.shared_tick_calls + st.tick_deferred + st.tick_throttled > 0 {
@@ -1069,7 +1070,7 @@ impl Console {
                 ));
             }
         }
-        self.out("late = runs postponed by the shared budget; over = per-frame instruction overruns; every = runs every N frames");
+        self.out("late = runs postponed by the shared budget; over = per-frame instruction overruns; every = runs every N frames; pauses = frames in which a long task was paused");
     }
 
     /// Per-mod co-save size, so a mod near its per-actor limit is easy to spot.

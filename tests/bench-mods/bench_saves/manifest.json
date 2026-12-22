@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "mod_id": "bench_saves",
+  "name": "FableExt Bench: saves",
+  "version": "0.1.0",
+  "abi_version": "0.3",
+  "author": "FableExt Contributors",
+  "description": "Gameplay test mod: mod data follows the right save. Not for players.",
+  "license": "MIT OR Apache-2.0",
+  "tiers": {
+    "scripts": [
+      "scripts/bench.lua",
+      "scripts/main.lua"
+    ]
+  }
+}

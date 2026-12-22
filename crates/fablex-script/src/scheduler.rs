@@ -66,6 +66,9 @@ pub(crate) struct ModScheduler {
     timer_due: HashMap<u64, u64>,
     /// Ordered by id, so tasks resume in creation order.
     tasks: BTreeMap<u64, Task>,
+    /// Task id the next frame starts with, so tasks after one that used up the frame get
+    /// their turn. `0` starts with the oldest.
+    first_task: u64,
 }
 
 impl ModScheduler {
@@ -209,13 +212,19 @@ impl ModScheduler {
         })
     }
 
-    /// Tasks due at `now_us`, oldest first.
+    /// Tasks due at `now_us`, oldest first, starting at [`Self::start_tasks_at`].
     pub fn due_tasks(&self, now_us: u64) -> Vec<DueWork> {
         self.tasks
-            .iter()
+            .range(self.first_task..)
+            .chain(self.tasks.range(..self.first_task))
             .filter(|(_, t)| t.wake_us <= now_us)
             .map(|(&id, t)| DueWork::Task { id, token: t.token })
             .collect()
+    }
+
+    /// Makes the next frame begin with task `id`, or the first one after it.
+    pub fn start_tasks_at(&mut self, id: u64) {
+        self.first_task = id;
     }
 
     /// True if `id` is a timer that is still scheduled (a repeating one).

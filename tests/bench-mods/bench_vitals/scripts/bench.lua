@@ -27,6 +27,27 @@ function bench.frames(n)
   for _ = 1, n do fablex.yield() end
 end
 
+-- Equal, allowing for games that store numbers with less precision.
+function bench.same(a, b)
+  if type(a) ~= "number" or type(b) ~= "number" then return a == b end
+  return math.abs(a - b) <= math.max(math.abs(b), 1) * 1e-4
+end
+
+-- Writes `value`, reads it back at once and a frame later, and restores the old value
+-- before judging, so a failure never leaves the save changed.
+function bench.round_trip(what, read, write, value)
+  local before = read()
+  write(value)
+  local at_once = read()
+  bench.frames(1)
+  local next_frame = read()
+  write(before)
+  local restored = read()
+  bench.expect(bench.same(at_once, value), what .. " did not read back")
+  bench.expect(bench.same(next_frame, value), what .. " was gone a frame later")
+  bench.expect(bench.same(restored, before), what .. " did not come back")
+end
+
 fablex.events.on("fablex.bench.run", function(request)
   local fn = checks[request.id]
   if not fn then return end

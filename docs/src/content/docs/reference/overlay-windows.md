@@ -3,9 +3,11 @@ title: Overlay windows
 description: How interactive windows (the in-game console, a settings menu) register with the FableExt overlay, draw through WidgetUi, and take game input while open.
 ---
 
-The FableExt overlay can show interactive windows that you click and type into while the game runs. The [in-game console](/reference/console/) is one. A settings menu is another. They all use the same pieces, all `0.x-experimental`:
+The FableExt overlay can show interactive windows that you click and type into while the game runs. The [in-game console](/reference/console/) is one. The [settings menu](/reference/settings-menu/) is another.
 
-Writing a Lua mod? Skip to [Lua mod windows](#lua-mod-windows); the rest of this page covers the Rust window API and shared behavior.
+Writing a Lua mod? Skip to [Lua mod windows](#lua-mod-windows). The rest of this page covers the Rust window API and shared behavior.
+
+Every window uses the same pieces, all `0.x-experimental`:
 
 - `WindowSpec` describes the window: a global id (`fablex.console`), a title, an optional toggle key, which input it takes while open, and its first-use size and position.
 - `OverlayUiRegistry::register_window(mod_id, spec, draw)` registers it. `set_window_open`, `toggle_window` and `is_window_open` open and close it from code.
@@ -25,7 +27,7 @@ use std::sync::Arc;
 use fablex_bridge_api::{KeyChord, WidgetUi, WindowSpec};
 
 let mut spec = WindowSpec::interactive("mytool.main", "My tool");
-spec.toggle_key = Some(KeyChord::parse("F9")?);
+spec.toggle_key = Some(KeyChord::parse("F8")?);
 let state = std::sync::Mutex::new(false);
 registry.register_window("mytool", spec, Arc::new(move |ui: &mut dyn WidgetUi| {
     let mut on = state.lock().unwrap();
@@ -61,7 +63,7 @@ win:set_widgets{
 }
 ```
 
-- **Widgets.** `label` (`text`), `button` (`on_click()`), `checkbox` (`on_change(boolean)`), `slider` (`min`, `max`, optional `integer`; `on_change(number)` once, when the slider is released), `combo` (`items`, `value` is the item number from 1; `on_change(index, item)`), `separator`. Every widget may have `id`, `tooltip` and `disabled`.
+- **Widgets.** `label` (`text`), `button` (`on_click()`), `checkbox` (`on_change(boolean)`), `slider` (`min`, `max`, optional `integer`; `on_change(number)` once, when the slider is released), `combo` (`items`, `value` is the item number from 1; `on_change(index, item)`), `separator`. Also `selectable`, `input_text`, and the layout widgets `same_line`, `collapsing_header`, `tab_bar` and `child`; a `label` can have a `color`. The [`fablex.ui` reference](/reference/lua/ui/) lists every field. Every widget may have `id`, `tooltip` and `disabled`.
 - **Values live in core.** A change shows at once and `win:get(id)` returns it before the callback runs. `win:set(id, value)` changes a value (or a label's text) without calling `on_change`. When `set_widgets` is called again, a widget that keeps its `id` and type and leaves out `value` keeps its current value.
 - **Methods.** `set_widgets`, `get`, `set`, `open`, `close`, `toggle`, `is_open`, `is_shown` (registered with the overlay) and `destroy`.
 - **Limits.** 16 windows per mod, 256 widgets per window, 256 combo items, 1024 bytes per text. Widget ids must be unique in a window. A bad list raises an error naming the widget and leaves the previous list in place.

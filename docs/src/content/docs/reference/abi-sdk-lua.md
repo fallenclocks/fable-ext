@@ -61,6 +61,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
   - `fablex.interop.{provide,call,get,version}`, `fablex.contracts.{provide,ask,list}`, `fablex.act.*` ([Shared Contracts & Actuators](/reference/contracts/)), and `fablex.has(capability)`
   - `fablex.events.{on,off,emit}`, with an optional actor filter for `actor.*` topics
   - `fablex.actors.{get,player,loaded}`, `fablex.tags.{of,has,item,defined}` and `fablex.bodies.{list,get,assign,clear}` (see [Character data](/reference/character-data/#lua-api))
+  - `fablex.addr` (game functions and fields by ID; see [Address Library](/reference/address-library/#lua-fablexaddr)), `fablex.leases` ([Actor control leases](/reference/leases/)), `fablex.morphs` ([Smooth body morphing](/cookbook/smooth-body-morphing/)), `fablex.content` ([New items and files](/reference/new-content/)) and `fablex.input` (keybinds from the manifest)
   - `fablex.domains.{character,ui,economy,npc_social,combat,world}`: tables, `nil` when the game build does not offer the domain (parked `0.x-experimental`)
   - `fablex.player`, `fablex.inventory`, `fablex.stats` (gameplay API; see [Write a cheat mod](/cookbook/write-a-cheat-mod/). Item and stat IDs are placeholders until the game build is mapped.)
   - `fablex.world` (in-game clock: `game_time_hours`, `game_day`, `time_of_day`, `on_time_skipped`) and `fablex.ui` (overlay windows for Lua mods; see [Overlay windows](/reference/overlay-windows/#lua-mod-windows)).
@@ -84,7 +85,7 @@ These two rules apply across both Lua scripts and native plugins from `0.1.0` on
 }
 ```
 
-3. Open the mod folder, open `scripts/init.lua` and type `fablex.` to get completion, signatures, descriptions and type checking. After updating FableExt, copy `fablex_api.lua` and `fablex_api.json` from the `sdk-types/` folder of the new SDK download into `.fablex/types/` (`fablex codegen` only works inside a FableExt source checkout).
+3. Open the mod folder, open `scripts/init.lua` and type `fablex.` to get completion, signatures, descriptions and type checking. After updating FableExt, run `fablex sync-sdk .` in the mod folder to refresh the API types and schemas in `.fablex/`.
 
 ## Framework interop
 
