@@ -12,7 +12,7 @@ use sledgehammer_io::files::{OpenApi, OpenRequest, RedirectPolicy, WidePath};
 
 use crate::game_folder::may_change_file;
 use crate::recon::ReconLogger;
-use crate::vfs::{NotRedirected, VfsOverrideTable};
+use crate::vfs::{tl_in_hook_active, NotRedirected, VfsOverrideTable};
 
 /// Answers Sledgehammer's file-open hooks from FableExt's [`VfsOverrideTable`].
 #[derive(Debug)]
@@ -46,6 +46,10 @@ fn api_label(api: OpenApi) -> &'static str {
 
 impl RedirectPolicy for VfsRedirectPolicy {
     fn redirect(&self, request: &OpenRequest<'_>, open: &mut dyn FnMut(WidePath<'_>)) {
+        // FableExt itself is reading one of the game's own files.
+        if tl_in_hook_active() {
+            return;
+        }
         let raw = request.path();
         let api = request.api();
         // Level 0 save-folder trigger (F-27): zero heap allocation on the hot path.
@@ -130,6 +134,14 @@ mod tests {
             opened.push(String::from_utf16_lossy(p.units()));
         });
         opened
+    }
+
+    #[test]
+    fn fableext_reads_the_games_own_file_past_a_redirect() {
+        let (policy, _) = policy_with("data/prices.bxml", "/mods/a/prices.bxml");
+        let open = || ask(&policy, OpenApi::CreateFileW, r"C:\Game\Data\prices.bxml").len();
+        crate::game_folder::without_redirects(|| assert_eq!((open(), open()), (0, 0)));
+        assert_eq!(open(), 1);
     }
 
     #[test]

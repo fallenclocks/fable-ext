@@ -107,6 +107,10 @@ pub enum ErrorCode {
     FxE215,
     /// Patch targets a node/subtree removed by an earlier mod.
     FxE216,
+    /// A patch has no original file to change, so it does nothing.
+    FxW217,
+    /// A patch does not fit the game's own file, so it is skipped.
+    FxW218,
     /// A vertex is skinned to a bone the skeleton lacks.
     FxE220,
     /// A vertex of a skinned mesh has no bone influence.
@@ -204,7 +208,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// All locked `FX-E*` diagnostic codes in canonical ascending order.
-    pub const ALL: [Self; 69] = [
+    pub const ALL: [Self; 71] = [
         Self::FxE101,
         Self::FxE102,
         Self::FxE103,
@@ -228,6 +232,8 @@ impl ErrorCode {
         Self::FxE214,
         Self::FxE215,
         Self::FxE216,
+        Self::FxW217,
+        Self::FxW218,
         Self::FxE220,
         Self::FxE221,
         Self::FxE222,
@@ -303,6 +309,8 @@ impl ErrorCode {
             Self::FxE214 => "FX-E214",
             Self::FxE215 => "FX-E215",
             Self::FxE216 => "FX-E216",
+            Self::FxW217 => "FX-W217",
+            Self::FxW218 => "FX-W218",
             Self::FxE220 => "FX-E220",
             Self::FxE221 => "FX-E221",
             Self::FxE222 => "FX-E222",
@@ -379,6 +387,8 @@ impl ErrorCode {
             | Self::FxE214
             | Self::FxE215
             | Self::FxE216
+            | Self::FxW217
+            | Self::FxW218
             | Self::FxE220
             | Self::FxE221
             | Self::FxE222
@@ -433,7 +443,9 @@ impl ErrorCode {
     pub const fn default_severity(self) -> Severity {
         match self {
             Self::FxE205 | Self::FxE310 | Self::FxI251 | Self::FxI613 => Severity::Info,
-            Self::FxW243
+            Self::FxW217
+            | Self::FxW218
+            | Self::FxW243
             | Self::FxW244
             | Self::FxW250
             | Self::FxW406
@@ -528,6 +540,8 @@ impl ErrorCode {
             Self::FxE214 => "Patch selector matched zero target elements or attributes",
             Self::FxE215 => "Patch selector matched multiple targets without allow_multi_match",
             Self::FxE216 => "Patch targets a subtree removed by an earlier mod",
+            Self::FxW217 => "Patch has no original file to change",
+            Self::FxW218 => "Patch does not fit the game's own file and was skipped",
             Self::FxE220 => "Mesh vertex skinned to a bone missing from the target skeleton",
             Self::FxE221 => "Skinned mesh vertex has no bone influence",
             Self::FxE222 => "Too many bone influences on a mesh vertex",
@@ -642,6 +656,8 @@ impl FromStr for ErrorCode {
             "FX-E214" => Ok(Self::FxE214),
             "FX-E215" => Ok(Self::FxE215),
             "FX-E216" => Ok(Self::FxE216),
+            "FX-W217" => Ok(Self::FxW217),
+            "FX-W218" => Ok(Self::FxW218),
             "FX-E220" => Ok(Self::FxE220),
             "FX-E221" => Ok(Self::FxE221),
             "FX-E222" => Ok(Self::FxE222),

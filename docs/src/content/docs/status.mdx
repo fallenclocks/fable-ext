@@ -33,7 +33,7 @@ This part updates by itself: when a Fable patch comes out, FableExt's patch-day 
 | Crash reports | Tested in a real game | A crash writes a report that names the mod most likely involved. |
 | Calling and hooking game functions | Partly tested in a real game | Native mods hooked a function and Lua mods called one in Cyberpunk 2077. Lua hooks have only run in a small DirectX 12 test program. Fable's functions can only be listed once the game is out. |
 | Safe start | Tested without the game | Start without mods, skip native plugins after two failed starts, and check the install with `fablex doctor`. |
-| Data patches | Tested without the game | Several mods can change the same game table, and the result does not depend on load order unless two mods set the same value. |
+| Data patches | Tested without the game | Several mods can change the same game table, and the result does not depend on load order unless two mods set the same value. This covers `.bxml` and `.str` files that are loose or in plain `.zip` archives. Encrypted tables can't be patched, and `.slt` databases can only be replaced whole. We don't know yet which of these Fable uses. |
 | Mod save data | Tested without the game | Each mod's data is kept next to the game save, and a failed save leaves the previous data untouched. |
 | New items | Tested without the game | Item IDs stay the same between saves. The game does not show new items yet. |
 | Player, inventory and stats | Waiting for the game | The Lua functions work in the mock game. In Fable, each one switches on when the ID table has an entry for it. |

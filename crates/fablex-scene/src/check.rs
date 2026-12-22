@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fablex_bridge_api::{DomainId, OverrideSource, VPath};
 
@@ -19,6 +20,36 @@ use crate::solver::{
 use crate::spatial::{collect_spatial_deltas, SpatialDeltaRegistry};
 use crate::vfs::VfsRegistry;
 
+/// File types that data patches can change while the game runs.
+pub const PATCHABLE_EXTENSIONS: [&str; 2] = ["bxml", "str"];
+
+/// Whether data patches can change `target` while the game runs (by its file extension).
+#[must_use]
+pub fn is_patchable_at_runtime(target: &str) -> bool {
+    target.rsplit_once('.').is_some_and(|(_, ext)| {
+        PATCHABLE_EXTENSIONS
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    })
+}
+
+/// What [`GameOriginals::read`] found for a patch target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GameOriginal {
+    /// The file's bytes.
+    Found(Vec<u8>),
+    /// The game has no such file.
+    Missing,
+    /// The file is there, but cannot be used. The text says why.
+    Unusable(String),
+}
+
+/// Reads the game's own files, for patches whose target no mod ships.
+pub trait GameOriginals: std::fmt::Debug + Send + Sync {
+    /// Reads the unmodified file at `target`.
+    fn read(&self, target: &VPath) -> GameOriginal;
+}
+
 /// Options controlling [`check_mods_dir`] preflight simulation.
 #[derive(Debug, Clone, Default)]
 pub struct SceneCheckOptions {
@@ -32,6 +63,9 @@ pub struct SceneCheckOptions {
     pub available_capabilities: Option<BTreeSet<String>>,
     /// Optional pre-decoded base [`DataDocument`]s keyed by normalized `VPath`.
     pub base_documents: BTreeMap<VPath, DataDocument>,
+    /// The game's own files (runtime only). With this set, a patch that no file backs is
+    /// reported (`FX-W217`), and one that does not fit the game's file is skipped (`FX-W218`).
+    pub originals: Option<Arc<dyn GameOriginals>>,
     /// When `true`, warnings fail [`CheckReport::ok`].
     pub strict: bool,
     /// Mods to treat as disabled (see [`crate::SolveOptions::excluded_mods`]).
@@ -62,6 +96,8 @@ pub struct SceneCheckOutcome {
     pub traces: BTreeMap<VPath, ProvenanceTrace>,
     /// Patched [`DataDocument`] outputs for targets that had a base document.
     pub patched_documents: BTreeMap<VPath, DataDocument>,
+    /// Encoded results for the `patched_documents` made from the game's own files.
+    pub patched_originals: BTreeMap<VPath, Vec<u8>>,
     /// New content records (`content/*.json`) that passed their checks.
     pub content: ContentRegistry,
     /// Composed region-level spatial deltas (`world/*.json`) across active mods.
@@ -93,17 +129,27 @@ impl std::fmt::Debug for AuthoredBase {
     }
 }
 
+/// The file a patch changes, for the codec of [`check_with_authored_assets`].
+#[derive(Debug)]
+pub enum BaseFile<'a> {
+    /// A file that a mod ships.
+    Mod(&'a Path),
+    /// The bytes of one of the game's own files.
+    Game(&'a [u8]),
+}
+
 /// Deterministic writer retaining the decoded asset's metadata for failure diagnosis.
 pub type AuthoredEncoder = dyn Fn(&DataDocument) -> Result<Vec<u8>, String>;
 
-/// Checks a scene with an optional codec for mod-authored whole-file winners.
+/// Checks a scene with an optional codec for the files that patches change: mod-authored
+/// whole-file winners, and the game's own files when [`SceneCheckOptions::originals`] is set.
 /// Return `None` for unsupported formats. Explicit analysis bases take precedence.
 /// Only the winning file is replaced, in place, after successful patching and encoding.
 #[must_use]
 pub fn check_with_authored_assets(
     mods_dir: &Path,
     options: &SceneCheckOptions,
-    decode: impl Fn(&str, &Path) -> Option<Result<AuthoredBase, String>>,
+    decode: impl Fn(&str, BaseFile<'_>) -> Option<Result<AuthoredBase, String>>,
 ) -> SceneCheckOutcome {
     check_with_discovery(mods_dir, options, decode, |_| {})
 }
@@ -114,7 +160,7 @@ pub fn check_with_authored_assets(
 pub fn check_with_discovery(
     mods_dir: &Path,
     options: &SceneCheckOptions,
-    decode: impl Fn(&str, &Path) -> Option<Result<AuthoredBase, String>>,
+    decode: impl Fn(&str, BaseFile<'_>) -> Option<Result<AuthoredBase, String>>,
     observe: impl FnOnce(DiscoveredOwners),
 ) -> SceneCheckOutcome {
     let parse_opts = ManifestParseOptions {
@@ -131,6 +177,7 @@ pub fn check_with_discovery(
                 vfs: VfsRegistry::new(),
                 traces: BTreeMap::new(),
                 patched_documents: BTreeMap::new(),
+                patched_originals: BTreeMap::new(),
                 content: ContentRegistry::default(),
                 spatial_deltas: SpatialDeltaRegistry::default(),
                 quest_graphs: QuestGraphRegistry::default(),
@@ -378,17 +425,36 @@ pub fn check_with_discovery(
 
     let mut traces = BTreeMap::new();
     let mut patched_documents = BTreeMap::new();
+    let mut patched_originals = BTreeMap::new();
 
     for (target_vpath, mod_patches) in &patches_by_target {
         let target_start = diagnostics.len();
         let explicit = options.base_documents.get(target_vpath);
         let mut patches = mod_patches.as_slice();
         let mut authored = None;
-        if let (None, Some(layer)) = (explicit, vfs.resolve(target_vpath)) {
+        let mut from_game = false;
+        let layer = vfs.resolve(target_vpath);
+        if let (None, None, Some(originals)) = (explicit, layer, &options.originals) {
+            match read_game_file(originals.as_ref(), target_vpath, &decode) {
+                Ok(base) => {
+                    authored = Some(base);
+                    from_game = true;
+                }
+                Err(reason) => warn_without_original(
+                    target_vpath,
+                    mod_patches,
+                    &loaded_mods,
+                    options.game_build.as_deref(),
+                    &reason,
+                    &mut diagnostics,
+                ),
+            }
+        }
+        if let (None, Some(layer)) = (explicit, layer) {
             let rank = load_rank[layer.mod_id.as_str()];
             let first = patches.partition_point(|p| load_rank[p.mod_id.as_str()] < rank);
             if let (Some(_), OverrideSource::FilePath(path)) = (patches.get(first), &layer.source) {
-                if let Some(decoded) = decode(target_vpath.as_str(), path) {
+                if let Some(decoded) = decode(target_vpath.as_str(), BaseFile::Mod(path)) {
                     // A rejected base gets no concrete pass, so retain every exclusive
                     // conflict. Otherwise the concrete suffix reports its own claims.
                     let rejected = decoded.is_err();
@@ -425,8 +491,29 @@ pub fn check_with_discovery(
                             continue;
                         }
                     }
+                } else if options.originals.is_some() {
+                    warn_without_original(
+                        target_vpath,
+                        &mod_patches[first..],
+                        &loaded_mods,
+                        options.game_build.as_deref(),
+                        UNSUPPORTED_TYPE,
+                        &mut diagnostics,
+                    );
                 }
             }
+        }
+        let fitting;
+        if let (true, Some(game)) = (from_game, &authored) {
+            fitting = drop_misfits(
+                target_vpath,
+                &game.document,
+                patches,
+                &loaded_mods,
+                options.game_build.as_deref(),
+                &mut diagnostics,
+            );
+            patches = &fitting;
         }
         let base = explicit.or_else(|| authored.as_ref().map(|a| &a.document));
         let result = if let Some(base_doc) = base {
@@ -457,6 +544,9 @@ pub fn check_with_discovery(
                     continue;
                 }
                 match (authored.encode)(&patched) {
+                    Ok(bytes) if from_game => {
+                        patched_originals.insert(target_vpath.clone(), bytes);
+                    }
                     Ok(bytes) => {
                         if let Some(layer) = vfs.resolve_mut(target_vpath) {
                             layer.source = OverrideSource::in_memory(bytes);
@@ -505,9 +595,140 @@ pub fn check_with_discovery(
         vfs,
         traces,
         patched_documents,
+        patched_originals,
         content: content.registry,
         spatial_deltas: spatial.registry,
         quest_graphs: quests.registry,
+    }
+}
+
+const UNSUPPORTED_TYPE: &str =
+    "FableExt can only change .bxml and .str files while the game runs. Other files can be replaced whole";
+
+fn read_game_file(
+    originals: &dyn GameOriginals,
+    target: &VPath,
+    decode: &impl Fn(&str, BaseFile<'_>) -> Option<Result<AuthoredBase, String>>,
+) -> Result<AuthoredBase, String> {
+    if !is_patchable_at_runtime(target.as_str()) {
+        return Err(UNSUPPORTED_TYPE.to_owned());
+    }
+    match originals.read(target) {
+        GameOriginal::Found(bytes) => match decode(target.as_str(), BaseFile::Game(&bytes)) {
+            Some(decoded) => decoded.map_err(|e| format!("the game's file cannot be read: {e}")),
+            None => Err(UNSUPPORTED_TYPE.to_owned()),
+        },
+        GameOriginal::Missing => {
+            Err("neither the game nor another mod has a file with this name".to_owned())
+        }
+        GameOriginal::Unusable(reason) => Err(reason),
+    }
+}
+
+/// The patch file's name, for messages.
+fn patch_name(patch: &ModPatch) -> &str {
+    patch
+        .source_location
+        .as_deref()
+        .and_then(|l| l.rsplit(['/', '\\']).next())
+        .unwrap_or("patch")
+}
+
+/// `FX-W217` for every patch that would have changed something in `target`.
+fn warn_without_original(
+    target: &VPath,
+    patches: &[ModPatch],
+    loaded: &BTreeSet<String>,
+    build: Option<&str>,
+    reason: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for patch in patches {
+        let applies = patch.document.operations.iter().any(|op| {
+            op.when
+                .as_ref()
+                .is_none_or(|guard| guard.eval_symbolic(loaded, build).may_execute())
+        });
+        if !applies {
+            continue;
+        }
+        let mut diag = Diagnostic::new(
+            ErrorCode::FxW217,
+            Severity::Warning,
+            format!(
+                "{} of mod '{}' does nothing, because '{target}' cannot be changed: {reason}",
+                patch_name(patch),
+                patch.mod_id
+            ),
+            vec![patch.mod_id.clone()],
+            "A patch changes an original file. Without one there is nothing to change.",
+            "Check the target path against the game's files. Encrypted files cannot be patched.",
+        );
+        if let Some(l) = &patch.source_location {
+            diag = diag.with_location(l);
+        }
+        diagnostics.push(diag);
+    }
+}
+
+/// Leaves out the patches that do not fit the game's file, each with an `FX-W218`.
+///
+/// A game update can move or retype what a patch looks for. That is not a broken mod, so only
+/// the patch file is skipped, as a whole: half of its changes could be worse than none. A patch
+/// that builds on a skipped one no longer fits either, so this repeats until all of them do.
+/// Conflicts between mods are left for the caller's own pass.
+fn drop_misfits(
+    target: &VPath,
+    base: &DataDocument,
+    patches: &[ModPatch],
+    loaded: &BTreeSet<String>,
+    build: Option<&str>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<ModPatch> {
+    let mut kept = patches.to_vec();
+    loop {
+        let result = PatchEngine::apply_to_document(target, base, &kept, loaded, build);
+        let misfits: Vec<&Diagnostic> = result
+            .diagnostics
+            .iter()
+            .filter(|d| {
+                d.severity == Severity::Error
+                    && matches!(
+                        d.code,
+                        ErrorCode::FxE202 | ErrorCode::FxE214 | ErrorCode::FxE215
+                    )
+            })
+            .collect();
+        let before = kept.len();
+        kept.retain(|patch| {
+            let Some(why) = misfits.iter().find(|d| {
+                d.mods.first() == Some(&patch.mod_id) && d.location == patch.source_location
+            }) else {
+                return true;
+            };
+            let mut diag = Diagnostic::new(
+                ErrorCode::FxW218,
+                Severity::Warning,
+                format!(
+                    "{} of mod '{}' was skipped, because it does not fit the game's '{target}' ({}: {})",
+                    patch_name(patch),
+                    patch.mod_id,
+                    why.code.as_str(),
+                    why.what
+                ),
+                vec![patch.mod_id.clone()],
+                why.why.clone(),
+                "Update the patch for the game's current file.",
+            );
+            if let Some(l) = &patch.source_location {
+                diag = diag.with_location(l);
+            }
+            diagnostics.push(diag);
+            false
+        });
+        if kept.len() == before {
+            return kept;
+        }
     }
 }
 

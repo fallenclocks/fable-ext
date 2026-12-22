@@ -225,6 +225,7 @@ struct PendingMountLayer {
 pub(super) fn materialize_cache_and_vfs(
     mods_dir: &Path,
     patched_docs: &BTreeMap<VPath, DataDocument>,
+    patched_originals: &BTreeMap<VPath, Vec<u8>>,
     vfs: &fablex_scene::VfsRegistry,
     load_order: &[String],
     build_identity: &str,
@@ -285,10 +286,20 @@ pub(super) fn materialize_cache_and_vfs(
         if !seen_vpaths.insert(vpath.clone()) {
             continue;
         }
-        let encoded = codec_registry.encode(vpath, doc)?;
+        // A patched game file was already encoded with its original's container layout.
+        let (encoded, kind) = match patched_originals.get(vpath) {
+            Some(bytes) => (
+                bytes.clone(),
+                crate::content_cache::CachedKind::PatchedGameFile,
+            ),
+            None => (
+                codec_registry.encode(vpath, doc)?,
+                crate::content_cache::CachedKind::AuthoredDoc,
+            ),
+        };
         let vpath_str = vpath.as_str();
         let key = crate::content_cache::compute_cache_key(
-            crate::content_cache::CachedKind::AuthoredDoc,
+            kind,
             vpath_str,
             &[(
                 vpath_str.to_owned(),
@@ -298,12 +309,8 @@ pub(super) fn materialize_cache_and_vfs(
             env!("CARGO_PKG_VERSION"),
             build_identity,
         );
-        let (_, path, _) = content_cache.get_or_build(
-            &key,
-            vpath_str,
-            crate::content_cache::CachedKind::AuthoredDoc,
-            || Ok(encoded.clone()),
-        )?;
+        let (_, path, _) =
+            content_cache.get_or_build(&key, vpath_str, kind, || Ok(encoded.clone()))?;
         active_layers.push(PendingMountLayer {
             mod_id: "fablex.patch".to_owned(),
             vpath: vpath.clone(),
@@ -447,6 +454,30 @@ pub(super) fn log_asset_failures(
     }
 }
 
+/// Logs the patches that do nothing (`FX-W217`, `FX-W218`) and are not in `logged` yet. Leaving a
+/// mod out can add some, because a patch may have changed that mod's file.
+pub(super) fn log_patch_warnings(
+    diagnostics: &[fablex_scene::Diagnostic],
+    logged: &mut BTreeSet<String>,
+    mut log: impl FnMut(&str),
+) {
+    for diag in diagnostics {
+        if !matches!(diag.code, ErrorCode::FxW217 | ErrorCode::FxW218)
+            || !logged.insert(diag.what.clone())
+        {
+            continue;
+        }
+        log(&serde_json::json!({
+            "code": diag.code.as_str(),
+            "level": diag.severity.to_string(),
+            "component": "fablex-scene",
+            "message": diag.what,
+            "mods": diag.mods,
+        })
+        .to_string());
+    }
+}
+
 /// Recomputes patches and VFS layers with `rt.disabled_mods` excluded and swaps the mounts:
 /// the new plan is computed first, then the Stage 0 mounts are rolled back and the new ones
 /// mounted, keeping the window without overrides as short as possible.
@@ -462,6 +493,11 @@ pub(super) fn remount_without_disabled(
     log_asset_failures(&isolated.unattributed_errors, "remount", |line| {
         rt.log(line)
     });
+    let mut logged = std::mem::take(&mut rt.patch_warnings);
+    log_patch_warnings(&isolated.outcome.report.diagnostics, &mut logged, |line| {
+        rt.log(line)
+    });
+    rt.patch_warnings = logged;
     for extra in &isolated.disabled {
         if rt.disabled_mods.insert(extra.mod_id.clone()) {
             rt.disabled_codes
@@ -489,6 +525,7 @@ pub(super) fn remount_without_disabled(
     let line = match materialize_cache_and_vfs(
         &rt.mods_dir,
         &isolated.outcome.patched_documents,
+        &isolated.outcome.patched_originals,
         &isolated.outcome.vfs,
         &isolated.outcome.report.load_order,
         build_key,

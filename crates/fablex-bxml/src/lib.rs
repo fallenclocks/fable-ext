@@ -13,6 +13,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use fablex_scene::check::{AuthoredBase, BaseFile};
 use fablex_scene::{DataDocument, DataNode, TypedValue};
 use forzatech_formats::bxml::BxmlAttribute;
 use forzatech_formats::{BxmlDocument, BxmlNode, FormatError};
@@ -46,19 +47,27 @@ pub fn check_mods_dir_with_discovery(
     fablex_scene::check::check_with_discovery(
         mods_dir,
         opts,
-        |target, path| {
+        |target, file| {
             let lower = target.to_ascii_lowercase();
-            if lower.ends_with(".bxml") {
-                Some(decode_bxml_asset(mods_dir, path))
+            let (kind, decode): (_, Decoder) = if lower.ends_with(".bxml") {
+                ("BXML", decode_bxml_asset)
             } else if lower.ends_with(".str") {
-                Some(decode_str_asset(mods_dir, path))
+                ("STR", decode_str_asset)
             } else {
-                None
-            }
+                return None;
+            };
+            Some(match file {
+                BaseFile::Mod(path) => {
+                    read_regular_mod_asset(mods_dir, path, kind).and_then(|bytes| decode(&bytes))
+                }
+                BaseFile::Game(bytes) => decode(bytes),
+            })
         },
         observe,
     )
 }
+
+type Decoder = fn(&[u8]) -> Result<AuthoredBase, String>;
 
 fn read_regular_mod_asset(
     mods_dir: &std::path::Path,
@@ -106,13 +115,9 @@ fn read_regular_mod_asset(
     Ok(bytes)
 }
 
-fn decode_bxml_asset(
-    mods_dir: &std::path::Path,
-    path: &std::path::Path,
-) -> Result<fablex_scene::check::AuthoredBase, String> {
-    let bytes = read_regular_mod_asset(mods_dir, path, "BXML")?;
-    let base = BxmlDocument::from_bytes(&bytes).map_err(|e| e.to_string())?;
-    Ok(fablex_scene::check::AuthoredBase {
+fn decode_bxml_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
+    let base = BxmlDocument::from_bytes(bytes).map_err(|e| e.to_string())?;
+    Ok(AuthoredBase {
         document: bxml_to_data_document(&base).map_err(|e| e.to_string())?,
         encode: Box::new(move |doc| {
             data_to_bxml_document_with_base(doc, Some(&base))
@@ -122,23 +127,19 @@ fn decode_bxml_asset(
     })
 }
 
-fn decode_str_asset(
-    mods_dir: &std::path::Path,
-    path: &std::path::Path,
-) -> Result<fablex_scene::check::AuthoredBase, String> {
-    let bytes = read_regular_mod_asset(mods_dir, path, "STR")?;
-    let base = forzatech_formats::StrTable::from_bytes(&bytes).map_err(|e| e.to_string())?;
+fn decode_str_asset(bytes: &[u8]) -> Result<AuthoredBase, String> {
+    let base = forzatech_formats::StrTable::from_bytes(bytes).map_err(|e| e.to_string())?;
     let encoding = match base.dialect {
         forzatech_formats::StrFormatKind::FstrUtf8 => forzatech_formats::StrEncoding::Utf8,
         forzatech_formats::StrFormatKind::FstrUtf16Le => forzatech_formats::StrEncoding::Utf16Le,
         other => {
             return Err(format!(
-                "Authored .str patching supports canonical FSTR tables; got {other:?}"
+                "Patching a .str file supports canonical FSTR tables; got {other:?}"
             ))
         }
     };
     let document = str_table_to_data_document(&base);
-    Ok(fablex_scene::check::AuthoredBase {
+    Ok(AuthoredBase {
         document,
         encode: Box::new(move |doc| {
             data_to_str_table(doc, encoding)

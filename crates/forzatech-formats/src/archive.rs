@@ -808,6 +808,38 @@ pub fn extract_zip_entry_from_file(
     )
 }
 
+/// One file in a `.zip` archive, as listed in its Central Directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZipMember {
+    /// Path inside the archive, as stored.
+    pub name: String,
+    /// CRC-32 of the uncompressed bytes.
+    pub crc32: u32,
+    /// Declared uncompressed size in bytes.
+    pub uncompressed_size: u64,
+}
+
+/// Lists the files of an on-disk `.zip` without reading their contents. Folders and entries
+/// whose name is not valid text are left out.
+pub fn list_zip_members(path: &Path) -> Result<Vec<ZipMember>, FormatError> {
+    let reader = BufReader::new(File::open(path)?);
+    let archive = zip::ZipArchive::new(reader).map_err(map_zip_err)?;
+    let mut members = Vec::with_capacity(archive.len().min(4096));
+    for i in 0..archive.len() {
+        let entry = archive.by_index_data(i).map_err(map_zip_err)?;
+        let Ok(name) = entry.name() else { continue };
+        if entry.is_dir() {
+            continue;
+        }
+        members.push(ZipMember {
+            name: name.into_owned(),
+            crc32: entry.crc32(),
+            uncompressed_size: entry.size(),
+        });
+    }
+    Ok(members)
+}
+
 fn find_summary_entry<'a>(
     entries: &'a [ZipEntryInfo],
     raw_lookup: &str,

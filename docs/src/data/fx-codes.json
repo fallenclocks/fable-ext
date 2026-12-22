@@ -264,6 +264,29 @@
     "audience": "player"
   },
   {
+    "code": "FX-W217",
+    "title": "A mod's patch has nothing to change",
+    "meaning": "A mod wants to change a game file that FableExt cannot find or read, so that change does nothing. The rest of the mod still works.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update, above all after a game update.",
+      "If the page says the mod needs another mod, install that one too.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "The log line names the file and the reason. Check the target path against the game's files. FableExt can change `.bxml` and `.str` files that are loose or in a plain `.zip`; it cannot read encrypted files.",
+    "audience": "author"
+  },
+  {
+    "code": "FX-W218",
+    "title": "A mod's patch no longer fits the game's file",
+    "meaning": "The game's file does not look the way this patch expects, often because the game was updated. FableExt skipped that patch. The rest of the mod still works.",
+    "player_steps": [
+      "Check the mod's Nexus page for an update.",
+      "If that does not help, run `fablex doctor` and send its report (and any crash_report_*.zip) to the mod's author on its Nexus page."
+    ],
+    "author_fix": "The log line names the first operation that failed. Compare the selector and value with the game's current file, or set `\"on_missing\": \"skip\"` for optional operations.",
+    "audience": "author"
+  },
+  {
     "code": "FX-E220",
     "title": "A mod's mesh is rigged to bones the character does not have",
     "meaning": "Parts of that mesh would follow the wrong bone or none, so it can stretch or stay behind when the character moves.",

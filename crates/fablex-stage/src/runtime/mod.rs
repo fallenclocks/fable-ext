@@ -226,6 +226,8 @@ pub struct StageRuntime {
     lifecycle: crate::lifecycle::BindReport,
     /// Preflight options from Stage 0, reused to remount without mods disabled in Stage 1.
     check_opts: SceneCheckOptions,
+    /// `FX-W217` and `FX-W218` messages already in the log.
+    patch_warnings: BTreeSet<String>,
     /// Save file the current co-save belongs to (last save written or loaded).
     current_save: Option<PathBuf>,
     /// An unidentified load detached the shared store. Boot without a prior load is still writable.
@@ -1090,9 +1092,14 @@ pub(crate) fn stage0_armed(
             .or_else(|| gating_build_string(&identity.info)),
         pipeline_winners: boot_cfg.pipeline_winners.clone(),
         excluded_mods: user_disabled_mods.clone(),
+        originals: Some(Arc::new(crate::originals::GameFiles::new(
+            std::env::current_exe().ok().as_deref(),
+            &mods_dir,
+        ))),
         ..SceneCheckOptions::default()
     };
     let check_opts_for_stage1 = check_opts.clone();
+    let mut patch_warnings = BTreeSet::new();
     let mut installed_save_owners = fablex_scene::solver::DiscoveredOwners::default();
     let mut boot_conflicts: BTreeMap<String, Vec<String>> = BTreeMap::new();
     log_startup_step(
@@ -1110,6 +1117,7 @@ pub(crate) fn stage0_armed(
         disabled_codes,
         disabled_reasons,
         patched_documents,
+        patched_originals,
         vfs,
         content_reg,
         quest_graphs,
@@ -1167,6 +1175,7 @@ pub(crate) fn stage0_armed(
             BTreeMap::new(),
             BTreeMap::new(),
             BTreeMap::new(),
+            BTreeMap::new(),
             Default::default(),
             Default::default(),
             fablex_scene::QuestGraphRegistry::default(),
@@ -1216,6 +1225,9 @@ pub(crate) fn stage0_armed(
             // Report unresolved asset failures only for the final plan after ID gating.
             if unattributed_asset_error(diag) {
                 continue;
+            }
+            if matches!(diag.code, ErrorCode::FxW217 | ErrorCode::FxW218) {
+                patch_warnings.insert(diag.what.clone());
             }
             if diag.mods.len() >= 2
                 || diag.severity == fablex_scene::Severity::Warning
@@ -1329,6 +1341,9 @@ pub(crate) fn stage0_armed(
         log_asset_failures(&outcome.report.diagnostics, "startup", |line| {
             emit_log(&mods_dir, cw, line);
         });
+        log_patch_warnings(&outcome.report.diagnostics, &mut patch_warnings, |line| {
+            emit_log(&mods_dir, cw, line)
+        });
 
         // FX-W070: one plain line for players when the game build is newer than the ID table.
         let mut game_update_notice_msg = None;
@@ -1361,6 +1376,7 @@ pub(crate) fn stage0_armed(
             disabled_codes,
             disabled_reasons,
             outcome.patched_documents,
+            outcome.patched_originals,
             outcome.vfs,
             outcome.content,
             outcome.quest_graphs,
@@ -1389,6 +1405,7 @@ pub(crate) fn stage0_armed(
     if let Err(err) = materialize_cache_and_vfs(
         &mods_dir,
         &patched_documents,
+        &patched_originals,
         &vfs,
         &load_order,
         build_key,
@@ -1532,6 +1549,7 @@ pub(crate) fn stage0_armed(
     let rt = StageRuntime {
         mods_dir,
         check_opts: check_opts_for_stage1,
+        patch_warnings,
         bridge,
         identity,
         disabled_mods,

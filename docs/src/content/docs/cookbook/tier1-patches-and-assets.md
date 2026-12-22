@@ -25,6 +25,8 @@ Set `"tiers": { "assets": true }` in `manifest.json`. If your mod requires exclu
 
 ## Composable `.bxml` Patches (`patches/*.patch.json`)
 
+A patch can change a file that another mod ships, or one of the game's own `.bxml` and `.str` files. For how FableExt finds the game's file, see [Where a patch gets its original](/architecture/runtime-asset-serving/#where-a-patch-gets-its-original). If a patch does nothing, the log says why: `FX-W217` when there is no usable original, `FX-W218` when the patch does not fit the game's current file.
+
 FableExt strictly **forbids brittle positional selectors** like `Items/Weapon[3]` (which break whenever a game update inserts or reorders entries). Every selector in [`patch.schema.json`](/schemas/patch.schema.json) uses **attribute-keyed paths**:
 
 ```json

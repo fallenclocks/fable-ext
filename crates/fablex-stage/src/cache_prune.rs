@@ -9,13 +9,14 @@
 use std::fs;
 use std::path::Path;
 
-/// Entries kept across boots (`build_identity.json` plus the content-addressed BLAKE3
-/// cache managed by [`crate::content_cache`]).
-pub const KEEP: [&str; 4] = [
+/// Entries kept across boots (`build_identity.json`, the content-addressed BLAKE3 cache managed
+/// by [`crate::content_cache`], and the list of files in the game's archives).
+pub const KEEP: [&str; 5] = [
     "build_identity.json",
     crate::content_cache::OBJECTS_DIR_NAME,
     crate::content_cache::CACHE_INDEX_FILE,
     crate::content_cache::DIGEST_MEMO_FILE,
+    crate::originals::ARCHIVE_INDEX_FILE,
 ];
 
 /// What [`prune_runtime_cache`] removed.
