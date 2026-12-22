@@ -89,6 +89,22 @@ Does Recon observe TFIT / ZIP method 22 encrypted archives (`encrypted_archives_
                             (Loose `CreateFileW` redirection strictly above USVFS with `TL_IN_HOOK`.)
 ```
 
+**Does the game use file calls that FableExt does not redirect?** FableExt sends `CreateFileW` and `IDStorageFactory::OpenFile` to a mod's file. In recon mode it also counts the calls to `CreateFile2`, `GetFileAttributesExW`, `GetFileAttributesW` and `FindFirstFileExW`, and passes them on unchanged. `unwatched_file_calls` in the report has one entry for each function:
+
+| Field | Meaning |
+| :-- | :-- |
+| `calls` | All calls, except those for files in `FableExtMods`. Windows, the overlay and other programs in the game's process count too |
+| `in_game_folder` | Calls for a path in the game folder, where a mod can replace files |
+| `replaced_by_mod` | Calls for a file that a loaded mod replaces. The game saw its own file instead |
+| `first_paths` | The first 32 different paths in the game folder, each with whether a loaded mod replaces it |
+
+- **All `in_game_folder` counts are zero:** nothing to do.
+- **`CreateFile2` with game assets in `first_paths`:** the game opens these files past FableExt, so a mod's file does not load. Add a redirect for `CreateFile2`.
+- **One of the others with game assets:** the game measures its own file, or looks for it, before it opens the mod's. A larger file from a mod may be cut short, and a file that only a mod has is not found. Add a redirect for that function.
+- **A function has no entry:** it could not be hooked. `recon.log` says why.
+
+On Steam Deck and Proton, `CreateFile2` goes through `CreateFileW`, so a mod's file loads there although the call is counted. Without recon mode, FableExt does not touch these four functions.
+
 For full USVFS / DirectStorage layering invariants, see [USVFS & DirectStorage Layering](/architecture/vfs-and-directstorage/).
 
 ## Step 3: Verify DX12 Overlay, Live Assets & Starter Mods

@@ -18,6 +18,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use fablex_scene::safety_config::{read_config_text, SafetySwitches};
+use forzatech_bridge::game_folder::without_redirects;
 use serde::{Deserialize, Serialize};
 
 /// Error code: kill switch engaged.
@@ -387,7 +388,8 @@ pub fn read_kill_switch(mods_dir: &Path, config: &SafetyConfig) -> Option<KillSw
 }
 
 fn files_present(dir: &Path, names: &[&str]) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    // Recon mode must not count this as a call by the game.
+    let Ok(entries) = without_redirects(|| std::fs::read_dir(dir)) else {
         return Vec::new();
     };
     let mut found: Vec<String> = entries

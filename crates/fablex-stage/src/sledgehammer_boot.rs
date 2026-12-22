@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use fablex_abi::FablexStatus;
 use forzatech_bridge::frame;
+use forzatech_bridge::game_folder::without_redirects;
 use sledgehammer_gate::GatePolicy;
 use sledgehammer_gate::{GateReason, KillSwitchSource as ShKillSwitch, SafetyMode as ShMode};
 use sledgehammer_rt::{
@@ -226,7 +227,10 @@ fn boot_options(mods_dir: &Path) -> BootOptions {
         build_cache_dir: Some(mods_dir.join("_runtime").join("cache")),
         boot_path_env: Some(BOOT_PATH_ENV.to_owned()),
         exe_path: None,
-        gate_probe: None,
+        // The gate lists the game's folder. Recon mode must not count this as a call by the game.
+        gate_probe: Some(Box::new(|exe, gate, online| {
+            without_redirects(|| sledgehammer_gate::probe(exe, gate, online))
+        })),
         io_callbacks: USE_SLEDGEHAMMER_IO_FRAME,
     }
 }

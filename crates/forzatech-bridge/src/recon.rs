@@ -9,6 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::pe_imports::PeImportEntry;
+use crate::unwatched_files::{UnwatchedFileCalls, UnwatchedFiles, UnwatchedFunction};
+use crate::vfs::VfsOverrideTable;
 
 /// Current `recon_report.json` schema version.
 pub const RECON_REPORT_SCHEMA_VERSION: u32 = 1;
@@ -22,7 +24,7 @@ const fn default_schema_version() -> u32 {
 pub struct ReconEvent {
     /// Milliseconds since Unix epoch when recorded.
     pub timestamp_ms: u64,
-    /// Category (`host`, `pe_imports`, `module`, `streamline`, `dxgi`, `vfs`, `directstorage`, `encrypted_archive`, `signature`).
+    /// Category (`host`, `pe_imports`, `module`, `streamline`, `dxgi`, `vfs`, `directstorage`, `unwatched_file`, `encrypted_archive`, `signature`).
     pub category: String,
     /// Detailed event description.
     pub detail: String,
@@ -79,6 +81,10 @@ pub struct ReconReport {
     /// Observed `IDStorageFactory::OpenFile` paths / redirects.
     #[serde(default)]
     pub directstorage_events: Vec<String>,
+    /// Calls to file functions that FableExt does not redirect. A function that could not be
+    /// watched is missing here.
+    #[serde(default)]
+    pub unwatched_file_calls: Vec<UnwatchedFileCalls>,
     /// Observed signature scan outcomes.
     pub signature_hits: Vec<String>,
     /// Automated Day-1 triage decision derived from the report observations.
@@ -101,6 +107,7 @@ impl Default for ReconReport {
             dxgi_events: Vec::new(),
             vfs_events: Vec::new(),
             directstorage_events: Vec::new(),
+            unwatched_file_calls: Vec::new(),
             signature_hits: Vec::new(),
             triage: ReconTriageDecision::default(),
         }
@@ -230,6 +237,8 @@ pub fn compute_triage(report: &ReconReport) -> ReconTriageDecision {
         ));
     }
 
+    notes.extend(unwatched_file_notes(&report.unwatched_file_calls));
+
     notes.push(format!(
         "Telemetry totals: modules={}, vfs_events={}, directstorage_events={}, dxgi_events={}, signature_hits={}.",
         report.modules.len(),
@@ -262,6 +271,7 @@ pub struct ReconLogger {
     report_json_path: Option<PathBuf>,
     report: Mutex<ReconReport>,
     events: Mutex<EventBuffer>,
+    unwatched_files: UnwatchedFiles,
 }
 
 impl Default for ReconLogger {
@@ -292,6 +302,7 @@ impl ReconLogger {
                 ..ReconReport::default()
             }),
             events: Mutex::new(EventBuffer::default()),
+            unwatched_files: UnwatchedFiles::default(),
         }
     }
 
@@ -443,6 +454,31 @@ impl ReconLogger {
         }
     }
 
+    /// From now on, the report lists `function`, also when the game never calls it.
+    pub fn watch_file_function(&self, function: UnwatchedFunction) {
+        self.unwatched_files.set_hooked(function);
+    }
+
+    /// Counts a call to a file function that FableExt does not redirect, purely in memory.
+    pub fn record_unwatched_file(
+        &self,
+        function: UnwatchedFunction,
+        path: &[u16],
+        vfs: &VfsOverrideTable,
+    ) {
+        if !self.unwatched_files.count(function, path, vfs) {
+            return;
+        }
+        let mut buf = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        if buf.items.len() < 2048 {
+            buf.items.push(ReconEvent {
+                timestamp_ms: now_timestamp_ms(),
+                category: "unwatched_file".to_string(),
+                detail: format!("{} {}", function.name(), String::from_utf16_lossy(path)),
+            });
+        }
+    }
+
     /// Records observation of encrypted archives (e.g., TFIT `.slt` or ZIP method 22).
     pub fn record_encrypted_archive(&self, detail: impl Into<String>) {
         let detail = detail.into();
@@ -467,7 +503,12 @@ impl ReconLogger {
             let start = buf.flushed_cursor.min(buf.items.len());
             let drained = buf.items[start..]
                 .iter()
-                .filter(|e| e.category == "vfs" || e.category == "directstorage")
+                .filter(|e| {
+                    matches!(
+                        e.category.as_str(),
+                        "vfs" | "directstorage" | "unwatched_file"
+                    )
+                })
                 .cloned()
                 .collect();
             buf.flushed_cursor = buf.items.len();
@@ -504,6 +545,7 @@ impl ReconLogger {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        rep.unwatched_file_calls = self.unwatched_files.report();
         rep.triage = compute_triage(&rep);
         rep
     }
@@ -572,6 +614,20 @@ impl ReconLogger {
             }
         }
     }
+}
+
+fn unwatched_file_notes(all: &[UnwatchedFileCalls]) -> impl Iterator<Item = String> + '_ {
+    all.iter().filter(|c| c.in_game_folder > 0).map(|c| {
+        let effect = if c.function == "CreateFile2" {
+            "opens the game's own file, not the mod's"
+        } else {
+            "sees the game's own file, so a larger file from a mod may be cut short"
+        };
+        format!(
+            "{} is not redirected: {} of {} calls were for a path in the game folder, {} for a file that a loaded mod replaces. Such a call {effect}. If unwatched_file_calls lists game assets, FableExt needs a redirect for it.",
+            c.function, c.in_game_folder, c.calls, c.replaced_by_mod
+        )
+    })
 }
 
 fn now_timestamp_ms() -> u64 {

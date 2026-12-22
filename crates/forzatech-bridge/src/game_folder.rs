@@ -87,33 +87,23 @@ pub fn without_redirects<R>(f: impl FnOnce() -> R) -> R {
 /// The folders whose files mods may replace. Empty means no limit (tests and tools).
 #[derive(Debug, Default)]
 pub struct GameFolders {
-    /// Folded UTF-16, without a long-path prefix or a trailing separator.
-    roots: Vec<Box<[u16]>>,
+    roots: Vec<Root>,
+    /// `FableExtMods`, in the same spellings.
+    mods: Vec<Root>,
 }
+
+/// A folder in folded UTF-16, without a long-path prefix or a trailing separator.
+type Root = Box<[u16]>;
 
 impl GameFolders {
     /// The [`game_folders`], each as given and with links resolved, because the game may use
     /// either spelling.
     #[must_use]
     pub fn for_game(exe: Option<&Path>, mods_dir: Option<&Path>) -> Self {
-        let mut folders = Self::default();
-        for root in game_folders(exe, mods_dir) {
-            let real = std::fs::canonicalize(&root).ok();
-            folders.add(&root);
-            if let Some(real) = real {
-                folders.add(&real);
-            }
-        }
-        folders
-    }
-
-    fn add(&mut self, root: &Path) {
-        let wide = path_to_wide(root);
-        let Some(root) = normalize(&wide, None) else {
-            return;
-        };
-        if !self.roots.iter().any(|r| **r == *root) {
-            self.roots.push(root.into());
+        let mods_dir_full = mods_dir.and_then(|dir| std::path::absolute(dir).ok());
+        Self {
+            roots: spellings(game_folders(exe, mods_dir)),
+            mods: spellings(mods_dir_full),
         }
     }
 
@@ -125,28 +115,54 @@ impl GameFolders {
     }
 
     fn contains_from(&self, raw: &[u16], current_dir: impl FnOnce() -> Option<PathBuf>) -> bool {
-        if self.roots.is_empty() {
-            return true;
-        }
-        let path = strip_long_path_prefix(trim_wide(raw));
-        if has_drive_root(path) && !needs_normalizing(path) {
-            return self.under_a_root(path);
-        }
-        let base = if has_drive_root(path) || is_unc(path, raw) {
-            None
-        } else {
-            current_dir().map(|dir| path_to_wide(&dir))
-        };
-        normalize(trim_wide(raw), base.as_deref()).is_some_and(|full| self.under_a_root(&full))
+        self.roots.is_empty() || is_in_one_of(&self.roots, raw, current_dir)
     }
 
-    fn under_a_root(&self, path: &[u16]) -> bool {
-        self.roots.iter().any(|root| {
+    /// Whether `raw` names a file in `FableExtMods`.
+    #[must_use]
+    pub fn is_in_mods_folder(&self, raw: &[u16]) -> bool {
+        !self.mods.is_empty() && is_in_one_of(&self.mods, raw, || std::env::current_dir().ok())
+    }
+}
+
+/// Each folder as given and with links resolved.
+fn spellings(folders: impl IntoIterator<Item = PathBuf>) -> Vec<Root> {
+    let mut roots: Vec<Root> = Vec::new();
+    for folder in folders {
+        let real = std::fs::canonicalize(&folder).ok();
+        for spelling in [Some(folder), real].into_iter().flatten() {
+            if let Some(root) = normalize(&path_to_wide(&spelling), None) {
+                if !roots.iter().any(|r| **r == *root) {
+                    roots.push(root.into());
+                }
+            }
+        }
+    }
+    roots
+}
+
+fn is_in_one_of(
+    roots: &[Root],
+    raw: &[u16],
+    current_dir: impl FnOnce() -> Option<PathBuf>,
+) -> bool {
+    let is_under = |path: &[u16]| {
+        roots.iter().any(|root| {
             path.len() > root.len()
                 && is_separator(path[root.len()])
                 && root.iter().zip(path).all(|(&r, &c)| r == fold_unit(c))
         })
+    };
+    let path = strip_long_path_prefix(trim_wide(raw));
+    if has_drive_root(path) && !needs_normalizing(path) {
+        return is_under(path);
     }
+    let base = if has_drive_root(path) || is_unc(path, raw) {
+        None
+    } else {
+        current_dir().map(|dir| path_to_wide(&dir))
+    };
+    normalize(trim_wide(raw), base.as_deref()).is_some_and(|full| is_under(&full))
 }
 
 /// `X:\\...`

@@ -20,6 +20,7 @@ pub(crate) static IMGUI_CONTEXT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::n
 pub mod pe_imports;
 pub mod recon;
 pub mod sh_redirect;
+pub mod unwatched_files;
 pub mod vfs;
 
 #[cfg(all(windows, target_arch = "x86_64"))]

@@ -6,6 +6,7 @@ pub(crate) mod hooks;
 pub(crate) mod input;
 pub(crate) mod sh_io;
 pub(crate) mod signatures;
+mod unwatched_files;
 
 use std::sync::Arc;
 
@@ -66,10 +67,16 @@ impl WindowsRuntime {
         if config.vfs_hooks_enabled || config.dx12_hooks_enabled {
             if config.sledgehammer_io {
                 // `[core] runtime = "sledgehammer"`: same handlers, Sledgehammer's detours.
-                sh_io::install_once(vfs, recon.clone(), config.vfs_hooks_enabled, dx12);
+                sh_io::install_once(vfs.clone(), recon.clone(), config.vfs_hooks_enabled, dx12);
             } else {
-                hooks::install_hooks_once(vfs, recon.clone(), config.vfs_hooks_enabled, dx12);
+                hooks::install_hooks_once(
+                    vfs.clone(),
+                    recon.clone(),
+                    config.vfs_hooks_enabled,
+                    dx12,
+                );
             }
+            unwatched_files::install_once(&recon, &vfs);
         }
         Self {
             recon,

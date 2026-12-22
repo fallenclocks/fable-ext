@@ -314,6 +314,49 @@ fn recon_offline_pe64_executable_performs_day1_triage() {
 }
 
 #[test]
+fn recon_shows_the_file_calls_that_are_not_redirected() {
+    let tmp = TempDir::new().expect("tempdir");
+    let path = tmp.path().join("recon_report.json");
+    let report = serde_json::json!({
+        "recon_enabled": true,
+        "modules": [],
+        "streamline_detected": false,
+        "dxgi_events": [],
+        "vfs_events": [],
+        "signature_hits": [],
+        "unwatched_file_calls": [
+            {
+                "function": "CreateFile2",
+                "calls": 0, "in_game_folder": 0, "replaced_by_mod": 0, "first_paths": [],
+            },
+            {
+                "function": "GetFileAttributesExW",
+                "calls": 9, "in_game_folder": 5, "replaced_by_mod": 2,
+                "first_paths": [
+                    { "path": "Media/a.zip", "replaced_by_mod": true },
+                    { "path": "Media/b.zip", "replaced_by_mod": false },
+                ],
+            },
+        ],
+    });
+    fs::write(&path, report.to_string()).expect("write recon_report.json");
+    let res = Command::new(fablex_exe())
+        .arg("recon")
+        .arg(&path)
+        .output()
+        .expect("run fablex recon");
+    assert!(res.status.success());
+    let stdout = String::from_utf8_lossy(&res.stdout);
+    for line in [
+        "Not redirected: CreateFile2 calls=0 in_game_folder=0 replaced_by_mod=0\n",
+        "Not redirected: GetFileAttributesExW calls=9 in_game_folder=5 replaced_by_mod=2\n",
+        "    - Media/a.zip (a loaded mod replaces it)\n    - Media/b.zip\n",
+    ] {
+        assert!(stdout.contains(line), "missing {line:?} in:\n{stdout}");
+    }
+}
+
+#[test]
 fn recon_parses_raw_recon_log_fallback() {
     let tmp = TempDir::new().expect("tempdir");
     let log_path = tmp.path().join("recon.log");
@@ -327,6 +370,7 @@ fn recon_parses_raw_recon_log_fallback() {
 [1700000000007] [directstorage] IDStorageFactory::OpenFile C:\\Games\\Fable\\Media\\world.minizip
 [1700000000008] [encrypted_archive] TFIT cipher header observed on data.slt
 [1700000000009] [signature] vtable_match_ok
+[1700000000010] [unwatched_file] CreateFile2 C:\\Games\\Fable\\Media\\hero body.minizip
 ";
     fs::write(&log_path, log_contents).expect("write recon.log");
 
@@ -349,6 +393,17 @@ fn recon_parses_raw_recon_log_fallback() {
     assert_eq!(parsed["directstorage_detected"], true);
     assert_eq!(parsed["steam_api_detected"], true);
     assert_eq!(parsed["encrypted_archives_detected"], true);
+    let unwatched = serde_json::json!([{
+        "function": "CreateFile2",
+        "calls": 1,
+        "in_game_folder": 1,
+        "replaced_by_mod": 0,
+        "first_paths": [{
+            "path": r"C:\Games\Fable\Media\hero body.minizip",
+            "replaced_by_mod": false,
+        }],
+    }]);
+    assert_eq!(parsed["unwatched_file_calls"], unwatched);
     assert_eq!(parsed["triage"]["recommended_proxy"], "version.dll");
     assert_eq!(
         parsed["triage"]["recommended_vfs_strategy"],
