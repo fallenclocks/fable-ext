@@ -493,13 +493,16 @@ fn quoted_tokens(line: &str) -> Vec<String> {
 /// `<library>/steamapps/common/<installdir>/.../<exe>`.
 #[must_use]
 pub fn find_steam_appmanifest(exe_path: &Path) -> Option<(PathBuf, SteamAppManifest)> {
+    let (steamapps, install) = steam_install_dir(exe_path)?;
+    scan_steamapps(steamapps, &install.file_name()?.to_string_lossy())
+}
+
+/// The `steamapps` folder and the install folder of a game at
+/// `<library>/steamapps/common/<installdir>/.../<exe>`.
+pub(crate) fn steam_install_dir(exe_path: &Path) -> Option<(&Path, &Path)> {
     for ancestor in exe_path.ancestors().skip(1) {
-        let Some(common) = ancestor.parent() else {
-            break;
-        };
-        let Some(steamapps) = common.parent() else {
-            break;
-        };
+        let common = ancestor.parent()?;
+        let steamapps = common.parent()?;
         let is_common = common
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("common"));
@@ -507,8 +510,7 @@ pub fn find_steam_appmanifest(exe_path: &Path) -> Option<(PathBuf, SteamAppManif
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("steamapps"));
         if is_common && is_steamapps {
-            let install_dir = ancestor.file_name()?.to_string_lossy().into_owned();
-            return scan_steamapps(steamapps, &install_dir);
+            return Some((steamapps, ancestor));
         }
     }
     None

@@ -571,10 +571,17 @@ mod tests {
                 expected
             );
 
+            // Redirects apply inside the game's folder, which holds the mods folder.
+            let game_dir = mods.parent().unwrap().to_path_buf();
+            let in_game = |file: &str| game_dir.join(file).to_string_lossy().into_owned();
             let snapshot = || {
                 let guard = runtime::lock_runtime();
                 let rt = guard.as_ref().unwrap();
-                let served = rt.bridge.vfs().resolve_open_path(TARGET).map(fs::read);
+                let served = rt
+                    .bridge
+                    .vfs()
+                    .resolve_open_path(&in_game(TARGET))
+                    .map(fs::read);
                 (served, rt.disabled_mods.clone())
             };
             // Two independent oversized values cannot be attributed to one writer.
@@ -625,7 +632,7 @@ mod tests {
                     .unwrap()
                     .bridge
                     .vfs()
-                    .resolve_open_path(LABELS)
+                    .resolve_open_path(&in_game(LABELS))
                     .map(fs::read)
             };
 

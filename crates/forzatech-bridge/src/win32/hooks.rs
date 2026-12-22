@@ -38,6 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_OVERLAPPEDWINDOW,
 };
 
+use crate::game_folder::may_change_file;
 use crate::recon::ReconLogger;
 use crate::vfs::{InHookGuard, VfsOverrideTable};
 use crate::win32::{dx12_overlay, input};
@@ -723,7 +724,8 @@ unsafe extern "system" fn create_file_w_detour(
             ));
         }
         if let Some(vfs) = VFS_HOOK_CONTEXT.get() {
-            let redirected = vfs.resolve_wide(raw, |target| {
+            let may_change = may_change_file(dw_desired_access, dw_creation_disposition.0);
+            let redirected = vfs.resolve_open(raw, may_change, |target| {
                 if let Some(recon) = recon {
                     recon.record_vfs(format!(
                         "CreateFileW redirect {} -> {}",
@@ -744,8 +746,16 @@ unsafe extern "system" fn create_file_w_detour(
                     )
                 }
             });
-            if let Some(handle) = redirected {
-                return handle;
+            match redirected {
+                Ok(handle) => return handle,
+                Err(why) => {
+                    if let (Some(recon), Some(note)) = (recon, why.recon_note()) {
+                        recon.record_vfs(format!(
+                            "CreateFileW {note} {}",
+                            String::from_utf16_lossy(raw)
+                        ));
+                    }
+                }
             }
         }
     }
@@ -788,7 +798,7 @@ unsafe extern "system" fn dstorage_open_file_detour(
             ));
         }
         if let Some(vfs) = VFS_HOOK_CONTEXT.get() {
-            let redirected = vfs.resolve_wide(raw, |target| {
+            let redirected = vfs.resolve_open(raw, false, |target| {
                 if let Some(recon) = recon {
                     recon.record_directstorage(format!(
                         "IDStorageFactory::OpenFile redirect {} -> {}",
@@ -806,8 +816,16 @@ unsafe extern "system" fn dstorage_open_file_detour(
                     )
                 }
             });
-            if let Some(hr) = redirected {
-                return hr;
+            match redirected {
+                Ok(hr) => return hr,
+                Err(why) => {
+                    if let (Some(recon), Some(note)) = (recon, why.recon_note()) {
+                        recon.record_directstorage(format!(
+                            "IDStorageFactory::OpenFile {note} {}",
+                            String::from_utf16_lossy(raw)
+                        ));
+                    }
+                }
             }
         }
     }

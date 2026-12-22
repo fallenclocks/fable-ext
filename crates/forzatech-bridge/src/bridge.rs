@@ -12,6 +12,7 @@ use fablex_bridge_api::{
 };
 
 use crate::config::{emit_safe_mode_fx_e310, BridgeConfig};
+use crate::game_folder::GameFolders;
 use crate::multiplexer::HookMultiplexer;
 use crate::recon::ReconLogger;
 use crate::vfs::VfsOverrideTable;
@@ -64,7 +65,11 @@ impl ForzaTechBridge {
             .mods_dir
             .as_ref()
             .map(|d| d.join("_runtime").join("cache").join("vfs_mem"));
-        let vfs = Arc::new(VfsOverrideTable::new(cache_dir));
+        let game = GameFolders::for_game(
+            std::env::current_exe().ok().as_deref(),
+            config.mods_dir.as_deref(),
+        );
+        let vfs = Arc::new(VfsOverrideTable::new(cache_dir).within(game));
         let recon = Arc::new(ReconLogger::new(
             config.recon_enabled,
             config.mods_dir.as_deref(),

@@ -5,6 +5,7 @@ pub mod build_id;
 pub mod config;
 pub mod dxgi_classify;
 pub mod frame;
+pub mod game_folder;
 pub mod multiplexer;
 #[cfg(windows)]
 pub mod overlay_fonts;
